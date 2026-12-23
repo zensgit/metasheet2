@@ -40,6 +40,7 @@ export const ZH = {
   backLabel: '返回表单列表',
   startApproval: '发起审批',
   editTemplate: '编辑表单',
+  simpleEdit: '简易编辑',
   archiveButton: '停用',
   unarchiveButton: '启用',
   reload: '重新加载',
@@ -86,6 +87,9 @@ export const ZH = {
   colRuleSummary: '规则说明',
 
   approvalGraphHeading: '审批流程',
+  serialHandling: '串行办理',
+  independentHandling: '独立并行',
+  sharedHandling: '多人共同办理',
   emptyApprovalNodes: '暂无审批节点',
 
   versionHistoryHeading: '版本历史',
@@ -140,6 +144,7 @@ export const EN: Record<keyof typeof ZH, string> = {
   backLabel: 'Back to template list',
   startApproval: 'Start request',
   editTemplate: 'Edit template',
+  simpleEdit: 'Simple edit',
   archiveButton: 'Disable',
   unarchiveButton: 'Enable',
   reload: 'Reload',
@@ -186,6 +191,9 @@ export const EN: Record<keyof typeof ZH, string> = {
   colRuleSummary: 'Rule summary',
 
   approvalGraphHeading: 'Approval flow',
+  serialHandling: 'Sequential handling',
+  independentHandling: 'Independent parallel handling',
+  sharedHandling: 'Joint handling',
   emptyApprovalNodes: 'No approval nodes yet',
 
   versionHistoryHeading: 'Version history',

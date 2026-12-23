@@ -1,3 +1,12 @@
+const centerFlag = vi.hoisted(() => ({ enabled: false }))
+vi.mock('../src/stores/featureFlags', async importOriginal => {
+  const original = await importOriginal<typeof import('../src/stores/featureFlags')>()
+  return { ...original, useFeatureFlags: () => {
+    const flags = original.useFeatureFlags()
+    return { ...flags, hasFeature: (key: Parameters<typeof flags.hasFeature>[0]) =>
+      key === 'attendanceApprovalCenter' ? centerFlag.enabled : flags.hasFeature(key) }
+  } }
+})
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
@@ -61,6 +70,11 @@ function setViewportWidth(width: number): void {
 }
 
 describe('Attendance admin anchor navigation', () => {
+  // The task-home "My requests" link opens the approval center only while that flag is on; the
+  // workbench request list is the default.
+  const myRequestsHref = (centerEnabled: boolean) => centerEnabled
+    ? '/approvals/attendance?tab=mine'
+    : '/attendance?tab=overview&section=attendance-overview-requests'
   let app: App<Element> | null = null
   let container: HTMLDivElement | null = null
   let scrollIntoViewSpy: ReturnType<typeof vi.fn>
@@ -68,6 +82,7 @@ describe('Attendance admin anchor navigation', () => {
   let originalScrollIntoView: typeof HTMLElement.prototype.scrollIntoView | undefined
 
   beforeEach(() => {
+    centerFlag.enabled = false
     vi.clearAllMocks()
     window.localStorage.clear()
     window.localStorage.setItem('metasheet_locale', 'en')
@@ -199,7 +214,7 @@ describe('Attendance admin anchor navigation', () => {
     expect(taskHome?.textContent).toContain('Reporting and payroll')
 
     const pendingApprovalsLink = taskHome!.querySelector<HTMLAnchorElement>('[data-admin-task-action="pending-attendance-approvals"]')
-    expect(pendingApprovalsLink?.getAttribute('href')).toBe('/attendance?tab=overview&section=attendance-overview-requests')
+    expect(pendingApprovalsLink?.getAttribute('href')).toBe(myRequestsHref(false))
     // Relabeled per GATE-5086 (P2-1/P3-5): this link's destination is scoped to the viewer's own
     // requests by default, never an org-wide review queue — "Pending approvals" over-promised.
     expect(pendingApprovalsLink?.textContent?.trim()).toBe('My requests')
@@ -229,7 +244,19 @@ describe('Attendance admin anchor navigation', () => {
     expect(clearSection).not.toHaveBeenCalled()
   })
 
-  it('pins the parent navigate wiring for task-home link actions (fix 4, GATE-5086 P2-2)', async () => {
+  it('points the task-home My requests link at the approval center while that flag is on', async () => {
+    centerFlag.enabled = true
+    app = createApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi()
+
+    const link = container!.querySelector<HTMLAnchorElement>('[data-admin-task-action="pending-attendance-approvals"]')
+    expect(link?.getAttribute('href')).toBe(myRequestsHref(true))
+    expect(link?.textContent?.trim()).toBe('My requests')
+  })
+
+  it.each([false, true])('pins the parent navigate wiring for task-home link actions (fix 4, GATE-5086 P2-2; approval center %s)', async centerEnabled => {
+    centerFlag.enabled = centerEnabled
     // GATE-5086's mutation M8 deleted `@navigate="onAdminTaskHomeNavigate"` at
     // AttendanceView.vue's <AttendanceAdminTaskHome> usage and found 272/272 green across 5
     // suites — the three AttendanceAdminTaskHome.spec.ts cases only prove the CHILD emits;
@@ -262,7 +289,7 @@ describe('Attendance admin anchor navigation', () => {
       link!.click()
       await flushUi(2)
 
-      expect(assign).toHaveBeenCalledWith('/attendance?tab=overview&section=attendance-overview-requests')
+      expect(assign).toHaveBeenCalledWith(myRequestsHref(centerEnabled))
     } finally {
       Object.defineProperty(window, 'location', {
         value: originalLocation,
@@ -272,7 +299,8 @@ describe('Attendance admin anchor navigation', () => {
     }
   })
 
-  it('routes task-home link actions through router.push when a real router is installed (fix 4 production path, GATE-5086 P2-2)', async () => {
+  it.each([false, true])('routes task-home link actions through router.push when a real router is installed (fix 4 production path, GATE-5086 P2-2; approval center %s)', async centerEnabled => {
+    centerFlag.enabled = centerEnabled
     // Companion to the previous test, which mounts AttendanceView with NO router installed at
     // all (same as every other test in this file) and can therefore only observe
     // onAdminTaskHomeNavigate's `window.location.assign` FALLBACK branch. `useRouter()` resolves
@@ -310,7 +338,7 @@ describe('Attendance admin anchor navigation', () => {
       // reliably covers (documented pitfall from this PR's own earlier router-link investigation)
       // — poll until settled rather than assuming a fixed tick count catches it.
       await vi.waitFor(() => {
-        expect(router.currentRoute.value.fullPath).toBe('/attendance?tab=overview&section=attendance-overview-requests')
+        expect(router.currentRoute.value.fullPath).toBe(myRequestsHref(centerEnabled))
       })
     } finally {
       routedApp.unmount()

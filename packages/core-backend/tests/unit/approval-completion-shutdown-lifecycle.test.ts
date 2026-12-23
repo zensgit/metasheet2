@@ -37,6 +37,7 @@ describe('MetaSheetServer approval completion shutdown barrier', () => {
       recordApprovalCompletionSubscription: { detach(): void; drain(): Promise<void> } | null
       dingtalkTodoMirrorSubscription: { detach(): void; drain(): Promise<void> } | null
       stopDingTalkTodoMirrorWorker: (() => Promise<void>) | undefined
+      stopHandoffFlowRecovery: (() => Promise<void>) | undefined
       dingtalkInteractiveCardStreamWorker: { shutdown(): Promise<{ state: 'disabled'; reason: 'env_disabled' }> }
     }
     lifecycle.durableDeliveryLoop = {
@@ -45,6 +46,10 @@ describe('MetaSheetServer approval completion shutdown barrier', () => {
         return producerPending.then(() => { order.push('producer:done') })
       }),
     }
+    lifecycle.stopHandoffFlowRecovery = vi.fn(() => {
+      order.push('handoff:start')
+      return producerPending.then(() => { order.push('handoff:done') })
+    })
     lifecycle.automationService = {
       stopProducerAdmissions: vi.fn(async () => {}),
       drainTransitiveCompletionProducers: vi.fn(async () => {}),
@@ -79,6 +84,8 @@ describe('MetaSheetServer approval completion shutdown barrier', () => {
     releaseProducer()
     await vi.waitFor(() => expect(order).toContain('sink:start'))
     expect(order.indexOf('producer:done')).toBeLessThan(order.indexOf('record:detach'))
+    expect(order.indexOf('handoff:start')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('handoff:done')).toBeLessThan(order.indexOf('record:detach'))
     expect(poolEnd).not.toHaveBeenCalled()
     releaseSink()
     await stop

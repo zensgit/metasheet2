@@ -155,7 +155,14 @@ compare_latency_abs "redis_set_p99_abs" '.percentiles["redis_operation_duration_
 
 # Rates
 compare_rate_drop "http_success_rate" '.counters.http_success_rate' '%'
-compare_rate_drop "cache_hit_rate" '.counters.cache_hit_rate' '%'
+if jq -e '.counters.cache_total == 0' "$CURRENT" >/dev/null; then
+  # The overall SLO gate blocks missing samples separately from measured drops.
+  report "cache_hit_rate N/A: no current samples"
+elif jq -e '.counters.cache_total == 0' "$BASELINE" >/dev/null; then
+  report "cache_hit_rate N/A: no baseline samples"
+else
+  compare_rate_drop "cache_hit_rate" '.counters.cache_hit_rate' '%'
+fi
 if [[ -n "$(read_metric "$CURRENT" '.percentiles["redis_operation_duration_seconds{op=\"get\"}"].p95')" ]]; then
   recent_fail=$(read_metric "$CURRENT" '.counters.redis_recent_failures // empty')
   if [[ -n "$recent_fail" && "$recent_fail" != "0" ]]; then

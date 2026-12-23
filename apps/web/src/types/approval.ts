@@ -194,6 +194,8 @@ export interface ApprovalNode {
 export interface HandlerNodeConfig {
   assigneeSources: ApprovalAssigneeSource[]
   handlerMode?: HandlerMode
+  /** Each handler submits their own answers. Omitted for the existing shared result set. */
+  handlerWorkMode?: 'independent'
   opinionRequired?: boolean
   fieldPermissions?: NodeFieldPermission[]
   // Lock-5 §1.6 L5-F / OD-L5-11(a) — a handler admits `allowTransfer` + `commentRequired` only.
@@ -262,11 +264,14 @@ export interface ApprovalNodeConfig {
  * Lock-5 §1.1 L5-A — byte-mirrors backend
  * `packages/core-backend/src/types/approval-product.ts` `NodeOperationPolicy`.
  *
- * Only the four boolean switches have LANDED server enforcement (the §2.1 dispatch choke, 409
- * `APPROVAL_NODE_OPERATION_DISABLED`) and therefore only they may render a control (master M7/M8,
- * Lock-5 gate E-2). `returnReviewMode` (OD-L5-6(a) ships `'resume_forward'` only; §1.2: "no
- * `returnReviewMode` control renders") and `commentRequired` (§1.3, its own slice) are carried for
- * round-trip preservation and publish-time validation ONLY — do not add controls for them here.
+ * A key may render a control only once its server enforcement has landed (master M7/M8, Lock-5
+ * gate E-2). The four boolean switches are enforced at the §2.1 dispatch choke (409
+ * `APPROVAL_NODE_OPERATION_DISABLED`); `commentRequired` is enforced at the approve / reject
+ * decision (§1.3: node value first, instance snapshot as fallback; a bare reject is refused unless
+ * the node says `'never'`, a bare approve is refused when it says `'always'`) and renders as ONE
+ * three-way select on approval nodes. `returnReviewMode` (OD-L5-6(a) ships `'resume_forward'`
+ * only; §1.2: "no `returnReviewMode` control renders") stays carried for round-trip preservation
+ * and publish-time validation ONLY — do not add a control for it here.
  */
 export interface NodeOperationPolicy {
   allowTransfer?: boolean
@@ -283,8 +288,17 @@ export const RENDERED_NODE_OPERATION_POLICY_KEYS = [
   'allowAddSign',
   'allowReduceSign',
   'allowReturn',
+  'commentRequired',
 ] as const
 export type RenderedNodeOperationPolicyKey = typeof RENDERED_NODE_OPERATION_POLICY_KEYS[number]
+/** The rendered keys that are boolean switches (one 操作权限 checkbox each). `commentRequired` is
+ *  three-valued and renders as its own select, so it is excluded here. */
+export type RenderedNodeOperationPolicySwitchKey = Exclude<RenderedNodeOperationPolicyKey, 'commentRequired'>
+
+/** Lock-5 §1.3 — the three `commentRequired` values, in strictness order (never < reject_only <
+ *  always). Byte-mirrors the backend's publish-time enum. */
+export const NODE_COMMENT_REQUIRED_VALUES = ['never', 'reject_only', 'always'] as const
+export type NodeCommentRequired = typeof NODE_COMMENT_REQUIRED_VALUES[number]
 
 /**
  * Lock-5 §2.3 / gate A-2 — the ACTOR-SCOPED effective policy the SERVER resolved for this viewer at
@@ -470,9 +484,13 @@ export interface ApprovalGraph {
   edges: ApprovalEdge[]
 }
 
+export type HandlerDedup = 'none' | 'adjacent' | 'historical'
+
 export interface RuntimePolicy {
   allowRevoke: boolean
   revokeBeforeNodeKeys?: string[]
+  /** Handler-node deduplication is independent of approval-node autoApproval. Absent means none. */
+  handlerDedup?: HandlerDedup
   /**
    * L6-P1 carrier fix landed this as an opaque pass-through (`unknown`) — the authoring editor did
    * not yet render a template-level control. P3-B / Lock-6 L6-A (docs/development/approval-lock6-
@@ -503,6 +521,8 @@ export interface FormFieldVisibilityRule {
 }
 
 export interface FormField {
+  /** Authoring hint only; required and node permissions still control runtime validation. */
+  simpleWorkflowStage?: 'request' | 'handling'
   id: string
   type: FormFieldType
   label: string
@@ -562,8 +582,26 @@ export interface ApprovalAssignmentDTO {
   metadata: Record<string, unknown>
 }
 
+export interface BatchPostProgress {
+  nodeKey: string
+  userId: string
+  label: string
+  submittedAt: string | null
+}
+export interface BatchPost {
+  sheetId: string
+  postLabel?: string
+  postProgress: BatchPostProgress[]
+}
+
 export interface UnifiedApprovalDTO {
   id: string
+  batchPost?: BatchPost
+  stockPreparationHandoffId?: string
+  multitableBatchGroupId?: string
+  stockPreparationFlowId?: string
+  /** Stored request association on attendance approval detail reads. */
+  attendanceRequestId?: string | null
   sourceSystem: string
   externalApprovalId: string | null
   workflowKey: string | null
@@ -583,11 +621,26 @@ export interface UnifiedApprovalDTO {
   // Frozen form schema from the instance's pinned template version (detail `columns` included),
   // so the detail view renders rows from the FROZEN schema, not the live template.
   formSchema?: FormSchema | null
+  /** Whether the current handler node requires a completion comment. */
+  handlerOpinionRequired?: boolean
+  /** Separate submissions for each handler, with the original form left intact. */
+  handlerWorkMode?: 'independent'
+  independentHandlerResults?: Array<{
+    nodeKey: string
+    entryEpoch: number
+    actorId: string
+    actorName: string
+    values: Record<string, unknown>
+  }>
+  /** Version read for the current handler, sent back with a completion request. */
+  version?: number
+  /** Field access for the viewer's active seats. An empty map uses the editable field default. */
+  fieldAccess?: Record<string, NodeFieldAccess>
   currentNodeKey?: string | null
   /**
    * Lock-3 §2.2 — the current node's TYPE (mirrors backend). The member 待办 center reads this to
-   * withhold the approve/reject action surface on a 办理 (handler) task (it is not an approval task;
-   * the member 办理 UI is P5). Absent ≡ not-a-handler (safe default keeps ordinary tasks actionable).
+   * show the handler action instead of approve/reject on a 办理 task.
+   * Absent ≡ not-a-handler (safe default keeps ordinary tasks actionable).
    */
   currentNodeType?: ApprovalNodeType | null
   /**
@@ -692,6 +745,10 @@ export interface CreateApprovalRequest {
 export interface ApprovalActionRequest {
   action: ApprovalActionType
   comment?: string
+  /** Values for editable approval form fields submitted by a handler. */
+  fieldWrites?: Record<string, unknown>
+  /** Handler completion must apply to the version shown when its form was opened. */
+  expectedVersion?: number
   targetUserId?: string
   targetNodeKey?: string
   /** P1-B add_sign — approver user IDs to pull into the current node as co-signers. */
@@ -768,6 +825,7 @@ export interface ApprovalTemplateGroupReorderResultDTO {
 }
 
 export interface ApprovalTemplateDetailDTO extends ApprovalTemplateListItemDTO {
+  revision?: string
   formSchema: FormSchema
   approvalGraph: ApprovalGraph
   /**
@@ -830,6 +888,7 @@ export interface CreateApprovalTemplateRequest {
 }
 
 export interface UpdateApprovalTemplateRequest {
+  expectedRevision?: string
   key?: string
   name?: string
   description?: string | null
@@ -841,6 +900,7 @@ export interface UpdateApprovalTemplateRequest {
 }
 
 export interface PublishApprovalTemplateRequest {
+  expectedRevision?: string
   policy: RuntimePolicy
   /**
    * B3-09 (模板治理 — 发布说明): optional free-text note for THIS publish action. The server

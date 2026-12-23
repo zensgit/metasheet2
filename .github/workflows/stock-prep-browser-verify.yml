@@ -32,8 +32,8 @@ name: Stock-prep Browser Verify
 # lane actually reads is the SAME vacuous green as an empty `testMatch`, one layer up: the PR that
 # breaks an assertion goes green, and the red lands on the next, unrelated stock-prep PR. So the
 # wiring test does not merely check that the hand-written entries below survive — it WALKS the
-# harness's real relative-import closure (apps/web/verification/stock-prep-workbench-harness.ts +
-# stock-prep-fixtures.ts, transitively through `.ts`/`.vue`) and the paths the two specs read off
+# harnesses' real relative-import closure (workbench and Qian, including their fixtures,
+# transitively through `.ts`/`.vue`) and the paths the specs read off
 # disk with `readFileSync`/`existsSync`, and runs this classifier against every one of them. A new
 # import that is not matched here is a failing test, not a comment.
 #
@@ -89,25 +89,62 @@ jobs:
             changed_files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
             while IFS= read -r path; do
               case "$path" in
+                apps/web/src/approvals/api.ts|\
                 apps/web/src/components/integration/stockPreparation/*|\
+                apps/web/src/components/AssistantLauncher.vue|\
+                apps/web/src/components/AssistantSidePanel.vue|\
+                apps/web/src/multitable/api/assistantModelCenter.ts|\
+                apps/web/src/multitable/api/batch-push.ts|\
+                apps/web/src/multitable/api/batch-workflow-links.ts|\
+                apps/web/src/multitable/api/beforeSend.ts|\
+                apps/web/src/multitable/api/businessAssistantDrafts.ts|\
+                apps/web/src/multitable/api/client.ts|\
+                apps/web/src/multitable/api/recovery-archive-manual.ts|\
+                apps/web/src/multitable/api/stock-prep-execution-checks.ts|\
+                apps/web/src/multitable/api/stock-prep-row-handoffs.ts|\
+                apps/web/src/multitable/components/MetaGridTable.vue|\
+                apps/web/src/multitable/components/StockPrepExecutionCheck.vue|\
+                apps/web/src/multitable/components/StockPrepLightFill.vue|\
+                apps/web/src/multitable/composables/useMultitableCapabilities.ts|\
+                apps/web/src/multitable/views/MultitableEmbedHost.vue|\
+                apps/web/src/multitable/types.ts|\
+                apps/web/src/multitable/utils/business-timezone.ts|\
+                apps/web/src/multitable/utils/conditional-rule-ops.ts|\
+                apps/web/src/multitable/utils/meta-api-error-labels.ts|\
+                apps/web/src/shared/comments/api-client.ts|\
+                apps/web/src/shared/comments/normalize.ts|\
+                apps/web/src/shared/comments/types.ts|\
+                apps/web/src/todo/session.ts|\
+                apps/web/src/types/approval.ts|\
+                apps/web/src/utils/timezoneCityLabels.ts|\
+                apps/web/src/utils/timezones.ts|\
                 apps/web/src/services/integration/stockPreparation/*|\
                 apps/web/src/services/integration/workbench.ts|\
                 apps/web/src/services/integration/yidaInitialization.ts|\
+                apps/web/src/services/integration/yidaMappingCheck.ts|\
                 apps/web/src/services/integration/yidaOwner.ts|\
+                apps/web/src/services/integration/yidaSetupMapping.ts|\
                 apps/web/src/services/integration/yidaSendBudget.ts|\
+                apps/web/src/services/integration/yidaTargetSettings.ts|\
                 apps/web/src/components/layout/PageShell.vue|\
                 apps/web/src/components/layout/PageHeader.vue|\
                 apps/web/src/components/status/EmptyState.vue|\
                 apps/web/src/composables/useAuth.ts|\
                 apps/web/src/composables/adminAccessCapabilities.ts|\
                 apps/web/src/composables/useLocale.ts|\
+                apps/web/src/utils/localePreference.ts|\
                 apps/web/src/composables/useMobileViewport.ts|\
+                apps/web/src/composables/useStockPrepSessionGuard.ts|\
                 apps/web/src/composables/authPrincipal.ts|\
+                apps/web/src/router/multitableRoute.ts|\
+                apps/web/src/router/types.ts|\
                 apps/web/src/styles/tokens.css|\
+                apps/web/src/utils/stockPrepBrowserScope.ts|\
                 apps/web/src/utils/permission-match.ts|\
                 apps/web/src/utils/networkErrors.ts|\
                 apps/web/src/utils/api.ts|\
                 apps/web/src/utils/delete-fallback.ts|\
+                apps/web/src/utils/gatewayDiagnostics.ts|\
                 apps/web/src/utils/explicitSessionOrg.ts|\
                 apps/web/src/utils/uuid.ts|\
                 apps/web/src/utils/authRedirect.ts|\

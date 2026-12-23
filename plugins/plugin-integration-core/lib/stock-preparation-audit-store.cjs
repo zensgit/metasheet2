@@ -26,6 +26,7 @@
 // (Forbidden-value tokens above appear ONLY in this prose header — never as code.)
 
 const crypto = require('node:crypto')
+const { MAX_KEPT_HOLD_IDS, MAX_OPEN_HOLD_IDS } = require('./db.cjs')
 
 const AUDIT_TABLE = 'integration_stock_prep_audit'
 // The constraint the vocabulary migrations (067/080/081/082/085) drop and re-add. Named here so the
@@ -114,6 +115,7 @@ const STOCK_PREP_AUDIT_ACTIONS = Object.freeze([
   // second row). Values-free: `project_id` the project NUMBER, `subject_id` the sheet id, `mode` the
   // enum `enabled`, `detail` the readiness version, the objectId handle and booleans about the stamp.
   'project_pilot_enable',
+  'project_delete',
 ])
 const ACTION_SET = new Set(STOCK_PREP_AUDIT_ACTIONS)
 
@@ -309,6 +311,78 @@ function createStockPreparationAuditStore({ db, idGenerator = crypto.randomUUID 
     return { rowCount: list.length, entries: list.map(rowToPublicEntry) }
   }
 
+  // Only the caller's already-authorized open page is eligible. keepHold records the unique
+  // hold id, not a project number, fingerprint or decision to close the hold.
+  async function listKeptHoldIds({ tenantId, holdIds } = {}) {
+    const tenant = optionalString(tenantId)
+    if (!tenant) {
+      throw new StockPreparationAuditError(422, 'AUDIT_CONFIG_INVALID', 'tenantId is required', { field: 'tenantId' })
+    }
+    if (!Array.isArray(holdIds) || holdIds.length > MAX_KEPT_HOLD_IDS) {
+      throw new StockPreparationAuditError(422, 'AUDIT_FIELD_INVALID', 'expected one page of hold ids', { field: 'holdIds' })
+    }
+    const ids = [...new Set(holdIds)]
+    if (!ids.length) return []
+    if (ids.some((id) => typeof id !== 'string' || !SAFE_STRING_PATTERN.test(id))) {
+      throw new StockPreparationAuditError(422, 'AUDIT_FIELD_INVALID', 'invalid hold id', { field: 'holdIds' })
+    }
+    const result = await db.selectKeptHoldSubjects({ tenantId: tenant, holdIds: ids })
+    const rows = Array.isArray(result) ? result : result?.rows
+    if (!Array.isArray(rows) || rows.some((row) => !ids.includes(row?.subject_id))) {
+      throw new StockPreparationAuditError(500, 'AUDIT_READ_INVALID', 'invalid hold audit projection')
+    }
+    const matches = new Set(rows.map((row) => row.subject_id))
+    return ids.filter((id) => matches.has(id))
+  }
+
+  // Both projections require the complete open set from the governance consult for
+  // one authorized project sheet. Never accept a page or client-provided ids here.
+  function openHoldScope(input) {
+    const { tenantId, sheetId, projectNo, holdIds } = input || {}
+    if (![tenantId, sheetId, projectNo].every(optionalString)
+      || !Array.isArray(holdIds) || holdIds.length > MAX_OPEN_HOLD_IDS) {
+      throw new StockPreparationAuditError(422, 'AUDIT_FIELD_INVALID', 'expected a project scope and a bounded hold set')
+    }
+    const ids = Object.freeze([...holdIds])
+    if (ids.some(id => typeof id !== 'string' || !SAFE_STRING_PATTERN.test(id)) || new Set(ids).size !== ids.length) {
+      throw new StockPreparationAuditError(422, 'AUDIT_FIELD_INVALID', 'invalid open hold set', { field: 'holdIds' })
+    }
+    return Object.freeze({ tenantId, sheetId, projectNo, holdIds: ids })
+  }
+
+  async function countKeptOpenHolds(input) {
+    const scope = openHoldScope(input)
+    let count
+    try {
+      count = await db.countKeptOpenHolds(scope)
+    } catch {
+      // A moved set and a failed read are equally unusable. Do not forward driver text.
+      throw new StockPreparationAuditError(503, 'AUDIT_READ_INVALID', 'kept hold count unavailable')
+    }
+    if (!Number.isSafeInteger(count) || count < 0 || count > scope.holdIds.length) {
+      throw new StockPreparationAuditError(503, 'AUDIT_READ_INVALID', 'invalid kept hold count')
+    }
+    return count
+  }
+
+  // Internal filter for the authorized detail reader. Preserve consult order and
+  // reject a malformed, repeated or out-of-scope id before returning any matches.
+  async function listKeptOpenHoldIds(input) {
+    const scope = openHoldScope(input)
+    const { holdIds } = scope
+    try {
+      const result = await db.listKeptOpenHoldIds(scope)
+      if (Array.isArray(result) && result.length <= holdIds.length) {
+        const kept = new Set(result)
+        const matches = holdIds.filter(id => kept.has(id))
+        if (matches.length === result.length) return matches
+      }
+    } catch {
+      // A changed set and a failed query both make the filter unavailable.
+    }
+    throw new StockPreparationAuditError(503, 'AUDIT_READ_INVALID', 'kept hold list unavailable')
+  }
+
   /**
    * IS THE DATABASE'S CHECK CONSTRAINT ACTUALLY WIDE ENOUGH FOR `action` YET? (RC1)
    *
@@ -374,7 +448,23 @@ function createStockPreparationAuditStore({ db, idGenerator = crypto.randomUUID 
     }
   }
 
-  return { append, appendWithin, list, supportsAction }
+  // Older helpers cannot make this bounded projection. Never fall back to a general audit
+  // listing (which could miss older keeps) or report an unavailable projection as no matches.
+  const store = { append, appendWithin, list, supportsAction }
+  if (typeof db.selectKeptHoldSubjects === 'function') store.listKeptHoldIds = listKeptHoldIds
+  if (typeof db.countKeptOpenHolds === 'function') store.countKeptOpenHolds = countKeptOpenHolds
+  if (typeof db.listReviewAfterDeferralIds === 'function') {
+    store.listReviewAfterDeferralIds = async input => {
+      const scope = openHoldScope(input)
+      const { registrationId } = input
+      if (!optionalString(registrationId) || !scope.holdIds.length || scope.holdIds.length > MAX_KEPT_HOLD_IDS) {
+        throw new StockPreparationAuditError(422, 'AUDIT_FIELD_INVALID', 'expected a registered hold page')
+      }
+      return db.listReviewAfterDeferralIds({ ...scope, registrationId, action: input.action })
+    }
+  }
+  if (typeof db.listKeptOpenHoldIds === 'function') store.listKeptOpenHoldIds = listKeptOpenHoldIds
+  return store
 }
 
 module.exports = {

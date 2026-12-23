@@ -331,7 +331,12 @@ export async function recheckAttendanceActorLivenessInTransactionV1(
       'SELECT 1 FROM user_orgs WHERE user_id = $1 AND org_id = $2 AND is_active = true',
       [userId, verified.orgId],
     )
-    if (result.rows.length !== 1) throw new AttendanceW4OperationError('ATTENDANCE_WRITE_NOT_AUTHORIZED')
+    if (result.rows.length !== 1) {
+      const error = new AttendanceW4OperationError('ATTENDANCE_WRITE_NOT_AUTHORIZED')
+      // The edit route maps this earlier failure of the Lock-11 subject predicate under enforcement.
+      if (userId !== verified.actorId) Object.defineProperty(error, 'reason', { value: 'subject_membership' })
+      throw error
+    }
   }
 
   // W4C-2: the registered internal scheduler identity is in-process, not a

@@ -1,0 +1,5390 @@
+{
+  "gate1:admin:no-org:both": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        },
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:admin:no-org:derived": {
+    "result": {
+      "rows": [
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:admin:no-org:empty": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:admin:no-org:plain": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:admin:org:both": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        },
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:admin:org:derived": {
+    "result": {
+      "rows": [
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:admin:org:empty": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:admin:org:plain": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:member:no-org:both": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        },
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:member:no-org:derived": {
+    "result": {
+      "rows": [
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:member:no-org:empty": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:member:no-org:plain": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:member:org:both": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        },
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:member:org:derived": {
+    "result": {
+      "rows": [
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:member:org:empty": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:member:org:plain": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:nocode:no-org:both": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:nocode:no-org:derived": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:nocode:no-org:empty": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:nocode:no-org:plain": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:nocode:org:both": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:nocode:org:derived": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:nocode:org:empty": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:nocode:org:plain": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:reader:no-org:both": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        },
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:reader:no-org:derived": {
+    "result": {
+      "rows": [
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:reader:no-org:empty": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:reader:no-org:plain": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:reader:org:both": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        },
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:reader:org:derived": {
+    "result": {
+      "rows": [
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:reader:org:empty": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:reader:org:plain": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:writer:no-org:both": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        },
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:writer:no-org:derived": {
+    "result": {
+      "rows": [
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:writer:no-org:empty": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:writer:no-org:plain": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:writer:org:both": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        },
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:writer:org:derived": {
+    "result": {
+      "rows": [
+        {
+          "id": "sheet_0123456789abcdef01234567"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate1:writer:org:empty": {
+    "result": {
+      "rows": [],
+      "sameArray": false
+    },
+    "statements": []
+  },
+  "gate1:writer:org:plain": {
+    "result": {
+      "rows": [
+        {
+          "id": "sht_aoi13_identity_plain"
+        }
+      ],
+      "sameArray": false
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate2:admin:no-org:derived": {
+    "result": {
+      "access": {
+        "isAdminRole": true,
+        "permissions": [],
+        "userId": "u_aoi13_admin"
+      },
+      "capabilities": {
+        "canComment": true,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": true,
+        "canManageFields": true,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": true
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "admin"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      }
+    ]
+  },
+  "gate2:admin:no-org:plain": {
+    "result": {
+      "access": {
+        "isAdminRole": true,
+        "permissions": [],
+        "userId": "u_aoi13_admin"
+      },
+      "capabilities": {
+        "canComment": true,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": true,
+        "canManageFields": true,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": true
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "admin"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate2:admin:org:derived": {
+    "result": {
+      "access": {
+        "authenticatedTenantId": "org-aoi13-identity",
+        "isAdminRole": true,
+        "permissions": [],
+        "userId": "u_aoi13_admin"
+      },
+      "capabilities": {
+        "canComment": true,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": true,
+        "canManageFields": true,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": true
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "admin"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      }
+    ]
+  },
+  "gate2:admin:org:plain": {
+    "result": {
+      "access": {
+        "authenticatedTenantId": "org-aoi13-identity",
+        "isAdminRole": true,
+        "permissions": [],
+        "userId": "u_aoi13_admin"
+      },
+      "capabilities": {
+        "canComment": true,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": true,
+        "canManageFields": true,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": true
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "admin"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate2:member:no-org:derived": {
+    "result": {
+      "access": {
+        "isAdminRole": false,
+        "permissions": [],
+        "userId": "u_aoi13_member"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": true,
+        "source": "sheet-grant"
+      },
+      "sheetLiveness": "live",
+      "sheetScope": {
+        "canAdmin": false,
+        "canRead": true,
+        "canWrite": false,
+        "canWriteOwn": false,
+        "hasAssignments": true
+      }
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate2:member:no-org:plain": {
+    "result": {
+      "access": {
+        "isAdminRole": false,
+        "permissions": [],
+        "userId": "u_aoi13_member"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": true,
+        "source": "sheet-grant"
+      },
+      "sheetLiveness": "live",
+      "sheetScope": {
+        "canAdmin": false,
+        "canRead": true,
+        "canWrite": false,
+        "canWriteOwn": false,
+        "hasAssignments": true
+      }
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate2:member:org:derived": {
+    "result": {
+      "access": {
+        "authenticatedTenantId": "org-aoi13-identity",
+        "isAdminRole": false,
+        "permissions": [],
+        "userId": "u_aoi13_member"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": true,
+        "source": "sheet-grant"
+      },
+      "sheetLiveness": "live",
+      "sheetScope": {
+        "canAdmin": false,
+        "canRead": true,
+        "canWrite": false,
+        "canWriteOwn": false,
+        "hasAssignments": true
+      }
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate2:member:org:plain": {
+    "result": {
+      "access": {
+        "authenticatedTenantId": "org-aoi13-identity",
+        "isAdminRole": false,
+        "permissions": [],
+        "userId": "u_aoi13_member"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": true,
+        "source": "sheet-grant"
+      },
+      "sheetLiveness": "live",
+      "sheetScope": {
+        "canAdmin": false,
+        "canRead": true,
+        "canWrite": false,
+        "canWriteOwn": false,
+        "hasAssignments": true
+      }
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate2:nocode:no-org:derived": {
+    "result": {
+      "access": {
+        "isAdminRole": false,
+        "permissions": [],
+        "userId": "u_aoi13_nocode"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": false,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate2:nocode:no-org:plain": {
+    "result": {
+      "access": {
+        "isAdminRole": false,
+        "permissions": [],
+        "userId": "u_aoi13_nocode"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": false,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate2:nocode:org:derived": {
+    "result": {
+      "access": {
+        "authenticatedTenantId": "org-aoi13-identity",
+        "isAdminRole": false,
+        "permissions": [],
+        "userId": "u_aoi13_nocode"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": false,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate2:nocode:org:plain": {
+    "result": {
+      "access": {
+        "authenticatedTenantId": "org-aoi13-identity",
+        "isAdminRole": false,
+        "permissions": [],
+        "userId": "u_aoi13_nocode"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": false,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate2:reader:no-org:derived": {
+    "result": {
+      "access": {
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read"
+        ],
+        "userId": "u_aoi13_reader"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate2:reader:no-org:plain": {
+    "result": {
+      "access": {
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read"
+        ],
+        "userId": "u_aoi13_reader"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate2:reader:org:derived": {
+    "result": {
+      "access": {
+        "authenticatedTenantId": "org-aoi13-identity",
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read"
+        ],
+        "userId": "u_aoi13_reader"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate2:reader:org:plain": {
+    "result": {
+      "access": {
+        "authenticatedTenantId": "org-aoi13-identity",
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read"
+        ],
+        "userId": "u_aoi13_reader"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate2:writer:no-org:derived": {
+    "result": {
+      "access": {
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read",
+          "multitable:write",
+          "multitable:share"
+        ],
+        "userId": "u_aoi13_writer"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate2:writer:no-org:plain": {
+    "result": {
+      "access": {
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read",
+          "multitable:write",
+          "multitable:share"
+        ],
+        "userId": "u_aoi13_writer"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate2:writer:org:derived": {
+    "result": {
+      "access": {
+        "authenticatedTenantId": "org-aoi13-identity",
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read",
+          "multitable:write",
+          "multitable:share"
+        ],
+        "userId": "u_aoi13_writer"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate2:writer:org:plain": {
+    "result": {
+      "access": {
+        "authenticatedTenantId": "org-aoi13-identity",
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read",
+          "multitable:write",
+          "multitable:share"
+        ],
+        "userId": "u_aoi13_writer"
+      },
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": false
+      },
+      "capabilityOrigin": {
+        "hasSheetAssignments": false,
+        "source": "global-rbac"
+      },
+      "sheetLiveness": "live"
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:admin:no-org:both": {
+    "result": [
+      "sheet_0123456789abcdef01234567",
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": []
+  },
+  "gate3:admin:no-org:derived": {
+    "result": [
+      "sheet_0123456789abcdef01234567"
+    ],
+    "statements": []
+  },
+  "gate3:admin:no-org:empty": {
+    "result": [],
+    "statements": []
+  },
+  "gate3:admin:no-org:plain": {
+    "result": [
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": []
+  },
+  "gate3:admin:org:both": {
+    "result": [
+      "sheet_0123456789abcdef01234567",
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": []
+  },
+  "gate3:admin:org:derived": {
+    "result": [
+      "sheet_0123456789abcdef01234567"
+    ],
+    "statements": []
+  },
+  "gate3:admin:org:empty": {
+    "result": [],
+    "statements": []
+  },
+  "gate3:admin:org:plain": {
+    "result": [
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": []
+  },
+  "gate3:member:no-org:both": {
+    "result": [
+      "sheet_0123456789abcdef01234567",
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:member:no-org:derived": {
+    "result": [
+      "sheet_0123456789abcdef01234567"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:member:no-org:empty": {
+    "result": [],
+    "statements": []
+  },
+  "gate3:member:no-org:plain": {
+    "result": [
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:member:org:both": {
+    "result": [
+      "sheet_0123456789abcdef01234567",
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:member:org:derived": {
+    "result": [
+      "sheet_0123456789abcdef01234567"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:member:org:empty": {
+    "result": [],
+    "statements": []
+  },
+  "gate3:member:org:plain": {
+    "result": [
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:nocode:no-org:both": {
+    "result": [],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate3:nocode:no-org:derived": {
+    "result": [],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate3:nocode:no-org:empty": {
+    "result": [],
+    "statements": []
+  },
+  "gate3:nocode:no-org:plain": {
+    "result": [],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate3:nocode:org:both": {
+    "result": [],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate3:nocode:org:derived": {
+    "result": [],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate3:nocode:org:empty": {
+    "result": [],
+    "statements": []
+  },
+  "gate3:nocode:org:plain": {
+    "result": [],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate3:reader:no-org:both": {
+    "result": [
+      "sheet_0123456789abcdef01234567",
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:reader:no-org:derived": {
+    "result": [
+      "sheet_0123456789abcdef01234567"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:reader:no-org:empty": {
+    "result": [],
+    "statements": []
+  },
+  "gate3:reader:no-org:plain": {
+    "result": [
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:reader:org:both": {
+    "result": [
+      "sheet_0123456789abcdef01234567",
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:reader:org:derived": {
+    "result": [
+      "sheet_0123456789abcdef01234567"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:reader:org:empty": {
+    "result": [],
+    "statements": []
+  },
+  "gate3:reader:org:plain": {
+    "result": [
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:writer:no-org:both": {
+    "result": [
+      "sheet_0123456789abcdef01234567",
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:writer:no-org:derived": {
+    "result": [
+      "sheet_0123456789abcdef01234567"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:writer:no-org:empty": {
+    "result": [],
+    "statements": []
+  },
+  "gate3:writer:no-org:plain": {
+    "result": [
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:writer:org:both": {
+    "result": [
+      "sheet_0123456789abcdef01234567",
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain",
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:writer:org:derived": {
+    "result": [
+      "sheet_0123456789abcdef01234567"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate3:writer:org:empty": {
+    "result": [],
+    "statements": []
+  },
+  "gate3:writer:org:plain": {
+    "result": [
+      "sht_aoi13_identity_plain"
+    ],
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate4:admin:no-org:derived": {
+    "result": {
+      "capabilities": {
+        "canComment": true,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": true,
+        "canManageFields": true,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": true
+      },
+      "isAdminRole": true,
+      "permissions": []
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      }
+    ]
+  },
+  "gate4:admin:no-org:plain": {
+    "result": {
+      "capabilities": {
+        "canComment": true,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": true,
+        "canManageFields": true,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": true
+      },
+      "isAdminRole": true,
+      "permissions": []
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate4:admin:org:derived": {
+    "result": {
+      "capabilities": {
+        "canComment": true,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": true,
+        "canManageFields": true,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": true
+      },
+      "isAdminRole": true,
+      "permissions": []
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      }
+    ]
+  },
+  "gate4:admin:org:plain": {
+    "result": {
+      "capabilities": {
+        "canComment": true,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": true,
+        "canManageFields": true,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": true
+      },
+      "isAdminRole": true,
+      "permissions": []
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate4:member:no-org:derived": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [],
+      "sheetScope": {
+        "canAdmin": false,
+        "canRead": true,
+        "canWrite": false,
+        "canWriteOwn": false,
+        "hasAssignments": true
+      }
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate4:member:no-org:plain": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [],
+      "sheetScope": {
+        "canAdmin": false,
+        "canRead": true,
+        "canWrite": false,
+        "canWriteOwn": false,
+        "hasAssignments": true
+      }
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate4:member:org:derived": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [],
+      "sheetScope": {
+        "canAdmin": false,
+        "canRead": true,
+        "canWrite": false,
+        "canWriteOwn": false,
+        "hasAssignments": true
+      }
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate4:member:org:plain": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [],
+      "sheetScope": {
+        "canAdmin": false,
+        "canRead": true,
+        "canWrite": false,
+        "canWriteOwn": false,
+        "hasAssignments": true
+      }
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate4:nocode:no-org:derived": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": false,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": []
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate4:nocode:no-org:plain": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": false,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": []
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate4:nocode:org:derived": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": false,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": []
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate4:nocode:org:plain": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": false,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": []
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate4:reader:no-org:derived": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [
+        "multitable:read"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate4:reader:no-org:plain": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [
+        "multitable:read"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate4:reader:org:derived": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [
+        "multitable:read"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate4:reader:org:plain": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [
+        "multitable:read"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate4:writer:no-org:derived": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [
+        "multitable:read",
+        "multitable:write",
+        "multitable:share"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate4:writer:no-org:plain": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [
+        "multitable:read",
+        "multitable:write",
+        "multitable:share"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate4:writer:org:derived": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [
+        "multitable:read",
+        "multitable:write",
+        "multitable:share"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate4:writer:org:plain": {
+    "result": {
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "permissions": [
+        "multitable:read",
+        "multitable:write",
+        "multitable:share"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate6-target:admin:derived": {
+    "result": {
+      "baseReadable": true,
+      "capabilities": {
+        "canComment": true,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": true,
+        "canManageFields": true,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": true
+      },
+      "isAdminRole": true,
+      "membershipOk": true,
+      "ok": true,
+      "sheetReadable": true,
+      "stages": [
+        "sheet_membership",
+        "base_lookup",
+        "admin_role",
+        "permission_codes",
+        "owner_eval",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "base_aoi13_identity"
+        ],
+        "sql": "SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_admin"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      }
+    ]
+  },
+  "gate6-target:admin:plain": {
+    "result": {
+      "baseReadable": true,
+      "capabilities": {
+        "canComment": true,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": true,
+        "canManageFields": true,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": true
+      },
+      "isAdminRole": true,
+      "membershipOk": true,
+      "ok": true,
+      "sheetReadable": true,
+      "stages": [
+        "sheet_membership",
+        "base_lookup",
+        "admin_role",
+        "permission_codes",
+        "owner_eval",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "base_aoi13_identity"
+        ],
+        "sql": "SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_admin"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate6-target:member:derived": {
+    "result": {
+      "baseReadable": false,
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "membershipOk": true,
+      "ok": false,
+      "sheetReadable": true,
+      "stages": [
+        "sheet_membership",
+        "base_lookup",
+        "admin_role",
+        "permission_codes",
+        "owner_eval",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "base_aoi13_identity"
+        ],
+        "sql": "SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "u_aoi13_member",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_member"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_member"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate6-target:member:plain": {
+    "result": {
+      "baseReadable": false,
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "membershipOk": true,
+      "ok": false,
+      "sheetReadable": true,
+      "stages": [
+        "sheet_membership",
+        "base_lookup",
+        "admin_role",
+        "permission_codes",
+        "owner_eval",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "base_aoi13_identity"
+        ],
+        "sql": "SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "u_aoi13_member",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_member"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_member"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate6-target:nocode:derived": {
+    "result": {
+      "baseReadable": false,
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": false,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "membershipOk": true,
+      "ok": false,
+      "sheetReadable": false,
+      "stages": [
+        "sheet_membership",
+        "base_lookup",
+        "admin_role",
+        "permission_codes",
+        "owner_eval",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "base_aoi13_identity"
+        ],
+        "sql": "SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate6-target:nocode:plain": {
+    "result": {
+      "baseReadable": false,
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": false,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": false,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "membershipOk": true,
+      "ok": false,
+      "sheetReadable": false,
+      "stages": [
+        "sheet_membership",
+        "base_lookup",
+        "admin_role",
+        "permission_codes",
+        "owner_eval",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "base_aoi13_identity"
+        ],
+        "sql": "SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate6-target:reader:derived": {
+    "result": {
+      "baseReadable": false,
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "membershipOk": true,
+      "ok": false,
+      "sheetReadable": true,
+      "stages": [
+        "sheet_membership",
+        "base_lookup",
+        "admin_role",
+        "permission_codes",
+        "owner_eval",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "base_aoi13_identity"
+        ],
+        "sql": "SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "u_aoi13_reader",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_reader"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate6-target:reader:plain": {
+    "result": {
+      "baseReadable": false,
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": false,
+        "canDeleteRecord": false,
+        "canEditRecord": false,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": false,
+        "canManageViews": false,
+        "canRead": true,
+        "canSendNotification": false,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "membershipOk": true,
+      "ok": false,
+      "sheetReadable": true,
+      "stages": [
+        "sheet_membership",
+        "base_lookup",
+        "admin_role",
+        "permission_codes",
+        "owner_eval",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "base_aoi13_identity"
+        ],
+        "sql": "SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "u_aoi13_reader",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_reader"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate6-target:writer:derived": {
+    "result": {
+      "baseReadable": false,
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "membershipOk": true,
+      "ok": false,
+      "sheetReadable": true,
+      "stages": [
+        "sheet_membership",
+        "base_lookup",
+        "admin_role",
+        "permission_codes",
+        "owner_eval",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "base_aoi13_identity"
+        ],
+        "sql": "SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "u_aoi13_writer",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_writer"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate6-target:writer:plain": {
+    "result": {
+      "baseReadable": false,
+      "capabilities": {
+        "canComment": false,
+        "canCreateRecord": true,
+        "canDeleteRecord": true,
+        "canEditRecord": true,
+        "canExport": true,
+        "canManageAutomation": false,
+        "canManageFields": false,
+        "canManageSheetAccess": true,
+        "canManageViews": true,
+        "canRead": true,
+        "canSendNotification": true,
+        "canSubmitApproval": false
+      },
+      "isAdminRole": false,
+      "membershipOk": true,
+      "ok": false,
+      "sheetReadable": true,
+      "stages": [
+        "sheet_membership",
+        "base_lookup",
+        "admin_role",
+        "permission_codes",
+        "owner_eval",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "base_aoi13_identity"
+        ],
+        "sql": "SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "u_aoi13_writer",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_writer"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate6:admin:derived": {
+    "result": {
+      "resolved": {
+        "capabilities": {
+          "canComment": true,
+          "canCreateRecord": true,
+          "canDeleteRecord": true,
+          "canEditRecord": true,
+          "canExport": true,
+          "canManageAutomation": true,
+          "canManageFields": true,
+          "canManageSheetAccess": true,
+          "canManageViews": true,
+          "canRead": true,
+          "canSendNotification": true,
+          "canSubmitApproval": true
+        },
+        "isAdminRole": true,
+        "permissions": []
+      },
+      "transcript": [
+        "admin_role",
+        "permission_codes",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_admin",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_admin"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      }
+    ]
+  },
+  "gate6:admin:plain": {
+    "result": {
+      "resolved": {
+        "capabilities": {
+          "canComment": true,
+          "canCreateRecord": true,
+          "canDeleteRecord": true,
+          "canEditRecord": true,
+          "canExport": true,
+          "canManageAutomation": true,
+          "canManageFields": true,
+          "canManageSheetAccess": true,
+          "canManageViews": true,
+          "canRead": true,
+          "canSendNotification": true,
+          "canSubmitApproval": true
+        },
+        "isAdminRole": true,
+        "permissions": []
+      },
+      "transcript": [
+        "admin_role",
+        "permission_codes",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_admin",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_admin"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      }
+    ]
+  },
+  "gate6:member:derived": {
+    "result": {
+      "resolved": {
+        "capabilities": {
+          "canComment": false,
+          "canCreateRecord": false,
+          "canDeleteRecord": false,
+          "canEditRecord": false,
+          "canExport": true,
+          "canManageAutomation": false,
+          "canManageFields": false,
+          "canManageSheetAccess": false,
+          "canManageViews": false,
+          "canRead": true,
+          "canSendNotification": false,
+          "canSubmitApproval": false
+        },
+        "isAdminRole": false,
+        "permissions": []
+      },
+      "transcript": [
+        "admin_role",
+        "permission_codes",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_member"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_member"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate6:member:plain": {
+    "result": {
+      "resolved": {
+        "capabilities": {
+          "canComment": false,
+          "canCreateRecord": false,
+          "canDeleteRecord": false,
+          "canEditRecord": false,
+          "canExport": true,
+          "canManageAutomation": false,
+          "canManageFields": false,
+          "canManageSheetAccess": false,
+          "canManageViews": false,
+          "canRead": true,
+          "canSendNotification": false,
+          "canSubmitApproval": false
+        },
+        "isAdminRole": false,
+        "permissions": []
+      },
+      "transcript": [
+        "admin_role",
+        "permission_codes",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_member",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_member"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_member"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_member",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate6:nocode:derived": {
+    "result": {
+      "resolved": {
+        "capabilities": {
+          "canComment": false,
+          "canCreateRecord": false,
+          "canDeleteRecord": false,
+          "canEditRecord": false,
+          "canExport": false,
+          "canManageAutomation": false,
+          "canManageFields": false,
+          "canManageSheetAccess": false,
+          "canManageViews": false,
+          "canRead": false,
+          "canSendNotification": false,
+          "canSubmitApproval": false
+        },
+        "isAdminRole": false,
+        "permissions": []
+      },
+      "transcript": [
+        "admin_role",
+        "permission_codes",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate6:nocode:plain": {
+    "result": {
+      "resolved": {
+        "capabilities": {
+          "canComment": false,
+          "canCreateRecord": false,
+          "canDeleteRecord": false,
+          "canEditRecord": false,
+          "canExport": false,
+          "canManageAutomation": false,
+          "canManageFields": false,
+          "canManageSheetAccess": false,
+          "canManageViews": false,
+          "canRead": false,
+          "canSendNotification": false,
+          "canSubmitApproval": false
+        },
+        "isAdminRole": false,
+        "permissions": []
+      },
+      "transcript": [
+        "admin_role",
+        "permission_codes",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_nocode",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_nocode",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate6:reader:derived": {
+    "result": {
+      "resolved": {
+        "capabilities": {
+          "canComment": false,
+          "canCreateRecord": false,
+          "canDeleteRecord": false,
+          "canEditRecord": false,
+          "canExport": true,
+          "canManageAutomation": false,
+          "canManageFields": false,
+          "canManageSheetAccess": false,
+          "canManageViews": false,
+          "canRead": true,
+          "canSendNotification": false,
+          "canSubmitApproval": false
+        },
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read"
+        ]
+      },
+      "transcript": [
+        "admin_role",
+        "permission_codes",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_reader"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate6:reader:plain": {
+    "result": {
+      "resolved": {
+        "capabilities": {
+          "canComment": false,
+          "canCreateRecord": false,
+          "canDeleteRecord": false,
+          "canEditRecord": false,
+          "canExport": true,
+          "canManageAutomation": false,
+          "canManageFields": false,
+          "canManageSheetAccess": false,
+          "canManageViews": false,
+          "canRead": true,
+          "canSendNotification": false,
+          "canSubmitApproval": false
+        },
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read"
+        ]
+      },
+      "transcript": [
+        "admin_role",
+        "permission_codes",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_reader",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_reader"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_reader",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  },
+  "gate6:writer:derived": {
+    "result": {
+      "resolved": {
+        "capabilities": {
+          "canComment": false,
+          "canCreateRecord": true,
+          "canDeleteRecord": true,
+          "canEditRecord": true,
+          "canExport": true,
+          "canManageAutomation": false,
+          "canManageFields": false,
+          "canManageSheetAccess": true,
+          "canManageViews": true,
+          "canRead": true,
+          "canSendNotification": true,
+          "canSubmitApproval": false
+        },
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read",
+          "multitable:write",
+          "multitable:share"
+        ]
+      },
+      "transcript": [
+        "admin_role",
+        "permission_codes",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_writer"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      }
+    ]
+  },
+  "gate6:writer:plain": {
+    "result": {
+      "resolved": {
+        "capabilities": {
+          "canComment": false,
+          "canCreateRecord": true,
+          "canDeleteRecord": true,
+          "canEditRecord": true,
+          "canExport": true,
+          "canManageAutomation": false,
+          "canManageFields": false,
+          "canManageSheetAccess": true,
+          "canManageViews": true,
+          "canRead": true,
+          "canSendNotification": true,
+          "canSubmitApproval": false
+        },
+        "isAdminRole": false,
+        "permissions": [
+          "multitable:read",
+          "multitable:write",
+          "multitable:share"
+        ]
+      },
+      "transcript": [
+        "admin_role",
+        "permission_codes",
+        "sheet_scope",
+        "sheet_cap_eval"
+      ]
+    },
+    "statements": [
+      {
+        "params": [
+          "u_aoi13_writer",
+          "admin"
+        ],
+        "sql": "SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer"
+        ],
+        "sql": "SELECT DISTINCT permission_code AS code FROM ( SELECT up.permission_code FROM user_permissions up WHERE up.user_id = $1 UNION ALL SELECT rp.permission_code FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1 ) t"
+      },
+      {
+        "params": [
+          "u_aoi13_writer"
+        ],
+        "sql": "SELECT permissions FROM users WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      }
+    ]
+  }
+}

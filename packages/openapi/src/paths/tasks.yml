@@ -1,0 +1,1148 @@
+paths:
+  /api/tasks:
+    get:
+      summary: List tasks
+      operationId: listTasks
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: view, in: query, schema: { type: string, enum: [assigned, following, created, delegated, any_role], default: assigned } }
+        - { name: status, in: query, schema: { type: string, enum: [open, done, all], default: all } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 512 } }
+      responses:
+        '200':
+          description: Task page or degraded empty page
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskPage' }
+                  - { $ref: '#/components/schemas/TaskDegradedPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+    post:
+      summary: Create a task
+      operationId: createTask
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskCreate' }
+      responses:
+        '200':
+          description: Created task or previously dispatched task
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskCreated' }
+                  - { $ref: '#/components/schemas/TaskCreatedWithSource' }
+                  - { $ref: '#/components/schemas/TaskReused' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '409':
+          description: The create key belongs to a different payload or a deleted task
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity, including an invalid createKey or a createKey combined with source/dispatchKey
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/context:
+    get:
+      summary: Get the task context
+      operationId: getTaskContext
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200':
+          description: Task context
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskContext' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/pending:
+    get:
+      summary: List pending tasks
+      operationId: listPendingTasks
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
+        - { name: X-Viewer-Time-Zone, in: header, schema: { type: string } }
+      responses:
+        '200':
+          description: Pending tasks or a degraded empty page
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskPendingPage' }
+                  - { $ref: '#/components/schemas/TaskDegradedPendingPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/pending-count:
+    get:
+      summary: Count pending tasks
+      operationId: getPendingTaskCount
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: X-Viewer-Time-Zone, in: header, schema: { type: string } }
+      responses:
+        '200':
+          description: Pending count, disabled badge or degraded count
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskPendingCount' }
+                  - { $ref: '#/components/schemas/TaskDisabledPendingCount' }
+                  - { $ref: '#/components/schemas/TaskDegradedPendingCount' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/people:
+    get:
+      summary: Search for people or resolve a set of identifiers
+      operationId: searchTaskPeople
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: ids, in: query, schema: { type: string, maxLength: 4096 } }
+        - { name: limit, in: query, schema: { type: integer, default: 20 } }
+      responses:
+        '200':
+          description: Empty search prompt, resolved people or search results
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskPeopleBlank' }
+                  - { $ref: '#/components/schemas/TaskPeopleResolved' }
+                  - { $ref: '#/components/schemas/TaskPeopleSearch' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '429':
+          description: Too many requests
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}:
+    get:
+      summary: Get a task
+      operationId: getTask
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Task details
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+    patch:
+      summary: Update a task
+      operationId: updateTask
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskPatch' }
+      responses:
+        '200':
+          description: Updated task version and reminder
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskPatchResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskVersionConflict' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+    delete:
+      summary: Delete a task
+      operationId: deleteTask
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Deleted task
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskDeleted' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/events:
+    get:
+      summary: List task activity
+      operationId: listTaskEvents
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 512 } }
+      responses:
+        '200':
+          description: A cursor-paginated page of task activity with no payload or entity identifiers
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskActivityPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Missing, deleted, cross-org or invisible task
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: INVALID_LIMIT or INVALID_CURSOR for malformed or repeated values, INVALID_OFFSET for offset alone, INVALID_CURSOR for cursor with offset; checked after task visibility
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/complete:
+    post:
+      summary: Complete a task
+      operationId: completeTask
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        description: For completion from My to-dos, send pending with the observed version and mode. This requires read and write access and an unfinished assignment for the caller. Omit pending for regular completion.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pending:
+                  type: object
+                  required: [version, completionMode]
+                  properties:
+                    version:
+                      type: integer
+                      minimum: 1
+                      maximum: 9007199254740991
+                    completionMode:
+                      type: string
+                      enum: ['all', 'any']
+      responses:
+        '200':
+          description: Task completion state and version. In all mode, done can be false after the caller succeeds while other assignments remain open.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskCompletionResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '409':
+          description: PENDING_CHANGED when the version, mode, open state or assignment has changed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: INVALID_PENDING for malformed conditions or ORG_MISSING for a session without an organization
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/reopen:
+    post:
+      summary: Reopen a task
+      operationId: reopenTask
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskReopen' }
+      responses:
+        '200':
+          description: Reopened task version
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskReopenResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/parent:
+    patch:
+      summary: Set or clear the parent of a task
+      operationId: updateTaskParent
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskParentPatch' }
+      responses:
+        '200':
+          description: Task parent and depth
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskParentResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/parent-candidates:
+    get:
+      summary: List possible parents for a task
+      operationId: listTaskParentCandidates
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Parent candidates
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskParentCandidates' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/people:
+    get:
+      summary: Get the people on a task
+      operationId: getTaskPeople
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Task participants by identifier
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskPeople' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/assignees:
+    post:
+      summary: Add an assignee to a task
+      operationId: addTaskAssignee
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskMemberInput' }
+      responses:
+        '200':
+          description: Task status, completion mode and assignees
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskMembership' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/assignees/{userId}:
+    delete:
+      summary: Remove an assignee from a task
+      operationId: removeTaskAssignee
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Task status, completion mode and assignees
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskMembership' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/completion-mode:
+    patch:
+      summary: Update the completion mode of a task
+      operationId: updateTaskCompletionMode
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskCompletionModePatch' }
+      responses:
+        '200':
+          description: Task status, completion mode and assignees
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskMembership' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/followers:
+    post:
+      summary: Add a follower to a task
+      operationId: addTaskFollower
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskMemberInput' }
+      responses:
+        '200':
+          description: Task followers
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskFollowers' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/followers/{userId}:
+    delete:
+      summary: Remove a follower from a task
+      operationId: removeTaskFollower
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Task followers
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskFollowers' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/leave:
+    post:
+      summary: Leave a task
+      operationId: leaveTask
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Task followers
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskFollowers' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/comments:
+    get:
+      summary: List comments on a task
+      operationId: listTaskComments
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 2147483647, default: 0 } }
+      responses:
+        '200':
+          description: Task comments
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskCommentPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+    post:
+      summary: Add a comment to a task
+      operationId: addTaskComment
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskCommentInput' }
+      responses:
+        '200':
+          description: Created comment
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskComment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/comments/{commentId}:
+    patch:
+      summary: Update a task comment
+      operationId: updateTaskComment
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: commentId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskCommentInput' }
+      responses:
+        '200':
+          description: Updated comment
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskComment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+    delete:
+      summary: Delete a task comment
+      operationId: deleteTaskComment
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: commentId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Deleted comment
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskComment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/task-settings:
+    get:
+      summary: Read task settings.
+      operationId: getTaskSettings
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200': &taskSettingsResponse
+          description: Current task settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': &taskSettingsForbidden
+          description: Forbidden
+          content:
+            application/json:
+              schema: &taskEnvelopeError
+                oneOf:
+                  - $ref: '#/components/schemas/ElearningError'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500': &taskSettingsFailure
+          description: Internal error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ElearningError'
+                  - $ref: '#/components/schemas/TaskError'
+    patch:
+      summary: Update task settings.
+      operationId: updateTaskSettings
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskSettingsPatch' }
+      responses:
+        '200': *taskSettingsResponse
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskSettingsForbidden
+        '422':
+          description: Invalid settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500': *taskSettingsFailure
+  /api/multitable/sheets/{sheetId}/records/{recordId}/tasks:
+    get:
+      summary: List tasks linked to a multitable record.
+      operationId: listMultitableRecordTasks
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: path, name: recordId, required: true, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { in: query, name: dispatchKey, schema: { type: string } }
+      responses:
+        '200':
+          description: Record tasks or a degraded empty page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskRecordPage' }
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskSettingsForbidden
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Invalid dispatch key
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '500':
+          description: Internal error
+          content:
+            application/json:
+              schema: *taskEnvelopeError

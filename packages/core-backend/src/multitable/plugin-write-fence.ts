@@ -37,15 +37,17 @@
  * Only fences RESOLVED here (by plugin-scope, for the calling plugin) are honoured by the core write path;
  * an unresolved object handed to the core API directly is refused, never ignored.
  *
- * A FENCE IS NEVER SILENTLY IGNORED (review round 6, S2). Only `createRecord` / `patchRecord` implement the
- * fence. Every other plugin-facing write surface — `deleteRecord`, the stock-preparation overview port, the
+ * A FENCE IS NEVER SILENTLY IGNORED (review round 6, S2). Generic create / patch and the stock-preparation
+ * row replacement implement the fence. Other endpoints — `deleteRecord`, the stock-preparation overview port, the
  * persist unit of work's create / patch — REFUSES an input that carries `writeFence` (501
  * PLUGIN_WRITE_FENCE_UNSUPPORTED, nothing written) instead of dropping it: a caller that asked for a fenced
  * write must never get an unfenced one. Fencing on those surfaces is a later slice, not this one.
  *
- * NOT BOUND HERE (defence in depth for the next slice): the host does not check that the fence's `scopeKey`
- * names the sheet being written; the plugin binds them (assertProjectWriteGuardScope / chunkWriteScope).
+ * Generic fenced writes bind their lease to a sheet in the plugin (assertProjectWriteGuardScope /
+ * chunkWriteScope). Stock-preparation row replacement also checks the scope on the host.
  */
+
+import { createHash } from 'node:crypto'
 
 export type PluginWriteFenceInput = {
   lock: string
@@ -155,6 +157,41 @@ export function refusePluginWriteFenceOnUnfencedSurface(input: unknown, surface:
   const fence = input && typeof input === 'object' ? (input as { writeFence?: unknown }).writeFence : undefined
   if (fence === undefined) return
   throw new PluginWriteFenceError(501, PLUGIN_WRITE_FENCE_CODES.UNSUPPORTED, 'this write surface does not implement the host write fence; nothing was written', { surface })
+}
+
+/**
+ * THE WRITE CONDITION (#6812 review P2). `records.patchRecord` alone may carry an opaque, host-minted `writeCondition`
+ * (integration/yida-issue-confirm-writeback-authority.ts) that the core write path re-decides inside its transaction,
+ * next to the fence. Only the plugins listed here may hand one on; the core refuses any value the host did not mint.
+ */
+export const PLUGIN_WRITE_CONDITION_PLUGINS: readonly string[] = Object.freeze(['plugin-integration-core'])
+
+/**
+ * plugin-scope's half for `patchRecord`: read `writeCondition` ONCE off the raw input; `undefined` → `undefined`; a
+ * plugin not listed above → PLUGIN_WRITE_FENCE_NOT_ALLOWED (nothing is written). The value is forwarded as is.
+ */
+export function readPluginWriteCondition(pluginName: string, input: unknown): unknown {
+  const condition = input && typeof input === 'object' ? (input as { writeCondition?: unknown }).writeCondition : undefined
+  if (condition === undefined) return undefined
+  if (!PLUGIN_WRITE_CONDITION_PLUGINS.includes(pluginName)) throw notAllowed('write_condition_not_allowed')
+  return condition
+}
+
+/** Every other write surface refuses a `writeCondition` (501), never drops it — the S2 rule for fences. */
+export function refusePluginWriteConditionOnSurface(input: unknown, surface: string): void {
+  const condition = input && typeof input === 'object' ? (input as { writeCondition?: unknown }).writeCondition : undefined
+  if (condition === undefined) return
+  throw new PluginWriteFenceError(501, PLUGIN_WRITE_FENCE_CODES.UNSUPPORTED, 'this write surface does not accept a write condition; nothing was written', { surface })
+}
+
+/** R-52 sheet scope, as used by the stock-preparation lease holder. */
+export function assertStockPreparationReplacementFence(sheetId: string, fence: unknown): void {
+  if (!fence || typeof fence !== 'object' || !resolvedFences.has(fence)) throw notAllowed('fence_unresolved')
+  const resolved = fence as ResolvedPluginWriteFence
+  const digest = createHash('sha256').update(JSON.stringify(['stock-prep/sheet-write/v2', sheetId])).digest('hex')
+  if (resolved.pluginName !== 'plugin-integration-core' || resolved.scopeKey !== `spw2:${digest}`) {
+    throw notAllowed('scope_mismatch')
+  }
 }
 
 /**

@@ -72,6 +72,7 @@ export interface UseYjsCellBindingOptions {
   recordId: Ref<string | null>
   /** Field being edited. When null, binding is inert. */
   fieldId: Ref<string | null>
+  canConnect?: () => boolean
   /** Connect-timeout override (tests). */
   connectTimeoutMs?: number
   /**
@@ -80,6 +81,8 @@ export interface UseYjsCellBindingOptions {
    * MUST continue with REST. `disabled` is emitted once if the flag is off.
    */
   onFallback?: (reason: 'timeout' | 'error' | 'disabled') => void
+  onInvalidChange?: () => void
+  hasInvalidInput?: () => boolean
 }
 
 export interface YjsCellBinding {
@@ -93,6 +96,11 @@ export interface YjsCellBinding {
   collaborators: Ref<YjsPresenceUser[]>
   /** Manually tear down the Yjs connection (e.g. on blur). */
   release: () => void
+  /**
+   * True once the server said the record is locked for this user. It stays true for this binding,
+   * also after it fell back: the input does not let the record be edited.
+   */
+  readOnly: Ref<boolean>
 }
 
 /**
@@ -104,6 +112,7 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
   const active = ref(false)
   const text = ref('')
   const collaborators = ref<YjsPresenceUser[]>([])
+  const readOnly = ref(false)
 
   if (!viteYjsCollabEnabled && !allowProcessEnvFlagFallback) {
     options.onFallback?.('disabled')
@@ -113,6 +122,7 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
       setText: () => { /* inactive: no-op, caller uses REST path */ },
       collaborators,
       release: () => { /* nothing to release */ },
+      readOnly,
     }
   }
 
@@ -125,6 +135,7 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
       setText: () => { /* inactive: no-op, caller uses REST path */ },
       collaborators,
       release: () => { /* nothing to release */ },
+      readOnly,
     }
   }
 
@@ -155,6 +166,7 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
   let stopErrorWatch: (() => void) | null = null
   let stopSyncedWatch: (() => void) | null = null
   let stopConnectedWatch: (() => void) | null = null
+  let stopReadOnlyWatch: (() => void) | null = null
 
   void loadYjsRuntime()
 
@@ -228,7 +240,7 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
         import('./useYjsTextField'),
       ])
       if (released) return
-      yjs = useYjsDocument(liveRecordId, { registerUnmount: false })
+      yjs = useYjsDocument(liveRecordId, { ...options, registerUnmount: false })
       useYjsTextFieldRuntime = useYjsTextField
 
       // Presence → per-field collaborators. `getFieldCollaborators` already
@@ -273,6 +285,14 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
             active.value = false
           }
         },
+      )
+
+      // The server said the record is locked for this user: remembered here, whatever happens
+      // to the connection afterwards.
+      stopReadOnlyWatch = watch(
+        () => yjs!.readOnly?.value === true,
+        (isReadOnly) => { if (isReadOnly) readOnly.value = true },
+        { immediate: true, flush: 'sync' },
       )
 
       // Mid-session disconnect → fall back so the caller goes back to REST.
@@ -338,6 +358,8 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
   )
 
   function setText(next: string) {
+    // A record that is locked for this user is not edited through this binding.
+    if (readOnly.value) return
     if (!active.value) return
     yjsTextApi?.setText(next)
   }
@@ -368,6 +390,7 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
     if (stopPresenceWatch) try { stopPresenceWatch() } catch { /* ignore */ }
     if (stopErrorWatch) try { stopErrorWatch() } catch { /* ignore */ }
     if (stopSyncedWatch) try { stopSyncedWatch() } catch { /* ignore */ }
+    if (stopReadOnlyWatch) try { stopReadOnlyWatch() } catch { /* ignore */ }
     if (stopConnectedWatch) try { stopConnectedWatch() } catch { /* ignore */ }
     try { stopInputsWatch() } catch { /* ignore */ }
     try { yjs?.dispose() } catch { /* ignore */ }
@@ -381,5 +404,6 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
     setText,
     collaborators,
     release,
+    readOnly,
   }
 }

@@ -90,6 +90,10 @@ const CENSUS: Readonly<Record<string, CensusEntry>> = {
   ['packages/core-backend/src/integration/yida-owner-runtime.ts :: encrypt']: { count: 1, stores: ['integration_yida_send_approvals'] },
   ['packages/core-backend/src/integration/yida-send-approval-service.ts :: encrypt']: { count: 1, stores: ['integration_yida_send_approvals'] },
   ['plugins/plugin-integration-core/lib/yida-credential-material-store.cjs :: encrypt']: { count: 1, stores: ['integration_yida_credential_materials'] },
+  // #7066: one named application connection seals its four values once, in an `enc:` envelope bound to the row.
+  ['packages/core-backend/src/integration/yida-saved-connection-runtime.ts :: encrypt']: { count: 1, stores: ['integration_yida_saved_connections'] },
+  // #7066 refresh-and-continue: one setup draft seals its credential-free inputs once, in an `enc:` envelope bound to the row.
+  ['packages/core-backend/src/integration/yida-setup-draft-runtime.ts :: encrypt']: { count: 1, stores: ['integration_yida_setup_drafts'] },
   ['plugins/plugin-integration-core/lib/yida-draft-plan-store.mjs :: encrypt']: { count: 1, stores: ['integration_yida_draft_targets', 'integration_yida_draft_operations'] },
   ['plugins/plugin-integration-core/lib/yida-approved-target-store.mjs :: encrypt']: { count: 1, stores: ['integration_yida_approved_target'] },
   // attendance_integrations.config.appSecret — the plugin's own copy of the `enc:` format
@@ -101,6 +105,8 @@ const CENSUS: Readonly<Record<string, CensusEntry>> = {
   // system_configs.value of is_encrypted rows — ConfigService SecretManager (rotateKey re-seal + its cipher)
   [`${CS}/services/ConfigService.ts :: encrypt`]: { count: 1, stores: ['system_configs'] },
   [`${CS}/services/ConfigService.ts :: createCipheriv`]: { count: 1, stores: ['system_configs'] },
+  // Organization model settings use the same encrypted system_configs.value rows.
+  [`${CS}/services/qian-model-vault.ts :: encryptStoredSecretValue`]: { count: 1, stores: ['system_configs'] },
   // one-off backfill scripts over stores already in the catalog
   [`${SCRIPTS}/encrypt-dingtalk-destination-secrets.ts :: normalizeStoredSecretValue`]: { count: 2, stores: ['dingtalk_group_destinations'] },
   [`${SCRIPTS}/encrypt-dingtalk-integration-secrets.ts :: normalizeStoredSecretValue`]: { count: 1, stores: ['directory_integrations', 'attendance_integrations'] },

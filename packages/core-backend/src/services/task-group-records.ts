@@ -49,7 +49,7 @@ import type { TaskListAction } from '../tasks/task-lists'
 import type { TaskPageParams } from '../tasks/task-pagination'
 import { isPrintableId } from './task-create'
 import { newTaskEventId, newTaskGroupId } from './task-ids-runtime'
-import { assertListAction, bodyField, loadMemberList, writeListEvent } from './task-list-records'
+import { assertListAction, bodyField, loadMemberList, readListPage, writeListEvent, type TaskListPageInput } from './task-list-records'
 import { fail, parseTaskPage, plainDb, withOrgStructure, type Db } from './task-records'
 
 /** One placement: the task's group and its dense index among the group's visible rows. */
@@ -65,11 +65,11 @@ export interface TaskGroupDeletedJson {
   reassignedTo: string
 }
 
-type Container =
+export type Container =
   | { scope: 'list'; orgId: string; listId: string }
   | { scope: 'user'; orgId: string; userId: string }
 
-interface GroupRow {
+export interface GroupRow {
   id: string
   name: string
   position: number
@@ -81,7 +81,7 @@ interface GroupRow {
 type InstantSource = { from: 'clock' } | { from: 'group'; groupId: string }
 
 /** The container's groups (`task_groups.org_id` through the builder's single org clause). */
-function groupCondition(container: Container): TaskListCondition {
+export function groupCondition(container: Container): TaskListCondition {
   return container.scope === 'list'
     ? buildTaskListGroupScopeCondition({ listIdParam: container.listId, orgParam: container.orgId })
     : buildTaskUserGroupScopeCondition({ userParam: container.userId, orgParam: container.orgId })
@@ -95,13 +95,13 @@ function visibleCondition(container: Container): TaskScopeCondition {
     : buildTaskScopeCondition({ view: 'assigned', actorParam: container.userId, orgParam: container.orgId })
 }
 
-function userContainer(input: { orgId: string; actorId: string }): Container {
+export function userContainer(input: { orgId: string; actorId: string }): Container {
   return { scope: 'user', orgId: input.orgId, userId: input.actorId }
 }
 
 /** A list container for a caller holding `action` on the list: the list by id and org, the caller's
  * member row, then the ability; each failure is the 404 of a missing list. */
-async function listContainer(
+export async function listContainer(
   db: Db,
   input: { orgId: string; actorId: string; listId: string },
   action: TaskListAction,
@@ -111,7 +111,7 @@ async function listContainer(
   return { scope: 'list', orgId: input.orgId, listId: input.listId }
 }
 
-function toGroupView(scope: TaskGroupScope, row: GroupRow): TaskGroupView {
+export function toGroupView(scope: TaskGroupScope, row: GroupRow): TaskGroupView {
   return { id: row.id, scope, name: row.name, position: row.position, isDefault: row.isDefault }
 }
 
@@ -120,7 +120,7 @@ function toGroupRow(row: Record<string, unknown>): GroupRow {
 }
 
 /** Every group of the container, in page order, read on `db` (after the lock on writes). */
-async function loadGroups(db: Db, container: Container): Promise<GroupRow[]> {
+export async function loadGroups(db: Db, container: Container): Promise<GroupRow[]> {
   const cond = groupCondition(container)
   const result = await db.query(
     `SELECT task_groups.id, task_groups.name, task_groups.position, task_groups.is_default
@@ -182,23 +182,19 @@ async function insertGroup(
  * ([own-33] [own-42] [own-43]): the list is resolved for a member first (404), then the page is
  * parsed (422); no org claim is 404 at the route. [own-51] by position, then id in byte order.
  */
-export async function listTaskListGroups(input: {
-  orgId: string
-  actorId: string
-  listId: string
-  query: { limit?: unknown; offset?: unknown }
-}): Promise<{ items: TaskGroupView[]; total: number }> {
-  const container = await listContainer(plainDb, input, 'view')
-  const page = parseTaskPage({ limit: input.query.limit, offset: input.query.offset })
-  const cond = groupCondition(container)
-  const n = cond.params.length + 1
-  const rows = await plainDb.query(
-    `SELECT task_groups.id, task_groups.name, task_groups.position, task_groups.is_default
-       FROM task_groups WHERE ${cond.sql} ORDER BY ${TASK_GROUP_PAGE_SORT_KEY} LIMIT $${n} OFFSET $${n + 1}`,
-    [...cond.params, page.limit, page.offset],
-  )
-  const counted = await plainDb.query(`SELECT count(*)::text AS n FROM task_groups WHERE ${cond.sql}`, cond.params)
-  return { items: rows.rows.map((row) => toGroupView('list', toGroupRow(row))), total: Number(counted.rows[0]?.n ?? 0) }
+export async function listTaskListGroups(input: TaskListPageInput): Promise<{ items: TaskGroupView[]; total: number }> {
+  return readListPage('task-list.groups', input, async (db, page) => {
+    const container: Container = { scope: 'list', orgId: input.orgId, listId: input.listId }
+    const cond = groupCondition(container)
+    const n = cond.params.length + 1
+    const rows = await db.query(
+      `SELECT task_groups.id, task_groups.name, task_groups.position, task_groups.is_default
+         FROM task_groups WHERE ${cond.sql} ORDER BY ${TASK_GROUP_PAGE_SORT_KEY} LIMIT $${n} OFFSET $${n + 1}`,
+      [...cond.params, page.limit, page.offset],
+    )
+    const counted = await db.query(`SELECT count(*)::text AS n FROM task_groups WHERE ${cond.sql}`, cond.params)
+    return { items: rows.rows.map((row) => toGroupView('list', toGroupRow(row))), total: Number(counted.rows[0]?.n ?? 0) }
+  })
 }
 
 /**
@@ -409,7 +405,7 @@ export async function deleteUserTaskGroup(input: { orgId: string; actorId: strin
  * among its group's visible rows (stored position, then task id in byte order), numbered before
  * the page is cut; `total` counts the visible placements only.
  */
-async function readPlacements(container: Container, page: TaskPageParams): Promise<{ items: TaskGroupPlacementJson[]; total: number }> {
+async function readPlacements(db: Db, container: Container, page: TaskPageParams): Promise<{ items: TaskGroupPlacementJson[]; total: number }> {
   const groups = groupCondition(container)
   const visible = visibleCondition(container)
   const from = `FROM task_group_items
@@ -417,7 +413,7 @@ async function readPlacements(container: Container, page: TaskPageParams): Promi
        JOIN tasks ON tasks.id = task_group_items.task_id
       WHERE ${groups.sql} AND ${visible.sql}`
   const n = groups.params.length + 1
-  const rows = await plainDb.query(
+  const rows = await db.query(
     `SELECT placement.group_id, placement.task_id, placement.position FROM (
        SELECT task_group_items.group_id, task_group_items.task_id,
               (row_number() OVER (PARTITION BY task_group_items.group_id ORDER BY ${TASK_GROUP_ITEM_ORDER_KEY}) - 1)::int AS position
@@ -426,7 +422,7 @@ async function readPlacements(container: Container, page: TaskPageParams): Promi
      ORDER BY ${TASK_GROUP_PLACEMENT_PAGE_SORT_KEY} LIMIT $${n} OFFSET $${n + 1}`,
     [...groups.params, page.limit, page.offset],
   )
-  const counted = await plainDb.query(`SELECT count(*)::text AS n ${from}`, groups.params)
+  const counted = await db.query(`SELECT count(*)::text AS n ${from}`, groups.params)
   return {
     items: rows.rows.map((row) => ({ groupId: String(row.group_id), taskId: String(row.task_id), position: Number(row.position) })),
     total: Number(counted.rows[0]?.n ?? 0),
@@ -438,15 +434,11 @@ async function readPlacements(container: Container, page: TaskPageParams): Promi
  * member first (404), then the page is parsed (422); no org claim is 404 at the route. [own-51] by
  * group id in byte order, then the dense index.
  */
-export async function listTaskListGroupItems(input: {
-  orgId: string
-  actorId: string
-  listId: string
-  query: { limit?: unknown; offset?: unknown }
-}): Promise<{ items: TaskGroupPlacementJson[]; total: number }> {
-  const container = await listContainer(plainDb, input, 'view')
-  const page = parseTaskPage({ limit: input.query.limit, offset: input.query.offset })
-  return readPlacements(container, page)
+export async function listTaskListGroupItems(input: TaskListPageInput): Promise<{ items: TaskGroupPlacementJson[]; total: number }> {
+  return readListPage('task-list.placements', input, async (db, page) => {
+    const container: Container = { scope: 'list', orgId: input.orgId, listId: input.listId }
+    return readPlacements(db, container, page)
+  })
 }
 
 /** `GET /api/task-groups/items`: the caller's personal placements of the live tasks still on their
@@ -457,7 +449,7 @@ export async function listUserTaskGroupItems(input: {
   query: { limit?: unknown; offset?: unknown }
 }): Promise<{ items: TaskGroupPlacementJson[]; total: number }> {
   const page = parseTaskPage({ limit: input.query.limit, offset: input.query.offset })
-  return readPlacements(userContainer(input), page)
+  return readPlacements(plainDb, userContainer(input), page)
 }
 
 /** 404 unless `taskId` is in the container's visible set (a live item of the list, or a live task

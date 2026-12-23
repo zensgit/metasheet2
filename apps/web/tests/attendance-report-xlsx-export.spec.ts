@@ -35,6 +35,20 @@ describe('csvTextToXlsxArrayBuffer', () => {
     expect(rows[1]['姓名']).toBe('李,四')
   })
 
+  it('keeps offset text as strings identical to the CSV cells', async () => {
+    const values = ['+00:00', '-05:00', '+07:00 · 曼谷', '-04:00→-05:00 · 纽约', '2026-12-14T09:00:00+07:00']
+    const csv = 'offset_a,offset_b,place,shift,clock\n' + values.join(',') + '\n'
+    const buf = await csvTextToXlsxArrayBuffer(csv)
+    const XLSX = await import('xlsx')
+    const wb = XLSX.read(new Uint8Array(buf), { type: 'array' })
+    const sheet = wb.Sheets[wb.SheetNames[0]]
+    values.forEach((value, index) => {
+      const cell = sheet[String.fromCharCode(65 + index) + '2']
+      expect(typeof cell.v).toBe('string')
+      expect(cell.v).toBe(value)
+    })
+  })
+
   it('exposes the OOXML spreadsheet MIME', () => {
     expect(REPORT_XLSX_MIME).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
   })

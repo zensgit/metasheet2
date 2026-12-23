@@ -142,6 +142,7 @@ const path = require('node:path')
 const {
   PLM_STOCK_PREPARATION_BOM_READ_PLAN,
   normalizeStockPreparationBomReadPlan,
+  relationshipIdentity,
 } = require('./stock-preparation-bom-expansion.cjs')
 const {
   LABEL_HINT_VOCABULARY,
@@ -356,6 +357,7 @@ const SOURCE_PREFLIGHT_BLOCKER_CODES = Object.freeze({
   ENTRY_TABLE_MISSING: 'entry_table_missing',
   NO_PROJECT_NUMBERS: 'no_project_numbers',
   NO_BOM_ROWS: 'no_bom_rows',
+  BOM_POSITION_IDENTITIES_UNVERIFIED: 'bom_position_identities_unverified',
   NO_BOM_BRIDGE: 'no_bom_bridge',
   // Two populated BOM stores whose signals point different ways — measured for real: volume favours
   // DesignBom (2570 rows) while shape and the preset's own authority favour BomDetails (1319 rows,
@@ -410,6 +412,7 @@ const SOURCE_PREFLIGHT_BLOCKER_CODE_ORDER = Object.freeze([
   SOURCE_PREFLIGHT_BLOCKER_CODES.ENTRY_TABLE_MISSING,
   SOURCE_PREFLIGHT_BLOCKER_CODES.NO_PROJECT_NUMBERS,
   SOURCE_PREFLIGHT_BLOCKER_CODES.NO_BOM_ROWS,
+  SOURCE_PREFLIGHT_BLOCKER_CODES.BOM_POSITION_IDENTITIES_UNVERIFIED,
   SOURCE_PREFLIGHT_BLOCKER_CODES.NO_BOM_BRIDGE,
   // Ranked ABOVE every bridge question: "which store holds the production BOM" is the more basic
   // fact, and no answer about how a project reaches its lines means anything until it is settled.
@@ -1420,6 +1423,29 @@ async function runStockPreparationSourcePreflight(input = {}) {
     hasBomRows: bomHead.rowsObserved > 0 && bomDetail.rowsObserved > 0,
   }
 
+  if (plan.bomDetail.relationshipIdField) {
+    const sample = rowsOf('bomDetail')
+    const seenIds = new Set()
+    const seenConfigs = new Set()
+    let incompleteRows = 0
+    let repeatedRows = 0
+    for (const row of sample) {
+      const relation = relationshipIdentity(row, plan.bomDetail)
+      const parent = readCell(row, plan.bomDetail.bomParentField)
+      if (!relation || !isNonEmptyValue(parent)) {
+        incompleteRows++
+        continue
+      }
+      const id = JSON.stringify([String(parent), relation.id])
+      const config = JSON.stringify([String(parent), relation.config])
+      if (seenIds.has(id) || seenConfigs.has(config)) repeatedRows++
+      seenIds.add(id)
+      seenConfigs.add(config)
+    }
+    // These counts describe only the bounded sample. The formal pull checks every expanded position.
+    bomData.positionSample = { examined: sample.length, incompleteRows, repeatedRows }
+  }
+
   // ---- CHECK 3a: preset match, BY TABLE SIGNATURE ----------------------------
   // Identity comes from the tables the source actually answered for — never from a customer name, a
   // hostname, or an operator's assertion. `selectVendorPreset` is fail-closed on ambiguity by design.
@@ -1734,6 +1760,10 @@ async function runStockPreparationSourcePreflight(input = {}) {
   const warnings = []
   const B = SOURCE_PREFLIGHT_BLOCKER_CODES
   const W = SOURCE_PREFLIGHT_WARNING_CODES
+  const positionSample = bomData.positionSample
+  if (reachability.reachable && positionSample && (!positionSample.examined || positionSample.incompleteRows || positionSample.repeatedRows)) {
+    blockers.push({ code: B.BOM_POSITION_IDENTITIES_UNVERIFIED, detail: positionSample })
+  }
 
   // JUDGED OUTSIDE the reachability branch, deliberately. "Only the person who bound this
   // connection can pull through it" is true of a source that answered every probe perfectly, and a

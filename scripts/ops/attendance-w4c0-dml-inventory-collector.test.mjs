@@ -112,7 +112,7 @@ test('fixed-schedule shared config handler preserves seven downstream assignment
   const source = fs.readFileSync(path.join(rootDir, relPath), 'utf8')
   const handlerDeclaration = '    async function saveAttendanceGroupFixedScheduleConfig(req, res) {'
   const handlerStart = source.indexOf(handlerDeclaration)
-  const payrollStart = source.indexOf('    const handlePayrollCycleSummaryExport = async (req, res) => {')
+  const payrollStart = source.indexOf('    const handlePayrollCycleSummaryExport = async (req, res, orgId) => {')
   const handlerEnd = source.indexOf('\n    }\n', handlerStart) + '\n    }'.length
   assert.ok(handlerStart >= 0 && handlerEnd > handlerStart && payrollStart > handlerEnd)
   const raw = scanFileForDmlSites(relPath, source)
@@ -1242,6 +1242,23 @@ test('P12-P14/P17-P19/P22/P26-P28 remain visible and explicitly canonicalized by
   }
   for (const id of concreteDebtIds) {
     assert.ok((claimsByEntryId.get(id) || []).length > 0, `${id} must expose its canonical writers`)
+  }
+
+  const birthWrites = claimsByEntryId.get('P28')
+  assert.deepEqual(
+    birthWrites.map(({ relPath, enclosingSymbol, table, verb }) => [relPath, enclosingSymbol, table, verb]),
+    [['packages/core-backend/src/admin/admin-user-birth-command.ts', 'createAdminUserBirthCommand', 'attendance_shift_assignments', 'insert']],
+    'P28 must claim precisely the single-user birth command default shift insert',
+  )
+  for (const change of [
+    { relPath: 'packages/core-backend/src/routes/admin-users.ts', enclosingSymbol: 'body' },
+    { relPath: 'packages/core-backend/src/admin/admin-user-batch-birth-command.ts' },
+    { enclosingSymbol: 'otherWriter' },
+    { table: 'attendance_rotation_assignments' },
+    { verb: 'update' },
+  ]) {
+    const other = { ...birthWrites[0], ...change }
+    assert.deepEqual(classifyTrackedSites([other]).unclaimed, [other])
   }
 
   const pluginSource = fs.readFileSync(path.join(rootDir, 'plugins/plugin-attendance/index.cjs'), 'utf8')

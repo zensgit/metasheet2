@@ -606,6 +606,279 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     expect(records.rows).toHaveLength(0)
   })
 
+  // An import whose work dates span more than ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS (default 366)
+  // skips the batch prefetch. Each row must then resolve its own work context: the published shift,
+  // the holiday and the multi-segment guard all still apply, exactly as for a smaller import.
+  it('fails closed for a forced multi-segment shift when the import span exceeds the prefetch cap', async () => {
+    expect(process.env.ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS ?? '').toBe('')
+    const orgId = randomUUID()
+    const userId = randomUUID()
+    const adminId = randomUUID()
+    const workDate = '2020-01-06'
+    const farDate = '2021-01-11' // span 372 days > default cap 366: the batch prefetch is skipped
+    await seedActiveIdentity(adminId, orgId)
+    await seedActiveIdentity(userId, orgId)
+    const token = await mintToken(adminId, orgId)
+    const created = await createShiftViaApi(token, orgId, {
+      name: 'Historic Split Over Cap',
+      timezone: 'UTC',
+      workStartTime: '08:00',
+      workEndTime: '17:00',
+    })
+    expect(created.status, created.raw).toBe(201)
+    const shiftId = created.body.data.id as string
+    await seedPublishedAssignment(orgId, userId, shiftId, workDate)
+    await pool.query(
+      `UPDATE attendance_shift_segments
+          SET end_time = '12:00'
+        WHERE org_id = $1 AND shift_id = $2 AND segment_index = 0`,
+      [orgId, shiftId],
+    )
+    await injectSecondSegment(orgId, shiftId)
+    expect(await segmentCount(shiftId)).toBe(2)
+
+    const imported = await postJson('/api/attendance/import', token, orgId, {
+      userId,
+      mode: 'override',
+      rows: [
+        { workDate, fields: { firstInAt: `${workDate}T08:00:00Z`, lastOutAt: `${workDate}T17:00:00Z` } },
+        { workDate: farDate, fields: { firstInAt: `${farDate}T09:00:00Z`, lastOutAt: `${farDate}T18:00:00Z` } },
+      ],
+    })
+    expect(imported.status, imported.raw).toBe(422)
+    expect(codeOf(imported)).toBe(GUARD_CODE)
+    expect(messageOf(imported)).toContain('attendance calculation')
+
+    const records = await pool.query(
+      'SELECT work_date FROM attendance_records WHERE org_id = $1 AND user_id = $2',
+      [orgId, userId],
+    )
+    expect(records.rows).toHaveLength(0)
+  })
+
+  it('applies the holiday and the published shift when the import span exceeds the prefetch cap', async () => {
+    expect(process.env.ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS ?? '').toBe('')
+    const orgId = randomUUID()
+    const userId = randomUUID()
+    const adminId = randomUUID()
+    const holidayDate = '2020-01-06'
+    const shiftDate = '2021-01-11' // span 372 days > default cap 366: the batch prefetch is skipped
+    await seedActiveIdentity(adminId, orgId)
+    await seedActiveIdentity(userId, orgId)
+    const token = await mintToken(adminId, orgId)
+    const created = await createShiftViaApi(token, orgId, {
+      name: 'Late Day Over Cap',
+      timezone: 'UTC',
+      workStartTime: '13:00',
+      workEndTime: '22:00',
+    })
+    expect(created.status, created.raw).toBe(201)
+    // Also seeds the org's 09:00-18:00 every-day default rule.
+    await seedPublishedAssignment(orgId, userId, created.body.data.id as string, shiftDate)
+    await pool.query(
+      `INSERT INTO attendance_holidays (id, org_id, holiday_date, name, is_working_day, origin)
+       VALUES ($1, $2, $3, 'W3 import cap rest day', false, 'manual')`,
+      [randomUUID(), orgId, holidayDate],
+    )
+
+    const imported = await postJson('/api/attendance/import', token, orgId, {
+      userId,
+      mode: 'override',
+      rows: [
+        { workDate: holidayDate, fields: { firstInAt: `${holidayDate}T09:00:00Z`, lastOutAt: `${holidayDate}T18:00:00Z` } },
+        { workDate: shiftDate, fields: { firstInAt: `${shiftDate}T13:00:00Z`, lastOutAt: `${shiftDate}T22:00:00Z` } },
+      ],
+    })
+    expect(imported.status, imported.raw).toBe(200)
+
+    const records = await pool.query(
+      `SELECT work_date::text AS work_date, is_workday, late_minutes, status
+         FROM attendance_records
+        WHERE org_id = $1 AND user_id = $2
+        ORDER BY work_date`,
+      [orgId, userId],
+    )
+    expect(records.rows).toHaveLength(2)
+    // The rest-day holiday: not a working day, whatever the default rule's working days say.
+    expect(records.rows[0]).toMatchObject({ work_date: holidayDate, is_workday: false })
+    expect(['off', 'adjusted']).toContain(records.rows[0].status)
+    // The published 13:00-22:00 shift, not the 09:00 default rule: a 13:00 check-in is on time.
+    expect(records.rows[1]).toMatchObject({ work_date: shiftDate, is_workday: true, late_minutes: 0, status: 'normal' })
+  })
+
+  it('selects the same shift for a row whether or not its import exceeds the prefetch cap', async () => {
+    expect(process.env.ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS ?? '').toBe('')
+    const orgId = randomUUID()
+    const adminId = randomUUID()
+    const withinCapUserId = randomUUID()
+    const overCapUserId = randomUUID()
+    const workDate = '2020-01-06'
+    const farDate = '2021-01-11' // span 372 days > default cap 366: the batch prefetch is skipped
+    await seedActiveIdentity(adminId, orgId)
+    const token = await mintToken(adminId, orgId)
+    const regular = await createShiftViaApi(token, orgId, {
+      name: 'Parity Regular', timezone: 'UTC', workStartTime: '06:00', workEndTime: '10:00',
+    })
+    expect(regular.status, regular.raw).toBe(201)
+    const temporary = await createShiftViaApi(token, orgId, {
+      name: 'Parity Temporary', timezone: 'UTC', workStartTime: '18:00', workEndTime: '23:00',
+    })
+    expect(temporary.status, temporary.raw).toBe(201)
+    // Same schedule for both users: an older same-day temporary shift in slot 1 and a newer regular
+    // shift in slot 0. The org default rule (09:00-18:00) differs from both shifts, and the first punch
+    // falls inside the regular window only, so work-date attribution is not ambiguous.
+    for (const userId of [withinCapUserId, overCapUserId]) {
+      await seedActiveIdentity(userId, orgId)
+      await seedDefaultRule(orgId)
+      await pool.query(
+        `INSERT INTO attendance_shift_assignments
+         (id, org_id, user_id, shift_id, slot_index, start_date, end_date, is_active, publish_status,
+          assignment_kind, temporary_mode, temporary_replaces_kind, temporary_replaces_assignment_id,
+          temporary_reason, temporary_created_by, temporary_created_at, created_at)
+         VALUES ($1, $2, $3, $4, 1, $5, $5, true, 'published',
+          'temporary', 'replace', 'rule', NULL, 'W3 import cap parity', $6, now(), now() - interval '1 hour')`,
+        [randomUUID(), orgId, userId, temporary.body.data.id, workDate, adminId],
+      )
+      await pool.query(
+        `INSERT INTO attendance_shift_assignments
+         (id, org_id, user_id, shift_id, slot_index, start_date, end_date, is_active, publish_status, assignment_kind)
+         VALUES ($1, $2, $3, $4, 0, $5, $5, true, 'published', 'regular')`,
+        [randomUUID(), orgId, userId, regular.body.data.id, workDate],
+      )
+    }
+    const fields = (date: string) => ({ firstInAt: `${date}T06:30:00Z`, lastOutAt: `${date}T10:00:00Z` })
+
+    const withinCap = await postJson('/api/attendance/import', token, orgId, {
+      userId: withinCapUserId,
+      mode: 'override',
+      rows: [{ workDate, fields: fields(workDate) }],
+    })
+    expect(withinCap.status, withinCap.raw).toBe(200)
+    const overCap = await postJson('/api/attendance/import', token, orgId, {
+      userId: overCapUserId,
+      mode: 'override',
+      rows: [{ workDate, fields: fields(workDate) }, { workDate: farDate, fields: fields(farDate) }],
+    })
+    expect(overCap.status, overCap.raw).toBe(200)
+
+    const recordFor = async (userId: string) => {
+      const result = await pool.query(
+        `SELECT is_workday, late_minutes, early_leave_minutes, work_minutes, status
+           FROM attendance_records
+          WHERE org_id = $1 AND user_id = $2 AND work_date = $3`,
+        [orgId, userId, workDate],
+      )
+      expect(result.rows).toHaveLength(1)
+      return result.rows[0]
+    }
+    const withinCapRecord = await recordFor(withinCapUserId)
+    // Anchor: within the caps the row is measured against the regular 06:00-10:00 shift, not the
+    // 09:00-18:00 default rule or the 18:00-23:00 temporary shift (either would mean early leave).
+    expect(withinCapRecord).toMatchObject({ is_workday: true, early_leave_minutes: 0 })
+    expect(await recordFor(overCapUserId)).toEqual(withinCapRecord)
+  })
+
+  // Import preview and the per-row resolver ignore a rotation assignment whose rule belongs to another
+  // org. The import commit prefetch must ignore it too, within the caps and past them, so the stored
+  // record matches the preview. No API writer accepts a cross-org rule, so the rows are seeded by SQL.
+  // With sameOrgControl the same seed uses a same-org rule, which both sides must apply: this keeps the
+  // seed from silently going inert.
+  async function expectPreviewAndCommitIgnoreCrossOrgRotationRule(extraDates: string[], sameOrgControl = false): Promise<void> {
+    expect(process.env.ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS ?? '').toBe('')
+    const orgId = randomUUID()
+    const foreignOrgId = randomUUID()
+    const userId = randomUUID()
+    const adminId = randomUUID()
+    const workDate = '2020-01-06' // a Monday
+    await seedActiveIdentity(adminId, orgId)
+    await seedActiveIdentity(userId, orgId)
+    // The org's default rule: 09:00-18:00 UTC, every day.
+    await seedDefaultRule(orgId)
+    const token = await mintToken(adminId, orgId)
+    const created = await createShiftViaApi(token, orgId, {
+      name: 'Cross-org rotation late day',
+      timezone: 'UTC',
+      workStartTime: '13:00',
+      workEndTime: '22:00',
+    })
+    expect(created.status, created.raw).toBe(201)
+    const shiftId = created.body.data.id as string
+    const foreignRuleId = randomUUID()
+    await pool.query(
+      `INSERT INTO attendance_rotation_rules (id, org_id, name, timezone, shift_sequence, is_active)
+       VALUES ($1, $2, 'Foreign org rotation', 'UTC', $3::jsonb, true)`,
+      [foreignRuleId, sameOrgControl ? orgId : foreignOrgId, JSON.stringify([shiftId])],
+    )
+    await pool.query(
+      `INSERT INTO attendance_rotation_assignments
+       (id, org_id, user_id, rotation_rule_id, start_date, end_date, is_active, publish_status)
+       VALUES ($1, $2, $3, $4, $5, $5, true, 'published')`,
+      [randomUUID(), orgId, userId, foreignRuleId, workDate],
+    )
+
+    const payload = {
+      userId,
+      mode: 'override',
+      rows: [
+        { workDate, fields: { firstInAt: `${workDate}T13:00:00Z`, lastOutAt: `${workDate}T22:00:00Z` } },
+        ...extraDates.map((date) => ({
+          workDate: date,
+          fields: { firstInAt: `${date}T09:00:00Z`, lastOutAt: `${date}T18:00:00Z` },
+        })),
+      ],
+    }
+
+    const preview = await postJson('/api/attendance/import/preview', token, orgId, payload)
+    expect(preview.status, preview.raw).toBe(200)
+    const previewItem = (preview.body?.data?.items ?? []).find((item: any) => item.workDate === workDate)
+    expect(previewItem, preview.raw).toBeTruthy()
+    expect(previewItem.isWorkday).toBe(true)
+    if (sameOrgControl) {
+      // Control: a same-org rule's 13:00 shift applies, so the 13:00 arrival is on time.
+      expect(previewItem.lateMinutes).toBe(0)
+    } else {
+      // Anchor: preview measures the row against the 09:00 default rule, not the foreign rule's 13:00 shift.
+      expect(previewItem.lateMinutes).toBeGreaterThan(60)
+    }
+
+    const imported = await postJson('/api/attendance/import', token, orgId, payload)
+    expect(imported.status, imported.raw).toBe(200)
+    const records = await pool.query(
+      `SELECT is_workday, late_minutes, early_leave_minutes, status
+         FROM attendance_records
+        WHERE org_id = $1 AND user_id = $2 AND work_date = $3`,
+      [orgId, userId, workDate],
+    )
+    expect(records.rows).toHaveLength(1)
+    expect(records.rows[0]).toEqual({
+      is_workday: previewItem.isWorkday,
+      late_minutes: previewItem.lateMinutes,
+      early_leave_minutes: previewItem.earlyLeaveMinutes,
+      status: previewItem.status,
+    })
+    if (sameOrgControl) expect(records.rows[0].late_minutes).toBe(0)
+    else expect(records.rows[0].late_minutes).toBeGreaterThan(60)
+  }
+
+  it('import commit ignores a rotation assignment without a same-org rotation rule, as preview does (within the prefetch caps)', async () => {
+    await expectPreviewAndCommitIgnoreCrossOrgRotationRule([])
+  })
+
+  it('import commit ignores a rotation assignment without a same-org rotation rule, as preview does (past the prefetch caps)', async () => {
+    // span 372 days > default cap 366: the batch prefetch is skipped and each row loads its own maps
+    await expectPreviewAndCommitIgnoreCrossOrgRotationRule(['2021-01-11'])
+  })
+
+  it('import commit and preview both apply a same-org rotation rule (control for the same-org rotation rule pin)', async () => {
+    await expectPreviewAndCommitIgnoreCrossOrgRotationRule([], true)
+  })
+
+  it('import commit and preview both apply a same-org rotation rule past the prefetch caps', async () => {
+    // Pins rotation loading on the per-row path: without it the past-cap cross-org case cannot tell
+    // "the same-org filter works" from "no rotation was loaded".
+    await expectPreviewAndCommitIgnoreCrossOrgRotationRule(['2021-01-11'], true)
+  })
+
   it('fails closed before a punch can calculate a forced multi-segment shift with the legacy envelope', async () => {
     const orgId = org('runtime-punch-guard')
     const userId = `${orgId}-worker`
@@ -1000,7 +1273,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     const assignmentA = await seedPublishedAssignment(orgId, `${orgId}-a`, multiId, '2049-06-14')
     const assignmentB = await seedPublishedAssignment(orgId, `${orgId}-b`, singleId, '2049-06-15')
 
-    const create = await postJson('/api/attendance/shift-swap-requests', token, orgId, {
+    // The requester files their own swap. Filing it for them needs an operation id, which this
+    // organization's requests cannot carry.
+    const create = await postJson('/api/attendance/shift-swap-requests', await mintToken(`${orgId}-a`, orgId), orgId, {
       requesterAssignmentId: assignmentA,
       counterpartyAssignmentId: assignmentB,
     })
@@ -1021,7 +1296,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     // target), which is orgId-scoped here via the x-org-id selector — seed it explicitly.
     await seedActiveIdentity(`${orgId}-worker`, orgId)
 
-    const create = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+    // The worker files their own dispatch: this organization refuses a dispatch filed for another
+    // employee.
+    const create = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
       userId: `${orgId}-worker`,
       targetScheduleGroupId: scheduleGroupId,
       targetShiftId: multiId,
@@ -1371,6 +1648,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     await seedDefaultRule(orgId)
     const token = await mintToken(actorId, orgId)
     const subjectToken = await mintToken(subjectId, orgId)
+    // A different administrator decides: the employee, the swap counterparty and whoever filed
+    // the request cannot approve or reject it.
+    const deciderToken = await mintToken(randomUUID(), orgId)
     await enableShadowPosture(orgId)
     await pool.query(`INSERT INTO attendance_timezone_policies(org_id,enabled,version,updated_by)
       VALUES($1,$2,1,$3)`, [orgId, enabled, actorId])
@@ -1409,7 +1689,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
         operationId, expectedApprovalVersion: approval.version,
         expectedApprovalNode: approval.node, comment: 'Schema availability decision',
       }
-      const decide = () => postJson('/api/attendance/requests/' + requestId + '/approve', token, orgId, payload)
+      const decide = () => postJson('/api/attendance/requests/' + requestId + '/approve', deciderToken, orgId, payload)
       const snapshot = async () => {
         // Full row images detect status/version/metadata mutations, not only inserts.
         const tables = [
@@ -1541,7 +1821,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
       const operationId = randomUUID()
       const approvePromise = postJson(
         `/api/attendance/requests/${requestId}/approve`,
-        requesterToken,
+        await mintToken(randomUUID(), orgId),
         orgId,
         {
           operationId,
@@ -1588,6 +1868,8 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     await seedActiveIdentity(actorId, orgId)
     await seedActiveIdentity(subjectId, orgId)
     const token = await mintToken(actorId, orgId)
+    // A different administrator decides: whoever filed the dispatch cannot approve or reject it.
+    const deciderToken = await mintToken(randomUUID(), orgId)
     await enableShadowPosture(orgId)
     const shiftId = (await createShiftViaApi(token, orgId, {
       name: 'P18 dispatch shift', workStartTime: '09:00', workEndTime: '18:00',
@@ -1636,7 +1918,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
       const operationId = randomUUID()
       const approvePromise = postJson(
         `/api/attendance/requests/${requestId}/approve`,
-        token,
+        deciderToken,
         orgId,
         {
           operationId,
@@ -1709,7 +1991,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
 
     // The requester shift became multi-segment after the snapshot was taken.
     await injectSecondSegment(orgId, shiftA)
-    const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, requesterToken, orgId, { comment: 'go' })
+    const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, await mintToken(randomUUID(), orgId), orgId, { comment: 'go' })
     expect(approve.status, approve.raw).toBe(422)
     expect(codeOf(approve)).toBe(GUARD_CODE)
 
@@ -1740,7 +2022,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     // target), which is orgId-scoped here via the x-org-id selector — seed it explicitly.
     await seedActiveIdentity(`${orgId}-worker`, orgId)
 
-    const create = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+    // The worker files their own dispatch and the admin decides it: this organization refuses a
+    // dispatch filed for another employee.
+    const create = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
       userId: `${orgId}-worker`,
       targetScheduleGroupId: scheduleGroupId,
       targetShiftId: shiftId,
@@ -1806,7 +2090,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     // target), which is orgId-scoped here via the x-org-id selector — seed it explicitly.
     await seedActiveIdentity(`${orgId}-worker`, orgId)
 
-    const create = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+    // The worker files their own dispatch and the admin decides it: this organization refuses a
+    // dispatch filed for another employee.
+    const create = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
       userId: `${orgId}-worker`,
       targetScheduleGroupId: scheduleGroupId,
       targetShiftId: shiftId,
@@ -1880,7 +2166,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     // target), which is orgId-scoped here via the x-org-id selector — seed it explicitly.
     await seedActiveIdentity(`${orgId}-worker`, orgId)
 
-    const create = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+    // The worker files their own dispatch and the admin decides it: whoever filed a request cannot
+    // approve or reject it.
+    const create = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
       userId: `${orgId}-worker`,
       targetScheduleGroupId: scheduleGroupId,
       targetShiftId: shiftId,
@@ -2049,7 +2337,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     // Lock-11 §10 W-4: shift-swap's derivation subject is the requester assignment's userId
     // (`${orgId}-da` here), also seeded by seedPublishedAssignment.
     await seedActiveIdentity(`${orgId}-da`, orgId)
-    const swap = await postJson('/api/attendance/shift-swap-requests', token, orgId, {
+    // Each blocker request is filed by its own employee: filing for another employee needs an
+    // operation id, which this organization's requests cannot carry.
+    const swap = await postJson('/api/attendance/shift-swap-requests', await mintToken(`${orgId}-da`, orgId), orgId, {
       requesterAssignmentId: assignmentD1,
       counterpartyAssignmentId: assignmentD2,
     })
@@ -2073,7 +2363,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     const scheduleGroupId = await seedScheduleGroup(orgId)
     // Lock-11 §10 W-4: schedule-dispatch's derivation subject is payload.userId — seed it.
     await seedActiveIdentity(`${orgId}-worker`, orgId)
-    const dispatch = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+    const dispatch = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
       userId: `${orgId}-worker`,
       targetScheduleGroupId: scheduleGroupId,
       targetShiftId: shiftE,
@@ -2499,7 +2789,8 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
       })).body.data.id as string
       await seedDispatchFlow(token, orgId)
       const scheduleGroupId = await seedScheduleGroup(orgId)
-      const create = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+      // The worker files their own dispatch, so the admin who later decides it did not file it.
+      const create = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
         userId: `${orgId}-worker`,
         targetScheduleGroupId: scheduleGroupId,
         targetShiftId: shiftId,
@@ -2636,7 +2927,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
       await insertShadowRolloutRow(orgS)
 
       const cursor = await approvalCursor(requestId)
-      const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, requesterToken, orgS, {
+      const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, await mintToken(randomUUID(), orgS), orgS, {
         comment: 'go',
         operationId: randomUUID(),
         expectedApprovalVersion: cursor.version,

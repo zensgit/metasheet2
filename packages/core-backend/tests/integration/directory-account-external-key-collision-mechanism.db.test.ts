@@ -41,9 +41,12 @@ import {
 import {
   bindDirectoryAccount,
   createDirectoryIntegration,
+  previewDirectorySyncIntegration,
   syncDirectoryIntegration,
   unbindDirectoryAccount,
+  updateDirectoryIntegration,
 } from '../../src/directory/directory-sync'
+import { listDirectoryAccountOwnerConflicts, recordDirectoryAccountOwnerConflict, retainDirectoryAccountOwner } from '../../src/directory/account-owner-review'
 import { runDirectoryCorpScopePreflight } from '../../scripts/dingtalk-directory-corp-scope-preflight'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
@@ -52,6 +55,7 @@ const TS = Date.now()
 /** One root department with one user; the user's identity fields are per-test knobs. */
 type MockTenant = { unionId?: string; openId?: string; userId: string; name: string }
 let activeTenant: MockTenant | null = null
+let secondMember: MockTenant | undefined
 let phaseBSchemaInstalled = false
 
 describeIfDatabase('DingTalk directory account corp-scope (real sync, mocked pull)', () => {
@@ -73,16 +77,14 @@ describeIfDatabase('DingTalk directory account corp-scope (real sync, mocked pul
     clientMocks.listDingTalkDepartmentUsers.mockImplementation(async (_token: string, deptId: string) => ({
       users:
         deptId === 'd100' && activeTenant
-          ? [{ userId: activeTenant.userId, name: activeTenant.name, departmentIds: ['d100'], source: {} }]
+          ? [activeTenant, ...(secondMember ? [secondMember] : [])]
+            .map(({ userId, name }) => ({ userId, name, departmentIds: ['d100'], source: {} }))
           : [],
       nextCursor: null,
       hasMore: false,
     }))
-    clientMocks.getDingTalkUserDetail.mockImplementation(async () => ({
-      userId: activeTenant!.userId,
-      name: activeTenant!.name,
-      unionId: activeTenant!.unionId,
-      openId: activeTenant!.openId,
+    clientMocks.getDingTalkUserDetail.mockImplementation(async (_token: string, userId: string) => ({
+      ...(secondMember?.userId === userId ? secondMember : activeTenant),
       email: undefined,
       mobile: undefined,
       departmentIds: ['d100'],
@@ -174,6 +176,123 @@ describeIfDatabase('DingTalk directory account corp-scope (real sync, mocked pul
 
     expect((await accountKeys(corpA)).map((r) => r.external_key)).toEqual([`t2g-union-okA-${TS}`])
     expect((await accountKeys(corpB)).map((r) => r.external_key)).toEqual([`t2g-union-okB-${TS}`])
+  })
+
+  it.each(['bound', 'admin_unbound'] as const)('syncs the new member while preserving the old owner (%s)', async (initialState) => {
+    const tag = `owner-${initialState}`
+    const source = await seedIntegration(tag)
+    const corp = corpIdForTag(tag)
+    const memberA = { userId: `a-${tag}-${TS}`, name: 'Synthetic A', unionId: `union-a-${tag}-${TS}`, openId: `open-a-${tag}-${TS}` }
+    const memberB = { userId: `b-${tag}-${TS}`, name: 'Synthetic B', unionId: `union-b-${tag}-${TS}` }
+    const admin = `t2g-admin-${TS}`
+    const userId = `learner-${tag}-${TS}`
+    cleanupUserIds.push(userId)
+    await query("INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'x')", [userId, `${userId}@example.test`])
+    activeTenant = memberA
+    await syncDirectoryIntegration(source, admin)
+    const owner = await accountId(source)
+    await bindDirectoryAccount(owner, { localUserRef: userId, adminUserId: admin, enableDingTalkGrant: true })
+    if (initialState === 'admin_unbound') {
+      await unbindDirectoryAccount(owner, { adminUserId: admin, disableDingTalkGrant: true })
+    }
+    const ownerState = async () => (await query(
+      `SELECT a.id, a.integration_id, l.local_user_id, l.link_status, l.match_strategy,
+              (SELECT jsonb_agg(to_jsonb(g) ORDER BY g.id) FROM user_external_auth_grants g
+                WHERE g.local_user_id = $2) AS grants
+         FROM directory_accounts a JOIN directory_account_links l ON l.directory_account_id = a.id
+        WHERE a.id = $1`, [owner, userId],
+    )).rows
+    const before = await ownerState()
+    expect(before[0]).toMatchObject(initialState === 'bound'
+      ? { local_user_id: userId, link_status: 'linked', grants: [{ enabled: true }] }
+      : { local_user_id: null, match_strategy: 'manual_unbound', grants: [{ enabled: false }] })
+
+    await updateDirectoryIntegration(source, {
+      name: `t2g-${tag}-${TS}`, corpId: corp, appKey: `t2g-appkey-${tag}-${TS}`, status: 'paused',
+    })
+    const target = await seedIntegration(`${tag}-new`, corp)
+    activeTenant = memberB
+    secondMember = memberA
+    try {
+      const preview = await previewDirectorySyncIntegration(target)
+      expect(preview).toMatchObject({
+        accountsSeen: 2, wouldCreateAccounts: 1, existingOwnerAccountCount: 1,
+        sampledNewAccounts: [{ externalUserId: memberB.userId, name: memberB.name }],
+      })
+      const run = (await syncDirectoryIntegration(target, admin)).run
+      expect(run.status).toBe('completed')
+      expect(run.stats).toMatchObject({
+        accountsSynced: 1, accountsCreatedCount: 1, accountsUpdatedCount: 0,
+        ownershipConflictCount: 1,
+      })
+      expect(await accountKeys(target)).toEqual([{ external_key: memberB.unionId, is_active: true }])
+      expect(await ownerState()).toEqual(before)
+      expect(await listDirectoryAccountOwnerConflicts(target, run.id)).toEqual([{
+        accountId: owner, displayName: memberA.name, sourceIntegrationId: source,
+        sourceIntegrationName: `t2g-${tag}-${TS}`, retained: false,
+      }])
+      expect(await retainDirectoryAccountOwner(target, run.id, owner, admin)).toBe(true)
+      const targetId = await accountId(target)
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const retry = (await syncDirectoryIntegration(target, admin)).run
+        expect(retry.status).toBe('completed')
+        expect(retry.stats).toMatchObject({
+          accountsSynced: 1, accountsCreatedCount: 0, accountsUpdatedCount: 1,
+          ownershipConflictCount: 0, ownershipRetainedCount: 1,
+          autoAdmittedCount: 0,
+        })
+        expect(await accountKeys(target)).toEqual([{ external_key: memberB.unionId, is_active: true }])
+        expect(await accountId(target)).toBe(targetId)
+        expect(await ownerState()).toEqual(before)
+      }
+    } finally {
+      secondMember = undefined
+    }
+  })
+
+  it('serializes concurrent first pulls for a shared enterprise key', async () => {
+    const corp = corpIdForTag('owner-race')
+    const targets = [await seedIntegration('race-a', corp), await seedIntegration('race-b', corp)]
+    activeTenant = { userId: `race-${TS}`, name: 'Synthetic concurrent member', unionId: `race-union-${TS}` }
+    const runs = await Promise.all(targets.map((target) => syncDirectoryIntegration(target, `t2g-admin-${TS}`)))
+    expect(runs.map(({ run }) => run.status)).toEqual(['completed', 'completed'])
+    expect(runs.map(({ run }) => run.stats.accountsSynced).sort()).toEqual([0, 1])
+    expect(runs.map(({ run }) => run.stats.ownershipConflictCount ?? 0).sort()).toEqual([0, 1])
+    const records = await query('SELECT id, integration_id FROM directory_accounts WHERE integration_id = ANY($1::uuid[])', [targets])
+    expect(records.rows).toHaveLength(1)
+    const declined = runs.find(({ run }) => run.stats.ownershipConflictCount === 1)!
+    expect(await listDirectoryAccountOwnerConflicts(declined.integration.id, declined.run.id)).toMatchObject([{
+      accountId: records.rows[0].id, sourceIntegrationId: records.rows[0].integration_id,
+    }])
+  })
+
+  it('counts a conflict in another organization without exposing its record, preserving a target-side user-id collision', async () => {
+    const corp = corpIdForTag('foreign-owner')
+    const source = await seedIntegration('foreign-owner-a', corp)
+    const target = await seedIntegration('foreign-owner-b', corp)
+    await query('UPDATE directory_integrations SET org_id=$2 WHERE id=$1', [source, `other-org-${TS}`])
+    const sharedUserId = `reused-user-id-${TS}`
+    const foreignKey = `foreign-key-${TS}`
+    const localKey = `local-key-${TS}`
+    activeTenant = { userId: sharedUserId, name: 'Foreign owner', unionId: foreignKey }
+    await syncDirectoryIntegration(source, `t2g-admin-${TS}`)
+    activeTenant = { userId: sharedUserId, name: 'Local original', unionId: localKey }
+    await syncDirectoryIntegration(target, `t2g-admin-${TS}`)
+    const storedTarget = async () => (await query(
+      `SELECT a.id, a.name, a.external_key, a.is_active, a.last_seen_at, l.updated_at, m.directory_department_id
+         FROM directory_accounts a JOIN directory_account_links l ON l.directory_account_id = a.id
+         JOIN directory_account_departments m ON m.directory_account_id = a.id WHERE a.integration_id = $1`, [target],
+    )).rows
+    const before = await storedTarget()
+    expect(before).toHaveLength(1)
+    activeTenant = { userId: sharedUserId, name: 'Foreign owner', unionId: foreignKey }
+    const { run } = await syncDirectoryIntegration(target, `t2g-admin-${TS}`)
+    expect(run.status).toBe('completed')
+    expect(run.stats).toMatchObject({
+      accountsSynced: 0, ownershipConflictCount: 1, accountsDeactivatedCount: 0,
+    })
+    expect(await listDirectoryAccountOwnerConflicts(target, run.id)).toEqual([])
+    expect(await storedTarget()).toEqual(before)
   })
 
   it('repairs a legacy blank account corp before Phase B or rejects it after Phase B', async () => {
@@ -768,6 +887,47 @@ describeIfDatabase('DingTalk directory account corp-scope (real sync, mocked pul
       link_status: 'linked',
       match_strategy: 'external_identity',
     }])
+  })
+})
+
+describeIfDatabase('DingTalk ownership review scope and freshness', () => {
+  it('lists only this run’s pending conflicts and requires the same tenant, account key and run to retain', async () => {
+    const [source, target, a, b, firstRun, nextRun] = Array.from({ length: 6 }, () => randomUUID())
+    const org = `scope-${source}`
+    const corp = `corp-${source}`
+    const record = (accountId: string, runId: string) => recordDirectoryAccountOwnerConflict({ query }, {
+      targetIntegrationId: target, sourceIntegrationId: source, accountId, runId, externalKey: accountId,
+    })
+    const run = (id: string) => query(
+      "INSERT INTO directory_sync_runs (id, integration_id, status) VALUES ($1,$2,'completed')", [id, target],
+    )
+    try {
+      await query("INSERT INTO directory_integrations(id, org_id, corp_id, name) VALUES ($1,$3,$4,'A'),($2,$3,$4,'B')",
+        [source, target, org, corp])
+      for (const id of [a, b]) {
+        await query('INSERT INTO directory_accounts (id, integration_id, corp_id, name, external_user_id, external_key) VALUES ($1,$2,$3,$4,$4,$4)',
+          [id, source, corp, id])
+      }
+      await run(firstRun)
+      expect(await record(a, firstRun)).toBe(false)
+      expect(await listDirectoryAccountOwnerConflicts(target, firstRun, 'different-org')).toEqual([])
+      expect(await retainDirectoryAccountOwner(target, firstRun, a, 'admin-test', 'different-org')).toBe(false)
+      expect(await retainDirectoryAccountOwner(target.toUpperCase(), firstRun, a, 'admin-test', org)).toBe(true)
+
+      await run(nextRun)
+      expect(await record(a, nextRun)).toBe(true)
+      expect(await record(b, nextRun)).toBe(false)
+      expect(await listDirectoryAccountOwnerConflicts(target, firstRun, org)).toEqual([])
+      expect(await retainDirectoryAccountOwner(target, firstRun, a, 'admin-test', org)).toBe(false)
+      expect(await listDirectoryAccountOwnerConflicts(target, nextRun, org)).toEqual([
+        { accountId: b, displayName: b, sourceIntegrationId: source, sourceIntegrationName: 'A', retained: false },
+      ])
+      await query("UPDATE directory_accounts SET external_key = external_key || '-changed' WHERE id = $1", [b])
+      expect(await retainDirectoryAccountOwner(target, nextRun, b, 'admin-test', org)).toBe(false)
+      expect(await listDirectoryAccountOwnerConflicts(target, nextRun, org)).toEqual([])
+    } finally {
+      await query('DELETE FROM directory_integrations WHERE id = ANY($1::uuid[])', [[source, target]])
+    }
   })
 })
 

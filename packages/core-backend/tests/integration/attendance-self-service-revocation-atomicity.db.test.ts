@@ -46,8 +46,8 @@ import {
   filterPermissionCodesByNamespaceAdmission,
   listRoleNamespaces,
   lockNamespaceAdmissionWrites,
-  setUserNamespaceAdmission,
 } from '../../src/rbac/namespace-admission'
+import { writePlatformNamespaceAdmissionCommand } from '../../src/admin/platform-namespace-admission-command'
 import { RECOVERY_AUTHORITY_BUSY_MARKER } from '../../src/multitable/recovery-authorization-stability'
 
 function deferred() {
@@ -190,6 +190,11 @@ describe('default attendance bootstrap/revocation atomicity (real PostgreSQL)', 
         user_id text REFERENCES users(id), namespace text, enabled boolean NOT NULL,
         source text NOT NULL, granted_by text, updated_by text,
         created_at timestamptz, updated_at timestamptz, PRIMARY KEY (user_id, namespace)
+      );
+      -- D21 (Y5a): the subject authorization version row that assignUserRoles / unassignUserRoles
+      -- bump as their first protocol statement (zzzz20261106110500; no triggers in this private schema).
+      CREATE TABLE subject_authorization_versions (
+        subject_id text PRIMARY KEY, version bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now()
       );
       CREATE SEQUENCE busy_attempts;
       CREATE TABLE busy_control (fail_count integer NOT NULL);
@@ -341,11 +346,13 @@ describe('default attendance bootstrap/revocation atomicity (real PostgreSQL)', 
   })
 
   it('an explicit admission disable also serializes against a pending bootstrap', async () => {
+    const actorId = 'r2r3-platform-actor'
+    await pool.query("INSERT INTO users (id, role) VALUES ($1, 'admin')", [actorId])
     gate = pause('before-lock')
     const pending = verify()
     try {
       await gate.reached.promise
-      await setUserNamespaceAdmission({ userId, namespace: 'attendance', enabled: false })
+      await writePlatformNamespaceAdmissionCommand({ actorId, userId, namespace: 'attendance', enabled: false })
     } finally {
       gate.release.resolve()
       await pending

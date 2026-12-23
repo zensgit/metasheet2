@@ -1030,5 +1030,38 @@ describe('MetaCommentComposer', () => {
       expect(submits[0].content).toBe('hello')
       app.unmount()
     })
+
+    it('in an empty box a plain Escape is left to the page around it, also with only spaces in the box; once the box holds text it is held again', async () => {
+      const { app, draft, key, reachedParent } = mountComposer('')
+      try {
+        await nextTick()
+        expect(container!.querySelector('.meta-comment-composer__suggestions')).toBeNull()
+        expect(key({ key: 'Escape' }).defaultPrevented).toBe(false)
+        // Spaces and line breaks alone are no draft: nothing to send and nothing to keep.
+        draft.value = '  \n'
+        await nextTick()
+        expect(key({ key: 'Escape' }).defaultPrevented).toBe(false)
+        draft.value = 'note'
+        await nextTick()
+        expect(key({ key: 'Escape' }).defaultPrevented).toBe(true)
+        // A plain Escape is never stopped at the box, held or not.
+        expect(reachedParent).toEqual(['Escape', 'Escape', 'Escape'])
+      } finally {
+        app.unmount()
+      }
+    })
+
+    it('in an empty box an Escape the input method may be using is not held back and still goes no further', async () => {
+      const { app, key, reachedParent } = mountComposer('')
+      try {
+        await nextTick()
+        for (const init of IME_INITS) {
+          expect(key({ key: 'Escape', ...init }).defaultPrevented).toBe(false)
+        }
+        expect(reachedParent).toEqual([])
+      } finally {
+        app.unmount()
+      }
+    })
   })
 })

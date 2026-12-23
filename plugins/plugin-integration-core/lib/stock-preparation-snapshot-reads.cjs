@@ -10,9 +10,11 @@
 //   - it calls ONLY recordsApi.queryRecords — never createRecord / patchRecord / delete,
 //   - it never reads PLM and never touches K3 / ERP / any external system / SQL / fetch / HTTP,
 //   - every read target objectId is asserted to be a member of the FROZEN MVP object-id set,
-//   - it is admin-gated (fail-closed) and returns only counts / status enums / internal MetaSheet
+//   - the legacy admin LIST + DIFF return only counts / status enums / internal MetaSheet
 //     handles (snapshotBatchId / baseSnapshotBatchId / syncRunId / projectId) / booleans — never a
 //     drawing number, quantity, unit, path key, version, or fingerprint value.
+//   - the separate business projections below require a registered PULL read with a transactional
+//     audit in the route. Never expose their internal batch or line maps directly.
 // (The forbidden-write tokens named in this header appear ONLY here, in prose, to document the
 // boundary — never as code.)
 //
@@ -27,12 +29,15 @@ const {
   STOCK_PREPARATION_MVP_TABLE_TEMPLATES,
   STOCK_PREPARATION_MVP_REQUIRED_OBJECT_IDS,
 } = require('./stock-preparation-templates.cjs')
-const { planBomSnapshotDiff, CHANGE_TYPES, DIFF_TYPES, REVIEW_STATUSES } = require('./stock-preparation-snapshot-diff.cjs')
+const { planBomSnapshotDiffForReview, CHANGE_TYPES, DIFF_TYPES, REVIEW_STATUSES } = require('./stock-preparation-snapshot-diff.cjs')
 const { optionalString, isPlainObject } = require('./stock-preparation-common.cjs')
 const { createTargetScopedRecordsApi } = require('./stock-preparation-table-actions.cjs')
 // The persist module's own strict version parser, so "newest" below means exactly what the persist's
 // monotonic-version rule means by it.
-const { parseStrictVersion } = require('./stock-preparation-sync-run-plan.cjs')
+const { isDeepStrictEqual } = require('node:util')
+const { indexSelectedDispatchOccurrences } = require('./stock-preparation-selected-dispatch-plan.cjs')
+const { pathTokensOf, __internals: { expectedKeyForTokens } } = require('./stock-preparation-continuation-pairing.cjs')
+const { parseStrictVersion, planBomSnapshotSyncRun } = require('./stock-preparation-sync-run-plan.cjs')
 const {
   StockPreparationTargetProvisioningError,
   __internals: { assertAdminPermission },
@@ -48,7 +53,7 @@ const READ_MAX_PAGES = 50
 // This is a READ of a stored enum value, not an invented rule.
 const BLOCKING_EXCEPTION_SEVERITY = 'blocking'
 
-// planBomSnapshotDiff requires a non-empty previousSnapshotBatchId. When a batch has no immutable
+// planBomSnapshotDiffForReview requires a non-empty previousSnapshotBatchId. When a batch has no immutable
 // predecessor we still diff its lines against an EMPTY prior (every current line surfaces as `added`),
 // so we pass this sentinel purely to satisfy the engine — it only ever rides the engine's internal
 // diffId hashing / values-free evidence booleans and NEVER appears in the returned summary.
@@ -196,7 +201,7 @@ async function queryAllRecords(target, filters) {
 // finish: zero lines OR no matching run row. A batch row alone is NOT proof of completeness — an
 // orphaned batch (crash mid-commit) must not be presented as normal.
 // This single structural predicate backs BOTH the list's `incomplete` flag and the H-1 diff gate
-// (assertDiffBatchComplete below) — one definition of completeness, not two drifting copies.
+// (readCompleteDiffLines below) — one definition of completeness, not two drifting copies.
 function isBatchIncomplete(lineCount, runPresent) {
   return lineCount === 0 || runPresent !== true
 }
@@ -310,7 +315,7 @@ async function readNewestSnapshotBatchIdentity({ recordsApi, provisioning, targe
   return { snapshotBatchId, syncRunId }
 }
 
-function changeCountsFromEvidence(diff) {
+function changeCountsFromEvidence(diff, compareSpecs = true) {
   const byChangeType = (diff && diff.evidence && diff.evidence.result && diff.evidence.result.byChangeType) || {}
   return {
     added: byChangeType[CHANGE_TYPES.ADDED] || 0,
@@ -330,25 +335,39 @@ function changeCountsFromEvidence(diff) {
     // change any existing count.
     componentCodeChanged: byChangeType[CHANGE_TYPES.COMPONENT_CODE_CHANGED] || 0,
     materialChanged: byChangeType[CHANGE_TYPES.MATERIAL_CHANGED] || 0,
+    ...(compareSpecs ? { specChanged: byChangeType[CHANGE_TYPES.SPEC_CHANGED] || 0 } : {}),
   }
 }
 
 // Predecessor rule: the batch (same business project) with the HIGHEST snapshotVersion strictly LESS
-// than the current batch's version. null when the current version is unknown or nothing precedes it.
+// than the current batch's version. An existing current batch must have an orderable version.
 // Round-5: when the highest predecessor version is carried by MORE THAN ONE distinct snapshotBatchId
 // (the substrate has no logical unique index and P4 is not landed — concurrent writers can produce
 // such history), the auto-pick would otherwise depend on database return order. That is refused loud
 // as 409 {target:'base', reason:'ambiguous'}; an EXPLICIT base keeps the existing rules (the caller
 // named one specific batch).
-function pickPredecessor(batchRows, currentSnapshotBatchId, currentVersion) {
+function pickPredecessorIdentity(batchRows, currentSnapshotBatchId, currentVersion) {
   if (currentVersion === null) return null
   let bestVersion = null
   let bestIds = new Set()
+  let unorderable = false
+  let sawCurrent = false
   for (const row of batchRows) {
     const snapshotBatchId = optionalString(readCell(row, 'snapshotBatchId'))
-    if (!snapshotBatchId || snapshotBatchId === currentSnapshotBatchId) continue
-    const version = toNumber(readCell(row, 'snapshotVersion'))
-    if (version === null || version >= currentVersion) continue
+    const version = parseStrictVersion(readCell(row, 'snapshotVersion'))
+    // The project scan need not contain the current batch. If it does, these two reads must agree.
+    if (snapshotBatchId === currentSnapshotBatchId) {
+      if (sawCurrent) diffBatchAmbiguous('current')
+      if (version !== currentVersion) diffBatchIncomplete('current')
+      sawCurrent = true
+      continue
+    }
+    if (currentVersion === 1) continue
+    if (version === null) {
+      unorderable = true
+      continue
+    }
+    if (version >= currentVersion) continue
     if (bestVersion === null || version > bestVersion) {
       bestVersion = version
       bestIds = new Set([snapshotBatchId])
@@ -356,15 +375,18 @@ function pickPredecessor(batchRows, currentSnapshotBatchId, currentVersion) {
       bestIds.add(snapshotBatchId)
     }
   }
+  // An unorderable row could hide a closer predecessor, unless consecutive versions already
+  // establish the pair. Never compare against an empty list or skip back across such a gap.
+  if (bestIds.has(null) || (unorderable && bestVersion !== currentVersion - 1)) diffBatchIncomplete('base')
   if (bestIds.size === 0) return null
   if (bestIds.size > 1) diffBatchAmbiguous('base')
-  return bestIds.values().next().value
+  return { id: bestIds.values().next().value, version: bestVersion }
 }
 
-// Resolve the diff BASE batch id. An EXPLICIT `requestedBase` is a caller-chosen pair and must be
+// Resolve the diff BASE batch id and the version used to select it, if any. An EXPLICIT pair must be
 // validated (differ from current -> 400; exist -> 404; same business project -> 409). Without it the
 // predecessor rule applies unchanged (highest version strictly below current, same business project).
-async function resolveDiffBase(api, batchSheet, { currentSnapshotBatchId, projectId, currentVersion, requestedBase, currentBatchRowPresent }) {
+async function resolveDiffBaseIdentity(batchSheet, { currentSnapshotBatchId, projectId, currentVersion, requestedBase, currentBatchRowPresent }) {
   if (requestedBase) {
     // P2-A1 (review #4019): a caller-chosen pair is only verifiable when the DIFFED batch row exists.
     // Without this gate a ghost/stale current id skips the project-mismatch check entirely (projectId
@@ -383,17 +405,79 @@ async function resolveDiffBase(api, batchSheet, { currentSnapshotBatchId, projec
     if (!baseRow) {
       throw new StockPreparationTargetProvisioningError(404, 'SNAPSHOT_DIFF_BASE_NOT_FOUND', 'base snapshot batch was not found', { field: 'baseSnapshotBatchId' })
     }
-    const baseProjectId = optionalString(readCell(baseRow, 'projectId'))
-    if (projectId && baseProjectId && baseProjectId !== projectId) {
-      throw new StockPreparationTargetProvisioningError(409, 'SNAPSHOT_DIFF_BASE_PROJECT_MISMATCH', 'base snapshot batch belongs to a different business project', { field: 'baseSnapshotBatchId' })
-    }
-    return requestedBase
+    diffBatchProject(baseRow, 'base', projectId)
+    return { id: requestedBase, version: null }
   }
   if (batchSheet && projectId) {
     const projectBatchRows = await queryAllRecords(batchSheet, { projectId })
-    return pickPredecessor(projectBatchRows, currentSnapshotBatchId, currentVersion)
+    return pickPredecessorIdentity(projectBatchRows, currentSnapshotBatchId, currentVersion)
   }
   return null
+}
+
+function diffBatchIncomplete(target) {
+  throw new StockPreparationTargetProvisioningError(
+    409,
+    'SNAPSHOT_DIFF_BATCH_INCOMPLETE',
+    'snapshot diff refuses an incomplete snapshot batch',
+    { target, reason: 'incomplete' },
+  )
+}
+
+// A request can constrain a batch's stored owner, never supply a missing one. Check the base
+// again on its completeness read, including when it was picked from a project-filtered scan.
+function diffBatchProject(row, target, expectedProjectId) {
+  const projectId = readCell(row, 'projectId')
+  if (typeof projectId !== 'string' || !projectId || projectId.trim() !== projectId) diffBatchIncomplete(target)
+  if (expectedProjectId && projectId !== expectedProjectId) {
+    if (target === 'current') diffBatchIncomplete(target)
+    throw new StockPreparationTargetProvisioningError(409, 'SNAPSHOT_DIFF_BASE_PROJECT_MISMATCH', 'base snapshot batch belongs to a different business project', { field: 'baseSnapshotBatchId' })
+  }
+  return projectId
+}
+
+// The summary and row browser use exactly the same pair and completeness checks. Within each
+// request compare the very lines that passed the check, without reading either set a second time.
+async function readDiffPair({ api, prov, stagingProjectId, batchSheet, lineSheet, currentSnapshotBatchId, businessProjectId, requestedBase }) {
+  const currentRows = batchSheet ? await queryAllRecords(batchSheet, { snapshotBatchId: currentSnapshotBatchId }) : []
+  if (currentRows.length > 1) diffBatchAmbiguous('current')
+  const currentBatchRow = currentRows[0] || null
+  const projectId = currentBatchRow ? diffBatchProject(currentBatchRow, 'current', optionalString(businessProjectId)) : null
+  const currentVersion = parseStrictVersion(readCell(currentBatchRow, 'snapshotVersion'))
+  // Explicit pairs use identity alone. An empty ghost still follows the existing empty/404 paths.
+  if (currentBatchRow && !requestedBase && currentVersion === null) diffBatchIncomplete('current')
+  const base = await resolveDiffBaseIdentity(batchSheet, {
+    currentSnapshotBatchId,
+    projectId,
+    currentVersion,
+    requestedBase,
+    currentBatchRowPresent: Boolean(currentBatchRow),
+  })
+  if (!currentBatchRow) {
+    // #4002: an absent batch is empty only when there are no orphan lines. An explicit pair
+    // already failed above because the current batch is missing.
+    if (lineSheet && (await queryAllRecords(lineSheet, { snapshotBatchId: currentSnapshotBatchId })).length) {
+      diffBatchIncomplete('current')
+    }
+    return { projectId: null, baseSnapshotBatchId: null, currentLines: [], previousLines: [] }
+  }
+  const runSheet = await findMvpSheet(api, prov, stagingProjectId, RUN_OBJECT_ID)
+  const currentLines = await readCompleteDiffLines({
+    lineSheet, runSheet, batchRow: currentBatchRow, snapshotBatchId: currentSnapshotBatchId, target: 'current',
+  })
+  if (!base) return { projectId, baseSnapshotBatchId: null, currentLines, previousLines: [] }
+
+  const baseRows = await queryAllRecords(batchSheet, { snapshotBatchId: base.id })
+  if (baseRows.length > 1) diffBatchAmbiguous('base')
+  const baseRow = baseRows[0]
+  diffBatchProject(baseRow, 'base', projectId)
+  if (base.version !== null && parseStrictVersion(readCell(baseRow, 'snapshotVersion')) !== base.version) {
+    diffBatchIncomplete('base')
+  }
+  const previousLines = await readCompleteDiffLines({
+    lineSheet, runSheet, batchRow: baseRow, snapshotBatchId: base.id, target: 'base',
+  })
+  return { projectId, baseSnapshotBatchId: base.id, currentLines, previousLines }
 }
 
 // H-1 (P4 design-lock #4452, round-1 owner ruling): SERVER-SIDE diff completeness gate. The FE only
@@ -408,7 +492,7 @@ async function resolveDiffBase(api, batchSheet, { currentSnapshotBatchId, projec
 // `batchRow` null (a base row that vanished between resolution and the gate) fails closed the same
 // way: no row -> no verifiable run link -> incomplete. An absent RUN sheet likewise leaves runPresent
 // false (exactly the list path's semantics).
-// The details shape is CLOSED and values-free: ONLY { target: 'current'|'base', reason: 'incomplete' }
+// The details shape is CLOSED and values-free: ONLY { target: 'current'|'base', reason: 'incomplete'|'ambiguous' }
 // — no counts, no ids; the message is a fixed values-free string.
 function diffBatchAmbiguous(target) {
   // Round-3: duplicate business identities (no substrate unique index; concurrent writers can
@@ -421,7 +505,7 @@ function diffBatchAmbiguous(target) {
   )
 }
 
-async function assertDiffBatchComplete({ lineSheet, runSheet, batchRow, snapshotBatchId, target }) {
+async function readCompleteDiffLines({ lineSheet, runSheet, batchRow, snapshotBatchId, target }) {
   const lineRows = lineSheet ? await queryAllRecords(lineSheet, { snapshotBatchId }) : []
   const syncRunId = optionalString(readCell(batchRow, 'syncRunId'))
   let runPresent = false
@@ -431,27 +515,23 @@ async function assertDiffBatchComplete({ lineSheet, runSheet, batchRow, snapshot
     if (runRows.length > 1) diffBatchAmbiguous(target)
     runPresent = runRows.length > 0
   }
-  if (isBatchIncomplete(lineRows.length, runPresent)) {
-    throw new StockPreparationTargetProvisioningError(
-      409,
-      'SNAPSHOT_DIFF_BATCH_INCOMPLETE',
-      'snapshot diff refuses an incomplete snapshot batch',
-      { target, reason: 'incomplete' },
-    )
-  }
+  if (isBatchIncomplete(lineRows.length, runPresent)) diffBatchIncomplete(target)
+  return lineRows.map(recordData)
 }
 
 /**
  * Values-free diff of a snapshot batch against its immutable predecessor batch.
  * The batch id arrives from the route PATH. `targetProjectId` (STAGING) locates the MVP tables; the
- * business project used to scope the predecessor search is read from the current batch row itself (the
- * FE diff call carries no projectId), falling back to `businessProjectId` when the batch row is absent.
+ * business project comes from the stored batch and must match `businessProjectId` when supplied.
  * An optional `baseSnapshotBatchId` overrides the predecessor auto-pick with a validated caller-chosen
  * pair; when absent the original predecessor semantics are preserved unchanged.
  * H-1: both sides are completeness-gated after base resolution — an incomplete current or base
  * (explicit OR auto-picked) fails loud with 409 SNAPSHOT_DIFF_BATCH_INCOMPLETE, never a partial diff.
  */
-async function getSnapshotDiff({ recordsApi, provisioning, targetProjectId, businessProjectId, snapshotBatchId, baseSnapshotBatchId: baseOverride, permission } = {}) {
+async function getSnapshotDiff({
+  recordsApi, provisioning, targetProjectId, businessProjectId, snapshotBatchId,
+  baseSnapshotBatchId: baseOverride, permission, compareSpecs = true,
+} = {}) {
   assertAdminPermission(permission)
   const api = ensureReadOnlyRecordsApi(recordsApi)
   const prov = ensureProvisioningApi(provisioning)
@@ -472,100 +552,40 @@ async function getSnapshotDiff({ recordsApi, provisioning, targetProjectId, busi
     return {
       snapshotBatchId: currentSnapshotBatchId,
       baseSnapshotBatchId: null,
-      changeCounts: changeCountsFromEvidence(null),
+      changeCounts: changeCountsFromEvidence(null, compareSpecs),
       blockingExceptionCount: 0,
     }
   }
 
-  // Current batch row (locates the business project + current snapshot version).
-  let currentBatchRow = null
-  let projectId = optionalString(businessProjectId)
-  let currentVersion = null
-  if (batchSheet) {
-    const currentRows = await queryAllRecords(batchSheet, { snapshotBatchId: currentSnapshotBatchId })
-    if (currentRows.length > 1) diffBatchAmbiguous('current')
-    currentBatchRow = currentRows[0] || null
-    if (currentBatchRow) {
-      projectId = optionalString(readCell(currentBatchRow, 'projectId')) || projectId
-      currentVersion = toNumber(readCell(currentBatchRow, 'snapshotVersion'))
-    }
-  }
-
-  const baseSnapshotBatchId = await resolveDiffBase(api, batchSheet, {
-    currentSnapshotBatchId,
-    projectId,
-    currentVersion,
-    requestedBase,
-    currentBatchRowPresent: Boolean(currentBatchRow),
+  const { projectId, baseSnapshotBatchId, currentLines, previousLines } = await readDiffPair({
+    api, prov, stagingProjectId, batchSheet, lineSheet, currentSnapshotBatchId, businessProjectId, requestedBase,
   })
 
-  // H-1 completeness gate — AFTER base resolution (explicit-base validation errors keep precedence),
-  // BEFORE any diff is computed. Runs only when the current batch ROW exists: a ghost current keeps
-  // the #4002 graceful empty shape on the auto path (locked by the existing ghost test) and already
-  // 404s on the explicit-base path inside resolveDiffBase.
-  const runSheet = await findMvpSheet(api, prov, stagingProjectId, RUN_OBJECT_ID)
-  if (currentBatchRow) {
-    await assertDiffBatchComplete({
-      lineSheet,
-      runSheet,
-      batchRow: currentBatchRow,
-      snapshotBatchId: currentSnapshotBatchId,
-      target: 'current',
-    })
-  }
-  if (baseSnapshotBatchId) {
-    const baseRows = batchSheet ? await queryAllRecords(batchSheet, { snapshotBatchId: baseSnapshotBatchId }) : []
-    if (baseRows.length > 1) diffBatchAmbiguous('base')
-    await assertDiffBatchComplete({
-      lineSheet,
-      runSheet,
-      batchRow: baseRows[0] || null,
-      snapshotBatchId: baseSnapshotBatchId,
-      target: 'base',
-    })
-  }
-
-  // Lines for the current + predecessor batches (never mutated; passed straight to the diff engine).
-  const currentLines = lineSheet
-    ? (await queryAllRecords(lineSheet, { snapshotBatchId: currentSnapshotBatchId })).map(recordData)
-    : []
-  // H-1 round-2 residual: a GHOST current (no batch row) whose id still has orphan LINE rows would
-  // otherwise serve a fabricated all-'added' diff with no gate (the row-conditioned gate above
-  // skipped, auto base null). Genuinely empty ghost ids keep the #4002 graceful shape.
-  if (!currentBatchRow && currentLines.length > 0) {
-    throw new StockPreparationTargetProvisioningError(
-      409,
-      'SNAPSHOT_DIFF_BATCH_INCOMPLETE',
-      'snapshot diff refuses an incomplete snapshot batch',
-      { target: 'current', reason: 'incomplete' },
-    )
-  }
-  const previousLines = lineSheet && baseSnapshotBatchId
-    ? (await queryAllRecords(lineSheet, { snapshotBatchId: baseSnapshotBatchId })).map(recordData)
-    : []
-
-  const diff = planBomSnapshotDiff({
+  const diff = planBomSnapshotDiffForReview({
     previousSnapshotBatchId: baseSnapshotBatchId || NO_PREDECESSOR_SENTINEL,
     currentSnapshotBatchId,
     previousLines,
     currentLines,
-  })
+  }, { compareSpecs })
 
   // blockingExceptionCount = exception rows linked to THIS batch (via the exception template's
   // snapshotBatchId link field) whose stored severity is 'blocking'. No status filtering (see the
   // Open-Decision noted in the PR): a resolved-but-blocking-severity row is still counted here.
   let blockingExceptionCount = 0
-  if (exceptionSheet) {
-    const exceptionRows = await queryAllRecords(exceptionSheet, { snapshotBatchId: currentSnapshotBatchId })
+  // Count exceptions only for the verified project. An orphan exception cannot
+  // establish ownership of a missing batch, even when the request names a project.
+  if (projectId && exceptionSheet) {
+    const exceptionRows = await queryAllRecords(exceptionSheet, { projectId, snapshotBatchId: currentSnapshotBatchId })
     for (const row of exceptionRows) {
-      if (optionalString(readCell(row, 'severity')) === BLOCKING_EXCEPTION_SEVERITY) blockingExceptionCount += 1
+      if (readCell(row, 'projectId') === projectId && readCell(row, 'snapshotBatchId') === currentSnapshotBatchId
+        && optionalString(readCell(row, 'severity')) === BLOCKING_EXCEPTION_SEVERITY) blockingExceptionCount += 1
     }
   }
 
   return {
     snapshotBatchId: currentSnapshotBatchId,
     baseSnapshotBatchId,
-    changeCounts: changeCountsFromEvidence(diff),
+    changeCounts: changeCountsFromEvidence(diff, compareSpecs),
     blockingExceptionCount,
   }
 }
@@ -605,7 +625,10 @@ function projectDiffRow(diff) {
  * closed DIFF_ROW_KEYS projection; optional reviewStatus / diffType filters; result capped fail-closed.
  * `heldRowCount` counts held rows over the WHOLE pair (pre-filter) so a filtered read keeps context.
  */
-async function listSnapshotDiffRows({ recordsApi, provisioning, targetProjectId, businessProjectId, snapshotBatchId, baseSnapshotBatchId: baseOverride, reviewStatus, diffType, permission } = {}) {
+async function listSnapshotDiffRows({
+  recordsApi, provisioning, targetProjectId, businessProjectId, snapshotBatchId,
+  baseSnapshotBatchId: baseOverride, reviewStatus, diffType, permission, compareSpecs = true,
+} = {}) {
   assertAdminPermission(permission)
   const api = ensureReadOnlyRecordsApi(recordsApi)
   const prov = ensureProvisioningApi(provisioning)
@@ -632,73 +655,16 @@ async function listSnapshotDiffRows({ recordsApi, provisioning, targetProjectId,
     return { snapshotBatchId: currentSnapshotBatchId, baseSnapshotBatchId: null, rowCount: 0, heldRowCount: 0, rows: [] }
   }
 
-  let projectId = optionalString(businessProjectId)
-  let currentVersion = null
-  let currentBatchRow = null
-  if (batchSheet) {
-    const currentRows = await queryAllRecords(batchSheet, { snapshotBatchId: currentSnapshotBatchId })
-    if (currentRows.length > 1) diffBatchAmbiguous('current')
-    currentBatchRow = currentRows[0] || null
-    if (currentBatchRow) {
-      projectId = optionalString(readCell(currentBatchRow, 'projectId')) || projectId
-      currentVersion = toNumber(readCell(currentBatchRow, 'snapshotVersion'))
-    }
-  }
-
-  const baseSnapshotBatchId = await resolveDiffBase(api, batchSheet, {
-    currentSnapshotBatchId,
-    projectId,
-    currentVersion,
-    requestedBase,
-    currentBatchRowPresent: Boolean(currentBatchRow),
+  const { baseSnapshotBatchId, currentLines, previousLines } = await readDiffPair({
+    api, prov, stagingProjectId, batchSheet, lineSheet, currentSnapshotBatchId, businessProjectId, requestedBase,
   })
 
-  // H-1 completeness gate — identical to getSnapshotDiff's (same order, same 409, same closed
-  // values-free details): the per-row browse must not answer for an incomplete side either.
-  const runSheet = await findMvpSheet(api, prov, stagingProjectId, RUN_OBJECT_ID)
-  if (currentBatchRow) {
-    await assertDiffBatchComplete({
-      lineSheet,
-      runSheet,
-      batchRow: currentBatchRow,
-      snapshotBatchId: currentSnapshotBatchId,
-      target: 'current',
-    })
-  }
-  if (baseSnapshotBatchId) {
-    const baseRows = batchSheet ? await queryAllRecords(batchSheet, { snapshotBatchId: baseSnapshotBatchId }) : []
-    if (baseRows.length > 1) diffBatchAmbiguous('base')
-    await assertDiffBatchComplete({
-      lineSheet,
-      runSheet,
-      batchRow: baseRows[0] || null,
-      snapshotBatchId: baseSnapshotBatchId,
-      target: 'base',
-    })
-  }
-
-  const currentLines = lineSheet
-    ? (await queryAllRecords(lineSheet, { snapshotBatchId: currentSnapshotBatchId })).map(recordData)
-    : []
-  // H-1 round-2 residual — identical to getSnapshotDiff's ghost-with-orphan-lines gate.
-  if (!currentBatchRow && currentLines.length > 0) {
-    throw new StockPreparationTargetProvisioningError(
-      409,
-      'SNAPSHOT_DIFF_BATCH_INCOMPLETE',
-      'snapshot diff refuses an incomplete snapshot batch',
-      { target: 'current', reason: 'incomplete' },
-    )
-  }
-  const previousLines = lineSheet && baseSnapshotBatchId
-    ? (await queryAllRecords(lineSheet, { snapshotBatchId: baseSnapshotBatchId })).map(recordData)
-    : []
-
-  const plan = planBomSnapshotDiff({
+  const plan = planBomSnapshotDiffForReview({
     previousSnapshotBatchId: baseSnapshotBatchId || NO_PREDECESSOR_SENTINEL,
     currentSnapshotBatchId,
     previousLines,
     currentLines,
-  })
+  }, { compareSpecs })
 
   const heldRowCount = plan.diffs.filter((diff) => diff.reviewStatus === REVIEW_STATUSES.HELD).length
   let rows = plan.diffs
@@ -717,7 +683,357 @@ async function listSnapshotDiffRows({ recordsApi, provisioning, targetProjectId,
   }
 }
 
+// Server only. The caller supplies the verified, locked registration and the complete
+// server expansion, never fields from a dispatch request. No demand ownership is inferred.
+async function readSelectedDispatchSnapshotSource({
+  recordsApi, provisioning, permission, targetProjectId, businessProjectId, scope,
+  snapshotBatchId, snapshotVersion, snapshotLineId, idempotencyKey, expansionResult,
+} = {}) {
+  assertAdminPermission(permission)
+  const refuse = code => ({ ok: false, code })
+  const text = value => typeof value === 'string' && value.length > 0 && value.trim() === value
+  const version = parseStrictVersion(snapshotVersion)
+  if (!isPlainObject(scope) || ![scope.tenantId, scope.projectNo, scope.registrationId, scope.sheetId,
+    businessProjectId, snapshotBatchId, snapshotLineId, idempotencyKey].every(text)
+    || targetProjectId !== `${scope.tenantId}:integration-core` || !version) return refuse('SCOPE_MISMATCH')
+  const api = ensureReadOnlyRecordsApi(recordsApi)
+  const prov = ensureProvisioningApi(provisioning)
+  const read = async (objectId, filters) => {
+    const sheet = await findMvpSheet(api, prov, targetProjectId, objectId)
+    return sheet ? (await queryAllRecords(sheet, filters)).map(recordData) : []
+  }
+  const projects = await read(templateByRole('project').objectId, { projectId: businessProjectId })
+  const project = projects[0]
+  if (projects.length !== 1 || project.projectId !== businessProjectId || project.sourceProjectNo !== scope.projectNo
+    || project.projectStatus !== 'active' || !text(project.sourceSystem)) return refuse('SCOPE_MISMATCH')
+  const batches = await read(BATCH_OBJECT_ID, { snapshotBatchId })
+  const batch = batches[0]
+  if (batches.length !== 1 || batch.snapshotBatchId !== snapshotBatchId || batch.projectId !== businessProjectId
+    || batch.sourceSystem !== project.sourceSystem || parseStrictVersion(batch.snapshotVersion) !== version
+    || !text(batch.syncRunId)) return refuse('SOURCE_BATCH_MISMATCH')
+  const runs = await read(RUN_OBJECT_ID, { runId: batch.syncRunId })
+  const lines = await read(LINE_OBJECT_ID, { snapshotBatchId })
+  return bindArchivedSource({ scope, batch, version, runs, lines, snapshotLineId, idempotencyKey, expansionResult })
+}
+
+// The historical reader pins the named physical archive batch, not its current predecessor
+// or an operational refresh token. This internal result is used only by the audited history route.
+async function readDispatchHistoryBatch({
+  recordsApi, provisioning, tenantId, targetProjectId, businessProjectId, snapshotBatchId, permission,
+} = {}) {
+  assertAdminPermission(permission)
+  if (!optionalString(tenantId) || targetProjectId !== `${tenantId}:integration-core`
+    || !optionalString(snapshotBatchId)) return null
+  const api = ensureReadOnlyRecordsApi(recordsApi)
+  const prov = ensureProvisioningApi(provisioning)
+  const read = async (objectId, filters) => {
+    const sheet = await findMvpSheet(api, prov, targetProjectId, objectId)
+    return sheet ? (await queryAllRecords(sheet, filters)).map(recordData) : []
+  }
+  const batches = await read(BATCH_OBJECT_ID, { snapshotBatchId })
+  const batch = batches[0]
+  const snapshotVersion = parseStrictVersion(batch?.snapshotVersion)
+  if (batches.length !== 1 || batch.snapshotBatchId !== snapshotBatchId || !snapshotVersion
+    || !optionalString(batch.projectId) || !optionalString(batch.syncRunId)
+    || (businessProjectId !== undefined && businessProjectId !== batch.projectId)
+    || !['draft', 'active', 'superseded'].includes(batch.snapshotStatus)) return null
+  const projects = await read(templateByRole('project').objectId, { projectId: batch.projectId })
+  const project = projects[0]
+  if (projects.length !== 1 || project.projectId !== batch.projectId || !optionalString(project.sourceProjectNo)
+    || !optionalString(project.sourceSystem) || project.sourceSystem !== batch.sourceSystem) return null
+  const runs = await read(RUN_OBJECT_ID, { runId: batch.syncRunId })
+  const run = runs[0]
+  // A source-quality warning can make a run partial even when all its archive rows were received.
+  // Physical archive completeness and each dispatched line are verified separately.
+  if (runs.length !== 1 || run.runId !== batch.syncRunId || run.runType !== 'plm_sync'
+    || !['succeeded', 'partial'].includes(run.status)) return null
+  const rows = await read(LINE_OBJECT_ID, { snapshotBatchId })
+  let result
+  try { result = JSON.parse(run.resultShape) } catch { return null }
+  if (!rows.length || result?.snapshotLines !== rows.length) return null
+  const lines = new Map()
+  for (const row of rows) {
+    if (row.snapshotBatchId !== snapshotBatchId || !optionalString(row.snapshotLineId)
+      || lines.has(row.snapshotLineId)) return null
+    lines.set(row.snapshotLineId, row)
+  }
+  return { projectNo: project.sourceProjectNo, projectId: batch.projectId, snapshotBatchId, snapshotVersion, lines }
+}
+
+// Compare consecutive physical versions only. The project may contain batches that belong to
+// an older registration, so the caller must prove BOTH receipts before projecting either side.
+// Missing evidence is distinct from a proven version-one baseline.
+async function readSnapshotChangeBase(archive, batch) {
+  assertAdminPermission(archive.permission)
+  if (!optionalString(archive.tenantId) || archive.targetProjectId !== `${archive.tenantId}:integration-core`
+    || archive.snapshotBatchId !== batch.snapshotBatchId) return null
+  const sheet = await findMvpSheet(ensureReadOnlyRecordsApi(archive.recordsApi),
+    ensureProvisioningApi(archive.provisioning), archive.targetProjectId, BATCH_OBJECT_ID)
+  if (!sheet) return null
+  const rows = await queryAllRecords(sheet, { projectId: batch.projectId })
+  let current
+  let previous
+  for (const record of rows) {
+    const row = recordData(record)
+    const version = parseStrictVersion(row.snapshotVersion)
+    if (!version || row.projectId !== batch.projectId) return null
+    if (version === batch.snapshotVersion) {
+      if (current || row.snapshotBatchId !== batch.snapshotBatchId) return null
+      current = row
+    } else if (version === batch.snapshotVersion - 1) {
+      if (previous || !optionalString(row.snapshotBatchId)) return null
+      previous = row
+    }
+  }
+  if (!current) return null
+  if (batch.snapshotVersion === 1) return { base: null }
+  if (!previous || previous.syncRunId === current.syncRunId) return null
+  const base = await readDispatchHistoryBatch({
+    ...archive, businessProjectId: batch.projectId, snapshotBatchId: previous.snapshotBatchId,
+  })
+  return base && base.projectNo === batch.projectNo && base.snapshotVersion === batch.snapshotVersion - 1
+    ? { base } : null
+}
+
+const BUSINESS_SNAPSHOT_PAGE_SIZE = 100
+
+// This business projection is only for the registered, audited snapshot reader.
+// Keep the underlying archive identities, metadata and source paths private.
+function projectReceivedSnapshot(batch, pageIndex = 0) {
+  if (!(batch?.lines instanceof Map) || !Number.isSafeInteger(pageIndex) || pageIndex < 0) return null
+  const pageSize = BUSINESS_SNAPSHOT_PAGE_SIZE
+  const receivedCount = batch.lines.size
+  const count = Math.max(1, Math.ceil(receivedCount / pageSize))
+  if (pageIndex >= count) return null
+  const start = pageIndex * pageSize
+  const storedText = value => typeof value === 'string' ? value : null
+  const rows = [...batch.lines.values()].sort((a, b) =>
+    (storedText(a.childDrawingNo) ?? '').localeCompare(storedText(b.childDrawingNo) ?? '') || a.snapshotLineId.localeCompare(b.snapshotLineId))
+    .slice(start, start + pageSize).map(line => ({
+      snapshotLineId: line.snapshotLineId,
+      componentCode: storedText(line.childDrawingNo),
+      componentName: storedText(line.childName),
+      sourceVersion: storedText(line.childVersion),
+      specification: storedText(line.spec),
+      designUnit: storedText(line.designUnit),
+      receivedQuantity: toNumber(line.totalQuantity),
+    }))
+  return {
+    snapshotBatchId: batch.snapshotBatchId, snapshotVersion: batch.snapshotVersion, receivedCount,
+    page: { index: pageIndex, count, next: pageIndex + 1 < count ? pageIndex + 1 : null },
+    rows,
+  }
+}
+
+// Quantities are the archived rollups, never a dispatch recommendation or a sent amount.
+// Reuse the review planner for occurrence matching and its two-sided specification evidence.
+function projectSnapshotChanges(batch, base, pageIndex = 0) {
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) return null
+  if (base ? base.snapshotVersion !== batch.snapshotVersion - 1 || base.projectId !== batch.projectId
+    || base.projectNo !== batch.projectNo : batch.snapshotVersion !== 1) diffBatchIncomplete('base')
+  const counts = { added: 0, removed: 0, increased: 0, decreased: 0, specChanged: 0 }
+  let reviewCount = 0
+  const rows = []
+  const seen = new Set()
+  const knownText = value => typeof value === 'string' && value.trim().length > 0
+  function add(before, after, changes) {
+    const line = after ?? before
+    if (seen.has(line.snapshotLineId)) diffBatchAmbiguous('current')
+    seen.add(line.snapshotLineId)
+    for (const change of changes) counts[change]++
+    rows.push({
+      snapshotLineId: line.snapshotLineId, componentCode: optionalString(line.childDrawingNo),
+      componentName: optionalString(line.childName), designUnit: optionalString(line.designUnit),
+      beforeQuantity: toNumber(before?.totalQuantity), afterQuantity: toNumber(after?.totalQuantity),
+      beforeSpecification: optionalString(before?.spec), afterSpecification: optionalString(after?.spec),
+      changes,
+    })
+  }
+  if (base) {
+    const positions = new Map()
+    const unmatchedDrawings = new Map()
+    for (const [target, source] of [['base', base], ['current', batch]]) {
+      const paths = new Map()
+      positions.set(source, paths)
+      for (const line of source.lines.values()) {
+        // A synthetic incomplete-child marker cannot prove that a component was added or removed.
+        if (line.missingChildBom === true || line.lineStatus === 'incomplete'
+          || !knownText(line.snapshotLineId) || line.snapshotLineId.trim() !== line.snapshotLineId) diffBatchIncomplete(target)
+        const path = optionalString(line.pathKey)
+        paths.set(path, (paths.get(path) ?? 0) + 1)
+      }
+    }
+    // An already matched occurrence of a repeated drawing does not make a new position
+    // ambiguous. Only unresolved occurrences on the opposite side can be possible moves.
+    for (const source of [base, batch]) {
+      const codes = new Set()
+      unmatchedDrawings.set(source, codes)
+      for (const line of source.lines.values()) {
+        const path = optionalString(line.pathKey)
+        if (!path || positions.get(base).get(path) !== 1 || positions.get(batch).get(path) !== 1) {
+          codes.add(optionalString(line.childDrawingNo))
+        }
+      }
+    }
+    const plan = planBomSnapshotDiffForReview({
+      previousSnapshotBatchId: base.snapshotBatchId, currentSnapshotBatchId: batch.snapshotBatchId,
+      previousLines: [...base.lines.values()], currentLines: [...batch.lines.values()],
+    })
+    for (const diff of plan.diffs) {
+      // A held path group does not identify a line. A drawing alone cannot establish
+      // which occurrence moved between positions or relationship keys.
+      const before = base.lines.get(diff.previousSnapshotLineId)
+      const after = batch.lines.get(diff.currentSnapshotLineId)
+      if ((diff.previousSnapshotLineId && !before) || (diff.currentSnapshotLineId && !after)) diffBatchIncomplete('current')
+      if (diff.diffType === DIFF_TYPES.HELD || (before && !knownText(before.childDrawingNo))
+        || (after && !knownText(after.childDrawingNo))) {
+        reviewCount++
+        continue
+      }
+      if (!before || !after) {
+        // A duplicate on the other side can leave a lone apparent addition/removal.
+        // Do not count it as a proven change or pair it by drawing number.
+        const other = before ? batch : base
+        const line = before ?? after
+        if (positions.get(other).has(optionalString(line.pathKey)) || unmatchedDrawings.get(other).has(optionalString(line.childDrawingNo))) {
+          reviewCount++
+          continue
+        }
+        add(before, after, [before ? 'removed' : 'added'])
+        continue
+      }
+      if (before.pathKey !== after.pathKey) {
+        reviewCount++
+        continue
+      }
+      if (before.childDrawingNo !== after.childDrawingNo) {
+        add(before, null, ['removed'])
+        add(null, after, ['added'])
+        continue
+      }
+      const changes = []
+      const prior = toNumber(before.totalQuantity)
+      const current = toNumber(after.totalQuantity)
+      if (before.designUnit !== after.designUnit || (prior !== current && (!knownText(after.designUnit)
+        || prior === null || current === null || prior < 0 || current < 0))) {
+        reviewCount++
+        continue
+      }
+      if (prior !== current) changes.push(current > prior ? 'increased' : 'decreased')
+      if (diff.changeTypes.includes(CHANGE_TYPES.SPEC_CHANGED)) changes.push('specChanged')
+      if (changes.length) add(before, after, changes)
+    }
+  }
+  const count = Math.max(1, Math.ceil(rows.length / BUSINESS_SNAPSHOT_PAGE_SIZE))
+  if (pageIndex >= count) return null
+  rows.sort((a, b) => (a.componentCode ?? '').localeCompare(b.componentCode ?? '')
+    || a.snapshotLineId.localeCompare(b.snapshotLineId))
+  const start = pageIndex * BUSINESS_SNAPSHOT_PAGE_SIZE
+  return {
+    snapshotBatchId: batch.snapshotBatchId, snapshotVersion: batch.snapshotVersion,
+    baseSnapshotVersion: base?.snapshotVersion ?? null, counts, reviewCount,
+    page: { index: pageIndex, count, next: pageIndex + 1 < count ? pageIndex + 1 : null },
+    rows: rows.slice(start, start + BUSINESS_SNAPSHOT_PAGE_SIZE),
+  }
+}
+
+function projectDispatchHistory(batch, receipts) {
+  if (!(batch?.lines instanceof Map) || !Array.isArray(receipts)) return null
+  const seen = new Set()
+  const rows = []
+  for (const receipt of receipts) {
+    const { sourceBatchId, sourceVersion, sourceLineId, designUnit, mode, quantity, sourceQuantity, recordId,
+      comparisonBasisBatchVersion, modelChange } = receipt
+    const line = batch.lines.get(sourceLineId)
+    if (!line || seen.has(sourceLineId) || sourceBatchId !== batch.snapshotBatchId || sourceVersion !== batch.snapshotVersion
+      || typeof designUnit !== 'string' || !designUnit || line.designUnit !== designUnit
+      || line.totalQuantity !== sourceQuantity || !Number.isSafeInteger(quantity) || !Number.isSafeInteger(sourceQuantity)
+      || quantity <= 0 || !optionalString(recordId)
+      || !['supplement', 'independent'].includes(mode)
+      || (comparisonBasisBatchVersion !== undefined && (mode !== 'supplement'
+        || !Number.isSafeInteger(comparisonBasisBatchVersion) || comparisonBasisBatchVersion < 1
+        || comparisonBasisBatchVersion >= sourceVersion))
+      || (modelChange !== undefined && (mode !== 'supplement' || comparisonBasisBatchVersion !== undefined
+        || !optionalString(modelChange?.priorModel) || !optionalString(modelChange?.receivedModel)
+        || modelChange.priorModel === modelChange.receivedModel || modelChange.receivedModel !== line.spec))
+      || (mode === 'supplement' ? quantity >= sourceQuantity : quantity !== sourceQuantity)) return null
+    seen.add(sourceLineId)
+    rows.push({
+      snapshotLineId: sourceLineId,
+      componentCode: line.childDrawingNo ?? null,
+      designUnit,
+      receivedQuantity: sourceQuantity,
+      comparisonQuantity: mode === 'supplement' ? sourceQuantity - quantity : null,
+      ...(comparisonBasisBatchVersion === undefined ? {} : { comparisonBasisBatchVersion }),
+      ...(modelChange ? { modelChange: { priorModel: modelChange.priorModel, receivedModel: modelChange.receivedModel } } : {}),
+      dispatchedQuantity: quantity,
+      recordId,
+      mode,
+    })
+  }
+  return {
+    snapshotBatchId: batch.snapshotBatchId,
+    snapshotVersion: batch.snapshotVersion,
+    dispatchedCount: rows.length,
+    rows,
+  }
+}
+
+
+function bindArchivedSource({ scope, batch, version, runs, lines, snapshotLineId, idempotencyKey, expansionResult }) {
+  const { snapshotBatchId } = batch
+  const run = runs[0]
+  const bad = { ok: false, code: 'SOURCE_UNVERIFIED' }
+  const rows = expansionResult?.rows
+  if (runs.length !== 1 || run.runId !== batch.syncRunId || run.runType !== 'plm_sync'
+    || !['draft', 'active', 'superseded'].includes(batch.snapshotStatus)
+    || expansionResult?.valid !== true || expansionResult.status !== 'expanded' || !Array.isArray(rows)
+    || !lines.length || rows.length !== lines.length || expansionResult.summary?.rowsExpanded !== rows.length
+    || expansionResult.summary.duplicateSiblingsCollapsed || expansionResult.summary.rowErrorsTruncated
+    || !Array.isArray(expansionResult.errors) || expansionResult.errors.length
+    || !Array.isArray(expansionResult.rowErrors) || expansionResult.rowErrors.length
+    || rows.some(row => !isPlainObject(row) || row.projectNo !== scope.projectNo || row.active !== true
+      || 'sourceFingerprint' in row || 'snapshotLineId' in row)) return bad
+  const plan = planBomSnapshotSyncRun({ permission: 'admin', projectId: batch.projectId, snapshotBatchId,
+    snapshotVersion: version, syncRunId: batch.syncRunId, sourceSystem: batch.sourceSystem, expansionResult })
+  if (run.status !== plan.syncRun.status || plan.flags.missingChildBom || plan.flags.incomplete
+    || plan.flags.duplicatePathKeys || plan.flags.missingDesignQty) return bad
+  let result
+  try { result = JSON.parse(run.resultShape) } catch { return bad }
+  if (result?.snapshotLines !== lines.length || !isDeepStrictEqual(result.flags, JSON.parse(plan.syncRun.resultShape).flags)) return bad
+  const indexed = new Map(lines.map(line => [line.snapshotLineId, line]))
+  if (indexed.size !== lines.length || plan.snapshotLines.some(line => !isDeepStrictEqual(indexed.get(line.snapshotLineId), line))) return bad
+  const i = plan.snapshotLines.findIndex(line => line.snapshotLineId === snapshotLineId)
+  const line = indexed.get(snapshotLineId)
+  const row = rows[i]
+  if (!row || row.idempotencyKey !== idempotencyKey || rows.filter(r => r.idempotencyKey === idempotencyKey).length !== 1
+    || !line.designUnit || !line.childDrawingNo || !line.childVersion || !line.spec || line.lineStatus !== 'active'
+    || !Number.isSafeInteger(line.totalQuantity) || line.totalQuantity < 0) return bad
+  const units = ['unit', 'designUnit'].filter(key => Object.hasOwn(row, key))
+  if (!units.length || units.some(key => row[key] !== line.designUnit)) return bad
+  const source = { ...scope, snapshotBatchId, snapshotVersion: version, snapshotLineId, matchCount: 1,
+    line, declaredUnit: line.designUnit }
+  if (row.sourceRelationship) {
+    source.occurrence = indexSelectedDispatchOccurrences({ scope, snapshotBatch: batch, snapshotLines: lines, expansionResult }).get(snapshotLineId)
+    if (!source.occurrence) return bad
+  } else {
+    const tokens = pathTokensOf(row)
+    if (!tokens || tokens.length < 2 || new Set(tokens).size !== tokens.length || row.path !== JSON.stringify(tokens)
+      || line.pathKey !== row.path || row.depth !== tokens.length - 1 || row.componentSourceId !== tokens.at(-1)
+      || row.parentSourceId !== tokens.at(-2) || expectedKeyForTokens(scope.projectNo, tokens) !== idempotencyKey
+      || rows.some(r => r.sourceRelationship)) return bad
+  }
+  return { ok: true, source }
+}
+
+
 module.exports = {
+  readSelectedDispatchSnapshotSource,
+  readDispatchHistoryBatch,
+  readSnapshotChangeBase,
+  projectSnapshotChanges,
+  projectDispatchHistory,
+  projectReceivedSnapshot,
   listSnapshotBatches,
   readNewestSnapshotBatchIdentity,
   getSnapshotDiff,
@@ -728,7 +1044,8 @@ module.exports = {
   EXCEPTION_OBJECT_ID,
   BLOCKING_EXCEPTION_SEVERITY,
   __internals: {
-    resolveDiffBase,
+    // Keep the existing id-only test helpers and never expose raw line data through the gate.
+    resolveDiffBase: async (_api, batchSheet, options) => (await resolveDiffBaseIdentity(batchSheet, options))?.id ?? null,
     projectDiffRow,
     DIFF_ROW_KEYS,
     MAX_DIFF_ROWS,
@@ -742,10 +1059,10 @@ module.exports = {
     queryAllRecords,
     batchSummary,
     isBatchIncomplete,
-    assertDiffBatchComplete,
+    assertDiffBatchComplete: async (options) => { await readCompleteDiffLines(options) },
     orderBatches,
     changeCountsFromEvidence,
-    pickPredecessor,
+    pickPredecessor: (...args) => pickPredecessorIdentity(...args)?.id ?? null,
     NO_PREDECESSOR_SENTINEL,
     READ_PAGE_LIMIT,
     READ_MAX_PAGES,

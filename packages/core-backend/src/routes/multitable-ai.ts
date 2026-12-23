@@ -50,6 +50,7 @@ import { eventBus } from '../integration/events/event-bus'
 import { createRateLimiter } from '../middleware/rate-limiter'
 import { ensureRecordWriteAllowed, resolveSheetCapabilities, resolveSheetReadableCapabilities } from '../multitable/permission-service'
 import { sendSheetNotLive } from '../multitable/sheet-refusals'
+import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts } from '../multitable/attendance-mirror-access'
 import { describeLivenessLookupError, loadSheetLiveness, type SheetLiveness } from '../multitable/sheet-liveness'
 import { loadFieldsForSheet, tryResolveView } from '../multitable/loaders'
 import {
@@ -1293,6 +1294,12 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
    * gate — a job's generated outputs encode source content only its actor may
    * read), and live on the URL sheet (cross-sheet jobId guard). Returns the
    * header or sends the appropriate 401/403/404 and returns null.
+   *
+   * AOI-15: with ATTENDANCE_SESSION_ORG_ENFORCE_V1 exactly on, a job on an attendance
+   * mirror the session's organization may not read is answered as an absent job
+   * (the same 404), for every caller, its creator included: the job rows hold the
+   * mirror's values. The organization is the verified claim only. Switch off, or a
+   * sheet id that cannot be a mirror: no statement, the answer as before.
    */
   async function resolveBulkJobForActor(
     req: Request,
@@ -1309,11 +1316,18 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
     const header = await readBulkJobHeader(query, jobId)
     // Owner + cross-sheet checks collapse to 404 (never reveal another actor's /
     // another sheet's job exists).
-    if (!header || header.actorId !== userId || header.sheetId !== sheetId) {
+    if (!header || header.actorId !== userId || header.sheetId !== sheetId || !(await isBulkJobSheetReadableUnderMirrorFence(req, query, header.sheetId))) {
       res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Bulk job not found: ${jobId}` } })
       return null
     }
     return header
+  }
+
+  /** AOI-15: may this session read a job of this sheet under the attendance mirror fence? Not a mirror: yes. */
+  async function isBulkJobSheetReadableUnderMirrorFence(req: Request, query: AiUsageQueryFn, jobSheetId: string): Promise<boolean> {
+    const verdicts = await loadAttendanceMirrorVerdicts(query, [jobSheetId])
+    const sessionOrgId = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+    return isAttendanceMirrorReadable(verdicts.get(jobSheetId), sessionOrgId)
   }
 
   /**

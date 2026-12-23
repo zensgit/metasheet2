@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref, type App as VueApp } from 'vue'
 import { useLocale } from '../src/composables/useLocale'
+import { formatApprovalInstant } from '../src/approvals/instantDisplay'
 import ApprovalCenterView from '../src/views/approval/ApprovalCenterView.vue'
 
 // ---------------------------------------------------------------------------
@@ -328,7 +329,8 @@ describe('ApprovalCenterView — T3-1 mobile responsive gate', () => {
     expect(dateEl!.textContent).toContain('已等待')
     expect(dateEl!.textContent).toContain('8 天')
     expect(dateEl!.classList.contains('approval-mobile-list__date--urgent')).toBe(true)
-    expect(dateEl!.getAttribute('title')).toBeTruthy()
+    expect(dateEl!.getAttribute('title')).toBe(formatApprovalInstant(eightDaysAgo, 'zh-CN'))
+    expect(dateEl!.getAttribute('title')).toMatch(/\(GMT/)
   })
 
   // ---------------------------------------------------------------------------

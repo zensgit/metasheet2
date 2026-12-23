@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, type App as VueApp, type Component } from 'vue'
+import { validatePassword } from '../../../packages/core-backend/src/auth/password-policy'
+import * as clipboard from '../src/utils/clipboard'
+import { generatePassword } from '../src/utils/passwordRequirements'
 
 const mocks = vi.hoisted(() => ({
   routerReplace: vi.fn().mockResolvedValue(undefined),
@@ -84,6 +87,15 @@ describe('ForcePasswordChangeView', () => {
   const originalFetch = globalThis.fetch
   const originalLocalStorage = globalThis.localStorage
 
+  async function mountPage(): Promise<HTMLDivElement> {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(ForcePasswordChangeViewComponent)
+    app.mount(container)
+    await flushUi(6)
+    return container
+  }
+
   beforeEach(async () => {
     installMemoryStorage(createMemoryStorage())
     resetAuthStorage()
@@ -146,6 +158,128 @@ describe('ForcePasswordChangeView', () => {
     container = null
     globalThis.fetch = originalFetch
     installMemoryStorage(originalLocalStorage)
+    vi.restoreAllMocks()
+  })
+
+  it('fills both fields with a policy-compliant password and reports success only after copying', async () => {
+    let finishCopy!: (copied: boolean) => void
+    const copy = vi.spyOn(clipboard, 'copyText').mockImplementation(() => new Promise((resolve) => { finishCopy = resolve }))
+    const page = await mountPage()
+    const generate = page.querySelector<HTMLButtonElement>('[data-testid="generate-password"]')!
+    generate.click()
+    await flushUi()
+
+    const [password, confirmation] = Array.from(page.querySelectorAll<HTMLInputElement>('input'))
+    const generated = password!.value
+    expect(validatePassword(generated)).toEqual({ valid: true, reasons: [], errors: [] })
+    expect(confirmation!.value).toBe(generated)
+    expect(password!.type).toBe('password')
+    expect(copy).toHaveBeenCalledTimes(1)
+    expect(copy).toHaveBeenCalledWith(generated)
+    expect(page.querySelector('[role="status"]')?.textContent ?? '').not.toMatch(/已复制/)
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+
+    finishCopy(true)
+    await flushUi()
+    expect(page.querySelector('[role="status"]')?.textContent).toMatch(/已复制/)
+    expect(page.textContent).not.toContain(generated)
+    copy.mockResolvedValue(true)
+    generate.click()
+    await flushUi()
+    const replacement = password!.value
+    expect(replacement).not.toBe(generated)
+    expect(validatePassword(replacement).valid).toBe(true)
+    expect(confirmation!.value).toBe(replacement)
+    expect(copy).toHaveBeenLastCalledWith(replacement)
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+    page.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    await flushUi()
+    expect(mocks.apiFetch).toHaveBeenCalledWith('/api/auth/password/change', expect.objectContaining({
+      body: JSON.stringify({ password: replacement }),
+    }))
+  })
+
+  it('keeps a masked password available for manual selection if clipboard copying fails', async () => {
+    const copy = vi.spyOn(clipboard, 'copyText').mockResolvedValue(false)
+    const page = await mountPage()
+    page.querySelector<HTMLButtonElement>('[data-testid="generate-password"]')!.click()
+    await flushUi()
+    const password = page.querySelector<HTMLInputElement>('#force-password-new')!
+    const generated = password.value
+    expect(copy).toHaveBeenCalledWith(generated)
+    expect(password.type).toBe('password')
+    expect(page.querySelector('[role="status"]')?.textContent).toMatch(/手动复制/)
+    page.querySelector<HTMLButtonElement>('[data-testid="select-password"]')!.click()
+    await flushUi()
+    expect(document.activeElement).toBe(password)
+    expect(password.type).toBe('text')
+    expect(password.value).toBe(generated)
+    expect([password.selectionStart, password.selectionEnd]).toEqual([0, generated.length])
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+    password.value = 'TypedManually9'
+    password.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(page.querySelector('[data-testid="select-password"]')).toBeNull()
+    expect(page.querySelector('[role="status"]')?.textContent ?? '').not.toMatch(/手动复制/)
+  })
+
+  it('discards candidates missing characters or containing weak fragments anywhere in the password', () => {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+    const weakFragments = ['PaSsWoRd', '123456', 'qWeRtY', 'aBc123', 'LeTmEiN', 'AdMiN']
+    const candidates = [
+      'Aa', 'a9', 'A9',
+      ...weakFragments.map(fragment => `Zy9${fragment}`),
+      'SafeValue5',
+    ]
+    const random = vi.spyOn(globalThis.crypto, 'getRandomValues')
+    for (const candidate of candidates) {
+      random.mockImplementationOnce(buffer => {
+        const bytes = buffer as Uint8Array
+        const padded = candidate.padEnd(bytes.length, candidate[0]!)
+        bytes.set(Array.from(padded, char => alphabet.indexOf(char)))
+        return buffer
+      })
+    }
+    const generated = generatePassword()
+    expect(random).toHaveBeenCalledTimes(candidates.length)
+    expect(validatePassword(generated)).toEqual({ valid: true, reasons: [], errors: [] })
+  })
+
+  it('ignores a late copy result after the user edits the generated password', async () => {
+    let finishCopy!: (copied: boolean) => void
+    vi.spyOn(clipboard, 'copyText').mockImplementation(() => new Promise((resolve) => { finishCopy = resolve }))
+    const page = await mountPage()
+    page.querySelector<HTMLButtonElement>('[data-testid="generate-password"]')!.click()
+    await flushUi()
+    const password = page.querySelector<HTMLInputElement>('#force-password-new')!
+    password.value = 'TypedManually9'
+    password.dispatchEvent(new Event('input', { bubbles: true }))
+    finishCopy(true)
+    await flushUi()
+    expect(page.querySelector('[role="status"]')?.textContent ?? '').not.toMatch(/已复制/)
+    expect(password.value).toBe('TypedManually9')
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+  })
+
+  it('preserves manual entry when secure random generation is unavailable', async () => {
+    vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(() => { throw new Error('Unavailable') })
+    const copy = vi.spyOn(clipboard, 'copyText')
+    const page = await mountPage()
+    for (const field of page.querySelectorAll<HTMLInputElement>('input')) {
+      field.value = 'TypedManually9'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    page.querySelector<HTMLButtonElement>('[data-testid="generate-password"]')!.click()
+    await flushUi()
+    expect(copy).not.toHaveBeenCalled()
+    expect(page.querySelector('[role="status"]')?.textContent).toContain('手动填写')
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+    expect(Array.from(page.querySelectorAll<HTMLInputElement>('input'), field => field.value)).toEqual(['TypedManually9', 'TypedManually9'])
+    page.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    await flushUi()
+    expect(mocks.apiFetch).toHaveBeenCalledWith('/api/auth/password/change', expect.objectContaining({
+      body: JSON.stringify({ password: 'TypedManually9' }),
+    }))
   })
 
   it('changes the password and redirects back to the resolved home path', async () => {

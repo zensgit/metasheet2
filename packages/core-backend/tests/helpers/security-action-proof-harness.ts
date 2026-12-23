@@ -8,11 +8,15 @@
  *
  * Test files must mock `../../src/db/pg`, `../../src/integration/db/connection-pool` and
  * `../../src/audit/audit` before importing this helper.
+ *
+ * `serviceWith` substitutes the complete admission entry. That substitute records the same
+ * transaction boundaries and calls `readInputs` and `account`; it is not physical coordination.
  */
 import type { Request } from 'express'
 import { randomUUID } from 'node:crypto'
 import { authService } from '../../src/auth/AuthService'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import { SUBJECT_AUTHORIZATION_VERSIONS_BUMP_SQL } from '../../src/multitable/authz-version-protocol'
 import {
   createSecurityActionProofService,
   readAuthenticatedSessionContext,
@@ -37,7 +41,7 @@ export const TARGET_IDENTITY = '66666666-7777-4888-8999-000000000000'
 export const PASSWORD_HASH = '$2a$04$synthetic.hash.that.is.not.a.secret.value'
 export const TARGET_WITNESS = 'a'.repeat(64)
 
-export type StatementKey = keyof typeof SECURITY_ACTION_SQL | 'privilegeData' | 'xid' | 'lockUser' | 'unknown'
+export type StatementKey = keyof typeof SECURITY_ACTION_SQL | 'privilegeData' | 'xid' | 'subjectVersionBump' | 'lockUser' | 'unknown'
 
 const KEY_BY_SQL = new Map<string, StatementKey>(
   (Object.keys(SECURITY_ACTION_SQL) as Array<keyof typeof SECURITY_ACTION_SQL>).map((key) => [SECURITY_ACTION_SQL[key], key]),
@@ -48,6 +52,9 @@ export function statementKey(sql: string): StatementKey {
   if (known) return known
   if (sql.includes('pg_current_xact_id')) return 'xid'
   if (sql.includes('FROM users u')) return 'privilegeData'
+  // The access-graph mutex bumps the user's D21 subject authorization version row FIRST, before its users FOR UPDATE
+  // (multitable/authz-version-protocol.ts, the subject-layer writer rule): one statement, the sorted id list.
+  if (sql === SUBJECT_AUTHORIZATION_VERSIONS_BUMP_SQL) return 'subjectVersionBump'
   // The access-graph mutex statement (directory/access-graph-mutex.ts).
   if (/FROM users\s+WHERE id = \$1::text\s+FOR UPDATE/.test(sql)) return 'lockUser'
   return 'unknown'
@@ -174,6 +181,7 @@ async function answer(key: StatementKey, sql: string, params: unknown[], state: 
     case 'advisoryLock':
     case 'supersede':
     case 'insertFailed':
+    case 'subjectVersionBump':
       return []
     case 'isolation':
       return [{ isolation: state.isolation }]
@@ -217,7 +225,7 @@ async function answer(key: StatementKey, sql: string, params: unknown[], state: 
   }
 }
 
-/** `runTransaction` stand-in: records begin / statements / commit / rollback and rethrows. */
+/** Records begin / statements / commit / rollback and rethrows. */
 export function fakeRunner(state: HarnessState, options: HarnessOptions = {}) {
   const events: HarnessEvent[] = []
   let current = 0
@@ -274,19 +282,24 @@ export function serviceWith(overrides: ServiceOverrides = {}) {
       login_grant_enable: okResolver,
       login_grant_disable: okResolver,
     },
-    runTransaction: runner.runTransaction,
-    verifyPassword: async (_password, hash) => {
-      verifyCalls.push({ hash })
+    runOwnedAttempt: async (_sessionId, _password, steps) => {
+      const first = await runner.runTransaction((executor) => steps.readInputs(executor))
+      verifyCalls.push({ hash: first.passwordHash })
       runner.events.push({ type: 'verifyPassword' })
-      return overrides.passwordOk !== false
+      const verified = overrides.passwordOk !== false
+      return runner.runTransaction((executor) => steps.account(executor, first, verified))
     },
     recordAudit: async (event) => {
       audits.push(event)
       runner.events.push({ type: 'audit', result: event.meta.result })
     },
     policyRevision: 1,
-    ...overrides,
   }
+  if (overrides.isPurposeAvailable) deps.isPurposeAvailable = overrides.isPurposeAvailable
+  if (overrides.resolvers) deps.resolvers = overrides.resolvers
+  if (overrides.runOwnedAttempt) deps.runOwnedAttempt = overrides.runOwnedAttempt
+  if (overrides.recordAudit) deps.recordAudit = overrides.recordAudit
+  if (overrides.policyRevision !== undefined) deps.policyRevision = overrides.policyRevision
   const service = createSecurityActionProofService(deps)
   return { service, state, runner, audits, verifyCalls, deps }
 }

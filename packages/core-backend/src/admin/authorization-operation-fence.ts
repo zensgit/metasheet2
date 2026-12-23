@@ -15,8 +15,14 @@ export const AUTHORIZATION_OPERATION_FENCE_TABLES = Object.freeze([
 /** Exact profiles measured with the delegation activation migration applied. */
 // UTF-8 C with the verified Windows checkout function body bytes.
 export const AUTHORIZATION_OPERATION_SCHEMA_PROFILE = 'eb063ac64c15cc8072093aa37ae546509eebdd3d0d8ee46233096869ab19e0fe'
+// PG 17.12, Windows Chinese (Simplified)_China.936, UTF8. Measured on a clean
+// 537-migration database with a non-superuser database and public schema owner.
+// Keep the original owner_trusted=false bits for the 224 extension functions.
+const PG17_WINDOWS_EXTENSION_BASE = '5d42135220f7f6e1ff7b3db8a634a39da111321b0804de03727086da6740d5aa'
+const PG17_WINDOWS_EXTENSION_MEMBERS = 'fbf1553f105f1f76b45594c8da262eb6c149a9370cb0b0ac0318de9af9438756'
 const SUPPORTED_SCHEMA_PROFILES = new Set([
   AUTHORIZATION_OPERATION_SCHEMA_PROFILE,
+  PG17_WINDOWS_EXTENSION_BASE,
   // PostgreSQL 14, UTF-8 C with LF bodies and trusted public schema CREATE grants.
   '19ef5b595d055ebd269bf58a4b8cd4312d95d022f4a2dcb9285c55d82346607d',
   // PostgreSQL 15, UTF-8 C with LF bodies.
@@ -93,26 +99,316 @@ export const AUTHORIZATION_OPERATION_SCHEMA_QUERIES = [
     WHERE n.nspname='public' AND p.prokind='f' ORDER BY n.nspname,p.proname,arguments`,
 ] as const
 
+// The eight B2 migrations only add catalog rows to the accepted profiles.
+// Hash the entire B2 addition separately so each previously qualified PostgreSQL
+// version/locale still has to match its own original exact catalog profile.
+const B2_CATALOG_ADDITIONS = 'c8b8994bc64060dde36280a452662854741816a88091d1b2280d7f3f1ca0f743'
+const B2_FOREIGN_KEY_SOURCES = new Set([
+  'admin_grant_target_ceremony_challenges', 'directory_connection_application_pins',
+  'directory_connection_login_scope', 'user_external_identity_evidence', 'user_external_identity_login_grants',
+])
+// Measured with B2 on PostgreSQL 14-17, C/UTF8. Source names only partition
+// rows; the complete N78 addition must match before the original profile is used.
+const N78_CATALOG_ADDITIONS = 'ebb4eb31cb35209de3785b867c41c17093032eaf2eccc7ebd3912f56f0b3f515'
+const N78_FOREIGN_KEY_SOURCES = new Set(['notification_connection_verifications'])
+
+type CatalogRow = Record<string, unknown>
+
+function belongsToB2Catalog(section: number, row: CatalogRow): boolean {
+  switch (section) {
+    case 1: return row.relname === 'users' && row.attname === 'local_credential_version'
+    case 2: return B2_FOREIGN_KEY_SOURCES.has(String(row.source))
+    case 4: return row.tgname === 'admin_grant_integration_invalidate' || row.tgname === 'admin_grant_local_credential_version'
+    case 7: return /^(admin_grant_|strict_login_grant_|security_action_session_flight_)/.test(String(row.proname))
+    default: return false
+  }
+}
+
+// D21 (zzzz20261106110500, Y5a #6786) only adds catalog rows too: one subject authorization
+// version trigger on each of five fenced tables (two on users) and the two public trigger functions.
+// It is hashed as its own addition, exactly like B2, so the base profile stays the one each
+// PostgreSQL version/locale was qualified with. On this base path an absent or partial D21
+// addition is refused: this code bumps subject_authorization_versions, so a database that lost
+// D21's triggers or functions is not one it was qualified against. (A database matching one of the
+// pre-B2 exact profiles above has neither addition. Its exact digest is still recognised, and it is
+// refused all the same: `d21Ready` is required on every path, see isSupportedAuthorizationOperationSchema.)
+const D21_CATALOG_ADDITIONS = '829ae23e6dab95d660cb84902adcafe02dc982109568f23b1e0627760f73bb76'
+/**
+ * The D21 version table is profiled with the same table-scoped catalog queries as the fenced tables
+ * (relation, columns, constraints, indexes, triggers, rules, policies) but is not locked: every D21
+ * trigger upserts it with `ON CONFLICT (subject_id)`, and the migration creates it `IF NOT EXISTS`,
+ * so a pre-existing table of that name with another shape (no primary key, other column types) would
+ * otherwise pass the fence and fail inside the operation's DML.
+ */
+export const AUTHORIZATION_OPERATION_D21_PROFILE_TABLES = Object.freeze(['subject_authorization_versions'] as const)
+const D21_TRIGGERS = new Set([
+  'trg_platform_member_group_members_zz_authz_subject_version', 'trg_user_namespace_admissions_zz_authz_subject_version',
+  'trg_user_permissions_zz_authz_subject_version', 'trg_user_roles_zz_authz_subject_version',
+  'trg_users_zz_authz_subject_version_lifecycle', 'trg_users_zz_authz_subject_version_update',
+])
+const D21_FUNCTIONS = new Set(['metasheet_authz_bump_sheet_permission_version', 'metasheet_authz_bump_subject_authorization_version'])
+
+function belongsToD21Catalog(section: number, row: CatalogRow): boolean {
+  switch (section) {
+    case 4: return D21_TRIGGERS.has(String(row.tgname))
+    case 7: return D21_FUNCTIONS.has(String(row.proname))
+    default: return false
+  }
+}
+
+// Y6 (zzzz20261108120000, #6797) adds one public function, the generated-layout immutability guard.
+// It touches no fenced table, but the fence pins every public function, so it is a reviewed addition
+// of its own, hashed and required on the base path like D21.
+const YIDA_LAYOUT_CATALOG_ADDITIONS = 'bcd3224cc13d9701dc2da0f16b708e7ba012b4c22efc57f73d694b3b0ccf9432'
+const YIDA_LAYOUT_FUNCTIONS = new Set(['integration_yida_generated_layout_immutable_guard'])
+
+// The three project-cleanup migrations add 37 public functions and no triggers on the fenced
+// authorization tables. Pin the entire ordered pg_proc projection, including bodies and settings.
+const PROJECT_DELETE_FUNCTION_PROFILE = '2704da5fa9cf8526d653851a30faef18a7df8971524ff9fa072cd0e2045b062f'
+
+// This trigger belongs to meta_records and cannot run from an authorization write.
+// Pin its complete pg_proc projection for both the original and project-retention migrations.
+const STOCK_PREP_HANDOFF_FUNCTION_PROFILES = new Set([
+  'f52748190e1a8979ffc3ea75fcc1f3a46330d0d9400e6dd178b13740901319bb',
+  '78079e3e6d7c769adca578fe69bf1b936570bcfca1355506ab96fae71b373071',
+])
+
+// Both functions belong to the native approval assignment/CC guard. Its triggers are on
+// approval tables outside the command's write closure. Pin their complete ordered catalog
+// rows as one addition so a partial install or extra overload cannot match either profile.
+const HANDOFF_RECIPIENT_FUNCTIONS = new Set([
+  'check_stock_prep_handoff_approval_recipient', 'stock_prep_handoff_recipient_in_org',
+])
+const HANDOFF_RECIPIENT_FUNCTION_PROFILE = 'deab19fdf0dd388da6fb5c69a7e63dfdb987e8ac10ed1d7d134bb572485539eb'
+
+// Measured after zzzz20261209120000_directory_web_login on PostgreSQL 15, C/UTF8.
+// The only new dependency on a fenced table is the inbound RESTRICT FK to directory_integrations.
+const DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE = '58596a7e88c444ff2418a1eb63408aef2959e8157ae271a3b9e81bf05d464873'
+
+// A permission operation only reads the three directory parents. Its writes cannot trigger
+// these three DELETE CASCADE edges or the run history's DELETE SET NULL edge.
+const DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE = 'cf5084a0f2c37b2a97f633c3c2630f6a3d1ec1586853d66faa66f10c5310f375'
+
+function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
+  return section === 7 && YIDA_LAYOUT_FUNCTIONS.has(String(row.proname))
+}
+
+// MO-A1a directory sources (zzzz20261211120100_org_directory_sources, ADR v5 B.0/B.2) adds to the two fenced
+// directory tables: five columns that pin a connection and a sync run to their source, three foreign keys to
+// org_directory_sources, seven triggers, and the seven public trigger functions they call. Everything else the
+// slice adds lives outside `public` (schema `mo`) or on unfenced tables. A permission operation only reads these
+// tables, so it never fires the triggers. As with the precedents above: the addition may be absent (an image that
+// runs before the migration), and when present it must match this digest in full, measured on PostgreSQL 14.
+const DIRECTORY_SOURCES_CATALOG_ADDITIONS = '9974214b8f5f0bd9e84ca3c8508a46d32d65241a3fb76e4368b8cfa0a6e12e07'
+const DIRECTORY_SOURCES_COLUMNS = new Set([
+  'directory_integrations.source_live',
+  'directory_sync_runs.source_org_id', 'directory_sync_runs.source_provider',
+  'directory_sync_runs.source_tenant_key', 'directory_sync_runs.source_run_live',
+])
+const DIRECTORY_SOURCES_FOREIGN_KEYS = new Set(['di_source_fk', 'di_source_live_fk', 'dsr_source_live_fk'])
+const DIRECTORY_SOURCES_TRIGGERS = new Set([
+  '00_di_source_autocreate', '00_di_triple_change', 'di_sync_enable', 'di_source_reclaim',
+  'dsr_pin_source', 'dsr_source_fixed', 'dsr_first_sync',
+])
+const DIRECTORY_SOURCES_FUNCTIONS = new Set([
+  'mo_di_source_autocreate', 'mo_di_triple_change', 'mo_di_sync_enable', 'mo_di_source_reclaim_on_delete',
+  'mo_dsr_pin_source', 'mo_dsr_source_fixed', 'mo_dsr_first_sync',
+])
+
+function belongsToDirectorySourcesCatalog(section: number, row: CatalogRow): boolean {
+  switch (section) {
+    case 1: return DIRECTORY_SOURCES_COLUMNS.has(`${String(row.relname)}.${String(row.attname)}`)
+    case 2: return (row.source === 'directory_integrations' || row.source === 'directory_sync_runs')
+      && DIRECTORY_SOURCES_FOREIGN_KEYS.has(String(row.conname))
+    case 4: return DIRECTORY_SOURCES_TRIGGERS.has(String(row.tgname))
+    case 7: return DIRECTORY_SOURCES_FUNCTIONS.has(String(row.proname))
+    default: return false
+  }
+}
+
+// MO-A2a organization registry (zzzz20261217100000_org_registry, ADR v5 B.1) adds to the fenced
+// directory_integrations: the foreign key `di_org_fk` to `orgs`, the registration trigger `di_org_register`, and
+// the public trigger function `mo_org_autoregister` it calls (the same function registers memberships on the
+// unfenced user_orgs). Everything else the slice adds lives in schema `mo` or on unfenced tables. A permission
+// operation only reads directory_integrations, so it never fires the trigger. As with MO-A1a: the addition may be
+// absent (an image that runs before the migration), and when present it must match this digest in full, measured
+// on PostgreSQL 14.
+const ORG_REGISTRY_CATALOG_ADDITIONS = '7a2ed074c1365f5c6f1ceec09385f76259d59dcfc70e1df889472f12a891f760'
+
+function belongsToOrgRegistryCatalog(section: number, row: CatalogRow): boolean {
+  switch (section) {
+    case 2: return row.source === 'directory_integrations' && row.conname === 'di_org_fk'
+    case 4: return row.tgname === 'di_org_register'
+    case 7: return row.proname === 'mo_org_autoregister'
+    default: return false
+  }
+}
+
+/** The MO-A2a rows of a catalog (section order as in the schema queries); empty sections when absent. */
+export function authorizationOperationOrgRegistryAdditionRows(rows: CatalogRow[][]): CatalogRow[][] {
+  return rows.map((catalog, section) => catalog.filter(row => belongsToOrgRegistryCatalog(section, row)))
+}
+
+/** The MO-A2a addition's digest over raw catalog rows; used to measure and pin ORG_REGISTRY_CATALOG_ADDITIONS. */
+export function authorizationOperationOrgRegistryAdditionDigest(rows: CatalogRow[][]): string {
+  return schemaDigest(authorizationOperationOrgRegistryAdditionRows(rows))
+}
+
+/** The MO-A1a rows of a catalog (section order as in the schema queries); empty sections when absent. */
+export function authorizationOperationDirectorySourcesAdditionRows(rows: CatalogRow[][]): CatalogRow[][] {
+  return rows.map((catalog, section) => catalog.filter(row => belongsToDirectorySourcesCatalog(section, row)))
+}
+
+/** The MO-A1a addition's digest over raw catalog rows; used to measure and pin DIRECTORY_SOURCES_CATALOG_ADDITIONS. */
+export function authorizationOperationDirectorySourcesAdditionDigest(rows: CatalogRow[][]): string {
+  return schemaDigest(authorizationOperationDirectorySourcesAdditionRows(rows))
+}
+
+function schemaDigest(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
+
+function d21Addition(rows: CatalogRow[][], versionTable: CatalogRow[][]): string {
+  return schemaDigest({
+    catalog: rows.map((catalog, section) => catalog.filter(row => !belongsToB2Catalog(section, row) && belongsToD21Catalog(section, row))),
+    versionTable,
+  })
+}
+
+function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): string | undefined {
+  const base = rows.map(() => [] as CatalogRow[])
+  const additions = rows.map(() => [] as CatalogRow[])
+  const n78 = rows.map(() => [] as CatalogRow[])
+  const d21 = rows.map(() => [] as CatalogRow[])
+  const yidaLayout = rows.map(() => [] as CatalogRow[])
+  const projectDeleteFunctions: CatalogRow[] = []
+  const handoffRecordFunctions: CatalogRow[] = []
+  const handoffRecipientFunctions: CatalogRow[] = []
+  const webLoginForeignKeys: CatalogRow[] = []
+  const ownerReviewForeignKeys: CatalogRow[] = []
+  const directorySources = rows.map(() => [] as CatalogRow[])
+  const orgRegistry = rows.map(() => [] as CatalogRow[])
+  for (const [section, catalog] of rows.entries()) {
+    for (const row of catalog) {
+      if (belongsToDirectorySourcesCatalog(section, row)) {
+        directorySources[section].push(row)
+        continue
+      }
+      if (belongsToOrgRegistryCatalog(section, row)) {
+        orgRegistry[section].push(row)
+        continue
+      }
+      if (section === 2 && row.source === 'directory_account_owner_reviews') {
+        ownerReviewForeignKeys.push(row)
+        continue
+      }
+      if (section === 2 && row.source === 'directory_web_login') {
+        webLoginForeignKeys.push(row)
+        continue
+      }
+      if (section === 7 && /^(?:stock_prep_project_delete_|sp_delete_business_)/.test(String(row.proname))) {
+        projectDeleteFunctions.push(row)
+        continue
+      }
+      if (section === 7 && row.proname === 'guard_stock_prep_handoff_record') {
+        handoffRecordFunctions.push(row)
+        continue
+      }
+      if (section === 7 && HANDOFF_RECIPIENT_FUNCTIONS.has(String(row.proname))) {
+        handoffRecipientFunctions.push(row)
+        continue
+      }
+      const partition = section === 2 && N78_FOREIGN_KEY_SOURCES.has(String(row.source)) ? n78
+        : belongsToB2Catalog(section, row) ? additions
+          : belongsToD21Catalog(section, row) ? d21
+            : belongsToYidaLayoutCatalog(section, row) ? yidaLayout
+              : base
+      partition[section].push(row)
+    }
+  }
+  // Empty N78 preserves B2-only history. B2 remains mandatory on this path;
+  // when both additions exist, each must match its own complete digest.
+  if (n78[2].length > 0 && schemaDigest(n78) !== N78_CATALOG_ADDITIONS) return undefined
+  if (projectDeleteFunctions.length > 0 && schemaDigest(projectDeleteFunctions) !== PROJECT_DELETE_FUNCTION_PROFILE) return undefined
+  if (handoffRecordFunctions.length > 0 && !STOCK_PREP_HANDOFF_FUNCTION_PROFILES.has(schemaDigest(handoffRecordFunctions))) return undefined
+  if (handoffRecipientFunctions.length > 0 && schemaDigest(handoffRecipientFunctions) !== HANDOFF_RECIPIENT_FUNCTION_PROFILE) return undefined
+  if (ownerReviewForeignKeys.length > 0 && schemaDigest(ownerReviewForeignKeys) !== DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE) return undefined
+  if (webLoginForeignKeys.length > 0 && schemaDigest(webLoginForeignKeys) !== DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE) return undefined
+  if (directorySources.some(section => section.length > 0)
+    && schemaDigest(directorySources) !== DIRECTORY_SOURCES_CATALOG_ADDITIONS) return undefined
+  if (orgRegistry.some(section => section.length > 0)
+    && schemaDigest(orgRegistry) !== ORG_REGISTRY_CATALOG_ADDITIONS) return undefined
+  if (schemaDigest(additions) === B2_CATALOG_ADDITIONS
+    && schemaDigest(yidaLayout) === YIDA_LAYOUT_CATALOG_ADDITIONS) return schemaDigest({ database, rows: base })
+}
+
+/** The Y6 generated-layout addition's digest over raw catalog rows; used to measure and pin YIDA_LAYOUT_CATALOG_ADDITIONS. */
+export function authorizationOperationYidaLayoutAdditionDigest(rows: CatalogRow[][]): string {
+  return schemaDigest(rows.map((catalog, section) => catalog.filter(row => belongsToYidaLayoutCatalog(section, row))))
+}
+
+/**
+ * The D21 addition's digest: its catalog rows on the fenced tables (section order as in the schema
+ * queries) plus the version table's own profile (the table-scoped queries run for
+ * AUTHORIZATION_OPERATION_D21_PROFILE_TABLES). Used to measure and pin D21_CATALOG_ADDITIONS.
+ */
+export function authorizationOperationD21AdditionDigest(rows: CatalogRow[][], versionTable: CatalogRow[][]): string {
+  return d21Addition(rows, versionTable)
+}
+
+// PostgreSQL installs trusted extensions for a non-superuser with functions owned
+// by the bootstrap superuser (OID 10). The base profile pins all function bodies
+// and owner flags. Separately attest the exact extension membership and versions
+// (btree_gist 1.7 and pgcrypto 1.3), not just the count or the owner's privileges.
+const PG17_WINDOWS_EXTENSION_QUERY = `
+  SELECT p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid) AS arguments,
+           e.extname, e.extversion
+      FROM pg_catalog.pg_proc p
+      JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+      JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database()
+      JOIN pg_catalog.pg_roles r ON r.oid=p.proowner
+      JOIN pg_catalog.pg_depend dep ON dep.classid='pg_catalog.pg_proc'::regclass
+        AND dep.objid=p.oid AND dep.objsubid=0 AND dep.deptype='e'
+        AND dep.refclassid='pg_catalog.pg_extension'::regclass AND dep.refobjsubid=0
+      JOIN pg_catalog.pg_extension e ON e.oid=dep.refobjid AND e.extnamespace=n.oid
+     WHERE n.nspname='public' AND p.prokind='f' AND p.proowner=10 AND r.rolsuper
+       AND p.proowner<>d.datdba AND p.proowner<>n.nspowner AND e.extowner=d.datdba
+       AND pg_catalog.current_setting('server_encoding')='UTF8'
+     ORDER BY p.proname, arguments, e.extname`
+
 /** Compute only structural metadata. Never reads customer rows or emits SQL values. */
-export async function inspectAuthorizationOperationSchema(query: AuthorizationInputQueryable['query']): Promise<{ digest: string; tableCount: number; ordinary: boolean }> {
+export async function inspectAuthorizationOperationSchema(query: AuthorizationInputQueryable['query']): Promise<{ digest: string; tableCount: number; ordinary: boolean; baseDigest?: string; d21Ready: boolean }> {
   const version = await query(`SELECT pg_catalog.current_setting('server_version_num')::int / 10000 AS version, pg_catalog.current_schema() AS schema, d.datcollate,d.datctype,
     pg_catalog.to_jsonb(d)->>'datlocprovider' AS datlocprovider,
     pg_catalog.to_jsonb(d)->>'datcollversion' AS datcollversion,
     NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a
       WHERE a.privilege_type='CREATE' AND a.grantee<>n.nspowner AND a.grantee<>d.datdba) AS schema_create_trusted
     FROM pg_catalog.pg_database d JOIN pg_catalog.pg_namespace n ON n.nspname='public' WHERE d.datname=pg_catalog.current_database()`)
-  const rows: unknown[][] = []
+  const rows: CatalogRow[][] = []
   for (const statement of AUTHORIZATION_OPERATION_SCHEMA_QUERIES) rows.push((await query(statement, statement.includes('$1') ? [TABLES] : undefined)).rows)
+  const versionTable: CatalogRow[][] = []
+  for (const statement of AUTHORIZATION_OPERATION_SCHEMA_QUERIES) {
+    if (statement.includes('$1')) versionTable.push((await query(statement, [[...AUTHORIZATION_OPERATION_D21_PROFILE_TABLES]])).rows)
+  }
   const tables = rows[0] as Array<Record<string, unknown>>
-  const ordinary = tables.length === TABLES.length && tables.every(row => row.relkind === 'r' && row.relpersistence === 'p' && row.relispartition === false && row.relhassubclass === false && row.relrowsecurity === false && row.relforcerowsecurity === false && row.owner_trusted === true)
+  const ordinaryTables = tables.length === TABLES.length && tables.every(row => row.relkind === 'r' && row.relpersistence === 'p' && row.relispartition === false && row.relhassubclass === false && row.relrowsecurity === false && row.relforcerowsecurity === false && row.owner_trusted === true)
     && version.rows[0]?.schema_create_trusted === true
-    && (rows[7] as Array<Record<string, unknown>>).every(row => row.owner_trusted === true)
-  const digest = createHash('sha256').update(JSON.stringify({ database: version.rows[0] ?? null, rows })).digest('hex')
-  return { digest, tableCount: tables.length, ordinary }
+  const database = version.rows[0] ?? null
+  const digest = schemaDigest({ database, rows })
+  const baseDigest = ordinaryTables && !SUPPORTED_SCHEMA_PROFILES.has(digest) ? readBaseProfile(database, rows) : undefined
+  const ordinary = ordinaryTables && (rows[7].every(row => row.owner_trusted === true)
+    || (baseDigest === PG17_WINDOWS_EXTENSION_BASE
+      && schemaDigest((await query(PG17_WINDOWS_EXTENSION_QUERY)).rows) === PG17_WINDOWS_EXTENSION_MEMBERS))
+  // This code bumps D21's version rows in every authorization write, so the D21 addition (its rows on
+  // the fenced tables and the version table's profile) must match on every path, including a
+  // database that matches one of the exact pre-B2 profiles above (which has no D21 at all).
+  const d21Ready = d21Addition(rows, versionTable) === D21_CATALOG_ADDITIONS
+  return { digest, tableCount: tables.length, ordinary, baseDigest: ordinary ? baseDigest : undefined, d21Ready }
 }
 
-export function isSupportedAuthorizationOperationSchema(result: { digest: string; ordinary: boolean }): boolean {
-  return result.ordinary && SUPPORTED_SCHEMA_PROFILES.has(result.digest)
+/** `d21Ready` is required and only a literal `true` passes: an omitted or non-boolean value refuses. */
+export function isSupportedAuthorizationOperationSchema(result: { digest: string; ordinary: boolean; baseDigest?: string; d21Ready: boolean }): boolean {
+  return result.ordinary === true && result.d21Ready === true && SUPPORTED_SCHEMA_PROFILES.has(result.baseDigest ?? result.digest)
 }
 export async function assertAuthorizationOperationSchema(query: AuthorizationInputQueryable['query']): Promise<void> {
   const result = await inspectAuthorizationOperationSchema(query)

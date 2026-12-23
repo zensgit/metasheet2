@@ -1,5 +1,6 @@
 import { query as defaultQuery } from '../db/pg'
 import { Logger } from '../core/logger'
+import { ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL, INACTIVE_RECIPIENT_ERROR } from '../attendance/notification-membership'
 import { resolveAttendanceDefaultDeliveryChannel } from './AttendanceNotificationDeliveryWorker'
 
 /**
@@ -30,6 +31,7 @@ export interface UnscheduledReminderResult {
 }
 
 export interface UnscheduledReminderServiceOptions {
+  enforceSessionOrg: boolean
   query?: UnscheduledReminderQuery
   lookaheadDays?: number
   now?: () => Date
@@ -58,7 +60,6 @@ const SOURCE_TYPE = 'unscheduled_reminder'
 // (ATTENDANCE_NOTIFICATION_DEFAULT_CHANNEL), defaulting to the in-app work-notification channel —
 // unchanged until configured. Allowlist-validated inside the resolver, so it is safe to interpolate.
 const DELIVERY_CHANNEL = resolveAttendanceDefaultDeliveryChannel()
-const INACTIVE_RECIPIENT_ERROR = 'recipient_inactive_or_missing'
 // Must equal the plugin predicate's ATTENDANCE_SCHEDULE_OPEN_END_DATE (index.cjs) — parity-locked by the
 // integration test that compares scanCandidates() to isUserScheduledForDate().
 const OPEN_END_DATE = '9999-12-31'
@@ -106,13 +107,22 @@ const SCAN_SQL = `
 `
 
 export class UnscheduledReminderService {
+  private readonly enforceSessionOrg: boolean
+  private readonly scanSql: string
   private readonly query: UnscheduledReminderQuery
   private readonly lookaheadDays: number
   private readonly now: () => Date
   private readonly logger: Logger
   private running = false
 
-  constructor(options: UnscheduledReminderServiceOptions = {}) {
+  constructor(options: UnscheduledReminderServiceOptions) {
+    if (typeof options?.enforceSessionOrg !== 'boolean') {
+      throw new TypeError('Unscheduled reminders require an explicit membership policy')
+    }
+    this.enforceSessionOrg = options.enforceSessionOrg
+    this.scanSql = this.enforceSessionOrg
+      ? `${SCAN_SQL} AND (e.org_id, e.user_id) IN (${ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL})`
+      : SCAN_SQL
     this.query = options.query ?? (defaultQuery as UnscheduledReminderQuery)
     this.lookaheadDays = clampLookaheadDays(options.lookaheadDays)
     this.now = options.now ?? (() => new Date())
@@ -129,7 +139,7 @@ export class UnscheduledReminderService {
 
   /** Pure read: the unscheduled candidates for `targetDate`. No side effects (used by the parity test). */
   async scanCandidates(targetDate: string): Promise<UnscheduledReminderCandidate[]> {
-    const { rows } = await this.query<CandidateRow>(SCAN_SQL, [targetDate])
+    const { rows } = await this.query<CandidateRow>(this.scanSql, [targetDate])
     return rows.map((row) => ({ orgId: row.org_id, userId: row.user_id }))
   }
 
@@ -137,7 +147,7 @@ export class UnscheduledReminderService {
     const { rows } = await this.query<DispatchRow>(
       `INSERT INTO attendance_unscheduled_reminder_dispatch (org_id, user_id, target_date, reminder_type)
        SELECT c.org_id, c.user_id, $1::date, '${REMINDER_TYPE}'
-       FROM ( ${SCAN_SQL} ) c
+       FROM ( ${this.scanSql} ) c
        ON CONFLICT (org_id, user_id, target_date, reminder_type) DO NOTHING
        RETURNING id::text AS id, org_id, user_id, target_date::text AS target_date, reminder_type`,
       [targetDate],
@@ -146,6 +156,9 @@ export class UnscheduledReminderService {
   }
 
   async findDispatchesMissingDeliveries(): Promise<DispatchRow[]> {
+    const subjectFilter = this.enforceSessionOrg
+      ? ` AND (d.org_id, d.user_id) IN (${ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL})`
+      : ''
     const { rows } = await this.query<DispatchRow>(
       `SELECT d.id::text AS id, d.org_id, d.user_id, d.target_date::text AS target_date, d.reminder_type
        FROM attendance_unscheduled_reminder_dispatch d
@@ -155,7 +168,7 @@ export class UnscheduledReminderService {
          WHERE nd.org_id = d.org_id
            AND nd.source_type = '${SOURCE_TYPE}'
            AND nd.source_id = d.id::text
-       )
+       )${subjectFilter}
        ORDER BY d.created_at ASC, d.id ASC`,
     )
     return rows
@@ -163,11 +176,18 @@ export class UnscheduledReminderService {
 
   async produceDeliveriesForDispatches(dispatches: DispatchRow[]): Promise<number> {
     if (dispatches.length === 0) return 0
+    // A subject may move after the repair scan. Check both parties in the outbox INSERT's snapshot.
+    const subjectFilter = this.enforceSessionOrg
+      ? ` AND (org_id, user_id) IN (${ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL})`
+      : ''
+    const recipientFilter = this.enforceSessionOrg
+      ? ` WHERE (r.org_id, r.recipient_user_id) IN (${ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL})`
+      : ''
     const { rows } = await this.query<{ id: string }>(
       `WITH dispatches AS (
          SELECT id, org_id, user_id, target_date, reminder_type
          FROM attendance_unscheduled_reminder_dispatch
-         WHERE id = ANY($1::uuid[])
+         WHERE id = ANY($1::uuid[])${subjectFilter}
        ),
        candidate_recipients AS (
          SELECT d.id::text AS id, d.org_id, d.user_id, d.target_date::text AS target_date, d.reminder_type,
@@ -232,7 +252,7 @@ export class UnscheduledReminderService {
                 'recipientRoles', r.recipient_roles,
                 'groupIds', r.group_ids
               )
-       FROM recipient_rows r
+       FROM recipient_rows r${recipientFilter}
        ON CONFLICT (org_id, source_key) DO NOTHING
        RETURNING id::text AS id`,
       [dispatches.map((dispatch) => dispatch.id)],

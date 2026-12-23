@@ -24,6 +24,7 @@ vi.mock('../../src/core/logger', () => ({
 import { SECURITY_ACTION_PURPOSES } from '../../src/auth/external-login-assurance'
 import { assessSecurityActionPrivilege } from '../../src/auth/security-action-privilege'
 import {
+  assertAuthenticatedSessionContext,
   clientBindingDigestOf,
   computeCredentialWitness,
   consumeSecurityActionProof,
@@ -182,6 +183,24 @@ describe('proof token', () => {
 // ---------------------------------------------------------------------------
 
 describe('session context', () => {
+  it('asserts only the existing genuine session brand without reading or minting a context', () => {
+    const context = contextFor()
+    const genuine: unknown = context
+    assertAuthenticatedSessionContext(genuine)
+    expect(genuine.userId).toBe(USER)
+    expect(genuine).toBe(context)
+    expect(Object.isFrozen(genuine)).toBe(true)
+    expect(assertAuthenticatedSessionContext(context)).toBeUndefined()
+    for (const invalid of [{ ...context }, null]) {
+      let rejected: unknown
+      try { assertAuthenticatedSessionContext(invalid) } catch (error) { rejected = error }
+      expect(rejected).toBeInstanceOf(SecurityActionProofContractError)
+      expect(rejected).toMatchObject({ code: 'SECURITY_ACTION_CONTEXT_REQUIRED' })
+    }
+    expect(pgMocks.query).not.toHaveBeenCalled()
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
+  })
+
   it('reads the user, the session id, the issue time and the authenticated organization', () => {
     const context = contextFor()
     expect(context.userId).toBe(USER)
@@ -761,16 +780,18 @@ describe('consumption contract', () => {
     expect(statements.some((s) => s.key === 'lockUser' || s.key === 'lockProof' || s.key === 'sessionForShare')).toBe(false)
   })
 
-  it('locks the user row, then the session row, then the proof row by id and user', async () => {
+  it('bumps the subject version row (the access-graph mutex, D21), then locks the user row, then the session row, then the proof row by id and user', async () => {
     const state = await consumableState()
     const { service } = serviceWith({ state })
     const { client, statements } = fakeClient(state)
     await service.consume(client, contextFor(), consumeInput())
-    expect(statements.slice(0, 6).map((s) => s.key)).toEqual(['isolation', 'xid', 'xid', 'lockUser', 'sessionForShare', 'lockProof'])
-    expect(statements[4].sql).toContain('FOR SHARE')
-    expect(statements[5].sql).toContain('user_id = $2')
-    expect(statements[5].sql).toContain('FOR UPDATE')
-    expect(statements[5].params).toEqual([PROOF_ID, USER])
+    expect(statements.slice(0, 7).map((s) => s.key)).toEqual(['isolation', 'xid', 'xid', 'subjectVersionBump', 'lockUser', 'sessionForShare', 'lockProof'])
+    // The mutex takes the user's subject authorization version row first, one statement with the sorted id list.
+    expect(statements[3].params).toEqual([[USER]])
+    expect(statements[5].sql).toContain('FOR SHARE')
+    expect(statements[6].sql).toContain('user_id = $2')
+    expect(statements[6].sql).toContain('FOR UPDATE')
+    expect(statements[6].params).toEqual([PROOF_ID, USER])
     expect(statements.at(-1)!.key).toBe('consume')
   })
 
@@ -891,7 +912,7 @@ describe('consumption decisions', () => {
   })
 
   it('maps a read failure during consumption to 503 without a cause', async () => {
-    for (const key of ['lockUser', 'sessionForShare', 'lockProof', 'account', 'privilegeData', 'watermark', 'membership', 'consume'] as StatementKey[]) {
+    for (const key of ['subjectVersionBump', 'lockUser', 'sessionForShare', 'lockProof', 'account', 'privilegeData', 'watermark', 'membership', 'consume'] as StatementKey[]) {
       const state = await consumableState()
       const { service } = serviceWith({ state })
       const { client } = fakeClient(state, { failAt: { key, code: '40001' } })

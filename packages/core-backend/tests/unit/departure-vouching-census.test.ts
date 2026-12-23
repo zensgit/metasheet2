@@ -27,7 +27,7 @@ type Literal = { path: string; line: number; text: string }
  * Statements that name `directory_account_links` and `NOT EXISTS` and are not vouching
  * decisions. `contains` is a fragment of the statement's own text.
  */
-const CLASSIFIED: ReadonlyArray<{ path: string; contains: string; category: 'display read' }> = [
+const CLASSIFIED: ReadonlyArray<{ path: string; contains: string; category: 'display read' | 'member eligibility read' }> = [
   {
     path: 'routes/admin-users.ts',
     contains: "l.local_user_id = users.id AND l.link_status = 'linked'",
@@ -44,6 +44,23 @@ const CLASSIFIED: ReadonlyArray<{ path: string; contains: string; category: 'dis
     path: 'services/elearning-department-stats.ts',
     contains: 'elearning-department-stats:aggregate',
     category: 'display read',
+  },
+  // The profile department is displayed only when the collaborator belongs to one organization.
+  {
+    path: 'services/elearning-grade-sharing.ts',
+    contains: 'FROM user_orgs other WHERE other.user_id = m.user_id AND other.org_id <> m.org_id',
+    category: 'display read',
+  },
+  // Preview hides labels when the corporate identity is ambiguous or the selected connection changed.
+  {
+    path: 'directory/directory-preview-members.ts',
+    contains: 'FROM evidence ev CROSS JOIN current_target',
+    category: 'display read',
+  },
+  {
+    path: 'directory/member-comparison.ts',
+    contains: 'FROM members s',
+    category: 'member eligibility read',
   },
 ]
 
@@ -122,6 +139,16 @@ function census(files: SourceFile[]): string[] {
     )
     if (matching.length !== 1) {
       offences.push(`${member.path}:${member.line} is not classified exactly once`)
+    } else if (matching[0].category === 'member eligibility read') {
+      // The comparison and the transactional recheck use the same evidence. These two
+      // subqueries reject cross-org activation and identity matches. Neither asks whether
+      // another department or directory account vouches for a departing user.
+      const absent = member.text.match(/NOT\s+EXISTS\s*\(/gi) ?? []
+      if (absent.length !== 2
+        || !member.text.includes('NOT EXISTS (SELECT 1 FROM user_orgs other WHERE other.user_id=u.id AND other.org_id<>$3 AND other.is_active)')
+        || !member.text.includes("NOT EXISTS (SELECT 1 FROM directory_integrations i WHERE i.provider='dingtalk' AND i.corp_id=$4 AND i.org_id<>$3)")) {
+        offences.push(`${member.path}:${member.line} has an unreviewed member eligibility predicate`)
+      }
     }
   }
   for (const entry of CLASSIFIED) {
@@ -171,7 +198,7 @@ describe('census of "nobody vouches" statements', () => {
   })
 
   it('positive control: an unclassified statement in any scanned file fails the census', () => {
-    for (const path of [...ROUTED.map((entry) => entry.path), 'directory/departure-vouching.ts', 'routes/admin-users.ts']) {
+    for (const path of [...ROUTED.map((entry) => entry.path), 'directory/departure-vouching.ts', 'routes/admin-users.ts', 'services/elearning-grade-sharing.ts']) {
       const mutated = withText(SOURCE, path, (text) => `${text}\n${SYNTHETIC}`)
       const offences = census(mutated)
       expect(offences.length, path).toBeGreaterThan(0)
@@ -201,5 +228,12 @@ describe('census of "nobody vouches" statements', () => {
   it('positive control: a classification that matches nothing fails the census', () => {
     const without = withText(SOURCE, 'routes/admin-users.ts', (text) => text.replace("l.link_status = 'linked'", "l.link_status = 'x'"))
     expect(census(without).join('\n')).toContain('classification for routes/admin-users.ts matches no statement')
+  })
+
+  it('rejects an inline departure check added to the existing member comparison query', () => {
+    const added = withText(SOURCE, 'directory/member-comparison.ts', (text) => text.replace(
+      ') ids ON true`', ') ids ON true WHERE NOT EXISTS (SELECT 1 FROM directory_account_links sibling)`',
+    ))
+    expect(census(added).join('\n')).toContain('has an unreviewed member eligibility predicate')
   })
 })

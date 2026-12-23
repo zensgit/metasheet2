@@ -76,7 +76,28 @@ const GOLDEN: Record<string, Partial<Record<(typeof EGRESS_HELPERS)[number], num
     // (record-write-service.ts, counted above). Real-DB locking test: MR2-RD-01 in the manual-row block of
     // tests/integration/multitable-record-duplicate.test.ts (a field_permissions.visible=false column — the server-stamped
     // 项目号 — absent from the create echo while present in the stored row).
-    filterRecordDataByFieldIds: 16,
+    // 17 = +1 for the 人工补充行 parent picker (ADR adr-stock-prep-manual-rows-20261030 §12.6): GET
+    // /sheets/:sheetId/manual-rows/parent-options. Its read is a FIXED `data -> $n` projection of four columns, which this
+    // guard cannot see on its own (gap 2 in the header), so the route is made visible here on purpose: the column ids it
+    // hands the statement are NULL outside the actor's layer-2 ∧ layer-3 read set (computeAllowedFieldIds →
+    // maskStoredRecordFieldIds — a NULL id is neither projected, matched by `q` nor counted), rows the row policy denies
+    // are excluded inside the statement (loadDeniedRecordIds), and every returned entry is masked AGAIN with that same
+    // set through filterRecordDataByFieldIds before the response. GET /records/:recordId/manual-parent-dependents adds no
+    // call: it answers one number. Real-DB locking tests: MR3-RD-08 (a field_permissions.visible=false column — 父组件名称,
+    // then 图号 — absent from the items and not matchable by `q`) and MR3-RD-09 (a row-level-denied row neither listed
+    // nor counted), manual-row block of tests/integration/multitable-record-duplicate.test.ts.
+    // 18 = assistant GET /view procurement and BOM projection. The row loop masks raw data first.
+    // resolveProcurementFieldBindings only binds IDs in the taint-masked read set. The final projection
+    // narrows that set again. business-assistant-view-realdb.test.ts checks a denied field's ID and
+    // value plus a denied row under session auth in the zero-skip business-assistant-realdb.yml lane.
+    // 19 includes single PATCH realtime formula values, bounded by the readable set from
+    // buildRecordPatchContext used by bulk writes and by the fields at the write. Covered by
+    // the final case in tests/integration/multitable-write-echo-field-mask.test.ts.
+    // 20 = +1 for the manual row copy preview. buildManualRowCopyData intersects the
+    // taint-masked read set with the create-write permissions and copy whitelist.
+    // The final projection only keeps dialog fields. The manual copy preview case in
+    // multitable-record-duplicate.test.ts locks the field and record denials.
+    filterRecordDataByFieldIds: 20,
     loadRecordSummaries: 3,
     // 6 = +2 for the 2a filter-by-link materialization in GET /view and loadDashboardSourceRows. These two
     // call-sites are FILTER-INTERNAL: buildLinkSummaries computes the permission-filtered display set used
@@ -90,11 +111,14 @@ const GOLDEN: Record<string, Partial<Record<(typeof EGRESS_HELPERS)[number], num
     // filter references a LINK field, export-xlsx materializes the same permission-filtered display set to
     // evaluate evaluateLinkFilterCondition over the loaded rows, then DISCARDS it (it is never serialized —
     // the export cells come from the single filterRecordDataByFieldIds(record.data, fieldIds) projection,
-    // which never includes a link cell's display). Identical filter-internal/discarded pattern as GET /view,
+    // independent of this filter). Identical filter-internal/discarded pattern as GET /view,
     // so it adds no NEW wire-egress channel; the denied-link non-leak is already locked by
     // multitable-filter-by-link-view.test.ts, and the export parity case is in
     // tests/integration/multitable-export-allrows-maskroute-realdb.test.ts.
-    buildLinkSummaries: 7,
+    // 8 adds link titles to the shared export projection, after row denial and column selection.
+    // Both paths are covered by multitable-lookup-foreign-field-mask-export.test.ts and
+    // multitable-permmatrix-b4-g7-export-subset-read-realdb.test.ts.
+    buildLinkSummaries: 8,
     serializeLinkSummaryMap: 1,
     // 3 = linkSummaries + attachmentSummaries + native person (人员) personSummaries (design
     // 2026-06-16). The personSummaries egress is routed through the SAME layer-2 ∧ layer-3

@@ -103,6 +103,7 @@
         <span v-else class="approval-template-groups-panel__rename">
           <input
             v-model="renameValue"
+            :disabled="sessionOrgSwitching"
             type="text"
             data-testid="approval-template-groups-rename-input"
             @keyup.enter="submitRename(group)"
@@ -110,12 +111,13 @@
           />
           <button
             type="button"
-            :disabled="actionBusyId === group.id || !renameValue.trim()"
+            :disabled="sessionOrgSwitching || actionBusyId === group.id || !renameValue.trim()"
             data-testid="approval-template-groups-rename-save"
             @click="submitRename(group)"
           >{{ tr('Save', '保存') }}</button>
           <button
             type="button"
+            :disabled="sessionOrgSwitching"
             data-testid="approval-template-groups-rename-cancel"
             @click="cancelRename"
           >{{ tr('Cancel', '取消') }}</button>
@@ -124,21 +126,21 @@
           <button
             v-if="!group.archivedAt && renamingId !== group.id"
             type="button"
-            :disabled="actionBusyId === group.id"
+            :disabled="sessionOrgSwitching || actionBusyId === group.id"
             data-testid="approval-template-groups-rename-button"
             @click="startRename(group)"
           >{{ tr('Rename', '重命名') }}</button>
           <button
             v-if="!group.archivedAt"
             type="button"
-            :disabled="actionBusyId === group.id"
+            :disabled="sessionOrgSwitching || actionBusyId === group.id"
             data-testid="approval-template-groups-archive-button"
             @click="onArchive(group)"
           >{{ tr('Archive', '归档') }}</button>
           <button
             v-else
             type="button"
-            :disabled="actionBusyId === group.id"
+            :disabled="sessionOrgSwitching || actionBusyId === group.id"
             data-testid="approval-template-groups-unarchive-button"
             @click="onUnarchive(group)"
           >{{ tr('Unarchive', '取消归档') }}</button>
@@ -152,13 +154,14 @@
     <form class="approval-template-groups-panel__create" @submit.prevent="onCreate">
       <input
         v-model="newGroupName"
+        :disabled="sessionOrgSwitching"
         type="text"
         :placeholder="tr('New group name', '新分组名称')"
         data-testid="approval-template-groups-create-input"
       />
       <button
         type="submit"
-        :disabled="creating || !newGroupName.trim()"
+        :disabled="sessionOrgSwitching || creating || !newGroupName.trim()"
         data-testid="approval-template-groups-create-button"
       >
         {{ tr('Create group', '新建分组') }}
@@ -168,9 +171,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, onScopeDispose, ref } from 'vue'
+import { computed, inject, onMounted, onScopeDispose, ref, type Ref } from 'vue'
 import SessionOrgSwitcher, { SessionOrgHostKey } from '../../components/SessionOrgSwitcher.vue'
-import { onAuthSessionSwitch } from '../../composables/authPrincipal'
+import { onAuthSessionSwitch, readAuthSessionSignature, readStoredToken } from '../../composables/authPrincipal'
 import { useSessionOrg } from '../../composables/useSessionOrg'
 import {
   ApprovalApiError,
@@ -180,6 +183,7 @@ import {
   listApprovalTemplateGroups,
   renameApprovalTemplateGroup,
   unarchiveApprovalTemplateGroup,
+  type ApprovalGroupSessionCheck,
   type ApprovalTemplateGroupDTO,
 } from '../../approvals/api'
 
@@ -241,12 +245,29 @@ const actionBusyId = ref<string | null>(null)
 // two writers when there are now five) all guard on the single `actionBusyId` slot — so at most
 // one of the five is ever in flight, and at most one can be waiting on a session org.
 // Stays empty while hosted: the host replays `loadGroups()` itself after a successful switch.
-let pendingRetry: (() => Promise<void>) | null = null
-// True for exactly the window in which THIS panel's own switcher is driving the transition (see
-// the principal-reset listener below for why the two cases must be told apart).
-let ownSwitchInFlight = false
+let pendingRetry: { run: () => Promise<void>; draft?: Ref<string> } | null = null
+// Notifications retire previously issued work even across A → B → A. Checking storage at
+// completion also covers the interval before another tab's session notification arrives.
+let sessionGeneration = 0
+let panelSession = readAuthSessionSignature()
+let disposed = false
 
-function handleSessionOrgRequired(retry: () => Promise<void>): void {
+function isCurrentSession(generation: number): boolean {
+  return !disposed && generation === sessionGeneration && panelSession !== 'invalid'
+    && panelSession === readAuthSessionSignature()
+}
+
+function checkGroupSession(generation: number): ApprovalGroupSessionCheck {
+  const token = readStoredToken()?.trim()
+  const authorization = token ? `Bearer ${token}` : null
+  return headers => {
+    if (!isCurrentSession(generation) || headers.get('authorization') !== authorization) {
+      throw new Error('Organization session changed')
+    }
+  }
+}
+
+function handleSessionOrgRequired(run: () => Promise<void>, draft?: Ref<string>): void {
   sessionOrgBlocked.value = true
   if (sessionOrgHost) {
     // Hosted: the page owns the one fetch, the one rendered control and the replay. It replays
@@ -257,7 +278,7 @@ function handleSessionOrgRequired(retry: () => Promise<void>): void {
     sessionOrgHost.notifySessionOrgRequired()
     return
   }
-  pendingRetry = retry
+  pendingRetry = { run, draft }
   // Fire-and-forget: populates the switcher's `orgs` list. A rejection here only leaves the
   // switcher's own errorMessage set (useSessionOrg's own failure surface); it must never throw
   // back into the caller's try/catch.
@@ -274,12 +295,14 @@ function handleSessionOrgRequired(retry: () => Promise<void>): void {
 let loadGeneration = 0
 
 async function loadGroups(): Promise<void> {
+  const session = sessionGeneration
+  if (!isCurrentSession(session)) return
   const generation = ++loadGeneration
-  const isCurrent = () => generation === loadGeneration
+  const isCurrent = () => generation === loadGeneration && isCurrentSession(session)
   loading.value = true
   loadError.value = ''
   try {
-    const result = await listApprovalTemplateGroups()
+    const result = await listApprovalTemplateGroups(checkGroupSession(session))
     if (!isCurrent()) return // a newer loadGroups() has since been issued — this answer is stale.
     groups.value = result
     sessionOrgBlocked.value = false
@@ -314,50 +337,51 @@ async function loadGroups(): Promise<void> {
 // set false here for the same reason in reverse: an in-flight load can no longer reach its own
 // `finally`, so nobody else would ever lower it.
 const stopPrincipalReset = onAuthSessionSwitch(() => {
+  sessionGeneration++
+  panelSession = readAuthSessionSignature()
   loadGeneration++
   groups.value = []
   loadError.value = ''
   sessionOrgBlocked.value = false
   loading.value = false
-  // The one exception: this panel's OWN switcher is mid-switch. That transition exists precisely
-  // to replay the action it blocked — the replay handle is `pendingRetry`, and for a blocked
-  // CREATE the replay re-reads the admin's typed name, so the in-progress work has to survive
-  // that one transition. Any OTHER transition is a different session: the previous session's
-  // pending replay, half-typed group name and open rename must not follow the admin into it.
-  if (!ownSwitchInFlight) {
-    pendingRetry = null
-    creating.value = false
-    actionBusyId.value = null
-    renamingId.value = null
-    renameValue.value = ''
-    newGroupName.value = ''
-  }
+  pendingRetry = null
+  creating.value = false
+  actionBusyId.value = null
+  renamingId.value = null
+  renameValue.value = ''
+  newGroupName.value = ''
 })
-onScopeDispose(stopPrincipalReset)
+onScopeDispose(() => {
+  disposed = true
+  stopPrincipalReset()
+})
 
 async function onCreate(): Promise<void> {
   const name = newGroupName.value.trim()
-  if (!name || creating.value) return
+  const session = sessionGeneration
+  if (!name || creating.value || sessionOrgSwitching.value || !isCurrentSession(session)) return
   creating.value = true
   try {
-    const group = await createApprovalTemplateGroup(name)
+    const group = await createApprovalTemplateGroup(name, checkGroupSession(session))
+    if (!isCurrentSession(session)) return
     groups.value = [...groups.value, group]
     newGroupName.value = ''
     sessionOrgBlocked.value = false
     emit('changed')
   } catch (err) {
+    if (!isCurrentSession(session)) return
     if (err instanceof ApprovalApiError && err.code === 'SESSION_ORG_REQUIRED') {
-      handleSessionOrgRequired(() => onCreate())
+      handleSessionOrgRequired(onCreate, newGroupName)
       return
     }
     loadError.value = describeApprovalTemplateGroupError(err, props.tr)
   } finally {
-    creating.value = false
+    if (isCurrentSession(session)) creating.value = false
   }
 }
 
 function startRename(group: ApprovalTemplateGroupDTO): void {
-  if (actionBusyId.value) return
+  if (actionBusyId.value || sessionOrgSwitching.value) return
   renamingId.value = group.id
   renameValue.value = group.name
 }
@@ -386,89 +410,73 @@ function replaceGroup(updated: ApprovalTemplateGroupDTO): void {
   if (idx !== -1) groups.value.splice(idx, 1, updated)
 }
 
-async function submitRename(group: ApprovalTemplateGroupDTO): Promise<void> {
-  const name = renameValue.value.trim()
-  if (!name || actionBusyId.value) return
+async function updateRow(
+  group: ApprovalTemplateGroupDTO,
+  operation: 'rename' | 'archive' | 'unarchive',
+  request: (assertSession: ApprovalGroupSessionCheck) => Promise<ApprovalTemplateGroupDTO>,
+  retry: () => Promise<void>,
+): Promise<void> {
+  const session = sessionGeneration
+  if (actionBusyId.value || sessionOrgSwitching.value || !isCurrentSession(session)) return
   actionBusyId.value = group.id
   loadError.value = ''
   try {
-    const updated = await renameApprovalTemplateGroup(group.id, name)
+    const updated = await request(checkGroupSession(session))
+    if (!isCurrentSession(session)) return
     replaceGroup(updated)
-    cancelRename()
+    if (operation === 'rename') cancelRename()
     emit('changed')
+    // Archiving or restoring changes the server-defined order (see replaceGroup).
+    if (operation !== 'rename' && isCurrentSession(session)) await loadGroups()
   } catch (err) {
+    if (!isCurrentSession(session)) return
     if (err instanceof ApprovalApiError && err.code === 'SESSION_ORG_REQUIRED') {
-      handleSessionOrgRequired(() => submitRename(group))
+      handleSessionOrgRequired(retry, operation === 'rename' ? renameValue : undefined)
       return
     }
     loadError.value = describeApprovalTemplateGroupError(err, props.tr)
   } finally {
-    actionBusyId.value = null
+    if (isCurrentSession(session)) actionBusyId.value = null
   }
+}
+
+async function submitRename(group: ApprovalTemplateGroupDTO): Promise<void> {
+  const name = renameValue.value.trim()
+  if (!name) return
+  await updateRow(group, 'rename', check => renameApprovalTemplateGroup(group.id, name, check), () => {
+    renamingId.value = group.id
+    return submitRename(group)
+  })
 }
 
 async function onArchive(group: ApprovalTemplateGroupDTO): Promise<void> {
-  if (actionBusyId.value) return
-  // Q4 (design lock v2.13, ratified): archiving unlinks every member of the group — this states
-  // that consequence in general terms (no endpoint returns a member COUNT, so none is printed).
+  if (actionBusyId.value || sessionOrgSwitching.value) return
+  // Q4 (design lock v2.13, ratified): archiving unlinks every member of the group.
   const confirmed = window.confirm(props.tr('Archiving this group will remove it from every template currently linked to it. Continue?', '归档该分组会解除其下所有模板与该分组的关联。是否继续？'))
   if (!confirmed) return
-  actionBusyId.value = group.id
-  loadError.value = ''
-  try {
-    const updated = await archiveApprovalTemplateGroup(group.id)
-    replaceGroup(updated)
-    emit('changed')
-    // P3-3 — archiving nulls `sort_order` and moves the row to the archived tail. Re-read so the
-    // panel's own order matches the server's (see `replaceGroup`'s doc comment). `loadGroups`
-    // never throws; a failure there lands in its own error surface.
-    await loadGroups()
-  } catch (err) {
-    if (err instanceof ApprovalApiError && err.code === 'SESSION_ORG_REQUIRED') {
-      handleSessionOrgRequired(() => onArchive(group))
-      return
-    }
-    loadError.value = describeApprovalTemplateGroupError(err, props.tr)
-  } finally {
-    actionBusyId.value = null
-  }
+  await updateRow(group, 'archive', check => archiveApprovalTemplateGroup(group.id, check), () => onArchive(group))
 }
 
 async function onUnarchive(group: ApprovalTemplateGroupDTO): Promise<void> {
-  if (actionBusyId.value) return
-  actionBusyId.value = group.id
-  loadError.value = ''
-  try {
-    const updated = await unarchiveApprovalTemplateGroup(group.id)
-    replaceGroup(updated)
-    emit('changed')
-    // P3-3 — unarchiving takes `sort_order = MAX+1` and moves the row back among the active ones
-    // at the END of them. Re-read for the same reason as `onArchive`.
-    await loadGroups()
-  } catch (err) {
-    if (err instanceof ApprovalApiError && err.code === 'SESSION_ORG_REQUIRED') {
-      handleSessionOrgRequired(() => onUnarchive(group))
-      return
-    }
-    loadError.value = describeApprovalTemplateGroupError(err, props.tr)
-  } finally {
-    actionBusyId.value = null
-  }
+  await updateRow(group, 'unarchive', check => unarchiveApprovalTemplateGroup(group.id, check), () => onUnarchive(group))
 }
 
 async function onSessionOrgChange(orgId: string): Promise<void> {
-  ownSwitchInFlight = true
-  let ok = false
-  try {
-    ok = await switchSessionOrg(orgId)
-  } finally {
-    ownSwitchInFlight = false
-  }
-  if (!ok) return
-  sessionOrgBlocked.value = false
+  // Only a switch explicitly completed by this standalone panel can replay its blocked operation.
+  // The reset listener clears pendingRetry on every transition, including the successful one.
+  const session = sessionGeneration
   const retry = pendingRetry
+  const draft = retry?.draft?.value
+  if (!isCurrentSession(session)) return
+  const switched = await switchSessionOrg(orgId)
+  if (!switched || !isCurrentSession(sessionGeneration)) return
+  if (sessionGeneration > session + 1 || selectedOrgId.value !== orgId.trim()) return
+  sessionOrgBlocked.value = false
   pendingRetry = null
-  if (retry) await retry()
+  if (retry) {
+    if (retry.draft && draft !== undefined) retry.draft.value = draft
+    await retry.run()
+  }
 }
 
 onMounted(loadGroups)

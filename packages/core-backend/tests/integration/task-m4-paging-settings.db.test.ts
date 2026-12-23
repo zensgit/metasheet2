@@ -2,15 +2,17 @@ import '../helpers/assert-rbac-optional-off'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import express from 'express'
+import type express from 'express'
 import jwt from 'jsonwebtoken'
 import pg from 'pg'
 import request from 'supertest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { MetaSheetServer } from '../../src/index'
-import { completeTask, countPendingList, countTasks, createTask } from '../../src/services/task-records'
+import { completeTask, countPendingList, createTask, listTasksPage } from '../../src/services/task-records'
+import { addTaskListMember, addTaskToList, createTaskList } from '../../src/services/task-list-records'
 import { dropTaskM4Fixtures, runSourceMutant, seedOrgMembers, seedTaskActor, type SeededTaskActor } from '../helpers/task-m4-fixtures'
 import { startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * M4 PR-3a S3 (design task-m4-pr3a-backend-design-20260930.md §7, §8, §3.6, §10.7 gate 13).
@@ -138,10 +140,10 @@ describe('R15 pagination', () => {
     const server = app()
     const first = await server.get('/api/tasks').query({ view: 'created' }).set(auth(me.bearer))
     expect(first.status).toBe(200)
-    expect(Object.keys(first.body).sort()).toEqual(['items', 'total'])
+    expect(Object.keys(first.body).sort()).toEqual(['items', 'nextCursor', 'total'])
     expect(first.body.items).toHaveLength(100)
     expect(first.body.total).toBe(101)
-    expect(Object.keys(first.body.items[0]).sort()).toEqual(['completion_mode', 'created_by', 'due_at', 'id', 'status', 'title'])
+    expect(Object.keys(first.body.items[0]).sort()).toEqual(['completion_mode', 'created_by', 'due_at', 'due_date', 'due_time', 'id', 'status', 'subtask_progress', 'time_zone', 'title'])
     const rest = await server.get('/api/tasks').query({ view: 'created', offset: '100' }).set(auth(me.bearer))
     expect(rest.status).toBe(200)
     expect(rest.body.items).toHaveLength(1)
@@ -149,7 +151,7 @@ describe('R15 pagination', () => {
     const seen = [...first.body.items, ...rest.body.items].map((row: { id: string }) => row.id)
     expect(new Set(seen).size).toBe(101)
     expect([...seen].sort()).toEqual([...ids].sort())
-    expect(await countTasks({ orgId, actorId: me.userId, view: 'created' })).toBe(101)
+    expect((await listTasksPage({ orgId, actorId: me.userId, view: 'created' })).total).toBe(101)
   }, 60000)
 
   it('paging|boundaries: limit 1 and 100, offset 0, offset past the end, offset at the safe-integer maximum', async () => {
@@ -165,10 +167,10 @@ describe('R15 pagination', () => {
     expect([hundred.status, hundred.body.items.length, hundred.body.total]).toEqual([200, 3, 3])
     const past = await get({ offset: '3' })
     expect(past.status).toBe(200)
-    expect(past.body).toEqual({ items: [], total: 3 })
+    expect(past.body).toEqual({ items: [], total: 3, nextCursor: null })
     const max = await get({ offset: '9007199254740991' })
     expect(max.status).toBe(200)
-    expect(max.body).toEqual({ items: [], total: 3 })
+    expect(max.body).toEqual({ items: [], total: 3, nextCursor: null })
   })
 
   const INVALID: Array<[string, string]> = [
@@ -294,7 +296,7 @@ describe('R15 pagination', () => {
       expect(all.body.total, view).toBe(ids.length)
       const first = await app().get('/api/tasks').query({ view, limit: '1' }).set(auth(me.bearer))
       expect(first.body.total, view).toBe(ids.length)
-      expect(await countTasks({ orgId, actorId: me.userId, view }), view).toBe(ids.length)
+      expect((await listTasksPage({ orgId, actorId: me.userId, view })).total, view).toBe(ids.length)
     }
     // /pending: the caller's own open assigned task only; the other open tasks of the org are not counted.
     const pending = await app().get('/api/tasks/pending').set(auth(me.bearer))
@@ -336,6 +338,7 @@ describe('settings routes', () => {
     const me = await actor('sget', stamp, orgId, ['tasks:read'])
     const response = await app().get('/api/task-settings').set(auth(me.bearer))
     expect(response.status).toBe(200)
+    assertTaskResponse('GET', '/api/task-settings', response.status, response.body)
     expect(response.body).toEqual(DEFAULT_SETTINGS)
     expect(await settingsRow(me.userId, orgId)).toBeUndefined()
   })
@@ -351,6 +354,7 @@ describe('settings routes', () => {
     const zone = await server.patch('/api/task-settings').set(auth(me.bearer))
       .send({ timeZone: 'asia/shanghai', dailyReminderEnabled: true, defaultRemindPolicy: { mode: 'none' } })
     expect(zone.status).toBe(200)
+    assertTaskResponse('PATCH', '/api/task-settings', zone.status, zone.body)
     const expected = { badgeScope: 'off', dailyReminderEnabled: true, defaultRemindPolicy: { mode: 'none' }, timeZone: 'Asia/Shanghai' }
     expect(zone.body).toEqual(expected)
     const read = await server.get('/api/task-settings').set(auth(me.bearer))
@@ -701,4 +705,275 @@ describe('gate 13 (settings)', () => {
       process.exit(unregistered && orgResolved ? 0 : 1)
     `, { G13_BEARER: me.bearer, G13_ORG: orgId }, { unique: true, timeoutMs: 240000 })
   }, 300000)
+})
+
+describe('task cursor paging', () => {
+  it('returns every visible row once across equal and microsecond timestamps', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('cursor', stamp)
+    const me = await actor('cursor', stamp, orgId)
+    const other = await actor('hidden', stamp, orgId)
+    const ids = await createdTasks(orgId, me.userId, 5)
+    const hidden = await createdTasks(orgId, other.userId, 2)
+    const elsewhere = await createdTasks(orgOf('elsewhere', stamp), me.userId, 1)
+    await poolManager.get().query(`UPDATE tasks SET updated_at = '2026-12-10T00:00:00Z'::timestamptz WHERE id = ANY($1::text[])`, [[...hidden, ...elsewhere]])
+    await poolManager.get().query(`UPDATE tasks SET updated_at = '2026-12-11T00:00:00.123456Z'::timestamptz WHERE id = ANY($1::text[])`, [ids])
+    await poolManager.get().query(`UPDATE tasks SET updated_at = '2026-12-11T00:00:00.123455Z'::timestamptz WHERE id = $1`, [ids[0]])
+    const expected = await idsInSqlOrder(ids, 'updated_at DESC, id DESC')
+    const seen: string[] = []
+    let cursor: string | null = null
+    for (let page = 0; page < ids.length; page += 1) {
+      const response = await app().get('/api/tasks').query({ view: 'created', limit: '1', ...(cursor ? { cursor } : {}) }).set(auth(me.bearer))
+      expect(response.status).toBe(200)
+      expect(response.body.total).toBe(ids.length)
+      expect(response.body.items).toHaveLength(1)
+      seen.push(response.body.items[0].id)
+      cursor = response.body.nextCursor
+      if (page < ids.length - 1) {
+        expect(typeof cursor).toBe('string')
+        expect(JSON.parse(Buffer.from(cursor!, 'base64url').toString())[0]).toBe('2026-12-11T00:00:00.123456Z')
+      } else expect(cursor).toBeNull()
+    }
+    expect(seen).toEqual(expected)
+    expect(new Set(seen).size).toBe(ids.length)
+    for (const [offset, hasMore] of [[0, true], [4, false], [5, false]] as const) {
+      const page = await app().get('/api/tasks').query({ view: 'created', limit: '1', offset: String(offset) }).set(auth(me.bearer))
+      expect(page.status).toBe(200)
+      expect(page.body.total).toBe(5)
+      expect(page.body.nextCursor === null).toBe(!hasMore)
+    }
+  })
+
+  it.each(['complete', 'remove'] as const)('does not skip after a loaded task is changed by %s', async (change) => {
+    const stamp = stampOf()
+    const orgId = orgOf(change, stamp)
+    const me = await actor(change, stamp, orgId)
+    const ids: string[] = []
+    for (let i = 0; i < 4; i += 1) ids.push((await createTask({ orgId, creatorId: me.userId, title: 'Cursor task', assignees: [me.userId], completionMode: 'all' })).id)
+    const expected = await idsInSqlOrder(ids, 'updated_at DESC, id DESC')
+    const first = await app().get('/api/tasks').query({ view: 'assigned', status: 'open', limit: '2' }).set(auth(me.bearer))
+    expect(first.status).toBe(200)
+    expect(typeof first.body.nextCursor).toBe('string')
+    if (change === 'complete') await completeTask({ orgId, actorId: me.userId, taskId: expected[0] })
+    else await poolManager.get().query('UPDATE tasks SET deleted_at = now() WHERE id = $1', [expected[0]])
+    const rest = await app().get('/api/tasks').query({ view: 'assigned', status: 'open', limit: '2', cursor: first.body.nextCursor }).set(auth(me.bearer))
+    expect(rest.status).toBe(200)
+    expect(rest.body.items.map((row: { id: string }) => row.id)).toEqual(expected.slice(2))
+    expect(rest.body.total).toBe(3)
+    expect(rest.body.nextCursor).toBeNull()
+  })
+
+  it.each(['assigned', 'created', 'delegated', 'following', 'any_role'])('keeps view, status and title filters on cursor pages for %s', async (view) => {
+    const stamp = stampOf()
+    const orgId = orgOf('filters', stamp)
+    const me = await actor('filters', stamp, orgId)
+    const other = await actor('recipient', stamp, orgId)
+    const ids: string[] = []
+    const excluded: string[] = []
+    for (let i = 0; i < 4; i += 1) {
+      const task = await createTask({ orgId, creatorId: me.userId, title: i === 3 ? 'Different' : 'Cursor match', assignees: [me.userId, other.userId], completionMode: 'any' })
+      await poolManager.get().query('INSERT INTO task_followers (task_id, user_id) VALUES ($1, $2)', [task.id, me.userId])
+      if (i === 2) await completeTask({ orgId, actorId: me.userId, taskId: task.id })
+      if (i < 2) ids.push(task.id)
+      else excluded.push(task.id)
+    }
+    excluded.push((await createTask({ orgId, creatorId: other.userId, title: 'Cursor match', assignees: [], completionMode: 'all' })).id)
+    // Excluded rows must remain below the cursor to expose a missing filter on later pages.
+    await poolManager.get().query(`UPDATE tasks SET updated_at = (SELECT min(updated_at) - interval '1 second' FROM tasks WHERE id = ANY($1::text[])) WHERE id = ANY($2::text[])`, [ids, excluded])
+    const expected = await idsInSqlOrder(ids, 'updated_at DESC, id DESC')
+    const filter = { view, status: 'open', q: 'CURSOR', limit: '1' }
+    const first = await app().get('/api/tasks').query(filter).set(auth(me.bearer))
+    expect(first.status).toBe(200)
+    assertTaskResponse('GET', '/api/tasks', first.status, first.body)
+    expect(first.body.total).toBe(2)
+    expect(first.body.items.map((row: { id: string }) => row.id)).toEqual(expected.slice(0, 1))
+    expect(typeof first.body.nextCursor).toBe('string')
+    const last = await app().get('/api/tasks').query({ ...filter, cursor: first.body.nextCursor }).set(auth(me.bearer))
+    expect(last.status).toBe(200)
+    assertTaskResponse('GET', '/api/tasks', last.status, last.body)
+    expect(last.body.total).toBe(2)
+    expect(last.body.items.map((row: { id: string }) => row.id)).toEqual(expected.slice(1))
+    expect(last.body.nextCursor).toBeNull()
+  })
+
+  it('refuses malformed and conflicting cursors before view validation', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('invalidcursor', stamp)
+    const me = await actor('invalidcursor', stamp, orgId)
+    const valid = Buffer.from(JSON.stringify(['2026-12-11T00:00:00.000001Z', 'task'])).toString('base64url')
+    for (const query of [{ cursor: '!' }, { cursor: valid, offset: '0' }, { cursor: valid, offset: 'bad' }]) {
+      const response = await app().get('/api/tasks').query({ ...query, view: 'invalid' }).set(auth(me.bearer))
+      expect(response.status).toBe(422)
+      expect(response.body).toEqual({ error: { code: 'INVALID_CURSOR' } })
+    }
+  })
+})
+
+
+describe('C6 task activity', () => {
+  const path = (taskId: string) => `/api/tasks/${taskId}/events`
+
+  it('requires authentication and tasks:read, and matches detail visibility including list-only access', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('actauth', stamp)
+    const owner = await actor('actowner', stamp, orgId)
+    const reader = await actor('actreader', stamp, orgId, ['tasks:read'])
+    const writer = await actor('actwriter', stamp, orgId, ['tasks:write'])
+    const outsider = await actor('actoutside', stamp, orgId)
+    const task = await createTask({ orgId, creatorId: owner.userId, title: '备料动态', assignees: [], completionMode: 'all' })
+
+    expect((await app().get(path(task.id))).status).toBe(401)
+    expect((await app().get(path(task.id)).set(auth(writer.bearer))).status).toBe(403)
+    expect((await app().get(path(task.id)).set(auth(reader.bearer))).status).toBe(404)
+    expect((await app().get(path(task.id)).set(auth(outsider.bearer))).status).toBe(404)
+
+    const list = await createTaskList({ orgId, actorId: owner.userId, body: { name: '备料列表' } })
+    await addTaskListMember({ orgId, actorId: owner.userId, listId: list.id, body: { userId: reader.userId, role: 'read' } })
+    await addTaskToList({ orgId, actorId: owner.userId, listId: list.id, body: { taskId: task.id } })
+    const detail = await app().get(`/api/tasks/${task.id}`).set(auth(reader.bearer))
+    const activity = await app().get(path(task.id)).set(auth(reader.bearer))
+    expect([detail.status, activity.status]).toEqual([200, 200])
+    assertTaskResponse('GET', '/api/tasks/{id}/events', activity.status, activity.body)
+    expect(Object.keys(activity.body).sort()).toEqual(['items', 'nextCursor'])
+    expect(activity.body.items).toHaveLength(2)
+    for (const item of activity.body.items) {
+      expect(Object.keys(item).sort()).toEqual(['actorName', 'eventType', 'occurredAt'])
+      expect(item.actorName).toBe('actowner')
+    }
+    expect(activity.text).not.toContain(list.id)
+    expect(activity.text).not.toContain(reader.userId)
+
+    const direct = await actor('actdirect', stamp, orgId, ['tasks:read'])
+    const own = await createTask({ orgId, creatorId: direct.userId, title: '本人动态', assignees: [], completionMode: 'all' })
+    expect((await app().get(path(own.id)).set(auth(direct.bearer))).status).toBe(200)
+  })
+
+  it('pages ties without loss across microseconds and rollover, projecting no ids, payload or secrets', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('actpage', stamp)
+    const me = await actor('actpage', stamp, orgId, ['tasks:read'])
+    const task = await createTask({ orgId, creatorId: me.userId, title: '微秒动态', assignees: [], completionMode: 'all' })
+    const inactive = `usr_actinactive_${stamp}`
+    await seedOrgMembers(orgId, [inactive], { active: false, taskAccess: false })
+    seededUsers.push(inactive)
+    const outside = `usr_actoutside_${stamp}`
+    const at = '2026-12-18T00:00:00.123456Z'
+    await poolManager.get().query(
+      `UPDATE task_events SET occurred_at = $2::timestamptz,
+         payload = '{"secret":"c6-do-not-leak","listId":"tlst_c6_secret","targetUserId":"usr_c6_secret"}'::jsonb
+       WHERE task_id = $1`,
+      [task.id, at],
+    )
+    const rows = [
+      [`tev_c6z_${stamp}`, 'title_changed', outside, at],
+      [`tev_c6a_${stamp}`, 'description_changed', inactive, at],
+      [`tev_c6b_${stamp}`, 'commented', me.userId, '2026-12-18T00:00:00.123455Z'],
+      [`tev_c6c_${stamp}`, 'completed', me.userId, '2026-12-18T00:00:00.123454Z'],
+    ] as const
+    for (const [id, type, actorId, occurredAt] of rows) {
+      await poolManager.get().query(
+        `INSERT INTO task_events (id, task_id, actor_id, event_type, occurred_at, payload)
+         VALUES ($1, $2, $3, $4, $5::timestamptz, '{"otherEntityId":"c6-do-not-leak"}'::jsonb)`,
+        [id, task.id, actorId, type, occurredAt],
+      )
+    }
+    const expected = (await poolManager.get().query(
+      `SELECT event_type, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
+         FROM task_events WHERE task_id = $1 ORDER BY occurred_at DESC, id DESC`,
+      [task.id],
+    )).rows.map((row) => ({ eventType: row.event_type, occurredAt: row.at }))
+    expect(expected).toHaveLength(5)
+
+    const first = await app().get(path(task.id)).query({ limit: '2' }).set(auth(me.bearer))
+    expect(first.status).toBe(200)
+    assertTaskResponse('GET', '/api/tasks/{id}/events', first.status, first.body)
+    expect(first.body.items.map((item: unknown) => item)).toEqual(expected.slice(0, 2).map((event) => ({
+      ...event,
+      actorName: event.eventType === 'title_changed' ? null : event.eventType === 'description_changed' ? inactive : 'actpage',
+    })))
+    expect(first.body.nextCursor).toMatch(/^[A-Za-z0-9_-]+$/)
+    expect(JSON.parse(Buffer.from(first.body.nextCursor, 'base64url').toString())[0]).toBe(at)
+    for (const item of first.body.items) expect(Object.keys(item).sort()).toEqual(['actorName', 'eventType', 'occurredAt'])
+    expect(first.text).not.toContain('c6-do-not-leak')
+    expect(first.text).not.toContain('tlst_c6_secret')
+    expect(first.text).not.toContain('usr_c6_secret')
+
+    // A newer row after page one belongs ahead of the cursor and cannot disturb the remaining pages.
+    await poolManager.get().query(
+      `INSERT INTO task_events (id, task_id, actor_id, event_type, occurred_at)
+       VALUES ($1, $2, $3, 'reopened', '2026-12-18T00:00:00.123457Z')`,
+      [`tev_c6new_${stamp}`, task.id, me.userId],
+    )
+    const seen = [...first.body.items]
+    let cursor: string | null = first.body.nextCursor
+    for (let offset = 2; offset < expected.length; offset += 2) {
+      const page = await app().get(path(task.id)).query({ limit: '2', cursor }).set(auth(me.bearer))
+      expect(page.status).toBe(200)
+      seen.push(...page.body.items)
+      cursor = page.body.nextCursor
+      if (offset === 2) expect(JSON.parse(Buffer.from(cursor!, 'base64url').toString())[0]).toBe('2026-12-18T00:00:00.123455Z')
+    }
+    expect(cursor).toBeNull()
+    expect(seen.map((item) => item.eventType)).toEqual(expected.map((item) => item.eventType))
+    expect(seen.map((item) => item.occurredAt)).toEqual(expected.map((item) => item.occurredAt))
+    expect(seen).toHaveLength(5)
+    expect(seen.some((item) => item.eventType === 'reopened')).toBe(false)
+    expect(seen.find((item) => item.eventType === 'description_changed')?.actorName).toBe(inactive)
+  })
+
+  it('rejects offset and malformed or repeated paging only after visibility, with uniform denial and no writes', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('actvalid', stamp)
+    const me = await actor('actvalid', stamp, orgId)
+    const other = await actor('actother', stamp, orgId)
+    const task = await createTask({ orgId, creatorId: me.userId, title: '动态校验', assignees: [], completionMode: 'all' })
+    const hidden = await createTask({ orgId, creatorId: other.userId, title: '不可见动态', assignees: [], completionMode: 'all' })
+    const valid = Buffer.from(JSON.stringify(['2026-12-18T00:00:00.123456Z', 'tev_c6'])).toString('base64url')
+    const before = await poolManager.get().query(
+      `SELECT (SELECT json_agg(t ORDER BY t.id) FROM tasks t WHERE t.org_id = $1) AS tasks,
+              (SELECT json_agg(e ORDER BY e.id) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.org_id = $1) AS events`,
+      [orgId],
+    )
+    const invalid: Array<[Record<string, unknown>, string]> = [
+      [{ offset: '0' }, 'INVALID_OFFSET'],
+      [{ offset: 'bad' }, 'INVALID_OFFSET'],
+      [{ offset: ['0', '1'] }, 'INVALID_OFFSET'],
+      [{ cursor: valid, offset: '0' }, 'INVALID_CURSOR'],
+      [{ cursor: 'bad' }, 'INVALID_CURSOR'],
+      [{ cursor: [valid, valid] }, 'INVALID_CURSOR'],
+      [{ limit: '0' }, 'INVALID_LIMIT'],
+      [{ limit: ['1', '2'] }, 'INVALID_LIMIT'],
+    ]
+    for (const [query, code] of invalid) {
+      const response = await app().get(path(task.id)).query(query).set(auth(me.bearer))
+      expect(response.status, JSON.stringify(query)).toBe(422)
+      expect(response.body).toEqual({ error: { code } })
+    }
+    expect((await app().get(`${path(task.id)}?offset=0&cursor=${valid}`).set(auth(me.bearer))).body)
+      .toEqual({ error: { code: 'INVALID_CURSOR' } })
+    const after = await poolManager.get().query(
+      `SELECT (SELECT json_agg(t ORDER BY t.id) FROM tasks t WHERE t.org_id = $1) AS tasks,
+              (SELECT json_agg(e ORDER BY e.id) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.org_id = $1) AS events`,
+      [orgId],
+    )
+    expect(after.rows).toEqual(before.rows)
+
+    for (const target of [task.id, hidden.id, `tsk_missing_${stamp}`]) {
+      const bearer = target === hidden.id ? me.bearer : other.bearer
+      const response = await app().get(path(target)).query({ limit: '0', cursor: 'bad', offset: '0' }).set(auth(bearer))
+      expect(response.status).toBe(404)
+      expect(response.body).toEqual({ error: { code: 'NOT_FOUND' } })
+    }
+    const otherOrg = orgOf('actelsewhere', stamp)
+    await poolManager.get().query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [me.userId, otherOrg])
+    const crossOrg = await app().get(path(task.id)).query({ limit: '0' }).set(auth(bearerFor(me, otherOrg)))
+    expect(crossOrg.status).toBe(404)
+    const orgLess = await app().get(path(task.id)).query({ limit: '0' }).set(auth(orgLessBearer(me)))
+    expect(orgLess.status).toBe(404)
+
+    await poolManager.get().query('UPDATE tasks SET deleted_at = now() WHERE id = $1', [task.id])
+    const deleted = await app().get(path(task.id)).query({ limit: '0' }).set(auth(me.bearer))
+    expect(deleted.status).toBe(404)
+    expect(deleted.body).toEqual({ error: { code: 'NOT_FOUND' } })
+  })
 })

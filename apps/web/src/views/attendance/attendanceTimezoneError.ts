@@ -21,6 +21,8 @@ export function attendanceTimezoneErrorMessage(code: unknown, tr: Translate): st
       return tr('The attendance timezone configuration version is invalid. Ask an administrator to check the database upgrade and configuration.', '考勤时区配置版本无效。请管理员检查数据库升级和配置。')
     case 'ATTENDANCE_TIMEZONE_MEMBER_REQUIRED':
       return tr('An active organization membership is required. Ask an administrator to check your organization membership, then sign in again.', '需要有效的组织成员关系。请管理员检查组织归属后重新登录。')
+    case 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT':
+      return tr('Some employees have shifts that have already started (under the current or the changed settings), and this change would affect them. Nothing was saved. Save again after those shifts have ended.', '有员工的班次已经开始（按当前或修改后的设置计算），这项改动会影响这些班次，系统已拒绝保存，没有做任何修改。请在这些班次结束后再保存。')
     default:
       return null
   }

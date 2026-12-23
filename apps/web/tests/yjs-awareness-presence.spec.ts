@@ -61,13 +61,14 @@ describe('Yjs awareness presence', () => {
 
   it('tracks collaborators per field and emits active field presence', async () => {
     const recordId = ref('rec_yjs_1')
+    let detach!: () => void
     let activeCollaboratorCount: { value: number } = ref(0)
     let getFieldCollaborators: (fieldId: string) => Array<{ id: string; fieldIds: string[] }> = () => []
 
     app = createApp(defineComponent({
       setup() {
         const yjs = useYjsDocument(recordId)
-        useYjsTextField(yjs.doc, 'fld_body', { setActiveField: yjs.setActiveField })
+        detach = useYjsTextField(yjs.doc, 'fld_body', { setActiveField: yjs.setActiveField }).dispose
         activeCollaboratorCount = yjs.activeCollaboratorCount
         getFieldCollaborators = yjs.getFieldCollaborators
         return () => h('div')
@@ -80,7 +81,10 @@ describe('Yjs awareness presence', () => {
     handlers.get('connect')?.()
     await flushUi(2)
 
-    expect(emitMock).toHaveBeenCalledWith('yjs:subscribe', { recordId: 'rec_yjs_1' })
+    expect(emitMock).toHaveBeenCalledWith('yjs:subscribe', { recordId: 'rec_yjs_1', protocol: 1, generation: null })
+
+    const presence = () => emitMock.mock.calls.filter(([event]) => event === 'yjs:presence')
+    expect(presence()).toEqual([])
 
     // Backend seeds Y.Text entries for string fields on fresh-doc
     // create. Simulate that by pushing a SyncStep2 carrying a primer
@@ -123,14 +127,15 @@ describe('Yjs awareness presence', () => {
     expect(activeCollaboratorCount.value).toBe(2)
     expect(getFieldCollaborators('fld_body').map((user) => user.id)).toEqual(['user_other'])
 
+    detach()
     app.unmount()
     app = null
     await flushUi(2)
 
-    expect(emitMock).toHaveBeenCalledWith('yjs:presence', {
-      recordId: 'rec_yjs_1',
-      fieldId: null,
-    })
+    expect(presence()).toEqual([
+      ['yjs:presence', { recordId: 'rec_yjs_1', fieldId: 'fld_body' }],
+      ['yjs:presence', { recordId: 'rec_yjs_1', fieldId: null }],
+    ])
   })
 
   it('renders a compact chip for filtered collaborators', async () => {

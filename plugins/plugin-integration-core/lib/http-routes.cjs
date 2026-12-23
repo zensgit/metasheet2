@@ -152,7 +152,11 @@ const ROUTES = [
   // #3751 MVP view 2: readonly snapshot-batch LIST + DIFF reads (queryRecords-only, admin-gated,
   // values-free). List is exact-path; diff carries the batch id in the path.
   ['GET', '/api/integration/stock-preparation/snapshot-batches', 'stockPreparationSnapshotBatchList'],
+  ['GET', '/api/integration/stock-preparation/projects/:projectNo/snapshot-batches', 'stockPreparationProjectSnapshotBatches'],
   ['GET', '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/diff', 'stockPreparationSnapshotDiff'],
+  ['GET', '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/dispatch-history', 'stockPreparationSnapshotDispatchHistory'],
+  ['GET', '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/received-lines', 'stockPreparationSnapshotReceivedLines'],
+  ['GET', '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/changes', 'stockPreparationSnapshotChanges'],
   // #3751 MVP W3 (diff rows): per-row diffType/changeTypes/reviewStatus browse for view 2 — closed
   // 11-key projection, optional caller-chosen base pair, optional enum filters, capped fail-closed.
   ['GET', '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/diff/rows', 'stockPreparationSnapshotDiffRows'],
@@ -241,6 +245,12 @@ const ROUTES = [
   //                  `project_target_restore` once; restoring an active project is a typed 409. The
   //                  200 cap is not re-checked (an archived row already counts against it).
   // The static `project-targets` segment cannot collide with `projects/:projectNo/...`.
+  ['GET', '/api/integration/stock-preparation/projects/:projectNo/delete/receipt/:challengeId', 'stockPreparationProjectDeleteReceipt'],
+  ['GET', '/api/integration/stock-preparation/project-delete/access', 'stockPreparationProjectDeleteAccess'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/delete/preview', 'stockPreparationProjectDeletePreview'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/delete/confirm', 'stockPreparationProjectDeleteConfirm'],
+  ['GET', '/api/integration/stock-preparation/projects/:projectNo/shared-recreation', 'stockPreparationSharedRecreationStatus'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/shared-recreation', 'stockPreparationSharedRecreate'],
   ['GET', '/api/integration/stock-preparation/project-targets', 'stockPreparationProjectTargetList'],
   ['GET', '/api/integration/stock-preparation/projects/:projectNo/target', 'stockPreparationProjectTargetGet'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/target', 'stockPreparationProjectTargetCreate'],
@@ -274,6 +284,9 @@ const ROUTES = [
   //                  manual_rows_allowed / manual_rows_disabled.
   ['GET', '/api/integration/stock-preparation/projects/:projectNo/target/manual-rows', 'stockPreparationProjectManualRowsGet'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/target/manual-rows', 'stockPreparationProjectManualRowsSet'],
+  // Project-scoped preview settings only. Neither route changes the underlying BOM or its review holds.
+  ['GET', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', 'stockPreparationProjectMaterialChangeRulesGet'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', 'stockPreparationProjectMaterialChangeRulesSet'],
   // 批次标识 BI-1b (design §8.7; register R-65) — THE PULL-BATCH STATUS of one project sheet: whether the two columns
   // 首次批次 / 本次拉取 are present (db mode), locked and visible in the fill / to-fill views, the ledger state and the
   // values-free row classes. stock-prep:admin; 404 DISABLED after the gate while the project-sheets switch is off. Reads
@@ -368,6 +381,7 @@ const ROUTES = [
   //   GET  refresh/continuations/:id            header + members + evidence snapshot (audited private read)
   //   POST refresh/continuations/:id/end        an explicit outcome; release admissibility derived server-side
   ['GET', '/api/integration/stock-preparation/projects/:projectNo/refresh/holds', 'stockPreparationRefreshHolds'],
+  ['GET', '/api/integration/stock-preparation/projects/:projectNo/refresh/deferred-summary', 'stockPreparationRefreshDeferredSummary'],
   ['GET', '/api/integration/stock-preparation/projects/:projectNo/refresh/holds/:holdId/evidence', 'stockPreparationRefreshHoldEvidence'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/holds/:holdId/keep', 'stockPreparationRefreshHoldKeep'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/continuations/confirm', 'stockPreparationRefreshContinuationConfirm'],
@@ -380,6 +394,13 @@ const ROUTES = [
   //   POST refresh/change-reviews/complete     the review of the written plan, bound to the content the sheet holds
   ['GET', '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/current', 'stockPreparationRefreshChangePlanCurrent'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/confirm', 'stockPreparationRefreshChangePlanConfirm'],
+  ['GET', '/api/integration/stock-preparation/projects/:projectNo/refresh/reductions', 'stockPreparationRefreshReductionHistory'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/recover-my-reductions', 'stockPreparationRefreshChangePlanRecoverMyReductions'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/recover-reduction', 'stockPreparationRefreshChangePlanRecoverReduction'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/apply-reduction', 'stockPreparationRefreshChangePlanApplyReduction'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/preflight-reduction', 'stockPreparationRefreshChangePlanPreflightReduction'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/dispatch-selected', 'stockPreparationRefreshChangePlanDispatchSelected'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/selection-check', 'stockPreparationRefreshChangePlanSelectionCheck'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/change-reviews/complete', 'stockPreparationRefreshChangeReviewComplete'],
   // Batch-refresh step 6a-2 (S6-2; design §3.5, §3.8, §5.1; register R-91) — THE RECOVERY of an unfinished execution:
   //   GET  refresh/executions                              the values-free list, newest first (PULL tier, audited)
@@ -387,6 +408,7 @@ const ROUTES = [
   //                                                        the `recovery_verify` lease, with the typed project number
   //   POST refresh/executions/:executionId/close-unverified the runbook escape (ADMIN tier): inspect (sheet only) / close
   ['GET', '/api/integration/stock-preparation/projects/:projectNo/refresh/executions', 'stockPreparationRefreshExecutions'],
+  ['GET', '/api/integration/stock-preparation/projects/:projectNo/refresh/executions/:executionId/confirmed-changes', 'stockPreparationRefreshExecutionConfirmation'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/executions/:executionId/recover', 'stockPreparationRefreshExecutionRecover'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/refresh/executions/:executionId/close-unverified', 'stockPreparationRefreshExecutionCloseUnverified'],
   ['POST', '/api/integration/stock-preparation/project-overview/refresh', 'stockPreparationProjectOverviewRefresh'],
@@ -608,6 +630,7 @@ const {
   PLM_STOCK_PREPARATION_ACTION_ID,
   StockPreparationTableActionError,
   __internals: tableActionInternals,
+  hasIssuedDryRunToken,
   applyStockPreparationAction,
   assertProductionCleanRowsWithinBound,
   assertStockPrepApplyAllowed,
@@ -640,6 +663,7 @@ const {
 // 批次标识 (pull batch) BI-1b (register R-65): the lanes helper (switch, band, evaluations) and the status read. NOT the
 // mvp archive's batch identity below — a different concept (design §3.1).
 const pullBatchLanes = require('./stock-preparation-pull-batch-lanes.cjs')
+const { PULL_BATCH_RESPONSE_REASONS } = require('./stock-preparation-pull-batch.cjs')
 const pullBatchStatus = require('./stock-preparation-pull-batch-status.cjs')
 // 批次标识 BI-7 (register R-65): the settings routes' helper (bodies, answers, the in-transaction audit adapter).
 const pullBatchSettings = require('./stock-preparation-pull-batch-settings.cjs')
@@ -710,6 +734,7 @@ const {
   MAX_PROJECT_TARGETS_PER_TENANT,
   StockPreparationProjectTargetError,
   stockPreparationProjectSheetsEnabled,
+  deriveProjectSheetObjectId,
   resolveProjectSheetGrantRoleIds,
   resolveProjectTargetForAction,
   provisionProjectSheet,
@@ -905,8 +930,11 @@ const {
 // Batch-refresh step 4 PR-4: the puller's decisions over a governed project (the hold page, the evidence, the
 // continuation detail, confirm / keep / end) — server-held inputs only; the routes below build the context.
 const stockPreparationRefreshDecisions = require('./stock-preparation-refresh-decisions.cjs')
+const reductionReads = require('./stock-preparation-selected-reduction-reads.cjs')
+const { readProjectRefreshState } = require('./stock-preparation-refresh-state.cjs')
 // Batch-refresh step 6a-2 (S6-2; R-91): the recovery assessment, the bodies, the audited list and the close's audit entry.
 const stockPreparationExecutionRecovery = require('./stock-preparation-execution-recovery.cjs')
+const stockPreparationExecutionConfirmation = require('./stock-preparation-execution-confirmation.cjs')
 // Batch-refresh step 6d-1b (S6-5; R-91): the census answers, the acknowledgement bodies / audit entries, and the ruling
 // store's typed codes (migration 107).
 const stockPreparationRemnantAcknowledgement = require('./stock-preparation-remnant-acknowledgement.cjs')
@@ -916,7 +944,12 @@ const {
   censusKeyFieldVerdict: stockPrepCensusKeyFieldVerdict,
 } = require('./stock-preparation-sheet-census.cjs')
 const { COMPONENT_RULING_ERROR_CODES: STOCK_PREP_COMPONENT_RULING_ERROR_CODES } = require('./stock-preparation-component-ruling-store.cjs')
-const { UNFINISHED_EXECUTION_STATUSES: STOCK_PREP_UNFINISHED_EXECUTION_STATUSES, REFRESH_STORE_ERROR_CODES: STOCK_PREP_REFRESH_STORE_ERROR_CODES } = require('./stock-preparation-continuation-store.cjs')
+const {
+  createSelectedOriginalArchive, eligibleOriginalArchiveState, verifiedOriginalPersistOutcome,
+} = require('./stock-preparation-selected-original-archive.cjs')
+const { createSelectedRuntimeSource } = require('./stock-preparation-selected-runtime-source.cjs')
+const { publicRestoredQuantityReviews, restoredQuantityReviewContext } = require('./stock-preparation-restored-quantity-reviews.cjs')
+const { REFRESH_STORE_TABLES, UNFINISHED_EXECUTION_STATUSES: STOCK_PREP_UNFINISHED_EXECUTION_STATUSES, REFRESH_STORE_ERROR_CODES: STOCK_PREP_REFRESH_STORE_ERROR_CODES } = require('./stock-preparation-continuation-store.cjs')
 // Batch-refresh step 4 PR-5: the formal-export gate (G0 -> C1 -> rows + file -> C2 -> G1), the ONE machine digest
 // the settlement and the export share, and the ONE predicate every formal surface (export, handoff terminal hop)
 // keys on.
@@ -940,6 +973,7 @@ const {
 // gated stock-preparation source read must match a live, in-scope, unexpired entry.
 const {
   readPlanSourceObjects,
+  B2A_ERROR_CODES,
   B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
   B2A_PURPOSE_STOCK_PREPARATION_MVP_PERSIST,
   B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN,
@@ -1010,10 +1044,18 @@ const { persistStockPreparationErpMaterialSync } = require('./stock-preparation-
 // project row filter). Persists nothing, no external / PLM / K3 write path.
 const {
   listSnapshotBatches,
+  readDispatchHistoryBatch,
+  readSnapshotChangeBase,
+  projectSnapshotChanges,
+  projectDispatchHistory,
+  projectReceivedSnapshot,
   readNewestSnapshotBatchIdentity,
   getSnapshotDiff,
   listSnapshotDiffRows,
 } = require('./stock-preparation-snapshot-reads.cjs')
+const { snapshotSpecRequested, setSnapshotDiffCacheHeaders } = require('./stock-preparation-snapshot-http.cjs')
+const { readAppliedSnapshotChangesWithin, readProtectedSnapshotSpecReviewsWithin } = require('./stock-preparation-protected-snapshot-spec-reviews.cjs')
+const { readSelectedSnapshotDeferralsWithin, readStandaloneSnapshotDeferralsWithin } = require('./stock-preparation-snapshot-deferrals.cjs')
 // #4163 T1: READONLY project LIST (FE view 1, the project workspace / selector). queryRecords-only;
 // READ-gated (broader than the rest of this module — see the route); values-free (projectName /
 // sourceProjectNo never cross, OWNER-GATED OD-W3-1, not opened here).
@@ -1046,6 +1088,7 @@ const {
   StockPreparationOperatorScopeError,
   resolveOperatorValueScope,
   resolveProvenOwnTenant,
+  __internals: { ownTenantId, principalActorId },
 } = require('./stock-preparation-operator-scope.cjs')
 // #3751 MVP W3 (diff rows): route-level enum gates for the diff-row filters come from the SAME frozen
 // vocabularies the engine exports (never re-typed literals).
@@ -1105,7 +1148,10 @@ const {
 // The shared shape rule for a 备料 business project number. See stock-preparation-common.cjs for why
 // this is a HANDLE and not free text: the same string reaches a record filter, an append-only audit
 // row, a durable cursor row and a DingTalk markdown body.
+const { withProjectDeleteActivity } = require('./stock-preparation-project-delete-activity.cjs')
+const { fenceProjectWriters } = require('./stock-preparation-project-delete-writers.cjs')
 const { isValidStockPrepProjectNo } = require('./stock-preparation-common.cjs')
+const { createProjectDeleteHandlers, isProjectDeleteEnabled } = require('./stock-preparation-project-delete-routes.cjs')
 // FOS-2: generic field-option-sync route — resolve a FOS preset (FOS-1 catalog), validate operator
 // option sets against the preset's source keys, and patch each mapped field's options + generic
 // `fieldOptionSync` metadata through the SAME kernel stock-prep uses (no parallel write path).
@@ -2332,7 +2378,7 @@ const STOCK_PREPARATION_PROJECT_OVERVIEW_REFRESH_AUDIT_ACTION = 'project_overvie
 // closed allowlist `{ confirmProjectNo, policy }`, and its audit row REUSES 088's `project_fields_update` — the switch
 // is a project-level setting of the sheet, and a new action would need a new CHECK-constraint migration (the ADR's
 // 「不需要迁移」) — with one of these two closed modes, one per value the switch is SET to.
-const VALID_STOCK_PREPARATION_MANUAL_ROWS_SWITCH_BODY_KEYS = new Set(['confirmProjectNo', 'policy'])
+const VALID_STOCK_PREPARATION_MANUAL_ROWS_SWITCH_BODY_KEYS = new Set(['confirmProjectNo', 'policy', 'setting'])
 const STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES = Object.freeze({
   allowed: 'manual_rows_allowed',
   disabled: 'manual_rows_disabled',
@@ -2401,10 +2447,137 @@ function toValuesFreeS3RouteError(error) {
  * Anything else — i.e. everything that today answers an untyped 500 — becomes ONE fixed code and message with
  * empty details. A 42703 (missing column) has no special status here: outside the overview it names no
  * deployment state an operator can act on, so it is the same fixed 500 (the S3 handlers keep their 503).
- * The wrapper's existing warn line (route TEMPLATE + one closed-list code, never a message) is unchanged.
  */
 const STOCK_PREPARATION_ROUTE_FAILED_CODE = 'STOCK_PREPARATION_ROUTE_FAILED'
 const STOCK_PREPARATION_ROUTE_FAILED_MESSAGE = 'the request could not be completed; this response does not describe the failure'
+
+// The archive log admits exact response codes from this list. Adapter codes can carry arbitrary text.
+const MVP_PERSIST_DISABLED_CODE = 'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED'
+const MVP_PERSIST_LOGGABLE_CODES = new Set([
+  ...ROUTE_FAILURE_LOGGABLE_CODES,
+  ...B2A_ERROR_CODES,
+  STOCK_PREPARATION_ROUTE_FAILED_CODE,
+  MVP_PERSIST_DISABLED_CODE,
+  STOCK_PREPARATION_MVP_SOURCE_BINDING_SPLIT_CODE,
+  'UNAUTHENTICATED',
+  'FORBIDDEN',
+  'TENANT_REQUIRED',
+  'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_STEERING_NOT_ALLOWED',
+  'STOCK_PREPARATION_BATCH_IDENTITY_MODE_INVALID',
+  'STOCK_PREPARATION_MVP_SOURCE_PROJECT_NOT_FOUND',
+  'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_BOUNDED',
+  'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY',
+  'STOCK_PREPARATION_MVP_SYNC_PARITY_MISMATCH',
+  'STOCK_PREPARATION_MVP_PROVISIONING_API_UNAVAILABLE',
+  'STOCK_PREPARATION_PROJECT_ARCHIVED',
+  'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE',
+  'STOCK_PREPARATION_PROJECT_TARGET_PROVISIONING_UNAVAILABLE',
+  'TABLE_ACTION_CONFIG_INVALID',
+  'TABLE_ACTION_PARAMETERS_INVALID',
+  'TABLE_ACTION_REQUEST_INVALID',
+  'TABLE_ACTION_NOT_FOUND',
+  'TABLE_ACTION_NOT_CONFIGURED',
+  'TABLE_ACTION_SOURCE_BINDING_SCOPE_REQUIRED',
+  'TABLE_ACTION_SOURCE_INVALID',
+  'TABLE_ACTION_SOURCE_NOT_ACTIVE',
+  'TABLE_ACTION_RECORDS_API_UNAVAILABLE',
+  'TABLE_ACTION_RECORDS_API_INVALID',
+  'TABLE_ACTION_EXISTING_ROWS_TOO_LARGE',
+  'TABLE_ACTION_FIELD_IDS_UNRESOLVED',
+  'TABLE_ACTION_PROVISIONING_UNAVAILABLE',
+  'TABLE_ACTION_TARGET_OWNER_UNKNOWN',
+  'TABLE_ACTION_TARGET_TENANT_MISMATCH',
+  'TABLE_ACTION_TARGET_UNBOUND',
+  'TARGET_SCHEMA_INCOMPLETE',
+  'TARGET_SCHEMA_UNAVAILABLE',
+  'PERSIST_CONFIG_INVALID',
+  'PERSIST_EXISTING_BATCH_INCOMPLETE',
+  'PERSIST_EXISTING_BATCH_READ_UNPROVABLE',
+  'PERSIST_IDEMPOTENCY_CONFLICT',
+  'PERSIST_PERMISSION_DENIED',
+  'PERSIST_PLAN_LINE_KEY_AMBIGUOUS',
+  'PERSIST_PLAN_TOO_LARGE',
+  'PERSIST_PROJECT_POINTER_STALE',
+  'PERSIST_PROVISIONING_API_UNAVAILABLE',
+  'PERSIST_RECORDS_API_INVALID',
+  'PERSIST_TARGET_NOT_PROVISIONED',
+  'PERSIST_TARGET_OBJECT_ID_INVALID',
+  'PERSIST_UNIT_OF_WORK_UNAVAILABLE',
+  'PERSIST_VERSION_NOT_MONOTONIC',
+])
+
+function logMvpPersistOutcome(logger, status, code = null) {
+  // Keep the skip cases aligned with classifyArchiveFailure in the workbench.
+  let outcome = 'ok'
+  if (status >= 400) {
+    const skipped = status === 401 || status === 403
+      || code === MVP_PERSIST_DISABLED_CODE || code === 'PERSIST_TARGET_NOT_PROVISIONED'
+    outcome = skipped ? 'skip' : 'fail'
+  }
+  const level = outcome === 'fail' ? 'warn' : 'info'
+  const message = '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist'
+  writeStockPrepDiagnostic(logger, level, message, () => ({
+    outcome,
+    status,
+    code: code === null || MVP_PERSIST_LOGGABLE_CODES.has(code) ? code : ROUTE_FAILURE_UNLISTED_CODE,
+  }))
+}
+
+function writeStockPrepDiagnostic(logger, level, message, projectFields) {
+  try {
+    if (logger === console) console[level](message, projectFields())
+    else logger?.logWithoutRequestContext?.(level, message, projectFields())
+  } catch {
+    // Diagnostics never change the operation's response.
+  }
+}
+
+// Project only the integers, booleans and known reasons. The full evidence, result and request
+// can contain identifiers, cell values or tokens. Missing measurements are never reported as zero.
+function logPullCounts(logger, operation, result) {
+  writeStockPrepDiagnostic(logger, 'info', '[plugin-integration-core] stock-preparation pull counts', () => pullCountFields(operation, result))
+}
+
+const PULL_OBSERVATION_STATUSES = new Set(['ready', 'manual_confirm_required', 'not_found', 'large_bom_bounded',
+  'suspended', 'recovery_pending', 'review_pending', 'failed', 'succeeded'])
+
+function pullCountFields(operation, result) {
+  const applying = operation === 'apply'
+  const evidence = applying ? result.evidence?.dryRun : result.evidence
+  const plan = evidence?.plan
+  const expansion = evidence?.expansion
+  const fields = { operation }
+  if (PULL_OBSERVATION_STATUSES.has(result.status)) fields.status = result.status
+  if (['expanded', 'failed', 'not_found'].includes(expansion?.status)) fields.expansionStatus = expansion.status
+  const counters = { rowsExpanded: expansion?.rowsExpanded }
+  // A missing source project returns emptyPlan() before the target sheet is read. Its zeroes are
+  // placeholders, even when the top-level recovery status takes precedence over not_found.
+  if (result.status !== 'not_found' && (expansion?.status === 'expanded' || expansion?.status === 'failed')) {
+    const counts = applying ? plan?.counts : result.counts
+    Object.assign(counters, {
+      existingRows: plan?.existingRows, plannedAdd: counts?.add, plannedUpdate: counts?.update,
+      plannedSkip: counts?.skip, plannedInactive: counts?.inactive, plannedManualConfirm: counts?.manual_confirm,
+    })
+  }
+  const batch = result.pullBatch
+  if (applying) {
+    const written = result.apply?.counts
+    Object.assign(counters, {
+      created: written?.created, updated: written?.updated, skipped: written?.skipped,
+      inactive: written?.inactive, held: written?.held, failed: written?.failed,
+      batchNo: batch?.batchNo, stampedRowCount: batch?.createdRowCount,
+    })
+    if (typeof batch?.stamped === 'boolean') fields.stamped = batch.stamped
+  } else if (typeof batch?.wouldStamp === 'boolean') {
+    fields.wouldStamp = batch.wouldStamp
+  }
+  for (const [key, value] of Object.entries(counters)) {
+    if (Number.isSafeInteger(value) && value >= 0) fields[key] = value
+  }
+  const reasons = applying ? PULL_BATCH_RESPONSE_REASONS : pullBatchLanes.PULL_BATCH_PREVIEW_REASONS
+  if (reasons.includes(batch?.reason)) fields.batchReason = batch.reason
+  return fields
+}
 
 /**
  * Every stock-prep (`…/stock-preparation/…`, including the internal SQL Server run) and table-action
@@ -2453,7 +2626,11 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationErpMaterialSync',
   'stockPreparationProjectList',
   'stockPreparationSnapshotBatchList',
+  'stockPreparationProjectSnapshotBatches',
   'stockPreparationSnapshotDiff',
+  'stockPreparationSnapshotDispatchHistory',
+  'stockPreparationSnapshotReceivedLines',
+  'stockPreparationSnapshotChanges',
   'stockPreparationSnapshotDiffRows',
   'stockPreparationMaterialMappingSummary',
   'stockPreparationMaterialMappingCandidates',
@@ -2477,6 +2654,12 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationOperatorProjectBoard',
   'stockPreparationProjectTargetList',
   'stockPreparationProjectTargetGet',
+  'stockPreparationProjectDeleteAccess',
+  'stockPreparationProjectDeleteReceipt',
+  'stockPreparationProjectDeletePreview',
+  'stockPreparationProjectDeleteConfirm',
+  'stockPreparationSharedRecreationStatus',
+  'stockPreparationSharedRecreate',
   'stockPreparationProjectTargetCreate',
   'stockPreparationProjectTargetArchive',
   'stockPreparationProjectTargetRestore',
@@ -2488,6 +2671,8 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   // the switch library's refusals (typed status + code) answer as themselves, an untyped escape the fixed 500.
   'stockPreparationProjectManualRowsGet',
   'stockPreparationProjectManualRowsSet',
+  'stockPreparationProjectMaterialChangeRulesGet',
+  'stockPreparationProjectMaterialChangeRulesSet',
   // 批次标识 BI-1b (R-65): the pull-batch status — modes, booleans, closed reason tokens, counts, a batch number and label.
   'stockPreparationProjectPullBatchGet',
   // 批次标识 BI-7 (R-65): the pull-batch settings — closed tokens, booleans, versions, ISO times, sheet handles and the
@@ -2500,6 +2685,7 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   // Batch-refresh step 4 PR-4 (R-59): the six refresh decision routes — their typed refusals (the store's, the
   // lock's, the lanes' and the decision library's) answer as themselves; an untyped escape answers the fixed 500.
   'stockPreparationRefreshHolds',
+  'stockPreparationRefreshDeferredSummary',
   'stockPreparationRefreshHoldEvidence',
   'stockPreparationRefreshHoldKeep',
   'stockPreparationRefreshContinuationConfirm',
@@ -2507,10 +2693,18 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationRefreshContinuationEnd',
   'stockPreparationRefreshChangePlanCurrent',
   'stockPreparationRefreshChangePlanConfirm',
+  'stockPreparationRefreshReductionHistory',
+  'stockPreparationRefreshChangePlanRecoverMyReductions',
+  'stockPreparationRefreshChangePlanRecoverReduction',
+  'stockPreparationRefreshChangePlanApplyReduction',
+  'stockPreparationRefreshChangePlanPreflightReduction',
+  'stockPreparationRefreshChangePlanDispatchSelected',
+  'stockPreparationRefreshChangePlanSelectionCheck',
   'stockPreparationRefreshChangeReviewComplete',
   // Batch-refresh step 6a-2 (S6-2, R-91): the executions list and the recovery (verify / close, close-unverified) — the
   // store's, the lock's, the recovery lib's and the decision library's typed refusals answer as themselves.
   'stockPreparationRefreshExecutions',
+  'stockPreparationRefreshExecutionConfirmation',
   'stockPreparationRefreshExecutionRecover',
   'stockPreparationRefreshExecutionCloseUnverified',
   // Batch-refresh step 6d-1b (S6-5, R-91): the census (tenant-wide and one project) and the remnant acknowledgement /
@@ -2690,6 +2884,26 @@ function loggableOverviewUpdateCode(error) {
 // The PUT body's closed allowlist IS the store's whitelist — one list, not two.
 const VALID_STOCK_PREPARATION_PROJECT_FIELDS_BODY_KEYS = new Set(STOCK_PREP_PROJECT_FIELD_KEYS)
 
+// Names and overrides belong only in an authorized project's settings response. Never echo arbitrary input
+// keys in a validation error or include any of the document in a settings audit.
+function materialChangeRulesRequest(req, write) {
+  const query = requestQuery(req)
+  const body = requestBody(req)
+  const allowed = write ? ['expectedTargetId', 'expectedVersion', 'rules'] : []
+  if (!isPlainObject(query) || Object.entries(query).some(([key, value]) =>
+    key === 'history' ? write || value !== 'previous'
+      : !VALID_STOCK_PREPARATION_PROJECT_TARGET_QUERY_KEYS.has(key) || typeof value !== 'string' || !value.trim())
+    || !isPlainObject(body) || Object.keys(body).length !== allowed.length || !allowed.every(key => Object.hasOwn(body, key))) {
+    throw new HttpRouteError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', 'invalid project material change settings request')
+  }
+  return { projectNo: stockPreparationProjectFieldsProjectNo(req), query, body }
+}
+
+function materialChangeRulesResponse(state, callerMaySet) {
+  const { targetId, projectNo, sheetId, status, version, rules } = state
+  return { targetId, projectNo, sheetId, status, version, rules, may: { set: callerMaySet && status === 'active' } }
+}
+
 /** S3: the project number of a project-fields request — pure, before any IO. */
 function stockPreparationProjectFieldsProjectNo(req) {
   const projectNo = firstString(requestParams(req).projectNo)
@@ -2781,7 +2995,10 @@ function stockPreparationManualRowsSwitchRequest(req) {
   if (!STOCK_PREP_MANUAL_ROWS_POLICIES.includes(body.policy)) {
     throw new HttpRouteError(400, 'STOCK_PREP_MANUAL_ROWS_POLICY_INVALID', "policy must be 'allowed' or 'disabled'", { field: 'policy' })
   }
-  return { projectNo, policy: body.policy }
+  if (body.setting !== undefined && body.setting !== 'unnumberedParents') {
+    throw new HttpRouteError(400, 'STOCK_PREP_MANUAL_ROWS_POLICY_INVALID', 'Unknown manual-row setting', { field: 'setting' })
+  }
+  return { projectNo, policy: body.policy, setting: body.setting }
 }
 
 /** 人工补充行 B4: the switch read of a project that has no registry row — a state, never an error. */
@@ -2820,6 +3037,7 @@ function stockPreparationManualRowsResponse({ projectNo, row, key, lastPull, vie
     viewId: viewId || null,
     manualRowsSupported: supported,
     keyColumn: key.present ? 'present' : 'missing',
+    ...(key.allowUnnumberedParents ? { allowUnnumberedParents: true } : {}),
     policy: key.present ? key.policy : null,
     policySource: key.present ? key.source : null,
     keyLocked: key.present ? key.locked === true : null,
@@ -2971,6 +3189,8 @@ const VALID_STOCK_PREPARATION_SNAPSHOT_READ_QUERY_KEYS = new Set([
   'workspaceId',
   'projectId',
 ])
+const VALID_STOCK_PREPARATION_SNAPSHOT_RECEIVED_QUERY_KEYS = new Set([...VALID_STOCK_PREPARATION_SNAPSHOT_READ_QUERY_KEYS, 'page'])
+const VALID_STOCK_PREPARATION_SNAPSHOT_CHANGES_QUERY_KEYS = new Set(['page'])
 // #3751 MVP W3: the DIFF route additionally accepts a caller-chosen base batch id; the DIFF/ROWS
 // route adds the two enum filters. Separate Sets per route — extending DIFF must not widen LIST.
 const VALID_STOCK_PREPARATION_SNAPSHOT_DIFF_QUERY_KEYS = new Set([
@@ -3140,6 +3360,7 @@ const VALID_STOCK_PREPARATION_OPERATOR_PROJECT_DIRECTORY_QUERY_KEYS = new Set([
   'workspaceId',
   'includePendingCounts',
   'includePullTargets',
+  'recentProjectNos',
 ])
 // 通知下一步: the status READ. `projectNo` for the same reason the export uses it — the business
 // project number, which is what a person means by "this project".
@@ -3183,7 +3404,7 @@ const VALID_STOCK_PREPARATION_OPERATOR_PROJECT_BOARD_QUERY_KEYS = new Set([
 // end body is the revision, the outcome, a note and — for a release — the id + fingerprint of the hold the page
 // showed (`factsHoldId` / `factsHoldFingerprint`, bound inside the store's transaction); NEVER the release
 // precondition itself, which the store decides under its lock.
-const VALID_STOCK_PREPARATION_REFRESH_HOLDS_QUERY_KEYS = new Set(['tenantId', 'cursor', 'limit', 'holdId', 'pairCursor', 'pairLimit', 'receipt'])
+const VALID_STOCK_PREPARATION_REFRESH_HOLDS_QUERY_KEYS = new Set(['tenantId', 'cursor', 'limit', 'holdId', 'pairCursor', 'pairLimit', 'receipt', 'deferredOnly', 'holdPageIdentity'])
 const VALID_STOCK_PREPARATION_REFRESH_EVIDENCE_QUERY_KEYS = new Set(['tenantId', 'cursor'])
 const VALID_STOCK_PREPARATION_REFRESH_DETAIL_QUERY_KEYS = new Set(['tenantId'])
 const VALID_STOCK_PREPARATION_REFRESH_CONFIRM_REQUEST_KEYS = new Set([
@@ -3196,12 +3417,23 @@ const VALID_STOCK_PREPARATION_REFRESH_END_REQUEST_KEYS = new Set(['tenantId', 'c
 // fingerprint and the source digest the page showed (+ the combined candidates); the review binds the plan id, the
 // content digest the page showed, a conclusion and optional private notes. Nothing else selects anything.
 const VALID_STOCK_PREPARATION_REFRESH_CHANGE_PLAN_QUERY_KEYS = new Set(['tenantId', 'recordCursor', 'recordLimit', 'receipt'])
+const VALID_STOCK_PREPARATION_LATEST_QUANTITY_QUERY_KEYS = new Set(['tenantId', 'quantityReview'])
 const VALID_STOCK_PREPARATION_REFRESH_CHANGE_PLAN_CONFIRM_KEYS = new Set(['tenantId', 'confirmProjectNo', 'holdIds', 'holdSetFingerprint', 'planFingerprint', 'sourceContentDigest', 'readReceipt', 'candidates'])
+const VALID_STOCK_PREPARATION_REFRESH_SELECTION_CHECK_KEYS = new Set([
+  'tenantId', 'confirmProjectNo', 'holdIds', 'holdSetFingerprint', 'planFingerprint', 'sourceContentDigest',
+  'readReceipt', 'decisionVersion', 'deferredHoldIds',
+])
+const VALID_STOCK_PREPARATION_REFRESH_DISPATCH_KEYS = new Set([...VALID_STOCK_PREPARATION_REFRESH_SELECTION_CHECK_KEYS, 'disposition'])
+const VALID_SELECTED_DISPOSITION_KEYS = new Set(['holdId', 'mode', 'comparisonSelection', 'treatment'])
+const VALID_SELECTED_COMPARISON_KEYS = new Set(['demandId', 'references', 'snapshotBatchId', 'snapshotLineId',
+  'snapshotVersion', 'candidateSetFingerprint', 'comparisonFingerprint'])
+const VALID_SELECTED_REFERENCE_KEYS = new Set(['recordId', 'recordVersion'])
 const VALID_STOCK_PREPARATION_REFRESH_CHANGE_REVIEW_KEYS = new Set(['tenantId', 'confirmProjectNo', 'changePlanId', 'contentDigest', 'conclusion', 'notes', 'readReceipt'])
 // Step 6a-2 (design §3.5): the list pages by the last execution id; the recover body names the mode, the typed project, the
 // verify digest a close echoes and the verify page cursor; close-unverified names the mode, the typed project, the inspect
 // digest a close echoes, a values-free ticket handle and the acknowledgement. Nothing else selects anything.
 const VALID_STOCK_PREPARATION_REFRESH_EXECUTIONS_QUERY_KEYS = new Set(['tenantId', 'limit', 'cursor'])
+const VALID_STOCK_PREPARATION_REFRESH_EXECUTION_CONFIRMATION_QUERY_KEYS = new Set(['tenantId', 'recordCursor'])
 const VALID_STOCK_PREPARATION_REFRESH_RECOVER_KEYS = new Set(['tenantId', 'confirmProjectNo', 'mode', 'verifyDigest', 'pageCursor'])
 const VALID_STOCK_PREPARATION_REFRESH_CLOSE_UNVERIFIED_KEYS = new Set(['tenantId', 'confirmProjectNo', 'mode', 'inspectDigest', 'runbookRef', 'acknowledge'])
 // Step 6d-1b (design §6.5): the census pages by the last ordinal; the acknowledgement names the typed project, the private
@@ -3924,6 +4156,11 @@ function normalizeStockPreparationSnapshotReadQuery(input = {}, code, allowedKey
   const out = {}
   for (const key of allowedKeys) {
     out[key] = firstString(input[key])
+    // Missing selectors retain legacy auto-selection. A repeated query parameter
+    // (an array), malformed object or blank selector is not an omitted selector.
+    if ((key === 'projectId' || key === 'baseSnapshotBatchId') && Object.hasOwn(input, key) && !out[key]) {
+      throw new HttpRouteError(400, code, 'invalid snapshot selector', { field: key })
+    }
   }
   return out
 }
@@ -3960,9 +4197,8 @@ function stockPreparationSnapshotBatchListInput(req, rawQuery = {}) {
   }
 }
 
-// DIFF: the batch id rides the PATH. `projectId` query is OPTIONAL (the FE diff call sends none — the
-// business project is read from the batch row server-side); `targetProjectId` is the STAGING locator
-// derived from the auth tenant.
+// The current UI sends the business project for both reads. Older clients may
+// omit it. The staging locator is always derived from the authenticated tenant.
 function stockPreparationSnapshotDiffInput(req, rawQuery = {}) {
   const input = normalizeStockPreparationSnapshotReadQuery(rawQuery, 'STOCK_PREPARATION_SNAPSHOT_DIFF_REQUEST_INVALID', VALID_STOCK_PREPARATION_SNAPSHOT_DIFF_QUERY_KEYS)
   const tenantId = resolveTenantId(req, input)
@@ -4034,6 +4270,63 @@ function normalizeStockPreparationConfirmBody(input, allowedKeys, code) {
     }
   }
   return input
+}
+
+// Only a server-issued comparison identity can be echoed. Quantities and write options stay private.
+function normalizeSelectedDispatchRequest(body, reduction = false) {
+  const code = 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID'
+  const input = normalizeStockPreparationConfirmBody(body, VALID_STOCK_PREPARATION_REFRESH_DISPATCH_KEYS, code)
+  const disposition = normalizeStockPreparationConfirmBody(input.disposition, reduction
+    ? new Set([...VALID_SELECTED_DISPOSITION_KEYS, 'allocations', 'fingerprint']) : VALID_SELECTED_DISPOSITION_KEYS, code)
+  const { holdId, mode, comparisonSelection, treatment } = disposition
+  const text = value => typeof value === 'string' && !!value && value.trim() === value
+  const invalid = () => { throw new HttpRouteError(400, code, 'invalid selected dispatch request') }
+  const { holdIds, deferredHoldIds } = input
+  if (!Array.isArray(holdIds) || !Array.isArray(deferredHoldIds) || !holdIds.every(text) || !deferredHoldIds.every(text)
+    || new Set(holdIds).size !== holdIds.length || new Set(deferredHoldIds).size !== deferredHoldIds.length
+    || !holdIds.includes(holdId) || deferredHoldIds.includes(holdId) || deferredHoldIds.length !== holdIds.length - 1
+    || !Number.isSafeInteger(input.decisionVersion) || input.decisionVersion < 0
+    || ![input.confirmProjectNo, input.readReceipt, input.holdSetFingerprint, input.planFingerprint, input.sourceContentDigest].every(text)) invalid()
+  const ids = new Set(holdIds)
+  if (deferredHoldIds.some(id => !ids.has(id))) invalid()
+  if (!reduction && mode === 'independent') {
+    if (comparisonSelection !== undefined || treatment !== undefined) invalid()
+  } else if (reduction ? mode === 'reduce' : mode === 'supplement') {
+    if (reduction ? treatment !== 'keep' : treatment !== undefined && treatment !== 'increment') invalid()
+    const selection = normalizeStockPreparationConfirmBody(comparisonSelection, VALID_SELECTED_COMPARISON_KEYS, code)
+    if (![selection.demandId, selection.snapshotBatchId, selection.snapshotLineId, selection.candidateSetFingerprint].every(text)
+      || (selection.comparisonFingerprint !== undefined && (typeof selection.comparisonFingerprint !== 'string'
+        || !/^[a-f0-9]{64}$/.test(selection.comparisonFingerprint)))
+      || !Number.isSafeInteger(selection.snapshotVersion) || selection.snapshotVersion < 1
+      || !Array.isArray(selection.references) || !selection.references.length) invalid()
+    for (const reference of selection.references) {
+      normalizeStockPreparationConfirmBody(reference, VALID_SELECTED_REFERENCE_KEYS, code)
+      if (!text(reference.recordId) || !Number.isSafeInteger(reference.recordVersion) || reference.recordVersion < 1) invalid()
+    }
+    if (reduction) {
+      const { allocations, fingerprint } = disposition
+      if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint)
+        || !Array.isArray(allocations) || allocations.length !== selection.references.length) invalid()
+      const keys = new Set([...VALID_SELECTED_REFERENCE_KEYS, 'reduceBy'])
+      for (const [i, row] of allocations.entries()) {
+        normalizeStockPreparationConfirmBody(row, keys, code)
+        if (row.recordId !== selection.references[i].recordId || row.recordVersion !== selection.references[i].recordVersion
+          || !Number.isSafeInteger(row.reduceBy) || row.reduceBy < 0) invalid()
+      }
+    }
+  } else invalid()
+  return input
+}
+
+function normalizeReductionApplyRequest(body) {
+  const code = 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID'
+  const { operationId, confirmReduction, ...rest } = normalizeStockPreparationConfirmBody(body,
+    new Set([...VALID_STOCK_PREPARATION_REFRESH_DISPATCH_KEYS, 'operationId', 'confirmReduction']), code)
+  if (confirmReduction !== true || typeof operationId !== 'string'
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(operationId)) {
+    throw new HttpRouteError(400, code, 'explicit confirmation and an operation id are required')
+  }
+  return { ...normalizeSelectedDispatchRequest(rest, true), operationId, confirmReduction }
 }
 
 function normalizeFieldOptionSyncRequest(input = {}) {
@@ -4947,6 +5240,20 @@ function createHandlers(services, options = {}) {
   // by an already-proved-own sheet id; the module that owns it explains why that is safe. Only the
   // `?includePullTargets=1` path ever puts anything in it, because that is the only path that scans.
   const pullTargetScanCache = createPullTargetScanCache()
+  async function projectDirectoryScanContext(tenantId, projectNos = [], boundTarget = null) {
+    const deletion = services.stockPreparationProjectDelete
+    if (!deletion?.deletionSnapshot) {
+      return { cache: projectWriterActivityRequired() ? null : pullTargetScanCache, deleted: [] }
+    }
+    try {
+      const { version, deleted } = await deletion.deletionSnapshot({ tenantId, projectNos, boundTarget })
+      return { cache: { resolve: (key, run) => pullTargetScanCache.resolve(JSON.stringify([tenantId, version, key]), run) }, deleted }
+    } catch {
+      // An unreadable audit or ambiguous project must neither erase local history nor serve a stale scan.
+      return { cache: null, deleted: [] }
+    }
+  }
+
   // NO ROUTE FORWARDS A CALLER'S RAW `?workspaceId` INTO THE AUDIT TRAIL.
 //
 // `workspace_id` is a plain nullable TEXT column on that table, and the store cannot shape-gate it
@@ -5030,6 +5337,7 @@ function requireStockPreparationAudit() {
   // resolved LAZILY by the handle, so a deployment without them answers 501 by name at consult time — inside
   // the lane, before any source read — and never silently plans the pre-step-4 way (P3-G2).
   const stockPreparationRefreshGovernance = services.stockPreparationRefreshGovernance || null
+  const selectedDispatch = services.stockPreparationSelectedDispatch
   const stockPreparationContinuationStore = services.stockPreparationContinuationStore || null
   // 批次标识 BI-1b (migration 105; register R-65): the pull-batch ledger store, read only while the pull-batch switch is on.
   const stockPreparationPullBatchStore = services.stockPreparationPullBatchStore || null
@@ -5079,6 +5387,300 @@ function requireStockPreparationAudit() {
     }
     return stockPreparationReadReceiptsCache
   }
+  // The directory may combine holds from multiple sheets. Only a currently
+  // registered, active project sheet can answer the separate count request.
+  async function activeRefreshRegistration(tenantId, projectNo, action) {
+    const store = requireStockPreparationProjectTargets()
+    if (typeof store.getActiveRegistrationId !== 'function') {
+      throw new HttpRouteError(501, 'STOCK_PREP_REFRESH_STORE_UNAVAILABLE', 'the active registration cannot be verified')
+    }
+    const sheetId = action.target?.sheetId
+    if (action.projectTarget?.projectNo === projectNo && action.projectTarget.status === 'active' && firstString(sheetId)) {
+      try {
+        const id = await store.getActiveRegistrationId({ tenantId, projectNo, sheetId })
+        if (typeof id === 'string' && id && id === id.trim()) return id
+      } catch {
+        throw new HttpRouteError(503, 'STOCK_PREP_REFRESH_STORE_FAILED', 'the active registration could not be read')
+      }
+    }
+    throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ABSENT', 'this project has no matching active registration')
+  }
+
+  // Lock only an existing per-project registration. A shared deployment target has no such row.
+  async function lockDecisionRegistration(trx, scope, expectedId) {
+    const store = requireStockPreparationProjectTargets()
+    if (!trx || typeof trx.selectOneForUpdate !== 'function' || typeof store.getActiveRegistrationIdWithin !== 'function') {
+      throw new HttpRouteError(501, 'STOCK_PREP_REFRESH_STORE_UNAVAILABLE', 'the active registration cannot be locked')
+    }
+    let currentId
+    try {
+      currentId = await store.getActiveRegistrationIdWithin(scope, trx)
+    } catch {
+      throw new HttpRouteError(503, 'STOCK_PREP_REFRESH_STORE_FAILED', 'the registration could not be checked')
+    }
+    if (currentId !== expectedId) throw new HttpRouteError(409, 'STOCK_PREP_REFRESH_DECISION_STALE', 'the active registration changed')
+  }
+
+  // Called after the decision has locked both state and registration. The private host reader
+  // accepts only its derived project sheet. Other registered layouts retain the ordinary guard.
+  async function checkWholePlanTargetWithin(trx, bound, specRecords, { requireCheckout = false } = {}) {
+    const target = bound.action.target
+    const { tenantId, projectNo } = bound.scope
+    const scan = reader => tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+      reader, target, projectNo, { protectSelectedAppends: true, specRecords },
+    )
+    const host = context.services?.stockPreparationSelectedDispatchHost ?? selectedDispatch?.originalArchive
+    const provisioning = context.api?.multitable?.provisioning
+    if (typeof host?.readProjectWithin !== 'function' || typeof provisioning?.getObjectSheetId !== 'function'
+      || target.objectId !== deriveProjectSheetObjectId(tenantId, projectNo)
+      || target.sheetId !== provisioning.getObjectSheetId(resolveIntegrationStagingProjectId(tenantId), target.objectId)) {
+      if (requireCheckout) throw new HttpRouteError(501, 'STOCK_PREP_REFRESH_STORE_UNAVAILABLE', 'the target sheet needs a transactional read')
+      return scan(getMultitableRecordsApi())
+    }
+    // Do not retry a failed or skipped checkout read on a different connection.
+    const verified = Symbol('wholePlanTargetVerified')
+    const result = await host.readProjectWithin(trx, {
+      ...bound.scope, registrationId: bound.registrationId, actorId: bound.actorId,
+    }, async reader => {
+      return { verified, refusal: await scan(reader) }
+    })
+    if (result?.verified !== verified) throw new HttpRouteError(503, 'STOCK_PREP_REFRESH_STORE_FAILED', 'the target sheet could not be checked')
+    return result.refusal
+  }
+
+  function validateDeferredQuery(input) {
+    // Repeated query parameters become arrays in Express. Never drop a conflicting
+    // tenant or accidentally start a new receipt by coercing a list to a string.
+    for (const [field, value] of Object.entries(input)) {
+      if (['limit', 'pairLimit', 'pairCursor'].includes(field) && Number.isSafeInteger(value)) continue
+      if (typeof value !== 'string' || !value || value.trim() !== value) {
+        throw new HttpRouteError(400, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID', 'a single query value is required', { field })
+      }
+    }
+  }
+
+  // Keep archived history readable, but never rely on the membership seen before an
+  // asynchronous audit, sheet lookup or prior-page receipt read.
+  async function recheckRefreshRead(req, ctx) {
+    await recheckOperatorAccess(req, { tenantId: ctx.scope.tenantId, actorId: ctx.actorId, tier: STOCK_PREP_PULL })
+  }
+
+  // The hold, relationship, proposal or written plan must still belong to the same PULL actor and tenant.
+  async function recheckChangeDecisionAccess(req, ctx) {
+    const approved = await recheckOperatorAccess(req, { tenantId: ctx.scope.tenantId, actorId: ctx.actorId, tier: STOCK_PREP_PULL })
+    // The host verdict covers the principal it was asked about. Re-read the request after that wait.
+    assertCurrentChangeDecisionPrincipal(req, ctx)
+    return approved
+  }
+  function assertCurrentChangeDecisionPrincipal(req, ctx) {
+    const current = getUser(req)
+    if (!current) throw new HttpRouteError(401, 'OPERATOR_SCOPE_UNAUTHENTICATED', 'authentication is required for a change decision')
+    if (!hasPermission(current, STOCK_PREP_PULL)) throw new HttpRouteError(403, 'OPERATOR_SCOPE_TIER_REQUIRED', 'the change decision requires the pull tier', { requiredPermission: STOCK_PREP_PULL })
+    const { tenantId, contradicted } = ownTenantId(current, req.authenticatedTenantId)
+    if (contradicted) throw new HttpRouteError(403, 'OPERATOR_SCOPE_TENANT_CONTRADICTED', 'the carried tenant contradicts the verified tenant claim')
+    if (!tenantId) throw new HttpRouteError(403, 'OPERATOR_SCOPE_TENANT_REQUIRED', 'the change decision requires a tenant')
+    if (tenantId !== ctx.scope.tenantId || collectExplicitTenantIds(req).some(id => id !== tenantId)) {
+      throw new HttpRouteError(403, 'OPERATOR_SCOPE_TENANT_MISMATCH', 'tenant scope mismatch')
+    }
+    if (principalActorId(current) !== ctx.actorId) throw new HttpRouteError(403, 'OPERATOR_SCOPE_PRINCIPAL_UNKNOWN', 'the request principal changed during the operation')
+  }
+
+  // Receipt reads remain available when the write gate closes. The only write
+  // on this checkout is the values-free read audit, never the original effect.
+  async function readReductionReceipt(req, ctx, input, recover) {
+    const history = services.stockPreparationSelectedDispatchHistory
+    const read = recover ? history?.findReductionWithin : history?.readReductionsWithin
+    if (!ctx.registrationId || typeof history?.transaction !== 'function' || typeof read !== 'function') {
+      throw new HttpRouteError(501, 'STOCK_PREP_REFRESH_STORE_UNAVAILABLE', 'reduction receipts are unavailable')
+    }
+    const { scope, actorId, registrationId } = ctx
+    const audit = requireStockPreparationAuditWithin()
+    const operation = recover ? 'selected_reduction_recovery'
+      : input.mine ? 'selected_reduction_my_receipts' : 'selected_reduction_history'
+    const result = await history.transaction(async trx => {
+      await lockDecisionRegistration(trx, scope, registrationId)
+      await recheckChangeDecisionAccess(req, ctx)
+      const data = await reductionReads.readReductionWithin(trx, history, ctx, input, recover)
+      try {
+        await audit.appendWithin(trx, {
+          tenantId: scope.tenantId, action: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
+          actor: actorId, subjectId: registrationId, mode: operation,
+          detail: { operation, recordCount: recover ? Number(!!data) : (data?.rows.length ?? 0),
+            tenantClaimVerified: ctx.tenantClaimVerified === true },
+        })
+      } catch {
+        throw new HttpRouteError(503, stockPreparationRefreshDecisions.REFRESH_DECISION_ERROR_CODES.STORE_FAILED,
+          'reduction receipt read could not be audited')
+      }
+      await recheckChangeDecisionAccess(req, ctx)
+      return data
+    })
+    assertCurrentChangeDecisionPrincipal(req, ctx)
+    // Absence is not proof of rollback. In particular, the original call
+    // might still be in flight. Do not infer a result from the open holds.
+    return result ?? reductionReads.unverified()
+  }
+
+  async function readRegisteredSnapshot(req, res, view = 'dispatch') {
+    setSnapshotDiffCacheHeaders(res)
+    const user = requireAccess(req, STOCK_PREP_PULL)
+    requireProjectSheetsEnabled()
+    const received = view === 'received'
+    const changes = view === 'changes'
+    const prefix = changes ? 'STOCK_PREPARATION_SNAPSHOT_CHANGES'
+      : received ? 'STOCK_PREPARATION_SNAPSHOT_RECEIVED_LINES' : 'STOCK_PREPARATION_SNAPSHOT_DISPATCH_HISTORY'
+    const code = prefix + '_INVALID'
+    const query = requestQuery(req)
+    const input = normalizeStockPreparationSnapshotReadQuery(query, code,
+      changes ? VALID_STOCK_PREPARATION_SNAPSHOT_CHANGES_QUERY_KEYS
+        : received ? VALID_STOCK_PREPARATION_SNAPSHOT_RECEIVED_QUERY_KEYS : undefined)
+    const page = Object.hasOwn(query, 'page') ? Number(input.page) : 0
+    if (changes && (Object.keys(requestBody(req)).length || (Object.hasOwn(query, 'page')
+      && (query.page !== input.page || !Number.isSafeInteger(page * 100))))) {
+      throw new HttpRouteError(400, code, 'only a single page selector is allowed')
+    }
+    if (Object.hasOwn(query, 'page') && (!/^(0|[1-9][0-9]*)$/.test(input.page) || !Number.isSafeInteger(page))) {
+      throw new HttpRouteError(400, code, 'page must be a nonnegative integer', { field: 'page' })
+    }
+    const snapshotBatchId = firstString(requestParams(req).snapshotBatchId)
+    if (!snapshotBatchId) throw new HttpRouteError(400, code, 'snapshotBatchId is required')
+    const operator = await resolveOperatorValueScope({
+      user, authenticatedTenantId: req.authenticatedTenantId,
+      explicitTenantIds: collectExplicitTenantIds(req, input), tenantPrincipalDirectory, requiredTier: STOCK_PREP_PULL,
+    })
+    const history = services.stockPreparationSelectedDispatchHistory
+    if (typeof history?.transaction !== 'function' || typeof history.readWithin !== 'function') {
+      throw new HttpRouteError(501, 'STOCK_PREP_REFRESH_STORE_UNAVAILABLE', 'selected dispatch history is unavailable')
+    }
+    const audit = requireStockPreparationAuditWithin()
+    const { readAction, readMigration } = stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT
+    await requireStockPreparationAuditVocabulary(audit, readAction, readMigration, operator.tenantId)
+    const archive = {
+      recordsApi: getMultitableRecordsApi(), provisioning: getMultitableProvisioning(), permission: 'admin',
+      tenantId: operator.tenantId, targetProjectId: resolveIntegrationStagingProjectId(operator.tenantId, undefined),
+      snapshotBatchId, businessProjectId: input.projectId ?? undefined,
+    }
+    const batch = await readDispatchHistoryBatch(archive)
+    if (!batch) throw new HttpRouteError(404, prefix + '_NOT_FOUND', 'the snapshot is unavailable')
+    const { projectNo, snapshotVersion } = batch
+    const tenantId = operator.tenantId
+    const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
+      tenantId, projectNo, actionId: PLM_STOCK_PREPARATION_ACTION_ID, targetPurpose: 'read',
+    }))
+    await assertResolvedProjectTargetTenancy(action, tenantId)
+    const scope = { tenantId, projectNo, sheetId: action.target.sheetId }
+    const registrationId = await activeRefreshRegistration(tenantId, projectNo, action)
+    // The physical archives are immutable. Resolve both before entering the host transaction,
+    // then verify the exact version receipts under the live project and sheet locks.
+    const comparison = changes ? await readSnapshotChangeBase(archive, batch) : null
+    const actorId = operator.actorId
+    const result = await history.transaction(async trx => {
+      await lockDecisionRegistration(trx, scope, registrationId)
+      await recheckChangeDecisionAccess(req, { scope, actorId })
+      const receipts = await history.readWithin(trx, { ...scope, registrationId, actorId, snapshotBatchId, snapshotVersion })
+      // A recreated project may reuse the same number and sheet. Require the physical
+      // archive receipt for navigation, but keep legacy dispatch history readable without it.
+      const verifyTarget = view === 'dispatch' && Array.isArray(receipts) && receipts.length > 0 && typeof trx.countRows === 'function'
+      let registeredTarget
+      if (received || changes || verifyTarget) {
+        for (const source of [batch, comparison?.base].filter(Boolean)) {
+          const { snapshotBatchId, snapshotVersion } = source
+          const retained = await trx.countRows('integration_stock_prep_selected_source', {
+            tenant_id: tenantId, project_no: projectNo, sheet_id: scope.sheetId, registration_id: registrationId,
+            source_batch_id: snapshotBatchId, source_version: snapshotVersion,
+          })
+          if (verifyTarget) {
+            if (retained === 1) registeredTarget = { projectNo, sheetId: scope.sheetId, registrationId }
+          } else if (retained !== 1) throw new HttpRouteError(404, prefix + '_NOT_FOUND', 'the snapshot is unavailable')
+        }
+      }
+      if (changes && !comparison) throw new HttpRouteError(409, 'STOCK_PREPARATION_SNAPSHOT_CHANGES_UNAVAILABLE', 'a complete consecutive snapshot pair cannot be verified')
+      const data = changes ? projectSnapshotChanges(batch, comparison.base, page)
+        : received ? projectReceivedSnapshot(batch, page) : projectDispatchHistory(batch, receipts)
+      if ((received || changes) && !data) throw new HttpRouteError(400, code, 'page is outside the snapshot', { field: 'page' })
+      if (!data) throw new HttpRouteError(409, 'STOCK_PREPARATION_SNAPSHOT_DISPATCH_HISTORY_MISMATCH', 'dispatch receipts cannot be verified for this snapshot')
+      let protectedSpecReviews = []
+      let appliedSpecChanges = []
+      let appliedNameChanges = []
+      let selectedDeferrals = []
+      let standaloneDeferrals = []
+      if (received) {
+        const historyScope = { ...scope, registrationId, snapshotBatchId, snapshotVersion }
+        const pageRows = { action, rows: data.rows }
+        try {
+          protectedSpecReviews = await readProtectedSnapshotSpecReviewsWithin(trx, historyScope, batch, pageRows)
+          const applied = await readAppliedSnapshotChangesWithin(trx, historyScope, batch, pageRows)
+          appliedSpecChanges = applied.appliedSpecChanges
+          appliedNameChanges = applied.appliedNameChanges
+          standaloneDeferrals = await readStandaloneSnapshotDeferralsWithin(trx, historyScope, batch, pageRows)
+          if (Array.isArray(receipts) && receipts.length && projectDispatchHistory(batch, receipts)) {
+            selectedDeferrals = await readSelectedSnapshotDeferralsWithin(trx, historyScope, batch, { ...pageRows, receipts })
+          }
+        } catch (error) {
+          if (error?.code === 'STOCK_PREP_SELECTED_DEFERRALS_UNAVAILABLE' || error?.code === 'STOCK_PREP_STANDALONE_DEFERRALS_UNAVAILABLE') {
+            throw new HttpRouteError(503, error.code, 'the snapshot deferral history is unavailable')
+          }
+          if (error?.code !== 'STOCK_PREP_PROTECTED_SPEC_HISTORY_UNAVAILABLE') throw error
+          throw new HttpRouteError(503, error.code, 'the snapshot confirmation history is unavailable')
+        }
+      }
+      const operation = changes ? 'selected_snapshot_changes_read'
+        : received ? 'selected_snapshot_received_read' : 'selected_dispatch_history_read'
+      await audit.appendWithin(trx, {
+        tenantId, action: readAction, actor: actorId, subjectId: snapshotBatchId, mode: operation,
+        detail: { operation,
+          recordCount: received || changes ? data.rows.length : data.dispatchedCount,
+          ...(protectedSpecReviews.length ? { protectedSpecReviewCount: protectedSpecReviews.length } : {}),
+          ...(appliedSpecChanges.length ? { appliedSpecChangeCount: appliedSpecChanges.length } : {}),
+          ...(appliedNameChanges.length ? { appliedNameChangeCount: appliedNameChanges.length } : {}),
+          ...(selectedDeferrals.length ? { selectedDeferralCount: selectedDeferrals.length } : {}),
+          ...(standaloneDeferrals.length ? { standaloneDeferralCount: standaloneDeferrals.length } : {}),
+          tenantClaimVerified: operator.tenantClaimVerified === true },
+      })
+      const hasHistory = protectedSpecReviews.length || appliedSpecChanges.length || appliedNameChanges.length
+        || selectedDeferrals.length || standaloneDeferrals.length
+      if (changes || registeredTarget || hasHistory) {
+        await lockDecisionRegistration(trx, scope, registrationId)
+      }
+      await recheckChangeDecisionAccess(req, { scope, actorId })
+      if (hasHistory) return {
+        ...data,
+        ...(protectedSpecReviews.length ? { protectedSpecReviews } : {}),
+        ...(appliedSpecChanges.length ? { appliedSpecChanges } : {}),
+        ...(appliedNameChanges.length ? { appliedNameChanges } : {}),
+        ...(selectedDeferrals.length ? { selectedDeferrals } : {}),
+        ...(standaloneDeferrals.length ? { standaloneDeferrals } : {}),
+      }
+      return registeredTarget ? { ...data, registeredTarget } : data
+    })
+    return sendOk(res, result)
+  }
+
+  async function recheckDeferredAccess(req, ctx) {
+    const { tenantId, projectNo } = ctx.scope
+    await recheckRefreshRead(req, ctx)
+    // The membership lookup may wait. Reject a sheet archived or recreated during it too.
+    if (await activeRefreshRegistration(tenantId, projectNo, ctx.action) !== ctx.registrationId) {
+      throw new HttpRouteError(409, 'STOCK_PREP_REFRESH_DECISION_STALE', 'the active registration changed')
+    }
+  }
+
+  // A missing or inconsistent registration disables advice only. Keep the audited manual read available.
+  async function readMaterialRulesBinding(tenantId, projectNo, action) {
+    if (action.projectTarget?.projectNo !== projectNo || !firstString(action.target?.sheetId)
+      || typeof stockPreparationProjectTargets?.getMaterialRulesBinding !== 'function') return null
+    try {
+      const binding = await stockPreparationProjectTargets.getMaterialRulesBinding({ tenantId, projectNo, sheetId: action.target.sheetId })
+      if (!isPlainObject(binding) || binding.projectNo !== projectNo || binding.sheetId !== action.target.sheetId
+        || !['active', 'archived'].includes(binding.status) || binding.status !== action.projectTarget.status
+        || !firstString(binding.targetId) || binding.targetId !== binding.targetId.trim()
+        || !Number.isSafeInteger(binding.version) || binding.version < 0) return null
+      const { sheetId, targetId, version, status } = binding
+      return { projectNo, sheetId, targetId, version, status }
+    } catch {
+      return null
+    }
+  }
   /**
    * THE DECISION CONTEXT every refresh route builds, in this order and only here (PR-4, design §13 / §4.4):
    * the PULL gate; the closed body / query allow-list; the typed `confirmProjectNo` (pure, before any await);
@@ -5088,7 +5690,7 @@ function requireStockPreparationAudit() {
    */
   // Step 6a-2 (rebaseline (h)): `tier` — the operator-scope tier the route requires (default the PULL tier; close-unverified
   // asks for the ADMIN tier, so a puller's own scope proof is refused there as well as at its gate).
-  async function stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose, confirmTyped, auditAction, auditMigration, tier = STOCK_PREP_PULL }) {
+  async function stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose, confirmTyped, auditAction, auditMigration, tier = STOCK_PREP_PULL, bindMaterialRules = false, pinActiveRegistration = false }) {
     if (!user) throw new HttpRouteError(401, 'UNAUTHENTICATED', 'Authentication required')
     const audit = requireStockPreparationAudit()
     const projectNo = firstString(requestParams(req).projectNo)
@@ -5112,7 +5714,15 @@ function requireStockPreparationAudit() {
       targetPurpose,
     }))
     await assertResolvedProjectTargetTenancy(action, scope.tenantId)
-    const consult = await refreshGovernanceFor(scope.tenantId).consult({ projectNo, sheetId: action.target.sheetId })
+    // Pin before reading any holds. A later check can invalidate this binding, never replace it.
+    const materialRulesBinding = bindMaterialRules ? await readMaterialRulesBinding(scope.tenantId, projectNo, action) : null
+    // Archived project history remains readable. It cannot provide a receipt for an active project.
+    const pinTarget = pinActiveRegistration === true
+      || (pinActiveRegistration === 'if_project_target' && action.projectTarget)
+      || (pinActiveRegistration === 'receipt' && action.projectTarget?.status === 'active')
+    const decisionScope = Object.freeze({ tenantId: scope.tenantId, sheetId: action.target.sheetId, projectNo })
+    const registrationId = pinTarget ? await activeRefreshRegistration(scope.tenantId, projectNo, action) : null
+    const consult = await refreshGovernanceFor(scope.tenantId).consult({ projectNo, sheetId: decisionScope.sheetId })
     // Step 5 PR-8 (correction C9): the change-plan page and the review READ THE MAIN SHEET, so the sheet must be proven
     // the caller's own before a single row is read — the table-action wall, UNCONDITIONALLY (the export's own posture;
     // `assertResolvedProjectTargetTenancy` above walls only an overlaid target). Lazy: only those two reads call it.
@@ -5125,7 +5735,12 @@ function requireStockPreparationAudit() {
       return tableActionInternals.readExistingStockPreparationRows(getMultitableRecordsApi(), action.target, projectNo, { pullBatchBand: pullBatchBandFor(scope.tenantId, action.target) })
     }
     return Object.freeze({
-      scope: Object.freeze({ tenantId: scope.tenantId, sheetId: action.target.sheetId, projectNo }),
+      scope: decisionScope,
+      ...(materialRulesBinding ? { materialRulesBinding } : {}),
+      ...(registrationId ? { registrationId } : {}),
+      ...(registrationId && pinActiveRegistration === 'if_project_target' ? {
+        lockDecisionRegistrationWithin: trx => lockDecisionRegistration(trx, decisionScope, registrationId),
+      } : {}),
       actorId: scope.actorId,
       tenantClaimVerified: scope.tenantClaimVerified,
       action,
@@ -5410,6 +6025,315 @@ function requireStockPreparationAudit() {
       return false
     }
   }
+  // Pin the active registration before preparing the BOM. The standard archive
+  // commits independently. Missing private evidence leaves only that archive.
+  async function prepareOriginalArchiveBinding(req, tenantId, action, parameters, writtenSourceContentDigest) {
+    const host = selectedDispatch?.originalArchive
+    if (selectedDispatch?.sandboxOnly !== true || !selectedDispatchArchiveEnabled()
+      || !writtenSourceContentDigest || action.projectTarget?.status !== 'active'
+      || typeof host?.transaction !== 'function' || typeof host.runArchiveWithin !== 'function' || typeof host.readProjectWithin !== 'function'
+      || typeof stockPreparationContinuationStore?.readSelectedOriginalExecutionWithin !== 'function') return null
+    try {
+      assertStockPrepApplySandboxAllowed(action.target, resolveStockPrepApplySandboxPolicy(context.config), projectSheetGateFor(action))
+      const actorId = principalActorId(getUser(req))
+      const scope = { tenantId, projectNo: parameters.projectNo, sheetId: action.target.sheetId }
+      await recheckChangeDecisionAccess(req, { scope, actorId })
+      const registrationId = await activeRefreshRegistration(tenantId, parameters.projectNo, action)
+      return { host, actorId, scope: { ...scope, registrationId } }
+    } catch { return null }
+  }
+
+  async function captureOriginalArchive(req, binding, prepared, proof, writtenSourceContentDigest, persistInput, result) {
+    if (!binding || !proof || !verifiedOriginalPersistOutcome(result, proof.expansion?.rows?.length)) return
+    const { host, scope, actorId } = binding
+    const { action, parameters, archiveRevision } = prepared
+    const { generationToken, executionId, leaseRunId, expansion, stateId, stateVersion, firstWriteParity } = proof
+    try {
+      const check = async () => {
+        requireAccess(req, 'admin')
+        assertSelectedDispatchSandbox(action)
+        await recheckChangeDecisionAccess(req, { scope, actorId })
+      }
+      await check()
+      let verified = false
+      const committed = await host.transaction(async trx => {
+        // Preserve state → registration → generation lock order. The stock and archive
+        // readers are separate, non-nestable operations on the same checkout.
+        await trx.setLocalLockTimeout(3000)
+        const { tenantId, projectNo, sheetId, registrationId } = scope
+        const state = await trx.selectOneForUpdate(REFRESH_STORE_TABLES.state, { tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId })
+        if (state?.id !== stateId || Number(state.version) !== stateVersion
+          || !eligibleOriginalArchiveState(state, executionId, writtenSourceContentDigest, proof)) return false
+        await lockDecisionRegistration(trx, { tenantId, projectNo, sheetId }, registrationId)
+        const execution = await stockPreparationContinuationStore.readSelectedOriginalExecutionWithin(trx, { tenantId, projectNo, sheetId, leaseRunId })
+        if (!execution || execution.id !== executionId) return false
+        const existingRows = await host.readProjectWithin(trx, { ...scope, actorId }, reader =>
+          tableActionInternals.readExistingStockPreparationRows(reader, action.target, projectNo, { pullBatchBand: pullBatchBandFor(tenantId, action.target) }))
+        if (!Array.isArray(existingRows)) return false
+        return host.runArchiveWithin(trx, { ...scope, actorId, actionId: action.actionId, generationToken }, async recordsApi => {
+          const archive = createSelectedOriginalArchive({ recordsApi, provisioning: persistInput.provisioning, permission: 'admin' })
+          const captured = await archive.captureWithin(trx, { scope, action, parameters, archiveRevision, writtenSourceContentDigest,
+            expansion, existingRows, persistInput, result, execution, generationToken, firstWriteParity })
+          if (captured.ok !== true) return false
+          await check()
+          verified = true
+          return true
+        })
+      })
+      // A host acknowledgement alone cannot stand in for the private receipt.
+      // Recheck the pinned registration and principal after the transaction commits.
+      if (!verified || committed !== true || selectedDispatch?.sandboxOnly !== true) return
+      await check()
+      if (await activeRefreshRegistration(scope.tenantId, scope.projectNo, action) !== scope.registrationId) return
+      assertCurrentChangeDecisionPrincipal(req, { scope, actorId })
+      requireAccess(req, 'admin')
+      assertSelectedDispatchSandbox(action)
+      if (selectedDispatch.sandboxOnly === true && selectedDispatch.originalArchive === host) return true
+    } catch {
+      // Never report the already committed standard MVP batch as failed or expose
+      // an execution id, an expansion, or a host exception over the HTTP surface.
+      writeStockPrepDiagnostic(routeLogger, 'warn', '[plugin-integration-core] original BOM receipt unavailable', () => ({}))
+    }
+  }
+
+  // capture() resolves only after the archive transaction and physical readback.
+  // Bind its private bundle to this registered preview before reporting availability.
+  function matchesReceivedArchive(bundle, input, registrationId) {
+    const { scope, expansion, action, sourceContentDigest } = input
+    const batch = bundle?.snapshotBatch
+    const rows = expansion.rows
+    if (!firstString(batch?.snapshotBatchId) || !Number.isSafeInteger(batch.snapshotVersion) || batch.snapshotVersion < 1
+      || batch.snapshotStatus !== 'draft' || batch.sourceSystem !== action.source.kind
+      || !firstString(batch.syncRunId) || bundle.syncRun?.runId !== batch.syncRunId || bundle.syncRun.status !== 'succeeded'
+      || bundle.parameters?.projectNo !== scope.projectNo || bundle.sourceContentDigest !== sourceContentDigest
+      || !Array.isArray(rows) || !rows.length || !Array.isArray(bundle.snapshotLines) || bundle.snapshotLines.length !== rows.length
+      || new Set(bundle.snapshotLines.map(line => line.snapshotLineId)).size !== rows.length
+      || !(bundle.sourcesByKey instanceof Map) || bundle.sourcesByKey.size !== rows.length
+      || !(bundle.sourcesByLineId instanceof Map) || bundle.sourcesByLineId.size !== rows.length) return false
+    return rows.every(row => {
+      const source = bundle.sourcesByKey.get(row.idempotencyKey)
+      return source?.registrationId === registrationId && source.tenantId === scope.tenantId
+        && source.projectNo === scope.projectNo && source.sheetId === scope.sheetId && source.matchCount === 1
+        && source.snapshotBatchId === batch.snapshotBatchId && source.snapshotVersion === batch.snapshotVersion
+        && firstString(source.snapshotLineId) && bundle.sourcesByLineId.get(source.snapshotLineId) === source
+    }) && bundle.snapshotLines.every(line => line.snapshotBatchId === batch.snapshotBatchId
+      && bundle.sourcesByLineId.get(line.snapshotLineId)?.line === line)
+  }
+
+  async function captureSelectedDispatchPreview(req, input) {
+    const { action, scope } = input
+    // The registered runtime cannot bind extensions or non-content holds. Preserve
+    // any legacy private callback without publishing a status for that callback.
+    if (selectedDispatch.sandboxOnly === true && (!input.generationToken || action.extensionFieldIds?.length
+      || input.holds.some(hold => hold.kind !== 'content_change'))) return
+    try {
+      const actorId = principalActorId(getUser(req))
+      const check = async () => {
+        assertSelectedDispatchSandbox(action)
+        assertStockPrepApplySandboxAllowed(action.target, resolveStockPrepApplySandboxPolicy(context.config), projectSheetGateFor(action))
+        await recheckChangeDecisionAccess(req, { scope, actorId })
+        return activeRefreshRegistration(scope.tenantId, scope.projectNo, action)
+      }
+      const registrationId = await check()
+      let available = false
+      try {
+        const bundle = await selectedDispatch.capture({ ...input, actorId, scope: { ...scope, registrationId } })
+        available = matchesReceivedArchive(bundle, input, registrationId)
+      } catch {
+        // A rollback must leave the ordinary review available, without any host error details.
+        routeLogger?.warn?.('[plugin-integration-core] selected-dispatch preview receipt unavailable')
+      }
+      if (selectedDispatch.sandboxOnly !== true || await check() !== registrationId) return
+      return available ? 'available' : 'unavailable'
+    } catch {
+      // An unverified principal, sandbox policy or registration gets no archive signal.
+      return undefined
+    }
+  }
+  function selectedDispatchArchiveEnabled() {
+    return context.config?.stockPrepApplySandbox?.captureSelectedDispatchPreviews === true
+      && process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED === 'true'
+  }
+  function reductionApplyEnabled() {
+    return selectedDispatchCaptureEnabled() && typeof selectedDispatch.applyReduction === 'function'
+      && context.config?.stockPrepApplySandbox?.enableSelectedReductions === true
+  }
+  function selectedDispatchCaptureEnabled() {
+    return selectedDispatch?.sandboxOnly === true && typeof selectedDispatch.execute === 'function'
+      && selectedDispatchArchiveEnabled()
+  }
+  // Ordinary decisions are available outside the selected sandbox. Only use its
+  // archive when this exact registered project is covered by the same policy.
+  function selectedDispatchArchiveAvailable(ctx) {
+    if (!selectedDispatchCaptureEnabled() || !ctx.registrationId || !ctx.consult.governed
+      || ctx.action.projectTarget?.status !== 'active' || ctx.action.projectTarget.projectNo !== ctx.scope.projectNo) return false
+    try {
+      assertSelectedDispatchSandbox(ctx.action)
+      return true
+    } catch (error) {
+      if (error?.code === 'STOCK_PREP_APPLY_SANDBOX_ONLY') return false
+      throw error
+    }
+  }
+  function assertSelectedDispatchSandbox(action) {
+    if (selectedDispatch?.sandboxOnly !== true) return
+    if (!selectedDispatchArchiveEnabled()) {
+      throw new HttpRouteError(403, 'STOCK_PREP_APPLY_SANDBOX_ONLY', 'selected dispatch requires the sandbox archive policy')
+    }
+    assertStockPrepApplySandboxAllowed(action.target, resolveStockPrepApplySandboxPolicy(context.config), projectSheetGateFor(action))
+  }
+  function protectedSpecReopenFor(req, action, tenantId, projectNo) {
+    const actorId = principalActorId(getUser(req))
+    if (!selectedDispatchCaptureEnabled() || !actorId || !hasPermission(getUser(req), STOCK_PREP_PULL)
+      || action.projectTarget?.status !== 'active' || action.projectTarget.projectNo !== projectNo) return undefined
+    try {
+      assertSelectedDispatchSandbox(action)
+    } catch (error) {
+      if (error?.code === 'STOCK_PREP_APPLY_SANDBOX_ONLY') return undefined
+      throw error
+    }
+    const scope = { tenantId, projectNo, sheetId: action.target.sheetId }
+    return async observedScope => {
+      if (Object.keys(scope).some(key => scope[key] !== observedScope[key])) {
+        throw new HttpRouteError(409, 'STOCK_PREP_REFRESH_DECISION_STALE', 'the protected specification scope changed')
+      }
+      const recheckAccess = () => recheckChangeDecisionAccess(req, { scope, actorId })
+      await recheckAccess()
+      const registrationId = await activeRefreshRegistration(tenantId, projectNo, action)
+      return {
+        recheckAccess,
+        async checkWithin(trx, records, proof) {
+          await lockDecisionRegistration(trx, scope, registrationId)
+          if (records.length === 2) {
+            // Prove both original lines first. The immutable MVP reader also works
+            // when an apply owns the lease. Keep the mutable target scan last and
+            // on the checkout that holds state and registration.
+            const source = typeof selectedDispatch.capture === 'function' && createSelectedRuntimeSource({
+              recordsApi: getMultitableRecordsApi(), provisioning: getMultitableProvisioning(), permission: 'admin',
+            })
+            if (!source || !await source.verifyProtectedSpecArchiveWithin(trx, {
+              scope: { ...scope, registrationId }, action, records, proof,
+            })) throw new HttpRouteError(409, 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED', 'a department has completed this row',
+              { reason: 'protected_spec_change', partial: false })
+          }
+          const reason = await checkWholePlanTargetWithin(trx, { action, scope, actorId, registrationId }, records, { requireCheckout: true })
+          if (reason !== 'protected_spec_change') {
+            throw new HttpRouteError(409, 'STOCK_PREP_CHANGE_PLAN_STALE', 'the specification protection changed during preview',
+              { reason: 'protected_spec_unverified', partial: false })
+          }
+          return true
+        },
+      }
+    }
+  }
+
+  async function readSelectedDispatchReview(req, input) {
+    const { action, consult } = input
+    const { tenantId, projectNo, sheetId } = consult.scope
+    const scope = { tenantId, projectNo, sheetId }
+    const actorId = principalActorId(getUser(req))
+    assertSelectedDispatchSandbox(action)
+    await recheckChangeDecisionAccess(req, { scope, actorId })
+    const registrationId = await activeRefreshRegistration(tenantId, projectNo, action)
+    const pinned = typeof selectedDispatch.captureRestoredPreview === 'function'
+      ? await readMaterialRulesBinding(tenantId, projectNo, action) : null
+    const review = await selectedDispatch.projectReview({ ...input, actorId, scope: { ...scope, registrationId } })
+    if (!review) return null
+    await recheckChangeDecisionAccess(req, { scope, actorId })
+    assertSelectedDispatchSandbox(action)
+    if (await activeRefreshRegistration(tenantId, projectNo, action) !== registrationId) {
+      throw new HttpRouteError(409, 'STOCK_PREP_REFRESH_DECISION_STALE', 'the active registration changed')
+    }
+    if (typeof selectedDispatch.readRestoredQuantityReviews !== 'function' || !selectedDispatchCaptureEnabled()
+      || consult.pilot?.enabled !== true) return review
+    return { ...review, async emptyPreviewContext(result, coveredByDispatch) {
+      if (result.stateId !== consult.state?.id || result.version !== consult.state.version + 1
+        || result.decisionVersion !== consult.decisionVersionObserved || result.settled !== false) return null
+      try {
+        await recheckChangeDecisionAccess(req, { scope, actorId })
+        if (await activeRefreshRegistration(tenantId, projectNo, action) !== registrationId) return null
+        assertSelectedDispatchSandbox(action)
+        const context = restoredQuantityReviewContext({ scope, action, actorId, registrationId, stateId: result.stateId,
+          version: result.version, decisionVersion: result.decisionVersion, generationToken: consult.lock.generation.generationToken,
+          sourceContentDigest: input.sourceContentDigest })
+        if (!context || pinned?.status !== 'active' || pinned.targetId !== registrationId) return { context }
+        const ctx = { scope, action, actorId, registrationId, materialRulesBinding: pinned }
+        const outcome = await verifyEmptySelectedPreview(req, ctx, input, result, coveredByDispatch)
+        await recheckChangeDecisionAccess(req, ctx)
+        if (!await quantityReviewBindingCurrent(ctx)) return null
+        assertCurrentChangeDecisionPrincipal(req, ctx)
+        assertSelectedDispatchSandbox(action)
+        return { context, ...outcome }
+      } catch { return null }
+    } }
+  }
+
+  // Only a server-held, just-accepted raw expansion can enter this archive.
+  // A later review GET and its correlation digest never call the writer.
+  async function verifyEmptySelectedPreview(req, ctx, input, result, coveredByDispatch) {
+    let attempted = false
+    try {
+      const { scope, action, registrationId } = ctx
+      const { tenantId, projectNo, sheetId } = scope
+      const { governance, store } = requireStockPreparationContinuationDecisions()
+      const consult = await refreshGovernanceFor(tenantId).consult({ projectNo, sheetId })
+      const state = consult.state
+      if (consult.ok !== true || !Array.isArray(consult.changePlans) || consult.changePlans.length
+        || readProjectRefreshState(consult).status !== 'executed_pending_settlement'
+        || state?.id !== result.stateId || state.version !== result.version || state.decisionVersion !== result.decisionVersion
+        || state.lastComputationGenerationToken !== input.consult.lock.generation.generationToken
+        || state.lastComputationSourceContentDigest !== input.sourceContentDigest
+        || typeof governance.readPilotWithin !== 'function' || !await quantityReviewBindingCurrent(ctx)) return
+      const recheckAccess = async () => {
+        await recheckChangeDecisionAccess(req, ctx)
+        assertSelectedDispatchSandbox(action)
+      }
+      await recheckAccess()
+      const bundle = await selectedDispatch.captureRestoredPreview({
+        ...ctx, consult, store, readPilotWithin: trx => governance.readPilotWithin(scope, trx),
+      }, {
+        result, previous: input.consult, expansion: input.expansion, existingRows: input.existingRows, recheckAccess, coveredByDispatch,
+        onArchiveAttempt: () => { attempted = true },
+      })
+      if (coveredByDispatch) return !attempted && bundle?.alreadyCoveredByDispatch === true ? { alreadyCoveredByDispatch: true } : null
+      if (attempted) return { receivedArchive: matchesReceivedArchive(bundle, { ...input, scope }, registrationId) ? 'available' : 'unavailable' }
+    } catch {
+      // A failed optional intake cannot invalidate the already reconciled trial.
+      if (attempted && !coveredByDispatch) return { receivedArchive: 'unavailable' }
+    }
+  }
+  async function quantityReviewBindingCurrent(ctx) {
+    const pinned = ctx.materialRulesBinding
+    const binding = await readMaterialRulesBinding(ctx.scope.tenantId, ctx.scope.projectNo, ctx.action)
+    return binding?.status === 'active' && binding.targetId === pinned.targetId
+      && binding.sheetId === pinned.sheetId && binding.version === pinned.version
+  }
+
+  // Both the immediate trial and a later board read must prove the same latest
+  // computation against the live sheet. The digest is never request-supplied.
+  async function verifiedRestoredQuantityReview(req, ctx, refresh, sourceContentDigest) {
+    const pinned = ctx.materialRulesBinding
+    if (refresh.readable !== true || refresh.status !== 'executed_pending_settlement'
+      || refresh.governed !== 'pilot' || refresh.pilot !== true || refresh.holdSetFingerprint !== null
+      || pinned?.status !== 'active' || pinned.targetId !== ctx.registrationId || !selectedDispatchArchiveAvailable(ctx)
+      || typeof selectedDispatch.readRestoredQuantityReviews !== 'function') return null
+    const state = ctx.consult.state
+    const anchor = restoredQuantityReviewContext({ ...ctx, stateId: state?.id, version: state?.version,
+      decisionVersion: state?.decisionVersion, generationToken: state?.lastComputationGenerationToken,
+      sourceContentDigest: state?.lastComputationSourceContentDigest })
+    if (!anchor || state.decisionVersion !== refresh.decisionVersion || state.lastComputationSourceContentDigest !== sourceContentDigest) return null
+    let reviews
+    try {
+      reviews = publicRestoredQuantityReviews(await selectedDispatch.readRestoredQuantityReviews(ctx), { allowIndependentReview: true })
+    } catch {
+      // Private evidence is optional. Its absence cannot disable the ordinary plan.
+    }
+    const current = await quantityReviewBindingCurrent(ctx)
+    await recheckChangeDecisionAccess(req, ctx)
+    if (!reviews?.length || !current || !selectedDispatchArchiveAvailable(ctx)) return null
+    return { restoredQuantityReviewContext: anchor, restoredQuantityReviews: reviews }
+  }
+
   // Review rounds 1 + 2: the ONE `refused` stamp for a refusal that wrote nothing — a write-lock refusal
   // raised before the work starts (no lock service, a malformed project number, a lock store that cannot
   // be read) and every dry-run refusal. WRITE_LOCKED is deliberately NOT stamped, wherever it comes from
@@ -5439,6 +6363,10 @@ function requireStockPreparationAudit() {
   const stockPreparationSqlServerRuntime =
     services && services.stockPreparationSqlServerRuntime
   const context = options.context || {}
+  const projectWriterActivity = context.services?.stockPreparationProjectWriterActivity
+  // Updated SQL hosts participate even before their local administrator enables deletion.
+  // A host that can observe durable deletions must refuse writes if its coordination port is lost.
+  const projectWriterActivityRequired = () => Boolean(projectWriterActivity || services.stockPreparationProjectDeletionStatus || isProjectDeleteEnabled())
   // Values-free warnings only (the pack read-back seam's degrade-to-legacy notice).
   const routeLogger = options.logger || (context && context.logger) || null
   const configuredTableActions = context && context.config
@@ -5600,6 +6528,11 @@ function requireStockPreparationAudit() {
       throw new HttpRouteError(501, STOCK_PREP_COMPONENT_RULING_ERROR_CODES.STORE_UNAVAILABLE, 'the component ruling ledger is not wired on this deployment; nothing is acknowledged without it', { reason: 'component_ruling_store' })
     }
     return store
+  }
+  // Keep project reads and the writes based on them in the same deletion interval.
+  function withProjectWriterActivity(tenantId, projectNo, operation) {
+    if (!projectWriterActivityRequired()) return operation()
+    return withProjectDeleteActivity(projectWriterActivity, { tenantId, projectNo }, operation)
   }
   // THE ONE project-scoped read of the census (both forms) and the acknowledgement's re-proof: the sheet is proven the
   // caller's own first (the table-action wall, unconditionally — the readSheetRows posture), then the planner's own reader
@@ -5955,18 +6888,29 @@ function requireStockPreparationAudit() {
           return binding ? binding.externalSystemId : null
         }
       : null,
+    checkDeletedProject: async ({ tenantId, projectNo, targetPurpose, boundTarget }) => {
+      if (stockPreparationProjectSheetsEnabled(process.env)) return
+      const enabled = isProjectDeleteEnabled()
+      if (targetPurpose !== 'write' && !(enabled && targetPurpose === 'read')) return
+      const status = services.stockPreparationProjectDeletionStatus || services.stockPreparationProjectDelete?.isDeleted
+      if (typeof status !== 'function') {
+        // Legacy hosts without a DB cleanup capability cannot have issued a deletion. The enabled
+        // feature on an incompletely wired host still fails closed.
+        if (enabled) throw new HttpRouteError(503, 'STOCK_PREPARATION_PROJECT_DELETE_UNAVAILABLE', 'Project cleanup status is unavailable')
+        return
+      }
+      if (await status({ tenantId, projectNo, boundTarget })) {
+        throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ABSENT', 'This project must be created before it can be pulled')
+      }
+    },
     resolveProjectTarget: stockPreparationProjectTargets
       ? async ({ tenantId, projectNo, targetPurpose, extensionFieldIds }) => resolveProjectTargetForAction({
           store: stockPreparationProjectTargets,
           provisioning: context && context.api && context.api.multitable && context.api.multitable.provisioning,
-          // The caller's OWN staging project — the tenant the registry is keyed by. Never a request
-          // projectId: the registry answers for the tenant the lookup was scoped to and nothing else.
           projectId: resolveIntegrationStagingProjectId(tenantId, undefined),
           tenantId,
           projectNo,
           targetPurpose,
-          // S2: the looked-up action's own declared `ext_` band (server config, threaded by the
-          // registry from the normalized action) — never a request field.
           extensionFieldIds,
           env: process.env,
         })
@@ -6094,6 +7038,22 @@ function requireStockPreparationAudit() {
   // (the auth middleware fills that field from the `x-tenant-id` header when the token has no claim).
   // Duck-typed to { verifyTenantMembership({ userId, tenantId }) => Promise<{ member }> }.
   const tenantPrincipalDirectory = (services && services.tenantPrincipalDirectory) || null
+
+  // A registry read or a queued save can outlive the initial membership decision.
+  // Apply the same claim and tier rules to the current principal, pinned to the original scope.
+  async function recheckOperatorAccess(req, scope) {
+    const current = await resolveOperatorValueScope({
+      user: getUser(req),
+      authenticatedTenantId: req.authenticatedTenantId,
+      explicitTenantIds: [scope.tenantId, ...collectExplicitTenantIds(req)],
+      tenantPrincipalDirectory,
+      requiredTier: scope.tier,
+    })
+    if (current.actorId !== scope.actorId) {
+      throw new HttpRouteError(403, 'OPERATOR_SCOPE_PRINCIPAL_UNKNOWN', 'the request principal changed during the operation')
+    }
+    return true
+  }
 
   // 通知下一步: the durable cursor (migration 084). OPTIONAL at REGISTRATION for the same reason the
   // audit store is — an environment without the SQL db must still be able to register routes — and
@@ -6720,10 +7680,9 @@ function requireStockPreparationAudit() {
    * apply resolution is stored on the job so that the many HTTP chunks of one approved run cannot
    * drift apart.
    */
-  async function resolveInstalledFieldProperties(req, action) {
+  async function resolveInstalledFieldProperties(req, action, tenantId = resolveTenantId(req, {})) {
     const objectId = (action && action.target && action.target.objectId)
       || STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.objectId
-    const tenantId = resolveTenantId(req, {})
     return loadPackInstalledFieldProperties({
       packInstallStore: stockPreparationPackInstalls,
       provisioning: getPackReadbackProvisioning(),
@@ -7884,11 +8843,20 @@ function requireStockPreparationAudit() {
     return mark.ticket
   }
 
+  function backgroundTrialCompletion(req) {
+    const mark = dryRunJobRequests.get(req) || dryRunJobRequests.get(requestOfGovernedPrincipalContext(req))
+    return mark.ticket.settled
+  }
+
   /** Launch the guarded closure detached; the stored failure is the synchronous route's own answer. */
   function launchTableActionDryRunJob(ticket, run) {
     return launchDryRunJob({
       ticket,
-      run,
+      async run() {
+        const plan = await run()
+        logPullCounts(routeLogger, 'dry-run-jobs', plan)
+        return plan
+      },
       describeFailure(error) {
         const { status, error: body } = errorResponse(toValuesFreeStockPreparationRouteError(error))
         return { httpStatus: status, ...body }
@@ -7989,24 +8957,37 @@ function requireStockPreparationAudit() {
         tenantPrincipalDirectory,
       })
       : null
+    // The activity lock, target lookup, source read and job result must use the same tenant.
+    const dryRunTenantId = valueScope ? valueScope.tenantId : resolveTenantId(req, {})
+    const run = () => runAuthorizedStockPrepPull(req, actionId, governedEntry, body, dryRunTenantId, includeMissingComponents)
+    if (!projectWriterActivityRequired()) return run()
+    const { projectNo } = normalizeActionParameters(body.parameters)
+    const scope = { tenantId: dryRunTenantId, projectNo }
+    // The HTTP background route answers as soon as it has persisted the running job. Its DB
+    // activity lock must outlive that response, including the final durable result write.
+    return new Promise((resolve, reject) => {
+      withProjectDeleteActivity(projectWriterActivity, scope, async () => {
+        const answer = await run()
+        if (answer.background) {
+          resolve(answer)
+          await backgroundTrialCompletion(req)
+        }
+        return answer
+      }).then(resolve, reject)
+    })
+  }
+
+  async function runAuthorizedStockPrepPull(req, actionId, governedEntry, body, dryRunTenantId, includeMissingComponents) {
     // S1: the project number rides into the lookup so the registry overlay can resolve THIS
     // project's sheet (switch on) — a pure read of the same body field `normalizeActionParameters`
     // validates a few lines down; with the switch off the registry ignores it.
-    const action = assertStockPreparationTargetReady(await tableActions.getTableAction(scopedInput(req, {
+    const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
       actionId,
+      tenantId: dryRunTenantId,
+      workspaceId: resolveWorkspaceId(req, {}),
       projectNo: firstString(isPlainObject(body.parameters) ? body.parameters.projectNo : undefined),
       targetPurpose: 'write',
-    })))
-    // ON THE VALUE PATH THE TENANT IS THE PROVEN ONE. `resolveTenantId` is right for the
-    // values-free trial and stays exactly where it was for it — but it accepts `user.tenantId`,
-    // which is header-fillable, and lets a tenantless platform admin steer `?tenantId=`. Since the
-    // tenant chosen here is the tenant whose PLM binding is opened, and the part numbers in the
-    // response come out of that PLM, the value path must not derive it from anything the request
-    // can move. `scope.tenantId` cannot differ from what `resolveTenantId` would have returned for
-    // any caller who reached this line — the scope has already refused every input that could make
-    // them differ — so this is not a behaviour change; it is the derivation being made unable to
-    // drift from the proof.
-    const dryRunTenantId = valueScope ? valueScope.tenantId : resolveTenantId(req, {})
+    }))
     // S1 (ADR §3 「租户墙」): a resolved project sheet must be the caller's own — no-op otherwise.
     await assertResolvedProjectTargetTenancy(action, dryRunTenantId)
     // R67 ④: the background lane claims the project's one in-flight slot HERE — every guard above
@@ -8127,6 +9108,14 @@ function requireStockPreparationAudit() {
           projectWriteGenerationBinder: previewWriteScope && previewMayBind
             ? async () => writeBindingFromGeneration(await requireStockPreparationProjectWriteLock().bumpGeneration(previewWriteScope, { reason: 'small_preview', tenantId: dryRunTenantId }))
             : undefined,
+          ...(previewMayBind && typeof selectedDispatch?.capture === 'function'
+            ? { onSelectedDispatchPreview: input => captureSelectedDispatchPreview(req, input) } : {}),
+          ...(previewMayBind && typeof selectedDispatch?.projectReview === 'function'
+            ? { projectSelectedDispatchReview: Object.assign(input => readSelectedDispatchReview(req, input), {
+                hasSelectedReduction: scope => stockPreparationContinuationStore.hasSelectedReduction(scope),
+              }) } : {}),
+          prepareProtectedSpecReopen: previewMayBind
+            ? protectedSpecReopenFor(req, action, dryRunTenantId, firstString(body.parameters?.projectNo)) : undefined,
           // R-69 1b-i: the governed entry's signal / checkpoint, ONLY when one was passed — an HTTP
           // request passes neither, so the lib receives the exact object it received before 1b-i.
           ...governedLibOptions(governedEntry),
@@ -8217,6 +9206,24 @@ function requireStockPreparationAudit() {
   const VALID_TABLE_ACTION_DRY_RUN_JOB_QUERY_KEYS = new Set(['tenantId', 'workspaceId', 'projectNo', 'includeMissingComponents'])
 
   const handlers = {
+    ...createProjectDeleteHandlers({
+      database: context.api?.database,
+      authorizeWithin: services.stockPreparationProjectDeleteAuthority,
+      service: services.stockPreparationProjectDelete,
+      tenantPrincipalDirectory,
+      requirePullAccess: req => requireAccess(req, STOCK_PREP_PULL),
+      sharedBoundTarget: () => tableActions.getDeploymentTarget(),
+      resolveBoundTarget: async tenantId => {
+        try {
+          const action = await tableActions.getTableAction({ tenantId, actionId: PLM_STOCK_PREPARATION_ACTION_ID, targetPurpose: 'readiness' })
+          return action.target
+        } catch (error) {
+          if (error.code === 'TABLE_ACTION_NOT_CONFIGURED' || error.code === 'TABLE_ACTION_NOT_FOUND') return null
+          throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_DELETE_AMBIGUOUS', 'The configured stock-preparation target could not be verified')
+        }
+      },
+      sendOk,
+    }),
     async status(req, res) {
       requireAccess(req, 'read')
       return sendOk(res, {
@@ -9302,6 +10309,7 @@ function requireStockPreparationAudit() {
       // the R67 ④ enqueue handler marked this request and the entry launched the job (202).
       const { data, background } = await governedStockPrepPull(governedPrincipalContextFromRequest(req), { actionId }, null)
       if (background) return sendOk(res, data, 202)
+      logPullCounts(routeLogger, 'dry-run', data)
       return sendOk(res, data)
     },
 
@@ -9351,14 +10359,28 @@ function requireStockPreparationAudit() {
         })
         : null
       const dryRunTenantId = valueScope ? valueScope.tenantId : resolveTenantId(req, {})
-      return sendOk(res, await readDryRunJob({
+      const principal = requestPrincipal(req)
+      const job = await readDryRunJob({
         storage: context.storage,
         tenantId: dryRunTenantId,
         actionId,
         projectNo,
-        principal: requestPrincipal(req),
+        principal,
         valueBearing: includeMissingComponents,
-      }))
+      })
+      // A caller may still read their own job after losing the pull tier. Withhold
+      // the private preview signals and leave both the stored job and ordinary result intact.
+      if (job.result && (Object.hasOwn(job.result, 'receivedArchive') || Object.hasOwn(job.result, 'restoredQuantityReviewContext')
+        || Object.hasOwn(job.result, 'alreadyCoveredByDispatch'))) {
+        try {
+          await recheckChangeDecisionAccess(req, { scope: { tenantId: dryRunTenantId }, actorId: firstString(principal) })
+        } catch {
+          const { receivedArchive: _archive, restoredQuantityReviewContext: _reviewContext,
+            alreadyCoveredByDispatch: _covered, ...result } = job.result
+          return sendOk(res, { ...job, result })
+        }
+      }
+      return sendOk(res, job)
     },
 
     // B-stage ledger WRITE: repeat the readonly table-action plan server-side and persist ONLY
@@ -9576,7 +10598,7 @@ function requireStockPreparationAudit() {
       if (!stockPreparationTableActionMvpPersistEnabled()) {
         throw new HttpRouteError(
           403,
-          'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED',
+          MVP_PERSIST_DISABLED_CODE,
           'table-action MVP persistence is disabled',
         )
       }
@@ -9617,6 +10639,8 @@ function requireStockPreparationAudit() {
         requireActive: true,
         b2aAuthorization: mvpPersistB2aAuthorization,
       })
+      const originalBinding = await prepareOriginalArchiveBinding(req, tenantId, action, parameters, writtenSourceContentDigest)
+      let originalProof
       const prepared = await prepareStockPreparationMvpSnapshot({
         action,
         parameters,
@@ -9640,6 +10664,7 @@ function requireStockPreparationAudit() {
         now: Date.now(),
         // #6475 round 2: refusal-only — see prepareStockPreparationMvpSnapshot.
         writtenSourceContentDigest,
+        ...(originalBinding ? { allowFirstWriteParity: true, onSelectedOriginalPrepared: proof => { originalProof = proof } } : {}),
       })
       const targetProjectId = resolveIntegrationStagingProjectId(tenantId, undefined)
       const stableScope = `${tenantId}\n${action.actionId}\n${prepared.parameters.projectNo}`
@@ -9716,7 +10741,12 @@ function requireStockPreparationAudit() {
         result = await replayKeptBatchUnderItsOwnRun(persistInput, error)
         replayedUnderKeptRun = true
       }
-      return sendOk(res, {
+      // This binding is tied to the original run minted from this request.
+      // The legacy hour fallback can replay with a kept run of another identity.
+      const registeredIntakeAvailable = !replayedUnderKeptRun
+        && await captureOriginalArchive(req, originalBinding, prepared, originalProof, writtenSourceContentDigest, persistInput, result)
+      const status = result.persisted ? 201 : 200
+      const response = sendOk(res, {
         status: result.persisted ? 'created' : 'skipped_existing',
         persisted: result.persisted === true,
         created: result.created,
@@ -9727,8 +10757,11 @@ function requireStockPreparationAudit() {
         // Values-free boolean, present only on the round-2 path: this sync's content was proven to
         // be the project's newest kept batch under the run id it was kept with; nothing was written.
         ...(replayedUnderKeptRun && result.persisted === false ? { replayedUnderKeptRun: true } : {}),
+        ...(registeredIntakeAvailable === true ? { registeredIntakeAvailable: true } : {}),
         evidence: result.evidence,
-      }, result.persisted ? 201 : 200)
+      }, status)
+      logMvpPersistOutcome(routeLogger, status)
+      return response
     },
 
     // 拉取人员拉数据: same split as the dry run above — the legacy `integration:write` tier is
@@ -9748,6 +10781,17 @@ function requireStockPreparationAudit() {
       const applyTenantId = resolveTenantId(req, {})
       // S1 (ADR §3 「租户墙」): a resolved project sheet must be the caller's own — no-op otherwise.
       await assertResolvedProjectTargetTenancy(action, applyTenantId)
+      // A pre-cleanup token is removed by the deletion transaction. A duplicate delivery must
+      // stop before it acquires a new generation's write lease or publishes a refusal on its board.
+      // A live token still has to be atomically claimed and validated under the ordinary lease.
+      const replayProject = action.projectTarget?.projectNo || firstString(body.parameters?.projectNo)
+      const replayToken = firstString(body.confirm?.dryRunToken)
+      const cleanup = services.stockPreparationProjectDelete
+      if (replayToken && replayProject && typeof cleanup?.wasDeleted === 'function'
+        && !(await hasIssuedDryRunToken(context.storage, replayToken))
+        && await cleanup.wasDeleted({ tenantId: applyTenantId, projectNo: replayProject })) {
+        throw new HttpRouteError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dry-run token unavailable')
+      }
       // Batch-refresh phase 0 step 1 — THE SHEET WRITE LEASE (S2/S3). One writer per target sheet (R-52)
       // across processes, held around everything below: the B2a claim, the credential load,
       // the token claim, the re-plan and every write. Acquired BEFORE all of them, so a busy refusal
@@ -9822,6 +10866,14 @@ function requireStockPreparationAudit() {
               // S1 (Q6): the project-sheet branch of the sandbox gate, built from the overlay marker and
               // nothing in the request; undefined when no overlay was applied.
               projectSheetGate: projectSheetGateFor(action),
+              captureSelectedOriginal: selectedDispatchCaptureEnabled(),
+              async hasSelectedArchive(projectNo) {
+                const registrationId = await activeRefreshRegistration(applyTenantId, projectNo, action)
+                return stockPreparationContinuationStore.hasSelectedArchive({
+                  tenantId: applyTenantId, sheetId: action.target.sheetId, projectNo, registrationId,
+                })
+              },
+              prepareProtectedSpecReopen: protectedSpecReopenFor(req, action, applyTenantId, firstString(body.parameters?.projectNo)),
               // B2a, on the same registry and the same tenant resolution the dry-run route used. Apply
               // RE-EXPANDS the source, so it is a source read in its own right and is gated in its own
               // right — it does not inherit the dry-run's authorization through the token.
@@ -9867,7 +10919,7 @@ function requireStockPreparationAudit() {
       // against. The panel hands it straight back to step ④; it selects nothing there.
       // #6475 round 2: and WHAT it read, as the content digest (the raw revision is not answered).
       const { sourceContentRevision: appliedSourceContentRevision, ...applyAnswer } = applyResult
-      return sendOk(res, {
+      const response = sendOk(res, {
         ...applyAnswer,
         sourceScopeDigest: stockPreparationSourceScopeDigest({
           tenantId: applyTenantId,
@@ -9876,6 +10928,8 @@ function requireStockPreparationAudit() {
         }),
         sourceContentDigest: stockPreparationSourceContentDigest(appliedSourceContentRevision),
       })
+      if (applyResult.status === 'succeeded') logPullCounts(routeLogger, 'apply', applyResult)
+      return response
     },
 
     async tableActionLargeBomExpansionJobStart(req, res) {
@@ -10090,7 +11144,9 @@ function requireStockPreparationAudit() {
       // #5860 one sheet = one project: the large-BOM lane never plans through `computeDryRun`, so the
       // table-level foreign-project guard is called here the same way the existence probe above is —
       // after the project-scoped read, before the plan. 409 TARGET_SHEET_FOREIGN_PROJECT, values-free.
-      await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(getMultitableRecordsApi(), action.target, projectNo)
+      await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+        getMultitableRecordsApi(), action.target, projectNo, { protectSelectedAppends: true },
+      )
       // 批次标识 BI-1b (design §6.4): ON only — one preview evaluation over THIS request's Symbol-bearing rows; the job's
       // sibling pullBatchPlan is built by the planner after the revision. Fail-soft (a preview).
       const planPullBatch = await pullBatchLanes.prepareLargePlanPullBatch({ lane: planPullBatchLane, probe: planPullBatchProbe, sheetId: action.target.sheetId, projectNo, existingRows, keyField: action.target.keyField, actionId: action.actionId, canonicalRows: tableActionInternals.pullBatchCanonicalRows })
@@ -10219,6 +11275,7 @@ function requireStockPreparationAudit() {
         getMultitableRecordsApi(),
         snapshotAction.target,
         expansionJob.parameters && expansionJob.parameters.projectNo,
+        { protectSelectedAppends: true },
       )
       // 批次标识 BI-1b (P-4): BEFORE the binder's bump and before any checkpoint job exists — installing 409; a resolved
       // sheet refuses an expansion planned without its pull-batch plan (409 JOB_REPLAN_REQUIRED). Off => nothing.
@@ -10334,15 +11391,6 @@ function requireStockPreparationAudit() {
         targetFieldExistenceForTenant(routeScope.tenantId),
         pullBatchLanes.pullBatchProbeOptions(chunkPullBatchLane),
       ))
-      // #5860 per chunk as well. RUN is also the resume path of a failed/paused job, so another
-      // project's rows can land between START and a later chunk; a chunk that would write next to
-      // them refuses here (409, values-free), before the apply gate and before the chunk write — the
-      // job is left exactly as it was (its stored state is not advanced by a refused request).
-      await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
-        getMultitableRecordsApi(),
-        runSnapshotAction.target,
-        runExpansionJob.parameters && runExpansionJob.parameters.projectNo,
-      )
       // FOS-4b-3-prod P2: the large-BOM checkpoint apply funnels through here. Shared apply gate before any
       // write — no production policy → sandbox gate (canonical rejected, fail-closed); a configured
       // production policy may authorize the canonical (large route) per the controlled exception.
@@ -10386,18 +11434,25 @@ function requireStockPreparationAudit() {
       // no lock service -> 501. The chunk refuses a job whose approval binding is no longer current.
       const chunkWriteLock = requireStockPreparationProjectWriteLock()
       const chunkWriteScope = sheetWriteScopeKey(pendingJob.target && pendingJob.target.sheetId)
-      const job = await chunkWriteLock.withProjectWriteLease(chunkWriteScope, { purpose: 'large_apply_chunk', runId: pendingJob.jobId, tenantId: routeScope.tenantId }, (projectWriteGuard) => runLargeBomCheckpointApplyJobChunk({
-        storage: context.storage,
-        ...routeScope,
-        actionId,
-        applyJobId: pendingJob.jobId,
-        recordsApi: scopedRecordsApi,
-        largeLanePilotCheck: ({ target }) => assertLargeLaneAllowedForPilot({ ...chunkPilotInput, sheetId: target && target.sheetId }, 'large_apply_chunk'),
-        refreshGovernanceGate: ({ target }) => consultLargeLane({ ...chunkPilotInput, sheetId: target && target.sheetId }, 'large_apply_chunk'),
-        // 批次标识 BI-1b (design §6.4): inside the lease, before `running` (see largeChunkPullBatchGate).
-        pullBatchGate: ({ job: chunkJob }) => pullBatchLanes.largeChunkPullBatchGate({ lane: pullBatchLaneInLease(chunkPullBatchLane, projectWriteGuard), probe: chunkPullBatchProbe, job: chunkJob, projectNo: chunkPilotInput.projectNo, writeFence: projectWriteGuard, logger: routeLogger }),
-        projectWriteGuard,
-      }))
+      const job = await chunkWriteLock.withProjectWriteLease(chunkWriteScope, { purpose: 'large_apply_chunk', runId: pendingJob.jobId, tenantId: routeScope.tenantId }, async (projectWriteGuard) => {
+        // Use the existing sheet scan inside the lease so a late append cannot slip between the
+        // check and this chunk. A refused run leaves the stored job and its checkpoint untouched.
+        await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+          getMultitableRecordsApi(), runSnapshotAction.target, chunkPilotInput.projectNo, { protectSelectedAppends: true },
+        )
+        return runLargeBomCheckpointApplyJobChunk({
+          storage: context.storage,
+          ...routeScope,
+          actionId,
+          applyJobId: pendingJob.jobId,
+          recordsApi: scopedRecordsApi,
+          largeLanePilotCheck: ({ target }) => assertLargeLaneAllowedForPilot({ ...chunkPilotInput, sheetId: target && target.sheetId }, 'large_apply_chunk'),
+          refreshGovernanceGate: ({ target }) => consultLargeLane({ ...chunkPilotInput, sheetId: target && target.sheetId }, 'large_apply_chunk'),
+          // 批次标识 BI-1b (design §6.4): inside the lease, before `running` (see largeChunkPullBatchGate).
+          pullBatchGate: ({ job: chunkJob }) => pullBatchLanes.largeChunkPullBatchGate({ lane: pullBatchLaneInLease(chunkPullBatchLane, projectWriteGuard), probe: chunkPullBatchProbe, job: chunkJob, projectNo: chunkPilotInput.projectNo, writeFence: projectWriteGuard, logger: routeLogger }),
+          projectWriteGuard,
+        })
+      })
       return sendOk(res, pullBatchLanes.withPullBatchStanza(largeBomJobResponse(publicCheckpointApplyJob(job)), pullBatchLanes.largeChunkAnswerOf(chunkPullBatchLane, job)))
     },
 
@@ -11162,69 +12217,73 @@ function requireStockPreparationAudit() {
       // OD-2: ON derives the tenant from the AUTHENTICATED principal only (resolveTenantId would honor
       // a request tenantId for admins); OFF keeps today's read-only resolution byte-for-byte.
       const tenantId = autoPersistEnabled ? resolveAuthUserTenantId(req) : resolveTenantId(req, input)
-      const sourceRuntime = await loadStockPreparationReadonlySource(
-        req,
-        { ...input, tenantId },
-        'STOCK_PREPARATION_PLM_SOURCE_RUN_REQUEST_INVALID',
-      )
-      // T3b OD-3 amendment (owner P2): the value-level status vocabulary cannot catch a COMBINED
-      // mapping bypass (a config that maps some column onto the internal `missingChildBom` marker
-      // while also mapping an explicit lineStatus), so the approved CONFIG itself is structurally
-      // guarded here — after the config-store read that produced it, but BEFORE any source-adapter
-      // creation/read, provisioning, or persist I/O. Only the auto-persist path engages it: flag OFF
-      // keeps the read-only route byte-for-byte, including for configs this guard would reject.
-      if (autoPersistEnabled) assertPlmAutoPersistSourceConfigSafe(sourceRuntime.config)
-      const actor = user.id || user.email
-      const result = await runPlmBomReadonlySource({
-        permission: 'admin',
-        projectId: input.projectId,
-        sourceProjectNo: input.sourceProjectNo,
-        projectName: input.projectName,
-        syncRunId: input.syncRunId,
-        snapshotBatchId: input.snapshotBatchId,
-        snapshotVersion: input.snapshotVersion,
-        actor,
-        ...sourceRuntime,
-      })
-      const readProjection = publicReadonlySourceRunResult(result)
-      if (!autoPersistEnabled) {
-        // Flag OFF: the response is BYTE-FOR-BYTE today's read-only projection — no autoPersist field.
-        return sendOk(res, readProjection)
-      }
-      // Flag ON: bridge the server-side intake into the EXISTING sync-run persist within this request
-      // (OD-3 — the pure bridge is the only intake→persist projection; no direct cast/spread). The
-      // physical target derives from the auth tenant's staging project exactly like the sibling MVP
-      // persist route — the body projectId rides on the rows as a business key only (OD-2).
-      const targetProjectId = resolveIntegrationStagingProjectId(tenantId, undefined)
-      const persistInput = buildPlmSourcePersistInput({
-        request: {
+      const run = async () => {
+        const sourceRuntime = await loadStockPreparationReadonlySource(
+          req,
+          { ...input, tenantId },
+          'STOCK_PREPARATION_PLM_SOURCE_RUN_REQUEST_INVALID',
+        )
+        // T3b OD-3 amendment (owner P2): the value-level status vocabulary cannot catch a COMBINED
+        // mapping bypass (a config that maps some column onto the internal `missingChildBom` marker
+        // while also mapping an explicit lineStatus), so the approved CONFIG itself is structurally
+        // guarded here — after the config-store read that produced it, but BEFORE any source-adapter
+        // creation/read, provisioning, or persist I/O. Only the auto-persist path engages it: flag OFF
+        // keeps the read-only route byte-for-byte, including for configs this guard would reject.
+        if (autoPersistEnabled) assertPlmAutoPersistSourceConfigSafe(sourceRuntime.config)
+        const actor = user.id || user.email
+        const result = await runPlmBomReadonlySource({
+          permission: 'admin',
           projectId: input.projectId,
           sourceProjectNo: input.sourceProjectNo,
+          projectName: input.projectName,
           syncRunId: input.syncRunId,
           snapshotBatchId: input.snapshotBatchId,
           snapshotVersion: input.snapshotVersion,
-        },
-        intake: result.intake,
-      })
-      const autoPersist = await persistStockPreparationSyncRun({
-        context,
-        permission: 'admin',
-        recordsApi: getMultitableRecordsApi(),
-        provisioning: getMultitableProvisioning(),
-        targetProjectId,
-        lockTenantId: tenantId,
-        ...persistInput,
-      })
-      // OD-5: created overrides the read-only projector's fixed mode:'dry_run' / internalWriteExecuted:
-      // false (a real write happened — the response may never report "not written"); an exact replay is
-      // an internal NOOP and must say so (never a hard-coded internal-write claim just because the flag
-      // is ON). `autoPersist` is the persist's existing values-free evidence. 201 iff a row landed.
-      return sendOk(res, {
-        ...readProjection,
-        mode: autoPersist.persisted ? 'internal_persist' : 'internal_noop',
-        evidence: { ...readProjection.evidence, internalWriteExecuted: autoPersist.persisted },
-        autoPersist,
-      }, autoPersist.persisted ? 201 : 200)
+          actor,
+          ...sourceRuntime,
+        })
+        const readProjection = publicReadonlySourceRunResult(result)
+        if (!autoPersistEnabled) {
+          // Flag OFF: the response is BYTE-FOR-BYTE today's read-only projection — no autoPersist field.
+          return readProjection
+        }
+        // Flag ON: bridge the server-side intake into the EXISTING sync-run persist within this request
+        // (OD-3 — the pure bridge is the only intake→persist projection; no direct cast/spread). The
+        // physical target derives from the auth tenant's staging project exactly like the sibling MVP
+        // persist route — the body projectId rides on the rows as a business key only (OD-2).
+        const targetProjectId = resolveIntegrationStagingProjectId(tenantId, undefined)
+        const persistInput = buildPlmSourcePersistInput({
+          request: {
+            projectId: input.projectId,
+            sourceProjectNo: input.sourceProjectNo,
+            syncRunId: input.syncRunId,
+            snapshotBatchId: input.snapshotBatchId,
+            snapshotVersion: input.snapshotVersion,
+          },
+          intake: result.intake,
+        })
+        const autoPersist = await persistStockPreparationSyncRun({
+          context,
+          permission: 'admin',
+          recordsApi: getMultitableRecordsApi(),
+          provisioning: getMultitableProvisioning(),
+          targetProjectId,
+          lockTenantId: tenantId,
+          ...persistInput,
+        })
+        // OD-5: created overrides the read-only projector's fixed mode:'dry_run' / internalWriteExecuted:
+        // false (a real write happened — the response may never report "not written"); an exact replay is
+        // an internal NOOP and must say so (never a hard-coded internal-write claim just because the flag
+        // is ON). `autoPersist` is the persist's existing values-free evidence. 201 iff a row landed.
+        return {
+          ...readProjection,
+          mode: autoPersist.persisted ? 'internal_persist' : 'internal_noop',
+          evidence: { ...readProjection.evidence, internalWriteExecuted: autoPersist.persisted },
+          autoPersist,
+        }
+      }
+      const result = autoPersistEnabled ? await withProjectWriterActivity(tenantId, null, run) : await run()
+      return sendOk(res, result, result.autoPersist?.persisted ? 201 : 200)
     },
 
     // #3889: approved ERP/K3 readonly config -> pure material-cache intake shape summary. There is no
@@ -11345,6 +12404,54 @@ function requireStockPreparationAudit() {
       return sendOk(res, result)
     },
 
+    // A PULL actor may browse only this live registration's intake receipts.
+    // The existing admin list is a separate, business-project-wide MVP read.
+    async stockPreparationProjectSnapshotBatches(req, res) {
+      setSnapshotDiffCacheHeaders(res)
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      requireProjectSheetsEnabled()
+      const query = requestQuery(req)
+      const projectNo = requestParams(req).projectNo
+      const rawPage = Object.hasOwn(query, 'page') ? query.page : '0'
+      if (!isValidStockPrepProjectNo(projectNo) || !isPlainObject(query) || Object.keys(query).some(key => key !== 'page')
+        || typeof rawPage !== 'string' || !/^(0|[1-9][0-9]*)$/.test(rawPage) || !Number.isSafeInteger(Number(rawPage) * 20)) {
+        throw new HttpRouteError(400, 'STOCK_PREPARATION_PROJECT_SNAPSHOT_BATCHES_INVALID', 'invalid project or page')
+      }
+      const page = Number(rawPage)
+      const operator = await resolveOperatorValueScope({
+        user, authenticatedTenantId: req.authenticatedTenantId, explicitTenantIds: collectExplicitTenantIds(req),
+        tenantPrincipalDirectory, requiredTier: STOCK_PREP_PULL,
+      })
+      const history = services.stockPreparationSelectedDispatchHistory
+      if (typeof history?.transaction !== 'function' || typeof history.listWithin !== 'function') {
+        throw new HttpRouteError(501, 'STOCK_PREP_REFRESH_STORE_UNAVAILABLE', 'registered batch history is unavailable')
+      }
+      const { tenantId, actorId } = operator
+      const audit = requireStockPreparationAuditWithin()
+      const { readAction, readMigration } = stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT
+      await requireStockPreparationAuditVocabulary(audit, readAction, readMigration, tenantId)
+      const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
+        tenantId, projectNo, actionId: PLM_STOCK_PREPARATION_ACTION_ID, targetPurpose: 'read',
+      }))
+      await assertResolvedProjectTargetTenancy(action, tenantId)
+      const scope = { tenantId, projectNo, sheetId: action.target.sheetId }
+      const registrationId = await activeRefreshRegistration(tenantId, projectNo, action)
+      const result = await history.transaction(async trx => {
+        await lockDecisionRegistration(trx, scope, registrationId)
+        await recheckChangeDecisionAccess(req, { scope, actorId })
+        const data = await history.listWithin(trx, { ...scope, registrationId, actorId, page })
+        const batches = data.batches.map(({ snapshotBatchId, snapshotVersion }) => ({ snapshotBatchId, snapshotVersion }))
+        const operation = 'selected_snapshot_batches_read'
+        await audit.appendWithin(trx, {
+          tenantId, action: readAction, actor: actorId, subjectId: registrationId, mode: operation,
+          detail: { operation, recordCount: batches.length, tenantClaimVerified: operator.tenantClaimVerified === true },
+        })
+        await recheckChangeDecisionAccess(req, { scope, actorId })
+        return { batches, page: { index: page, next: data.page.next } }
+      })
+      return sendOk(res, result)
+    },
+
     // #3751 MVP view 2: readonly LIST of the immutable BOM snapshot batches for a business project.
     // Admin-gated; queryRecords-only (never a write); values-free. Uses the TWO-project split:
     // findObjectSheet under the STAGING targetProjectId, row filter by the business projectId.
@@ -11371,6 +12478,7 @@ function requireStockPreparationAudit() {
     // Admin-gated; queryRecords-only; the batch id comes from the PATH. Predecessor + business project
     // are derived from the batch row; sheets located under the STAGING targetProjectId.
     async stockPreparationSnapshotDiff(req, res) {
+      setSnapshotDiffCacheHeaders(res)
       requireAccess(req, 'admin')
       const input = stockPreparationSnapshotDiffInput(req, requestQuery(req))
       const provisioning = context && context.api && context.api.multitable
@@ -11386,15 +12494,29 @@ function requireStockPreparationAudit() {
         businessProjectId: input.businessProjectId,
         snapshotBatchId: input.snapshotBatchId,
         baseSnapshotBatchId: input.baseSnapshotBatchId,
+        compareSpecs: snapshotSpecRequested(req),
         permission: 'admin',
       })
       return sendOk(res, result)
+    },
+
+    async stockPreparationSnapshotDispatchHistory(req, res) {
+      return readRegisteredSnapshot(req, res)
+    },
+
+    async stockPreparationSnapshotReceivedLines(req, res) {
+      return readRegisteredSnapshot(req, res, 'received')
+    },
+
+    async stockPreparationSnapshotChanges(req, res) {
+      return readRegisteredSnapshot(req, res, 'changes')
     },
 
     // #3751 MVP W3: values-free PER-ROW diff browse (view 2 rows: diffType / changeTypes /
     // reviewStatus per row). Same read flow + base semantics as the counts diff; closed 11-key
     // projection; optional enum filters; capped fail-closed.
     async stockPreparationSnapshotDiffRows(req, res) {
+      setSnapshotDiffCacheHeaders(res)
       requireAccess(req, 'admin')
       const input = stockPreparationSnapshotDiffRowsInput(req, requestQuery(req))
       const provisioning = context && context.api && context.api.multitable
@@ -11410,6 +12532,7 @@ function requireStockPreparationAudit() {
         businessProjectId: input.businessProjectId,
         snapshotBatchId: input.snapshotBatchId,
         baseSnapshotBatchId: input.baseSnapshotBatchId,
+        compareSpecs: snapshotSpecRequested(req),
         reviewStatus: input.reviewStatus,
         diffType: input.diffType,
         permission: 'admin',
@@ -12076,7 +13199,7 @@ function requireStockPreparationAudit() {
       let rowFacts = null
       try {
         const binding = await buildProjectTargetBinding({ provisioning, projectId: targetProjectId, target: row })
-        const scan = await scanPullTargetProjects(getMultitableRecordsApi(), { sheetId: row.sheetId, objectId: row.objectId }, binding, projectNo, { cache: pullTargetScanCache })
+        const scan = await scanPullTargetProjects(getMultitableRecordsApi(), { sheetId: row.sheetId, objectId: row.objectId }, binding, projectNo, { cache: (await projectDirectoryScanContext(scope.tenantId)).cache })
         rowFacts = scan && scan.ready ? scan : null
       } catch (error) {
         rowFacts = null
@@ -12659,28 +13782,30 @@ function requireStockPreparationAudit() {
         requiredTier: STOCK_PREP_ADMIN,
       })
       const tenantId = scope.tenantId
-      await requireStockPreparationAuditVocabulary(audit, audits.decisionAction, audits.decisionMigration, tenantId)
-      const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
-        tenantId,
-        actionId: PLM_STOCK_PREPARATION_ACTION_ID,
-        projectNo,
-        targetPurpose: 'write',
-      }))
-      await assertResolvedProjectTargetTenancy(action, tenantId)
-      // S6-5b (review of #6886): the re-proof runs behind the same key-column guard — a sheet that lost a key column is
-      // refused before its rows are read and before anything is recorded.
-      const rows = await readStockPreparationCensusRows(tenantId, action, projectNo, {}, stockPreparationCensusKeyFieldsGuard(tenantId, action))
-      const census = stockPreparationRemnantAcknowledgement.projectCensusOf(rows, { tenantId, projectNo })
-      stockPreparationRemnantAcknowledgement.assertRemnantPresent(census, body.componentHandle)
-      const row = await store.recordRemnantAcknowledgement({
-        tenantId,
-        sheetId: action.target.sheetId,
-        projectNo,
-        componentDigest: body.componentHandle,
-        basis: body.basis,
-        runbookRef: body.runbookRef,
-        recordedBy: scope.actorId,
-        auditWithin: remnantAcknowledgementAuditWithin(audit, scope),
+      const row = await withProjectWriterActivity(tenantId, projectNo, async () => {
+        await requireStockPreparationAuditVocabulary(audit, audits.decisionAction, audits.decisionMigration, tenantId)
+        const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
+          tenantId,
+          actionId: PLM_STOCK_PREPARATION_ACTION_ID,
+          projectNo,
+          targetPurpose: 'write',
+        }))
+        await assertResolvedProjectTargetTenancy(action, tenantId)
+        // S6-5b (review of #6886): the re-proof runs behind the same key-column guard — a sheet that lost a key column is
+        // refused before its rows are read and before anything is recorded.
+        const rows = await readStockPreparationCensusRows(tenantId, action, projectNo, {}, stockPreparationCensusKeyFieldsGuard(tenantId, action))
+        const census = stockPreparationRemnantAcknowledgement.projectCensusOf(rows, { tenantId, projectNo })
+        stockPreparationRemnantAcknowledgement.assertRemnantPresent(census, body.componentHandle)
+        return store.recordRemnantAcknowledgement({
+          tenantId,
+          sheetId: action.target.sheetId,
+          projectNo,
+          componentDigest: body.componentHandle,
+          basis: body.basis,
+          runbookRef: body.runbookRef,
+          recordedBy: scope.actorId,
+          auditWithin: remnantAcknowledgementAuditWithin(audit, scope),
+        })
       })
       return sendOk(res, stockPreparationRemnantAcknowledgement.acknowledgementAnswer(row, { created: true }), 201)
     },
@@ -12708,22 +13833,24 @@ function requireStockPreparationAudit() {
         requiredTier: STOCK_PREP_ADMIN,
       })
       const tenantId = scope.tenantId
-      await requireStockPreparationAuditVocabulary(audit, audits.decisionAction, audits.decisionMigration, tenantId)
-      const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
-        tenantId,
-        actionId: PLM_STOCK_PREPARATION_ACTION_ID,
-        projectNo,
-        targetPurpose: 'write',
-      }))
-      await assertResolvedProjectTargetTenancy(action, tenantId)
-      const row = await store.revokeRemnantAcknowledgement({
-        tenantId,
-        sheetId: action.target.sheetId,
-        projectNo,
-        rulingId: body.acknowledgementId,
-        runbookRef: body.runbookRef,
-        revokedBy: scope.actorId,
-        auditWithin: remnantAcknowledgementAuditWithin(audit, scope),
+      const row = await withProjectWriterActivity(tenantId, projectNo, async () => {
+        await requireStockPreparationAuditVocabulary(audit, audits.decisionAction, audits.decisionMigration, tenantId)
+        const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
+          tenantId,
+          actionId: PLM_STOCK_PREPARATION_ACTION_ID,
+          projectNo,
+          targetPurpose: 'write',
+        }))
+        await assertResolvedProjectTargetTenancy(action, tenantId)
+        return store.revokeRemnantAcknowledgement({
+          tenantId,
+          sheetId: action.target.sheetId,
+          projectNo,
+          rulingId: body.acknowledgementId,
+          runbookRef: body.runbookRef,
+          revokedBy: scope.actorId,
+          auditWithin: remnantAcknowledgementAuditWithin(audit, scope),
+        })
       })
       return sendOk(res, stockPreparationRemnantAcknowledgement.acknowledgementAnswer(row, { created: false }))
     },
@@ -12994,101 +14121,104 @@ function requireStockPreparationAudit() {
       }
       const store = requireStockPreparationProjectPilot()
       const projectWriteLock = requireStockPreparationProjectWriteLock()
-      await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION, '101', tenantId)
-      const actor = user.id || user.email
-      const pilotRow = await readStockPreparationProjectPilotRow(store, { tenantId, projectNo })
-      if (!pilotRow) {
-        throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ABSENT', 'this project has no registered stock-preparation sheet in your tenant', { field: 'projectNo' })
-      }
-      const { action, projectId, writeScope, readiness } = await evaluateStockPreparationProjectPilotReadiness({
-        tenantId,
-        workspaceId: null,
-        projectNo,
-        pilotRow,
-        store,
-      })
-      if (!readiness.ready) {
-        throw new StockPreparationPilotError(
-          409,
-          STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
-          'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
-          { version: readiness.version, failing: [...readiness.failing], partial: false },
-        )
-      }
-      const provisioning = getMultitableProvisioning()
-      await projectWriteLock.bumpGeneration(writeScope, { reason: 'pilot_enable', tenantId })
-      const outcome = await projectWriteLock.withProjectWriteLease(writeScope, { purpose: 'pilot_enable', runId: `pilot-enable:${crypto.randomUUID()}`, tenantId }, async () => {
-        // F-3, closed under the lease: readiness scanned the job store BEFORE the bump, so a checkpoint chunk
-        // that ran in between (it runs inside this same sheet lease, and persists its status before release)
-        // would be missed. Asked again HERE — no chunk can run while this lease is held, and an approval made
-        // before the bump can no longer run one (its binding is stale). Nothing is stamped or marked on a refusal.
-        const openScan = await countOpenLargeBomCheckpointApplyJobsForSheet({ storage: context.storage, sheetId: action.target.sheetId })
-        if (openScan.open !== 0 || openScan.unattributed !== 0) {
-          throw new StockPreparationPilotError(
-            409,
-            STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
-            'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
-            { version: readiness.version, failing: ['no_open_large_job'], partial: false },
-          )
+      const result = await withProjectWriterActivity(tenantId, projectNo, async () => {
+        await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION, '101', tenantId)
+        const actor = user.id || user.email
+        const pilotRow = await readStockPreparationProjectPilotRow(store, { tenantId, projectNo })
+        if (!pilotRow) {
+          throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ABSENT', 'this project has no registered stock-preparation sheet in your tenant', { field: 'projectNo' })
         }
-        // S6-5b (readiness v7), closed under the lease the same way: a repair run begins only inside this sheet's
-        // lease, so one that began (and was left open) between the readiness read and this lease is seen HERE; while
-        // the lease is held none can begin. A store failure refuses too.
-        let noOpenRepairRun = false
-        try {
-          noOpenRepairRun = (await readStockPrepNoOpenSheetRepairRun({ sheetRepairStore: stockPreparationSheetRepairStore, tenantId, sheetId: action.target.sheetId, projectNo })) === true
-        } catch (error) {
-          noOpenRepairRun = false
-        }
-        if (!noOpenRepairRun) {
-          throw new StockPreparationPilotError(
-            409,
-            STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
-            'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
-            { version: readiness.version, failing: ['no_open_sheet_repair_run'], partial: false },
-          )
-        }
-        const stamp = await provisioning.closeSheetGridExport({ projectId, sheetId: action.target.sheetId, objectId: action.target.objectId, actorId: actor })
-        let audited = false
-        const mark = await store.markPilotEnabled({
+        const { action, projectId, writeScope, readiness } = await evaluateStockPreparationProjectPilotReadiness({
           tenantId,
+          workspaceId: null,
           projectNo,
-          actorId: actor,
-          readinessVersion: readiness.version,
-          // F-4(c): the audit row on the mark's own transaction handle — committed with the mark or not at all.
-          onMarked: async (trx) => {
-            await audit.appendWithin(trx, {
-              tenantId,
-              projectId: projectNo,
-              action: STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION,
-              subjectId: action.target.sheetId,
-              mode: 'enabled',
-              actor,
-              detail: {
-                objectId: action.target.objectId,
-                readinessVersion: readiness.version,
-                exportClosureAlreadyClosed: stamp && stamp.alreadyClosed === true,
-                generationBumped: true,
-              },
-            })
-            audited = true
-          },
+          pilotRow,
+          store,
         })
-        // A mark that landed without its row means the store skipped the hook — a wiring defect, said loudly.
-        if (mark.enabled === true && audited !== true) {
-          throw new HttpRouteError(500, 'AUDIT_STORE_UNAVAILABLE', 'the pilot mark landed without its in-transaction audit row')
+        if (!readiness.ready) {
+          throw new StockPreparationPilotError(
+            409,
+            STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
+            'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
+            { version: readiness.version, failing: [...readiness.failing], partial: false },
+          )
         }
-        return { stamp, mark }
+        const provisioning = getMultitableProvisioning()
+        await projectWriteLock.bumpGeneration(writeScope, { reason: 'pilot_enable', tenantId })
+        const outcome = await projectWriteLock.withProjectWriteLease(writeScope, { purpose: 'pilot_enable', runId: `pilot-enable:${crypto.randomUUID()}`, tenantId }, async () => {
+          // F-3, closed under the lease: readiness scanned the job store BEFORE the bump, so a checkpoint chunk
+          // that ran in between (it runs inside this same sheet lease, and persists its status before release)
+          // would be missed. Asked again HERE — no chunk can run while this lease is held, and an approval made
+          // before the bump can no longer run one (its binding is stale). Nothing is stamped or marked on a refusal.
+          const openScan = await countOpenLargeBomCheckpointApplyJobsForSheet({ storage: context.storage, sheetId: action.target.sheetId })
+          if (openScan.open !== 0 || openScan.unattributed !== 0) {
+            throw new StockPreparationPilotError(
+              409,
+              STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
+              'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
+              { version: readiness.version, failing: ['no_open_large_job'], partial: false },
+            )
+          }
+          // S6-5b (readiness v7), closed under the lease the same way: a repair run begins only inside this sheet's
+          // lease, so one that began (and was left open) between the readiness read and this lease is seen HERE; while
+          // the lease is held none can begin. A store failure refuses too.
+          let noOpenRepairRun = false
+          try {
+            noOpenRepairRun = (await readStockPrepNoOpenSheetRepairRun({ sheetRepairStore: stockPreparationSheetRepairStore, tenantId, sheetId: action.target.sheetId, projectNo })) === true
+          } catch (error) {
+            noOpenRepairRun = false
+          }
+          if (!noOpenRepairRun) {
+            throw new StockPreparationPilotError(
+              409,
+              STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
+              'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
+              { version: readiness.version, failing: ['no_open_sheet_repair_run'], partial: false },
+            )
+          }
+          const stamp = await provisioning.closeSheetGridExport({ projectId, sheetId: action.target.sheetId, objectId: action.target.objectId, actorId: actor })
+          let audited = false
+          const mark = await store.markPilotEnabled({
+            tenantId,
+            projectNo,
+            actorId: actor,
+            readinessVersion: readiness.version,
+            // F-4(c): the audit row on the mark's own transaction handle — committed with the mark or not at all.
+            onMarked: async (trx) => {
+              await audit.appendWithin(trx, {
+                tenantId,
+                projectId: projectNo,
+                action: STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION,
+                subjectId: action.target.sheetId,
+                mode: 'enabled',
+                actor,
+                detail: {
+                  objectId: action.target.objectId,
+                  readinessVersion: readiness.version,
+                  exportClosureAlreadyClosed: stamp && stamp.alreadyClosed === true,
+                  generationBumped: true,
+                },
+              })
+              audited = true
+            },
+          })
+          // A mark that landed without its row means the store skipped the hook — a wiring defect, said loudly.
+          if (mark.enabled === true && audited !== true) {
+            throw new HttpRouteError(500, 'AUDIT_STORE_UNAVAILABLE', 'the pilot mark landed without its in-transaction audit row')
+          }
+          return { stamp, mark }
+        })
+        return {
+          projectNo,
+          status: outcome.mark.pilot.status,
+          pilot: publicStockPreparationPilot(outcome.mark.pilot),
+          enabled: outcome.mark.enabled === true,
+          alreadyEnabled: outcome.mark.alreadyEnabled === true,
+          exportClosure: { closed: true, alreadyClosed: Boolean(outcome.stamp && outcome.stamp.alreadyClosed === true) },
+          readiness,
+        }
       })
-      return sendOk(res, {
-        projectNo,
-        status: outcome.mark.pilot.status,
-        pilot: publicStockPreparationPilot(outcome.mark.pilot),
-        enabled: outcome.mark.enabled === true,
-        alreadyEnabled: outcome.mark.alreadyEnabled === true,
-        exportClosure: { closed: true, alreadyClosed: Boolean(outcome.stamp && outcome.stamp.alreadyClosed === true) },
-        readiness,
-      })
+      return sendOk(res, result)
     },
 
     // ── 人工补充行 B4 — THE PER-SHEET SWITCH 「允许人工补充行」 (ADR adr-stock-prep-manual-rows-20261030 §4 / §5.3 / §8
@@ -13156,7 +14286,7 @@ function requireStockPreparationAudit() {
       const user = requireAccess(req, STOCK_PREP_ADMIN)
       requireProjectSheetsEnabled()
       const audit = requireStockPreparationAudit()
-      const { projectNo, policy } = stockPreparationManualRowsSwitchRequest(req)
+      const { projectNo, policy, setting } = stockPreparationManualRowsSwitchRequest(req)
       const scope = await resolveOperatorValueScope({
         user,
         authenticatedTenantId: req.authenticatedTenantId,
@@ -13188,7 +14318,7 @@ function requireStockPreparationAudit() {
       try {
         outcome = await store.withActiveRowLocked({ tenantId, projectNo }, async (locked) => ({
           row: locked,
-          change: await setManualRowsPolicy({ provisioning, projectId: targetProjectId, objectId: locked.objectId, policy }),
+          change: await setManualRowsPolicy({ provisioning, projectId: targetProjectId, objectId: locked.objectId, policy, setting }),
         }))
       } catch (error) {
         // An archive that committed after the read above: the lock's re-read refuses it — in this route's words.
@@ -13202,10 +14332,12 @@ function requireStockPreparationAudit() {
           projectId: projectNo,
           action: STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION,
           subjectId: row.sheetId,
-          mode: STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES[policy],
+          mode: setting === 'unnumberedParents' ? 'manual_unnumbered_parents' : STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES[policy],
           actor,
           detail: {
             objectId: row.objectId,
+            ...(setting === 'unnumberedParents' ? { previouslyAllowed: change.before.allowUnnumberedParents === true,
+              requestedAllowed: policy === 'allowed' } : {}),
             fromPolicy: change.before.policy,
             fromSource: change.before.source,
             // What the READ-BACK shows (`unreadable` when the column could not be read back at all), and whether it
@@ -13222,8 +14354,106 @@ function requireStockPreparationAudit() {
         // The caller passed the ADMIN gate, so `may.set` is the state alone here.
         ...stockPreparationManualRowsResponse({ projectNo, row, key: change.after, lastPull, viewId: handles.viewId, callerMaySet: true }),
         written: change.written === true,
-        changed: change.before.policy !== change.after.policy,
+        changed: setting === 'unnumberedParents'
+          ? change.before.allowUnnumberedParents !== change.after.allowUnnumberedParents
+          : change.before.policy !== change.after.policy,
       })
+    },
+
+    // Only the registry identifies a project's sheet. Archived settings remain readable.
+    async stockPreparationProjectMaterialChangeRulesGet(req, res) {
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const { projectNo, query } = materialChangeRulesRequest(req, false)
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, query),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_PULL,
+      })
+      const store = requireStockPreparationProjectTargets()
+      if (typeof store.getMaterialChangeRules !== 'function') {
+        throw new HttpRouteError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'project material change rules are unavailable')
+      }
+      const tenantId = scope.tenantId
+      const registered = await store.get({ tenantId, projectNo })
+      if (!registered || !registered.sheetId) {
+        throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ABSENT', 'this project has no registered sheet in your tenant')
+      }
+      const includeHistory = query.history === 'previous'
+      const state = await store.getMaterialChangeRules({ tenantId, projectNo, sheetId: registered.sheetId, includeHistory })
+      await recheckOperatorAccess(req, scope)
+      if (includeHistory) {
+        // Private, on-demand projection. Never put old plan names on normal reads, saves or audit rows.
+        if (!Array.isArray(state.history)) {
+          throw new HttpRouteError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'project settings history is unavailable')
+        }
+        // Archiving a sheet does not increment its rule version. Carry the
+        // registration status so a loaded editor can suspend an outdated trial.
+        const { targetId, sheetId, status, version, history } = state
+        return sendOk(res, { projectNo, targetId, sheetId, status, version, history })
+      }
+      return sendOk(res, materialChangeRulesResponse(state, hasPermission(getUser(req), STOCK_PREP_ADMIN)))
+    },
+
+    // The store validates the rules, locks the current registration, checks both echoes and calls the
+    // audit hook on the same transaction only when something changed.
+    async stockPreparationProjectMaterialChangeRulesSet(req, res) {
+      const user = requireAccess(req, STOCK_PREP_ADMIN)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const { projectNo, query, body } = materialChangeRulesRequest(req, true)
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, query),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_ADMIN,
+      })
+      const store = requireStockPreparationProjectTargets()
+      if (typeof store.updateMaterialChangeRules !== 'function') {
+        throw new HttpRouteError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'project material change rules are unavailable')
+      }
+      const audit = requireStockPreparationAuditWithin()
+      const tenantId = scope.tenantId
+      const action = STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION
+      await requireStockPreparationAuditVocabulary(audit, action, '088', tenantId)
+      let audited = false
+      let accessVerified = false
+      // An older store that ignores the new hook must roll back at the audit callback
+      // and must not disclose current settings on a no-op either.
+      const requireLockedAccess = () => {
+        if (!accessVerified) {
+          throw new HttpRouteError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'the settings store requires a locked access check')
+        }
+      }
+      const state = await store.updateMaterialChangeRules({
+        tenantId, projectNo, expectedTargetId: body.expectedTargetId, expectedVersion: body.expectedVersion, rules: body.rules,
+        recheckAccess: async () => {
+          accessVerified = await recheckOperatorAccess(req, scope)
+          return accessVerified
+        },
+        onUpdated: async (trx, event) => {
+          requireLockedAccess()
+          await audit.appendWithin(trx, {
+            tenantId,
+            projectId: projectNo,
+            subjectId: event.sheetId,
+            actor: scope.actorId,
+            action,
+            mode: 'material_change_rules',
+            detail: { targetId: event.targetId, version: event.version, tenantClaimVerified: scope.tenantClaimVerified === true },
+          })
+          audited = true
+        },
+      })
+      if (state.written !== audited) {
+        throw new HttpRouteError(500, 'STOCK_PREP_MATERIAL_CHANGE_RULES_AUDIT_MISMATCH', 'could not verify the settings audit')
+      }
+      requireLockedAccess()
+      return sendOk(res, { ...materialChangeRulesResponse(state, true), written: state.written })
     },
 
     async stockPreparationProjectTargetList(req, res) {
@@ -14435,6 +15665,16 @@ function requireStockPreparationAudit() {
       // scan, no audit window, and a response and audit row whose key sets are unchanged. See the
       // query-key allowlist above for the cost argument the owner ruled on.
       const includePullTargets = firstString(input.includePullTargets) === '1'
+      let recent = []
+      if (input.recentProjectNos !== undefined) {
+        if (!includePullTargets || typeof input.recentProjectNos !== 'string') {
+          throw new HttpRouteError(400, 'STOCK_PREPARATION_OPERATOR_PROJECT_DIRECTORY_REQUEST_INVALID', 'Invalid recent projects')
+        }
+        recent = input.recentProjectNos.split(',')
+        if (recent.length > 30 || !recent.every(isValidStockPrepProjectNo)) {
+          throw new HttpRouteError(400, 'STOCK_PREPARATION_OPERATOR_PROJECT_DIRECTORY_REQUEST_INVALID', 'Invalid recent projects')
+        }
+      }
       // THE BOUND TABLE-ACTION TARGET — the sheet `apply` actually writes to, and the SECOND store
       // this directory is a union over (设计稿 N1). Without it the directory reads only the MVP
       // project ledger, which `mvp-persist` writes and `mvp-persist` is platform-admin: a project a
@@ -14484,6 +15724,9 @@ function requireStockPreparationAudit() {
           projectTargetRows = null
         }
       }
+      const scanContext = includePullTargets && (boundTarget || recent.length)
+        ? await projectDirectoryScanContext(scope.tenantId, recent, boundTarget)
+        : { cache: pullTargetScanCache, deleted: [] }
       const result = await listOperatorProjectDirectory({
         recordsApi: getMultitableRecordsApi(),
         provisioning: getMultitableProvisioning(),
@@ -14502,7 +15745,7 @@ function requireStockPreparationAudit() {
         // proved-own sheet; concurrent refreshes share one in-flight scan instead of starting one
         // each. The window lowers FREQUENCY only — it does not make a single scan cheaper, and it
         // does not lift the 50,000-row cap.
-        pullTargetScanCache,
+        pullTargetScanCache: scanContext.cache,
         // For `lastExportAt` only, and read through ONE bounded descending window rather than one
         // query per project — see `lastExportAtByProjectNo`. This route's own audit APPEND below is
         // unrelated and unchanged.
@@ -14551,6 +15794,10 @@ function requireStockPreparationAudit() {
           tenantClaimVerified: scope.tenantClaimVerified,
         },
       })
+      if (recent.length) {
+        res.setHeader?.('Cache-Control', 'private, no-store')
+        return sendOk(res, { ...result, deletedRecentProjectNos: scanContext.deleted })
+      }
       return sendOk(res, result)
     },
 
@@ -15290,6 +16537,9 @@ function requireStockPreparationAudit() {
           tenantClaimVerified: scope.tenantClaimVerified,
         },
       })
+      if (process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED === 'true') {
+        res.setHeader('X-Stock-Prep-Board-Assistant', '1')
+      }
       return sendOk(res, outcome.board)
     },
 
@@ -15298,72 +16548,379 @@ function requireStockPreparationAudit() {
     // stock-preparation-refresh-decisions.cjs, which audits every value read before answering and runs the
     // confirm / end transactions with the lock's in-transaction bump (E03 / E04 / E09).
     async stockPreparationRefreshHolds(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
       const user = requireAccess(req, STOCK_PREP_PULL)
       const input = normalizeStockPreparationConfirmBody(requestQuery(req), VALID_STOCK_PREPARATION_REFRESH_HOLDS_QUERY_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
-      const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'read', confirmTyped: false, auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction, auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration })
-      return sendOk(res, await stockPreparationRefreshDecisions.listHolds(ctx, input))
+      const filtered = input.deferredOnly !== undefined || input.holdPageIdentity !== undefined
+      if (filtered) {
+        requireProjectSheetsEnabled()
+        validateDeferredQuery(input)
+        if (input.deferredOnly !== 'true') {
+          throw new HttpRouteError(400, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID', 'invalid deferral filter', { field: 'deferredOnly' })
+        }
+      }
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'read', confirmTyped: false, pinActiveRegistration: filtered || 'receipt',
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration,
+      })
+      return sendOk(res, await stockPreparationRefreshDecisions.listHolds(ctx, input,
+        filtered ? () => recheckDeferredAccess(req, ctx) : () => recheckRefreshRead(req, ctx)))
+    },
+    async stockPreparationRefreshDeferredSummary(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      requireProjectSheetsEnabled()
+      const input = normalizeStockPreparationConfirmBody(requestQuery(req), VALID_STOCK_PREPARATION_REFRESH_DETAIL_QUERY_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
+      validateDeferredQuery(input)
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'read', confirmTyped: false, pinActiveRegistration: true,
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration,
+      })
+      const counts = await stockPreparationRefreshDecisions.readDeferredSummary(ctx)
+      await recheckDeferredAccess(req, ctx)
+      return sendOk(res, counts)
     },
     async stockPreparationRefreshHoldEvidence(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
       const user = requireAccess(req, STOCK_PREP_PULL)
       const input = normalizeStockPreparationConfirmBody(requestQuery(req), VALID_STOCK_PREPARATION_REFRESH_EVIDENCE_QUERY_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
       const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'read', confirmTyped: false, auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction, auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration })
-      return sendOk(res, await stockPreparationRefreshDecisions.readHoldEvidence(ctx, firstString(requestParams(req).holdId), input))
+      const data = await stockPreparationRefreshDecisions.readHoldEvidence(ctx, firstString(requestParams(req).holdId), input)
+      await recheckRefreshRead(req, ctx)
+      return sendOk(res, data)
     },
     async stockPreparationRefreshHoldKeep(req, res) {
       const user = requireAccess(req, STOCK_PREP_PULL)
       const input = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREPARATION_REFRESH_KEEP_REQUEST_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
-      const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'write', confirmTyped: true, auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction, auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration })
-      return sendOk(res, await stockPreparationRefreshDecisions.keepHold(ctx, firstString(requestParams(req).holdId), input))
+      const bound = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
+      })
+      const ctx = selectedDispatchArchiveAvailable(bound) ? { ...bound, standaloneKeepArchive: true } : bound
+      return sendOk(res, await stockPreparationRefreshDecisions.keepHold(ctx, firstString(requestParams(req).holdId), input, () => recheckChangeDecisionAccess(req, ctx)))
     },
     async stockPreparationRefreshContinuationConfirm(req, res) {
       const user = requireAccess(req, STOCK_PREP_PULL)
       const input = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREPARATION_REFRESH_CONFIRM_REQUEST_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
-      const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'write', confirmTyped: true, auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction, auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration })
-      return sendOk(res, await stockPreparationRefreshDecisions.confirm(ctx, input), 201)
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
+      })
+      return sendOk(res, await stockPreparationRefreshDecisions.confirm(ctx, input, () => recheckChangeDecisionAccess(req, ctx)), 201)
     },
     async stockPreparationRefreshContinuationGet(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
       const user = requireAccess(req, STOCK_PREP_PULL)
       const input = normalizeStockPreparationConfirmBody(requestQuery(req), VALID_STOCK_PREPARATION_REFRESH_DETAIL_QUERY_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
       const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'read', confirmTyped: false, auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction, auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration })
-      return sendOk(res, await stockPreparationRefreshDecisions.readContinuation(ctx, firstString(requestParams(req).id)))
+      const data = await stockPreparationRefreshDecisions.readContinuation(ctx, firstString(requestParams(req).id))
+      await recheckRefreshRead(req, ctx)
+      return sendOk(res, data)
     },
     async stockPreparationRefreshContinuationEnd(req, res) {
       const user = requireAccess(req, STOCK_PREP_PULL)
       const input = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREPARATION_REFRESH_END_REQUEST_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
-      const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'write', confirmTyped: true, auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction, auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration })
-      return sendOk(res, await stockPreparationRefreshDecisions.end(ctx, firstString(requestParams(req).id), input))
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
+      })
+      return sendOk(res, await stockPreparationRefreshDecisions.end(ctx, firstString(requestParams(req).id), input, () => recheckChangeDecisionAccess(req, ctx)))
     },
     // Batch-refresh step 5 PR-8 (design §10.3, §13): the change plan — the same context, ONE lib call each.
     async stockPreparationRefreshChangePlanCurrent(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
       const user = requireAccess(req, STOCK_PREP_PULL)
-      const input = normalizeStockPreparationConfirmBody(requestQuery(req), VALID_STOCK_PREPARATION_REFRESH_CHANGE_PLAN_QUERY_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
-      const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'read', confirmTyped: false, auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction, auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration })
-      return sendOk(res, await stockPreparationRefreshDecisions.readChangePlanCurrent(ctx, input))
+      const query = requestQuery(req)
+      const latestQuantity = Object.hasOwn(query, 'quantityReview')
+      const code = 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID'
+      const input = normalizeStockPreparationConfirmBody(query, latestQuantity
+        ? VALID_STOCK_PREPARATION_LATEST_QUANTITY_QUERY_KEYS : VALID_STOCK_PREPARATION_REFRESH_CHANGE_PLAN_QUERY_KEYS, code)
+      if (latestQuantity && (input.quantityReview !== 'latest' || Object.keys(requestBody(req)).length
+        || (Object.hasOwn(input, 'tenantId') && (typeof input.tenantId !== 'string' || !input.tenantId || input.tenantId !== input.tenantId.trim())))) {
+        throw new HttpRouteError(400, code, 'invalid latest quantity review query', { field: 'quantityReview' })
+      }
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'read', confirmTyped: false, bindMaterialRules: true, pinActiveRegistration: 'receipt',
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration,
+      })
+      if (latestQuantity) {
+        const latest = await stockPreparationRefreshDecisions.readLatestQuantityReviewState(ctx)
+        await recheckChangeDecisionAccess(req, ctx)
+        const review = latest && await verifiedRestoredQuantityReview(req, ctx, latest.refresh, latest.sourceContentDigest)
+        // A later board visit has no trial anchor of its own. A registration
+        // recreated while membership was checked cannot inherit this response.
+        if (!review || !await quantityReviewBindingCurrent(ctx)) return sendOk(res, { rows: [] })
+        assertCurrentChangeDecisionPrincipal(req, ctx)
+        if (!selectedDispatchArchiveAvailable(ctx)) return sendOk(res, { rows: [] })
+        const { projectNo, sheetId } = ctx.scope
+        return sendOk(res, {
+          registeredTarget: { projectNo, sheetId, registrationId: ctx.registrationId },
+          rows: review.restoredQuantityReviews,
+        })
+      }
+      // Archived settings remain readable. Only an active registration can supply evidence
+      // for a lighter suggestion or trial. No probe (or a failed one) is not proof of no pack.
+      const pinned = ctx.materialRulesBinding
+      let installedFieldProperties
+      if (pinned?.status === 'active' && ctx.consult.holds?.some(hold => hold.status === 'open')) {
+        try {
+          const { pack } = await refreshGovernanceFor(ctx.scope.tenantId).planningInputs(ctx.action)
+          if (pack.state === 'installed') installedFieldProperties = pack.installedFieldProperties
+          else if (pack.state === 'no_pack') installedFieldProperties = []
+        } catch {
+          // Keep the existing private read available for manual review.
+        }
+      }
+      let current = null
+      const page = await stockPreparationRefreshDecisions.readChangePlanCurrent({ ...ctx, installedFieldProperties }, input, async hasProposalRecords => {
+        if (pinned && hasProposalRecords) {
+          current = await readMaterialRulesBinding(ctx.scope.tenantId, ctx.scope.projectNo, ctx.action)
+        }
+        await recheckRefreshRead(req, ctx)
+      })
+      if (page.proposal?.blocked === 'no_content_hold' && page.proposal.recordCount === 0
+        && page.proposal.holdIds.length === 0 && page.proposal.records.length === 0 && page.proposal.recordPage.index === 0
+        && page.proposal.holdSetFingerprint === null && !page.proposal.structureHoldOpen && !page.proposal.runbookHoldOpen
+        && page.current.confirmed === null && page.current.written === null && page.readReceipt === null) {
+        const review = await verifiedRestoredQuantityReview(req, ctx, page.refresh, page.proposal.sourceContentDigest)
+        if (review) return sendOk(res, { ...page, ...review })
+      }
+      if (page.proposal?.records?.length && pinned) {
+        // A project can be archived, edited or recreated under the same number and sheet during
+        // the read. Preserve every manual review field and receipt, but withdraw stale advice.
+        if (current && current.targetId === pinned.targetId && current.sheetId === pinned.sheetId
+          && current.status === pinned.status && current.version === pinned.version) {
+          if (pinned.status === 'active' && ctx.registrationId && page.proposal.blocked === null
+            && typeof selectedDispatch?.execute === 'function' && typeof selectedDispatch.describe === 'function') {
+            let offer
+            try {
+              assertSelectedDispatchSandbox(ctx.action)
+              offer = await selectedDispatch.describe(ctx, page)
+            } catch {
+              // Missing evidence disables dispatch without taking down the manual review.
+            }
+            await recheckDeferredAccess(req, ctx)
+            const linked = offer?.linkedHoldIds === undefined ? [] : offer.linkedHoldIds
+            const reviews = page.proposal.recordPage.index === 0 && !page.current.confirmed && !page.current.written
+              && !page.proposal.structureHoldOpen && !page.proposal.runbookHoldOpen
+              ? publicRestoredQuantityReviews(offer?.restoredQuantityReviews) : []
+            if (Array.isArray(offer?.holds) && Array.isArray(linked) && (offer.holds.length || linked.length || reviews.length)) {
+              const allowed = new Set(page.proposal.holdIds)
+              const records = new Set(page.proposal.records.map(record => record.recordId))
+              const visible = new Set(ctx.consult.holds.filter(hold => records.has(hold.detail?.recordId)).map(hold => hold.id))
+              const ids = [...offer.holds.map(item => item?.holdId), ...linked]
+              if (new Set(ids).size === ids.length && ids.every(id => visible.has(id) && allowed.has(id))) {
+                const selectedDispatch = { holds: offer.holds, ...(linked.length ? { linkedHoldIds: linked } : {}),
+                  ...(reviews.length ? { restoredQuantityReviews: reviews } : {}) }
+                return sendOk(res, { ...page, materialRulesBinding: pinned, selectedDispatch })
+              }
+            }
+          }
+          return sendOk(res, { ...page, materialRulesBinding: pinned })
+        }
+        const records = page.proposal.records.map(record => ({ ...record, dispositionCheck: 'manual' }))
+        return sendOk(res, { ...page, proposal: { ...page.proposal, records } })
+      }
+      return sendOk(res, page)
     },
     async stockPreparationRefreshChangePlanConfirm(req, res) {
       const user = requireAccess(req, STOCK_PREP_PULL)
       const input = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREPARATION_REFRESH_CHANGE_PLAN_CONFIRM_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
-      const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'write', confirmTyped: true, auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction, auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration })
-      return sendOk(res, await stockPreparationRefreshDecisions.confirmChangePlan(ctx, input), 201)
+      const bound = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
+      })
+      const protectSelected = selectedDispatchArchiveAvailable(bound)
+      const ctx = {
+        ...bound,
+        ...(protectSelected ? { protectSelectedReductions: true } : {}),
+        // Selected appends require a registered target. Once the state and its pinned registration
+        // are locked, enforce the same physical split guard as apply before confirming the whole
+        // plan can close any holds. Existing splits still matter when capture has since been disabled.
+        ...(bound.lockDecisionRegistrationWithin ? {
+          checkWholePlanTargetWithin(trx, records) {
+            return checkWholePlanTargetWithin(trx, bound, protectSelected ? records : undefined)
+          },
+        } : {}),
+      }
+      return sendOk(res, await stockPreparationRefreshDecisions.confirmChangePlan(ctx, input, () => recheckChangeDecisionAccess(req, ctx)), 201)
+    },
+    async stockPreparationRefreshChangePlanPreflightReduction(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      const input = normalizeSelectedDispatchRequest(requestBody(req), true)
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration,
+      })
+      if (typeof selectedDispatch?.preflightReduction !== 'function' || !ctx.registrationId) {
+        throw new HttpRouteError(501, 'STOCK_PREP_REFRESH_STORE_UNAVAILABLE', 'reduction preflight is unavailable')
+      }
+      const recheckAccess = () => {
+        assertSelectedDispatchSandbox(ctx.action)
+        return recheckChangeDecisionAccess(req, ctx)
+      }
+      await recheckAccess()
+      const checked = await selectedDispatch.preflightReduction(ctx, input, recheckAccess)
+      return sendOk(res, reductionApplyEnabled() ? { ...checked, applyEnabled: true } : checked)
+    },
+    async stockPreparationRefreshReductionHistory(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      if (Object.keys(requestBody(req)).length) throw new HttpRouteError(400,
+        'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID', 'reduction history requires a query only')
+      const input = reductionReads.normalizeReductionHistoryQuery(requestQuery(req))
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'read', confirmTyped: false, pinActiveRegistration: true,
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration,
+      })
+      return sendOk(res, await readReductionReceipt(req, ctx, input, false))
+    },
+    async stockPreparationRefreshChangePlanRecoverMyReductions(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      if (Object.keys(requestQuery(req)).length) throw new HttpRouteError(400,
+        'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID', 'receipt lookup requires a body only')
+      const input = reductionReads.normalizeMyReductionRequest(requestBody(req))
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'read', confirmTyped: false, pinActiveRegistration: true,
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration,
+      })
+      return sendOk(res, await readReductionReceipt(req, ctx, input, false))
+    },
+    async stockPreparationRefreshChangePlanRecoverReduction(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      if (Object.keys(requestQuery(req)).length) throw new HttpRouteError(400,
+        'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID', 'receipt recovery requires the original body only')
+      const input = structuredClone(normalizeReductionApplyRequest(requestBody(req)))
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'read', confirmTyped: true, pinActiveRegistration: true,
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration,
+      })
+      return sendOk(res, await readReductionReceipt(req, ctx, input, true))
+    },
+    async stockPreparationRefreshChangePlanApplyReduction(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      const input = normalizeReductionApplyRequest(requestBody(req))
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
+      })
+      const recheckAccess = () => {
+        if (!ctx.registrationId || !reductionApplyEnabled()) {
+          throw new HttpRouteError(403, 'STOCK_PREP_APPLY_SANDBOX_ONLY', 'selected reduction is disabled')
+        }
+        assertSelectedDispatchSandbox(ctx.action)
+        return recheckChangeDecisionAccess(req, ctx)
+      }
+      await recheckAccess()
+      return sendOk(res, await selectedDispatch.applyReduction(ctx, input, recheckAccess))
+    },
+    async stockPreparationRefreshChangePlanDispatchSelected(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      const input = normalizeSelectedDispatchRequest(requestBody(req))
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
+      })
+      if (typeof selectedDispatch?.execute !== 'function' || !ctx.registrationId) {
+        throw new HttpRouteError(501, 'STOCK_PREP_REFRESH_STORE_UNAVAILABLE', 'selected dispatch is unavailable')
+      }
+      const recheckAccess = () => {
+        assertSelectedDispatchSandbox(ctx.action)
+        return recheckChangeDecisionAccess(req, ctx)
+      }
+      await recheckAccess()
+      return sendOk(res, await selectedDispatch.execute(ctx, input, recheckAccess))
+    },
+    async stockPreparationRefreshChangePlanSelectionCheck(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      const input = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREPARATION_REFRESH_SELECTION_CHECK_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration,
+      })
+      const checked = await stockPreparationRefreshDecisions.inspectSelectedChangePlan(ctx, input, () => recheckChangeDecisionAccess(req, ctx))
+      return sendOk(res, checked)
     },
     async stockPreparationRefreshChangeReviewComplete(req, res) {
       const user = requireAccess(req, STOCK_PREP_PULL)
       const input = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREPARATION_REFRESH_CHANGE_REVIEW_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
-      const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'write', confirmTyped: true, auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction, auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration })
-      return sendOk(res, await stockPreparationRefreshDecisions.completeChangeReview(ctx, input))
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
+        auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
+      })
+      return sendOk(res, await stockPreparationRefreshDecisions.completeChangeReview(ctx, input, () => recheckChangeDecisionAccess(req, ctx)))
     },
     // Batch-refresh step 6a-2 (S6-2; design §3.5, §3.8, §5.1): the recovery — the same context, then the recovery's own
     // services. The list reads 批次标识's link only while the switch is on (N-SWITCH: off => no `batch` key, zero ledger IO).
     async stockPreparationRefreshExecutions(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
       const user = requireAccess(req, STOCK_PREP_PULL)
       const input = normalizeStockPreparationConfirmBody(requestQuery(req), VALID_STOCK_PREPARATION_REFRESH_EXECUTIONS_QUERY_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
       const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'read', confirmTyped: false, auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction, auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration })
       requireStockPreparationRecoveryServices()
       const lane = pullBatchContextFor(ctx.scope.tenantId, ctx.action.target)
       const batchLinkOf = lane.enabled && lane.store && typeof lane.store.readBatchLink === 'function'
-        ? (refreshExecutionId) => lane.store.readBatchLink({ ...ctx.scope, refreshExecutionId })
+        ? (refreshExecutionId) => lane.store.readBatchLink({ ...ctx.scope, refreshExecutionId, includeBatchEvidence: true })
         : null
-      return sendOk(res, await stockPreparationExecutionRecovery.listExecutionsRead(ctx, input, { batchLinkOf }))
+      const data = await stockPreparationExecutionRecovery.listExecutionsRead(ctx, input, { batchLinkOf })
+      await recheckRefreshRead(req, ctx)
+      return sendOk(res, data)
+    },
+    // A separate private read. The server derives the sheet and bound plan, never from a batch
+    // label or a client-supplied plan id. No current-sheet read or decision receipt is issued.
+    async stockPreparationRefreshExecutionConfirmation(req, res) {
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      const input = requestQuery(req)
+      const executionId = requestParams(req).executionId
+      if (!isPlainObject(input) || Object.entries(input).some(([key, value]) =>
+        !VALID_STOCK_PREPARATION_REFRESH_EXECUTION_CONFIRMATION_QUERY_KEYS.has(key) || typeof value !== 'string' || !value.trim())
+        || (req.body != null && (!isPlainObject(req.body) || Object.keys(req.body).length !== 0))
+        || typeof executionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(executionId)) {
+        throw new HttpRouteError(400, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID', 'invalid execution confirmation request')
+      }
+      const audits = stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT
+      const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'read', confirmTyped: false, auditAction: audits.readAction, auditMigration: audits.readMigration })
+      const installedFieldProperties = await resolveInstalledFieldProperties(req, ctx.action, ctx.scope.tenantId)
+      const data = await stockPreparationExecutionConfirmation.readExecutionConfirmation({ ...ctx, installedFieldProperties }, { executionId, recordCursor: input.recordCursor })
+      // This records the server read, not delivery. A late refusal retains that audit and
+      // never creates a decision receipt. Archived projects remain eligible for history.
+      await ctx.audit.append({
+        tenantId: ctx.scope.tenantId,
+        action: audits.readAction,
+        actor: ctx.actorId,
+        mode: audits.modes.executionConfirmationRead,
+        detail: {
+          operation: audits.modes.executionConfirmationRead,
+          itemCount: data.records.length,
+          total: data.recordCount,
+          tenantClaimVerified: ctx.tenantClaimVerified === true,
+        },
+      })
+      // Both the private read and its audit can outlive the caller's original membership.
+      await recheckOperatorAccess(req, { tenantId: ctx.scope.tenantId, actorId: ctx.actorId, tier: STOCK_PREP_PULL })
+      return sendOk(res, data)
     },
     async stockPreparationRefreshExecutionRecover(req, res) {
       const user = requireAccess(req, STOCK_PREP_PULL)
@@ -15981,6 +17538,18 @@ function requireStockPreparationAudit() {
     },
   }
 
+  fenceProjectWriters(handlers, {
+    required: projectWriterActivityRequired,
+    activity: projectWriterActivity,
+    projectSheetsEnabled: () => stockPreparationProjectSheetsEnabled(process.env),
+    mvpPersistEnabled: stockPreparationTableActionMvpPersistEnabled,
+    authorize: requireAccess,
+    authorizeAction: (req, tier) => requireTableActionAccess(req,
+      firstString(requestParams(req).actionId) || PLM_STOCK_PREPARATION_ACTION_ID, tier, tenantPrincipalDirectory),
+    authTenant: resolveAuthUserTenantId,
+    routeTenant: req => resolveTenantId(req, {}),
+  })
+
   // R-69 1b-i: the request-free governed entries, for an in-process caller (1b-ii's port). Non-enumerable,
   // so nothing that walks the handler map (route registration, guards) sees an extra entry.
   Object.defineProperty(handlers, 'governedEntries', {
@@ -16008,6 +17577,12 @@ function registerIntegrationRoutes({ context, services, logger } = {}) {
       try {
         return await handler(req, res)
       } catch (error) {
+        if (handlerName === 'tableActionMvpPersist') {
+          const { status, error: body } = errorResponse(toValuesFree(error))
+          const response = sendJson(res, status, { ok: false, error: body })
+          logMvpPersistOutcome(logger || context.logger, status, body.code)
+          return response
+        }
         // Fix round 1: a failure its handler already logged with a typed line is not logged twice.
         if (logger && typeof logger.warn === 'function' && !(error instanceof HttpRouteError) && !routeFailureLoggedByHandler(error)) {
           // R2: method + route TEMPLATE + one closed-list code (loggableRouteFailureCode). No request
@@ -16066,6 +17641,7 @@ module.exports = {
     ROUTE_FAILURE_LOGGABLE_CODES,
     ROUTE_FAILURE_UNLISTED_CODE,
     loggableRouteFailureCode,
+    logPullCounts,
     publicRunInput,
     redactDeadLetter,
     asSampleLimit,

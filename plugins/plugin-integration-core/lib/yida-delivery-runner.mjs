@@ -5,7 +5,7 @@ import deliveryStore from './yida-delivery-store.cjs'
 import executionDigest from './yida-execution-digest.cjs'
 import formProtocol from './yida-form-transport.cjs'
 import sendBudget from './yida-send-budget.cjs'
-import { buildYidaStaticPlan } from './yida-static-plan.mjs'
+import { buildYidaStaticPlan, yidaUsesSourceIdentity } from './yida-static-plan.mjs'
 
 // Internal mechanism only. The injected resolver is a future trusted authority
 // boundary, NOT evidence of owner approval. No runtime consumer is registered.
@@ -128,6 +128,8 @@ function compileSnapshot(raw, identity) {
   if (!snapshot.config || ![2, 3].includes(snapshot.config.version)) fail('SNAPSHOT_INVALID')
   let plan
   try { plan = buildYidaStaticPlan({ config: snapshot.config, rows: [snapshot.row] }) } catch { fail('SNAPSHOT_INVALID') }
+  if (yidaUsesSourceIdentity(snapshot.config)
+    && (!binding.creationIdentityDigest || snapshot.row.idempotencyKey !== binding.creationIdentityDigest)) fail('SNAPSHOT_INVALID')
   const planned = plan.rows[0]
   const intent = snapshot.config.intent
   if (plan.rows.length !== 1 || planned.status !== `planned_${intent}` || planned.issues.length !== 0
@@ -206,6 +208,14 @@ export function createYidaDeliveryRunner(options) {
     || typeof wallClock !== 'function' || !Number.isInteger(timeoutMs) || timeoutMs < 10 || timeoutMs > 60000) fail('INVALID_INPUT')
   let busy = false
   let lastClock = -Infinity
+  // Only this runner's own pre-claim branch can attest the failure. Never infer it
+  // from an exception's public code, the transport, or the absence of a receipt.
+  const preclaimFailures = new WeakSet()
+  function tokenFailed() {
+    const error = new YidaDeliveryRunError('YIDA_RUN_TOKEN_FAILED')
+    preclaimFailures.add(error)
+    throw error
+  }
 
   function enabled() {
     let value
@@ -293,10 +303,10 @@ export function createYidaDeliveryRunner(options) {
           tenantId: context.tenantId, workspaceId: context.workspaceId, ownerId: context.ownerId,
           credentialRef: snapshot.credentialRef, credentialGeneration: snapshot.credentialGeneration,
         }), signalOptions)
-      } catch { check(snapshot); fail('TOKEN_FAILED') }
+      } catch { check(snapshot); tokenFailed() }
       check(snapshot)
       if (typeof accessToken !== 'string' || accessToken.length < 1 || accessToken.length > 8192
-        || accessToken.trim() !== accessToken || !ID_RE.test(accessToken)) fail('TOKEN_FAILED')
+        || accessToken.trim() !== accessToken || !ID_RE.test(accessToken)) tokenFailed()
       await resolve(fixed)
       check(snapshot)
       let claim
@@ -343,5 +353,5 @@ export function createYidaDeliveryRunner(options) {
       busy = false
     }
   }
-  return Object.freeze({ run })
+  return Object.freeze({ run, isPreclaimTokenFailure: error => preclaimFailures.has(error) })
 }

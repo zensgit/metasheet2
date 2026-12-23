@@ -3,6 +3,7 @@ import { getVisibleFormFields, isEmptyValue, pruneHiddenFormData } from './field
 import { isRowDerivationActive } from './lineDerivation'
 import { formatRecordLinkDisplay } from './recordLinkField'
 import { unknownUserLabel } from './components/approvalPickerLabels'
+import { formatApprovalInstant } from './instantDisplay'
 
 /**
  * Pure (Element-Plus-free) helpers for the `detail` / sub-form (明细/子表单) field type.
@@ -444,14 +445,14 @@ function displayLocale(isZh: boolean): string {
 }
 
 /**
- * Mirrors the detail view's own zh-CN date formatting (`new Date(x).toLocaleString('zh-CN')`),
- * but — unlike that helper — passes the raw value through unchanged when it doesn't parse as a
- * date, instead of surfacing the JS-internal "Invalid Date" string to the reader.
+ * Same instant formatting as the detail view's own timestamps (`formatApprovalInstant`: the
+ * locale's `toLocaleString` text plus the zone it is shown in), but passes the raw value through
+ * unchanged when it doesn't parse as a date, instead of surfacing "Invalid Date" to the reader.
  */
 function formatDisplayDate(value: unknown, isZh = true): string {
   const raw = String(value)
-  const parsed = new Date(raw)
-  return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString(displayLocale(isZh))
+  // Shared approval-time formatter: the same `toLocaleString` text plus the zone it is shown in.
+  return formatApprovalInstant(raw, displayLocale(isZh)) ?? raw
 }
 
 const CIVIL_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
@@ -698,6 +699,14 @@ export interface BuildDisplayFieldsOptions {
    * values-free unknown-user label — never the stored id.
    */
   resolveUserName?: (id: string) => string | null
+  /**
+   * Snapshot keys that are NOT in the schema but are known to hold absolute instants (ISO strings),
+   * rendered with the shared instant formatter instead of the raw string (empty -> `-`). Only the
+   * caller that knows the snapshot's producer passes this: the detail view names the attendance
+   * request's `requestedInAt` / `requestedOutAt` for attendance-sourced instances, whose snapshot
+   * has no template schema. Every other schema-less key keeps rendering `String(value)` as before.
+   */
+  schemaLessInstantKeys?: readonly string[]
 }
 
 export function buildDisplayFields(
@@ -742,8 +751,15 @@ export function buildDisplayFields(
     })
   }
 
+  const instantKeys = new Set(options.schemaLessInstantKeys ?? [])
   for (const [key, value] of Object.entries(snapshot)) {
     if (knownFieldIds.has(key)) continue
+    if (instantKeys.has(key)) {
+      const empty = value === null || value === undefined || value === ''
+      const formatted = empty ? '-' : formatApprovalInstant(value, displayLocale(isZh)) ?? String(value)
+      result.push({ key, label: key, value: formatted })
+      continue
+    }
     result.push({ key, label: key, value: String(value) })
   }
 

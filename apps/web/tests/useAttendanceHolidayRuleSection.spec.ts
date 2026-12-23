@@ -569,7 +569,7 @@ describe('AttendanceHolidayRuleSection', () => {
 
     const timezoneSelect = container!.querySelector<HTMLInputElement>('#attendance-holiday-sync-auto-tz')
     expect(timezoneSelect).toBeTruthy()
-    expect(timezoneSelect!.value).toContain('Asia/Shanghai (UTC+08:00)')
+    expect(timezoneSelect!.value).toContain('+08:00 · Asia/Shanghai')
     expect(timezoneSelect!.closest('[data-attendance-timezone-field]')!.querySelector('select')).toBeNull()
     timezoneSelect!.dispatchEvent(new Event('focus'))
     await flushUi()

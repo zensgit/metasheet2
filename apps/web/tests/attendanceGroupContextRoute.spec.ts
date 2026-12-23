@@ -357,6 +357,7 @@ describe('attendance-focus reachability predicate (bounded prefix, design lock Â
   it('keeps the exact legacy allowed-path set unchanged', () => {
     expect([...ATTENDANCE_FOCUS_ALLOWED_PATHS]).toEqual([
       '/attendance',
+      '/approvals/attendance',
       '/p/plugin-attendance/attendance',
       '/settings',
     ])

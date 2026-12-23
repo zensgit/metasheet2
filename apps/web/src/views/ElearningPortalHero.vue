@@ -20,6 +20,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import { ElearningApiError } from '../services/elearning'
 import {
@@ -27,6 +28,7 @@ import {
   type ElearningPortalSettings,
 } from '../services/elearningPortal'
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const settings = ref<ElearningPortalSettings | null>(null)
 const error = ref('')
@@ -43,11 +45,13 @@ function errorText(value: unknown): string {
 }
 
 onMounted(() => {
-  void getElearningPortalSettings()
+  void getElearningPortalSettings(draftSession.fetch)
     .then((result) => {
+      if (!draftSession.isCurrent()) return
       settings.value = result
     })
     .catch((value) => {
+      if (!draftSession.isCurrent()) return
       error.value = errorText(value)
     })
 })

@@ -2151,6 +2151,8 @@ async function rc3WorkspaceIdCannotMultiplyTheCursorOrTheNotification() {
  * that LOOKS like an outcome but never joined the set, statically, before the runtime check has to.
  */
 function collectHandoffNotifyOutcomes(source) {
+  // Both block terminators below use LF. A CRLF checkout must not include unrelated handlers.
+  source = source.replace(/\r\n/g, '\n')
   const out = new Set()
   const dispatcher = source.slice(source.indexOf('async function dispatchStockPreparationHandoffNotification'))
   const dispatcherBody = dispatcher.slice(0, dispatcher.indexOf(String.fromCharCode(10) + '  }' + String.fromCharCode(10)))
@@ -2865,6 +2867,8 @@ async function g8TheOutcomeGuardScrapesTheRouteToo() {
   const fs = require('node:fs')
   const source = fs.readFileSync(path.join(LIB, 'http-routes.cjs'), 'utf8')
   const outcomes = collectHandoffNotifyOutcomes(source)
+  assert.deepEqual(collectHandoffNotifyOutcomes(source.replace(/\r?\n/g, '\r\n')),
+    collectHandoffNotifyOutcomes(source.replace(/\r\n/g, '\n')), 'G8: CRLF and LF select the same two bodies')
   for (const expected of STOCK_PREP_HANDOFF_NOTIFY_OUTCOMES) {
     assert.ok(outcomes.includes(expected), `G8: the derivation finds '${expected}'`)
   }
@@ -3093,8 +3097,176 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
   // 备料分批拉取第一期 step 6d-2a (R-91) added ONE call site for THREE routes — the shared context of the doubled-sheet repair,
   // `stockPreparationSheetRepairContext` (section D, items 43–45): the sheet a retire / restore writes, the fills it
   // reads and the repair ledger rows are the proven tenant's.
-  assert.equal(callSites, 37, 'G9: thirty-seven call sites — if this changes, the header list must too')
-  for (const marker of ['stockPreparationSheetCensusList', 'stockPreparationProjectSheetCensusGet', 'stockPreparationProjectRemnantAcknowledge', 'stockPreparationProjectRemnantAcknowledgementRevoke', 'stockPreparationHandoffStatus', 'stockPreparationHandoffAdvance', 'stockPreparationOperatorProjectBoard', 'tableActionDryRun', 'tableActionDryRunJobGet', 'stockPreparationProjectTargetArchive', 'stockPreparationProjectTargetRestore', 'stockPreparationProjectFieldsGet', 'stockPreparationProjectFieldsUpdate', 'stockPreparationProjectOverviewRefresh', 'stockPreparationMembersCustomRoleProjectTargets', 'repairProjectSheetContractOptions', 'stockPreparationProjectPilotGet', 'stockPreparationProjectPilotEnable', 'stockPreparationRefreshDecisionContext', 'stockPreparationRefreshContinuationConfirm', 'stockPreparationRefreshChangePlanConfirm', 'stockPreparationRefreshChangeReviewComplete', 'stockPreparationProjectManualRowsGet', 'stockPreparationProjectManualRowsSet', 'stockPreparationProjectPullBatchGet', 'stockPreparationPullBatchSettingsGet', 'stockPreparationPullBatchSettingsSet', 'stockPreparationProjectPullBatchSettingsSet', 'stockPreparationProjectPullBatchInstall', 'stockPreparationProjectSheetRepair', 'stockPreparationProjectSheetRepairFillsReport', 'stockPreparationProjectSheetRepairRuns']) {
+  // The project material-change settings GET and POST both resolve the proven tenant (items 46–47).
+  // Execution confirmation (item 48) reuses the refresh decision context without adding a scope resolver.
+  assert.ok(scope.includes('stockPreparationRefreshExecutionConfirmation'), 'G9: the header enumerates the execution confirmation read')
+  // Item 49 also reuses the decision context. The 40th scope resolver is the shared membership
+  // recheck for the rules read, locked save, confirmation history and both deferred reads.
+  assert.ok(scope.includes('stockPreparationRefreshDeferredSummary'), 'G9: the header enumerates the deferred count')
+  assert.ok(scope.includes('recheckOperatorAccess'), 'G9: the header explains the additional resolver')
+  assert.ok(scope.includes('Items 30 and 31 call recheckOperatorAccess'), 'G9: the header describes change confirmation and review')
+  assert.ok(scope.includes('Items 25, 26 and 28 recheck the original'), 'G9: the header describes deferral and relationship access')
+  const routes = read('lib', 'http-routes.cjs').replace(/\r\n/g, '\n')
+  const assertRouteSteps = (name, steps, shared = '') => {
+    const start = routes.indexOf('async ' + name + '(req, res) {')
+    const end = routes.indexOf('\n    },', start)
+    assert.ok(start >= 0 && end > start && scope.includes(name), 'G9: bounded handler and header entry for ' + name)
+    const body = routes.slice(start, end) + shared
+    let offset = 0
+    for (const step of steps) {
+      const index = body.indexOf(step, offset)
+      assert.ok(index >= 0, 'G9: missing or out-of-order step in ' + name + ' — ' + step)
+      offset = index + step.length
+    }
+  }
+  assert.equal((routes.match(/await recheckOperatorAccess\(/g) || []).length, 5,
+    'G9: both settings handlers, the common refresh reader, change decisions and confirmation history recheck membership')
+  const decisionGuard = routes.slice(routes.indexOf('async function recheckChangeDecisionAccess('),
+    routes.indexOf('async function recheckDeferredAccess('))
+  assert.match(decisionGuard, /await recheckOperatorAccess\(req, \{ tenantId: ctx\.scope\.tenantId, actorId: ctx\.actorId, tier: STOCK_PREP_PULL \}\)/,
+    'G9: change decisions recheck the original tenant, actor and pull tier')
+  const decisionRoutes = routes.slice(routes.indexOf('async stockPreparationRefreshChangePlanConfirm('),
+    routes.indexOf('async stockPreparationRefreshExecutions('))
+  const keepRoute = routes.slice(routes.indexOf('async stockPreparationRefreshHoldKeep('),
+    routes.indexOf('async stockPreparationRefreshContinuationConfirm('))
+  assert.ok(keepRoute.includes("pinActiveRegistration: 'if_project_target'") &&
+    keepRoute.includes('selectedDispatchArchiveAvailable(bound) ? { ...bound, standaloneKeepArchive: true } : bound') &&
+    keepRoute.includes('keepHold(ctx, firstString(requestParams(req).holdId), input, () => recheckChangeDecisionAccess(req, ctx))'),
+    'G9: the keep route pins the registration, gates the batch proof and rechecks the original PULL actor')
+  for (const [suffix, call] of [
+    ['Confirm', 'confirm(ctx, input, () => recheckChangeDecisionAccess(req, ctx))'],
+    ['End', 'end(ctx, firstString(requestParams(req).id), input, () => recheckChangeDecisionAccess(req, ctx))'],
+  ]) {
+    const start = routes.indexOf('async stockPreparationRefreshContinuation' + suffix + '(')
+    const handler = routes.slice(start, routes.indexOf('\n    },', start))
+    assert.ok(start >= 0 && handler.includes("pinActiveRegistration: 'if_project_target'") && handler.includes(call),
+      'G9: the relationship action pins a registration and rechecks the original PULL actor: ' + suffix)
+  }
+  assert.equal((decisionRoutes.match(/pinActiveRegistration: 'if_project_target'/g) || []).length, 6,
+    'G9: confirmation, selected dispatch, reduction preflight and apply, selection check and review all pin the project registration')
+  assertRouteSteps('stockPreparationRefreshChangePlanPreflightReduction', [
+    'requireAccess(req, STOCK_PREP_PULL)',
+    'normalizeSelectedDispatchRequest(requestBody(req), true)',
+    "user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target'",
+    "if (typeof selectedDispatch?.preflightReduction !== 'function' || !ctx.registrationId)",
+    'assertSelectedDispatchSandbox(ctx.action)',
+    'return recheckChangeDecisionAccess(req, ctx)',
+    'await recheckAccess()',
+    'await selectedDispatch.preflightReduction(ctx, input, recheckAccess)',
+  ])
+  assertRouteSteps('stockPreparationRefreshChangePlanApplyReduction', [
+    'requireAccess(req, STOCK_PREP_PULL)',
+    'normalizeReductionApplyRequest(requestBody(req))',
+    "user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target'",
+    'if (!ctx.registrationId || !reductionApplyEnabled())',
+    'assertSelectedDispatchSandbox(ctx.action)',
+    'return recheckChangeDecisionAccess(req, ctx)',
+    'await recheckAccess()',
+    'await selectedDispatch.applyReduction(ctx, input, recheckAccess)',
+  ])
+  assertRouteSteps('stockPreparationRefreshChangePlanDispatchSelected', [
+    'requireAccess(req, STOCK_PREP_PULL)',
+    'await stockPreparationRefreshDecisionContext(req, {',
+    "user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target'",
+    "if (typeof selectedDispatch?.execute !== 'function' || !ctx.registrationId)",
+    'throw new HttpRouteError(501,',
+    'const recheckAccess = () => {',
+    'assertSelectedDispatchSandbox(ctx.action)',
+    'return recheckChangeDecisionAccess(req, ctx)',
+    'await recheckAccess()',
+    'await selectedDispatch.execute(ctx, input, recheckAccess)',
+  ])
+  for (const method of ['confirmChangePlan', 'inspectSelectedChangePlan', 'completeChangeReview']) {
+    assert.ok(decisionRoutes.includes(method + '(ctx, input, () => recheckChangeDecisionAccess(req, ctx))'),
+      'G9: every change decision uses the bound check: ' + method)
+  }
+  assert.equal((routes.match(/recheckRefreshRead\(req, ctx\)/g) || []).length, 7,
+    'G9: the shared refresh guard, deferred guard and five private page call sites')
+  for (const suffix of ['Holds', 'HoldEvidence', 'ContinuationGet', 'ChangePlanCurrent', 'Executions']) {
+    const name = 'stockPreparationRefresh' + suffix
+    const start = routes.indexOf('async ' + name + '(')
+    assert.ok(start >= 0 && scope.includes(name), 'G9: the header and handler enumerate ' + name)
+    const handler = routes.slice(start, routes.indexOf('\n    },', start))
+    assert.match(handler, /recheckRefreshRead\(req, ctx\)/, 'G9: late access check in ' + name)
+  }
+  const confirmationRead = routes.slice(routes.indexOf('async stockPreparationRefreshExecutionConfirmation('),
+    routes.indexOf('async stockPreparationRefreshExecutionRecover('))
+  assert.match(confirmationRead, /await ctx\.audit\.append\([\s\S]*await recheckOperatorAccess\([\s\S]*return sendOk\(/,
+    'G9: the confirmation read rechecks access between the audit and returning private fields')
+  assert.equal((routes.match(/recheckDeferredAccess\(req, ctx\)/g) || []).length, 4,
+    'G9: the shared recheck, both deferred reads and the selected dispatch offer')
+  assertRouteSteps('stockPreparationRefreshChangePlanCurrent', [
+    'await selectedDispatch.describe(ctx, page)',
+    'await recheckDeferredAccess(req, ctx)',
+    'const selectedDispatch = { holds: offer.holds',
+    'return sendOk(res, { ...page, materialRulesBinding: pinned, selectedDispatch })',
+  ])
+  // Registered snapshot projections share the tenant, registration and late read checks.
+  const snapshotRead = routes.slice(routes.indexOf('async function readRegisteredSnapshot('),
+    routes.indexOf('async function recheckDeferredAccess('))
+  const snapshotChecks = [
+    'requireAccess(req, STOCK_PREP_PULL)',
+    'const operator = await resolveOperatorValueScope({',
+    'requiredTier: STOCK_PREP_PULL',
+    'const archive = {',
+    'tenantId: operator.tenantId',
+    'snapshotBatchId, businessProjectId: input.projectId ?? undefined',
+    'const batch = await readDispatchHistoryBatch(archive)',
+    'await lockDecisionRegistration(trx, scope, registrationId)',
+    'await recheckChangeDecisionAccess(req, { scope, actorId })',
+    'await history.readWithin(trx, { ...scope, registrationId, actorId, snapshotBatchId, snapshotVersion })',
+    'await audit.appendWithin(trx, {',
+    'const hasHistory = protectedSpecReviews.length || appliedSpecChanges.length || appliedNameChanges.length',
+    '|| selectedDeferrals.length || standaloneDeferrals.length',
+    'if (changes || registeredTarget || hasHistory) {',
+    'await lockDecisionRegistration(trx, scope, registrationId)',
+    'await recheckChangeDecisionAccess(req, { scope, actorId })',
+    'return sendOk(res, result)',
+  ]
+  const dispatchChecks = [...snapshotChecks]
+  dispatchChecks.splice(dispatchChecks.indexOf('await audit.appendWithin(trx, {'), 0,
+    "const verifyTarget = view === 'dispatch' && Array.isArray(receipts) && receipts.length > 0",
+    "const retained = await trx.countRows('integration_stock_prep_selected_source', {",
+    'tenant_id: tenantId, project_no: projectNo, sheet_id: scope.sheetId, registration_id: registrationId,',
+    'source_batch_id: snapshotBatchId, source_version: snapshotVersion,',
+    'if (retained === 1) registeredTarget = { projectNo, sheetId: scope.sheetId, registrationId }',
+    'projectDispatchHistory(batch, receipts)')
+  assertRouteSteps('stockPreparationSnapshotDispatchHistory', ['return readRegisteredSnapshot(req, res)', ...dispatchChecks], snapshotRead)
+  const receivedChecks = [...snapshotChecks]
+  receivedChecks.splice(receivedChecks.indexOf('await audit.appendWithin(trx, {'), 0,
+    "const retained = await trx.countRows('integration_stock_prep_selected_source', {",
+    'tenant_id: tenantId, project_no: projectNo, sheet_id: scope.sheetId, registration_id: registrationId,',
+    'source_batch_id: snapshotBatchId, source_version: snapshotVersion,',
+    'if (retained !== 1)',
+    'projectReceivedSnapshot(batch, page)',
+    'await readAppliedSnapshotChangesWithin(trx, historyScope, batch, pageRows)',
+    'await readStandaloneSnapshotDeferralsWithin(trx, historyScope, batch, pageRows)',
+  )
+  assertRouteSteps('stockPreparationSnapshotReceivedLines', ["return readRegisteredSnapshot(req, res, 'received')", ...receivedChecks], snapshotRead)
+  const changesChecks = [...snapshotChecks]
+  changesChecks.splice(changesChecks.indexOf('await lockDecisionRegistration(trx, scope, registrationId)'), 0,
+    'const comparison = changes ? await readSnapshotChangeBase(archive, batch) : null')
+  changesChecks.splice(changesChecks.indexOf('await audit.appendWithin(trx, {'), 0,
+    'for (const source of [batch, comparison?.base].filter(Boolean))',
+    "const retained = await trx.countRows('integration_stock_prep_selected_source', {",
+    'source_batch_id: snapshotBatchId, source_version: snapshotVersion,',
+    'if (retained !== 1)',
+    'projectSnapshotChanges(batch, comparison.base, page)')
+  assertRouteSteps('stockPreparationSnapshotChanges', ["return readRegisteredSnapshot(req, res, 'changes')", ...changesChecks], snapshotRead)
+  assertRouteSteps('stockPreparationProjectSnapshotBatches', [
+    'requireAccess(req, STOCK_PREP_PULL)',
+    'const operator = await resolveOperatorValueScope({',
+    'requiredTier: STOCK_PREP_PULL',
+    'await activeRefreshRegistration(tenantId, projectNo, action)',
+    'await lockDecisionRegistration(trx, scope, registrationId)',
+    'await recheckChangeDecisionAccess(req, { scope, actorId })',
+    'await history.listWithin(trx, { ...scope, registrationId, actorId, page })',
+    'await audit.appendWithin(trx, {',
+    'await recheckChangeDecisionAccess(req, { scope, actorId })',
+    'return sendOk(res, result)',
+  ])
+  assert.equal(callSites, 42, 'G9: forty-two call sites — if this changes, the header list must too')
+  for (const marker of ['stockPreparationSheetCensusList', 'stockPreparationProjectSheetCensusGet', 'stockPreparationProjectRemnantAcknowledge', 'stockPreparationProjectRemnantAcknowledgementRevoke', 'stockPreparationHandoffStatus', 'stockPreparationHandoffAdvance', 'stockPreparationOperatorProjectBoard', 'tableActionDryRun', 'tableActionDryRunJobGet', 'stockPreparationProjectTargetArchive', 'stockPreparationProjectTargetRestore', 'stockPreparationProjectFieldsGet', 'stockPreparationProjectFieldsUpdate', 'stockPreparationProjectOverviewRefresh', 'stockPreparationMembersCustomRoleProjectTargets', 'repairProjectSheetContractOptions', 'stockPreparationProjectPilotGet', 'stockPreparationProjectPilotEnable', 'stockPreparationRefreshDecisionContext', 'stockPreparationRefreshContinuationConfirm', 'stockPreparationRefreshChangePlanConfirm', 'stockPreparationRefreshChangeReviewComplete', 'stockPreparationProjectManualRowsGet', 'stockPreparationProjectManualRowsSet', 'stockPreparationProjectMaterialChangeRulesGet', 'stockPreparationProjectMaterialChangeRulesSet', 'stockPreparationProjectPullBatchGet', 'stockPreparationPullBatchSettingsGet', 'stockPreparationPullBatchSettingsSet', 'stockPreparationProjectPullBatchSettingsSet', 'stockPreparationProjectPullBatchInstall', 'stockPreparationProjectSheetRepair', 'stockPreparationProjectSheetRepairFillsReport', 'stockPreparationProjectSheetRepairRuns']) {
     assert.ok(scope.includes(marker), `G9: the header enumerates ${marker}`)
   }
   // ...and the entry that went with the deleted call site is GONE from the header. Dropping a name
@@ -3442,8 +3614,41 @@ async function j5TheInertStatusPayloadCarriesEveryDeclaredKey() {
   )
 }
 
+function nativeFlowConfigurationIsStrictAndOptional() {
+  const config = chainConfig()
+  const original = parseStockPreparationHandoffConfig(config)
+  assert.equal(Object.hasOwn(original, 'entryFlow'), false)
+  assert.equal(Object.hasOwn(original, 'completionCc'), false)
+  const entryFlow = { templateId: '00000000-0000-4000-8000-000000000001', releaseOn: 'human_approved', nodeKey: 'review', formDataMapping: { summary: '{{batch.summary}}' } }
+  const completionCc = { templateId: '00000000-0000-4000-8000-000000000002', formDataMapping: { reference: '{{batch.url}}' } }
+  const parsed = parseStockPreparationHandoffConfig({
+    ...config,
+    [HANDOFF_CONFIG_KEY]: { ...config[HANDOFF_CONFIG_KEY], entryFlow, completionCc },
+  })
+  assert.deepEqual(parsed.entryFlow, entryFlow)
+  assert.deepEqual(parsed.completionCc, completionCc)
+  assert.ok(Object.isFrozen(parsed.entryFlow))
+  assert.ok(Object.isFrozen(parsed.entryFlow.formDataMapping))
+  for (const [field, value] of [
+    ['entryFlow', null],
+    ['entryFlow', { ...entryFlow, releaseOn: 'automatic' }],
+    ['entryFlow', { ...entryFlow, nodeKey: '' }],
+    ['entryFlow', { ...entryFlow, bypass: true }],
+    ['entryFlow', { ...entryFlow, formDataMapping: { summary: 1 } }],
+    ['entryFlow', { ...entryFlow, templateId: 'not-a-uuid' }],
+    ['completionCc', { ...completionCc, nodeKey: 'review' }],
+    ['completionCc', { ...completionCc, templateId: '' }],
+    ['completionCc', { ...completionCc, templateId: 'not-a-uuid' }],
+  ]) {
+    assert.throws(() => parseStockPreparationHandoffConfig({
+      ...config, [HANDOFF_CONFIG_KEY]: { ...config[HANDOFF_CONFIG_KEY], [field]: value },
+    }), { code: 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID' })
+  }
+}
+
 async function main() {
   const tests = [
+    ['native flow configuration stays optional and validates the closed shape', nativeFlowConfigurationIsStrictAndOptional],
     ['G1 absent config leaves every observable surface untouched', g1AbsentConfigLeavesEveryObservableSurfaceUntouched],
     ['G1 absent config refuses before touching the store', g1AbsentConfigRefusesBeforeTouchingTheStore],
     ['G2 a non-current handler (incl. platform admin) is refused', g2NonCurrentHandlerIsRefused],

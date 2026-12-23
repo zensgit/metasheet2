@@ -254,6 +254,8 @@ export interface AttendanceRequestOperationContextV1 {
 }
 
 export interface AttendanceRequestOperationAdapterV1<TState = unknown> {
+  /** Optional in-memory observer. The row's posture is known before fresh preparation can fail. */
+  observeFreshWritePosture?(posture: NonNullable<AttendanceRequestOperationContextV1['acceptedWritePosture']>): void
   /**
    * Read-only identity projection used by stable-ID preflight. It may read only
    * durable route identity (for example request org/subject), never mutable
@@ -379,6 +381,13 @@ export interface AttendanceRequestOperationBoundaryV1 {
 export interface AttendanceRequestOperationBoundaryDepsV1 {
   acquireConnection(): Promise<AttendanceRequestOperationBoundaryConnectionV1>
   adapters: AttendanceRequestOperationAdaptersV1
+  /**
+   * Attendance org isolation AOI-0 (shadow v2), optional: called synchronously at the start of every
+   * transaction attempt of `execute` (see `AttendanceResultOperationAttemptObserverV1`), so the
+   * plugin's shadow recorder can forget what an earlier attempt observed even when a later attempt
+   * fails before its body. The plugin passes it only in shadow mode; absent, nothing is called.
+   */
+  onTransactionAttemptStart?: () => void
 }
 
 /** Truthful source_ref values for each request_create route family. */
@@ -677,6 +686,14 @@ export function createAttendanceRequestOperationBoundaryV1(
       fail('W4C3B_REQUEST_ADAPTERS_INVALID', 500)
     }
   }
+  if (deps.onTransactionAttemptStart !== undefined && typeof deps.onTransactionAttemptStart !== 'function') {
+    fail('W4C3B_REQUEST_ADAPTERS_INVALID', 500)
+  }
+  // AOI-0 shadow v2: the runner's attempt observer exists only when the plugin handed over the hook
+  // (shadow mode); otherwise `undefined`, and the runner calls nothing.
+  const attemptObserver = typeof deps.onTransactionAttemptStart === 'function'
+    ? Object.freeze({ onAttemptStart: deps.onTransactionAttemptStart })
+    : undefined
 
   return {
     async execute(rawInput) {
@@ -685,7 +702,7 @@ export function createAttendanceRequestOperationBoundaryV1(
       let discard: Error | undefined
       try {
         const result = await runAttendanceResultOperationTransactionV1(connection.client, async (trx) =>
-          runRequestOperationProtocolV1(trx, deps.adapters, input))
+          runRequestOperationProtocolV1(trx, deps.adapters, input), undefined, attemptObserver)
         // Unreachable by construction: without `mode.externalTransaction` the protocol THROWS the
         // adapter's own HTTP error on a business refusal rather than returning one, which is what
         // keeps this entry's observable behaviour byte-identical to what shipped. Asserted anyway,
@@ -814,9 +831,14 @@ async function runRequestOperationProtocolV1(
             external: mode?.externalTransaction === true,
           })
 
-          const prepareTimezone = () => adapter.prepareFreshTimezoneContext?.(
-            shapedTrx,identityPrepared,input.routeInput,operation,
-          )
+          const prepareTimezone = (posture: NonNullable<AttendanceRequestOperationContextV1['acceptedWritePosture']>) => {
+            try {
+              adapter.observeFreshWritePosture?.(posture)
+            } catch {
+              // Observation cannot refuse a business operation.
+            }
+            return adapter.prepareFreshTimezoneContext?.(shapedTrx,identityPrepared,input.routeInput,operation)
+          }
 
           let canonicalOrg = true
           try {
@@ -848,7 +870,7 @@ async function runRequestOperationProtocolV1(
           if (!canonicalOrg) {
             if (input.operationId !== null) fail('W4C3B_REQUEST_ORG_OUTSIDE_W4_DOMAIN')
             const verifyScheduleSource = await takeTripPrefix()
-            const verifyTimezone = await prepareTimezone()
+            const verifyTimezone = await prepareTimezone('legacy_projection_only')
             const legacyPrepared = await adapter.prepare(shapedTrx,input.routeInput,operation)
             const result = await adapter.execute(shapedTrx, legacyPrepared, Object.freeze({
               ...operation,
@@ -877,7 +899,7 @@ async function runRequestOperationProtocolV1(
             }
             if (posture.writePosture === 'legacy_projection_only') {
               const verifyScheduleSource = await takeTripPrefix()
-              const verifyTimezone = await prepareTimezone()
+              const verifyTimezone = await prepareTimezone('legacy_projection_only')
               const legacyPrepared = await adapter.prepare(shapedTrx,input.routeInput,operation)
               const result = await adapter.execute(shapedTrx, legacyPrepared, Object.freeze({
                 ...operation,
@@ -918,7 +940,7 @@ async function runRequestOperationProtocolV1(
           }
 
           const verifyScheduleSource = await takeTripPrefix()
-          const verifyTimezone = await prepareTimezone()
+          const verifyTimezone = await prepareTimezone(preflight.org.acceptedWritePosture)
           const prepared = await adapter.prepare(shapedTrx,input.routeInput,operation)
           if (input.operationId !== null && !preparedIdentityCongruent(identityPrepared, prepared)) {
             fail('W4C3B_REQUEST_IDENTITY_CHANGED', 409)

@@ -81,7 +81,7 @@ async function openHarness(page: Page): Promise<Interception> {
 
   // ONE handler for the whole API surface: Playwright resolves overlapping routes by registration
   // order, and a single dispatcher keeps the delayed detail response from being shadowed.
-  await page.route('**/api/**', async (route) => {
+  await page.route(/^https?:\/\/[^\/]+\/api\//, async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
 

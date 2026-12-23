@@ -1,0 +1,2 @@
+const a = req.headers['X-Tenant-Id']
+const b = req.get('X-TENANT-ID')

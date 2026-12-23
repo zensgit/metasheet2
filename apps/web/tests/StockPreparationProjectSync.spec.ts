@@ -75,7 +75,7 @@ function plan(overrides: Record<string, unknown> = {}): Record<string, unknown> 
     canApply: true,
     dryRunToken: 'tok_abc',
     counts: { add: 3, update: 2, skip: 7, inactive: 1, manual_confirm: 0 },
-    // Planted: the real route returns a large `evidence` object; nothing from it may be carried.
+    // Only the two reported row counts may leave the dry-run evidence.
     evidence: { plan: { note: PLANTED_DRAWING }, source: PLANTED_SECRET },
     projectName: PLANTED_NAME,
     ...overrides,
@@ -123,6 +123,29 @@ function assertValuesFree(report: StockPreparationProjectSyncReport): void {
 }
 
 describe('項目接入 — the four-step import run', () => {
+  it.each([undefined, null, '4', -1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])('does not report an invalid or missing pull count as zero (%s)', async (value) => {
+    const api = makeApi({
+      dryRun: vi.fn().mockResolvedValue(plan({ counts: { add: value }, evidence: {
+        expansion: { rowsExpanded: value }, plan: { existingRows: value, note: PLANTED_DRAWING },
+      } })),
+      apply: vi.fn().mockResolvedValue(applied({ apply: { counts: { created: value, updated: 1 } } })),
+    })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    const preview = stepOf(report, 'dry-run').detail
+    for (const key of ['add', 'existingRows', 'rowsExpanded']) expect(preview).not.toHaveProperty(key)
+    expect(stepOf(report, 'apply').detail).not.toHaveProperty('created')
+    expect(JSON.stringify(report.steps)).not.toContain(PLANTED_DRAWING)
+  })
+
+  it('does not report the unread target or an empty planner placeholder when the source project is missing', () => {
+    const step = classifyPlanStep(1, { status: 'not_found', counts: { add: 0 }, evidence: {
+      expansion: { rowsExpanded: 0, status: 'not_found' }, plan: { existingRows: 0 },
+    } })
+    expect(step.detail.rowsExpanded).toBe(0)
+    expect(step.detail).not.toHaveProperty('existingRows')
+    expect(step.detail).not.toHaveProperty('add')
+  })
+
   it('the happy path plans, skips the confirm step, writes, and archives', async () => {
     const api = makeApi()
     const report = await runStockPreparationProjectSync(api, PROJECT_NO)
@@ -540,6 +563,30 @@ describe('項目接入 — the four-step import run', () => {
     assertValuesFree(report)
   })
 
+  it('recognizes only a pre-write 409 reduction refusal on the apply wire and keeps the report values-free', async () => {
+    const code = 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED'
+    const reason = 'reduction_requires_review'
+    wireFetch.mockReset().mockResolvedValueOnce(new Response(JSON.stringify({
+      ok: false, error: { code, message: PLANTED_SECRET, details: { reason, partial: false, extra: PLANTED_SECRET } },
+    }), { status: 409 }))
+    const api = makeApi({ apply: createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' }).apply })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    expect(wireFetch).toHaveBeenCalledTimes(1)
+    expect(wireFetch.mock.calls[0][0]).toBe('/api/integration/table-actions/plm.stock-preparation.pull-bom.v1/apply?tenantId=syn-tenant')
+    expect(stepOf(report, 'apply')).toMatchObject({
+      status: 'fail', reason: 'WRITE_REDUCTION_REVIEW_REQUIRED', detail: { status: 409, code, reason, partial: 0 },
+    })
+    expect(report.verdict).toBe('blocked')
+    expect(report.imported).toBe(false)
+    expect(api.archive).not.toHaveBeenCalled()
+    assertValuesFree(report)
+    const context = { status: 409, detailReason: reason, partial: false }
+    expect(classifyRefreshApplyFailure(code, { ...context, status: 503 })).toBeNull()
+    expect(classifyRefreshApplyFailure(code, { ...context, partial: true })).toBeNull()
+    expect(classifyRefreshApplyFailure(code, { ...context, partial: null })).toBeNull()
+    expect(classifyRefreshApplyFailure('OTHER_ERROR', context)).toBeNull()
+  })
+
   it('9b: on the wire, ExternalSystemNotFoundError (a class-name code the clamp drops) lands on the source-not-found reason', async () => {
     wireFetch.mockReset()
     wireFetch.mockImplementation(async () => new Response(JSON.stringify({
@@ -855,6 +902,37 @@ describe('項目接入 — the four-step import run', () => {
     expect(stepOf(report, 'archive')).toMatchObject({ status: 'ok', reason: 'BATCH_ALREADY_ARCHIVED' })
   })
 
+  it.each([
+    { status: 'created', persisted: true, reason: 'BATCH_ARCHIVED' },
+    { status: 'skipped_existing', persisted: false, reason: 'BATCH_ALREADY_ARCHIVED' },
+  ])('reports confirmed registered intake after $status', async ({ status, persisted, reason }) => {
+    const api = makeApi({ archive: vi.fn().mockResolvedValue(archived({ status, persisted, registeredIntakeAvailable: true })) })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'ok', reason })
+    expect(report.registeredIntakeAvailable).toBe(true)
+    expect(report).not.toHaveProperty('receivedArchive')
+  })
+
+  it.each([
+    ['generic archive success', archived()],
+    ['missing archive result', null],
+    ['malformed archive result', 'created'],
+    ['nonboolean availability', archived({ registeredIntakeAvailable: 'true' })],
+    ['false availability', archived({ registeredIntakeAvailable: false })],
+    ['missing persistence result', archived({ persisted: undefined, registeredIntakeAvailable: true })],
+    ['nonboolean persistence result', archived({ persisted: 'true', registeredIntakeAvailable: true })],
+    ['missing status', archived({ status: undefined, registeredIntakeAvailable: true })],
+    ['contradictory created status', archived({ persisted: false, registeredIntakeAvailable: true })],
+    ['contradictory existing status', archived({ status: 'skipped_existing', registeredIntakeAvailable: true })],
+  ])('omits registered intake availability for %s', async (_name, archiveResponse) => {
+    const api = makeApi({ archive: vi.fn().mockResolvedValue(archiveResponse) })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+
+    expect(report).not.toHaveProperty('registeredIntakeAvailable')
+    expect(report).not.toHaveProperty('receivedArchive')
+  })
+
   it('a failed write blocks the archive and reports 数据没有变化', async () => {
     const api = makeApi({
       apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/apply', { code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' })),
@@ -978,7 +1056,7 @@ describe('R67 ④ — the dry run is enqueued and polled', () => {
   }
   const running = (elapsedMs: number) => envelope({ jobId: JOB_ID, status: 'running', startedAt: '2026-10-19T00:00:00.000Z', finishedAt: null, elapsedMs })
   const succeeded = (result: unknown) => envelope({ jobId: JOB_ID, status: 'succeeded', startedAt: '2026-10-19T00:00:00.000Z', finishedAt: '2026-10-19T00:01:30.000Z', elapsedMs: 90_000, result })
-  const failed = (httpStatus: number, code: string) => envelope({ jobId: JOB_ID, status: 'failed', startedAt: '2026-10-19T00:00:00.000Z', finishedAt: '2026-10-19T00:00:05.000Z', elapsedMs: 5_000, error: { httpStatus, code, message: 'refused' } })
+  const failed = (httpStatus: number, code: string, details: Record<string, unknown> = {}) => envelope({ jobId: JOB_ID, status: 'failed', startedAt: '2026-10-19T00:00:00.000Z', finishedAt: '2026-10-19T00:00:05.000Z', elapsedMs: 5_000, error: { httpStatus, code, message: 'refused', details } })
 
   /** `enqueues` answer the successive POSTs, `polls` the successive GETs; every call is logged. */
   function wire({ enqueues = [], polls = [], sync = [] }: { enqueues?: Response[]; polls?: Response[]; sync?: Response[] }) {
@@ -1033,6 +1111,22 @@ describe('R67 ④ — the dry run is enqueued and polled', () => {
     const report = await runStockPreparationProjectSync(api, PROJECT_NO, undefined, { dryRun: { wait: instant } })
     expect(stepOf(report, 'dry-run')).toMatchObject({ status: 'fail', reason: 'PLAN_READ_FAILED_FOREIGN_PROJECT', detail: { status: 409, code: 'TARGET_SHEET_FOREIGN_PROJECT' } })
     expect(report.steps.map((step) => step.id)).toEqual(['dry-run'])
+  })
+
+  it.each([
+    ['STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED', 'protected_spec_change', 'PLAN_PROTECTED_SPEC_CHANGE', '已标记完成'],
+    ['STOCK_PREP_CHANGE_PLAN_STALE', 'protected_spec_unverified', 'PLAN_PROTECTED_SPEC_UNVERIFIED', '暂时无法核实'],
+  ] as const)('stops after a protected preview refusal with %s / %s', async (code, detailReason, reason, explanation) => {
+    const calls = wire({ enqueues: [running(0)], polls: [failed(409, code, { reason: detailReason, partial: false })] })
+    const report = await runStockPreparationProjectSync(createStockPreparationProjectSyncApi({}), PROJECT_NO, undefined, { dryRun: { wait: instant } })
+    expect(report).toMatchObject({ verdict: 'blocked', imported: false, failedStepId: 'dry-run', steps: [{
+      id: 'dry-run', status: 'fail', reason, detail: { status: 409, code, reason: detailReason },
+    }] })
+    expect(calls.map(call => call.method)).toEqual(['POST', 'GET'])
+    expect(STOCK_PREP_SYNC_REASON_PLAIN[reason].zh).toContain(explanation)
+    expect(STOCK_PREP_SYNC_REASON_PLAIN[reason].zhNext).toContain('备料负责人')
+    expect(classifyPlanReadFailureReason(500, code, { detailReason })).toBe('PLAN_READ_FAILED')
+    expect(classifyPlanReadFailureReason(409, code, { detailReason: 'other' })).toBe('PLAN_READ_FAILED_UNKNOWN')
   })
 
   it('D-03: aborting stops the poll — no further GET after the signal fires', async () => {
@@ -1134,6 +1228,84 @@ describe('R67 ④ — the dry run is enqueued and polled', () => {
     const posts = calls.filter((call) => call.method === 'POST')
     expect(posts.map((call) => call.body?.includeMissingComponents)).toEqual([true, undefined])
     expect(new URL(calls.find((call) => call.method === 'GET')!.url, 'http://x').searchParams.get('includeMissingComponents')).toBe('false')
+  })
+})
+
+describe('latest quantity review read', () => {
+  const sheet = 'syn-sheet-a'
+  const registration = 'syn-target-a'
+  const scope = { tenantId: 'syn-tenant', workspaceId: 'syn-workspace' }
+  const binding = {
+    projectNo: PROJECT_NO, targetId: registration, sheetId: sheet, version: 3, status: 'active', may: { set: false },
+    rules: { active: { preset: 'std', name: '标准设备', overrides: {} }, saved: [] },
+  }
+  const review = {
+    snapshotLineId: 'syn-source-line', componentCode: 'SYN-PART', model: 'M1',
+    receivedQuantity: 4, comparisonQuantity: 6, designUnit: '件',
+  }
+  const registeredTarget = { projectNo: PROJECT_NO, sheetId: sheet, registrationId: registration }
+  const page = { registeredTarget, rows: [review] }
+  const independentDemand = { snapshotVersion: 8, model: 'M4', quantity: 7 }
+  const twoGroupReview = { ...review, comparisonQuantity: 7, independentDemand }
+
+  function responses(...data: unknown[]) {
+    wireFetch.mockReset()
+    for (const value of data) wireFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: value }), { status: 200 }))
+    return createStockPreparationProjectSyncApi(scope)
+  }
+
+  it('pins the latest quantity review to two independent reads of the same active registration and version', async () => {
+    const api = responses(binding, page, binding)
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toEqual([review])
+    const path = `/api/integration/stock-preparation/projects/${PROJECT_NO}`
+    expect(wireFetch.mock.calls.map(([url, init]) => [url, init.method ?? 'GET', init.cache, init.body])).toEqual([
+      [`${path}/target/material-change-rules?tenantId=syn-tenant`, 'GET', 'no-store', undefined],
+      [`${path}/refresh/change-plans/current?tenantId=syn-tenant&quantityReview=latest`, 'GET', 'no-store', undefined],
+      [`${path}/target/material-change-rules?tenantId=syn-tenant`, 'GET', 'no-store', undefined],
+    ])
+  })
+
+  it.each([
+    { ...page, registeredTarget: { ...registeredTarget, registrationId: 'other-registration' } },
+    { ...page, rows: [{ ...review, unexpected: 'do not display' }] },
+  ])('withholds a latest quantity review with a different registration or malformed rows', async (invalidPage) => {
+    const api = responses(binding, invalidPage)
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toBeNull()
+    expect(wireFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the independently verified demand separately from the original group', async () => {
+    const api = responses(binding, { ...page, rows: [twoGroupReview] }, binding)
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toEqual([twoGroupReview])
+    expect(wireFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([
+    [review, twoGroupReview],
+    [{ ...twoGroupReview, independentDemand: { ...independentDemand, quantity: 14 } }],
+    [{ ...twoGroupReview, independentDemand: { ...independentDemand, model: review.model } }],
+    [{ ...twoGroupReview, independentDemand: { ...independentDemand, snapshotVersion: 1 } }],
+    [{ ...twoGroupReview, independentDemand: { ...independentDemand, hidden: 'unused' } }],
+  ].map(rows => ({ rows })))('withholds an ambiguous independent demand or non-exact read shape', async ({ rows }) => {
+    const api = responses(binding, { ...page, rows })
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toBeNull()
+    expect(wireFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { ...binding, version: 4 },
+    { ...binding, status: 'archived' },
+    { ...binding, targetId: 'other-registration' },
+  ])('withholds a latest quantity review when the final registration verification changes', async (changedBinding) => {
+    const api = responses(binding, page, changedBinding)
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toBeNull()
+    expect(wireFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('treats the latest quantity review as empty only after a verified empty response', async () => {
+    const api = responses(binding, { rows: [] }, binding)
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toEqual([])
+    expect(wireFetch).toHaveBeenCalledTimes(3)
   })
 })
 
@@ -1344,6 +1516,34 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
 // ---------------------------------------------------------------------------------------------------
 describe('PR-8 review fix B1 — the version-fence stop (STOCK_PREP_CHANGE_PLAN_STALE) at the apply', () => {
   const stop = (detailPartial: boolean | undefined, detailReason: string) => new StockPreparationProjectSyncCallError(409, '/apply', { code: 'STOCK_PREP_CHANGE_PLAN_STALE', detailReason, detailPartial })
+
+  it.each([
+    { code: 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED', partial: false, verdict: 'blocked', archiveReason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' },
+    { code: 'STOCK_PREP_CHANGE_PLAN_STALE', partial: false, verdict: 'blocked', archiveReason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' },
+    { code: 'STOCK_PREP_CHANGE_PLAN_STALE', partial: true, verdict: 'interrupted', archiveReason: 'BATCH_ARCHIVE_WRITE_INCOMPLETE' },
+    { code: 'STOCK_PREP_CHANGE_PLAN_STALE', partial: undefined, verdict: 'interrupted', archiveReason: 'BATCH_ARCHIVE_WRITE_INCOMPLETE' },
+  ])('protects the original spec for $code with partial=$partial', async ({ code, partial, verdict, archiveReason }) => {
+    const detailReason = 'protected_spec_change'
+    wireFetch.mockReset().mockResolvedValueOnce(new Response(JSON.stringify({
+      ok: false, error: { code, message: PLANTED_SECRET, details: { reason: detailReason, partial } },
+    }), { status: 409 }))
+    const api = makeApi({ apply: createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' }).apply })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    const apply = stepOf(report, 'apply')
+    expect(apply).toMatchObject({ status: 'fail', reason: 'WRITE_PROTECTED_SPEC_CHANGE', detail: { code, reason: detailReason } })
+    expect(apply.detail.partial).toBe(partial === undefined ? undefined : Number(partial))
+    expect(report.verdict).toBe(verdict)
+    expect(report.imported).toBe(false)
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip', reason: archiveReason })
+    expect(api.archive).not.toHaveBeenCalled()
+    expect(wireFetch).toHaveBeenCalledTimes(1)
+    const copy = STOCK_PREP_SYNC_REASON_PLAIN[apply.reason]
+    expect(copy.zh).toContain('原规格保留在原行')
+    expect(copy.zhNext).toContain('可继续核对或暂缓')
+    expect(`${copy.zh}${copy.zhNext}`).not.toMatch(/这批已经保存|没有写入|没有变化|直接下发/)
+    expect(stockPrepErrorPlain(code, detailReason).zh).toContain('原规格保留在原行')
+    assertValuesFree(report)
+  })
 
   it('WL-12: partial true ⇒ rows may have landed (verdict interrupted, archive incomplete); partial false ⇒ the neutral preview-again reason', async () => {
     const some = await runStockPreparationProjectSync(makeApi({ apply: vi.fn().mockRejectedValue(stop(true, 'machine_columns_moved')) }), PROJECT_NO)

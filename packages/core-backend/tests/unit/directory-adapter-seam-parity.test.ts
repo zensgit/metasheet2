@@ -100,6 +100,7 @@ function installMocks(row: ReturnType<typeof integrationRow>) {
   pgMocks.query.mockReset().mockImplementation(async (sql: unknown) => {
     const text = String(sql)
     if (text.includes('INSERT INTO directory_sync_runs')) return { rows: [runRow()] }
+    if (text.includes("config->'connectionDisabled' = 'true'::jsonb AS disabled")) return { rows: [{ disabled: false }] }
     if (text.includes('FROM directory_integrations')) return { rows: [row] }
     if (text.includes('FROM directory_sync_runs') && text.includes("status = 'running'")) return { rows: [] }
     if (text.includes('FROM directory_sync_runs')) return { rows: [runRow({ status: 'completed' })] }
@@ -110,6 +111,7 @@ function installMocks(row: ReturnType<typeof integrationRow>) {
       query: async (sql: unknown, params?: unknown[]) => {
         const text = String(sql)
         txCalls.push({ text, params })
+        if (text.includes("config->'connectionDisabled' = 'true'::jsonb AS disabled")) return { rows: [{ disabled: false }] }
         if (text.includes("SET status = 'completed'")) return { rows: [{ id: RUN_ID }] }
         return { rows: [] }
       },

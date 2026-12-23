@@ -1,6 +1,44 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, h, nextTick, reactive, type App, type Component } from 'vue'
+import * as directory from '../src/approvals/directoryResolve'
+import * as approvalApi from '../src/approvals/api'
+import { buildSimpleWorkflow, newSimpleWorkflow, SIMPLE_WORKFLOW_POLICY } from '../src/approvals/simpleWorkflow'
+import { useLocale } from '../src/composables/useLocale'
+import { MultitableApiClient, multitableClient } from '../src/multitable/api/client'
+import type { BatchPushContext as BatchContext, BatchPushForm, BatchPushPlan, BatchWorkflowDryRun } from '../src/multitable/api/batch-push'
+
+vi.mock('../src/approvals/permissions', async () => {
+  const { ref } = await import('vue')
+  return { useApprovalPermissions: () => ({ canManageTemplates: ref(true) }) }
+})
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRoute: () => ({ params: { id: 'identity-template' }, query: {} }),
+  onBeforeRouteLeave: vi.fn(),
+  onBeforeRouteUpdate: vi.fn(),
+}))
+const rehearsalDialog = vi.hoisted(() => ({ props: null as null | {
+  loadTemplate: (id: string) => Promise<unknown>
+  previewBatch: (form: BatchPushForm) => Promise<unknown>
+} }))
+vi.mock('../src/multitable/components/MetaRecordApprovalSubmitDialog.vue', () => ({
+  default: defineComponent({
+    props: ['loadTemplate', 'previewBatch'],
+    setup(props, { slots }) {
+      rehearsalDialog.props = props as unknown as NonNullable<typeof rehearsalDialog.props>
+      return () => h('div', slots['preview-summary']?.())
+    },
+  }),
+}))
+import BatchPushContext from '../src/views/approval/BatchPushContext.vue'
+import BatchResultEditor from '../src/views/approval/BatchResultEditor.vue'
+import SimpleWorkflowView from '../src/views/approval/SimpleWorkflowView.vue'
+import MetaBatchPush from '../src/multitable/components/MetaBatchPush.vue'
+import MetaBatchWorkflowDryRun from '../src/multitable/components/MetaBatchWorkflowDryRun.vue'
+import MetaWorkflowLinks from '../src/multitable/components/MetaWorkflowLinks.vue'
+import * as workflowLinks from '../src/multitable/api/batch-workflow-links'
 
 /**
  * member-display-identity (2026-08-19; REBUILT 2026-08-19 into a genuine PATTERN census) — this
@@ -41,7 +79,7 @@ import { describe, expect, it } from 'vitest'
  * viewer-facing identity display is required to route through, paired with an AST-level (not
  * text-grep) ban on any OTHER viewer-facing consumption of a member/role/dept id. Until that
  * lands, this file's green is scoped to "no untriaged hit among six known lexical shapes across three
- * trees" — never "no raw id reaches the DOM anywhere".
+ * trees and the explicitly scanned batch components" — never "no raw id reaches the DOM anywhere".
  *
  * TWO TIERS now coexist, and (feedback_source_text_assertions_are_not_behaviour.md) neither one is
  * a substitute for the other:
@@ -75,10 +113,9 @@ import { describe, expect, it } from 'vitest'
  * silently pre-authorizing whatever gets written in its place. And the scan itself is checked
  * non-empty against known basenames, so a typo'd scan root cannot pass by finding nothing.
  *
- * NOT duplicated here: mounted DOM assertions that a raw id never actually reaches rendered output
- * (that lives in each site's own `*.spec.ts`, referenced by TIER A's `coverage` pointer) — this
- * file's own assertions are text-search PRESENCE/ABSENCE checks, the same tier the backend FAIL-0
- * guard operates at. Never mistake this tier for the other.
+ * The census assertions are source-text checks. The mounted generic-batch tests at the end of
+ * this file cover the helper-call paths that the lexical census cannot see. Other mounted
+ * identity assertions live in each site's own spec, referenced by TIER A's coverage pointer.
  */
 
 const repoRoot = join(__dirname, '..')
@@ -101,6 +138,65 @@ interface RegressionGuard {
 }
 
 const REGRESSION_GUARDS: RegressionGuard[] = [
+  {
+    site: 'MetaBatchConfigProposal.vue — static recipient review before activation',
+    coverage: ['src/multitable/components/MetaBatchConfigProposal.vue', 'multitable-batch-config-reuse.spec.ts', 'asks the directory again after a delayed 401 and 403, and ignores a blank name'],
+    sourceChecks: [],
+  },
+  {
+    site: 'BatchPushContext.vue — source person and audit fields',
+    coverage: ['src/views/approval/BatchPushContext.vue', 'approval-member-identity-coverage-enumeration.spec.ts', 'batch source person and audit fields show directory names or unknown-user labels without stored member IDs'],
+    sourceChecks: [{
+      file: 'src/views/approval/BatchPushContext.vue',
+      mustContain: ['formatUserFieldValue(value, getResolvedUserName', 'ensureUserNamesResolved', "['person', 'user', 'createdBy', 'modifiedBy']"],
+    }],
+  },
+  {
+    site: 'BatchResultEditor.vue — source-derived record and failure labels',
+    coverage: ['src/views/approval/BatchResultEditor.vue', 'approval-member-identity-coverage-enumeration.spec.ts', 'result row labels and failure labels do not display a scalar person ID from the first source field'],
+    sourceChecks: [],
+  },
+  {
+    site: 'MetaBatchPush.vue — person group headings, batch owners and source cells',
+    coverage: ['src/multitable/components/MetaBatchPush.vue', 'approval-member-identity-coverage-enumeration.spec.ts', 'batch push group headings, owner summaries and source cells resolve names with values-free missing-name fallbacks'],
+    sourceChecks: [{
+      file: 'src/multitable/components/MetaBatchPush.vue',
+      mustContain: ['formatUserFieldValue(value, getResolvedUserName', 'ensureUserNamesResolved', "valueText(group.ownerIds, 'person')", ':format-value="valueText"'],
+    }, {
+      file: 'src/multitable/components/MetaBatchPushRecords.vue',
+      mustContain: ['reviewCellText(record, field, props.formatValue)'],
+      mustNotContain: ['record.label', '{{ record.data'],
+    }],
+  },
+  {
+    site: 'MetaWorkflowLinks.vue — fixed people for original sheet entry',
+    coverage: ['src/multitable/components/MetaWorkflowLinks.vue', 'approval-member-identity-coverage-enumeration.spec.ts', 'sheet links use directory names and suppress unresolved handler identifiers'],
+    sourceChecks: [{
+      file: 'src/multitable/components/MetaWorkflowLinks.vue',
+      mustContain: ['getResolvedUserName(post.userId)', 'ensureUserNamesResolved(steps.flatMap(step => step.users))'],
+    }],
+  },
+  {
+    site: 'MetaBatchWorkflowDryRun.vue — rehearsal person groups',
+    coverage: ['src/multitable/components/MetaBatchWorkflowDryRun.vue', 'approval-member-identity-coverage-enumeration.spec.ts', 'rehearsal person groups show resolved names and a fixed fallback for unresolved members'],
+    sourceChecks: [{
+      file: 'src/multitable/components/MetaBatchWorkflowDryRun.vue',
+      mustContain: ["getResolvedUserName(String(value)) || tr('已选人员（姓名待核对）', 'Selected person (name unavailable)')", 'ensureUserNamesResolved'],
+    }],
+  },
+  {
+    site: 'SimpleWorkflowView.vue / SimpleWorkflowPeoplePicker.vue — saved recipients and preview names',
+    coverage: ['src/views/approval/SimpleWorkflowView.vue', 'approval-member-identity-coverage-enumeration.spec.ts', 'simple workflow pickers and preview use directory names or selected-person placeholders for saved members'],
+    sourceChecks: [
+      { file: 'src/views/approval/SimpleWorkflowView.vue', mustContain: ["people.value[id] || '已选人员'", '@labels="rememberPeople"'] },
+      { file: 'src/approvals/components/SimpleWorkflowPeoplePicker.vue', mustContain: ['getResolvedUserName(id) || `已选人员 ${index + 1}（待核对）`', 'ensureUserNamesResolved(ids)'] },
+    ],
+  },
+  {
+    site: 'StockPrepFlowContext.vue — original material person fields',
+    coverage: ['src/views/approval/StockPrepFlowContext.vue', 'stock-prep-flow-context.spec.ts', 'resolves person fields through the directory and never displays unresolved member IDs'],
+    sourceChecks: [{ file: 'src/views/approval/StockPrepFlowContext.vue', mustContain: ['formatUserFieldValue(value, getResolvedUserName', 'ensureUserNamesResolved'] }],
+  },
   {
     site: 'ApprovalDetailView.vue — 当前处理人 (assignmentDisplayLabel)',
     coverage: ['src/views/approval/ApprovalDetailView.vue', 'approval-e2e-lifecycle.spec.ts', 'resolves to a real name via the directory resolver when metadata.assigneeName is absent'],
@@ -264,6 +360,42 @@ const REGRESSION_GUARDS: RegressionGuard[] = [
 // follow-up note for the disposition of every hit this root produces (ALLOWLIST group below).
 const SCAN_ROOTS = ['src/approvals', 'src/views/approval', 'src/shared/comments']
 
+// These approval participants live outside the three recursive roots. Include their entire
+// source in the same six-pattern census. The global source sweep still rejects other unreviewed
+// resolver consumers, including new siblings in src/multitable/components.
+const ADDITIONAL_SCAN_FILES = [
+  {
+    file: 'src/multitable/components/MetaWorkflowLinks.vue',
+    reason: 'Fixed handlers in the sheet workflow settings use directory names or numbered placeholders.',
+    marker: 'getResolvedUserName',
+  },
+  {
+    file: 'src/multitable/components/MetaBatchPush.vue',
+    reason: 'Batch grouping, owner summaries and source cells use formatUserFieldValue with the approval user directory resolver.',
+    marker: 'getResolvedUserName',
+  },
+  {
+    file: 'src/multitable/components/MetaBatchPushRecords.vue',
+    reason: 'The record details of a batch group show source cells only through the formatter MetaBatchPush passes in.',
+    marker: 'formatValue',
+  },
+  {
+    file: 'src/multitable/components/MetaBatchWorkflowDryRun.vue',
+    reason: 'Rehearsal person-group values use getResolvedUserName and a fixed missing-name label.',
+    marker: 'getResolvedUserName',
+  },
+  {
+    file: 'src/multitable/components/MetaBatchConfigProposal.vue',
+    reason: 'Imported configuration review displays resolved static recipients, blocks missing names, and explains dynamic recipient rules.',
+    marker: 'reviewWorkflowRecipients',
+  },
+  {
+    file: 'src/multitable/utils/batch-config-reuse.ts',
+    reason: 'Recipient extraction returns static ids for authorized lookup and values-free explanations for dynamic recipients; mounted proposal tests cover its rendering consumer.',
+    marker: 'reviewWorkflowRecipients',
+  },
+]
+
 /** Recursively lists every non-test .ts/.vue file under `dir` (repo-relative), sorted. */
 function listSourceFiles(dir: string): string[] {
   const abs = join(repoRoot, dir)
@@ -282,7 +414,7 @@ function listSourceFiles(dir: string): string[] {
   return out.sort()
 }
 
-const SCANNED_FILES = SCAN_ROOTS.flatMap((d) => listSourceFiles(d))
+const SCANNED_FILES = [...SCAN_ROOTS.flatMap((d) => listSourceFiles(d)), ...ADDITIONAL_SCAN_FILES.map(entry => entry.file)]
 
 interface PatternDef {
   id: string
@@ -344,6 +476,68 @@ function group(disposition: AllowlistEntry['disposition'], reason: string, entri
 }
 
 const ALLOWLIST: AllowlistEntry[] = [
+  ...group('OUT-OF-SCOPE', 'Published workflow and node labels only. A missing title uses a local label or the previously loaded title, never a handler identifier.', [
+    ['src/multitable/components/MetaWorkflowLinks.vue', "item.name || tr('未命名流程', 'Untitled workflow')"],
+    ['src/multitable/components/MetaWorkflowLinks.vue', "link.name || tr('不可用的流程', 'Unavailable workflow')"],
+    ['src/multitable/components/MetaWorkflowLinks.vue', "node.name || tr('办理环节', 'Handler step')"],
+    ['src/multitable/components/MetaWorkflowLinks.vue', 'link.name = template.name || link.name'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Bound column id is only a lookup key. Missing or hidden columns display a fixed message.', [
+    ['src/multitable/components/MetaWorkflowLinks.vue', "fieldNames.get(bound.id) || tr('已不可用的列', 'Unavailable column')"],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Compare the returned request ID with the selected document before displaying details.', [
+    ['src/views/approval/AttendanceApprovalWorkspace.vue', 'if (!response.ok || !body.ok || body.data?.request?.id !== id) throw new Error()'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'The authorized attendance inbox identifies the subject employee by the stored user ID when their name is unavailable, as on its cancellation inbox.', [
+    ['src/views/approval/AttendanceApprovalWorkspace.vue', 'attendanceRequesterLabel(row.userName, row.userId, tr)'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'internal recipient identity fingerprint used only to invalidate acknowledgement when names change; never rendered', [
+    ['src/multitable/components/MetaBatchConfigProposal.vue', 'const identitySignature = computed(() => resolvedStaticNames.value.map((entry) =>'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'workflow step label with a fixed unnamed-step fallback; never a person identifier', [
+    ['src/multitable/utils/batch-config-reuse.ts', "nodeName: node.name?.trim() || (isZh ? '未命名环节' : 'Untitled step'),"],
+  ]),
+  ...group('VALUES-FREE-FIXED', 'Batch source cell lookup uses a schema field ID; valueText routes person/user/createdBy/modifiedBy values through formatUserFieldValue and the directory resolver, with an unknown-user fallback. Mounted coverage below checks missing and resolved names.', [
+    ['src/views/approval/BatchPushContext.vue', '{{ valueText(row.data[field.id], field.type) }}'],
+    ['src/views/approval/BatchPushContext.vue', "{{ row.skip ? '—' : valueText(row.data[field.id], field.type) }}"],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Result column schema ID is tested for requiredness; the heading renders the authored column name and a required marker.', [
+    ['src/views/approval/BatchResultEditor.vue', "{{ field.name }}{{ handling.requiredFieldIds.includes(field.id) ? ' *' : '' }}"],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Batch record IDs index row numbers and fixed Saved, Skipped or Unsaved statuses. Only a number, placeholder or status reaches the page.', [
+    ['src/views/approval/BatchPushContext.vue', "{{ recordNumbers.get(row.id) ?? '—' }}"],
+    ['src/views/approval/BatchResultEditor.vue', '{{ rowStatus(row.id) }}'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Template entity IDs construct editor navigation URLs; they are not member identities or displayed person labels.', [
+    ['src/views/approval/SimpleWorkflowView.vue', 'router.push(`/approval-templates/${route.params.id}/edit`)'],
+    ['src/views/approval/TemplateDetailView.vue', 'router.push(`/approval-templates/${template.id}/simple-edit`)'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Workflow step keys group radio buttons when steps move and select a localized mode label on the timeline. Neither renders a member identity.', [
+    ['src/views/approval/SimpleWorkflowView.vue', ':name="`work-mode-${step.id}`"'],
+    ['src/views/approval/TemplateDetailView.vue', '{{ handlerModeLabels.get(node.key) }}'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Workflow title uses the authored draft name or the fixed untitled-workflow label.', [
+    ['src/views/approval/SimpleWorkflowView.vue', "{{ draft.name || '未命名流程' }}"],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Template response identity comparison rejects an unexpected template; this boolean condition does not render its ID.', [
+    ['src/views/approval/SimpleWorkflowView.vue', 'if (!decoded || template.id !== id) {'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Only collection lengths are interpolated: selected source records, prepared/new batch groups, and rehearsal group record counts.', [
+    ['src/multitable/components/MetaBatchPush.vue', 'Push selected records (${selectedIds.length})'],
+    ['src/multitable/components/MetaBatchPush.vue', 'Retry prepared groups (${retryIds.length})'],
+    ['src/multitable/components/MetaBatchPush.vue', 'Choose workflow and push (${newIds.length} groups)'],
+    ['src/multitable/components/MetaBatchWorkflowDryRun.vue', 'Group ${group.position + 1} · ${group.recordIds.length} records'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Batch group ID indexes a server-provided values-free failure message; the fallback is fixed retry guidance, never the group ID.', [
+    ['src/multitable/components/MetaBatchPush.vue', "{{ failures[group.id] || tr('本组尚未下推成功，可以重试。', 'This group has not been sent. Retry it.') }}"],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Schema field IDs inside test hooks are structural field identifiers, not member identities', [
+    ['src/views/approval/ApprovalHandlerFields.vue', ':data-testid="`approval-handler-field-${state.field.id}`"'],
+    ['src/views/approval/ApprovalHandlerFields.vue', ':data-testid="`approval-handler-readonly-${state.field.id}`"'],
+  ]),
+  ...group('VALUES-FREE-FIXED', 'Material value renderer routes all person and created/modified-user fields through the directory resolver; unresolved identities use the existing unknown-user label (mounted stock-prep-flow-context test)', [
+    ['src/views/approval/StockPrepFlowContext.vue', 'valueText(row.values[field.id], field)'],
+  ]),
   // ---- VALUES-FREE-FIXED: the pattern IS the fix (an ordinal/resolver-backed fallback, not a leak) ----
   // O-8 / F8-1 (approval member-surface locale): the ordinal is now locale-aware
   // (`成员 N` / `Member N`) — same values-free fix, the entry follows the line.
@@ -642,12 +836,6 @@ const ALLOWLIST: AllowlistEntry[] = [
     ['src/shared/comments/components/MetaCommentsPanel.vue', 'label: (comment.authorName ?? comment.authorId).trim() || comment.authorId,'],
     ['src/shared/comments/components/MetaCommentsPanel.vue', 'subtitle: comment.authorName && comment.authorName !== comment.authorId ? comment.authorId : undefined,'],
   ]),
-  ...group('OUT-OF-SCOPE', 'comment-author drawer/banner render fallback to the raw id when authorName is absent -- legitimate, byte-identical multitable kit-internal behavior (the S3b approval consumer never mounts these particular render paths without its own upstream guard already having supplied a non-empty authorName); newly caught only because this round widened the pattern\'s alternation to include `.authorId`, not because the code changed', [
-    ['src/shared/comments/components/MetaCommentsPanel.vue', '<span class="meta-comments-drawer__author">{{ thread.authorName ?? thread.authorId }}</span>'],
-    ['src/shared/comments/components/MetaCommentsPanel.vue', '<span class="meta-comments-drawer__author">{{ reply.authorName ?? reply.authorId }}</span>'],
-    ['src/shared/comments/components/MetaCommentsPanel.vue', 'return editingBanner(activeEditingComment.value.authorName ?? activeEditingComment.value.authorId, isZh.value)'],
-    ['src/shared/comments/components/MetaCommentsPanel.vue', 'return replyingBanner(activeReplyComment.value.authorName ?? activeReplyComment.value.authorId, isZh.value)'],
-  ]),
   ...group('OUT-OF-SCOPE', 'mention-suggestion autocomplete FILTER comparison (query substring match against label/id) -- a boolean predicate, never rendered to the DOM', [
     ['src/shared/comments/components/MetaCommentComposer.vue', 'return suggestion.label.toLowerCase().includes(query) || suggestion.id.toLowerCase().includes(query)'],
   ]),
@@ -679,7 +867,12 @@ describe('member-display-identity coverage enumeration — TIER A (named regress
       const [, testFile, titleSubstring] = entry.coverage
       if (!testFileCache.has(testFile)) testFileCache.set(testFile, readTest(testFile))
       const content = testFileCache.get(testFile)!
-      expect(content, `${entry.site}: ${testFile} no longer contains the covering test title`).toContain(titleSubstring)
+      // Local pointers also occur in REGRESSION_GUARDS itself. Require the actual test declaration
+      // so removing the mounted test cannot leave its own coverage pointer passing this check.
+      const needle = testFile === 'approval-member-identity-coverage-enumeration.spec.ts'
+        ? `it('${titleSubstring}',`
+        : titleSubstring
+      expect(content, `${entry.site}: ${testFile} no longer contains the covering test title`).toContain(needle)
     }
   })
 
@@ -726,6 +919,11 @@ describe('member-display-identity coverage enumeration — TIER B (mechanical pa
     expect(SCANNED_FILES.some((f) => f.startsWith('src/approvals/'))).toBe(true)
     expect(SCANNED_FILES.some((f) => f.startsWith('src/views/approval/'))).toBe(true)
     expect(SCANNED_FILES.some((f) => f.startsWith('src/shared/comments/'))).toBe(true)
+    for (const entry of ADDITIONAL_SCAN_FILES) {
+      expect(entry.reason.length).toBeGreaterThan(0)
+      expect(SCANNED_FILES).toContain(entry.file)
+      expect(readSrc(entry.file)).toContain(entry.marker)
+    }
   })
 
   it('each pattern still matches its named positive-control line (a rotted pattern silently matching nothing must fail HERE, not pass green -- this is the exact class of bug that made the census\'s own initial POSIX-ERE `\\b` grep silently match zero)', () => {
@@ -740,13 +938,14 @@ describe('member-display-identity coverage enumeration — TIER B (mechanical pa
   it('every ALLOWLIST entry still appears in its file (a stale entry silently pre-authorizes whatever gets written in its place)', () => {
     const srcCache = new Map<string, string>()
     for (const entry of ALLOWLIST) {
+      expect(SCANNED_FILES, `${entry.file} must participate in the census`).toContain(entry.file)
       if (!srcCache.has(entry.file)) srcCache.set(entry.file, readSrc(entry.file))
       const content = srcCache.get(entry.file)!
       expect(content, `stale ALLOWLIST entry: "${entry.contains}" (${entry.disposition}) no longer appears in ${entry.file}`).toContain(entry.contains)
     }
   })
 
-  it('every raw-id-render pattern occurrence across ALL THREE scanned trees has an explicit ALLOWLIST triage entry -- an untriaged hit (new, or a deleted allowlist entry) fails here', () => {
+  it('every raw-id-render pattern occurrence across all scanned trees and explicit batch components has an explicit ALLOWLIST triage entry -- an untriaged hit fails here', () => {
     const violations: string[] = []
     for (const file of SCANNED_FILES) {
       const content = readSrc(file)
@@ -768,20 +967,20 @@ describe('member-display-identity coverage enumeration — TIER B (mechanical pa
   })
 
   // Scope-leak sweep (census §B pattern 8): no member-identity resolver/type reference should
-  // exist ANYWHERE in apps/web/src outside the three scanned trees, other than the shared type defs.
-  it('scope-leak sweep: no member-identity resolver/type reference exists outside the three scanned trees (except the allowlisted shared type defs)', () => {
+  // exist ANYWHERE in apps/web/src outside the scanned files, other than the shared type defs.
+  it('scope-leak sweep: no member-identity resolver/type reference exists outside the scanned files (except the allowlisted shared type defs)', () => {
     const SWEEP_ALLOWLIST = new Set(['src/types/approval.ts'])
     const SWEEP_PATTERN = /getResolvedUserName|ApprovalDirectoryUser|assigneeId/
     const allFiles = listSourceFiles('src')
     const leaks: string[] = []
     for (const file of allFiles) {
-      if (SCAN_ROOTS.some((root) => file.startsWith(`${root}/`))) continue
+      if (SCANNED_FILES.includes(file)) continue
       if (SWEEP_ALLOWLIST.has(file)) continue
       if (SWEEP_PATTERN.test(readSrc(file))) leaks.push(file)
     }
     expect(
       leaks,
-      `member-identity resolver/type references found OUTSIDE apps/web/src/{approvals,views/approval} and the allowlisted type defs -- scope-leak, needs review:\n${leaks.join('\n')}`,
+      `member-identity resolver/type references found outside the scanned files and shared type definitions -- scope-leak, needs review:\n${leaks.join('\n')}`,
     ).toEqual([])
   })
 
@@ -809,6 +1008,9 @@ describe('member-display-identity coverage enumeration — TIER B (mechanical pa
     // The allowlist entry must be FILE-scoped -- the same `contains` string under a DIFFERENT file
     // must NOT be silently covered by another file's entry.
     expect(scanLine(syntheticLeak, 'a-different-file.ts', triaged), 'an allowlist entry must not leak coverage across files').toBe(true)
+    for (const entry of ADDITIONAL_SCAN_FILES) {
+      expect(scanLine(syntheticLeak, entry.file, ALLOWLIST), `${entry.file} must reject a new raw-member fallback`).toBe(true)
+    }
   })
 })
 
@@ -943,5 +1145,234 @@ describe('member-display-identity coverage enumeration — backend companions (u
         /ensureRoleNamesResolved|getResolvedRoleName|resolveApprovalDirectoryRoles|resolvedRoleNames/,
       )
     }
+  })
+})
+
+// Mounted checks for the helper-call boundary documented above. These use synthetic member IDs
+// and the real formatters/components. Directory lookups and transport are controlled at the API
+// boundary. Element Plus stubs expose the exact option labels produced by the real people picker.
+describe('generic workflow member identity displays', () => {
+  const knownId = 'identity-known-member'
+  const unknownId = 'identity-unresolved-member'
+  const names = reactive<Record<string, string>>({})
+  let app: App | undefined
+  let host: HTMLDivElement
+
+  async function flush() {
+    for (let index = 0; index < 3; index++) await new Promise(resolve => setTimeout(resolve, 0))
+    await nextTick()
+  }
+  function mount(component: Component, props: Record<string, unknown>) {
+    host = document.createElement('div')
+    document.body.append(host)
+    app = createApp({ render: () => h(component, props) })
+    const slotContainer = defineComponent({ setup: (_props, { slots }) => () => h('div', slots.default?.()) })
+    app.component('ElSelect', slotContainer)
+    app.component('ElIcon', slotContainer)
+    app.component('ElOption', defineComponent({ props: ['label'], setup: props => () => h('span', props.label) }))
+    app.component('ElButton', defineComponent({ props: ['disabled'], setup: (props, { slots }) => () => h('button', { disabled: props.disabled }, slots.default?.()) }))
+    app.component('ElAlert', defineComponent({ props: ['title'], setup: props => () => h('p', props.title) }))
+    app.mount(host)
+  }
+  function expectNoMemberIds() {
+    expect(document.body.textContent).not.toContain(knownId)
+    expect(document.body.textContent).not.toContain(unknownId)
+    for (const element of document.querySelectorAll('[title], [aria-label], [placeholder]')) {
+      for (const attribute of ['title', 'aria-label', 'placeholder']) {
+        expect(element.getAttribute(attribute) ?? '').not.toContain(knownId)
+        expect(element.getAttribute(attribute) ?? '').not.toContain(unknownId)
+      }
+    }
+  }
+  function personContext(): BatchContext {
+    return {
+      groupId: 'identity-group', sheetId: 'identity-sheet', changedRecordIds: [],
+      fields: [
+        { id: 'owner', name: 'Owner', type: 'person' },
+        { id: 'requester', name: 'Requester', type: 'user' },
+        { id: 'creator', name: 'Created by', type: 'createdBy' },
+        { id: 'modifier', name: 'Modified by', type: 'modifiedBy' },
+      ],
+      rows: [{ id: 'identity-row', version: 1, data: {
+        owner: knownId, requester: [knownId, unknownId],
+        creator: { id: knownId, name: 'Untrusted stored name' }, modifier: unknownId, result: 'Ready',
+      } }],
+    }
+  }
+  beforeEach(() => {
+    useLocale().setLocale('en-US')
+    for (const id of Object.keys(names)) delete names[id]
+    rehearsalDialog.props = null
+    vi.spyOn(directory, 'ensureUserNamesResolved').mockImplementation(() => undefined)
+    vi.spyOn(directory, 'getResolvedUserName').mockImplementation(id => id ? names[id] ?? null : null)
+  })
+  afterEach(() => {
+    app?.unmount()
+    app = undefined
+    document.body.innerHTML = ''
+    vi.restoreAllMocks()
+  })
+
+  it('batch source person and audit fields show directory names or unknown-user labels without stored member IDs', async () => {
+    const context = personContext()
+    context.independentResults = [{
+      actorId: knownId, nodeKey: 'check', entryEpoch: 1,
+      rows: [{ id: 'identity-row', data: { owner: knownId, requester: [unknownId] } }],
+    }]
+    vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue(context)
+    mount(BatchPushContext, { instanceId: 'identity-instance', isZh: false })
+    await flush()
+    expect(directory.ensureUserNamesResolved).toHaveBeenCalledWith(expect.arrayContaining([knownId, unknownId]))
+    expect(host.textContent).toContain('Unknown user')
+    expectNoMemberIds()
+    names[knownId] = 'Resolved colleague'
+    await flush()
+    expect(host.textContent).toContain('Resolved colleague')
+    const summary = host.querySelector('[data-testid="batch-independent-results"]')!
+    expect(summary.querySelector('summary')!.textContent).toContain('Resolved colleague')
+    expect(summary.querySelector('tbody')!.textContent).toContain('Unknown user')
+    expect(host.textContent).toContain('Unknown user')
+    expect(host.textContent).not.toContain('Untrusted stored name')
+    expectNoMemberIds()
+  })
+
+  it('result row labels and failure labels do not display a scalar person ID from the first source field', async () => {
+    const context = personContext()
+    context.handling = {
+      fields: [{ id: 'result', name: 'Result', type: 'longText' }], requiredFieldIds: [],
+      round: { nodeKey: 'handle', entryEpoch: 1 }, editableRecordIds: ['identity-row'], savedRecordIds: [],
+    }
+    vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue(context)
+    vi.spyOn(multitableClient, 'saveBatchResults').mockResolvedValue({
+      updated: [], failed: [{ recordId: 'identity-row', reason: 'Check source access', code: 'FORBIDDEN' }],
+    })
+    mount(BatchResultEditor, { instanceId: 'identity-instance', context, isZh: false })
+    await flush()
+    expectNoMemberIds()
+    const save = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Save results to table')!
+    save.click()
+    await flush()
+    expect(host.textContent).toContain('Check source access')
+    expectNoMemberIds()
+    names[knownId] = 'Resolved colleague'
+    await flush()
+    expectNoMemberIds()
+  })
+
+  it('batch push group headings, owner summaries and source cells resolve names with values-free missing-name fallbacks', async () => {
+    const api = new MultitableApiClient()
+    const plan: BatchPushPlan = {
+      id: 'identity-plan', sheetId: 'identity-sheet', groupFieldIds: ['owner'],
+      fields: [{ id: 'owner', name: 'Owner', type: 'person' }],
+      workflow: { templateId: 'identity-template', ownerFieldId: 'owner' },
+      groups: [{ id: 'identity-group', position: 0, values: [[knownId, unknownId]], ownerIds: [knownId, unknownId],
+        records: [{ id: 'identity-row', label: knownId, data: { owner: [knownId, unknownId] }, changed: false }],
+        instanceId: null, status: 'draft', errorCode: null, hasRequest: false }],
+    }
+    vi.spyOn(api, 'getBatchWorkflowSettings').mockResolvedValue({ groupFieldIds: ['owner'] })
+    vi.spyOn(api, 'previewBatchPush').mockResolvedValue(plan)
+    mount(MetaBatchPush, { sheetId: 'identity-sheet', fields: plan.fields, selectedIds: ['identity-row'], client: api })
+    host.querySelector<HTMLButtonElement>('[data-testid="batch-push-open"]')!.click()
+    await flush()
+    document.querySelector<HTMLButtonElement>('[data-testid="batch-push-preview"]')!.click()
+    await flush()
+    expect(directory.ensureUserNamesResolved).toHaveBeenCalledWith(expect.arrayContaining([knownId, unknownId]))
+    const group = document.querySelector('.batch-push-group')!
+    // The details render only once opened.
+    group.querySelector('summary')!.click()
+    await flush()
+    expect(group.querySelector('tbody')?.textContent).toContain('Unknown user')
+    expectNoMemberIds()
+    names[knownId] = 'Resolved colleague'
+    await flush()
+    expect(group.querySelector('strong')?.textContent).toContain('Resolved colleague')
+    expect(group.querySelector('p')?.textContent).toContain('Resolved colleague')
+    expect(group.querySelector('tbody')?.textContent).toContain('Resolved colleague')
+    expect(group.textContent).toContain('Unknown user')
+    expectNoMemberIds()
+    const vertical = [...group.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Vertical')!
+    vertical.click()
+    await flush()
+    expect(group.querySelector('thead')?.textContent).toContain('Resolved colleague')
+    expectNoMemberIds()
+  })
+
+  it('sheet links use directory names and suppress unresolved handler identifiers', async () => {
+    const api = new MultitableApiClient()
+    vi.spyOn(workflowLinks, 'getWorkflowLinks').mockResolvedValue({ version: 1, links: [{
+      templateId: 'identity-template', definitionId: 'v1', name: 'Workflow',
+      posts: [knownId, unknownId].map((userId, index) => ({
+        nodeKey: 'check', userId, label: 'Office ' + index, fields: [{ id: 'v' + index, required: true }],
+      })),
+    }] })
+    vi.spyOn(api, 'listApprovalTemplates').mockResolvedValue({ data: [], total: 0 })
+    const config = { handlerMode: 'all', handlerWorkMode: 'independent', assigneeSources: [{ kind: 'static_user' as const, userIds: [knownId, unknownId] }] }
+    vi.spyOn(api, 'getBatchWorkflowTemplate').mockResolvedValue({
+      supportsOwners: false, definitionId: 'v1', template: { approvalGraph: { nodes: [{ key: 'check', name: 'Check', type: 'handler', config }] } },
+    })
+    mount(MetaWorkflowLinks, { client: api, sheetId: 'identity-sheet', sheetName: 'Review',
+      fields: [0, 1].map(index => ({ id: 'v' + index, type: 'string', name: 'Column ' + index })) })
+    await flush()
+    expect(directory.ensureUserNamesResolved).toHaveBeenCalledWith([knownId, unknownId])
+    const save = document.querySelector<HTMLButtonElement>('[data-testid="workflow-links-save"]')!
+    expect(document.body.textContent).toContain('Handler 1 (name unavailable)')
+    expectNoMemberIds()
+    names[knownId] = 'Resolved colleague'
+    await flush()
+    expect(document.body.textContent).toContain('Resolved colleague')
+    expect(document.body.textContent).toContain('Handler 2 (name unavailable)')
+    expect(save.disabled).toBe(true)
+    expectNoMemberIds()
+    names[unknownId] = 'Second colleague'
+    await flush()
+    expect(save.disabled).toBe(false)
+    expectNoMemberIds()
+  })
+
+  it('rehearsal person groups show resolved names and a fixed fallback for unresolved members', async () => {
+    const api = new MultitableApiClient()
+    const result: BatchWorkflowDryRun = {
+      configVersion: 1, definitionId: 'identity-definition', recordCount: 1,
+      groupFields: [{ id: 'owner', name: 'Owner', type: 'person' }], resultFields: [],
+      groups: [{ position: 0, recordIds: ['identity-row'], values: [[knownId, unknownId]], ownerIds: [knownId, unknownId], preview: null, error: null }],
+    }
+    vi.spyOn(api, 'getBatchWorkflowForm').mockResolvedValue({ definitionId: 'identity-definition', template: { id: 'identity-template', name: 'Workflow', formFields: [] } })
+    vi.spyOn(api, 'dryRunBatchWorkflow').mockResolvedValue(result)
+    mount(MetaBatchWorkflowDryRun, { sheetId: 'identity-sheet', recordIds: ['identity-row'], config: { version: 1, fields: [] }, client: api })
+    await rehearsalDialog.props!.loadTemplate('identity-template')
+    await rehearsalDialog.props!.previewBatch({ templateId: 'identity-template', formData: {} })
+    await flush()
+    expect(directory.ensureUserNamesResolved).toHaveBeenCalledWith([knownId, unknownId])
+    expect(host.textContent).toContain('Selected person (name unavailable)')
+    expectNoMemberIds()
+    names[knownId] = 'Resolved colleague'
+    await flush()
+    expect(host.textContent).toContain('Resolved colleague')
+    expect(host.textContent).toContain('Selected person (name unavailable)')
+    expectNoMemberIds()
+  })
+
+  it('simple workflow pickers and preview use directory names or selected-person placeholders for saved members', async () => {
+    const draft = newSimpleWorkflow()
+    draft.name = 'Member identity workflow'
+    draft.steps[0].userIds = [knownId, unknownId]
+    draft.ccUserIds = [unknownId]
+    vi.spyOn(approvalApi, 'getTemplate').mockResolvedValue({
+      ...buildSimpleWorkflow(draft), id: 'identity-template', status: 'published',
+      latestVersionId: 'identity-version', activeVersionId: 'identity-version',
+      createdAt: '', updatedAt: '', revision: 'identity-revision', policy: { ...SIMPLE_WORKFLOW_POLICY },
+    })
+    mount(SimpleWorkflowView, {})
+    await flush()
+    expect(host.querySelector('[data-testid="simple-workflow"]')).not.toBeNull()
+    expect(directory.ensureUserNamesResolved).toHaveBeenCalledWith([knownId, unknownId])
+    expect(host.textContent).toContain('已选人员')
+    expectNoMemberIds()
+    names[knownId] = 'Resolved colleague'
+    await flush()
+    const preview = host.querySelector('[data-testid="simple-flow-preview"]')!
+    expect(preview.textContent).toContain('Resolved colleague')
+    expect(preview.textContent).toContain('已选人员')
+    expectNoMemberIds()
   })
 })

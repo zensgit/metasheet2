@@ -1,6 +1,6 @@
 import { types } from 'node:util'
 import canonical from './gip-canonical-json.cjs'
-import { buildYidaStaticPlan } from './yida-static-plan.mjs'
+import { buildYidaStaticPlan, yidaUsesSourceIdentity } from './yida-static-plan.mjs'
 
 // Pure observation of a supplied known instance. Neither the current plan nor
 // this comparison establishes historical delivery, form ownership or authority.
@@ -123,7 +123,9 @@ export function compareYidaReadback(input) {
 
   const emptySources = new Set(config.emptyKeyFields)
   // v2 names key parts by source column; v3 by direct TARGET, whose own entry names the column.
-  const keyTargets = config.version === 3
+  // The server-only identity has no remote component. Only the actual sent fields
+  // can be compared, and only for an already identified instance.
+  const keyTargets = yidaUsesSourceIdentity(config) ? new Map() : config.version === 3
     ? new Map(config.businessKey.map((target) => {
       const source = config.fieldMap.find((entry) => entry.transform === 'direct' && entry.target === target).source
       return [target, { source, allowsEmpty: emptySources.has(target) }]

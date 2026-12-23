@@ -2,39 +2,29 @@
   <main class="public-multitable-form">
     <section class="public-multitable-form__card">
       <header class="public-multitable-form__header">
-        <p class="public-multitable-form__eyebrow">Public multitable form</p>
+        <p class="public-multitable-form__eyebrow">{{ label('public.multitableForm') }}</p>
         <h1>{{ title }}</h1>
         <p v-if="subtitle" class="public-multitable-form__subtitle">{{ subtitle }}</p>
       </header>
 
-      <div v-if="loading || redirectingToDingTalk || bindingToDingTalk" class="public-multitable-form__state">
-        {{ redirectingToDingTalk || bindingToDingTalk ? redirectingMessage : 'Loading form…' }}
+      <div v-if="loading || redirectingToDingTalk" class="public-multitable-form__state">
+        {{ redirectingToDingTalk ? label('public.redirectingToDingTalk') : label('public.loadingForm') }}
       </div>
       <div v-else-if="loadError" class="public-multitable-form__state public-multitable-form__state--error">
         <p class="public-multitable-form__state-message">{{ loadError }}</p>
-        <MtButton
-          v-if="canLaunchDingTalkBinding"
-          class="public-multitable-form__button public-multitable-form__button--error"
-          variant="danger"
-          data-dingtalk-bind
-          :disabled="bindingToDingTalk"
-          @click="launchDingTalkBinding"
-        >
-          Bind DingTalk and return to this form
-        </MtButton>
       </div>
       <div v-else-if="submitted && submissionResult" class="public-multitable-form__state public-multitable-form__state--success">
         <!-- A4: author-customizable thank-you. Title/body are author DATA and
              are rendered as PLAIN TEXT interpolation (never v-html) — this page
              is public + unauthenticated, so author content must not execute.
-             Falls back to the default English copy when unset. -->
+             Falls back to the localized default when unset. -->
         <h2>{{ confirmationTitle }}</h2>
         <p>{{ confirmationBody }}</p>
         <p v-if="submissionResult.record?.id" class="public-multitable-form__record-id">
-          Record ID: <code>{{ submissionResult.record.id }}</code>
+          {{ label('public.recordId') }}: <code>{{ submissionResult.record.id }}</code>
         </p>
         <MtButton class="public-multitable-form__button" variant="primary" @click="resetForm">
-          Submit another response
+          {{ label('public.submitAnotherResponse') }}
         </MtButton>
       </div>
       <MetaFormView
@@ -60,6 +50,8 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useLocale } from '../composables/useLocale'
+import { formShareLabel, type MetaFormShareLabelKey } from '../multitable/utils/meta-form-share-labels'
 import type { FormSubmitResult, MetaFormContext } from '../multitable/types'
 import { multitableClient } from '../multitable/api/client'
 import MetaFormView from '../multitable/components/MetaFormView.vue'
@@ -78,6 +70,11 @@ const props = defineProps<{
   prefillQuery?: Record<string, string>
 }>()
 
+const { isZh } = useLocale()
+function label(key: MetaFormShareLabelKey): string {
+  return formShareLabel(key, isZh.value)
+}
+
 const context = ref<MetaFormContext | null>(null)
 const loading = ref(true)
 const loadError = ref<string | null>(null)
@@ -88,31 +85,24 @@ const submitted = ref(false)
 const submissionResult = ref<FormSubmitResult | null>(null)
 const formKey = ref(0)
 const redirectingToDingTalk = ref(false)
-const bindingToDingTalk = ref(false)
-const loadErrorCode = ref('')
 
-const title = computed(() => context.value?.view?.name || context.value?.sheet?.name || 'Public multitable form')
+const title = computed(() => context.value?.view?.name || context.value?.sheet?.name || label('public.multitableForm'))
 const subtitle = computed(() => {
-  if (!context.value) return 'Loading secure form access...'
+  if (!context.value) return loading.value ? label('public.loadingSecureAccess') : ''
   const parts = [context.value.sheet?.name, context.value.view?.name].filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-  return parts.length ? parts.join(' · ') : 'Submit this form anonymously.'
+  return parts.length ? parts.join(' · ') : label('public.anonymousSubmit')
 })
 const submissionMessage = computed(() => {
-  if (!submissionResult.value) return 'Your response has been saved.'
+  if (!submissionResult.value) return label('public.responseSaved')
   return submissionResult.value.mode === 'update'
-    ? 'Your response has been updated successfully.'
-    : 'Your response has been submitted successfully.'
+    ? label('public.responseUpdated')
+    : label('public.responseSubmitted')
 })
-const redirectingMessage = computed(() => (
-  bindingToDingTalk.value ? 'Redirecting to DingTalk binding…' : 'Redirecting to DingTalk sign-in…'
-))
-const canLaunchDingTalkBinding = computed(() => loadErrorCode.value === 'DINGTALK_BIND_REQUIRED')
 
-// A4: author thank-you copy. Author DATA — rendered as plain text. Default
-// English copy when unset (preserves today's behavior).
+// A4: author thank-you copy. Author DATA — rendered as plain text.
 const confirmationTitle = computed(() => {
   const title = context.value?.formLayout?.confirmation?.title
-  return typeof title === 'string' && title.trim() ? title : 'Submission received'
+  return typeof title === 'string' && title.trim() ? title : label('public.submissionReceived')
 })
 const confirmationBody = computed(() => {
   const body = context.value?.formLayout?.confirmation?.body
@@ -144,20 +134,18 @@ const prefillValues = computed<Record<string, unknown>>(() => {
 async function loadForm(): Promise<void> {
   loading.value = true
   loadError.value = null
-  loadErrorCode.value = ''
   submitError.value = null
   fieldErrors.value = null
   submitted.value = false
   submissionResult.value = null
   redirectingToDingTalk.value = false
-  bindingToDingTalk.value = false
   try {
     const publicToken = props.publicToken?.trim()
     if (!publicToken) {
-      throw new Error('Missing public token')
+      throw new Error(label('public.missingToken'))
     }
     if (!props.sheetId || !props.viewId) {
-      throw new Error('Missing multitable route params')
+      throw new Error(label('public.missingMultitableRouteParams'))
     }
     context.value = await multitableClient.loadFormContext({
       sheetId: props.sheetId,
@@ -170,10 +158,9 @@ async function loadForm(): Promise<void> {
       if (launched) return
     }
     context.value = null
-    loadErrorCode.value = readErrorCode(error)
-    loadError.value = readPublicFormErrorMessage(error, 'Failed to load public form')
+    loadError.value = readPublicFormErrorMessage(error, label('public.loadFailed'))
   } finally {
-    if (!redirectingToDingTalk.value && !bindingToDingTalk.value) {
+    if (!redirectingToDingTalk.value) {
       loading.value = false
     }
   }
@@ -183,7 +170,7 @@ async function onSubmit(data: Record<string, unknown>): Promise<void> {
   if (!context.value || submitting.value) return
   const publicToken = props.publicToken?.trim()
   if (!publicToken) {
-    submitError.value = 'Missing public token'
+    submitError.value = label('public.missingToken')
     return
   }
 
@@ -211,7 +198,7 @@ async function onSubmit(data: Record<string, unknown>): Promise<void> {
       const launched = await launchDingTalkSignIn()
       if (launched) return
     }
-    submitError.value = readPublicFormErrorMessage(error, 'Failed to submit public form')
+    submitError.value = readPublicFormErrorMessage(error, label('public.submitFailed'))
     fieldErrors.value = readFieldErrors(error)
   } finally {
     submitting.value = false
@@ -259,7 +246,7 @@ function isDingTalkAuthRequired(error: unknown): boolean {
 function readPublicFormErrorMessage(error: unknown, fallback: string): string {
   const code = readErrorCode(error)
   if (code === 'DINGTALK_BIND_REQUIRED') {
-    return 'This form only accepts users with a bound DingTalk account.'
+    return 'This form requires a bound DingTalk account. Self-service binding is unavailable. Ask an administrator about the available options.'
   }
   if (code === 'DINGTALK_GRANT_REQUIRED') {
     return 'This form only accepts DingTalk-authorized users.'
@@ -279,7 +266,6 @@ function currentPublicFormRedirect(): string {
 async function launchDingTalkSignIn(): Promise<boolean> {
   redirectingToDingTalk.value = true
   loadError.value = null
-  loadErrorCode.value = ''
   try {
     const response = await apiFetch(
       `/api/auth/dingtalk/launch?redirect=${encodeURIComponent(currentPublicFormRedirect())}`,
@@ -301,37 +287,6 @@ async function launchDingTalkSignIn(): Promise<boolean> {
   } catch (error) {
     redirectingToDingTalk.value = false
     loadError.value = readErrorMessage(error, 'Failed to start DingTalk sign-in')
-    loadErrorCode.value = ''
-    return false
-  }
-}
-
-async function launchDingTalkBinding(): Promise<boolean> {
-  bindingToDingTalk.value = true
-  loadError.value = null
-  loadErrorCode.value = ''
-  try {
-    const response = await apiFetch(
-      `/api/auth/dingtalk/launch?intent=bind&redirect=${encodeURIComponent(currentPublicFormRedirect())}`,
-      { suppressUnauthorizedRedirect: true },
-    )
-    const payload = await response.json().catch(() => null)
-    if (!response.ok || !payload?.success || typeof payload?.data?.url !== 'string' || payload.data.url.trim().length === 0) {
-      throw new Error(readErrorMessage(payload, 'Failed to start DingTalk binding'))
-    }
-    if (typeof window !== 'undefined' && typeof window.location?.assign === 'function') {
-      window.location.assign(payload.data.url)
-      return true
-    }
-    if (typeof window !== 'undefined') {
-      window.location.href = payload.data.url
-      return true
-    }
-    return false
-  } catch (error) {
-    bindingToDingTalk.value = false
-    loadError.value = readErrorMessage(error, 'Failed to start DingTalk binding')
-    loadErrorCode.value = 'DINGTALK_BIND_REQUIRED'
     return false
   }
 }

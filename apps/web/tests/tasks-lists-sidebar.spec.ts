@@ -36,6 +36,7 @@ const h_ = vi.hoisted(() => ({
 
 vi.mock('../src/utils/api', () => ({
   apiFetch: h_.apiFetch,
+  authHeaders: () => ({}),
 }))
 
 vi.mock('../src/tasks/tasksContext', () => ({
@@ -987,5 +988,59 @@ describe('lists bus — who re-reads', () => {
     notifyListsChanged()
     await flush()
     expect(listReads()).toEqual([])
+  })
+})
+
+describe('lists sidebar — late failures across accounts', () => {
+  beforeEach(() => { localStorage.setItem('auth_token', 'sidebar-reader-a') })
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  it('shows a same-account create failure normally', async () => {
+    h_.createReply.mockResolvedValueOnce(jsonResponse(500, {}))
+    const el = await mountAt('/tasks')
+    await typeName(el, 'Current reader draft')
+    await submitCreate(el)
+    expect(text(el, 'tasks-lists-create-error')).toBe('创建清单失败，请稍后重试')
+    expect((must(el, 'tasks-lists-create-input') as HTMLInputElement).value).toBe('Current reader draft')
+  })
+
+  it('drops an initial read failure after a silent account switch', async () => {
+    const late = deferred<Response>()
+    h_.listsReply.mockReturnValueOnce(late.promise)
+    const el = await mountAt('/tasks')
+    localStorage.setItem('auth_token', 'sidebar-reader-b')
+    late.resolve(jsonResponse(500, {}))
+    await flush()
+    expect(shown(el, 'tasks-lists-error')).toBeNull()
+    expect(rows(el).map((row) => row[0])).toEqual(['tl_a', 'tl_b', 'tl_c'])
+    expect(listReads()).toEqual([SIDEBAR_FIRST_PAGE, SIDEBAR_FIRST_PAGE])
+  })
+
+  it('drops a next-page failure after a silent account switch', async () => {
+    const late = deferred<Response>()
+    h_.listsReply.mockImplementation((query: string) => Number(new URLSearchParams(query).get('offset')) === 0
+      ? pageOf(manyLists(150), query) : late.promise)
+    const el = await mountAt('/tasks')
+    await click(el, 'tasks-lists-more')
+    localStorage.setItem('auth_token', 'sidebar-reader-b')
+    late.resolve(jsonResponse(500, {}))
+    await flush()
+    expect(shown(el, 'tasks-lists-more-error')).toBeNull()
+    expect(shownAll(el, 'tasks-lists-item')).toHaveLength(100)
+    expect(listReads()).toEqual([SIDEBAR_FIRST_PAGE, '/api/task-lists?includeArchived=false&limit=100&offset=100', SIDEBAR_FIRST_PAGE])
+  })
+
+  it('drops a create failure after a silent account switch', async () => {
+    const late = deferred<Response>()
+    h_.createReply.mockReturnValueOnce(late.promise)
+    const el = await mountAt('/tasks')
+    await typeName(el, 'Old reader draft')
+    await submitCreate(el)
+    localStorage.setItem('auth_token', 'sidebar-reader-b')
+    late.resolve(jsonResponse(500, {}))
+    await flush()
+    expect(shown(el, 'tasks-lists-create-error')).toBeNull()
+    expect((must(el, 'tasks-lists-create-input') as HTMLInputElement).value).toBe('')
+    expect(listReads()).toEqual([SIDEBAR_FIRST_PAGE, SIDEBAR_FIRST_PAGE])
   })
 })

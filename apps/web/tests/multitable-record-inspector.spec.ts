@@ -648,6 +648,62 @@ describe('MetaRecordInspector (W2 S3 shell)', () => {
         document.removeEventListener('keydown', outerSpy)
       }
     })
+
+    it('Escape in an empty comment box closes the inspector; with text in the box it does not', async () => {
+      const onClose = vi.fn()
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const app = createApp({
+        data: () => ({ draft: '' }),
+        render(this: { draft: string }) {
+          return h(MetaRecordInspector, {
+            visible: true,
+            record: RECORD,
+            fields: FIELDS,
+            canEdit: true,
+            canComment: true,
+            canDelete: false,
+            sheetId: 'sheet_1',
+            apiClient: fakeApiClient() as any,
+            openComments: true,
+            comments: [],
+            commentDraft: this.draft,
+            'onUpdate:commentDraft': (value: string) => { this.draft = value },
+            onClose,
+          })
+        },
+      })
+      try {
+        app.mount(container)
+        await flushUi()
+        const textarea = container.querySelector('textarea.meta-comment-composer__textarea') as HTMLTextAreaElement
+        expect(textarea).toBeTruthy()
+        // The box and the inspector attached their key listeners in the same mount, and Vue skips a
+        // listener attached in the millisecond an event was first handled: wait for a later millisecond.
+        const mountedAt = Date.now()
+        for (let i = 0; i < 50 && Date.now() <= mountedAt; i += 1) await new Promise<void>((resolve) => setTimeout(resolve, 1))
+        expect(Date.now()).toBeGreaterThan(mountedAt)
+
+        textarea.focus()
+        textarea.value = 'note'
+        textarea.dispatchEvent(new Event('input', { bubbles: true }))
+        await flushUi()
+        const withText = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        textarea.dispatchEvent(withText)
+        await flushUi()
+        expect(withText.defaultPrevented).toBe(true)
+        expect(onClose).not.toHaveBeenCalled()
+
+        textarea.value = ''
+        textarea.dispatchEvent(new Event('input', { bubbles: true }))
+        await flushUi()
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        await flushUi()
+        expect(onClose).toHaveBeenCalledTimes(1)
+      } finally {
+        app.unmount()
+      }
+    })
   })
 
   describe('panel-count conservation', () => {

@@ -36,7 +36,7 @@ export type UpdatePreviewRow = {
   email: string
   name: string
   roleId: string
-  department: string
+  department: string | undefined
   isActive: string
   ok: boolean
   message: string
@@ -140,7 +140,7 @@ export function previewUpdateRows(
     const userId = (row.userId || '').trim()
     const email = (row.email || '').trim().toLowerCase()
     const roleId = (row.roleId || '').trim()
-    const department = row.department ?? ''
+    const department = row.department
     const isActive = (row.isActive || '').trim()
     const changes: UpdatePreviewRow['changes'] = []
     const idUser = userId ? byId.get(userId) : undefined
@@ -178,7 +178,13 @@ export function previewUpdateRows(
         ok: false, message: '角色不存在', changes,
       }
     }
-    if (department !== '' && department !== (user.department || '')) {
+    const nameNeedsServerPreview = Boolean(row.name && (
+      row.name.length < 2 || row.name.length > 100 || row.name !== row.name.trim() || /[<>'"&;]/.test(row.name)
+    ))
+    if (row.name && !nameNeedsServerPreview && row.name !== (user.name || '')) {
+      changes.push({ field: '姓名', before: user.name || '', after: row.name })
+    }
+    if (department !== undefined && department !== (user.department || '')) {
       changes.push({ field: '部门', before: user.department || '', after: department })
     }
     if (roleId) {
@@ -200,15 +206,113 @@ export function previewUpdateRows(
       index,
       userId: user.id,
       email: user.email || email,
-      name: row.name || user.name || '',
+      name: row.name || '',
       roleId,
       department,
       isActive,
       ok: true,
-      message: changes.length ? '将更新' : '没有变化',
+      message: nameNeedsServerPreview ? '姓名待服务端预览核对' : changes.length ? '将更新' : '没有变化',
       changes,
     }
   })
+}
+
+export const REIMPORT_PROPOSED_CODE = 'DRY_RUN'
+export const REIMPORT_UNCHANGED_CODE = 'UNCHANGED'
+
+export type ReimportReceiptPhase = 'preview' | 'confirmed'
+
+export type ReimportReceipt = {
+  phase: ReimportReceiptPhase
+  trustworthy: boolean
+  totalsKnown: boolean
+  pending: number
+  updated: number
+  unchanged: number
+  failed: number
+  text: string
+}
+
+function wholeRowCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+function reimportFallback(successCount: number | null, failureCount: number | null, phase: ReimportReceiptPhase): ReimportReceipt {
+  const totalsKnown = successCount !== null && failureCount !== null
+  return {
+    phase,
+    trustworthy: false,
+    totalsKnown,
+    pending: 0,
+    updated: 0,
+    unchanged: 0,
+    failed: 0,
+    text: totalsKnown ? `处理成功 ${successCount} 行、失败 ${failureCount} 行；无完整逐行明细` : '服务端未提供完整结果统计',
+  }
+}
+
+function reimportResultIndexesFit(results: ReadonlyArray<unknown>): boolean {
+  const seen = new Set<number>()
+  for (const row of results) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return false
+    if (!Object.prototype.hasOwnProperty.call(row, 'index')) return false
+    const index = (row as { index?: unknown }).index
+    if (typeof index !== 'number' || !Number.isInteger(index)) return false
+    if (index < 0 || index >= results.length || seen.has(index)) return false
+    seen.add(index)
+  }
+  return seen.size === results.length
+}
+
+/** Classify each returned row only when it covers the submitted items and index, ok, code, totals, and phase agree. */
+export function describeReimportReceipt(
+  phase: ReimportReceiptPhase,
+  input: unknown,
+  submittedCount: number,
+): ReimportReceipt {
+  const report = input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {}
+  const successCount = wholeRowCount(report.successCount)
+  const failureCount = wholeRowCount(report.failureCount)
+  if (successCount === null || failureCount === null) return reimportFallback(successCount, failureCount, phase)
+  const phaseAgrees = phase === 'preview' ? report.dryRun === true : report.dryRun === false
+  if (!phaseAgrees || !Array.isArray(report.results) || report.results.length !== successCount + failureCount || report.results.length !== submittedCount) {
+    return reimportFallback(successCount, failureCount, phase)
+  }
+  if (!reimportResultIndexesFit(report.results)) return reimportFallback(successCount, failureCount, phase)
+
+  let pending = 0
+  let updated = 0
+  let unchanged = 0
+  let failed = 0
+  let okCount = 0
+  for (const row of report.results) {
+    const record = row as Record<string, unknown>
+    if (typeof record.ok !== 'boolean') return reimportFallback(successCount, failureCount, phase)
+    if (!Object.prototype.hasOwnProperty.call(record, 'code')) return reimportFallback(successCount, failureCount, phase)
+    const code = record.code
+    if (record.ok) {
+      okCount += 1
+      if (code === REIMPORT_UNCHANGED_CODE) unchanged += 1
+      else if (phase === 'preview' && code === REIMPORT_PROPOSED_CODE) pending += 1
+      else if (phase === 'confirmed' && code === null) updated += 1
+      else return reimportFallback(successCount, failureCount, phase)
+    } else if (code === REIMPORT_PROPOSED_CODE || code === REIMPORT_UNCHANGED_CODE || code === null) {
+      return reimportFallback(successCount, failureCount, phase)
+    } else if (typeof code !== 'string' || code.length === 0) {
+      return reimportFallback(successCount, failureCount, phase)
+    } else {
+      failed += 1
+    }
+  }
+
+  const changed = phase === 'preview' ? pending : updated
+  if (okCount !== successCount || failed !== failureCount || changed + unchanged !== successCount) {
+    return reimportFallback(successCount, failureCount, phase)
+  }
+  const text = phase === 'preview'
+    ? `待更新 ${pending} 行、无变化 ${unchanged} 行、失败 ${failed} 行`
+    : `已更新 ${updated} 行、无变化 ${unchanged} 行、失败 ${failed} 行`
+  return { phase, trustworthy: true, totalsKnown: true, pending, updated, unchanged, failed, text }
 }
 
 export function escapeCsv(value: string): string {

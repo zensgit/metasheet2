@@ -10,7 +10,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as bcrypt from 'bcryptjs'
 import express from 'express'
 import request from 'supertest'
-import { afterAll, describe, it, expect, vi } from 'vitest'
+import { afterAll, describe, it, expect, onTestFinished, vi } from 'vitest'
+import { USER_ACCESS_LOCK_NAMESPACE } from '../../src/auth/user-access-lock'
 import { Pool as PgPool } from 'pg'
 import { readPoolConnection, resolveEffectiveRepairTimeout } from '../../src/auth/dingtalk-identity-repair-cli'
 const provider = vi.hoisted(() => ({
@@ -38,10 +39,12 @@ import { exchangeCodeForUser } from '../../src/auth/dingtalk-oauth'
 import * as revocations from '../../src/auth/session-revocation'
 import * as sessionRegistry from '../../src/auth/session-registry'
 import { AuthService, authService } from '../../src/auth/AuthService'
+import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
 import { authRouter } from '../../src/routes/auth'
+import { rolesRouter } from '../../src/routes/roles'
 import { ApiTokenService } from '../../src/multitable/api-token-service'
 import { probeEncryptedStores } from '../../src/security/encrypted-store-probe'
-import { poolManager } from '../../src/integration/db/connection-pool'
+import { ConnectionPool, poolManager } from '../../src/integration/db/connection-pool'
 import { db } from '../../src/db/db'
 import { applyDirectoryHandover } from '../../src/directory/controlled-handover'
 import { isUserSessionRevoked } from '../../src/auth/session-revocation'
@@ -72,6 +75,14 @@ import {
 const suite = process.env.DATABASE_URL ? describe : describe.skip
 if (process.env.EXPECT_DB === '1')
   it('requires a real DB', () => expect(process.env.DATABASE_URL).toBeTruthy())
+async function promoteFixtureUser(userId: string): Promise<void> {
+  const previous = (await query('SELECT role FROM users WHERE id=$1', [userId])).rows[0].role
+  onTestFinished(async () => {
+    await query('UPDATE users SET role=$2 WHERE id=$1', [userId, previous])
+  })
+  await query("UPDATE users SET role='admin' WHERE id=$1", [userId])
+}
+
 async function fixture() {
   process.env.ENCRYPTION_KEY = 'synthetic-repair-key-'.repeat(5)
   process.env.ENCRYPTION_SALT = 'synthetic-repair-salt-'.repeat(3)
@@ -715,7 +726,296 @@ const originalIdentityShape = (f: Fixture) => ({
   provider_open_id: 'old-open-' + f.user,
   provider_union_id: 'old-union-' + f.user,
 })
+async function renewalFixture() {
+  const f = await fixture()
+  // The fixture already holds attendance_employee. Complete its admission before login so
+  // profile reads cannot queue a role backfill behind repair before reaching the renewal SQL.
+  await query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true)", [f.user])
+  return f
+}
+
+// Identify the exact waiter and the granted transaction lock it is waiting on.
+async function waitingTransaction(holder: number, sqlFragment: string | string[]): Promise<number> {
+  const end = Date.now() + 3500
+  while (Date.now() < end) {
+    const result = await query<{ pid: number }>(
+      `SELECT a.pid FROM pg_stat_activity a
+       JOIN pg_locks w ON w.pid = a.pid AND w.locktype IN ('transactionid', 'advisory') AND NOT w.granted
+       JOIN pg_locks h ON h.locktype = w.locktype AND h.granted AND (
+         (w.locktype = 'transactionid' AND h.transactionid = w.transactionid AND h.mode = 'ExclusiveLock')
+         OR (w.locktype = 'advisory' AND h.database = w.database AND h.classid = w.classid
+           AND h.objid = w.objid AND h.objsubid = w.objsubid))
+       WHERE a.datname = current_database() AND h.pid = $1 AND h.pid = ANY(pg_blocking_pids(a.pid))
+         AND a.query LIKE ANY($2::text[])`,
+      [holder, (Array.isArray(sqlFragment) ? sqlFragment : [sqlFragment]).map(fragment => '%' + fragment + '%')],
+    )
+    if (result.rows.length === 1) return result.rows[0].pid
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  throw new Error('Missing database lock witness for ' + sqlFragment)
+}
+
+async function renewAcrossRepair<T>(
+  f: Fixture, withSid: boolean, renew: () => Promise<T>,
+): Promise<{ busy: T; afterRepair: T }> {
+  const proof = await f.verify()
+  const preview = await previewDingTalkRepair(proof)
+  const control = await pool!.connect()
+  const pending: Promise<unknown>[] = []
+  const track = <R>(operation: Promise<R>) => {
+    pending.push(operation)
+    void operation.catch(() => undefined) // Join all operations even when a lock assertion fails.
+    return operation
+  }
+  try {
+    await control.query('BEGIN')
+    const sessions = await control.query(
+      'SELECT pg_backend_pid() AS pid, to_jsonb(s) AS row FROM user_sessions s WHERE user_id=$1 FOR UPDATE', [f.user],
+    )
+    expect(sessions.rows).toHaveLength(1)
+    const holder = Number(sessions.rows[0].pid)
+    await control.query('SELECT org_id FROM user_orgs WHERE user_id=$1 FOR UPDATE', [f.user])
+
+    // First renewal holds users FOR SHARE and is blocked inside eligibility or membership lookup.
+    const first = track(renew())
+    const renewing = await waitingTransaction(holder, withSid ? 'AND revoked_at IS NULL FOR UPDATE' : 'FOR SHARE OF uo')
+    const repair = track(applyDingTalkRepair(proof, preview.digest, 'apply'))
+    const repairing = await waitingTransaction(renewing, ['WHERE id = $1::text%FOR UPDATE', 'pg_advisory_xact_lock('])
+    const busy = await Promise.race([
+      first, repair.then(() => { throw new Error('Repair completed before the blocked renewal released users') }),
+    ])
+    // The bounded renewal released its lock without our control releasing either row.
+    expect(await waitingTransaction(holder, 'UPDATE user_sessions SET revoked_at=clock_timestamp()')).toBe(repairing)
+    const original = await control.query('SELECT to_jsonb(s) AS row FROM user_sessions s WHERE user_id=$1', [f.user])
+    expect(original.rows).toEqual([{ row: sessions.rows[0].row }])
+
+    // Cross the watermark second before starting the second renewal, leaving its short lock
+    // budget intact while ensuring an incorrectly issued JWT would have a fresh iat.
+    await query(`SELECT pg_sleep(GREATEST(0, floor(extract(epoch FROM query_start)) + 1
+      - extract(epoch FROM clock_timestamp()))::double precision) FROM pg_stat_activity WHERE pid=$1`, [repairing])
+    // Second renewal completes ordinary authentication against the still-committed old state.
+    // Its authoritative transaction cannot pass the user lock already held by the real repair.
+    const second = track(renew())
+    await waitingTransaction(repairing, ['FROM users WHERE id = $1 FOR SHARE', 'pg_advisory_xact_lock_shared('])
+    await control.query('COMMIT')
+    expect((await repair).targetSessionsRevoked).toBe(true)
+    return { busy, afterRepair: await second }
+  } finally {
+    await control.query('ROLLBACK')
+    control.release()
+    await Promise.allSettled(pending)
+  }
+}
+
 suite('DingTalk controlled login repair', () => {
+  it('completes a real repair within its lock budget under overlapping ordinary refreshes', async () => {
+    const f = await renewalFixture(), auth = new AuthService()
+    const login = await auth.login(f.user, f.password)
+    expect(login?.user.id).toBe(f.user)
+    const proof = await f.verify(), preview = await previewDingTalkRepair(proof)
+    const manager = poolManager.get(), original = manager.transaction.bind(manager)
+    let releaseReaders!: () => void
+    const admittedReaders = new Promise<void>(resolve => { releaseReaders = resolve })
+    const attempted = new Set<number>(), admitted = new Set<number>()
+    let firstReader = 0, repairQueued = false, lateAdmissions = 0
+    const pending: Promise<unknown>[] = []
+    const track = <T>(operation: Promise<T>) => {
+      pending.push(operation)
+      void operation.catch(() => undefined)
+      return operation
+    }
+    const spy = vi.spyOn(manager, 'transaction').mockImplementation(callback => original(async client => {
+      const run = client.query.bind(client)
+      // Pause only after the real SELECT has acquired its row lock. The runtime decides whether
+      // a later request can reach this point; no lock helper or implementation flag is mocked.
+      client.query = (async (...args: Parameters<typeof client.query>) => {
+        const sql = typeof args[0] === 'string' ? args[0] : args[0].text
+        const sharedRow = /FROM users WHERE id\s*=\s*\$1\s+FOR SHARE/i.test(sql)
+        // A reader is one that asks for the shared user key. The shared gate has the same statement
+        // text and every participant takes it, the repair included, so it does not mark a reader.
+        const values = (typeof args[0] === 'string' ? args[1] : args[0].values) as unknown[] | undefined
+        const sharedLock = sharedRow || (sql.includes('pg_advisory_xact_lock_shared(') && values?.[0] === USER_ACCESS_LOCK_NAMESPACE)
+        let pid = 0
+        if (sharedLock) {
+          pid = Number((await client.__rawClient.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+          attempted.add(pid)
+        }
+        const result = await run(...args)
+        if (sharedRow) {
+          admitted.add(pid)
+          if (!firstReader) firstReader = pid
+          else if (repairQueued) lateAdmissions++
+          await admittedReaders
+        }
+        return result
+      }) as typeof client.query
+      return callback(client)
+    }))
+    const waitUntil = async (condition: () => boolean) => {
+      const deadline = Date.now() + 3000
+      while (!condition() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+      expect(condition()).toBe(true)
+    }
+    const repairTables = ['users', 'user_roles', 'user_permissions', 'user_namespace_admissions', 'user_orgs',
+      'user_external_auth_grants', 'directory_account_links', 'user_external_identities', 'directory_accounts',
+      'directory_integrations', 'roles', 'role_permissions', 'permissions']
+    const sample = async (phase: string, pids: number[]) => ({
+      phase,
+      locks: (await query(`SELECT a.pid,a.state,a.wait_event_type,a.wait_event,
+        pg_blocking_pids(a.pid) AS blockers,l.locktype,l.mode,l.granted,
+        l.transactionid::text,l.classid::text,l.objid::text,l.objsubid,l.relation::regclass::text AS relation,a.query
+        FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
+        WHERE a.datname=current_database() AND a.pid=ANY($1::int[])
+          AND (l.locktype IN ('advisory','transactionid','tuple') OR
+            (l.locktype='relation' AND l.relation IN (SELECT oid FROM pg_class WHERE relname=ANY($2::text[]))))
+        ORDER BY a.pid,l.locktype,l.mode,l.granted`, [pids, repairTables])).rows,
+    })
+    const samples: Awaited<ReturnType<typeof sample>>[] = []
+    let elapsed = 0, completed = false
+    let waitedOnUserAdvisory = false, heldRepairTableLocks = -1
+    const refreshes: Array<Promise<string | null>> = []
+    try {
+      refreshes.push(track(auth.refreshToken(login!.token)))
+      await waitUntil(() => firstReader !== 0)
+      const started = Date.now()
+      const repair = track(applyDingTalkRepair(proof, preview.digest, 'apply'))
+      const repairing = await waitingTransaction(firstReader, ['FOR UPDATE', 'pg_advisory_xact_lock('])
+      repairQueued = true
+      const queued = await sample('repair_waiting', [firstReader, repairing])
+      samples.push(queued)
+      const readerAdvisory = queued.locks.filter(lock => lock.pid === firstReader && lock.locktype === 'advisory'
+        && lock.granted && lock.mode === 'ShareLock')
+      waitedOnUserAdvisory = queued.locks.some(lock => lock.pid === repairing && lock.locktype === 'advisory'
+        && !lock.granted && lock.mode === 'ExclusiveLock' && lock.objsubid === 2
+        && readerAdvisory.some(reader => reader.classid === lock.classid && reader.objid === lock.objid
+          && reader.objsubid === lock.objsubid))
+      heldRepairTableLocks = queued.locks.filter(lock => lock.pid === repairing && lock.locktype === 'relation'
+        && lock.granted && lock.mode === 'ShareRowExclusiveLock').length
+      // All three requests overlap the first holder and the queued, real repair. The old runtime
+      // and a row-only mutation admit them; the shared access lock keeps them behind the repair.
+      for (let i = 0; i < 3; i++) {
+        refreshes.push(track(auth.refreshToken(login!.token)))
+        await waitUntil(() => attempted.size >= i + 2)
+      }
+      // Each late reader must be observed either holding the row or blocked in PostgreSQL.
+      const deadline = Date.now() + 1000
+      let observed = false
+      while (Date.now() < deadline) {
+        const waiting = (await query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
+          WHERE datname=current_database() AND pid=ANY($1::int[]) AND wait_event_type='Lock'`, [[...attempted]])).rows
+        if (new Set([...admitted, ...waiting.map(row => row.pid)]).size === 4) { observed = true; break }
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      expect(observed).toBe(true)
+      samples.push(await sample('overlapping_refreshes', [...attempted, repairing]))
+      repairQueued = false
+      releaseReaders()
+      expect((await repair).targetSessionsRevoked).toBe(true)
+      elapsed = Date.now() - started
+      completed = true
+      const refreshed = await Promise.all(refreshes)
+      for (const token of refreshed) if (token) expect(await auth.verifyToken(token)).toBeNull()
+      expect(elapsed).toBeLessThan(5000)
+      expect(lateAdmissions).toBe(0)
+      // Keep these unconditional, after collecting bypass evidence: the old runtime and a row-only
+      // mutation still exercise every reader, while a fixed runtime cannot skip the lock-order proof.
+      expect(waitedOnUserAdvisory).toBe(true)
+      expect(heldRepairTableLocks).toBe(0)
+    } finally {
+      releaseReaders()
+      await Promise.allSettled(pending)
+      spy.mockRestore()
+      // Only synthetic fixture metadata and server lock state; the runner keeps this raw output.
+      console.info('ordinary-renewal-repair-lock-evidence', JSON.stringify({
+        attempted: attempted.size, admitted: admitted.size, lateAdmissions, elapsed, completed,
+        waitedOnUserAdvisory, heldRepairTableLocks, samples,
+      }))
+    }
+  })
+  it.each(['rollback-timeout', 'healthy-rollback'] as const)(
+    'releases user admission for a queued writer after %s without reusing an unfinished transaction',
+    async mode => {
+      const { lockUserAccessShared, declareUserAccess } = await import('../../src/auth/user-access-lock')
+      const userId = await bareUser()
+      // Only this test uses the short client timeout. The server keeps pg_sleep active long enough
+      // that both the original query and its queued ROLLBACK hit independent client read timeouts.
+      const isolated = new ConnectionPool({ connectionString: process.env.DATABASE_URL,
+        name: 'synthetic-user-admission-cleanup', max: 1, query_timeout: 250, statement_timeout: 2000 })
+      const isolatedPool = isolated.getInternalPool(), writer = await pool!.connect()
+      const cleanupPoolErrors: string[] = []
+      isolatedPool.on('error', error => cleanupPoolErrors.push(String((error as { code?: unknown }).code ?? 'unknown')))
+      let ready!: () => void, beginFailure!: () => void
+      const readerReady = new Promise<void>(resolve => { ready = resolve })
+      const releaseReader = new Promise<void>(resolve => { beginFailure = resolve })
+      let readerPid = 0, originalError: unknown, backendExited = false, writerAcquired = false
+      const releases: boolean[] = []
+      let reading: Promise<unknown> | undefined, writing: Promise<unknown> | undefined
+      const started = Date.now()
+      try {
+        reading = isolated.transaction(async client => {
+          readerPid = Number((await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+          const release = client.__rawClient.release
+          client.__rawClient.release = error => { releases.push(error === true); release(error) }
+          await lockUserAccessShared(client, userId)
+          ready()
+          await releaseReader
+          try {
+            await client.query(mode === 'rollback-timeout' ? 'SELECT pg_sleep(1)' : 'SELECT 1 / 0')
+          } catch (error) { originalError = error; throw error }
+        })
+        void reading.catch(() => undefined)
+        await Promise.race([readerReady, reading.then(() => { throw new Error('Expected the reader to hold its admission') })])
+        await writer.query('BEGIN')
+        await writer.query("SET LOCAL lock_timeout='5s'")
+        writing = declareUserAccess(writer, { exclusive: [userId] })
+        void writing.catch(() => undefined)
+        const writerPid = await waitingTransaction(readerPid, 'pg_advisory_xact_lock(')
+        const queued = (await query(`SELECT a.pid,a.wait_event_type,a.wait_event,l.mode,l.granted,l.objsubid
+          FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
+          WHERE a.pid=$1 AND l.locktype='advisory' AND NOT l.granted`, [writerPid])).rows
+        expect(queued).toEqual([expect.objectContaining({ wait_event_type: 'Lock', mode: 'ExclusiveLock', objsubid: 2 })])
+        beginFailure()
+        const failure = await reading.catch(error => error)
+        expect(failure).toBe(originalError)
+        if (mode === 'rollback-timeout') {
+          expect(failure).toMatchObject({ message: 'Query read timeout' })
+          expect(releases).toEqual([true])
+          expect(isolatedPool.totalCount).toBe(0)
+          expect(isolatedPool.idleCount).toBe(0)
+        } else {
+          expect(failure).toMatchObject({ code: '22012' })
+          expect(releases).toEqual([false])
+          expect(isolatedPool.totalCount).toBe(1)
+          expect(isolatedPool.idleCount).toBe(1)
+        }
+        await writing
+        writerAcquired = true
+        expect(Date.now() - started).toBeLessThan(3000)
+        backendExited = (await query('SELECT pid FROM pg_stat_activity WHERE pid=$1', [readerPid])).rows.length === 0
+        expect(backendExited).toBe(mode === 'rollback-timeout')
+        await writer.query('COMMIT')
+        // A destroyed connection is replaced; a clean rollback keeps a usable, idle connection.
+        const reused = await isolated.query('SELECT pg_backend_pid() AS pid, 1 AS healthy')
+        expect(reused.rows[0].healthy).toBe(1)
+        expect(Number(reused.rows[0].pid) === readerPid).toBe(mode === 'healthy-rollback')
+      } finally {
+        beginFailure()
+        // Only this test's reader can be terminated, and only on a failed progress assertion.
+        // This also cleans up the old-wrapper mutation's idle transaction without leaving its lock.
+        if (readerPid && !writerAcquired && mode === 'rollback-timeout') {
+          await query('SELECT pg_terminate_backend($1)', [readerPid]).catch(() => undefined)
+        }
+        await Promise.allSettled([reading, writing].filter((operation): operation is Promise<unknown> => !!operation))
+        await writer.query('ROLLBACK').catch(() => undefined)
+        writer.release()
+        isolated.stopMetricsCollection()
+        await isolatedPool.end()
+        console.info('user-admission-transaction-cleanup-evidence', JSON.stringify({
+          mode, releases, backendExited, writerAcquired, cleanupPoolErrors, elapsed: Date.now() - started,
+        }))
+      }
+    }, 20000,
+  )
   it('verification and preview do not write rows, issue sessions, or return raw identifiers', async () => {
     const f = await fixture(),
       before = await f.graph()
@@ -897,7 +1197,7 @@ suite('DingTalk controlled login repair', () => {
       proof = await f.verify(),
       p = await previewDingTalkRepair(proof)
     await expect(applyDingTalkRepair(proof, p.digest, 'yes')).rejects.toThrow()
-    await query("UPDATE users SET role='admin' WHERE id=$1", [f.user])
+    await promoteFixtureUser(f.user)
     await expect(
       applyDingTalkRepair(proof, p.digest, 'apply'),
     ).rejects.toThrow()
@@ -913,7 +1213,7 @@ suite('DingTalk controlled login repair', () => {
       f.password,
       'rollback',
     )
-    await query("UPDATE users SET role='admin' WHERE id=$1", [f.user])
+    await promoteFixtureUser(f.user)
     await expect(
       rollbackDingTalkRepair(
         r.id,
@@ -1773,47 +2073,18 @@ suite('DingTalk controlled login repair', () => {
     expect((await f.graph()).at(-1).todos).toHaveLength(1)
   })
   it('an in-flight refresh cannot resurrect a session revoked by repair', async () => {
-    const f = await fixture(),
+    const f = await renewalFixture(),
       auth = new AuthService(),
       login = await auth.login(f.user, f.password)
     expect(login?.user.id).toBe(f.user)
-    const proof = await f.verify(),
-      p = await previewDingTalkRepair(proof)
-    let entered!: () => void, resume!: () => void
-    const reached = new Promise<void>((resolve) => {
-        entered = resolve
-      }),
-      released = new Promise<void>((resolve) => {
-        resume = resolve
-      })
-    const real = sessionRegistry.isUserSessionActive
-    const spy = vi
-      .spyOn(sessionRegistry, 'isUserSessionActive')
-      .mockImplementation(async (...args) => {
-        const active = await real(...args)
-        entered()
-        await released
-        return active
-      })
-    const refresh = auth.refreshToken(login!.token)
-    try {
-      await reached
-      await applyDingTalkRepair(proof, p.digest, 'apply')
-      await new Promise((resolve) => setTimeout(resolve, 1100))
-      resume()
-      expect((await refresh) === null).toBe(true)
-      expect(
-        (
-          await query('SELECT revoked_at FROM user_sessions WHERE user_id=$1', [
-            f.user,
-          ])
-        ).rows.every((row) => row.revoked_at),
-      ).toBe(true)
-    } finally {
-      resume()
-      await refresh
-      spy.mockRestore()
-    }
+    const sid = auth.readTokenPayload(login!.token)?.sid
+    expect(sid).toEqual(expect.any(String))
+    const { busy, afterRepair } = await renewAcrossRepair(f, true, () => auth.refreshToken(login!.token).catch(error => error))
+    expect(busy).toMatchObject({ code: '57014' })
+    expect(afterRepair).toBeNull()
+    expect((await query(
+      'SELECT id, revoked_at IS NOT NULL AS revoked FROM user_sessions WHERE user_id=$1', [f.user],
+    )).rows).toEqual([{ id: sid, revoked: true }])
   })
   it('rejects a previously authenticated OAuth result after repair and admits a fresh current-person result', async () => {
     const f = await fixture()
@@ -2011,48 +2282,17 @@ suite('DingTalk controlled login repair', () => {
     },
   )
   it('an in-flight legacy refresh without a sid cannot mint a new post-repair session', async () => {
-    const f = await fixture(),
+    const f = await renewalFixture(),
       auth = new AuthService(),
       login = await auth.login(f.user, f.password)
     const legacy = auth.createToken(login!.user)
-    const proof = await f.verify(),
-      p = await previewDingTalkRepair(proof)
-    let entered!: () => void, resume!: () => void
-    const reached = new Promise<void>((resolve) => {
-        entered = resolve
-      }),
-      released = new Promise<void>((resolve) => {
-        resume = resolve
-      })
-    const real = revocations.isUserSessionRevoked
-    const spy = vi
-      .spyOn(revocations, 'isUserSessionRevoked')
-      .mockImplementation(async (...args) => {
-        const result = await real(...args)
-        entered()
-        await released
-        return result
-      })
-    const refresh = auth.refreshToken(legacy)
-    try {
-      await reached
-      await applyDingTalkRepair(proof, p.digest, 'apply')
-      await new Promise((resolve) => setTimeout(resolve, 1100))
-      resume()
-      expect((await refresh) === null).toBe(true)
-      expect(
-        (
-          await query(
-            'SELECT id FROM user_sessions WHERE user_id=$1 AND revoked_at IS NULL',
-            [f.user],
-          )
-        ).rows,
-      ).toHaveLength(0)
-    } finally {
-      resume()
-      await refresh
-      spy.mockRestore()
-    }
+    expect(auth.readTokenPayload(legacy)?.sid).toBeUndefined()
+    const { busy, afterRepair } = await renewAcrossRepair(f, false, () => auth.refreshToken(legacy).catch(error => error))
+    expect(busy).toMatchObject({ code: '57014' })
+    expect(afterRepair).toBeNull()
+    expect((await query(
+      'SELECT id, revoked_at IS NOT NULL AS revoked FROM user_sessions WHERE user_id=$1', [f.user],
+    )).rows).toEqual([{ id: auth.readTokenPayload(login!.token)?.sid, revoked: true }])
   })
 
   describe('POST /api/auth/session-org across a repair apply', () => {
@@ -2110,7 +2350,7 @@ suite('DingTalk controlled login repair', () => {
       'a credential %s authenticated before apply cannot obtain a new session after apply',
       async (shape) => {
         await withDbTokenVerification(async () => {
-          const f = await fixture(),
+          const f = await renewalFixture(),
             orgB = await secondOrg(f.user)
           const login = await authService.login(f.user, f.password)
           const credential =
@@ -2119,46 +2359,23 @@ suite('DingTalk controlled login repair', () => {
               : authService.createToken(login!.user)
           if (shape === 'without a sid')
             expect(authService.readTokenPayload(credential)?.sid).toBeUndefined()
-          const proof = await f.verify(),
-            p = await previewDingTalkRepair(proof)
-          let entered!: () => void, resume!: () => void
-          const reached = new Promise<void>((resolve) => {
-              entered = resolve
-            }),
-            released = new Promise<void>((resolve) => {
-              resume = resolve
-            })
-          const real = authService.resolveSessionTenantId.bind(authService)
-          // Parks the request after authentication (generation already read) and before the session write.
-          const spy = vi
-            .spyOn(authService, 'resolveSessionTenantId')
-            .mockImplementation(async (...args) => {
-              const result = await real(...args)
-              entered()
-              await released
-              return result
-            })
-          const pending = switchOrg(credential, orgB).then((res) => res)
-          try {
-            await reached
-            await applyDingTalkRepair(proof, p.digest, 'apply')
-            // JWT iat has second precision: a token minted now would postdate the revocation watermark.
-            await new Promise((resolve) => setTimeout(resolve, 1100))
-            resume()
-            const res = await pending
-            expect(res.status).toBe(409)
-            expect(res.body).toEqual({
-              success: false,
-              error: 'Authentication changed; please sign in again',
-              code: 'authentication_changed',
-            })
-            expect(await activeSessions(f.user)).toHaveLength(0)
-            expect(await authService.verifyToken(credential)).toBeNull()
-          } finally {
-            resume()
-            await pending.catch(() => undefined)
-            spy.mockRestore()
-          }
+          const { busy, afterRepair } = await renewAcrossRepair(f, shape === 'with a sid',
+            () => switchOrg(credential, orgB).then(res => res))
+          expect(busy.status).toBe(503)
+          expect(busy.body).toEqual({
+            success: false, error: 'Organization switch unavailable', code: 'SESSION_ORG_SWITCH_UNAVAILABLE',
+          })
+          expect(afterRepair.status).toBe(409)
+          expect(afterRepair.body).toEqual({
+            success: false,
+            error: 'Authentication changed; please sign in again',
+            code: 'authentication_changed',
+          })
+          expect(await activeSessions(f.user)).toHaveLength(0)
+          expect((await query('SELECT id FROM user_sessions WHERE user_id=$1', [f.user])).rows)
+            .toEqual([{ id: authService.readTokenPayload(login!.token)?.sid }])
+          expect(await authService.verifyToken(credential)).toBeNull()
+          expect((await switchOrg(credential, orgB)).status).toBe(401)
           // A fresh post-apply sign-in can still switch organizations.
           const next = await authService.login(f.user, f.password)
           const after = await switchOrg(next!.token, orgB)
@@ -2172,6 +2389,7 @@ suite('DingTalk controlled login repair', () => {
   describe('POST /api/auth/password/change across a repair rollback', () => {
     const app = express()
     app.use(express.json())
+    app.use(jwtAuthMiddleware)
     app.use('/api/auth', authRouter)
     const newPassword = 'SyntheticRotated-Only!58'
     const changePassword = (token: string) =>
@@ -2206,9 +2424,8 @@ suite('DingTalk controlled login repair', () => {
         else process.env.RBAC_TOKEN_TRUST = trust
       }
     }
-    // Parks the request after authentication (generation already read) and after the password write,
-    // before the session write. The first tenant lookup is token verification's; the second is the
-    // session re-issuance's, reached only once the new password and the revocation watermark are committed.
+    // Both the real JWT gate and the route verify the bearer before the password write.
+    // Park only the later issuer lookup, after the committed password write is visible.
     const parkBeforeSession = (user: string) => {
       let entered!: () => void, resume!: () => void
       const reached = new Promise<void>((resolve) => {
@@ -2218,23 +2435,24 @@ suite('DingTalk controlled login repair', () => {
           resume = resolve
         })
       const real = authService.resolveSessionTenantId.bind(authService)
-      let calls = 0
-      const spy = vi
-        .spyOn(authService, 'resolveSessionTenantId')
-        .mockImplementation(async (...args) => {
-          const result = await real(...args)
-          if (++calls === 2) {
-            entered()
-            await released
-          }
-          return result
-        })
       const parkedAfterPasswordWrite = async () =>
         (
           await query('SELECT must_change_password FROM users WHERE id=$1', [
             user,
           ])
         ).rows[0].must_change_password === false
+      let parked = false
+      const spy = vi
+        .spyOn(authService, 'resolveSessionTenantId')
+        .mockImplementation(async (...args) => {
+          const result = await real(...args)
+          if (!parked && args[0] === user && await parkedAfterPasswordWrite()) {
+            parked = true
+            entered()
+            await released
+          }
+          return result
+        })
       return { reached, resume, spy, parkedAfterPasswordWrite }
     }
 
@@ -2253,7 +2471,10 @@ suite('DingTalk controlled login repair', () => {
         const park = parkBeforeSession(f.user)
         const pending = changePassword(login!.token).then((res) => res)
         try {
-          await park.reached
+          await Promise.race([
+            park.reached,
+            pending.then((res) => { throw new Error(`PASSWORD_CHANGE_PARK_NOT_REACHED:${res.status}`) }),
+          ])
           expect(await park.parkedAfterPasswordWrite()).toBe(true)
           const recovery = await previewDingTalkRepairRecovery(
             r.id,
@@ -2300,7 +2521,10 @@ suite('DingTalk controlled login repair', () => {
         const slow = parkBeforeSession(f.user)
         const normal = changePassword(again!.token).then((res) => res)
         try {
-          await slow.reached
+          await Promise.race([
+            slow.reached,
+            normal.then((res) => { throw new Error(`PASSWORD_CHANGE_PARK_NOT_REACHED:${res.status}`) }),
+          ])
           expect(await slow.parkedAfterPasswordWrite()).toBe(true)
           // JWT iat has second precision: a token minted now would postdate the revocation watermark.
           await new Promise((resolve) => setTimeout(resolve, 1100))
@@ -2486,6 +2710,147 @@ suite('DingTalk controlled login repair', () => {
       expect(await identityRows(f.user)).toEqual(identityBefore)
     })
 
+    it('a protected role delete that holds the rows of its members does not wait on the apply of a repair of one of them: apply waits for the account key, with no table locked and no row', async () => {
+      const suffix = randomUUID().replace(/-/g, '').slice(0, 12)
+      // Protected by its id; it carries no permission code.
+      const roleId = `repairlk${suffix}_admin`
+      const deleter = randomUUID()
+      const f = await fixture()
+      // The repair is verified and previewed before its account joins the role, and applied
+      // after the delete has taken the role away again.
+      const proof = await f.verify(),
+        p = await previewDingTalkRepair(proof)
+      await query('INSERT INTO roles(id,name) VALUES($1,$1)', [roleId])
+      await query('INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)', [f.user, roleId])
+      await query(
+        "INSERT INTO users(id,username,name,password_hash,role,is_active,is_admin,activation_status,local_password_set) VALUES($1,$1,$1,'x','admin',true,true,'activated',true)",
+        [deleter],
+      )
+      await query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'admin')", [deleter])
+      const app = express()
+      app.use(express.json())
+      app.use((req, _res, next) => {
+        ;(req as unknown as { user: { id: string } }).user = { id: deleter }
+        next()
+      })
+      app.use(rolesRouter())
+      // A session that keeps the delete from its first membership write: by then the delete holds
+      // its declared account keys, the role row, and the rows of the operator and the member.
+      const holder = await pool!.connect()
+      let deleting: Promise<{ status: number }> | undefined
+      let applying: Promise<unknown> | undefined
+      try {
+        await holder.query('BEGIN')
+        await holder.query('LOCK TABLE user_roles IN SHARE MODE')
+        const holderPid = Number((await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+        deleting = Promise.resolve(request(app).delete(`/api/roles/${roleId}`))
+        deleting.catch(() => undefined)
+        expect(await waitUntilBlockedBy(holderPid)).toBe(true)
+        const deletePid = Number((await query<{ pid: number }>(
+          'SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))',
+          [holderPid],
+        )).rows[0].pid)
+        // The delete holds the row of the member.
+        expect((await query('SELECT id FROM users WHERE id=$1 FOR UPDATE SKIP LOCKED', [f.user])).rows).toEqual([])
+
+        applying = applyDingTalkRepair(proof, p.digest, 'apply')
+        applying.catch(() => undefined)
+        // Apply waits for the key of the account, which the delete holds.
+        const applyPid = await waitingTransaction(deletePid, 'pg_advisory_xact_lock')
+        expect(applyPid).not.toBe(deletePid)
+        // It waits for nothing else, has locked none of the tables it fences, and holds no row of users.
+        expect((await query('SELECT locktype FROM pg_locks WHERE pid=$1 AND NOT granted', [applyPid])).rows).toEqual([{ locktype: 'advisory' }])
+        expect((await query(
+          "SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE l.pid=$1 AND l.locktype='relation' AND l.mode IN ('ShareRowExclusiveLock','RowShareLock','RowExclusiveLock')",
+          [applyPid],
+        )).rows).toEqual([])
+        // The delete waits for the session that holds the table, and for nobody else.
+        expect((await query<{ blockers: number[] }>('SELECT pg_blocking_pids($1::int) AS blockers', [deletePid])).rows[0].blockers).toEqual([holderPid])
+
+        await holder.query('COMMIT')
+        expect((await deleting).status).toBe(200)
+        expect((await query('SELECT id FROM roles WHERE id=$1', [roleId])).rows).toEqual([])
+        expect((await query('SELECT user_id FROM user_roles WHERE role_id=$1', [roleId])).rows).toEqual([])
+        // Apply then goes on. Whatever it answers after the membership of its account changed, it
+        // was not stopped by a lock: neither as busy nor as the victim of a lock cycle.
+        const outcome = await applying.then(() => null, (error: unknown) => error as Error & { code?: string })
+        if (outcome) {
+          expect(String(outcome.message)).not.toContain('REPAIR_LOCK_BUSY')
+          expect(outcome.code).not.toBe('40P01')
+        }
+      } finally {
+        await holder.query('ROLLBACK').catch(() => undefined)
+        holder.release()
+        await deleting?.catch(() => undefined)
+        await applying?.catch(() => undefined)
+        await query('DELETE FROM user_roles WHERE role_id=$1 OR user_id=$2', [roleId, deleter])
+        await query('DELETE FROM roles WHERE id=$1', [roleId])
+        await query('DELETE FROM delegated_role_admin_activation WHERE admin_user_id=$1', [f.user]).catch(() => undefined)
+        await query('DELETE FROM users WHERE id=$1', [deleter]).catch(() => undefined)
+      }
+    })
+
+    it('apply that holds the key of its account keeps a role delete of that account waiting for the key: the delete has locked no row, and both finish', async () => {
+      const deleter = randomUUID()
+      const f = await fixture()
+      // The ordinary role the fixture gave its account: its delete declares every member.
+      const roleId = 'login-repair-role-' + f.user
+      await query(
+        "INSERT INTO users(id,username,name,password_hash,role,is_active,is_admin,activation_status,local_password_set) VALUES($1,$1,$1,'x','admin',true,true,'activated',true)",
+        [deleter],
+      )
+      await query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'admin')", [deleter])
+      const proof = await f.verify(),
+        p = await previewDingTalkRepair(proof)
+      const app = express()
+      app.use(express.json())
+      app.use((req, _res, next) => {
+        ;(req as unknown as { user: { id: string } }).user = { id: deleter }
+        next()
+      })
+      app.use(rolesRouter())
+      // Apply declares first and is then kept from its table locks: it holds the key of its account.
+      const { holder, pid: holderPid } = await holdConflictingLock()
+      let deleting: Promise<{ status: number }> | undefined
+      let applying: Promise<unknown> | undefined
+      try {
+        applying = applyDingTalkRepair(proof, p.digest, 'apply')
+        applying.catch(() => undefined)
+        expect(await waitUntilBlockedBy(holderPid)).toBe(true)
+        const applyPid = Number((await query<{ pid: number }>(
+          'SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))',
+          [holderPid],
+        )).rows[0].pid)
+
+        deleting = Promise.resolve(request(app).delete(`/api/roles/${roleId}`))
+        deleting.catch(() => undefined)
+        // The delete waits for the key of the member, which apply holds.
+        const deletePid = await waitingTransaction(applyPid, 'pg_advisory_xact_lock')
+        expect(deletePid).not.toBe(applyPid)
+        // It waits for nothing else and has locked no row: neither the role row nor a row of users.
+        expect((await query('SELECT locktype FROM pg_locks WHERE pid=$1 AND NOT granted', [deletePid])).rows).toEqual([{ locktype: 'advisory' }])
+        expect((await query(
+          "SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE l.pid=$1 AND l.locktype='relation' AND l.mode IN ('RowShareLock','RowExclusiveLock')",
+          [deletePid],
+        )).rows).toEqual([])
+        // Apply waits for the session that holds the table, and for nobody else.
+        expect((await query<{ blockers: number[] }>('SELECT pg_blocking_pids($1::int) AS blockers', [applyPid])).rows[0].blockers).toEqual([holderPid])
+
+        await holder.query('COMMIT')
+        await expect(applying).resolves.toMatchObject({ id: expect.any(String) })
+        expect((await deleting).status).toBe(200)
+        expect((await query('SELECT id FROM roles WHERE id=$1', [roleId])).rows).toEqual([])
+      } finally {
+        await holder.query('ROLLBACK').catch(() => undefined)
+        holder.release()
+        await applying?.catch(() => undefined)
+        await deleting?.catch(() => undefined)
+        await query('DELETE FROM user_roles WHERE role_id=$1 OR user_id=$2', [roleId, deleter])
+        await query('DELETE FROM roles WHERE id=$1', [roleId])
+        await query('DELETE FROM users WHERE id=$1', [deleter]).catch(() => undefined)
+      }
+    })
+
     it('an identity-maintenance advisory-lock wait past lock_timeout refuses with REPAIR_LOCK_BUSY and writes nothing', async () => {
       const f = await fixture(),
         proof = await f.verify(),
@@ -2512,6 +2877,183 @@ suite('DingTalk controlled login repair', () => {
       }
       expect(await journal(f.user)).toEqual(journalBefore)
       expect(await identityRows(f.user)).toEqual(identityBefore)
+    })
+
+    // With D21 every access-graph writer bumps the subject's version row before it locks the users
+    // row, and a directory handover waits for that version row while it holds the maintenance mutex.
+    // A repair that locked the users row before it asked for the mutex closed a cycle of three on one
+    // user: writer (holds the version row, wants the users row), repair (holds the users row, wants
+    // the mutex), handover (holds the mutex, wants the version row). The repair now asks for the mutex
+    // holding its admission keys only.
+    // With the
+    // declaration as the first lock of both, the handover declared the user and its operator, so
+    // the overlapping repair, which declares the same two, waits at the first of those keys: it
+    // holds no maintenance mutex, no users row and no fence there. The three still finish in the
+    // same order.
+    it('a same-subject access-graph write, a directory handover and a repair that overlap on one user finish in that order', async () => {
+      const f = await fixture(),
+        proof = await f.verify(),
+        p = await previewDingTalkRepair(proof)
+      const target = await addIntegration(f, 'synthetic-handover-target')
+      const { lockUsersForAccessGraphWrite } = await import('../../src/directory/access-graph-mutex')
+      const blockedBy = async (pid: number): Promise<number> => {
+        for (let i = 0; i < 300; i++) {
+          const rows = (
+            await query(
+              'SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))',
+              [pid],
+            )
+          ).rows
+          if (rows.length > 0) return Number(rows[0].pid)
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        throw new Error('no backend waited on the expected holder')
+      }
+      const heldBy = async (pid: number) =>
+        (
+          await query(
+            `SELECT l.locktype, l.mode, l.granted, c.relname
+               FROM pg_locks l LEFT JOIN pg_class c ON l.locktype='relation' AND c.oid=l.relation
+              WHERE l.pid=$1 AND l.locktype IN ('advisory','relation','tuple','transactionid')
+              ORDER BY l.locktype, l.granted, c.relname`,
+            [pid],
+          )
+        ).rows
+      const finished: string[] = []
+      const writer = await pool!.connect()
+      let openUsersRow!: () => void
+      const usersRowGate = new Promise<void>((resolve) => { openUsersRow = resolve })
+      let versionRowHeld!: () => void
+      const versionRow = new Promise<void>((resolve) => { versionRowHeld = resolve })
+      let write: Promise<unknown> | undefined
+      let handover: Promise<unknown> | undefined
+      let repair: Promise<unknown> | undefined
+      try {
+        await writer.query('BEGIN')
+        const writerPid = Number((await writer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+        // The real protocol entry of every access-graph writer (an ordinary DingTalk login updating an
+        // existing identity enters here). Only its second statement is delayed; nothing is mocked.
+        write = lockUsersForAccessGraphWrite(
+          {
+            query: async (statement: string, params?: unknown[]) => {
+              if (statement.includes('FROM users')) {
+                versionRowHeld()
+                await usersRowGate
+              }
+              return writer.query(statement, params)
+            },
+          },
+          [f.user],
+        ).then(async (locked) => {
+          expect(locked.has(f.user)).toBe(true)
+          // The table lock of the identity update that login issues next (any INSERT, UPDATE or
+          // DELETE takes it). The handover fences this table, but only after its version rows.
+          await writer.query('LOCK TABLE user_external_identities IN ROW EXCLUSIVE MODE')
+          await writer.query('COMMIT')
+          finished.push('write')
+        })
+        write.catch(() => undefined)
+        // A failure before the version row is held ends the case with that error instead of a timeout.
+        await Promise.race([versionRow, write])
+
+        // The real handover: maintenance mutex, source freeze keys, then it waits for the version
+        // row of the linked user. Its table fences come after that wait.
+        handover = applyDirectoryHandover(
+          { sourceIntegrationId: f.source, targetIntegrationId: target },
+          'synthetic-stale-preview',
+          f.admin,
+        ).finally(() => finished.push('handover'))
+        handover.catch(() => undefined)
+        // If either waiter ends before it queues, the case ends with that waiter's own error.
+        const early = (name: string) => () => { throw new Error(`${name} ended before it queued`) }
+        const handoverPid = await Promise.race([blockedBy(writerPid), handover.then(early('the handover'))])
+
+        // The real repair: it declares the target and its operator, and waits at the first of those
+        // keys, which the handover holds. The handover waits for the writer, so the repair is behind
+        // the handover and nothing else.
+        repair = applyDingTalkRepair(proof, p.digest, 'apply').finally(() => finished.push('repair'))
+        repair.catch(() => undefined)
+        const repairPid = await Promise.race([blockedBy(handoverPid), repair.then(early('the repair'))])
+        const { USER_ACCESS_LOCK_NAMESPACE, USER_BATCH_NAMESPACE, deriveUserAccessLockKey } = await import('../../src/auth/user-access-lock')
+        // Advisory locks by their keys. A lock on two int4 keys shows them as classid and objid
+        // (unsigned) with objsubid 2; a lock on one bigint key shows its two halves with objsubid 1.
+        const advisoryOf = async (pid: number) =>
+          (
+            await query(
+              `SELECT l.classid::int8 AS classid, l.objid::int8 AS objid, l.objsubid::int AS objsubid, l.mode, l.granted
+                 FROM pg_locks l
+                WHERE l.pid=$1 AND l.locktype='advisory'
+                ORDER BY l.granted, l.objsubid, l.classid, l.objid`,
+              [pid],
+            )
+          ).rows.map((l) => ({ classid: Number(l.classid), objid: Number(l.objid), objsubid: Number(l.objsubid), mode: String(l.mode), granted: l.granted === true }))
+        const unsigned = (value: number) => value >>> 0
+        const userKeys = [f.user, f.admin].map((id) => unsigned(deriveUserAccessLockKey(id)))
+        expect(new Set(userKeys).size).toBe(2)
+        const repairAdvisory = await advisoryOf(repairPid)
+        const handoverAdvisory = await advisoryOf(handoverPid)
+        // The handover holds both user keys, exclusive (and those of any other user linked to the pair).
+        const handoverUserKeys = handoverAdvisory
+          .filter((l) => l.granted && l.objsubid === 2 && l.classid === unsigned(USER_ACCESS_LOCK_NAMESPACE) && l.mode === 'ExclusiveLock')
+          .map((l) => l.objid)
+        expect(handoverUserKeys).toEqual(expect.arrayContaining(userKeys))
+        // The repair: the shared gate of batch writers, granted, and exactly one user key, not
+        // granted, which is one of the two the handover holds. No other advisory lock at all.
+        const waiting = repairAdvisory.filter((l) => !l.granted)
+        expect(repairAdvisory.filter((l) => l.granted)).toEqual([
+          { classid: unsigned(USER_BATCH_NAMESPACE), objid: 0, objsubid: 2, mode: 'ShareLock', granted: true },
+        ])
+        expect(waiting).toHaveLength(1)
+        expect(waiting[0]).toMatchObject({ classid: unsigned(USER_ACCESS_LOCK_NAMESPACE), objsubid: 2, mode: 'ExclusiveLock' })
+        expect(handoverUserKeys).toContain(waiting[0].objid)
+        // Not the maintenance mutex: the handover holds it, and the repair neither holds it nor
+        // waits for it.
+        const mutex = (
+          await query(
+            `SELECT ((hashtext('directory:identity-maintenance')::bigint >> 32) & 4294967295)::int8 AS classid,
+                    (hashtext('directory:identity-maintenance')::bigint & 4294967295)::int8 AS objid`,
+          )
+        ).rows[0]
+        const isMutex = (l: { classid: number; objid: number; objsubid: number }) =>
+          l.objsubid === 1 && l.classid === Number(mutex.classid) && l.objid === Number(mutex.objid)
+        expect(handoverAdvisory.filter((l) => l.granted && isMutex(l))).toHaveLength(1)
+        expect(repairAdvisory.filter(isMutex)).toEqual([])
+        // No users row and no fence: either would show as a lock of the repair on an ordinary table.
+        const repairTables = (
+          await query(
+            `SELECT c.relname, l.mode
+               FROM pg_locks l JOIN pg_class c ON c.oid=l.relation
+              WHERE l.pid=$1 AND l.locktype='relation' AND c.relkind='r'
+              ORDER BY c.relname, l.mode`,
+            [repairPid],
+          )
+        ).rows
+        expect(repairTables).toEqual([])
+        const repairLocks = await heldBy(repairPid)
+        expect(repairLocks.filter((l) => l.locktype === 'tuple')).toEqual([])
+        expect(finished).toEqual([])
+
+        // The writer now asks for the users row. Before, this request closed the cycle, and
+        // PostgreSQL ended it by failing one of the three with 40P01; each outcome is checked below.
+        openUsersRow()
+        await write
+        // The handover took every lock of its lock phase once the writer had committed. It then ends
+        // on its own preflight (this fixture's target application is unverified), not on a lock error.
+        await expect(handover).rejects.toMatchObject({
+          code: 'DIRECTORY_HANDOVER_CONFLICT',
+          message: 'Target application ownership must have current administrator verification',
+        })
+        await expect(repair).resolves.toMatchObject({ id: expect.any(String) })
+        expect(finished).toEqual(['write', 'handover', 'repair'])
+        expect(await journal(f.user)).toEqual([{ state: 'applied' }])
+      } finally {
+        openUsersRow()
+        await write?.catch(() => undefined)
+        await writer.query('ROLLBACK').catch(() => undefined)
+        writer.release()
+        await handover?.catch(() => undefined)
+        await repair?.catch(() => undefined)
+      }
     })
   })
 
@@ -4350,7 +4892,7 @@ suite('DingTalk controlled login repair', () => {
           const { f, r } = await loginAppSwitched(),
             b = await secondAdmin(f)
           const req = await requestReanchor(f, r.id, b, f.admin, 'synthetic-scan')
-          await query("UPDATE users SET role='admin' WHERE id=$1", [f.user])
+          await promoteFixtureUser(f.user)
           await expectReanchorRefused(
             f,
             r.id,
@@ -5884,6 +6426,364 @@ suite('DingTalk controlled login repair', () => {
     })
   })
 
+  describe('monotonic session watermark', () => {
+    /**
+     * The holder locks the seeded watermark and writes nothing yet. The real writer evaluates its
+     * own clock, then waits on that row. Only that observed wait lets the holder store a newer
+     * database clock and commit. The writer's own completion has to leave exactly that clock.
+     */
+    const readWatermark = async (userId: string) => {
+      const rows = (
+        await query(
+          `SELECT revoked_after::text AS revoked_after,
+                  updated_at::text AS updated_at,
+                  updated_by,
+                  reason,
+                  ((extract(epoch FROM revoked_after) * 1000000)::bigint)::text AS epoch_us
+           FROM user_session_revocations
+           WHERE user_id=$1`,
+          [userId],
+        )
+      ).rows
+      return (rows[0] as {
+        revoked_after: string
+        updated_at: string
+        updated_by: string | null
+        reason: string | null
+        epoch_us: string
+      } | undefined) ?? null
+    }
+    const restingRows = async (userId: string) => ({
+      user: (await query('SELECT to_jsonb(u) AS row FROM users u WHERE id=$1', [userId])).rows,
+      sessions: (
+        await query(
+          'SELECT to_jsonb(t) AS row FROM user_sessions t WHERE user_id=$1 ORDER BY to_jsonb(t)::text',
+          [userId],
+        )
+      ).rows,
+      tokens: (
+        await query(
+          'SELECT to_jsonb(t) AS row FROM multitable_api_tokens t WHERE created_by=$1 ORDER BY to_jsonb(t)::text',
+          [userId],
+        )
+      ).rows,
+    })
+    const plantIdleCredential = async (userId: string) => {
+      const session = await sessionRegistry.createUserSession(userId, {
+        sessionId: randomUUID(),
+        expiresAt: new Date(Date.now() + 600000).toISOString(),
+      })
+      expect(session).not.toBeNull()
+      await query(
+        `INSERT INTO multitable_api_tokens(id,name,token_hash,token_prefix,scopes,created_by,revoked) VALUES($1,'synthetic watermark token',$1,$1,'["records:read"]',$2,false)`,
+        [randomUUID(), userId],
+      )
+    }
+    const seedPastWatermark = async (userId: string, updatedBy: string, reason: string) => {
+      await query(
+        `INSERT INTO user_session_revocations (user_id, revoked_after, updated_at, updated_by, reason)
+         VALUES ($1, clock_timestamp() - interval '1 hour', clock_timestamp() - interval '1 hour', $2, $3)`,
+        [userId, updatedBy, reason],
+      )
+    }
+    const holdWatermarkRow = async (userId: string) => {
+      const holder = await pool!.connect()
+      await holder.query('BEGIN')
+      const locked = await holder.query(
+        'SELECT user_id FROM user_session_revocations WHERE user_id=$1 FOR UPDATE',
+        [userId],
+      )
+      if (locked.rows.length !== 1) {
+        await holder.query('ROLLBACK').catch(() => undefined)
+        holder.release()
+        throw new Error('the watermark row was not locked')
+      }
+      const pid = Number((await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+      let open = true
+      const end = async (sql: 'COMMIT' | 'ROLLBACK' = 'ROLLBACK') => {
+        if (!open) return
+        open = false
+        try {
+          await holder.query(sql)
+        } finally {
+          holder.release()
+        }
+      }
+      const raiseAndCommit = async (queryStartUs: string) => {
+        const raised = await holder.query(
+          `UPDATE user_session_revocations
+           SET revoked_after = clock_timestamp()
+           WHERE user_id=$1
+           RETURNING revoked_after::text AS h,
+                     ((extract(epoch FROM revoked_after) * 1000000)::bigint)::text AS epoch_us,
+                     (((extract(epoch FROM revoked_after) * 1000000)::bigint) > $2::bigint) AS above_query_start`,
+          [userId, queryStartUs],
+        )
+        expect(raised.rows).toHaveLength(1)
+        expect(raised.rows[0].above_query_start).toBe(true)
+        const saved = { h: String(raised.rows[0].h), epochUs: String(raised.rows[0].epoch_us) }
+        expect(saved.epochUs).toMatch(/^[0-9]+$/)
+        await end('COMMIT')
+        return saved
+      }
+      return { pid, end, raiseAndCommit }
+    }
+    const observeWaitingInsert = async (holderPid: number, marker: string) => {
+      for (let i = 0; i < 600; i++) {
+        const rows = (
+          await query(
+            `SELECT pid::int AS pid,
+                    query,
+                    ((extract(epoch FROM query_start) * 1000000)::bigint)::text AS query_start_us,
+                    pg_backend_pid()::int AS observer
+             FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND pid <> pg_backend_pid()
+               AND pid <> $1
+               AND state = 'active'
+               AND wait_event_type = 'Lock'
+               AND $1 = ANY(pg_blocking_pids(pid))
+               AND query LIKE '%INSERT INTO user_session_revocations%'
+               AND query LIKE '%ON CONFLICT%'
+               AND query LIKE '%EXCLUDED.revoked_after%'
+               AND query LIKE $2`,
+            [holderPid, `%${marker}%`],
+          )
+        ).rows as Array<{ pid: number; query: string; query_start_us: string; observer: number }>
+        if (rows.length > 1) throw new Error('more than one native waiter on the watermark row')
+        if (rows.length === 1) {
+          const pid = Number(rows[0].pid)
+          const observer = Number(rows[0].observer)
+          if (pid === holderPid || pid === observer || holderPid === observer) {
+            throw new Error('watermark wait did not use distinct native PIDs')
+          }
+          return {
+            pid,
+            observer,
+            query: rows[0].query,
+            queryStartUs: String(rows[0].query_start_us),
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      return null
+    }
+    const finishBehindHolder = async <T>(userId: string, marker: string, start: () => Promise<T>) => {
+      const holder = await holdWatermarkRow(userId)
+      const writer = start().then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+      try {
+        const waiting = await observeWaitingInsert(holder.pid, marker)
+        if (!waiting) throw new Error(`the native writer never waited on its ${marker} watermark INSERT`)
+        expect(waiting.query).toContain('INSERT INTO user_session_revocations')
+        expect(waiting.query).toContain('ON CONFLICT')
+        expect(waiting.query).toContain('EXCLUDED.revoked_after')
+        expect(waiting.query).toContain(marker)
+        expect(waiting.pid).not.toBe(holder.pid)
+        expect(waiting.pid).not.toBe(waiting.observer)
+        expect(holder.pid).not.toBe(waiting.observer)
+        const saved = await holder.raiseAndCommit(waiting.queryStartUs)
+        const done = await writer
+        if (done.ok === false) throw done.error
+        return { saved, value: done.value }
+      } finally {
+        await holder.end()
+        await writer
+      }
+    }
+    const assertExactWatermark = async (
+      userId: string,
+      saved: { h: string; epochUs: string },
+      updatedBy: string,
+      reason: string,
+    ) => {
+      const rows = (
+        await query(
+          `SELECT revoked_after,
+                  updated_at,
+                  (revoked_after = $2::timestamptz) AS exact_text,
+                  (((extract(epoch FROM revoked_after) * 1000000)::bigint)::text = $3) AS exact_us,
+                  (revoked_after > updated_at) AS later_than_metadata_clock,
+                  updated_by,
+                  reason
+           FROM user_session_revocations
+           WHERE user_id=$1`,
+          [userId, saved.h, saved.epochUs],
+        )
+      ).rows
+      expect(rows).toHaveLength(1)
+      expect(rows[0].exact_text).toBe(true)
+      expect(rows[0].exact_us).toBe(true)
+      expect(rows[0].later_than_metadata_clock).toBe(true)
+      expect(rows[0].updated_by).toBe(updatedBy)
+      expect(rows[0].reason).toBe(reason)
+      const text = await readWatermark(userId)
+      expect(text).toMatchObject({
+        revoked_after: saved.h,
+        epoch_us: saved.epochUs,
+        updated_by: updatedBy,
+        reason,
+      })
+      return rows[0]
+    }
+
+    it('W1: in-flight revokeUserSessions keeps the later holder watermark and still writes its metadata', async () => {
+      const untouched = await fixture()
+      await plantIdleCredential(untouched.user)
+      expect(await readWatermark(untouched.user)).toBeNull()
+      const untouchedBefore = await restingRows(untouched.user)
+      const target = await bareUser()
+      await plantIdleCredential(target)
+      const targetBefore = await restingRows(target)
+      const sibling = await bareUser()
+      await seedPastWatermark(sibling, 'wm-sibling-actor', 'wm-sibling-reason')
+      const siblingBefore = await readWatermark(sibling)
+      await seedPastWatermark(target, 'wm-stale-actor', 'wm-stale-reason')
+      const stale = await readWatermark(target)
+      expect(stale?.updated_by).toBe('wm-stale-actor')
+      const updatedBy = 'wm-helper-actor'
+      const reason = 'wm-helper-reason'
+      const { saved, value } = await finishBehindHolder(target, 'NOW()', () =>
+        revocations.revokeUserSessions(target, { updatedBy, reason }),
+      )
+      expect(value).not.toBeNull()
+      if (!value) throw new Error('revokeUserSessions returned null')
+      const stored = await assertExactWatermark(target, saved, updatedBy, reason)
+      expect(value.revokedAfter).toBe(new Date(stored.revoked_after).toISOString())
+      expect(value.updatedAt).toBe(new Date(stored.updated_at).toISOString())
+      expect(value).toMatchObject({ updatedBy, reason })
+      expect(saved.epochUs).not.toBe(stale?.epoch_us)
+      expect(await restingRows(target)).toEqual(targetBefore)
+      expect(await restingRows(untouched.user)).toEqual(untouchedBefore)
+      expect(await readWatermark(untouched.user)).toBeNull()
+      expect(await readWatermark(sibling)).toEqual(siblingBefore)
+      expect(
+        (await query('SELECT count(*)::int AS n FROM user_session_revocations WHERE user_id=$1', [target])).rows,
+      ).toEqual([{ n: 1 }])
+    })
+
+    it('W2: in-flight applyDingTalkRepair keeps the later holder watermark and still applies', async () => {
+      const f = await fixture()
+      const proof = await f.verify()
+      const preview = await previewDingTalkRepair(proof)
+      const graph = await f.graph()
+      const sibling = await bareUser()
+      await seedPastWatermark(sibling, 'wm-sibling-actor', 'wm-sibling-reason')
+      const siblingBefore = await readWatermark(sibling)
+      await seedPastWatermark(f.user, 'wm-stale-actor', 'wm-stale-reason')
+      const credentials = await liveCredentials(f)
+      const { saved, value } = await finishBehindHolder(f.user, 'clock_timestamp()', () =>
+        applyDingTalkRepair(proof, preview.digest, 'apply'),
+      )
+      expect(value).toMatchObject({
+        id: expect.any(String),
+        digest: expect.any(String),
+        accountCount: 1,
+        targetSessionsRevoked: true,
+        permissionsChanged: false,
+      })
+      await assertExactWatermark(f.user, saved, f.admin, 'dingtalk_identity_repair_apply')
+      await credentials.expectRevoked()
+      expect(await f.graph()).toEqual(graph)
+      expect((await identityOf(f.user))[0].row).toMatchObject({
+        external_key: f.corp + ':new-open-' + f.user,
+        corp_id: f.corp,
+        provider_open_id: 'new-open-' + f.user,
+        provider_union_id: 'new-union-' + f.user,
+      })
+      expect(await repairRow(value.id)).toMatchObject({ state: 'applied', actor_id: f.admin })
+      expect(await auditOf(value.id)).toEqual([{ action: 'apply', action_details: { actorId: f.admin } }])
+      expect(
+        (await query('SELECT id FROM dingtalk_login_repairs WHERE user_id=$1', [f.user])).rows,
+      ).toEqual([{ id: value.id }])
+      expect(await readWatermark(sibling)).toEqual(siblingBefore)
+    })
+
+    it('W3: revokeUserSessions inserts, then advances a past watermark and replaces metadata', async () => {
+      const user = await bareUser()
+      await plantIdleCredential(user)
+      const resting = await restingRows(user)
+      const sibling = await bareUser()
+      await seedPastWatermark(sibling, 'wm-sibling-actor', 'wm-sibling-reason')
+      const siblingBefore = await readWatermark(sibling)
+      const created = await revocations.revokeUserSessions(user, {
+        updatedBy: 'wm-insert-actor',
+        reason: 'wm-insert-reason',
+      })
+      expect(created).not.toBeNull()
+      if (!created) throw new Error('revokeUserSessions returned null')
+      expect(created).toMatchObject({ updatedBy: 'wm-insert-actor', reason: 'wm-insert-reason' })
+      expect(created.revokedAfter).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+      expect(created.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+      const inserted = (
+        await query(
+          `SELECT revoked_after,
+                  updated_at,
+                  (revoked_after <= clock_timestamp()) AS not_future,
+                  (revoked_after > clock_timestamp() - interval '1 minute') AS recent
+           FROM user_session_revocations
+           WHERE user_id=$1`,
+          [user],
+        )
+      ).rows
+      expect(inserted).toHaveLength(1)
+      expect(inserted[0].not_future).toBe(true)
+      expect(inserted[0].recent).toBe(true)
+      expect(created.revokedAfter).toBe(new Date(inserted[0].revoked_after).toISOString())
+      expect(created.updatedAt).toBe(new Date(inserted[0].updated_at).toISOString())
+      expect(await readWatermark(user)).toMatchObject({
+        updated_by: 'wm-insert-actor',
+        reason: 'wm-insert-reason',
+      })
+      const seeded = (
+        await query(
+          `UPDATE user_session_revocations
+           SET revoked_after = clock_timestamp() - interval '1 hour',
+               updated_at = clock_timestamp() - interval '1 hour',
+               updated_by = $2,
+               reason = $3
+           WHERE user_id=$1
+           RETURNING revoked_after::text AS revoked_after`,
+          [user, 'wm-stale-actor', 'wm-stale-reason'],
+        )
+      ).rows[0]
+      const advanced = await revocations.revokeUserSessions(user, {
+        updatedBy: 'wm-forward-actor',
+        reason: 'wm-forward-reason',
+      })
+      expect(advanced).not.toBeNull()
+      if (!advanced) throw new Error('revokeUserSessions returned null')
+      const after = (
+        await query(
+          `SELECT revoked_after,
+                  updated_at,
+                  updated_by,
+                  reason,
+                  (revoked_after > $2::timestamptz) AS advanced,
+                  (revoked_after <= clock_timestamp()) AS not_future
+           FROM user_session_revocations
+           WHERE user_id=$1`,
+          [user, seeded.revoked_after],
+        )
+      ).rows
+      expect(after).toHaveLength(1)
+      expect(after[0].advanced).toBe(true)
+      expect(after[0].not_future).toBe(true)
+      expect(after[0].updated_by).toBe('wm-forward-actor')
+      expect(after[0].reason).toBe('wm-forward-reason')
+      expect(advanced).toMatchObject({ updatedBy: 'wm-forward-actor', reason: 'wm-forward-reason' })
+      expect(advanced.revokedAfter).toBe(new Date(after[0].revoked_after).toISOString())
+      expect(advanced.updatedAt).toBe(new Date(after[0].updated_at).toISOString())
+      expect(
+        (await query('SELECT count(*)::int AS n FROM user_session_revocations WHERE user_id=$1', [user])).rows,
+      ).toEqual([{ n: 1 }])
+      expect(await restingRows(user)).toEqual(resting)
+      expect(await readWatermark(sibling)).toEqual(siblingBefore)
+    })
+  })
+
   describe('maintenance CLI process against the real database', () => {
     const backendRoot = fileURLToPath(new URL('../..', import.meta.url))
     const entry = path.join(backendRoot, 'scripts/dingtalk-login-repair.ts')
@@ -5957,7 +6857,10 @@ suite('DingTalk controlled login repair', () => {
       const sockets: Socket[] = []
       let stalled = false
       const server = createServer((client) => {
-        const upstream = connect(Number(target.port || 5432), target.hostname)
+        const host = target.searchParams.get('host') || target.hostname
+        const upstream = host.startsWith('/')
+          ? connect(path.join(host, `.s.PGSQL.${target.port || 5432}`))
+          : connect(Number(target.port || 5432), host)
         sockets.push(client, upstream)
         client.on('data', (d) => {
           if (!stalled) upstream.write(d)
@@ -5981,6 +6884,7 @@ suite('DingTalk controlled login repair', () => {
       await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
       const relayed = new URL(target.toString())
       relayed.hostname = '127.0.0.1'
+      relayed.searchParams.delete('host')
       relayed.port = String((server.address() as AddressInfo).port)
       return {
         url: relayed.toString(),

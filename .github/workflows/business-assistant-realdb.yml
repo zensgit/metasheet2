@@ -1,0 +1,81 @@
+name: Business Assistant Real DB
+
+# Always-on and required-eligible: no path filters or skipped/no-database variant.
+# This provisions synthetic fixtures only; it never contacts customer systems.
+on:
+  workflow_dispatch:
+  merge_group:
+    types: [checks_requested]
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  business-assistant-realdb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: business_assistant_test
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres -d business_assistant_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:synthetic_ci_only@127.0.0.1:5432/business_assistant_test
+      RBAC_BYPASS: 'false'
+      RBAC_TOKEN_TRUST: 'false'
+      DB_SSL: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check the missing-database and zero-skip guards
+        run: node --test scripts/ops/business-assistant-realdb.test.mjs
+      - name: Check synthetic assistant questions and replay conversations offline
+        run: |
+          node --test scripts/ops/qian-assistant-model-eval.test.mjs scripts/ops/qian-nlu-eval.test.mjs scripts/ops/qian-intent-review.test.mjs
+          node --test scripts/ops/qian-purchase-fresh-eval.test.mjs
+          node --test scripts/ops/qian-cross-system-*.test.mjs scripts/ops/qian-purchase-comparison.test.mjs scripts/ops/qian-stock-review-config-check.test.mjs
+          python3 -B scripts/ops/test_qian_cross_system_runtime.py
+          node --test scripts/ops/qian-model-capture.test.mjs scripts/ops/qian-model-pilot.test.mjs
+          pnpm --filter @metasheet/core-backend exec vitest run tests/unit/business-assistant-interpret.test.ts tests/unit/business-assistant-purchase-query.test.ts --retry=0
+          pnpm --filter @metasheet/core-backend exec vitest run tests/unit/business-assistant-chat.test.ts tests/unit/ai-usage-ledger.test.ts --retry=0
+          pnpm --filter @metasheet/core-backend exec vitest run tests/unit/stock-prep-model-center.test.ts tests/unit/stock-prep-model-settings.test.ts tests/unit/qian-endpoints.test.ts tests/unit/qian-model-vault.test.ts tests/unit/qian-purchase-analysis.test.ts --retry=0
+          node scripts/ops/qian-nlu-eval.mjs --output-dir artifacts/qian-nlu
+      - name: Run DB migrations
+        env:
+          # Match the existing isolated PostgreSQL acceptance lanes.
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate
+      - name: Run every business assistant real-DB suite with zero skipped cases
+        run: node scripts/ops/business-assistant-realdb.mjs
+      - name: Upload synthetic test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: business-assistant-realdb
+          path: artifacts/business-assistant-realdb/vitest.json
+          if-no-files-found: ignore

@@ -4,7 +4,68 @@
     :is-zh="isZh"
     @reload="reloadSessionOrgPage"
   />
+  <dialog
+    v-if="destination && pageCourse"
+    v-show="!sessionOrgStale"
+    :inert="sessionOrgStale || undefined"
+    :aria-hidden="sessionOrgStale || undefined"
+    ref="page"
+    class="assessment-page"
+    :data-testid="destination.view === 'exam' ? 'elearning-exam-page' : undefined"
+    :data-version="pageCourse.courseVersionId"
+    aria-labelledby="assessment-heading"
+    @cancel.prevent="void leavePage()"
+  >
+    <header class="assessment-header">
+      <button type="button" data-testid="elearning-back-to-course" :disabled="busy" @click="void leavePage()">
+        ‹ {{ sessionOrgText('Back to course', '返回课程') }}
+      </button>
+      <h1 id="assessment-heading" tabindex="-1">
+        {{ destination.view === 'exam' ? sessionOrgText('Course exam', '课程考试') : sessionOrgText('Exam result', '考试成绩') }}
+      </h1>
+      <span>{{ pageCourse.title }}</span>
+    </header>
+    <p v-if="status" class="elearning-status elearning-status--error" data-testid="elearning-learner-status" role="alert">
+      {{ explainOrgContext(status) }}
+    </p>
+    <ElearningExamPage
+      v-if="destination.view === 'exam' && examCourseVersionId === pageCourse.courseVersionId && paper"
+      :key="attemptId ?? undefined"
+      :questions="paper.questions"
+      :answers="answers"
+      :completed="answeredQuestions"
+      :countdown="examDeadlineAt ? examCountdownLabel : ''"
+      :busy="busy"
+      :locked="examLocked"
+      :is-zh="isZh"
+      @select="onAnswerChange"
+      @write="onShortAnswerInput"
+      @submit="void submitExam()"
+    />
+    <ElearningResultPage
+      v-else-if="pageResult"
+      :title="pageCourse.title"
+      :result="pageResult"
+      :busy="busy"
+      :is-zh="isZh"
+      @refresh="void refreshResult()"
+      @back="void leavePage()"
+    />
+    <div v-else class="resume-exam">
+      <h2>{{ pageCourse.title }}</h2>
+      <button
+        v-if="pageCourse.exam.latestAttempt?.status === 'started' && canUseCourse(pageCourse)"
+        type="button"
+        class="elearning-btn elearning-btn--primary"
+        data-testid="elearning-resume"
+        :disabled="busy"
+        @click="void startExam(pageCourse)"
+      >{{ elearningLabel('learner.continueExam', isZh) }}</button>
+      <p v-else>{{ sessionOrgText('Return to the course to check your exam status.', '请返回课程查看考试状态。') }}</p>
+    </div>
+  </dialog>
   <section
+    v-show="!sessionOrgStale && (!destination || !pageCourse)"
     class="elearning-learner"
     aria-labelledby="elearning-learner-title"
     :inert="sessionOrgStale || undefined"
@@ -26,10 +87,16 @@
       :model-value="sessionOrgSelectedId"
       :loading="sessionOrgLoading"
       :switching="sessionOrgSwitching"
-      :disabled="busy"
+      :disabled="busy || scopeBusy"
       :error-message="sessionOrgError"
       :has-usable-claim="Boolean(sessionOrgCurrentId)"
       @change="changeSessionOrg"
+    />
+
+    <ElearningCourseScopeSection
+      v-if="enrollmentEnabled && hasPermission('elearning:write')"
+      :is-zh="isZh"
+      @busy="scopeBusy = $event"
     />
 
     <ElearningPortalHero v-if="contentEnabled" />
@@ -48,7 +115,7 @@
     />
 
     <p
-      v-if="status"
+      v-if="status && !pageCourse && !startErrorVersion"
       class="elearning-status"
       :class="{ 'elearning-status--error': statusTone === 'error' }"
       data-testid="elearning-learner-status"
@@ -127,22 +194,41 @@
         </button>
         <button
           type="button"
-          class="elearning-btn elearning-btn--secondary"
+          v-if="!exhausted.has(course.courseVersionId)"
+          class="elearning-btn"
+          :class="course.video.status === 'completed' ? 'elearning-btn--primary' : 'elearning-btn--secondary'"
           data-testid="elearning-start-exam"
           :disabled="busy
             || course.video.status !== 'completed'
-            || course.exam.latestAttempt?.status === 'awaiting_manual'"
+            || resultFor(course)?.status === 'awaiting_manual'"
           :aria-disabled="course.video.status !== 'completed'
-            || course.exam.latestAttempt?.status === 'awaiting_manual'"
+            || resultFor(course)?.status === 'awaiting_manual'"
           @click="void startExam(course)"
         >
-          {{ course.exam.latestAttempt?.status === 'awaiting_manual'
+          {{ starting === course.courseVersionId ? sessionOrgText('Opening exam…', '正在进入考试…')
+            : resultFor(course)?.status === 'awaiting_manual'
             ? elearningLabel('learner.awaitingManual', isZh)
-            : course.exam.latestAttempt?.status === 'started'
+            : course.exam.latestAttempt?.status === 'started' || (paper && !examLocked && examCourseVersionId === course.courseVersionId)
               ? elearningLabel('learner.continueExam', isZh)
               : elearningLabel('learner.startExam', isZh) }}
         </button>
+        <button
+          v-if="resultFor(course)"
+          type="button"
+          class="elearning-btn elearning-btn--secondary"
+          data-testid="elearning-view-result"
+          :disabled="busy"
+          @click="void viewResult(course)"
+        >{{ sessionOrgText('View result', '查看成绩') }}</button>
       </div>
+      <p
+        v-if="startErrorVersion === course.courseVersionId && status && !pageCourse"
+        class="elearning-status elearning-status--error"
+        role="alert"
+        data-testid="elearning-learner-status"
+      >
+        {{ explainOrgContext(status) }}
+      </p>
 
       <video
         v-if="isElearningAssessmentCourse(course) && activeCourseVersionId === course.courseVersionId && playbackSrc"
@@ -164,6 +250,7 @@
 
       <p
         v-if="isElearningAssessmentCourse(course) && course.exam.latestAttempt
+          && course.exam.latestAttempt.attemptNo >= (resultFor(course)?.attemptNo ?? 0)
           && (course.exam.latestAttempt.status === 'graded'
             || course.exam.latestAttempt.status === 'awaiting_manual')"
         class="elearning-result"
@@ -171,98 +258,25 @@
       >
         {{ course.exam.latestAttempt.status === 'awaiting_manual'
           ? elearningLabel('learner.awaitingManual', isZh)
-          : elearningLatestAttempt(course.exam.latestAttempt.autoScore, course.exam.latestAttempt.totalScore, course.exam.latestAttempt.passed, isZh) }}
+          : elearningLatestAttempt(course.exam.latestAttempt, isZh) }}
       </p>
 
-      <form
-        v-if="isElearningAssessmentCourse(course) && examCourseVersionId === course.courseVersionId && paper"
-        class="elearning-exam"
-        data-testid="elearning-exam-form"
-        @submit.prevent="void submitExam()"
-      >
-        <p
-          class="elearning-muted"
-          data-testid="elearning-exam-answer-progress"
-          role="status"
-          aria-live="polite"
-        >
-          {{ elearningExamAnswerProgress(answeredCount, paper.questions.length, isZh) }}
-        </p>
-        <p
-          v-if="examDeadlineAt !== null"
-          class="elearning-muted"
-          data-testid="elearning-exam-countdown"
-          role="timer"
-          aria-live="polite"
-          aria-atomic="true"
-          :aria-label="examCountdownLabel"
-        >
-          {{ examCountdownLabel }}
-        </p>
-        <fieldset
-          v-for="question in paper.questions"
-          :key="question.questionRevisionId"
-          class="elearning-exam-question"
-        >
-          <legend>{{ question.position }}. {{ question.prompt }}</legend>
-          <p class="elearning-muted">{{ elearningQuestionPoints(question.points, isZh) }}</p>
-          <textarea
-            v-if="question.questionType === 'short_answer'"
-            class="elearning-short-answer"
-            data-testid="elearning-short-answer"
-            :value="shortAnswerValue(question.questionRevisionId)"
-            :maxlength="ELEARNING_SHORT_ANSWER_MAX_CHARS"
-            :disabled="busy || examLocked"
-            @input="onShortAnswerInput($event, question.questionRevisionId)"
-          />
-          <template v-else>
-            <label
-              v-for="option in question.options"
-              :key="option.id"
-              class="elearning-option"
-            >
-              <input
-                :type="question.questionType === 'multiple_choice' ? 'checkbox' : 'radio'"
-                :name="`elearning-answer-${question.questionRevisionId}`"
-                :value="option.id"
-                :checked="isSelected(question.questionRevisionId, option.id)"
-                :disabled="busy || examLocked"
-                @change="onAnswerChange($event, question.questionRevisionId, option.id, question.questionType)"
-              >
-              <span>{{ option.text }}</span>
-            </label>
-          </template>
-        </fieldset>
-        <button
-          type="submit"
-          class="elearning-btn elearning-btn--primary"
-          data-testid="elearning-submit-exam"
-          :disabled="busy || examLocked || !examFullyAnswered"
-        >
-          {{ elearningLabel('learner.submitExam', isZh) }}
-        </button>
-      </form>
-
-      <p
-        v-if="isElearningAssessmentCourse(course) && examCourseVersionId === course.courseVersionId && examResult"
-        class="elearning-result"
-        data-testid="elearning-exam-result"
-      >
-        {{ examResult.status === 'awaiting_manual'
-          ? elearningLabel('learner.awaitingManual', isZh)
-          : elearningExamScore(examResult.autoScore, examResult.totalScore, examResult.passed, isZh) }}
-      </p>
     </article>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import ElearningExamPage from './ElearningExamPage.vue'
+import ElearningResultPage from './ElearningResultPage.vue'
+import { useElearningExamPages } from './useElearningExamPages'
+import { useAuth } from '../composables/useAuth'
 import { useLocale } from '../composables/useLocale'
 import SessionOrgSwitcher from '../components/SessionOrgSwitcher.vue'
 import { useElearningSessionOrg } from '../composables/useElearningSessionOrg'
 import ElearningSessionOrgStaleBanner from './ElearningSessionOrgStaleBanner.vue'
 import { randomUuid } from '../utils/uuid'
+import { createHeartbeatPacer, queueHeartbeat } from './elearningHeartbeatPacer'
 import {
   ELEARNING_WATCH_HEARTBEAT_INTERVAL_MS,
   ELEARNING_SHORT_ANSWER_MAX_CHARS,
@@ -291,6 +305,7 @@ import {
   type ElearningWatchState,
   type ElearningWatchChallenge,
 } from '../services/elearning'
+import ElearningCourseScopeSection from './ElearningCourseScopeSection.vue'
 import ElearningContentLearnerCourse from './ElearningContentLearnerCourse.vue'
 import ElearningCreditWalletSection from './ElearningCreditWalletSection.vue'
 import ElearningCertificateWalletSection from './ElearningCertificateWalletSection.vue'
@@ -301,20 +316,19 @@ import ElearningWatchChallengePrompt from './ElearningWatchChallengePrompt.vue'
 import { isElearningPracticeReady } from '../services/elearningPractice'
 import {
   elearningErrorMessage,
-  elearningExamAnswerProgress,
   elearningExamCountdown,
-  elearningExamScore,
   elearningFailure,
   elearningLabel,
   elearningLatestAttempt,
   elearningLearnerNoMediaSubtitle,
   elearningLearnerVideoProgressLabel,
-  elearningQuestionPoints,
   formatElearningDate,
 } from './elearningLabels'
 
+const { hasPermission } = useAuth()
 const { isZh } = useLocale()
 const {
+  draft: draftSession,
   visible: sessionOrgVisible,
   orgs: sessionOrgIds,
   selectedOrgId: sessionOrgSelectedId,
@@ -335,6 +349,7 @@ function sessionOrgText(en: string, zh: string): string {
 const courses = ref<ElearningLearnerCourse[]>([])
 const loading = ref(false)
 const busy = ref(false)
+const scopeBusy = ref(false)
 const ready = ref(false)
 const assessmentReady = ref(false)
 const contentEnabled = ref(false)
@@ -359,27 +374,29 @@ const examRemainingMs = ref(0)
 const activeChallenge = ref<ElearningWatchChallenge | null>(null)
 const challengeAckPending = ref(false)
 
-const answeredCount = computed(() => {
-  if (!paper.value) return 0
-  let count = 0
-  for (const question of paper.value.questions) {
-    if (answerHasValue(answers.value[question.questionRevisionId])) count += 1
-  }
-  return count
-})
+const { destination, course: pageCourse, page, open, close } = useElearningExamPages(courses, saveBeforeLeave)
+const starting = ref<string | null>(null)
+const startErrorVersion = ref<string | null>(null)
+const exhausted = ref(new Set<string>())
+const answeredQuestions = computed(() => paper.value?.questions.map(
+  q => answerHasValue(answers.value[q.questionRevisionId]),
+) ?? [])
+const pageResult = computed(() => pageCourse.value && resultFor(pageCourse.value))
 
-const examFullyAnswered = computed(() => {
-  if (!paper.value || paper.value.questions.length === 0) return false
-  return paper.value.questions.every(
-    (question) => answerHasValue(answers.value[question.questionRevisionId]),
-  )
-})
+function resultFor(course: ElearningLearnerAssessmentCourse) {
+  const latest = course.exam.latestAttempt
+  if (examCourseVersionId.value === course.courseVersionId && examResult.value
+    && (!latest || latest.attemptNo <= examResult.value.attemptNo)) return examResult.value
+  return latest?.status === 'graded' || latest?.status === 'awaiting_manual' ? latest : null
+}
 
 const examCountdownLabel = computed(() => (
   elearningExamCountdown(examRemainingMs.value, isZh.value)
 ))
 
 interface PendingBeat {
+  periodic: boolean
+  sampledAt: number
   playing: boolean
   positionMs: number
   sessionId: string
@@ -402,6 +419,7 @@ let sendingHeartbeat = false
 let watchStopped = false
 let watchEpoch = 0
 let videoNode: HTMLVideoElement | null = null
+const heartbeatPacer = createHeartbeatPacer()
 let pendingBeats: PendingBeat[] = []
 let resumePositionMs: number | null = null
 let applyingResumeSeek = false
@@ -413,13 +431,16 @@ let finishingTicketRenewal = false
 let viewMounted = false
 let watchStartPending = false
 let pendingDraft: ElearningExamAnswers | null = null
+let unsavedDraft = false
 let saveWork: Promise<void> = Promise.resolve()
 let examEpoch = 0
+let activeAttemptNo = 0
 let statusSource: 'draft' | null = null
 let examCountdownTimer: number | null = null
 let challengeAckIdentity: { key: string; requestId: string } | null = null
 let enrollmentRequestIdentity: { courseId: string; requestId: string } | null = null
 let resumePlaybackAfterChallenge = false
+let soughtDuringChallenge = false
 let challengeResumeAttempt: ChallengeResumeAttempt | null = null
 
 function formatError(error: unknown): string {
@@ -430,6 +451,7 @@ function formatError(error: unknown): string {
 }
 
 function invalidateDraftStatusOwnership(): void {
+  startErrorVersion.value = null
   statusSource = null
 }
 
@@ -508,7 +530,7 @@ function clearTicketRenewalTimer(): void {
 function startHeartbeatTimer(): void {
   if (heartbeatTimer != null || watchStopped || !sessionId || activeChallenge.value) return
   heartbeatTimer = window.setInterval(() => {
-    enqueueBeat(true)
+    if (!videoNode?.seeking) enqueueBeat('tick')
   }, ELEARNING_WATCH_HEARTBEAT_INTERVAL_MS)
 }
 
@@ -518,6 +540,7 @@ function stopWatchSession(): void {
   clearHeartbeatTimer()
   clearTicketRenewalTimer()
   pendingBeats = []
+  heartbeatPacer.reset()
   resumePositionMs = null
   applyingResumeSeek = false
   applyingTicketRenewal = false
@@ -528,6 +551,7 @@ function stopWatchSession(): void {
   challengeAckPending.value = false
   challengeAckIdentity = null
   resumePlaybackAfterChallenge = false
+  soughtDuringChallenge = false
 }
 
 function applyWatchChallenge(challenge: ElearningWatchChallenge | null | undefined): void {
@@ -535,6 +559,7 @@ function applyWatchChallenge(challenge: ElearningWatchChallenge | null | undefin
   if (!challenge) return
   clearHeartbeatTimer()
   pendingBeats = []
+  heartbeatPacer.reset()
   if (videoNode && !videoNode.paused) {
     resumePlaybackAfterChallenge = true
     videoNode.pause()
@@ -586,7 +611,7 @@ async function resumePlaybackAfterWatchChallenge(
     challengeResumeAttempt = null
     if (video.paused) return 'manual'
     startHeartbeatTimer()
-    enqueueBeat(true)
+    enqueueBeat('play')
     return 'resumed'
   } catch {
     const stale = (
@@ -613,7 +638,9 @@ async function confirmWatchChallenge(selections: [string, string]): Promise<void
       challenge.challengeId,
       watchChallengeRequestId(currentSession, challenge.challengeId, selections),
       selections,
+      draftSession.fetch,
     )
+    if (!draftSession.isCurrent()) return
     if (watchStopped || epoch !== watchEpoch || sessionId !== currentSession) return
     challengeAckIdentity = null
     const shouldResume = resumePlaybackAfterChallenge
@@ -627,12 +654,16 @@ async function confirmWatchChallenge(selections: [string, string]): Promise<void
       stopWatchSession()
       await refreshCourses()
     } else {
+      if (!activeChallenge.value && soughtDuringChallenge) {
+        soughtDuringChallenge = false
+        enqueueBeat('stop')
+      }
       const resumeStatus = await resumePlaybackAfterWatchChallenge(
         shouldResume && result.challenge === null,
         epoch,
         currentSession,
       )
-      if (resumeStatus === 'stale') return
+      if (resumeStatus === 'stale' || !draftSession.isCurrent()) return
       writeStatus(
         elearningLabel(
           resumeStatus === 'resumed'
@@ -646,6 +677,7 @@ async function confirmWatchChallenge(selections: [string, string]): Promise<void
       )
     }
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (!watchStopped && epoch === watchEpoch && sessionId === currentSession) {
       writeStatus(formatError(error), 'error')
     }
@@ -768,7 +800,8 @@ async function renewPlaybackTicket(
 ): Promise<void> {
   if (!isCurrentPlaybackContext(epoch, courseVersionId, itemId) || !itemId) return
   try {
-    const ticket = await issueElearningPlaybackTicket(itemId)
+    const ticket = await issueElearningPlaybackTicket(itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (!isCurrentPlaybackContext(epoch, courseVersionId, itemId)) return
     if (!isUsablePlaybackTicket(ticket, itemId)) {
       rejectPlaybackTicket()
@@ -777,6 +810,7 @@ async function renewPlaybackTicket(
     applyRenewedPlaybackTicket(ticket.token)
     schedulePlaybackTicketRenewal(ticket.expiresAt, ticket.ttlSeconds)
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (!isCurrentPlaybackContext(epoch, courseVersionId, itemId)) return
     writeStatus(formatError(error), 'error')
     stopWatchSession()
@@ -833,7 +867,8 @@ function isNaturalVideoEnd(video: HTMLVideoElement | null): boolean {
 }
 
 async function ensureV01Ready(): Promise<void> {
-  const capabilities = await getElearningCapabilities()
+  const capabilities = await getElearningCapabilities(draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   assessmentReady.value = isElearningLearnerReady(capabilities)
   contentEnabled.value = isElearningContentReady(capabilities)
   enrollmentEnabled.value = capabilities.enabled === true
@@ -880,9 +915,11 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
   let assessmentToStart: ElearningLearnerAssessmentCourse | null = null
   try {
     const requestId = enrollmentRequestId(course.courseId)
-    await enrollElearningCourse(course.courseId, requestId)
+    await enrollElearningCourse(course.courseId, requestId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     enrollmentRequestIdentity = null
     await refreshCourses()
+    if (!draftSession.isCurrent()) return
     const refreshed = courses.value.find((candidate) => (
       candidate.courseId === course.courseId
       && candidate.courseVersionId === course.courseVersionId
@@ -890,6 +927,7 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
     if (refreshed && isElearningAssessmentCourse(refreshed)) assessmentToStart = refreshed
     writeStatus(elearningLabel('learner.enrolledContinue', isZh.value), 'info')
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     writeStatus(formatError(error), 'error')
   } finally {
     busy.value = false
@@ -897,9 +935,21 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
   if (assessmentToStart) await startWatch(assessmentToStart)
 }
 
+let courseReadEpoch = 0
+
 async function refreshCourses(): Promise<void> {
-  if (!ready.value) return
-  const result = await listMyElearningCourses()
+  if (!ready.value || !draftSession.isCurrent()) return
+  const epoch = ++courseReadEpoch
+  const result = await listMyElearningCourses(draftSession.fetch)
+  if (!draftSession.isCurrent() || epoch !== courseReadEpoch) return
+  for (const course of result.courses) {
+    if (!isElearningAssessmentCourse(course)) continue
+    const latest = course.exam.latestAttempt
+    if (latest?.status === 'graded' && latest.attemptId === examResult.value?.attemptId
+      && (examResult.value.status === 'awaiting_manual' || latest.earnedScore !== undefined)) {
+      examResult.value = null
+    }
+  }
   courses.value = assessmentReady.value
     ? result.courses
     : result.courses.filter((course) => !isElearningAssessmentCourse(course))
@@ -909,14 +959,17 @@ async function onContentCompleted(): Promise<void> {
   try {
     await refreshCourses()
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     writeStatus(formatError(error), 'error')
   }
 }
 
-function enqueueBeat(playing: boolean): void {
-  if (watchStopped || !sessionId || applyingTicketRenewal) return
-  pendingBeats.push({
-    playing,
+function enqueueBeat(event: 'play' | 'tick' | 'stop'): void {
+  if (watchStopped || !sessionId || applyingTicketRenewal || activeChallenge.value) return
+  queueHeartbeat(pendingBeats, {
+    periodic: event === 'tick',
+    sampledAt: performance.now(),
+    playing: event !== 'stop',
     positionMs: positionMs(),
     sessionId,
     epoch: watchEpoch,
@@ -930,22 +983,27 @@ async function flushHeartbeatQueue(): Promise<void> {
   const drainEpoch = watchEpoch
   try {
     while (pendingBeats.length > 0) {
-      const beat = pendingBeats.shift()
+      const beat = pendingBeats[0]
       if (!beat) break
       if (watchStopped || !sessionId || beat.sessionId !== sessionId || beat.epoch !== watchEpoch) {
+        pendingBeats.shift()
         continue
       }
+      if (heartbeatPacer.defer(beat, flushHeartbeatQueue)) return
+      pendingBeats.shift()
       const epoch = watchEpoch
       const currentSession = sessionId
       const result = await sendElearningHeartbeat(currentSession, {
         sequence: lastSequence + 1,
         positionMs: beat.positionMs,
         playing: beat.playing,
-      })
+      }, draftSession.fetch)
+      if (!draftSession.isCurrent()) return
       if (watchStopped || epoch !== watchEpoch || sessionId !== currentSession) {
         break
       }
       lastSequence = result.lastSequence
+      heartbeatPacer.confirm(beat.sampledAt, result.lastClientPositionMs)
       if (activeCourseVersionId.value) {
         applyServerWatchProgress(activeCourseVersionId.value, result)
       }
@@ -957,6 +1015,7 @@ async function flushHeartbeatQueue(): Promise<void> {
       }
     }
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (drainEpoch === watchEpoch) {
       writeStatus(formatError(error), 'error')
       stopWatchSession()
@@ -986,7 +1045,7 @@ function onPlay(event: Event): void {
   releaseResumeSeek()
   if (!sessionId || watchStopped) return
   startHeartbeatTimer()
-  enqueueBeat(true)
+  enqueueBeat('play')
 }
 
 function onPause(event: Event): void {
@@ -996,23 +1055,26 @@ function onPause(event: Event): void {
   if (!sessionId || watchStopped) return
   if (activeChallenge.value) return
   if (isNaturalVideoEnd(video)) return
-  enqueueBeat(false)
+  enqueueBeat('stop')
 }
 
 function onEnded(event: Event): void {
   bindVideo(event)
   if (applyingTicketRenewal || applyingResumeSeek) return
   clearHeartbeatTimer()
-  enqueueBeat(true)
+  enqueueBeat('play')
 }
 
 function onSeeking(event: Event): void {
-  const video = bindVideo(event)
+  bindVideo(event)
   if (applyingTicketRenewal || applyingResumeSeek) return
   clearHeartbeatTimer()
   if (!sessionId || watchStopped) return
-  if (video?.ended) return
-  enqueueBeat(false)
+  if (activeChallenge.value) {
+    soughtDuringChallenge = true
+    return
+  }
+  enqueueBeat('stop')
 }
 
 function onSeeked(event: Event): void {
@@ -1040,18 +1102,8 @@ function onPlaybackError(event: Event): void {
   videoNode = null
 }
 
-function isSelected(questionRevisionId: string, optionId: string): boolean {
-  const answer = answers.value[questionRevisionId]
-  return Array.isArray(answer) && answer.includes(optionId)
-}
-
 function answerHasValue(answer: string[] | string | undefined): boolean {
   return typeof answer === 'string' ? answer.trim().length > 0 : (answer?.length ?? 0) > 0
-}
-
-function shortAnswerValue(questionRevisionId: string): string {
-  const answer = answers.value[questionRevisionId]
-  return typeof answer === 'string' ? answer : ''
 }
 
 function canonicalDraft(): ElearningExamAnswers {
@@ -1093,6 +1145,7 @@ async function handleAttemptExpired(
   }
   if (options.lockActiveAttempt) {
     pendingDraft = null
+    unsavedDraft = false
     examLocked.value = true
     examEpoch += 1
     clearExamDeadline()
@@ -1105,6 +1158,38 @@ async function handleAttemptExpired(
       await refreshCourses()
     } catch {
       /* Preserve the authoritative expiry message if the follow-up refresh fails. */
+    }
+  }
+  return true
+}
+
+async function reconcileExamConflict(error: unknown, attempt: string, epoch: number): Promise<boolean> {
+  if (!(error instanceof ElearningApiError) || error.code !== 'conflict' || !ownsDraftSave(attempt, epoch)) return false
+  try {
+    await refreshCourses()
+  } catch {
+    return false
+  }
+  if (!ownsDraftSave(attempt, epoch) || !draftSession.isCurrent()) return false
+  const course = pageCourse.value
+  const latest = course?.exam.latestAttempt
+  if (!course || course.courseVersionId !== examCourseVersionId.value || !latest) return false
+  const superseded = latest.attemptNo > activeAttemptNo
+  if (!superseded && (latest.attemptId !== attempt
+    || (latest.status !== 'graded' && latest.status !== 'awaiting_manual'))) return false
+  // The catalog only returns the latest attempt. A higher number also retires this paper.
+  examEpoch += 1
+  clearExamDeadline()
+  pendingDraft = null
+  unsavedDraft = false
+  paper.value = null
+  clearStatus()
+  if (!busy.value || examLocked.value) {
+    if (superseded) {
+      await close()
+      writeStatus(sessionOrgText('A newer attempt is available. Check the course.', '已有新的考试记录，请查看课程。'), 'info')
+    } else {
+      await open('result', course, true)
     }
   }
   return true
@@ -1127,21 +1212,28 @@ function clearOwnedDraftSaveError(attempt?: string, epoch?: number): void {
 
 async function runPendingDraftSave(): Promise<void> {
   while (pendingDraft && attemptId.value) {
+    if (!draftSession.isCurrent()) return
     const payload = pendingDraft
     pendingDraft = null
     const currentAttempt = attemptId.value
     const epoch = examEpoch
     try {
-      const result = await saveElearningExamAnswers(currentAttempt, payload)
-      if (ownsDraftSave(currentAttempt, epoch)) applyExamDeadline(result.deadlineAt)
+      const result = await saveElearningExamAnswers(currentAttempt, payload, draftSession.fetch)
+      if (!draftSession.isCurrent()) return
+      if (ownsDraftSave(currentAttempt, epoch)) {
+        unsavedDraft = pendingDraft !== null
+        applyExamDeadline(result.deadlineAt)
+      }
       clearOwnedDraftSaveError(currentAttempt, epoch)
     } catch (error) {
+      if (!draftSession.isCurrent()) return
       if (await handleAttemptExpired(error, {
         expectedAttempt: currentAttempt,
         expectedEpoch: epoch,
         lockActiveAttempt: true,
         refresh: true,
       })) return
+      if (await reconcileExamConflict(error, currentAttempt, epoch)) return
       applyDraftSaveFailure(error, currentAttempt, epoch)
       if (pendingDraft === null) return
     }
@@ -1149,7 +1241,8 @@ async function runPendingDraftSave(): Promise<void> {
 }
 
 function queueDraftSave(): void {
-  if (examLocked.value || !attemptId.value || !paper.value) return
+  if (examLocked.value || !attemptId.value || !paper.value || !draftSession.isCurrent()) return
+  unsavedDraft = true
   pendingDraft = canonicalDraft()
   saveWork = saveWork.then(runPendingDraftSave, runPendingDraftSave)
 }
@@ -1214,9 +1307,11 @@ async function startWatch(course: ElearningLearnerAssessmentCourse): Promise<voi
   const courseVersionId = course.courseVersionId
   const itemId = course.video.itemId
   try {
-    const watch = await startElearningWatch(itemId)
+    const watch = await startElearningWatch(itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (!ownsPendingWatchStart(epoch, courseVersionId)) return
-    const ticket = await issueElearningPlaybackTicket(itemId)
+    const ticket = await issueElearningPlaybackTicket(itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (!ownsPendingWatchStart(epoch, courseVersionId)) return
     if (!isUsablePlaybackTicket(ticket, itemId)) {
       writeStatus(formatError(null), 'error')
@@ -1235,6 +1330,7 @@ async function startWatch(course: ElearningLearnerAssessmentCourse): Promise<voi
       await refreshCourses()
     }
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (!ownsPendingWatchStart(epoch, courseVersionId)) return
     writeStatus(formatError(error), 'error')
   } finally {
@@ -1245,26 +1341,103 @@ async function startWatch(course: ElearningLearnerAssessmentCourse): Promise<voi
   }
 }
 
+watch(sessionOrgStale, stale => {
+  if (stale) {
+    page.value?.querySelector('dialog')?.close?.()
+    page.value?.close?.()
+  }
+})
+
+watch(pageCourse, course => {
+  if (course && videoNode && !videoNode.paused) videoNode.pause()
+})
+
+async function saveBeforeLeave(): Promise<boolean> {
+  if (!paper.value || examCourseVersionId.value !== pageCourse.value?.courseVersionId || !draftSession.isCurrent()) return true
+  if (busy.value) return false
+  busy.value = true
+  try {
+    await awaitExamDraftSaves()
+    if (unsavedDraft) {
+      queueDraftSave()
+      await awaitExamDraftSaves()
+    }
+    return !unsavedDraft
+  } finally {
+    busy.value = false
+  }
+}
+
+async function leavePage(): Promise<void> {
+  if (busy.value || !draftSession.isCurrent()) return
+  await close()
+  if (!destination.value) clearStatus()
+}
+
+async function viewResult(course: ElearningLearnerAssessmentCourse): Promise<void> {
+  if (busy.value || !draftSession.isCurrent() || unsavedDraft) return
+  clearStatus()
+  await open('result', course)
+  await refreshResult()
+}
+
+async function refreshResult(): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  clearStatus()
+  try {
+    await refreshCourses()
+  } catch (error) {
+    if (draftSession.isCurrent()) writeStatus(formatError(error), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
 async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void> {
   if (
     busy.value
     || !ready.value
     || course.video.status !== 'completed'
-    || course.exam.latestAttempt?.status === 'awaiting_manual'
+    || resultFor(course)?.status === 'awaiting_manual'
   ) return
   const epochBeforeDraftDrain = examEpoch
+  starting.value = course.courseVersionId
   busy.value = true
   try {
     await awaitExamDraftSaves()
-    if (examEpoch !== epochBeforeDraftDrain || statusSource === 'draft') return
+    if (examEpoch !== epochBeforeDraftDrain || unsavedDraft || !draftSession.isCurrent()) return
     clearStatus()
+    const latest = course.exam.latestAttempt
+    const resume = latest?.status === 'started' ? latest.attemptId
+      : !destination.value && paper.value && !examLocked.value && examCourseVersionId.value === course.courseVersionId
+        ? attemptId.value : null
+    if (resume) {
+      await refreshCourses()
+      if (!draftSession.isCurrent()) return
+      const fresh = courses.value.find(c => c.courseVersionId === course.courseVersionId)
+      if (!fresh || !isElearningAssessmentCourse(fresh)) return
+      const current = fresh.exam.latestAttempt
+      if (current?.status !== 'started' || current.attemptId !== resume) {
+        if (attemptId.value === resume) {
+          clearExamDeadline()
+          paper.value = null
+          attemptId.value = null
+        }
+        if (resultFor(fresh)) await open('result', fresh, !!destination.value)
+        else writeStatus(sessionOrgText('Exam status changed. Please check the course.', '考试状态已变更，请查看课程。'), 'error')
+        return
+      }
+    }
     pendingDraft = null
     examEpoch += 1
-    const result = await startElearningExam(course.exam.itemId)
+    const result = await startElearningExam(course.exam.itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     clearExamDeadline()
     examCourseVersionId.value = course.courseVersionId
     paper.value = result.paper
     attemptId.value = result.attemptId
+    activeAttemptNo = result.attemptNo
     examResult.value = null
     examLocked.value = false
     applyExamDeadline(result.deadlineAt)
@@ -1276,7 +1449,21 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
           : [...(result.answers[question.questionRevisionId] ?? [])],
       ]),
     )
+    await open('exam', course, !!destination.value)
   } catch (error) {
+    if (!draftSession.isCurrent()) return
+    if (error instanceof ElearningApiError && error.code === 'max_attempts') {
+      exhausted.value.add(course.courseVersionId)
+      try {
+        await refreshCourses()
+      } catch {
+        // Keep the attempt limit visible even if the result is temporarily unavailable.
+      }
+      if (!draftSession.isCurrent()) return
+      writeStatus(sessionOrgText('No attempts left.', '考试次数已用完。'), 'error')
+      startErrorVersion.value = course.courseVersionId
+      return
+    }
     const currentAttempt = attemptId.value
     const locksCurrentAttempt = currentAttempt !== null
       && examCourseVersionId.value === course.courseVersionId
@@ -1288,36 +1475,49 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
       refresh: locksCurrentAttempt || course.exam.latestAttempt !== null,
     })) return
     writeStatus(formatError(error), 'error')
+    startErrorVersion.value = course.courseVersionId
   } finally {
+    starting.value = null
     busy.value = false
   }
 }
 
 async function submitExam(): Promise<void> {
-  if (busy.value || !ready.value || !attemptId.value || !paper.value) return
-  if (!examFullyAnswered.value) return
+  if (busy.value || !ready.value || !attemptId.value || !paper.value || !draftSession.isCurrent()) return
+  if (examLocked.value || !answeredQuestions.value.length || !answeredQuestions.value.every(Boolean)) return
   const currentAttempt = attemptId.value
   const currentEpoch = examEpoch
   examLocked.value = true
   busy.value = true
   try {
     await awaitExamDraftSaves()
-    if (attemptId.value !== currentAttempt || examEpoch !== currentEpoch) return
+    if (attemptId.value !== currentAttempt || examEpoch !== currentEpoch || !draftSession.isCurrent()) return
     const payload = canonicalDraft()
-    examResult.value = await submitElearningExam(currentAttempt, payload)
+    const result = await submitElearningExam(currentAttempt, payload, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    examResult.value = result
     examEpoch += 1
     clearExamDeadline()
     paper.value = null
     pendingDraft = null
-    clearOwnedDraftSaveError()
+    unsavedDraft = false
+    clearStatus()
+    const course = pageCourse.value
+    if (course && course.courseVersionId === examCourseVersionId.value) await open('result', course, true)
     await refreshCourses()
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (await handleAttemptExpired(error, {
       expectedAttempt: currentAttempt,
       expectedEpoch: currentEpoch,
       lockActiveAttempt: true,
       refresh: true,
     })) return
+    if (await reconcileExamConflict(error, currentAttempt, currentEpoch)) return
+    if (!paper.value && examResult.value) {
+      writeStatus(sessionOrgText('Submitted. Course refresh failed.', '已交卷，暂时无法刷新课程。无需重新交卷。'), 'error')
+      return
+    }
     examLocked.value = false
     writeStatus(formatError(error), 'error')
   } finally {
@@ -1331,6 +1531,7 @@ onMounted(() => {
   void ensureV01Ready()
     .then(() => refreshCourses())
     .catch((error) => {
+      if (!draftSession.isCurrent()) return
       writeStatus(formatError(error), 'error')
     })
     .finally(() => {
@@ -1346,6 +1547,44 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.assessment-page[open] {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  max-height: none;
+  max-width: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: none;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  color: #123154;
+  background: #f2f5fa;
+}
+.assessment-page:has(.elearning-status) { grid-template-rows: auto auto minmax(0, 1fr); }
+.assessment-header {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  padding: 10px clamp(12px, 3vw, 40px);
+  background: white;
+  border-bottom: 1px solid #dfe7f4;
+}
+.assessment-header button { justify-self: start; background: transparent; border: 0; font: inherit; color: #2054b2; min-height: 44px; padding: 0; cursor: pointer; }
+.assessment-header h1 { margin: 0; font-size: 19px; outline: none; }
+.assessment-header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; justify-self: end; max-width: 92%; color: #586b83; font-size: 14px; }
+.resume-exam { padding: 24px; text-align: center; }
+@media (max-width: 640px) {
+  .assessment-header { font-size: 14px; padding-block: 6px; }
+  .assessment-header h1 { font-size: 17px; }
+  .assessment-header span { grid-column: 1 / -1; justify-self: center; font-size: 13px; padding-bottom: 6px; }
+}
+
 .elearning-learner {
   width: min(880px, 100%);
   margin: 0 auto;
@@ -1360,9 +1599,7 @@ onUnmounted(() => {
   margin: 0 0 6px;
 }
 
-.elearning-course,
-.elearning-exam,
-.elearning-exam-question {
+.elearning-course {
   display: grid;
   gap: 10px;
   border: 1px solid #dfe7f4;
@@ -1387,19 +1624,11 @@ onUnmounted(() => {
   margin: 0;
 }
 
-.elearning-course__actions,
-.elearning-option {
+.elearning-course__actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-}
-
-.elearning-short-answer {
-  width: 100%;
-  min-height: 120px;
-  resize: vertical;
-  box-sizing: border-box;
 }
 
 .elearning-video {

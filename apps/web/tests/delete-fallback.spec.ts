@@ -760,7 +760,7 @@ describe('browser-lane module-path hazard: a lane\'s own route stubs must not ma
 
   /**
    * Every `page.route(` / `context.route(` first argument in `text`, as a URL matcher: string glob,
-   * RegExp literal, or identifier resolved through the local consts. Exported shape so the synthetic
+   * RegExp literal, pathname prefix predicate, or local string constant. The synthetic
    * positive control below runs THIS parser, not a copy of it.
    */
   function parseRouteStubs(text: string): { stubs: Stub[]; unresolved: string[]; total: number } {
@@ -788,6 +788,16 @@ describe('browser-lane module-path hazard: a lane\'s own route stubs must not ma
       // make this guard stricter, never blind. Ceiling, stated: the port number is not modelled, so
       // a stub that pins a literal port is approximated by this one.
       stubs.push({ raw: glob, matches: (url) => re.test(url) || re.test(`http://127.0.0.1:4321${url}`) })
+    }
+    // Recognize only a literal pathname prefix on the predicate's own URL parameter.
+    // Query strings and an /api/ directory below /src/ must not match a root API stub.
+    const prefixRoute = /\.route\(\s*([A-Za-z_$][\w$]*)\s*=>\s*\1\.pathname\.startsWith\(\s*(['"])(\/[^'"\\\n]*)\2\s*\)\s*,/g
+    for (const m of clean.matchAll(prefixRoute)) {
+      const prefix = m[3]
+      stubs.push({
+        raw: m[0],
+        matches: (url) => new URL(url, 'http://127.0.0.1:4321').pathname.startsWith(prefix),
+      })
     }
     return { stubs, unresolved, total }
   }
@@ -858,7 +868,7 @@ describe('browser-lane module-path hazard: a lane\'s own route stubs must not ma
       const cluster = importGraph(join(VERIFICATION, name)).filter((f) => f.startsWith(VERIFICATION))
       const text = cluster.map((f) => readFileSync(f, 'utf8')).join('\n')
       const { stubs, unresolved, total } = parseRouteStubs(text)
-      if (!stubs.length) continue
+      if (!total) continue
       // A stub the parser cannot read is a hole in the derivation, not a pass.
       expect({ source: name, unresolved }).toEqual({ source: name, unresolved: [] })
       expect({ source: name, parsed: stubs.length }).toEqual({ source: name, parsed: total })
@@ -902,6 +912,16 @@ describe('browser-lane module-path hazard: a lane\'s own route stubs must not ma
       // ...and does not fire when the same lane has no module under an `api/` path.
       expect(laneHazards({ ...lane(source, ['/src/utils/api.ts']), stubs })).toEqual([])
     }
+    const api = parseRouteStubs("page.route(url => url.pathname.startsWith('/api/'), handler)")
+    expect(api.total).toBe(1)
+    expect(api.stubs).toHaveLength(1)
+    expect(api.stubs[0].matches('https://example.test/api/orders?x=1')).toBe(true)
+    expect(api.stubs[0].matches('/src/utils/api.ts?next=/api/orders')).toBe(false)
+    expect(laneHazards({ ...lane('API root', SWALLOWED), stubs: api.stubs })).toEqual([])
+    const unsafe = parseRouteStubs('page.route(u => u.pathname.startsWith("/src/api/"), handler)')
+    expect(laneHazards({ ...lane('module prefix', SWALLOWED), stubs: unsafe.stubs })).toEqual([
+      expect.stringContaining('/src/api/delete-fallback.ts'),
+    ])
     // A catch-all is skipped: it matches the entry module itself, so the lane could not boot unless
     // its handler continues module URLs.
     const catchAll = parseRouteStubs("page.route('**/*', handler)").stubs
@@ -949,6 +969,10 @@ describe('browser-lane module-path hazard: a lane\'s own route stubs must not ma
       expect(lane.moduleUrls.length).toBeGreaterThan(1)
     }
     expect(lanes.find((l) => l.source === 'attendance-group-context-r2.spec.ts')?.entry).toBe('src/main.ts')
+    // This entry has only a pathname predicate. Losing it must not silently drop the whole lane.
+    const qian = lanes.find((l) => l.source === 'stock-prep-qian-acceptance.spec.ts')
+    expect(qian?.entry).toBe('verification/stock-prep-qian-harness.ts')
+    expect(qian?.moduleUrls).toContain('/src/multitable/api/client.ts')
     // The module this PR moved is in the graph of the lane that went red — the whole point.
     const makeup = lanes.find((l) => l.source === 'attendance-makeup-request.spec.ts') as Lane
     expect(makeup.moduleUrls).toContain('/src/utils/delete-fallback.ts')

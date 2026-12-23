@@ -17,6 +17,7 @@ describe('attendance effective calendar role context', () => {
     })
 
     const result = await helpers.resolveEffectiveCalendar({ query }, {
+      enforceSessionOrg: false,
       orgId: 'default',
       from: '2026-10-06',
       to: '2026-10-06',
@@ -156,6 +157,7 @@ describe('attendance effective calendar role context', () => {
     })
 
     const result = await helpers.resolveEffectiveCalendar({ query }, {
+      enforceSessionOrg: false,
       orgId: 'default',
       from: '2026-10-10',
       to: '2026-10-10',
@@ -226,6 +228,7 @@ describe('attendance effective calendar role context', () => {
     })
 
     const result = await helpers.resolveEffectiveCalendar({ query }, {
+      enforceSessionOrg: false,
       orgId: 'default',
       from: '2026-10-10',
       to: '2026-10-10',
@@ -286,6 +289,7 @@ describe('attendance effective calendar role context', () => {
     })
 
     const result = await helpers.resolveEffectiveCalendar({ query }, {
+      enforceSessionOrg: false,
       orgId: 'default',
       from: '2026-10-10',
       to: '2026-10-10',

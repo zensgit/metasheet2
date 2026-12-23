@@ -27,6 +27,14 @@
         >
           {{ t.create }}
         </el-button>
+        <el-button
+          v-if="hasFeature('attendanceAdmin') && attendanceFlowsState === 'allowed'"
+          class="approval-center__attendance-flows-button"
+          data-testid="approval-attendance-flows-entry"
+          @click="openAttendanceFlows"
+        >
+          {{ t.attendanceFlowsEntry }}
+        </el-button>
       </template>
     </PageHeader>
 
@@ -55,6 +63,16 @@
             <el-option :label="t.sourceAll" value="all" />
             <el-option :label="t.sourcePlatform" value="platform" />
             <el-option :label="t.sourcePlm" value="plm" />
+          </el-select>
+          <el-select
+            v-model="workflowFilter"
+            :placeholder="t.workflowPlaceholder"
+            class="approval-center__toolbar-select"
+            data-testid="approval-attendance-filter"
+            @change="handleSearch"
+          >
+            <el-option :label="t.workflowAll" value="all" />
+            <el-option :label="t.workflowAttendance" value="attendance" />
           </el-select>
           <el-button
             class="approval-center__filter-toggle"
@@ -316,6 +334,7 @@
                attendance module via row-click and never show these). @click.stop on every
                reference so opening the popconfirm / reject dialog never also navigates the row. -->
           <template #actions="{ row }">
+            <BatchFillLink v-if="row.batchPost?.postLabel" :row="row" :is-zh="isZh" />
             <template v-if="isRowBatchSelectable(row)">
               <el-popconfirm
                 :title="inlineApproveConfirmTitle(row.title)"
@@ -700,6 +719,7 @@ import { ElMessage } from 'element-plus'
 import type { UnifiedApprovalDTO, ApprovalStatus } from '../../types/approval'
 import { useApprovalStore } from '../../approvals/store'
 import { useApprovalPermissions } from '../../approvals/permissions'
+import { attendanceRequestIdOf, isAttendanceApproval } from '../../approvals/attendanceRequestLink'
 import {
   APPROVAL_EXPORT_UNEXPECTED_RESPONSE,
   ApprovalApiError,
@@ -716,7 +736,8 @@ import {
   type ApprovalCsvExportResult,
   type ApprovalExportQuery,
 } from '../../approvals/api'
-import { isNetworkUnavailableError, networkUnavailableMessage } from '../../utils/networkErrors'
+import { localDayEndIso, localDayStartIso } from '../../approvals/localDayRange'
+import { isGatewayInterferenceError, isNetworkUnavailableError, networkUnavailableMessage } from '../../utils/networkErrors'
 import { urgeButtonState } from '../../approvals/urgeButtonState'
 import { runApprovalBatchAction, type ApprovalBatchActionResult } from '../../approvals/useApprovalBatchActions'
 import {
@@ -726,7 +747,9 @@ import {
   isCancelRoundClientRefusal,
   isCancelRoundWorkflow,
 } from '../../approvals/cancelRound'
-import { useApprovalCountsRealtime, type ApprovalCountsUpdatedPayload } from '../../approvals/useApprovalCountsRealtime'
+import { useApprovalCountsRealtime } from '../../approvals/useApprovalCountsRealtime'
+import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onTodoSessionChange } from '../../todo/session'
 import { useApprovalListFieldSummary } from '../../approvals/useApprovalListFieldSummary'
 import { ensureUserNamesResolved } from '../../approvals/directoryResolve'
 import { createDetailPaneController } from '../../approvals/approvalCenterDetailPaneController'
@@ -734,10 +757,14 @@ import { newTodoPillState } from '../../approvals/newTodoPill'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { useMobileViewport } from '../../composables/useMobileViewport'
 import { useLocale } from '../../composables/useLocale'
+import { remindSuccessText } from '../../approvals/remindNotifySummary'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
 import { CENTER_EN, CENTER_ZH } from './approvalCenterLabels'
+import { ATTENDANCE_WORKFLOW_KEY } from './attendanceRowDisplay'
+import { useAttendanceFlowsEntry } from './useAttendanceFlowsEntry'
 import ApprovalMobileList from './ApprovalMobileList.vue'
 import ApprovalCenterTable from './ApprovalCenterTable.vue'
+import BatchFillLink from './BatchFillLink.vue'
 import ApprovalCenterDetailPane from './ApprovalCenterDetailPane.vue'
 import PageShell from '../../components/layout/PageShell.vue'
 import PageHeader from '../../components/layout/PageHeader.vue'
@@ -953,6 +980,8 @@ const { isZh } = useLocale()
 // O-8 / F8-1: the rest of this view's chrome reads the same locale through approvalCenterLabels.ts
 // (flat strings) and the small interpolating helpers below (counts / titles).
 const t = computed(() => (isZh.value ? CENTER_ZH : CENTER_EN))
+// P1: one probe on mount decides whether the attendance approval-flow entry is shown.
+const { state: attendanceFlowsState } = useAttendanceFlowsEntry(() => hasFeature('attendanceAdmin'))
 const filterSummaryText = computed(() => (isZh.value ? `已启用 ${activeFilterCount.value} 项筛选` : `${activeFilterCount.value} filter(s) active`))
 const pendingBadgeTooltip = computed(() => (isZh.value ? `待办 ${pendingTotalCount.value} / 其中 ${pendingBadgeCount.value} 未读` : `${pendingTotalCount.value} to-do / ${pendingBadgeCount.value} unread`))
 const ccUnreadBadgeTooltip = computed(() => `${ccUnreadCount.value} ${t.value.ccUnreadBadgeSuffix}`)
@@ -1026,7 +1055,7 @@ function waitClass(createdAt: string): string {
 // approve/reject would 409). Exclude it from the approve/reject action surface entirely so no inert
 // control is offered (M7). This gate feeds the checkbox `:selectable`, the inline 通过/驳回 (`v-if`),
 // and the batch selection (`rows.filter(isRowBatchSelectable)`), so all three surfaces are covered.
-// The handler row stays VISIBLE (informational); the member 办理 surface itself is P5.
+// A handler row opens its detail page, where the assigned member can submit the task.
 function isHandlerNodeRow(row: UnifiedApprovalDTO): boolean {
   return row.currentNodeType === 'handler'
 }
@@ -1315,7 +1344,7 @@ async function handleUrge(row: UnifiedApprovalDTO): Promise<void> {
     const result = await remindApproval(row.id)
     if (result.ok) {
       remindedIds.value.add(row.id)
-      ElMessage.success(t.value.urgeSent)
+      ElMessage.success(remindSuccessText(result.data, t.value.urgeSent, isZh.value))
     } else if (result.status === 429) {
       // 429 means the server's hourly window already holds a nudge for this instance+user, so the
       // row genuinely IS 已催办 — recording it stops the user re-clicking into the same rejection.
@@ -1343,17 +1372,45 @@ function applyPendingBadgeCount(count: number, unreadCount: number): void {
   pendingTotalCount.value = Number.isFinite(count) ? count : 0
 }
 
+let pendingRequest = 0
+let listRequest = 0
+let acceptPendingReads = true
+const stopPendingSession = onTodoSessionChange(() => {
+  const transition = ++pendingRequest
+  listRequest = 0
+  acceptPendingReads = false
+  pendingBadgeCount.value = 0
+  pendingTotalCount.value = 0
+  pendingCountAtLoad.value = null
+  // useAuth notifies before updating storage. Re-check once the write has finished.
+  queueMicrotask(() => {
+    if (transition !== pendingRequest || readAuthSessionSignature() === 'invalid' || !getAuthPrincipalKey()) return
+    acceptPendingReads = true
+    void refreshPendingBadgeCount()
+  })
+})
+
 // G-B2-11: `resnapshot` ties a fresh server count to "the list was just (re)loaded" — see
 // `pendingCountAtLoad` below. Only call sites that ALSO reload the pending list (or are the very
 // first load) pass this; a bare badge poll must never move the baseline the pill compares against.
 async function refreshPendingBadgeCount(options?: { resnapshot?: boolean }): Promise<void> {
+  if (!acceptPendingReads) return
+  const request = ++pendingRequest
+  const source = sourceSystemFilter.value
+  const session = readAuthSessionSignature()
+  if (session === 'invalid') return
+  if (options?.resnapshot) {
+    listRequest = request
+    pendingCountAtLoad.value = null
+  }
+  const current = () => source === sourceSystemFilter.value && session === readAuthSessionSignature()
   try {
-    const result = await getPendingCount(sourceSystemFilter.value)
-    applyPendingBadgeCount(result.count, result.unreadCount)
-    if (options?.resnapshot) {
-      pendingCountAtLoad.value = result.count
-    }
+    const result = await getPendingCount(source)
+    if (!current()) return
+    if (request === pendingRequest) applyPendingBadgeCount(result.count, result.unreadCount)
+    if (request === listRequest) pendingCountAtLoad.value = result.count
   } catch {
+    if (request !== pendingRequest || !current()) return
     // Badge is decorative — do not surface errors here; the tab itself
     // surfaces list-load failures via `store.error`.
     pendingBadgeCount.value = 0
@@ -1361,15 +1418,11 @@ async function refreshPendingBadgeCount(options?: { resnapshot?: boolean }): Pro
   }
 }
 
-function handleRealtimeCountsUpdated(payload: ApprovalCountsUpdatedPayload): void {
-  const scopedCounts = payload.countsBySourceSystem?.[sourceSystemFilter.value] ?? payload
-  // Deliberately NOT resnapshotted: a realtime push updates the live count (and can therefore
-  // surface the G-B2-11 pill below) without ever moving `pendingCountAtLoad` — the whole point of
-  // the pill is to notice this push happened while the list itself sat unrefreshed.
-  applyPendingBadgeCount(scopedCounts.count, scopedCounts.unreadCount)
-  // The tab badges have no event of their own (test report 2026-10-08: no new realtime event in
-  // this slice). An existing counts frame — e.g. the one the server sends this user after their
-  // own mark-read — is used as a cue to re-ask; the frame's payload is never read for them.
+function handleRealtimeCountsUpdated(): void {
+  if (!acceptPendingReads) return
+  // Other recipients' push snapshots can lack their queue permissions. Ask with the
+  // current session. Keep the list, selection and new-item pill baseline intact.
+  void refreshPendingBadgeCount()
   void refreshTabBadgeCounts()
 }
 
@@ -1482,6 +1535,9 @@ const statusFilter = ref<ApprovalStatus | ''>('')
 // Wave 2 WP2: source filter driving the `sourceSystem` query param on /api/approvals.
 // Default 'all' surfaces the unified feed; switching narrows to platform or PLM-mirrored rows.
 const sourceSystemFilter = ref<'all' | 'platform' | 'plm'>('all')
+// P1: 考勤 filter → `workflowKey=attendance.request` (server-side exact match, so total/paging stay
+// consistent). The tab badges and counts do not follow it: the count routes only take sourceSystem.
+const workflowFilter = ref<'all' | 'attendance'>('all')
 // B3-03 (模板/时间筛选): `templateId` + a created-at window, additive alongside the filters above.
 const templateFilter = ref('')
 const templateOptions = ref<Array<{ id: string; name: string }>>([])
@@ -1489,7 +1545,6 @@ const createdRange = ref<[string, string] | null>(null)
 const filtersExpanded = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
-const attendanceRequestsSection = 'attendance-overview-requests'
 
 const advancedFilterCount = computed(() => [
   statusFilter.value,
@@ -1500,16 +1555,18 @@ const advancedFilterCount = computed(() => [
 const activeFilterCount = computed(() => [
   searchText.value.trim(),
   sourceSystemFilter.value === 'all' ? '' : sourceSystemFilter.value,
+  workflowFilter.value === 'all' ? '' : workflowFilter.value,
   statusFilter.value,
   templateFilter.value,
   createdRange.value,
 ].filter(Boolean).length)
 
 // B3-03: `createdRange` holds plain `YYYY-MM-DD` day boundaries from the picker (or a deep link);
-// widen to inclusive day-start/day-end ISO timestamps for the server, the same convention
-// ApprovalMetricsView's own since/until range already uses.
-const createdFromQuery = computed(() => (createdRange.value?.[0] ? `${createdRange.value[0]}T00:00:00Z` : undefined))
-const createdToQuery = computed(() => (createdRange.value?.[1] ? `${createdRange.value[1]}T23:59:59Z` : undefined))
+// widen to inclusive day-start/day-end instants for the server, the same convention
+// ApprovalMetricsView's own since/until range uses. The day is the viewer's own (browser-zone) day,
+// the zone every time in this list is shown in, not the UTC day (localDayRange.ts).
+const createdFromQuery = computed(() => (createdRange.value?.[0] ? localDayStartIso(createdRange.value[0]) : undefined))
+const createdToQuery = computed(() => (createdRange.value?.[1] ? localDayEndIso(createdRange.value[1]) : undefined))
 
 // ---------------------------------------------------------------------------
 // F3-E1: 导出 CSV
@@ -1536,6 +1593,8 @@ type ApprovalExportOutcome =
   // and this page has no way to tell, so it says exactly that.
   | { kind: 'unknown' }
   | { kind: 'failed'; reason: 'plm' | 'unexpected' | 'forbidden' | 'network' | 'status' | 'other'; status?: number }
+  // A network security device intercepted the export (#6867): its message carries time + request id.
+  | { kind: 'failed'; reason: 'gateway'; message: string }
 const exportOutcome = ref<ApprovalExportOutcome | null>(null)
 
 // Same construct as `tabEmptyText` above (an `isZh` branch returning a table) — the only copy this
@@ -1597,6 +1656,7 @@ const exportNotice = computed<{ kind: ApprovalExportOutcome['kind']; tone: 'succ
         : outcome.reason === 'unexpected' ? copy.failedUnexpected
         : outcome.reason === 'forbidden' ? copy.failedForbidden
         : outcome.reason === 'network' ? networkUnavailableMessage(isZh.value)
+        : outcome.reason === 'gateway' ? outcome.message
         : outcome.reason === 'status' && outcome.status !== undefined ? copy.failedStatus(outcome.status)
         : copy.failedOther
       return { kind: outcome.kind, tone: 'error', text }
@@ -1617,6 +1677,7 @@ function exportOutcomeOf(result: ApprovalCsvExportResult): ApprovalExportOutcome
 
 function exportFailureOf(error: unknown): ApprovalExportOutcome {
   if (isNetworkUnavailableError(error)) return { kind: 'failed', reason: 'network' }
+  if (isGatewayInterferenceError(error)) return { kind: 'failed', reason: 'gateway', message: error.message }
   if (error instanceof ApprovalApiError) {
     if (error.code === APPROVAL_EXPORT_UNEXPECTED_RESPONSE) return { kind: 'failed', reason: 'unexpected' }
     if (error.code === 'APPROVAL_EXPORT_SOURCE_SYSTEM_UNSUPPORTED') return { kind: 'failed', reason: 'plm' }
@@ -1691,6 +1752,7 @@ function loadCurrentTab() {
     status: (statusFilter.value || undefined) as ApprovalStatus | undefined,
     sourceSystem: sourceSystemFilter.value,
     templateId: templateFilter.value || undefined,
+    workflowKey: workflowFilter.value === 'attendance' ? ATTENDANCE_WORKFLOW_KEY : undefined,
     createdFrom: createdFromQuery.value,
     createdTo: createdToQuery.value,
   }
@@ -1755,6 +1817,7 @@ function clearFilters() {
   searchText.value = ''
   statusFilter.value = ''
   sourceSystemFilter.value = 'all'
+  workflowFilter.value = 'all'
   templateFilter.value = ''
   createdRange.value = null
   currentPage.value = 1
@@ -1776,32 +1839,17 @@ function handlePageChange(page: number) {
   loadCurrentTab()
 }
 
-function isAttendanceApproval(row: UnifiedApprovalDTO): boolean {
-  return row.workflowKey === 'attendance.request'
-    || row.formSnapshot?.attendanceRequestId !== undefined
-}
-
-function attendanceRequestIdOf(row: UnifiedApprovalDTO): string | null {
-  const rawRequestId = row.formSnapshot?.attendanceRequestId
-  if (rawRequestId === undefined || rawRequestId === null) return null
-  const requestId = String(rawRequestId).trim()
-  return requestId ? requestId : null
-}
-
-function attendanceRequestQuery(row?: UnifiedApprovalDTO): Record<string, string> {
-  const query: Record<string, string> = { section: attendanceRequestsSection }
-  if (!row) return query
-  const requestId = attendanceRequestIdOf(row)
-  if (requestId) query.requestId = requestId
-  return query
+function openAttendanceFlows() {
+  void router.push({
+    name: 'attendance',
+    query: { tab: 'admin', section: 'attendance-admin-approval-flows' },
+  })
 }
 
 function handleRowClick(row: UnifiedApprovalDTO) {
   if (isAttendanceApproval(row)) {
-    router.push({
-      name: 'attendance',
-      query: attendanceRequestQuery(row),
-    })
+    const requestId = attendanceRequestIdOf(row)
+    void router.push({ name: 'approval-attendance', query: { tab: activeTab.value, ...(requestId ? { requestId } : {}) } })
     return
   }
   // UI-7: wide desktop only — select into the master-detail pane instead of navigating away.
@@ -1815,22 +1863,17 @@ function handleRowClick(row: UnifiedApprovalDTO) {
 }
 
 function openAttendanceApprovalQueue() {
-  const firstPendingAttendanceRequest = store.pendingApprovals.find(row =>
-    isAttendanceApproval(row) && attendanceRequestIdOf(row) !== null,
-  )
-  router.push({
-    name: 'attendance',
-    query: attendanceRequestQuery(firstPendingAttendanceRequest),
-  })
+  void router.push({ name: 'approval-attendance', query: { tab: 'pending' } })
 }
 
 // B3-03 (看板钻取): ApprovalMetricsView's KPI tiles / per-template rows deep-link here with
 // `?templateId=...&createdFrom=...&createdTo=...`. Pre-fill the filter bar from those query
 // params BEFORE the first load, so the very first request already carries them (matches the
-// "钻取到已过滤好的列表" contract — no extra click needed). `createdFrom`/`createdTo` are full
-// ISO timestamps; the date-range picker only understands day boundaries, so only the date
-// portion is used to repopulate it — the resulting createdFrom/createdTo the picker's own
-// `@change`/query-building path derives are the SAME day-start/day-end convention either way.
+// "钻取到已过滤好的列表" contract — no extra click needed). `createdFrom`/`createdTo` are plain
+// `YYYY-MM-DD` days (links built before the local-day fix carried `YYYY-MM-DDT00:00:00Z` /
+// `T23:59:59Z`, whose first 10 characters are that same day), so only the date portion is used
+// to repopulate the picker; the query-building path then derives the viewer's local day bounds.
+// A link must never carry a local-day INSTANT: east of UTC its UTC date is the previous day.
 //
 // This is a full SYNC, not a merge: at every deep-link entry point (mount + the params-nav
 // watcher below) the route query is the source of truth — a key that is absent CLEARS its
@@ -1849,7 +1892,11 @@ function applyDeepLinkFilters(): void {
   const rawCreatedTo = route.query.createdTo
   const fromDate = typeof rawCreatedFrom === 'string' && rawCreatedFrom ? rawCreatedFrom.slice(0, 10) : ''
   const toDate = typeof rawCreatedTo === 'string' && rawCreatedTo ? rawCreatedTo.slice(0, 10) : ''
-  createdRange.value = fromDate && toDate ? [fromDate, toDate] : null
+  // Only real days fill the filter. An unreadable link day used to reach the server and fail with
+  // 400; now it would be dropped from the query, so it must not show up as an active filter over
+  // an unfiltered list (and an unfiltered export).
+  const validDays = localDayStartIso(fromDate) !== undefined && localDayStartIso(toDate) !== undefined
+  createdRange.value = fromDate && toDate && validDays ? [fromDate, toDate] : null
   filtersExpanded.value = Boolean(templateFilter.value || createdRange.value)
 }
 
@@ -1974,6 +2021,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopPendingSession()
+  listRequest = 0
+  acceptPendingReads = false
+  pendingRequest += 1
   window.removeEventListener('keydown', handleDetailPaneKeydown)
 })
 </script>

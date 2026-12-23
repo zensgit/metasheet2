@@ -1,0 +1,310 @@
+/**
+ * MO-S2b static guard over the three reference manifests (no database).
+ *
+ * - Every row is decided: no `unclassified`, no owner `TBD`, no unreviewed `seed`.
+ * - Values are well formed: known classes and rules, owners are a slice id, `AOI` or `none`; O-direct names its
+ *   organization column, O-parent its chain; reference targets are a classified table or a known word.
+ * - Attendance: exactly the attendance-owned tables of scripts/attendance/w4c0-dml-inventory/table-classification.cjs
+ *   (every bucket except `shared_hook`, plus its attendance_* shared ledgers) are marked AOI, and nothing else is (two-machine coordination §7).
+ * - Both migration directories: every table a migration creates has a row, or is listed as retired.
+ * - E11: a json row that names its writer's payload type pins that declaration; a new field turns the guard red.
+ * The real-database comparison (org-reference-manifests.db.test.ts) checks the rows against the migrated schema.
+ */
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import os from 'node:os'
+import { describe, expect, it } from 'vitest'
+import { checkPayloadWriters, payloadTypeDigest, payloadWriterDigest } from '../org-isolation/payload-digest'
+import { OWNERSHIP_RESOLVERS, ownershipBasis } from '../org-isolation/ownership'
+import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn } from '../org-isolation/manifest-checks'
+import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
+import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
+import { RETIRED_TABLES } from '../org-isolation/manifests/retired-tables'
+import { TABLE_CLASSES } from '../org-isolation/manifests/table-classes'
+
+const backend = path.resolve(__dirname, '../..')
+const repo = path.resolve(backend, '../..')
+const { TABLE_BUCKETS } = createRequire(__filename)(path.join(repo, 'scripts/attendance/w4c0-dml-inventory/table-classification.cjs')) as { TABLE_BUCKETS: Record<string, string> }
+
+const MANIFESTS = { classes: TABLE_CLASSES, columns: REFERENCE_COLUMNS, json: PERSISTED_REFERENCES }
+const CLASSES = new Set(['O-direct', 'O-parent', 'O-system', 'U-global', 'R-relation', 'P-catalog', 'P-infra', 'RBAC-global', 'legacy-off', 'AOI'])
+const RULES = new Set(['P', 'X', 'org-column', 'none', 'AOI'])
+// A slice, AOI, none (infrastructure), or existing (isolated by today's code; MO-S2a / MO-H0 cases pin it).
+const OWNER = /^(MO-[A-Z][0-9]*[a-z]?|AOI|none|existing)$/
+const undecided = (rows: Record<string, { seed?: true; owner: string }>, decided: (row: never) => boolean) =>
+  Object.entries(rows).filter(([, row]) => row.seed || row.owner === 'TBD' || !decided(row as never)).map(([key]) => key)
+
+describe('MO-S2b reference manifests (static)', () => {
+  it('has no undecided row in any of the three manifests', () => {
+    const tables = undecided(TABLE_CLASSES, (row: { class: string }) => CLASSES.has(row.class))
+    const columns = undecided(REFERENCE_COLUMNS, (row: { rule: string }) => RULES.has(row.rule))
+    const json = undecided(PERSISTED_REFERENCES, (row: { refs: unknown }) => row.refs !== 'unclassified')
+    // `open` payloads (untyped, caller-defined) are decided: any id inside may be a reference, so the owner scans or types them.
+    expect({ tables: tables.length, columns: columns.length, json: json.length }, [...tables, ...columns, ...json].slice(0, 40).join('\n'))
+      .toEqual({ tables: 0, columns: 0, json: 0 })
+  })
+
+  it('keeps every value well formed', () => {
+    for (const [table, row] of Object.entries(TABLE_CLASSES)) {
+      expect(row.class === 'unclassified' || CLASSES.has(row.class), table).toBe(true)
+      expect(row.owner === 'TBD' || OWNER.test(row.owner), table).toBe(true)
+      if (row.class === 'O-direct' && !row.seed) expect(row.orgColumn, `${table} names its organization column`).toMatch(/^[a-z_]+( \(to add\))?$/)
+      if (row.class === 'O-parent' && !row.seed) expect(row.parent, `${table} names its chain`).toMatch(/^[a-z0-9_, ]+ -> [a-z0-9_]+/)
+    }
+    for (const [key, row] of Object.entries(REFERENCE_COLUMNS)) {
+      expect(key, 'table.column').toMatch(/^[a-z0-9_]+\.[a-z0-9_]+$/)
+      expect(TABLE_CLASSES[key.split('.')[0]], `${key}: its table has a class`).toBeDefined()
+      const knownTarget = ['organization', 'external', 'AOI', 'unclassified', 'none'].includes(row.target) || Boolean(TABLE_CLASSES[row.target])
+        || /^handle:[a-z-]+$/.test(row.target) || /^polymorphic:\S+$/.test(row.target)
+      expect(knownTarget, `${key} -> ${row.target}`).toBe(true)
+    }
+    for (const key of Object.keys(PERSISTED_REFERENCES)) expect(TABLE_CLASSES[key.split('.')[0]], key).toBeDefined()
+  })
+
+  it('marks exactly the attendance-owned tables as AOI and gives them no rules of their own', () => {
+    expect(aoiAlignmentProblems(MANIFESTS, TABLE_BUCKETS)).toEqual([])
+  })
+
+  it('reports each kind of attendance misalignment (negative cases)', () => {
+    const attendance = Object.keys(TABLE_CLASSES).find(table => TABLE_CLASSES[table].class === 'AOI' && table.startsWith('attendance_'))!
+    const column = Object.keys(REFERENCE_COLUMNS).find(key => key.startsWith(`${attendance}.`))!
+    const json = Object.keys(PERSISTED_REFERENCES).find(key => TABLE_CLASSES[key.split('.')[0]]?.class === 'AOI')!
+    const other = Object.keys(TABLE_CLASSES).find(table => TABLE_CLASSES[table].class === 'O-direct')!
+    const with_ = (patch: Partial<{ classes: object; columns: object; json: object }>) => ({
+      classes: { ...TABLE_CLASSES, ...(patch.classes ?? {}) }, columns: { ...REFERENCE_COLUMNS, ...(patch.columns ?? {}) }, json: { ...PERSISTED_REFERENCES, ...(patch.json ?? {}) },
+    }) as never
+    expect(aoiAlignmentProblems(with_({ classes: { [attendance]: { class: 'AOI', owner: 'MO-H1' } } }), TABLE_BUCKETS)).toContain(`${attendance}: AOI table owned by MO-H1`)
+    expect(aoiAlignmentProblems(with_({ columns: { [column]: { ...REFERENCE_COLUMNS[column], owner: 'MO-H1' } } }), TABLE_BUCKETS).join('\n')).toContain(`${column}: AOI column`)
+    expect(aoiAlignmentProblems(with_({ json: { [json]: { ...PERSISTED_REFERENCES[json], owner: 'MO-H1' } } }), TABLE_BUCKETS).join('\n')).toContain(`${json}: AOI json column`)
+    expect(aoiAlignmentProblems(with_({ classes: { [other]: { class: 'AOI', owner: 'AOI' } } }), TABLE_BUCKETS)).toContain(`${other}: marked AOI but not attendance-owned`)
+    expect(aoiAlignmentProblems(with_({ classes: { [attendance]: { class: 'O-direct', owner: 'AOI', orgColumn: 'org_id' } } }), TABLE_BUCKETS)).toContain(`${attendance}: attendance-owned but not marked AOI`)
+  })
+
+  it('registers every table either migration directory creates, or lists it as retired', () => {
+    const created = tablesCreatedIn(['src/db/migrations', 'migrations'].map(dir => path.join(backend, dir)))
+    expect(created.size).toBeGreaterThan(500)
+    expect(migrationRegistrationProblems(created, TABLE_CLASSES, RETIRED_TABLES)).toEqual({ missing: [], staleRetired: [] })
+  })
+
+  it('finds an unregistered table in a migration that is not in any snapshot (negative case)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-migrations-'))
+    try {
+      fs.writeFileSync(path.join(dir, 'zzzz29991231000000_fixture.ts'), [
+        "await sql`CREATE TABLE IF NOT EXISTS mo_s2b_fixture_sql (id text PRIMARY KEY)`.execute(db)",
+        "await db.schema.createTable('mo_s2b_fixture_kysely').addColumn('id', 'text').execute()",
+      ].join('\n'))
+      const created = tablesCreatedIn([dir])
+      expect(migrationRegistrationProblems(created, TABLE_CLASSES, RETIRED_TABLES).missing).toEqual(['mo_s2b_fixture_kysely', 'mo_s2b_fixture_sql'])
+      expect(migrationRegistrationProblems(created, TABLE_CLASSES, ['mo_s2b_fixture_sql', 'never_created']).staleRetired).toEqual(['never_created'])
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('E11: a bound writer whose type no longer exists is reported (negative case)', () => {
+    const [key, row] = Object.entries(PERSISTED_REFERENCES).find(([, r]) => r.writer?.kind === 'type')!
+    const broken = { [key]: { ...row, writer: { ...row.writer!, symbol: 'NoSuchPayloadTypeAnywhere' } } }
+    expect(checkPayloadWriters(repo, broken)).toEqual([{ key, expected: row.writerDigest, actual: null }])
+    const missingFile = { [key]: { ...row, writer: { ...row.writer!, file: 'packages/core-backend/src/no-such-file.ts' } } }
+    expect(checkPayloadWriters(repo, missingFile)).toEqual([{ key, expected: row.writerDigest, actual: null }])
+  })
+
+  it('E11: every json row that names its writer still matches the pinned payload declaration', () => {
+    expect(checkPayloadWriters(repo, PERSISTED_REFERENCES)).toEqual([])
+  })
+
+  it('E11 acceptance: adding a reference field to a registered payload type turns the check red', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-'))
+    const file = 'payload.ts'
+    const write = (body: string) => fs.writeFileSync(path.join(root, file), `export interface ButtonConfig {\n${body}\n}\n`)
+    write('  label: string\n  recipients: Array<{ userId: string }>')
+    const writer = { file, type: 'ButtonConfig' }
+    const rows = { 'meta_buttons.config': { writer, writerDigest: payloadTypeDigest(root, writer)! } }
+    expect(checkPayloadWriters(root, rows)).toEqual([])
+    write('  // comments and layout do not matter\n  label: string\n\n  recipients: Array<{ userId: string }>')
+    expect(checkPayloadWriters(root, rows)).toEqual([])
+    write('  label: string\n  recipients: Array<{ userId: string }>\n  targetSheetId?: string')
+    expect(checkPayloadWriters(root, rows)).toMatchObject([{ key: 'meta_buttons.config', expected: rows['meta_buttons.config'].writerDigest }])
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  // Review round 2 (found on the second rebase: main turned `rows.map(f => serializeFieldRow(f))` into
+  // `rows.map(serializeFieldRow)` and the helper fell out of every closure): a function handed over by reference is
+  // called later, so the closure follows it like a call — a plain function, a const arrow function and a method.
+  it('E11 acceptance: a helper the writer hands over by reference (map(fn), callback) is in the closure', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-ref-'))
+    try {
+      const file = 'writer.ts'
+      const write = (helpers: string) => fs.writeFileSync(path.join(root, file), `${helpers}
+export class Rows { static tag(row: { id: string }) { return { ...row, tagged: true } } }
+export function buildPayload(rows: Array<{ id: string }>) {
+  return { items: rows.map(withOwner).map(normalize).map(Rows.tag) }
+}
+`)
+      const helpers = (owner: string, normalize: string) => `function withOwner(row: { id: string }) { return { ...row${owner} } }
+const normalize = (row: { id: string }) => ({ ...row${normalize} })`
+      write(helpers('', ''))
+      const writer = { kind: 'function' as const, file, symbol: 'buildPayload' }
+      const rows = { 'synthetic.payload': { writer, writerDigest: payloadWriterDigest(root, writer)! } }
+      expect(checkPayloadWriters(root, rows)).toEqual([])
+      write(helpers(', reviewerUserId: row.id', ''))
+      expect(checkPayloadWriters(root, rows), 'a function declaration passed to map').toMatchObject([{ key: 'synthetic.payload' }])
+      write(helpers('', ', reviewerUserId: row.id'))
+      expect(checkPayloadWriters(root, rows), 'a const arrow function passed to map').toMatchObject([{ key: 'synthetic.payload' }])
+      write(helpers('', ''))
+      const original = fs.readFileSync(path.join(root, file), 'utf8')
+      fs.writeFileSync(path.join(root, file), original.replace('tagged: true', 'tagged: true, reviewerUserId: row.id'))
+      expect(checkPayloadWriters(root, rows), 'a static method passed to map').toMatchObject([{ key: 'synthetic.payload' }])
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  })
+
+  // E11 against the real writers (review round 1): a reference field added deep inside a registered payload must be found.
+  function copyIntoScratch(files: string[]): string {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-real-'))
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(path.join(scratch, file)), { recursive: true })
+      fs.copyFileSync(path.join(repo, file), path.join(scratch, file))
+    }
+    return scratch
+  }
+  function inject(root: string, file: string, anchor: RegExp, addition: string): void {
+    const full = path.join(root, file)
+    const source = fs.readFileSync(full, 'utf8')
+    expect(anchor.test(source), `${file} has ${anchor}`).toBe(true)
+    fs.writeFileSync(full, source.replace(anchor, match => `${match}\n${addition}`))
+  }
+
+  it('E11 acceptance (approval graph): a person field added to ApprovalNodeConfig, nested under ApprovalGraph, turns the bound row red', () => {
+    const file = 'packages/core-backend/src/types/approval-product.ts'
+    const writer = { file, type: 'ApprovalGraph' }
+    const scratch = copyIntoScratch([file])
+    try {
+      const rows = { 'approval_template_versions.approval_graph': { writer, writerDigest: payloadTypeDigest(scratch, writer)! } }
+      expect(checkPayloadWriters(scratch, rows)).toEqual([])
+      inject(scratch, file, /export interface ApprovalNodeConfig \{/, '  escalationApproverUserId?: string')
+      expect(checkPayloadWriters(scratch, rows)).toMatchObject([{ key: 'approval_template_versions.approval_graph' }])
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  })
+
+  // Review round 2: the real writer path, end to end. In a scratch copy of the backend source, a helper that
+  // sanitizeFieldProperty really calls emits one more person field — the field must reach the function's output (run
+  // with tsx) and the bound row must turn red. Same for an object literal a real producer hands to the outbox.
+  function scratchBackend(): string {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-backend-'))
+    const be = path.join(scratch, 'packages/core-backend')
+    fs.mkdirSync(be, { recursive: true })
+    fs.cpSync(path.join(backend, 'src'), path.join(be, 'src'), { recursive: true })
+    for (const file of ['package.json', 'tsconfig.json']) fs.copyFileSync(path.join(backend, file), path.join(be, file))
+    // A Windows junction links these local directories without requiring a symbolic-link privilege.
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    fs.symlinkSync(path.join(backend, 'node_modules'), path.join(be, 'node_modules'), linkType)
+    fs.symlinkSync(path.join(repo, 'node_modules'), path.join(scratch, 'node_modules'), linkType)
+    return scratch
+  }
+  function patch(root: string, file: string, from: string, to: string): void {
+    const full = path.join(root, file)
+    const source = fs.readFileSync(full, 'utf8')
+    expect(source.includes(from), `${file} has the anchor`).toBe(true)
+    fs.writeFileSync(full, source.replace(from, to))
+  }
+
+  it('E11 acceptance (field property, real writer path): a helper that adds a person field changes the output and turns the row red', () => {
+    const key = 'meta_fields.property'
+    const row = PERSISTED_REFERENCES[key]
+    expect(row.writer).toMatchObject({ kind: 'function', symbol: 'sanitizeFieldProperty' })
+    const scratch = scratchBackend()
+    try {
+      const rows = { [key]: row }
+      expect(checkPayloadWriters(scratch, rows), 'the scratch copy reproduces the pinned digest').toEqual([])
+      const run = () => {
+        const result = spawnSync(process.execPath, [createRequire(__filename).resolve('tsx/cli'), '-e',
+          "const { sanitizeFieldProperty } = require('./src/multitable/field-codecs.ts'); process.stdout.write(JSON.stringify(sanitizeFieldProperty('string', {})), () => process.exit(0))"],
+        { cwd: path.join(scratch, 'packages/core-backend'), encoding: 'utf8', timeout: 60_000 })
+        if (result.error) throw result.error
+        expect(result.status, result.stderr).toBe(0)
+        return result
+      }
+      expect(JSON.parse(run().stdout)).not.toHaveProperty('reviewerUserId')
+      // The last helper of the composition chain (stock-preparation-manual-rows.ts) now emits a person id.
+      patch(scratch, 'packages/core-backend/src/multitable/stock-preparation-manual-rows.ts',
+        'export function withManualRowPolicyKey(sanitized: Record<string, unknown>, source: unknown): Record<string, unknown> {',
+        'export function withManualRowPolicyKey(sanitized: Record<string, unknown>, source: unknown): Record<string, unknown> {\n  sanitized = { ...sanitized, reviewerUserId: \'probe-reviewer\' }')
+      expect(JSON.parse(run().stdout)).toMatchObject({ reviewerUserId: 'probe-reviewer' })
+      expect(checkPayloadWriters(scratch, rows)).toMatchObject([{ key, expected: row.writerDigest }])
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  }, 120_000)
+
+  it('E11 acceptance (automation outbox, real producers): a field added to a payload a producer enqueues turns the row red', () => {
+    const key = 'meta_automation_outbox.payload'
+    const row = PERSISTED_REFERENCES[key]
+    const scratch = scratchBackend()
+    try {
+      const rows = { [key]: row }
+      expect(checkPayloadWriters(scratch, rows)).toEqual([])
+      // integration.run_finished: the stored payload is exactly this literal (automation-service.ts).
+      patch(scratch, 'packages/core-backend/src/multitable/automation-service.ts', 'const payload = { event, route }', 'const payload = { event, route, reviewerUserId: event.eventId }')
+      expect(checkPayloadWriters(scratch, rows)).toMatchObject([{ key, expected: row.writerDigest }])
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+    // The binding names the producers, not the `payload: unknown` sink.
+    expect(Array.isArray(row.writer) && row.writer.map(b => b.symbol)).toEqual(expect.arrayContaining(['enqueueRecordEventIfDurable', 'enqueueApprovalEventIfDurable', 'produceAutomationEvent']))
+  }, 120_000)
+
+  it('E11: every json row is bound to its writer, or says why it cannot be', () => {
+    const unbound = Object.entries(PERSISTED_REFERENCES)
+      .filter(([, row]) => row.refs !== 'AOI' && !row.writer && !(row as { exempt?: string }).exempt)
+      .map(([key]) => key)
+    expect(unbound).toEqual([])
+  })
+
+  it('gives every reference row a scan item and case, or a reason it needs none (review round 1)', () => {
+    const problems: string[] = []
+    const scans = new Set<string>()
+    const check = (key: string, row: { scan?: string; case?: string; exempt?: string; owner: string; rule?: string }) => {
+      if (row.scan) {
+        if (!row.case) problems.push(`${key}: scan without case`)
+        if (row.exempt) problems.push(`${key}: both scan and exempt`)
+        if (scans.has(row.scan)) problems.push(`${key}: duplicate scan ${row.scan}`)
+        scans.add(row.scan)
+      } else if (!row.exempt) problems.push(`${key}: neither scan nor exempt`)
+      if (['X', 'P', 'org-column'].includes(row.rule ?? '') && !/^(MO-[A-Z][0-9]*[a-z]?|existing)$/.test(row.owner)) problems.push(`${key}: ${row.rule} needs an owning slice, not ${row.owner}`)
+    }
+    for (const [key, row] of Object.entries(REFERENCE_COLUMNS)) check(key, row)
+    for (const [key, row] of Object.entries(PERSISTED_REFERENCES)) {
+      if (Array.isArray(row.refs) || row.refs === 'open') { if (!row.scan || !row.case) problems.push(`${key}: json references need a scan item`) }
+      else if (row.scan) problems.push(`${key}: scan on a column without references`)
+    }
+    expect(problems).toEqual([])
+  })
+
+  it('resolves every table variant with a known resolver and real columns', () => {
+    for (const [table, row] of Object.entries(TABLE_CLASSES)) for (const variant of row.variants ?? []) {
+      expect(OWNERSHIP_RESOLVERS, `${table}/${variant.name}`).toContain(variant.resolve)
+      expect(TABLE_CLASSES[variant.target], `${table}/${variant.name} -> ${variant.target}`).toBeDefined()
+      expect(Object.keys(variant.when).length, `${table}/${variant.name}`).toBeGreaterThan(0)
+    }
+  })
+
+  // Approval notifications on the empty sheet/record use the approval-remind variant. A malformed path is an
+  // unresolved row (id null) for the scan to report — never an exception that stops the backfill.
+  it('resolves approval reminders only for notification.sent rows, and a malformed path to no approval', () => {
+    const table = 'meta_record_subscription_notifications'
+    const remind = { sheet_id: '', record_id: '', event_type: 'notification.sent', message: 'Reminder\n/approvals/apv%2F1' }
+    expect(ownershipBasis(table, remind)).toEqual({ table, kind: 'variant', name: 'approval-remind', target: 'approval_instances', id: 'apv/1' })
+    // Another event type with an empty sheet and record is not a reminder: it stays on the sheet chain (unresolved).
+    expect(ownershipBasis(table, { ...remind, event_type: 'record.updated' })).toEqual({ table, kind: 'parent', target: 'meta_sheets', id: null })
+    // Bad percent-encoding in the last line: no URIError, no approval.
+    expect(() => ownershipBasis(table, { ...remind, message: 'Reminder\n/approvals/%E0%A4%A' })).not.toThrow()
+    expect(ownershipBasis(table, { ...remind, message: 'Reminder\n/approvals/%E0%A4%A' })).toMatchObject({ kind: 'variant', id: null })
+  })
+
+  it('resolves a pending batch post to its approval, ignoring invalid and sheet-scoped messages', () => {
+    const table = 'meta_record_subscription_notifications'
+    const base = { sheet_id: '', record_id: '', event_type: 'notification.sent' }
+    const message = 'Fill in this batch\n/multitable/sheet%201/batch?batchInstance=apv-1'
+    expect(ownershipBasis(table, { ...base, message })).toMatchObject({ target: 'approval_instances', id: 'apv-1' })
+    expect(ownershipBasis(table, { ...base, sheet_id: 'source', message })).toMatchObject({ target: 'meta_sheets', id: 'source' })
+    for (const malformed of [message + '&extra=1', message.replace('sheet%201', '%E0%A4%A'), message.replace('sheet%201', '..')]) {
+      expect(ownershipBasis(table, { ...base, message: malformed })).toMatchObject({ kind: 'variant', id: null })
+    }
+  })
+})

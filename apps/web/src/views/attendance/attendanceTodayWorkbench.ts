@@ -12,13 +12,13 @@ export interface HeroTodayTimeline {
 }
 
 /** The row whose `work_date` is exactly the rule-timezone today key, or null. */
-export function selectTodayAttendanceRecord<T extends { work_date: string }>(
+export function selectTodayAttendanceRecord<T extends { work_date: string; overtime_only?: boolean }>(
   records: readonly T[] | null | undefined,
   todayWorkDateKey: string | null | undefined,
 ): T | null {
   const key = String(todayWorkDateKey ?? '').trim()
   if (!key || !records || records.length === 0) return null
-  return records.find(record => record.work_date === key) ?? null
+  return records.find(record => record.work_date === key && !record.overtime_only) ?? null
 }
 
 export interface AttendanceHistoryScope {

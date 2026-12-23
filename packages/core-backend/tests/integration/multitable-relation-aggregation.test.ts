@@ -12,12 +12,15 @@
  * Trigger: a PATCH of the current-record criteria field ('unpaid'→'paid') recomputes dependent formulas via recalculateFormulaFields;
  * GET /records/:id reads through maskStoredRecordFieldIds → resolveTaintedFormulaFieldIds.
  */
+import { setTimeout as delay } from 'node:timers/promises'
 import express, { type Express } from 'express'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
+import * as realtime from '../../src/multitable/realtime-publish'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { usePinnedServer } from '../utils/pinned-server'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -209,4 +212,147 @@ describeIfDatabase('multitable 1b Slice A — relation-scoped RELSUMIF (real DB)
     // the source record's RELSUMIF recomputed without touching the source record: 1000(FR1)+20(FR2) = 1020
     expect(await readField(ALLOW, FLD_SUMIF)).toBe(1020)
   })
+})
+
+describeIfDatabase('single-record PATCH relation formulas', () => {
+  const server = usePinnedServer()
+  const baseId = `base_patch_relation_${TS}`
+  const mainId = `sheet_patch_relation_main_${TS}`
+  const foreignId = `sheet_patch_relation_foreign_${TS}`
+  const linkId = `fld_patch_relation_link_${TS}`
+  const criteriaId = `fld_patch_relation_criteria_${TS}`
+  const sumId = `fld_patch_relation_sum_${TS}`
+  const amountId = `fld_patch_relation_amount_${TS}`
+  const statusId = `fld_patch_relation_status_${TS}`
+  const seededSum = 71
+
+  beforeAll(async () => {
+    server.setApp(buildApp(ALLOW))
+    await q('INSERT INTO meta_bases (id, name) VALUES ($1, $2)', [baseId, 'Relation base'])
+    for (const sheetId of [mainId, foreignId]) {
+      await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheetId, baseId])
+    }
+    for (const [sheetId, fieldId, type, property] of [
+      [foreignId, amountId, 'number', {}],
+      [foreignId, statusId, 'string', {}],
+      [mainId, linkId, 'link', { foreignSheetId: foreignId }],
+      [mainId, criteriaId, 'string', null],
+      [mainId, sumId, 'formula', { expression: `RELSUMIF("${linkId}","${amountId}","${statusId}","is",{${criteriaId}})` }],
+    ] as const) {
+      await q(
+        'INSERT INTO meta_fields (sheet_id, id, name, type, property, "order") VALUES ($1, $2, $2, $3, $4::jsonb, 0)',
+        [sheetId, fieldId, type, JSON.stringify(property)],
+      )
+    }
+    await q('INSERT INTO formula_dependencies (sheet_id, field_id, depends_on_field_id) VALUES ($1, $2, $3)',
+      [mainId, sumId, criteriaId])
+  })
+
+  afterAll(async () => {
+    const sheets = [mainId, foreignId]
+    await q('DELETE FROM meta_record_revisions WHERE sheet_id = ANY($1::text[])', [sheets])
+    // Sealed history endpoints reject deletion even after their revisions are removed.
+    await q('DELETE FROM formula_dependencies WHERE sheet_id = $1', [mainId])
+    await q('DELETE FROM meta_links WHERE field_id = $1', [linkId])
+    await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [sheets])
+    await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [sheets])
+    await q('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [sheets])
+    await q('DELETE FROM meta_bases WHERE id = $1', [baseId])
+  })
+
+  test.each(['own', 'related'] as const)('skips a contended %s relation formula and recomputes it on the next edit', async (path) => {
+    const own = path === 'own'
+    const mainRecord = `rec_patch_relation_${path}_main_${TS}`
+    const foreignRecord = `rec_patch_relation_${path}_foreign_${TS}`
+    await q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, $3::jsonb, 1)',
+      [foreignRecord, foreignId, JSON.stringify({ [amountId]: 9, [statusId]: 'included' })])
+    await q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, $3::jsonb, 1)',
+      [mainRecord, mainId, JSON.stringify({ [linkId]: [foreignRecord], [criteriaId]: own ? 'excluded' : 'included', [sumId]: seededSum })])
+    await q('INSERT INTO meta_links (id, field_id, record_id, foreign_record_id) VALUES ($1, $2, $3, $4)',
+      [`lnk_patch_relation_${path}_${TS}`, linkId, mainRecord, foreignRecord])
+    if (own) {
+      const alternate = `rec_patch_relation_alt_${TS}`
+      await q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, $3::jsonb, 1)',
+        [alternate, foreignId, JSON.stringify({ [amountId]: 17, [statusId]: 'alternate' })])
+      await q('INSERT INTO meta_links (id, field_id, record_id, foreign_record_id) VALUES ($1, $2, $3, $4)',
+        [`lnk_patch_relation_alt_${TS}`, linkId, mainRecord, alternate])
+    }
+    const readSum = async () => (await q('SELECT data -> $2 AS value FROM meta_records WHERE id = $1', [mainRecord, sumId])).rows[0]?.value
+    expect(await readSum()).toBe(seededSum)
+
+    const recordId = own ? mainRecord : foreignRecord
+    const sheetId = own ? mainId : foreignId
+    const fieldId = own ? criteriaId : amountId
+    const patch = (value: string | number, expectedVersion: number) => request(server.url())
+      .patch(`/api/multitable/records/${recordId}`)
+      .send({ sheetId, expectedVersion, data: { [fieldId]: value } })
+      .timeout({ deadline: 10_000 })
+    const publish = vi.spyOn(realtime, 'publishMultitableSheetRealtime')
+    const publishedEvents = () => publish.mock.calls.map(([event]) => event).filter(({ kind }) => kind === 'record-updated')
+    let fieldLockReady!: (pid: number) => void
+    let releaseLock!: () => void
+    const ready = new Promise<number>((resolve) => { fieldLockReady = resolve })
+    const released = new Promise<void>((resolve) => { releaseLock = resolve })
+    const lock = poolManager.get().transaction(async ({ query }) => {
+      const held = await query('SELECT pg_backend_pid() AS pid FROM meta_fields WHERE id = $1 FOR NO KEY UPDATE', [sumId])
+      fieldLockReady(Number(held.rows[0]?.pid))
+      await released
+    })
+
+    try {
+      const holder = await Promise.race([ready, lock.then(() => { throw new Error('Formula lock ended before the PATCH') })])
+      expect(holder).toBeGreaterThan(0)
+      let settled = false
+      const pending = patch(own ? 'included' : 14, 1).then((response) => response)
+        .finally(() => { settled = true })
+      void pending.catch(() => undefined)
+      // Release a blocked contender so a regression reports the assertions instead of hanging.
+      let waited = false
+      try {
+        while (!settled && !waited) {
+          const probe = await q(
+            'SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))) AS blocked',
+            [holder],
+          )
+          waited = probe.rows[0]?.blocked === true
+          if (!settled && !waited) await delay(10)
+        }
+        if (waited) releaseLock()
+        const response = await pending
+        expect.soft(waited).toBe(false)
+        expect(response.status, response.body.error?.code).toBe(200)
+        expect(response.body.data.record).toMatchObject({ id: recordId, version: 2, data: { [fieldId]: own ? 'included' : 14 } })
+        if (own) expect(response.body.data.record.data[sumId]).toBe(seededSum)
+        expect.soft(await readSum()).toBe(seededSum)
+        expect(publishedEvents()).toEqual([expect.objectContaining({
+          spreadsheetId: sheetId,
+          fieldIds: [fieldId],
+          recordPatches: [{ recordId, version: 2, patch: { [fieldId]: own ? 'included' : 14 } }],
+        })])
+      } finally {
+        releaseLock()
+        await Promise.allSettled([pending, lock])
+      }
+
+      publish.mockClear()
+      const response = await patch(own ? 'alternate' : 19, 2)
+      expect(response.status, response.body.error?.code).toBe(200)
+      expect(response.body.data.record.version).toBe(3)
+      expect(await readSum()).toBe(own ? 17 : 19)
+      if (own) {
+        expect(publishedEvents()).toEqual([expect.objectContaining({
+          spreadsheetId: mainId, fieldIds: [criteriaId, sumId],
+          recordPatches: [{ recordId, version: 3, patch: { [criteriaId]: 'alternate', [sumId]: 17 } }],
+        })])
+      } else {
+        const related = publishedEvents().find((event) => event.spreadsheetId === mainId)
+        expect(related).toMatchObject({ recordIds: [mainRecord], fieldIds: [sumId] })
+        expect(related?.recordPatches).toBeUndefined()
+      }
+    } finally {
+      releaseLock()
+      publish.mockRestore()
+      await lock
+    }
+  }, 25_000)
 })

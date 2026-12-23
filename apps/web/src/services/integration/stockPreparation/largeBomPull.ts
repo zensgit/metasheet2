@@ -43,6 +43,7 @@ import {
   StockPreparationProjectSyncCallError,
   clampErrorCode,
   clampToken,
+  plannedCountsOf,
 } from './projectSync'
 import { parseStockPrepPullBatchOutcome, type StockPrepPullBatchOutcome } from './pullBatch'
 import { apiFetch } from '../../../utils/api'
@@ -72,6 +73,7 @@ export type StockPreparationLargeBomPullPhase =
   | 'expanding'
   | 'planning'
   | 'confirm_required'
+  | 'write_declined'
   | 'applying'
   | 'done'
   | 'failed'
@@ -223,6 +225,7 @@ function reasonOfLargeBomError(error: unknown): string | null {
 // ---------------------------------------------------------------------------
 
 export interface StockPreparationLargeBomPullOptions {
+  confirmWrite?: (planned: ReturnType<typeof plannedCountsOf>) => Promise<boolean>
   /** Fires after every state transition, including the first ('queued'). */
   onUpdate?: (state: StockPreparationLargeBomPullState) => void
   /** Real `setTimeout` in production; an instant resolver in tests. */
@@ -331,6 +334,14 @@ export async function runStockPreparationLargeBomPull(
   if (isCancelled()) return state
 
   // ---- apply: write the expanded rows, one chunk at a time -------------------------------------
+  if (options.confirmWrite) {
+    const counts = planned.evidence?.plan?.counts
+    if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return fail(new Error('Large BOM plan counts missing'))
+    if (isCancelled()) return state
+    const confirmed = await options.confirmWrite(plannedCountsOf(counts))
+    if (isCancelled()) return state
+    if (!confirmed) return emit({ phase: 'write_declined' })
+  }
   emit({ phase: 'applying' })
   let applyJob: StockPreparationLargeBomApplyJob
   try {

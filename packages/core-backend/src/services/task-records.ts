@@ -2,7 +2,10 @@
  * P0-A task persistence. SQL text and completion transitions come from task B.
  * This module only executes them.
  */
+import type { PendingItem } from './pending-source-registry'
+import { Logger } from '../core/logger'
 import { query, transaction } from '../db/pg'
+import { coreMetrics } from '../integration/metrics/metrics'
 import { acquireTaskStructureLock, type TaskAdvisoryQuery } from '../db/task-advisory-locks'
 import {
   buildTaskByIdCondition,
@@ -16,6 +19,7 @@ import {
   type TaskAbility,
   type TaskListMembership,
   type TaskRole,
+  type TaskScopeCondition,
   type TaskView,
 } from '../tasks/task-access'
 import { computeDueAt } from '../tasks/task-dates'
@@ -37,7 +41,7 @@ import {
 } from '../tasks/task-completion'
 import { normalizeUserText } from '../tasks/task-ids'
 import { toTaskListMemberships, visibleTaskListIds, type TaskListMemberRole } from '../tasks/task-lists'
-import { parsePageParams, TASK_PAGE_SORT_KEY, type TaskPageParams } from '../tasks/task-pagination'
+import { parsePageParams, TASK_PAGE_SORT_KEY, TASK_CURSOR_COLUMN, taskCursorPageClause, taskCursorPage, type TaskPageParams, type TaskPageParamsInput } from '../tasks/task-pagination'
 import { pendingScopeForBadge } from '../tasks/task-settings'
 import {
   isDispatchKey,
@@ -45,8 +49,9 @@ import {
   TASK_SOURCE_TYPE_RECORD,
   type TaskSourceRef,
 } from '../tasks/task-source-links'
-import { isPrintableId, isStorableText, resolveCreateAssigneeIds } from './task-create'
+import { fingerprintTaskCreate, isCreateKey, isPrintableId, isStorableText, resolveCreateAssigneeIds } from './task-create'
 import { taskCountsSignal } from './task-counts-realtime'
+import { subtaskProgressSql, visibleSubtasksSql } from './task-visible-subtasks'
 import { newTaskEventId, newTaskId } from './task-ids-runtime'
 import { enqueueTaskEventNotifications, type WrittenTaskEvent } from './task-notification-producer'
 import { assertActiveOrgMembers } from './task-org-members'
@@ -54,6 +59,11 @@ import { assertTaskAccess } from './task-member-access'
 import { loadBadgeScope, loadRemindPolicy } from './task-user-settings'
 
 export type Row = Record<string, unknown>
+
+// The personal and named list endpoints expose the same row. Keep wall-clock dates as SQL text
+// so the PostgreSQL driver cannot reinterpret a calendar date in the server's time zone.
+export const TASK_LIST_ROW_COLUMNS = `id, title, status, completion_mode, created_by, due_at,
+       due_date::text AS due_date, due_time::text AS due_time, time_zone`
 
 export interface Db {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: Row[] }>
@@ -74,6 +84,41 @@ export const plainDb: Db = {
     const result = await query<Row>(sql, params)
     return { rows: result.rows }
   },
+}
+
+export type TaskListPageOperation = 'task-list.items' | 'task-list.members' | 'task-list.events' | 'task-list.groups' | 'task-list.placements'
+
+const taskReadLogger = new Logger('TaskReadSnapshot')
+
+/** Keep the rows and total of a task page on one database snapshot. */
+export function withTaskReadSnapshot<T>(
+  operation: TaskListPageOperation | 'tasks.page' | 'tasks.events',
+  read: (db: Db) => Promise<T>,
+): Promise<T> {
+  return transaction(async (db) => {
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    const slowMs = parseInt(process.env.DB_SLOW_MS || '500', 10)
+    const labels = { pool: 'main' }
+    return read({
+      async query(sql, params) {
+        const start = Date.now()
+        let result: { rows: Row[] }
+        try {
+          result = await db.query(sql, params)
+        } catch (error) {
+          coreMetrics.increment('db_query_errors_total', labels)
+          throw error
+        }
+        const elapsed = Date.now() - start
+        coreMetrics.histogram('db_query_duration_ms', elapsed, labels)
+        if (elapsed > slowMs) {
+          coreMetrics.increment('db_slow_queries_total', labels)
+          taskReadLogger.warn(`Slow query: ${elapsed}ms - ${operation}`)
+        }
+        return result
+      },
+    })
+  })
 }
 
 function sameInstant(left: Date | null, right: Date | null): boolean {
@@ -143,6 +188,28 @@ async function findDispatchedTask(db: Db, input: { orgId: string; creatorId: str
   return { taskId: String(row.task_id), version: Number(row.version), sheetId: String(row.sheet_id), recordId: String(row.record_id) }
 }
 
+async function findOrdinaryCreate(db: Db, input: { orgId: string; creatorId: string; createKey: string }): Promise<{
+  taskId: string
+  version: number
+  fingerprint: string
+  deleted: boolean
+} | null> {
+  const result = await db.query(
+    `SELECT id, version, create_key_fingerprint, deleted_at
+     FROM tasks
+     WHERE org_id = $1 AND created_by = $2 AND create_key = $3`,
+    [input.orgId, input.creatorId, input.createKey],
+  )
+  const row = result.rows[0]
+  if (!row) return null
+  return {
+    taskId: String(row.id),
+    version: Number(row.version),
+    fingerprint: String(row.create_key_fingerprint),
+    deleted: row.deleted_at !== null,
+  }
+}
+
 export async function createTask(input: {
   orgId: string
   creatorId: string
@@ -159,7 +226,13 @@ export async function createTask(input: {
   source?: TaskSourceRef | null
   /** The client's retry key for one dispatch; only with `source`. */
   dispatchKey?: string | null
+  /** The client's retry key for one ordinary create; never with record-dispatch fields. */
+  createKey?: unknown
 }): Promise<CreatedTask> {
+  if (input.createKey !== undefined && (
+    input.source !== undefined || input.dispatchKey !== undefined || !isCreateKey(input.createKey)
+  )) fail(422, 'INVALID_CREATE_KEY')
+  const createKey = input.createKey === undefined ? null : input.createKey as string
   const title = normalizeUserText(input.title)
   // A title Postgres cannot store exactly as sent (U+0000, lone surrogate)
   // is the same 422 as a blank one (M3R3-IN-3, M3R3-IN-4).
@@ -171,6 +244,14 @@ export async function createTask(input: {
   if (dates.ok === false) fail(422, dates.reason.toUpperCase())
   const remind = parseRemindAtInput(input.remindAt)
   if (remind.ok === false) fail(422, 'INVALID_REMIND_AT')
+  const fingerprint = createKey === null ? null : fingerprintTaskCreate({
+    title,
+    assignees,
+    completionMode: mode,
+    dates: dates.next,
+    dueAt: dates.dueAt,
+    remindAt: remind.remindAt,
+  })
   const source = input.source ?? null
   const dispatchKey = input.dispatchKey ?? null
   if (source !== null && !isTaskSourceRef(source)) fail(422, 'INVALID_SOURCE')
@@ -193,6 +274,14 @@ export async function createTask(input: {
         return { id: earlier.taskId, version: earlier.version, reused: true, sourceLinked: true }
       }
     }
+    const earlierOrdinary = createKey === null ? null : await findOrdinaryCreate(db, {
+      orgId: input.orgId,
+      creatorId: input.creatorId,
+      createKey,
+    })
+    if (earlierOrdinary && (earlierOrdinary.deleted || earlierOrdinary.fingerprint !== fingerprint)) {
+      fail(409, 'CREATE_KEY_CONFLICT')
+    }
     // RULED(2026-10-07): [R17] [N2] every assignee other than
     // the creator must be an active member of the org, the login test (task-org-members.ts); any
     // other id is 422 INACTIVE_ORG_MEMBER and nothing is written. Inside the transaction, after the
@@ -204,6 +293,7 @@ export async function createTask(input: {
     // any other id is 422 ASSIGNEE_TASK_ACCESS_REQUIRED and nothing is written. The creator is exempt
     // on this call only.
     await assertTaskAccess(db, assignees.filter((userId) => userId !== input.creatorId))
+    if (earlierOrdinary) return { id: earlierOrdinary.taskId, version: earlierOrdinary.version }
     const policy = needsDefaultRemindPolicy({ remindAt: remind.remindAt, dueDate: dates.next.dueDate })
       ? await loadRemindPolicy(db, { orgId: input.orgId, actorId: input.creatorId })
       : null
@@ -211,12 +301,13 @@ export async function createTask(input: {
     // The first five binds keep their M2 positions; the M4 columns follow.
     await q(
       `INSERT INTO tasks (id, org_id, title, completion_mode, created_by,
-                          due_date, due_time, start_date, start_time, time_zone, due_at, remind_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12::timestamptz)`,
+                          due_date, due_time, start_date, start_time, time_zone, due_at, remind_at,
+                          create_key, create_key_fingerprint)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12::timestamptz, $13, $14)`,
       [
         id, input.orgId, title, mode, input.creatorId,
         dates.next.dueDate, dates.next.dueTime, dates.next.startDate, dates.next.startTime, dates.next.timeZone,
-        isoOrNull(dates.dueAt), isoOrNull(remindAt),
+        isoOrNull(dates.dueAt), isoOrNull(remindAt), createKey, fingerprint,
       ],
     )
     if (assignees.length > 0) {
@@ -268,14 +359,10 @@ export function isoOrNull(value: Date | null): string | null {
   return value === null ? null : value.toISOString()
 }
 
-// RULED(2026-10-07): [R15] list pagination. `limit` 1..100 (default 100, the former hard cap,
-// so a caller that sends no page parameters gets the same rows as before), `offset` >= 0; any
-// other form is 422 INVALID_LIMIT / INVALID_OFFSET, never clamped. Parsing is task D's
-// `parsePageParams`; this wrapper only maps its reason to the HTTP code. The M3 comment list keeps
-// its own parser and single INVALID_PAGE code; whether the two code sets merge is open (design
-// §12-Q8), so they coexist.
-export function parseTaskPage(input: { limit?: unknown; offset?: unknown }): TaskPageParams {
-  const parsed = parsePageParams({ limit: input.limit, offset: input.offset })
+// Page validation maps parser failures to INVALID_LIMIT, INVALID_OFFSET or INVALID_CURSOR.
+// Values are never clamped; the comment list keeps its separate INVALID_PAGE contract.
+export function parseTaskPage(input: TaskPageParamsInput): TaskPageParams {
+  const parsed = parsePageParams(input)
   if (parsed.ok === false) fail(422, parsed.reason.toUpperCase())
   return parsed.params
 }
@@ -307,7 +394,7 @@ export type TaskStatusFilter = (typeof TASK_STATUS_FILTERS)[number]
 // G2-core; gate 19 and gate 4 row sets unchanged); whether the server default becomes `open` is an
 // owner question (design task-g2-core-design-20261011.md §5). Each clause is a fixed string chosen
 // by the closed-set value after validation: no request text reaches the SQL, the bind slots stay
-// `$1`/`$2` and `pageClause` numbers on.
+// `$1`/`$2` and `taskCursorPageClause` numbers on.
 // The clause is added here, after the view condition, and not in `buildTaskScopeCondition`: that
 // builder is the org single-emission point and `/pending` derives from it.
 const TASK_STATUS_CLAUSE: Readonly<Record<TaskStatusFilter, string>> = {
@@ -339,7 +426,16 @@ function taskSearchPattern(q: string): string {
   return `%${escapeTaskSearchTerm(term)}%`
 }
 
-function taskViewCondition(input: { orgId: string; actorId: string; view: string; status?: string; q?: string }) {
+interface TaskViewInput {
+  orgId: string
+  actorId: string
+  view: string
+  status?: string
+  q?: string
+}
+
+// RULED(2026-10-07): [R04] list membership never enters the personal view arms.
+function taskViewCondition(input: TaskViewInput): TaskScopeCondition {
   if (!TASK_VIEWS.includes(input.view as TaskView)) fail(422, 'INVALID_VIEW')
   const statusClause = taskStatusClause(input.status)
   const pattern = input.q === undefined ? null : taskSearchPattern(input.q)
@@ -349,33 +445,34 @@ function taskViewCondition(input: { orgId: string; actorId: string; view: string
     orgParam: input.orgId,
   })
   if (pattern === null) return { sql: `${cond.sql}${statusClause}`, params: cond.params }
-  // After the view and status clauses, numbered after the condition's own parameters; `pageClause`
+  // After the view and status clauses, numbered after the condition's own parameters; `taskCursorPageClause`
   // numbers on from there.
   const params = [...cond.params, pattern]
   return { sql: `${cond.sql}${statusClause} AND tasks.title ILIKE $${params.length} ESCAPE '\\'`, params }
 }
 
-// ASSUMPTION(task-m4): [own-10] the list functions keep their array return; the routes pair each
-// with the matching count function to build `{ items, total }`. RULED(2026-10-07): [R04] list
-// identity never enters these view arms.
-export async function listTasks(input: { orgId: string; actorId: string; view: string; status?: string; q?: string; page?: TaskPageParams }): Promise<Row[]> {
-  const cond = taskViewCondition(input)
-  const paged = pageClause(cond.params, pageOrDefault(input.page))
-  const result = await query<Row>(
-    `SELECT id, title, status, completion_mode, created_by, due_at FROM tasks WHERE ${cond.sql} ${paged.sql}`,
+async function readTaskRows(db: Db, cond: TaskScopeCondition, page: TaskPageParams) {
+  const paged = taskCursorPageClause(cond.params, page)
+  const result = await db.query(
+    `SELECT ${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$1')}, ${TASK_CURSOR_COLUMN} FROM tasks WHERE ${cond.sql} ${paged.sql}`,
     paged.params,
   )
-  return result.rows
+  return taskCursorPage(result.rows, page.limit)
 }
 
-/** Unpaged row count under the same view, status and search condition as `listTasks`. */
-export async function countTasks(input: { orgId: string; actorId: string; view: string; status?: string; q?: string }): Promise<number> {
-  const cond = taskViewCondition(input)
-  const result = await query<{ n: string }>(
-    `SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`,
-    cond.params,
-  )
+async function readTaskCount(db: Db, cond: TaskScopeCondition): Promise<number> {
+  const result = await db.query(`SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`, cond.params)
   return Number(result.rows[0]?.n ?? 0)
+}
+
+/** [own-10] Pair the page and its unpaged total under one predicate and snapshot, even for an empty page. */
+export async function listTasksPage(input: TaskViewInput & { page?: TaskPageParams }): Promise<{ items: Row[]; total: number; nextCursor: string | null }> {
+  const cond = taskViewCondition(input)
+  return withTaskReadSnapshot('tasks.page', async (db) => {
+    const page = await readTaskRows(db, cond, pageOrDefault(input.page))
+    const total = await readTaskCount(db, cond)
+    return { ...page, total }
+  })
 }
 
 /**
@@ -467,10 +564,10 @@ function clockTime(value: unknown): string | null {
   return match ? match[1] : null
 }
 
-export function toTaskPendingItem(row: Row): Record<string, string> {
+export function toTaskPendingItem(row: Row): PendingItem {
   const id = String(row.id)
   const updatedAt = row.updated_at instanceof Date ? row.updated_at : new Date(String(row.updated_at))
-  const item: Record<string, string> = {
+  const item: PendingItem = {
     source: 'task',
     id,
     title: String(row.title),
@@ -479,6 +576,10 @@ export function toTaskPendingItem(row: Row): Record<string, string> {
   }
   const storedDue = row.due_at instanceof Date ? row.due_at : row.due_at ? new Date(String(row.due_at)) : null
   const dueDate = calendarDate(row.due_date)
+  if (dueDate) {
+    item.dueDate = dueDate
+    item.dueTime = clockTime(row.due_time)
+  }
   const dueAt = storedDue && !Number.isNaN(storedDue.getTime())
     ? storedDue
     : dueDate && typeof row.time_zone === 'string'
@@ -493,7 +594,7 @@ export async function listPending(input: {
   actorId: string
   viewerTz: string | null
   page?: TaskPageParams
-}): Promise<Record<string, string>[]> {
+}): Promise<PendingItem[]> {
   const cond = buildTaskPendingCondition({
     actorParam: input.actorId,
     orgParam: input.orgId,
@@ -637,45 +738,17 @@ export async function getTask(input: { orgId: string; actorId: string; taskId: s
 }
 
 /**
- * Direct, undeleted, same-org children of `taskId`, each filtered by
- * `can(resolveTaskRoles(...), 'view')` for `actorId`. Invisible children are
+ * Visible direct children of `taskId`, using the same scope as the page counts. Invisible children are
  * omitted, never turn the parent into a 404 (contract §3.2). Ordered by id
  * byte order (`COLLATE "C"`, matching the pure `parentCandidates`' sort).
  */
 async function loadVisibleChildren(orgId: string, taskId: string, actorId: string): Promise<Row[]> {
-  const rows = await query<Row>(
-    `SELECT id, title, status, completion_mode, depth, created_by
-     FROM tasks WHERE parent_id = $1 AND org_id = $2 AND deleted_at IS NULL
-     ORDER BY id COLLATE "C"`,
-    [taskId, orgId],
+  const result = await query<Row>(
+    `SELECT child.id, child.title, child.status, child.completion_mode AS "completionMode", child.depth
+     ${visibleSubtasksSql('$1', '$3')} ORDER BY child.id COLLATE "C"`,
+    [taskId, orgId, actorId],
   )
-  if (rows.rows.length === 0) return []
-  const ids = rows.rows.map((row) => String(row.id))
-  const [assigneeRows, followerRows, membershipsByTask] = await Promise.all([
-    query<Row>(`SELECT task_id, user_id FROM task_assignees WHERE task_id = ANY($1)`, [ids]),
-    query<Row>(`SELECT task_id, user_id FROM task_followers WHERE task_id = ANY($1)`, [ids]),
-    loadActorListMemberships(plainDb, ids, actorId),
-  ])
-  const assigneesByTask = groupUserIdsByTask(assigneeRows.rows)
-  const followersByTask = groupUserIdsByTask(followerRows.rows)
-  const visible: Row[] = []
-  for (const row of rows.rows) {
-    const id = String(row.id)
-    const roles = resolveTaskRoles({
-      createdBy: String(row.created_by),
-      assigneeIds: assigneesByTask.get(id) ?? [],
-      followerIds: followersByTask.get(id) ?? [],
-    }, actorId, membershipsByTask.get(id) ?? [])
-    if (!can(roles, 'view')) continue
-    visible.push({
-      id,
-      title: String(row.title),
-      status: String(row.status),
-      completionMode: String(row.completion_mode),
-      depth: Number(row.depth),
-    })
-  }
-  return visible
+  return result.rows
 }
 
 /**
@@ -891,7 +964,12 @@ export async function writeEvents(db: Db, taskId: string, events: TaskCompletion
 
 // RULED(2026-10-07): [R03] complete / reopen answer with `version`: the value read under the
 // lock, plus one when this call flipped the task's status (the only write that bumps it here).
-export async function completeTask(input: { orgId: string; actorId: string; taskId: string }): Promise<{ done: boolean; version: number }> {
+export async function completeTask(input: {
+  orgId: string
+  actorId: string
+  taskId: string
+  pending?: unknown
+}): Promise<{ done: boolean; version: number }> {
   const counts = taskCountsSignal()
   const result = await withOrgStructure(input.orgId, async (db) => {
     const task = await loadTask(db, input.taskId, input.orgId)
@@ -899,6 +977,20 @@ export async function completeTask(input: { orgId: string; actorId: string; task
     // Lock §6.2: zero-assignee tasks are completed by the creator only. Refused here as the same
     // 404 as any other missing ability, before `applyComplete` (which throws for that case).
     if (!canChangeCompletion(roles, 'complete', rows.length)) fail(404, 'NOT_FOUND')
+    // A creator or list editor can still complete a task after losing their assignment.
+    // Membership and mode can change without advancing the task version.
+    const { pending } = input
+    if (pending !== undefined) {
+      if (!pending || typeof pending !== 'object'
+        || !('version' in pending) || typeof pending.version !== 'number' || !Number.isSafeInteger(pending.version) || pending.version < 1
+        || !('completionMode' in pending) || (pending.completionMode !== 'all' && pending.completionMode !== 'any')) {
+        fail(422, 'INVALID_PENDING')
+      }
+      if (task.status !== 'open' || pending.version !== task.version || pending.completionMode !== task.mode
+        || !rows.some(row => row.userId === input.actorId && row.completedAt === null)) {
+        fail(409, 'PENDING_CHANGED')
+      }
+    }
     const now = new Date()
     const next = applyComplete({
       mode: task.mode,

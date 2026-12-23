@@ -1020,4 +1020,81 @@ describe('自定义模板路由 —— 把 Base 存为模板', () => {
     expect(installed.status).toBe(201)
     expect(installed.body.data.views.map((v: any) => v.name)).toEqual(['视图A', '视图M', '视图Z'])
   })
+
+  it('includeBatchWorkflow false stays on the existing SQL and does not touch records, proposals, or approvals', async () => {
+    const body = { baseId: SOURCE_BASE_ID, name: '订单模板', sheetIds: ['sheet_orders'] }
+    const omitted = createStore({ baseSheets: OPS_SHEETS })
+    const explicit = createStore({ baseSheets: OPS_SHEETS })
+    const omittedApp = await createApp(omitted.handler, { tenantId: 'tenant_a' })
+    pinned.setApp(omittedApp.app)
+    const omittedResponse = await request(pinned.url()).post('/api/multitable/templates').send(body)
+    const explicitApp = await createApp(explicit.handler, { tenantId: 'tenant_a' })
+    pinned.setApp(explicitApp.app)
+    const explicitResponse = await request(pinned.url())
+      .post('/api/multitable/templates')
+      .send({ ...body, includeBatchWorkflow: false })
+
+    expect(omittedResponse.status).toBe(201)
+    expect(explicitResponse.status).toBe(201)
+    expect(explicit.sqlLog.map((entry) => entry.sql)).toEqual(omitted.sqlLog.map((entry) => entry.sql))
+    expect(explicitResponse.body.data.template.sheets[0].batchWorkflow).toBeUndefined()
+    const blocked = ['meta_records', 'multitable_batch_config_proposals', 'approval_templates', 'multitable_batch_result_configs']
+    expect(explicit.sqlLog.filter((entry) => blocked.some((token) => entry.sql.includes(token)))).toEqual([])
+  })
+
+  it('includeBatchWorkflow with two tables is a 400 before any template insert', async () => {
+    const store = createStore({ baseSheets: OPS_SHEETS })
+    const { app } = await createApp(store.handler, {
+      tenantId: 'tenant_a',
+      perms: [...MANAGER_PERMS, 'workflow:write'],
+    })
+    pinned.setApp(app)
+    const response = await request(pinned.url())
+      .post('/api/multitable/templates')
+      .send({
+        baseId: SOURCE_BASE_ID,
+        name: '两张表',
+        sheetIds: ['sheet_orders', 'sheet_secret'],
+        includeBatchWorkflow: true,
+      })
+    expect(response.status).toBe(400)
+    expect(response.body.error).toEqual({
+      code: 'VALIDATION_ERROR',
+      message: 'includeBatchWorkflow requires exactly one selected table',
+    })
+    expect(store.customTemplates).toEqual([])
+    expect(store.sqlLog.some((entry) => entry.sql.includes('meta_bases'))).toBe(false)
+    expect(store.sqlLog.some((entry) => entry.sql.includes('meta_records'))).toBe(false)
+  })
+
+  it('includeBatchWorkflow without workflow authority is a 403 before the base lookup', async () => {
+    const store = createStore({ baseSheets: OPS_SHEETS })
+    const { app } = await createApp(store.handler, { tenantId: 'tenant_a', perms: MANAGER_PERMS })
+    pinned.setApp(app)
+    const response = await request(pinned.url())
+      .post('/api/multitable/templates')
+      .send({ baseId: SOURCE_BASE_ID, name: '无流程权限', sheetIds: ['sheet_orders'], includeBatchWorkflow: true })
+    expect(response.status).toBe(403)
+    expect(response.body.error.code).toBe('FORBIDDEN')
+    expect(response.body.error.message).toContain('workflow:write')
+    expect(store.customTemplates).toEqual([])
+    expect(store.sqlLog.some((entry) => entry.sql.includes('meta_bases'))).toBe(false)
+  })
+
+  it('does not trust a token workflow:write when the fresh user row is empty', async () => {
+    const store = createStore({ baseSheets: OPS_SHEETS })
+    const { app } = await createApp(store.handler, {
+      tenantId: 'tenant_a',
+      perms: [...MANAGER_PERMS, 'workflow:write', 'approvals:read'],
+    })
+    pinned.setApp(app)
+    const response = await request(pinned.url())
+      .post('/api/multitable/templates')
+      .send({ baseId: SOURCE_BASE_ID, name: '令牌不够', sheetIds: ['sheet_orders'], includeBatchWorkflow: true })
+    expect(response.status).toBe(403)
+    expect(response.body.error).toEqual({ code: 'FORBIDDEN', message: '没有操作这些记录的权限' })
+    expect(store.customTemplates).toEqual([])
+    expect(store.sqlLog.some((entry) => entry.sql.includes('meta_records'))).toBe(false)
+    expect(store.sqlLog.some((entry) => entry.sql.includes('INSERT INTO meta_multitable_custom_templates'))).toBe(false)
+  })
 })

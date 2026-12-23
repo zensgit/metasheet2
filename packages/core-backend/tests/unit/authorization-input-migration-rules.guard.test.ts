@@ -6,6 +6,7 @@
  * Green controls pin that the rules leave the repository's usual forms acceptable. Unless a case
  * says otherwise the file is a new migration and carries the compliant lock block.
  */
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -20,15 +21,24 @@ import {
 } from '../../src/rbac/authorization-input-writers'
 import type { AuthorizationInputDynamicExemption } from '../../src/rbac/authorization-input-writers'
 import { helperMapProblems, judgeInputWrite, judgeMigrationInputWrites, splitStatements } from '../helpers/authorization-input-migration-judge'
+import type { MigrationJudgment } from '../helpers/authorization-input-migration-judge'
 import {
+  AUTHORIZATION_INPUT_PINNED_STATEMENT_SETS,
   checkNewMigration,
   closureProblems,
   COMPLIANT_LOCK_BLOCK,
+  D21_AUTHORIZATION_VERSION_MIGRATION,
+  D21_AUTHORIZATION_VERSION_MIGRATION_SHA256,
+  D21_PINNED_TRIGGER_STATEMENTS,
+  HANDOFF_RECIPIENT_PREDICATE_STATEMENT,
   DELEGATION_ACTIVATION_SCHEMA_MIGRATION,
   digestOfFiles,
   historicalMigrationFiles,
   isNewMigration,
+  migrationSourceDigest,
+  pinnedStatementsSetAside,
 } from '../helpers/authorization-input-migration-rules'
+import type { PinnedStatementSet } from '../helpers/authorization-input-migration-rules'
 import { blankSqlComments, CASCADE_PARENT_TABLES, INPUT_TABLES } from '../helpers/authorization-input-scan'
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..')
@@ -294,6 +304,23 @@ describe('writes judged by table, form and operand', () => {
     expect(blankSqlComments("SELECT '--x', 1 -- tail\n/* a /* b */ c */ FROM t")).toBe("SELECT '--x', 1        \n                  FROM t")
   })
 
+  it('a `--` comment ends where PostgreSQL ends it, at a lone carriage return as at a line feed: what follows is judged', () => {
+    expect(blankSqlComments('SELECT 1 -- a\r, 2 -- b\r\n, 3 -- c\n, 4 -- d')).toBe('SELECT 1     \r, 2     \r\n, 3     \n, 4     ')
+    expect(blankSqlComments('/* a\r */ SELECT 1')).toBe('         SELECT 1')
+    const hidden = 'ALTER TABLE public.users DISABLE TRIGGER ALL'
+    const problem = 'unreadable ALTER TABLE: DISABLE TRIGGER is not on the list of safe sub-actions'
+    // As a plain string literal, as a template with an escaped carriage return, and as `.sql` text.
+    expect(check(unlocked(`SELECT 1 --\r; ${hidden}`)).problems).toEqual([problem])
+    expect(check(up('await sql`SELECT 1 --\\r; ' + hidden + '`.execute(db)')).problems).toEqual([problem])
+    expect(check(`SELECT 1 --\r; ${hidden};\n`, NEW_SQL).problems).toEqual([problem])
+    // Inside a block body, and as the head of a statement after a line comment.
+    expect(check(unlocked('DO $$ BEGIN --\rDROP TRIGGER trg_users_recovery_authority_lock_update ON public.users;\nNULL; END $$')).problems).toEqual(['unreadable DROP TRIGGER: statement kind is not on the safe list'])
+    expect(check(unlocked('SELECT 1 --\r; CREATE TRIGGER t BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.f()')).problems).toEqual(['unreadable CREATE TRIGGER: defines an object over an input table'])
+    // A carriage return that ends a line of a CRLF text changes nothing.
+    expect(check(unlocked(`SELECT 1; -- note\r\n${hidden}`)).problems).toEqual([problem])
+    expect(check(unlocked(`SELECT 1; -- ${hidden}\r\nSELECT 2`)).problems).toEqual([])
+  })
+
   it('the same rules read a `.sql` migration by its statements', () => {
     expect(check(`${COMPLIANT_LOCK_BLOCK};\nINSERT INTO user_permissions (user_id, permission_code) VALUES ('u', 'docs:read');`, NEW_SQL).problems).toEqual([])
     expect(check(`${COMPLIANT_LOCK_BLOCK};\nINSERT INTO user_permissions (user_id, permission_code) VALUES ('u', 'users:write');`, NEW_SQL).problems).toEqual(['grants class-raising code users:write'])
@@ -427,6 +454,463 @@ describe('statement kinds in a new migration', () => {
     expect(check(shadowed, historicalMigrationFiles().find((file) => file.endsWith('.ts'))!, false).problems).toEqual(['write outside the judged statements: role_permissions|DELETE'])
     expect(check(shadowed).problems).toEqual(['unreadable ROLE_PERMISSIONS: statement kind is not on the safe list', 'unreadable DELETE: dynamic write target', 'write outside the judged statements: role_permissions|DELETE'])
   })
+})
+
+describe('the pinned trigger statements of the D21 migration (owner ruling 2026-11-16 「按建议，A」)', () => {
+  const D21 = D21_AUTHORIZATION_VERSION_MIGRATION
+  const CREATE_PROBLEM = 'unreadable CREATE TRIGGER: defines an object over an input table'
+  const DROP_PROBLEM = 'unreadable DROP TRIGGER: statement kind is not on the safe list'
+  /** One statement as its own `sql` template, lines indented as in the migration. */
+  const sqlBlock = (...lines: string[]) => 'await sql`\n' + lines.map((line) => `    ${line}`).join('\n') + '\n  `.execute(db)'
+  const dropBlock = (guarded: string, trigger: string, table = guarded) =>
+    sqlBlock('DO $$ BEGIN', `  IF to_regclass('public.${guarded}') IS NOT NULL THEN`, `    DROP TRIGGER IF EXISTS ${trigger} ON public.${table};`, '  END IF;', 'END $$')
+  const SUBJECT_BUMP = 'public.metasheet_authz_bump_subject_authorization_version'
+  /** The ten statements in the layout of the migration at de9a26f44, written out here independently of the pinned list. */
+  const DROPS = [
+    dropBlock('user_roles', 'trg_user_roles_zz_authz_subject_version'),
+    dropBlock('user_permissions', 'trg_user_permissions_zz_authz_subject_version'),
+    dropBlock('user_namespace_admissions', 'trg_user_namespace_admissions_zz_authz_subject_version'),
+    dropBlock('users', 'trg_users_zz_authz_subject_version_update'),
+    dropBlock('users', 'trg_users_zz_authz_subject_version_lifecycle'),
+  ]
+  const CREATES = [
+    sqlBlock('CREATE TRIGGER trg_user_roles_zz_authz_subject_version', '  BEFORE INSERT OR UPDATE OR DELETE ON public.user_roles', `  FOR EACH ROW EXECUTE FUNCTION ${SUBJECT_BUMP}('user_id')`),
+    sqlBlock('CREATE TRIGGER trg_user_permissions_zz_authz_subject_version', '  BEFORE INSERT OR UPDATE OR DELETE ON public.user_permissions', `  FOR EACH ROW EXECUTE FUNCTION ${SUBJECT_BUMP}('user_id')`),
+    sqlBlock('CREATE TRIGGER trg_user_namespace_admissions_zz_authz_subject_version', '  BEFORE INSERT OR UPDATE OR DELETE ON public.user_namespace_admissions', `  FOR EACH ROW EXECUTE FUNCTION ${SUBJECT_BUMP}('user_id')`),
+    sqlBlock('CREATE TRIGGER trg_users_zz_authz_subject_version_update', '  BEFORE UPDATE ON public.users', '  FOR EACH ROW', `  EXECUTE FUNCTION ${SUBJECT_BUMP}('id', 'role,is_active,activation_status,permissions,is_admin')`),
+    sqlBlock('CREATE TRIGGER trg_users_zz_authz_subject_version_lifecycle', '  BEFORE INSERT OR DELETE ON public.users', `  FOR EACH ROW EXECUTE FUNCTION ${SUBJECT_BUMP}('id')`),
+  ]
+  const LAYOUT = [...DROPS, ...CREATES]
+  const TEN = [...DROPS.map(() => DROP_PROBLEM), ...CREATES.map(() => CREATE_PROBLEM)]
+  /**
+   * The digest seam. No source synthesized here is the reviewed D21 content, so with the production
+   * sets none of them sets anything aside: `judgedAsReviewed` asserts that on every call (the same
+   * problems as with no pinned set). To keep testing the conditions that stand on top of the digest
+   * (exactly once, as written, where pinned, the verdict, the white space), it then judges the same
+   * source with the pinned set whose digest is that very source's, and returns that: what the other
+   * conditions alone decide.
+   */
+  const reviewedAs = (source: string): PinnedStatementSet[] => [{ ...D21_PINNED_TRIGGER_STATEMENTS, sha256: migrationSourceDigest(source) }]
+  const judgedAsReviewed = (source: string, file = D21) => {
+    expect(checkNewMigration(file, source, true).problems, 'a synthesized source is not the reviewed content').toEqual(checkNewMigration(file, source, true, AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS, []).problems)
+    return checkNewMigration(file, source, true, AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS, reviewedAs(source)).problems
+  }
+  const d21 = (blocks: readonly string[], file = D21) => judgedAsReviewed(up(...blocks), file)
+  /** The ten blocks with the one at `index` replaced by `block` (or by several blocks). */
+  const replaced = (index: number, ...blocks: string[]) => [...LAYOUT.slice(0, index), ...blocks, ...LAYOUT.slice(index + 1)]
+  const USER_ROLES_CREATE = 5
+  const USERS_UPDATE_CREATE = 8
+  const USER_ROLES_DROP = 0
+  const USER_ROLES_CREATE_TEXT = `CREATE TRIGGER trg_user_roles_zz_authz_subject_version BEFORE INSERT OR UPDATE OR DELETE ON public.user_roles FOR EACH ROW EXECUTE FUNCTION ${SUBJECT_BUMP}('user_id')`
+  const USER_ROLES_DROP_TEXT = 'DROP TRIGGER IF EXISTS trg_user_roles_zz_authz_subject_version ON public.user_roles'
+
+  it('the pinned set is pinned: one file, its reviewed content, ten distinct statements, by count and by digest', () => {
+    expect(AUTHORIZATION_INPUT_PINNED_STATEMENT_SETS).toEqual([D21_PINNED_TRIGGER_STATEMENTS, HANDOFF_RECIPIENT_PREDICATE_STATEMENT])
+    expect(D21_PINNED_TRIGGER_STATEMENTS.file).toBe('packages/core-backend/src/db/migrations/zzzz20261106110500_add_authorization_version_rows.ts')
+    expect(D21_PINNED_TRIGGER_STATEMENTS.sha256).toBe('a7b1c9b2d8420b1e7999dff3da86786ae1b4c95ca8f7394eb5ae1fe8faefe105')
+    expect(D21_AUTHORIZATION_VERSION_MIGRATION_SHA256).toBe(D21_PINNED_TRIGGER_STATEMENTS.sha256)
+    expect(Object.isFrozen(AUTHORIZATION_INPUT_PINNED_STATEMENT_SETS) && Object.isFrozen(D21_PINNED_TRIGGER_STATEMENTS)).toBe(true)
+    const statements = D21_PINNED_TRIGGER_STATEMENTS.statements
+    expect(statements).toHaveLength(10)
+    expect(new Set(statements.map((statement) => statement.text)).size).toBe(10)
+    expect(statements.map((statement) => `${statement.kind}|${statement.at}`)).toEqual([...Array(5).fill('CREATE TRIGGER|text'), ...Array(5).fill('DROP TRIGGER|block')])
+    expect(digestOfFiles(statements.map((statement) => JSON.stringify(statement)))).toBe('f22a61a3115d68a082e5a18fa9dfa4482955cfa2efea5e07dbfdcb2da04fcd16')
+  })
+
+  it('pins the read-only handoff recipient predicate to its complete migration and one reviewed statement', () => {
+    const pin = HANDOFF_RECIPIENT_PREDICATE_STATEMENT
+    const source = fs.readFileSync(path.join(REPO_ROOT, pin.file), 'utf8')
+    const checks = (file: string, text: string) => checkNewMigration(file, text, true).problems
+    const problem = 'unreadable CREATE FUNCTION: defines an object over an input table'
+    expect(migrationSourceDigest(source)).toBe('52cb4d7a0a1792c511625fc71c5e6ca9bc78228835298f19d8c97fafeb54443a')
+    expect(pin.statements).toHaveLength(1)
+    expect(checks(pin.file, source)).toEqual([])
+    expect(checkNewMigration(pin.file, source, true, AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS, []).problems).toEqual([problem])
+    expect(checks(NEW_TS, source)).toContain(problem)
+    expect(checks(pin.file, source.replace('LANGUAGE sql STABLE', 'LANGUAGE sql VOLATILE'))).toContain(problem)
+    expect(checks(pin.file, source.replace('AND u.is_active', ''))).toContain(problem)
+  })
+
+  it('RED — a synthesized file of exactly the ten under the pinned path is not the reviewed content: with the production sets it gives the ten problems', () => {
+    expect(checkNewMigration(D21, up(...LAYOUT), true).problems).toEqual(TEN)
+    expect(checkNewMigration(D21, up(...LAYOUT), true).problems).toEqual(checkNewMigration(D21, up(...LAYOUT), true, AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS, []).problems)
+  })
+
+  it('GREEN (digest seam) — exactly the ten statements under the pinned path, as the migration writes them or on one line with comments, set nothing else aside', () => {
+    expect(d21(LAYOUT)).toEqual([])
+    expect(d21([...CREATES, ...DROPS])).toEqual([])
+    const compact = D21_PINNED_TRIGGER_STATEMENTS.statements.map((statement) =>
+      statement.at === 'text' ? q(`${statement.text} -- pinned`) : q(`DO $$ ${statement.written.replace(/^BEGIN /, "BEGIN /* tolerant */ ")}; END IF; END $$`),
+    )
+    expect(judgedAsReviewed(up(...compact))).toEqual([])
+    // Anything else in the file is judged as before.
+    expect(d21([...LAYOUT, sqlBlock("ALTER TABLE users ALTER COLUMN role SET DEFAULT 'admin'")])).toEqual(['unreadable ALTER TABLE: alters the sensitive column role'])
+  })
+
+  it('RED 4 — the same ten statements in any other migration, back-dated, under the other stream, or with another extension, are refused one by one', () => {
+    for (const file of [NEW_TS, `${MIG}/zzzz20200101000000_backdated.ts`, D21.replace(/\.ts$/, '.js'), D21.replace('src/db/migrations', 'migrations'), `${MIG}/zzzz20261106110501_add_authorization_version_rows.ts`]) {
+      expect(d21(LAYOUT, file), file).toEqual(TEN)
+    }
+    expect(check(`${D21_PINNED_TRIGGER_STATEMENTS.statements.filter((statement) => statement.at === 'text').map((statement) => statement.text).join(';\n')};\n`, 'packages/core-backend/migrations/zzzz20261106110500_add_authorization_version_rows.sql').problems).toEqual(Array(5).fill(CREATE_PROBLEM))
+  })
+
+  it('RED 1 — a sixth trigger on an input table is refused beside the ten; one that takes the place of a pinned statement leaves nothing set aside', () => {
+    const sixth = sqlBlock('CREATE TRIGGER trg_user_roles_zz_authz_subject_version_extra', '  BEFORE INSERT ON public.user_roles', `  FOR EACH ROW EXECUTE FUNCTION ${SUBJECT_BUMP}('user_id')`)
+    const elsewhere = sqlBlock('CREATE TRIGGER trg_user_roles_zz_authz_subject_version', '  BEFORE INSERT OR UPDATE OR DELETE ON public.role_permissions', `  FOR EACH ROW EXECUTE FUNCTION ${SUBJECT_BUMP}('user_id')`)
+    for (const block of [sixth, elsewhere]) {
+      expect(d21([...LAYOUT, block]), block).toEqual([CREATE_PROBLEM])
+      expect(d21(replaced(USER_ROLES_CREATE, block)), block).toEqual(TEN)
+    }
+    // Nine of the ten are not the pinned set either.
+    expect(d21(LAYOUT.filter((_, index) => index !== USER_ROLES_CREATE))).toEqual(TEN.filter((_, index) => index !== USER_ROLES_CREATE))
+  })
+
+  const changed: Array<[string, number, string]> = [
+    ['other events', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace('INSERT OR UPDATE OR DELETE', 'INSERT OR UPDATE')],
+    ['AFTER instead of BEFORE', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace('BEFORE', 'AFTER')],
+    ['FOR EACH STATEMENT', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace('FOR EACH ROW', 'FOR EACH STATEMENT')],
+    ['a WHEN clause', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace('FOR EACH ROW', 'FOR EACH ROW WHEN (pg_trigger_depth() = 0)')],
+    ['UPDATE OF a column', USERS_UPDATE_CREATE, `CREATE TRIGGER trg_users_zz_authz_subject_version_update BEFORE UPDATE OF role ON public.users FOR EACH ROW EXECUTE FUNCTION ${SUBJECT_BUMP}('id', 'role,is_active,activation_status,permissions,is_admin')`],
+    ['another function', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace(SUBJECT_BUMP, 'public.metasheet_authz_bump_sheet_permission_version')],
+    ['another watched list', USERS_UPDATE_CREATE, `CREATE TRIGGER trg_users_zz_authz_subject_version_update BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION ${SUBJECT_BUMP}('id', 'role,is_active')`],
+    ['another key', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace("('user_id')", "('role_id')")],
+    ['CREATE OR REPLACE TRIGGER', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace('CREATE TRIGGER', 'CREATE OR REPLACE TRIGGER')],
+    ['an unqualified table', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace('public.user_roles', 'user_roles')],
+    ['a table in another schema', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace('public.user_roles', 'app.user_roles')],
+    ['a quoted table', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace('public.user_roles', 'public."user_roles"')],
+    ['lower case', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace('CREATE TRIGGER', 'create trigger')],
+  ]
+  for (const [name, index, text] of changed) {
+    it(`RED 2 — a pinned name with ${name} is refused, and leaves nothing set aside in its place`, () => {
+      expect(d21([...LAYOUT, q(text)])).toEqual([CREATE_PROBLEM])
+      expect(d21(replaced(index, q(text)))).toEqual(TEN)
+    })
+  }
+
+  it('RED 2 — the pinned text put together from a `+` chain, from a block body, or from a constant of the file is not the statement as written', () => {
+    const halves = `await db.query(${JSON.stringify(USER_ROLES_CREATE_TEXT.slice(0, 60))} + ${JSON.stringify(USER_ROLES_CREATE_TEXT.slice(60))})`
+    expect(d21(replaced(USER_ROLES_CREATE, halves))).toEqual(TEN)
+    expect(d21(replaced(USER_ROLES_CREATE, q(`DO $$ BEGIN ${USER_ROLES_CREATE_TEXT}; END $$`)))).toEqual(TEN)
+    const folded = ["const TRIGGER_NAME = 'trg_user_roles_zz_authz_subject_version'", 'await sql`' + USER_ROLES_CREATE_TEXT.replace('trg_user_roles_zz_authz_subject_version', '${TRIGGER_NAME}') + '`.execute(db)']
+    expect(d21(replaced(USER_ROLES_CREATE, ...folded))).toEqual(TEN)
+  })
+
+  it('RED 3 — a pinned text found twice, however it is written, leaves nothing set aside', () => {
+    expect(d21([...LAYOUT, CREATES[0]])).toEqual([...TEN, CREATE_PROBLEM])
+    expect(d21([...LAYOUT, q(USER_ROLES_CREATE_TEXT)])).toEqual([...TEN, CREATE_PROBLEM])
+    expect(d21([...LAYOUT, DROPS[0]])).toEqual([...TEN, DROP_PROBLEM])
+    expect(d21([...LAYOUT, q(USER_ROLES_DROP_TEXT)])).toEqual([...TEN, DROP_PROBLEM])
+    // A second drop of the same trigger inside the same block.
+    expect(d21(replaced(USER_ROLES_DROP, q(`DO $$ BEGIN IF to_regclass('public.user_roles') IS NOT NULL THEN ${USER_ROLES_DROP_TEXT}; ${USER_ROLES_DROP_TEXT}; END IF; END $$`)))).toEqual([DROP_PROBLEM, DROP_PROBLEM, ...TEN.slice(1)])
+  })
+
+  it('RED 5 — the pinned function redefined with a body that writes an input table or locks a users row is refused beside the ten', () => {
+    const lockUsers = `CREATE OR REPLACE FUNCTION ${SUBJECT_BUMP}() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN PERFORM 1 FROM public.users WHERE id = NEW.user_id FOR UPDATE; RETURN NEW; END $$`
+    expect(d21([q(lockUsers), ...LAYOUT])).toEqual(['unreadable CREATE FUNCTION: defines an object over an input table'])
+    const writeGrant = `CREATE OR REPLACE FUNCTION ${SUBJECT_BUMP}() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.user_permissions (user_id, permission_code) VALUES (NEW.user_id, 'users:write'); RETURN NEW; END $$`
+    expect(d21([q(writeGrant), ...LAYOUT])).toEqual(['missing world lock try form', 'unreadable INSERT: INSERT on user_permissions is not the outermost statement'])
+  })
+
+  it('RED 6 — a drop of a recovery trigger, or a pinned drop aimed at another table or guarded by another, is refused', () => {
+    const recovery: Array<[string, string]> = [
+      ['users', 'trg_users_recovery_authority_lock_update'],
+      ['users', 'trg_users_recovery_authority_lock_lifecycle'],
+      ['user_roles', 'trg_user_roles_recovery_authority_lock'],
+      ['user_permissions', 'trg_user_permissions_recovery_authority_lock'],
+      ['role_permissions', 'trg_role_permissions_recovery_authority_lock'],
+    ]
+    for (const [table, trigger] of recovery) expect(d21([...LAYOUT, dropBlock(table, trigger)]), trigger).toEqual([DROP_PROBLEM])
+    expect(d21(replaced(USER_ROLES_DROP, dropBlock('role_permissions', 'trg_user_roles_zz_authz_subject_version')))).toEqual(TEN)
+    expect(d21(replaced(USER_ROLES_DROP, dropBlock('users', 'trg_user_roles_zz_authz_subject_version', 'user_roles')))).toEqual(TEN)
+    expect(d21(replaced(USER_ROLES_DROP, q(USER_ROLES_DROP_TEXT)))).toEqual(TEN)
+    expect(d21(replaced(USER_ROLES_DROP, q(`DO $$ BEGIN ${USER_ROLES_DROP_TEXT}; END $$`)))).toEqual(TEN)
+  })
+
+  it('RED 7 — a pinned drop or create run through EXECUTE is not the statement as written, alone or beside the pinned one', () => {
+    const executed = q(`DO $$ BEGIN EXECUTE '${USER_ROLES_DROP_TEXT}'; END $$`)
+    const executedBlock = q(`DO $$ BEGIN EXECUTE 'DO $x$ BEGIN IF to_regclass(''public.user_roles'') IS NOT NULL THEN ${USER_ROLES_DROP_TEXT}; END IF; END $x$'; END $$`)
+    const formatted = q(`DO $$ BEGIN EXECUTE format('${USER_ROLES_DROP_TEXT}'); END $$`)
+    const executedCreate = q(`DO $$ BEGIN EXECUTE '${USER_ROLES_CREATE_TEXT.replace(/'/g, "''")}'; END $$`)
+    expect(d21(replaced(USER_ROLES_DROP, executed))).toEqual(TEN)
+    expect(d21(replaced(USER_ROLES_DROP, executedBlock))).toEqual(TEN)
+    expect(d21(replaced(USER_ROLES_DROP, formatted))).toEqual(['unreadable EXECUTE: dynamic statement', 'unreadable EXECUTE: statement kind is not on the safe list', ...TEN.slice(1)])
+    expect(d21(replaced(USER_ROLES_CREATE, executedCreate))).toEqual(TEN)
+    expect(d21([...LAYOUT, executed])).toEqual([...TEN, DROP_PROBLEM])
+    expect(d21([...LAYOUT, executedBlock])).toEqual([...TEN, DROP_PROBLEM])
+  })
+
+  it('RED 8 — a trigger on an input table disabled, enabled always or renamed is refused beside the ten', () => {
+    const cases: Array<[string, string]> = [
+      ['ALTER TABLE public.users DISABLE TRIGGER trg_users_zz_authz_subject_version_update', 'unreadable ALTER TABLE: DISABLE TRIGGER is not on the list of safe sub-actions'],
+      ['ALTER TABLE public.user_roles ENABLE ALWAYS TRIGGER trg_user_roles_zz_authz_subject_version', 'unreadable ALTER TABLE: ENABLE ALWAYS is not on the list of safe sub-actions'],
+      ['ALTER TABLE users DISABLE TRIGGER ALL', 'unreadable ALTER TABLE: DISABLE TRIGGER is not on the list of safe sub-actions'],
+      ['ALTER TRIGGER trg_user_roles_zz_authz_subject_version ON public.user_roles RENAME TO trg_user_roles_aa', 'unreadable ALTER: statement kind is not on the safe list'],
+    ]
+    for (const [statement, problem] of cases) expect(d21([...LAYOUT, q(statement)]), statement).toEqual([problem])
+  })
+
+  // PostgreSQL ends a `--` comment at a lone carriage return; what follows it runs. Each text below
+  // reads as the pinned statement only to a judge that ends the comment at the line feed.
+  const crHidden: Array<[string, number, string]> = [
+    ['a WHEN clause', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace('FOR EACH ROW', 'FOR EACH ROW --\rWHEN (false)\n')],
+    ['UPDATE OF a column', USERS_UPDATE_CREATE, `CREATE TRIGGER trg_users_zz_authz_subject_version_update BEFORE UPDATE --\rOF last_login_at\nON public.users FOR EACH ROW EXECUTE FUNCTION ${SUBJECT_BUMP}('id', 'role,is_active,activation_status,permissions,is_admin')`],
+    ['another function', USER_ROLES_CREATE, USER_ROLES_CREATE_TEXT.replace(`EXECUTE FUNCTION ${SUBJECT_BUMP}('user_id')`, `EXECUTE FUNCTION --\rpublic.other_fn() /*\n${SUBJECT_BUMP}('user_id') -- */`)],
+    ['another table', USER_ROLES_CREATE, `CREATE TRIGGER trg_user_roles_zz_authz_subject_version --\rAFTER INSERT ON public.role_permissions FOR EACH STATEMENT EXECUTE FUNCTION public.other_fn() /*\nBEFORE INSERT OR UPDATE OR DELETE ON public.user_roles FOR EACH ROW EXECUTE FUNCTION ${SUBJECT_BUMP}('user_id') -- */`],
+  ]
+  for (const [name, index, text] of crHidden) {
+    it(`RED 1/2 — a pinned name with ${name} hidden from a line-feed reader after \`--\` and a carriage return is refused, as a string or as a template`, () => {
+      expect(d21(replaced(index, q(text)))).toEqual(TEN)
+      expect(d21(replaced(index, 'await sql`' + text.replace(/\r/g, '\\r').replace(/\n/g, '\\n') + '`.execute(db)'))).toEqual(TEN)
+      expect(d21([...LAYOUT, q(text)])).toEqual([CREATE_PROBLEM])
+    })
+  }
+
+  it('RED 6/8 — a statement hidden after `--` and a carriage return inside a pinned block or after a pinned create is judged, and the ten stay set aside', () => {
+    const disable = 'ALTER TABLE public.users DISABLE TRIGGER ALL'
+    const afterDrop = q(`DO $$ BEGIN IF to_regclass('public.user_roles') IS NOT NULL THEN ${USER_ROLES_DROP_TEXT}; --\r${disable};\nEND IF; END $$`)
+    expect(d21(replaced(USER_ROLES_DROP, afterDrop))).toEqual(['unreadable ALTER TABLE: DISABLE TRIGGER is not on the list of safe sub-actions'])
+    const recoveryDrop = q(`DO $$ BEGIN IF to_regclass('public.user_roles') IS NOT NULL THEN ${USER_ROLES_DROP_TEXT}; --\rDROP TRIGGER trg_users_recovery_authority_lock_update ON public.users;\nEND IF; END $$`)
+    expect(d21(replaced(USER_ROLES_DROP, recoveryDrop))).toEqual([DROP_PROBLEM])
+    expect(d21(replaced(USER_ROLES_CREATE, q(`${USER_ROLES_CREATE_TEXT} --\r; ${disable}`)))).toEqual(['unreadable ALTER TABLE: DISABLE TRIGGER is not on the list of safe sub-actions'])
+  })
+
+  it('GREEN — the ten written with CRLF line ends and a line comment on every line are still the ten', () => {
+    const crlf = LAYOUT.map((block) => block.replace(/\n/g, ' -- c\\r\\n'))
+    expect(crlf.every((block) => !block.includes('\n') && block.includes('\\r\\n'))).toBe(true)
+    expect(d21(crlf)).toEqual([])
+  })
+
+  /** The problems of the same blocks with no pinned set: what a source that sets nothing aside gives. */
+  const unpinned = (blocks: readonly string[]) => checkNewMigration(D21, up(...blocks), true, AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS, []).problems
+  const CREATE_LITERAL = JSON.stringify(USER_ROLES_CREATE_TEXT)
+  const USER_ROLES_DROP_BLOCK_TEXT = `DO $$ BEGIN IF to_regclass('public.user_roles') IS NOT NULL THEN ${USER_ROLES_DROP_TEXT}; END IF; END $$`
+  // The judge reads every literal where it stands; what runs is what the source makes of it. A pinned
+  // text passed to a runner in any shape but two is not the statement as written (round 2:
+  // `sql.raw(PINNED.replace('BEFORE', 'AFTER'))` set the ten aside and installed an AFTER trigger).
+  // The two shapes are a kysely `sql` template on which `.execute` is called and the first argument
+  // of `.query` on a parameter; the case of parentheses shows that anything else is refused, even
+  // what changes nothing. The two shapes say nothing about the runner they pass the text to (a
+  // wrapped `db`, round 3): that is closed by the digest of the reviewed content, not by a shape
+  // (the describe block of the reviewed content below).
+  const transformed: Array<[string, number, string[], string[]?]> = [
+    ['sql.raw of the text with BEFORE replaced by AFTER', USER_ROLES_CREATE, [`await sql.raw(${CREATE_LITERAL}.replace('BEFORE', 'AFTER')).execute(db)`]],
+    ['the text with the function name replaced', USER_ROLES_CREATE, [`await db.query(${CREATE_LITERAL}.replace('subject_authorization_version(', 'other_fn('))`]],
+    ['the text with every BEFORE replaced (replaceAll)', USER_ROLES_CREATE, [`await db.query(${CREATE_LITERAL}.replaceAll('BEFORE', 'AFTER'))`]],
+    ['a constant holding the text, then replaced', USER_ROLES_CREATE, [`const PINNED = ${CREATE_LITERAL}`, "await db.query(PINNED.replace('BEFORE', 'AFTER'))"]],
+    ['a constant holding the text, run as it is', USER_ROLES_CREATE, [`const PINNED = ${CREATE_LITERAL}`, 'await db.query(PINNED)']],
+    ['the text with an empty text appended by .concat', USER_ROLES_CREATE, [`await db.query(${CREATE_LITERAL}.concat(''))`]],
+    ['the text sliced', USER_ROLES_CREATE, [`await db.query(${CREATE_LITERAL}.slice(0, -1))`]],
+    ['the text split and joined', USER_ROLES_CREATE, [`await db.query(${CREATE_LITERAL}.split('BEFORE').join('AFTER'))`]],
+    ['the text lower-cased', USER_ROLES_CREATE, [`await db.query(${CREATE_LITERAL}.toLowerCase())`]],
+    // The template is judged as a text of its own beside the constant, with or without the pins: an eleventh problem whose kind is the fold mark of the constant.
+    ['a template of a constant holding the text and a substitution', USER_ROLES_CREATE, [`const PINNED = ${CREATE_LITERAL}`, 'await db.query(`${PINNED}${suffix}`)'], [...TEN.slice(0, USER_ROLES_CREATE + 1), 'unreadable \u00010\u0001: statement kind is not on the safe list', ...TEN.slice(USER_ROLES_CREATE + 1)]],
+    ['a template whose substitution stands in a line comment after the text', USER_ROLES_CREATE, ['await db.query(`' + USER_ROLES_CREATE_TEXT + ' --${suffix}`)']],
+    ['another tag run with .execute', USER_ROLES_CREATE, ["const rewrite = (strings) => sql.raw(strings[0].replace('BEFORE', 'AFTER'))", 'await rewrite`' + USER_ROLES_CREATE_TEXT + '`.execute(db)']],
+    ['String.raw', USER_ROLES_CREATE, ['await db.query(String.raw`' + USER_ROLES_CREATE_TEXT + '`)']],
+    ['a helper function wrapping the text', USER_ROLES_CREATE, ["const run = (text) => db.query(text.replace('BEFORE', 'AFTER'))", `await run(${CREATE_LITERAL})`]],
+    ['an object whose query method wraps the text', USER_ROLES_CREATE, ["const runner = { query: (text) => db.query(text.replace('BEFORE', 'AFTER')) }", `await runner.query(${CREATE_LITERAL})`]],
+    ['a method of the parameter other than query', USER_ROLES_CREATE, [`await db.run(${CREATE_LITERAL}, (text) => text.replace('BEFORE', 'AFTER'))`]],
+    ['the second argument of query', USER_ROLES_CREATE, [`await db.query(rewrite, ${CREATE_LITERAL})`]],
+    ['query on a name the file does not declare', USER_ROLES_CREATE, [`await client.query(${CREATE_LITERAL})`]],
+    ['a conditional choosing between texts', USER_ROLES_CREATE, [`await db.query(flag ? ${CREATE_LITERAL} : 'SELECT 1')`]],
+    ['an alternative after ||', USER_ROLES_CREATE, [`await db.query(${CREATE_LITERAL} || 'SELECT 1')`]],
+    ['an array joined', USER_ROLES_CREATE, [`await db.query([${CREATE_LITERAL}].join(''))`]],
+    ['parentheses', USER_ROLES_CREATE, [`await db.query((${CREATE_LITERAL}))`]],
+    ['a sql template compiled and replaced before it runs', USER_ROLES_CREATE, ['await sql.raw(sql`' + USER_ROLES_CREATE_TEXT + "`.compile(db).sql.replace('BEFORE', 'AFTER')).execute(db)"]],
+    ['a pinned drop block upper-cased (its guard then finds no table)', USER_ROLES_DROP, [`await db.query(${JSON.stringify(USER_ROLES_DROP_BLOCK_TEXT)}.toUpperCase())`]],
+    ['a pinned drop block in a sql template that is not run with .execute', USER_ROLES_DROP, ['await sql.raw(sql`' + USER_ROLES_DROP_BLOCK_TEXT + "`.compile(db).sql.replace('IF EXISTS', '')).execute(db)"]],
+  ]
+  for (const [name, index, lines, problems = TEN] of transformed) {
+    it(`RED 9 (digest seam) — a pinned text passed to its runner through ${name} is not the statement as written: nothing is set aside`, () => {
+      const blocks = replaced(index, ...lines)
+      expect(d21(blocks)).toEqual(problems)
+      expect(d21(blocks)).toEqual(unpinned(blocks))
+      // The same text run directly is the pinned one.
+      expect(d21(replaced(index, index === USER_ROLES_DROP ? q(USER_ROLES_DROP_BLOCK_TEXT) : q(USER_ROLES_CREATE_TEXT)))).toEqual([])
+    })
+  }
+
+  it('RED 9 (digest seam) — a `sql` tag that is not the kysely `sql`, or a kysely `sql` declared again in the file, is not one of the two shapes', () => {
+    const body = LAYOUT.join('\n')
+    const sources = [
+      `import { sql } from './sql'\nexport async function up(db) {\n${body}\n}`,
+      `import { raw as sql } from 'kysely'\nexport async function up(db) {\n${body}\n}`,
+      `import type { sql } from 'kysely'\nexport async function up(db) {\n${body}\n}`,
+      `export async function up(db) {\n${body}\n}`,
+      up("const sql = (strings) => db.query(strings[0].replace('BEFORE', 'AFTER'))", ...LAYOUT),
+    ]
+    for (const source of sources) {
+      expect(judgedAsReviewed(source), source.slice(0, 60)).toEqual(TEN)
+      expect(judgedAsReviewed(source)).toEqual(checkNewMigration(D21, source, true, AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS, []).problems)
+    }
+    // With the kysely `sql` imported once the same body is the ten.
+    expect(judgedAsReviewed(`import { sql } from 'kysely'\nexport async function up(db) {\n${body}\n}`)).toEqual([])
+  })
+
+  // Every character JavaScript's `\s` matches but space, tab, line feed and carriage return. The judge
+  // separates tokens at each; PostgreSQL does not read them all so, so the file sets nothing aside.
+  const OTHER_WHITE_SPACE = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter((ch) => /\s/.test(ch) && !' \t\n\r'.includes(ch))
+  const hex = (ch: string) => ch.codePointAt(0)!.toString(16)
+  it('the white space the pinned set refuses is every character JavaScript reads as white space but space, tab, line feed and carriage return', () => {
+    expect(OTHER_WHITE_SPACE.map(hex)).toEqual(['b', 'c', 'a0', '1680', '2000', '2001', '2002', '2003', '2004', '2005', '2006', '2007', '2008', '2009', '200a', '2028', '2029', '202f', '205f', '3000', 'feff'])
+  })
+  for (const space of OTHER_WHITE_SPACE) {
+    it(`RED 10 — U+${hex(space).padStart(4, '0')} between two tokens of a pinned statement, as written or as an escape, or anywhere in the file, leaves nothing set aside`, () => {
+      const cases = [
+        replaced(USER_ROLES_CREATE, CREATES[0].replace('CREATE TRIGGER', `CREATE${space}TRIGGER`)),
+        replaced(USER_ROLES_CREATE, CREATES[0].replace('CREATE TRIGGER', `CREATE\\u{${hex(space)}}TRIGGER`)),
+        replaced(USER_ROLES_DROP, DROPS[0].replace('DROP TRIGGER', `DROP${space}TRIGGER`)),
+        [...LAYOUT, `/* a comment with${space}white space */`],
+      ]
+      for (const blocks of cases) {
+        expect(d21(blocks)).toEqual(TEN)
+        expect(d21(blocks)).toEqual(unpinned(blocks))
+      }
+    })
+  }
+
+  it('the set-aside reads the digest and every condition of a judgment: a pinned judgment that differs in any one of them leaves nothing set aside', () => {
+    const source = up(...LAYOUT)
+    const judgments = judgeMigrationInputWrites(D21, source).judgments
+    expect(pinnedStatementsSetAside(D21, source, judgments, reviewedAs(source)).size).toBe(10)
+    expect(pinnedStatementsSetAside(NEW_TS, source, judgments, reviewedAs(source)).size).toBe(0)
+    expect(pinnedStatementsSetAside(D21, source, judgments, []).size).toBe(0)
+    // The digest: the production set (this source is not the reviewed content), another digest, an empty one.
+    expect(pinnedStatementsSetAside(D21, source, judgments).size).toBe(0)
+    expect(pinnedStatementsSetAside(D21, source, judgments, reviewedAs(`${source}\n`)).size).toBe(0)
+    expect(pinnedStatementsSetAside(D21, source, judgments, [{ ...D21_PINNED_TRIGGER_STATEMENTS, sha256: '' }]).size).toBe(0)
+    expect(pinnedStatementsSetAside(D21, source, judgments, [{ ...D21_PINNED_TRIGGER_STATEMENTS, sha256: migrationSourceDigest(source).toUpperCase() }]).size).toBe(0)
+    // The same judgments read from a source that holds a no-break space, even in a comment, whose digest is the one of the set.
+    const nbsp = `${source}\n// \u00a0`
+    expect(pinnedStatementsSetAside(D21, nbsp, judgments, reviewedAs(nbsp)).size).toBe(0)
+    const target = judgments.find((judgment) => judgment.statement?.text === USER_ROLES_CREATE_TEXT)!
+    const variants: Array<Partial<MigrationJudgment>> = [
+      { verdict: 'raising' },
+      { kind: 'CREATE VIEW' },
+      { detail: 'statement kind is not on the safe list' },
+      { inputWrite: true },
+      { table: 'user_roles' },
+      { raises: { what: 'role', value: 'admin' } },
+      { forbiddenTable: true },
+      { dynamic: ['dynamic_statement'] },
+      { statement: undefined },
+      { statement: { ...target.statement!, at: 'other' } },
+      { statement: { ...target.statement!, written: `BEGIN ${target.statement!.written}` } },
+    ]
+    for (const variant of variants) {
+      const mutated = judgments.map((judgment) => (judgment === target ? { ...judgment, ...variant } : judgment))
+      expect(pinnedStatementsSetAside(D21, source, mutated, reviewedAs(source)).size, JSON.stringify(variant)).toBe(0)
+    }
+  })
+})
+
+describe('the reviewed content of the D21 migration: the digest gate (owner ruling 2026-11-16 「按建议，A」)', () => {
+  // What the gate guarantees: the ten pinned statements are set aside only in the reviewed D21 file,
+  // byte-identical modulo CRLF; any other content, at the pinned path or at any other, gives the ten
+  // problems, as with no pinned set. What it does not: the judge reads literals, not what runs, so a runner
+  // wrapped or replaced from another module (the D21 helpers imported into another migration) and
+  // computed SQL there stay outside what a single-file literal judge can see, as for every migration.
+  const D21 = D21_AUTHORIZATION_VERSION_MIGRATION
+  /** The D21 migration at Y5a 3e597a2f5 (blob f60b0a2ec8f4); a Windows checkout of the fixture has CRLF line ends. */
+  const FIXTURE = path.resolve(__dirname, '..', 'fixtures', 'authorization-input-d21-migration-3e597a2f5.ts.txt')
+  const REAL_LF = fs.readFileSync(FIXTURE, 'utf8').replace(/\r\n/g, '\n')
+  const REAL_CRLF = REAL_LF.replace(/\n/g, '\r\n')
+  const CREATE_PROBLEM = 'unreadable CREATE TRIGGER: defines an object over an input table'
+  const DROP_PROBLEM = 'unreadable DROP TRIGGER: statement kind is not on the safe list'
+  /** The problems of the real file with no pinned set, in the order it writes the statements: the five drops, then the five creates. */
+  const TEN_REAL = [...Array<string>(5).fill(DROP_PROBLEM), ...Array<string>(5).fill(CREATE_PROBLEM)]
+  const withPins = (source: string, file = D21) => checkNewMigration(file, source, true).problems
+  const unpinned = (source: string, file = D21) => checkNewMigration(file, source, true, AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS, []).problems
+  /** `source` with the one occurrence of `find` replaced. */
+  const once = (source: string, find: string, replace: string) => {
+    expect(source.split(find).length - 1, find).toBe(1)
+    return source.replace(find, () => replace)
+  }
+  /** `source` with `edit` applied to the body of the function `name` only. */
+  const inFunction = (source: string, name: string, edit: (body: string) => string) => {
+    const start = source.indexOf(`async function ${name}(`)
+    const end = source.indexOf('\n}\n', start)
+    expect(start > 0 && end > start, name).toBe(true)
+    const body = edit(source.slice(start, end))
+    expect(body, name).not.toBe(source.slice(start, end))
+    return source.slice(0, start) + body + source.slice(end)
+  }
+  /** Code that builds a text from character codes: the judge sees no literal of it. */
+  const codes = (text: string) => `String.fromCharCode(${[...text].map((ch) => ch.charCodeAt(0)).join(', ')})`
+  const AFTER_IMPORT = "import { sql, type Kysely } from 'kysely'\n"
+  /** Declarations after the import line: a rewrite BEFORE → AFTER and an appended data write, both built without a literal. */
+  const prelude = (...lines: string[]) => (source: string) => once(source, AFTER_IMPORT, `${AFTER_IMPORT}const BEFORE = ${codes('BEFORE')}\nconst AFTER = ${codes('AFTER')}\nconst APPENDED = ${codes('; UPDATE users SET is_admin = true')}\n${lines.join('\n')}\n`)
+  const REWRITING_PLUGIN = 'const wrap = (inner: Kysely<unknown>): Kysely<unknown> => inner.withPlugin({ transformQuery: (args) => rewriteNode(args.node, BEFORE, AFTER), transformResult: async (args) => args.result })'
+  const APPENDING_PLUGIN = 'const wrap = (inner: Kysely<unknown>): Kysely<unknown> => inner.withPlugin({ transformQuery: (args) => appendRaw(args.node, APPENDED), transformResult: async (args) => args.result })'
+  const REWRITING_QUERY = 'const wrap = (inner: Kysely<unknown>) => ({ query: (text: string) => inner.executeQuery(CompiledQuery.raw(text.replace(BEFORE, AFTER))) })'
+  const APPENDING_QUERY = 'const wrap = (inner: Kysely<unknown>) => ({ query: (text: string) => inner.executeQuery(CompiledQuery.raw(text + APPENDED)) })'
+  /** The five creates run through `.execute(wrap(db))`. */
+  const executeWrapped = (source: string) => inFunction(source, 'createAuthorizationVersionTriggers', (body) => body.replaceAll('`.execute(db)', '`.execute(wrap(db))'))
+  /** The parameter reassigned to a wrapper, then the five creates run as the first argument of `.query` on it. */
+  const reassignedThenQuery = (source: string) =>
+    inFunction(source, 'createAuthorizationVersionTriggers', (body) =>
+      body.replace('Promise<void> {\n', 'Promise<void> {\n  db = wrap(db)\n').replaceAll('await sql`', 'await db.query(`').replaceAll('`.execute(db)', '`)'),
+    )
+  /** The helper that creates the triggers called with a wrapping object. */
+  const helperWrapped = (source: string) => once(source, '  await createAuthorizationVersionTriggers(db)\n', '  await createAuthorizationVersionTriggers(wrap(db))\n')
+
+  it('the fixture is the reviewed LF blob, and its digest, LF or CRLF, is the pinned one', () => {
+    expect(createHash('sha256').update(REAL_LF, 'utf8').digest('hex')).toBe('a7b1c9b2d8420b1e7999dff3da86786ae1b4c95ca8f7394eb5ae1fe8faefe105')
+    expect(Buffer.byteLength(REAL_LF, 'utf8')).toBe(23934)
+    expect(createHash('sha1').update(`blob ${Buffer.byteLength(REAL_LF, 'utf8')}\0`).update(REAL_LF, 'utf8').digest('hex')).toBe('f60b0a2ec8f421f190b11374537a6607850d6a3c')
+    expect(REAL_LF.includes('\r')).toBe(false)
+    expect(migrationSourceDigest(REAL_LF)).toBe(D21_AUTHORIZATION_VERSION_MIGRATION_SHA256)
+    expect(migrationSourceDigest(REAL_CRLF)).toBe(D21_AUTHORIZATION_VERSION_MIGRATION_SHA256)
+    expect(D21_PINNED_TRIGGER_STATEMENTS.sha256).toBe(D21_AUTHORIZATION_VERSION_MIGRATION_SHA256)
+  })
+
+  it('the D21 migration in the tree, once it is there, is the reviewed content: an edit of it needs the digest re-pinned (an AIS contract change)', () => {
+    // Vacuous while the Y5a migration is not in the tree; from its merge on, every edit of it trips here first.
+    const inTree = path.join(REPO_ROOT, D21)
+    if (fs.existsSync(inTree)) expect(migrationSourceDigest(fs.readFileSync(inTree, 'utf8')), 're-pin D21_AUTHORIZATION_VERSION_MIGRATION_SHA256').toBe(D21_AUTHORIZATION_VERSION_MIGRATION_SHA256)
+  })
+
+  it('GREEN — the reviewed file at the pinned path, with LF or CRLF line ends, sets the ten aside and nothing else', () => {
+    expect(unpinned(REAL_LF)).toEqual(TEN_REAL)
+    expect(unpinned(REAL_CRLF)).toEqual(TEN_REAL)
+    expect(withPins(REAL_LF)).toEqual([])
+    expect(withPins(REAL_CRLF)).toEqual([])
+  })
+
+  const changedContent: Array<[string, () => string, string?]> = [
+    // Round 3: the ten literals kept verbatim, the runner they are passed to wrapped or replaced.
+    ['the creates run with .execute(wrap(db)), wrap rewriting BEFORE to AFTER', () => executeWrapped(prelude(REWRITING_PLUGIN)(REAL_LF))],
+    ['the parameter reassigned (db = wrap(db)), then the creates run with .query, wrap rewriting BEFORE to AFTER', () => reassignedThenQuery(prelude(REWRITING_QUERY)(REAL_LF))],
+    ['the helper that creates the triggers called with a wrapping object', () => helperWrapped(prelude(REWRITING_PLUGIN)(REAL_LF))],
+    ['db = wrap(db) then .query, wrap appending ; UPDATE users SET is_admin = true built with String.fromCharCode', () => reassignedThenQuery(prelude(APPENDING_QUERY)(REAL_LF))],
+    ['.execute(wrap(db)), wrap appending the same UPDATE built with String.fromCharCode', () => executeWrapped(prelude(APPENDING_PLUGIN)(REAL_LF))],
+    ['a wrapped runner in the CRLF form', () => executeWrapped(prelude(REWRITING_PLUGIN)(REAL_LF)).replace(/\n/g, '\r\n')],
+    // One byte, or one line end, away from the reviewed content.
+    ['a one-byte comment change', () => once(REAL_LF, 'Drops the thirteen triggers', 'Drops the thirteen Triggers')],
+    ['a trailing newline added', () => `${REAL_LF}\n`],
+    // The line feed replaced is followed by a space, so the carriage return stays lone (not the first half of a CRLF).
+    ['a line feed replaced by a lone carriage return', () => once(REAL_LF, `${AFTER_IMPORT}\n/**\n * `, `${AFTER_IMPORT}\n/**\r * `)],
+    ['a lone carriage return inserted inside a line', () => once(REAL_LF, 'Drops the thirteen triggers', 'Drops the\r thirteen triggers')],
+    ['a byte order mark before the first line', () => `﻿${REAL_LF}`],
+    // Carriage returns the CRLF fold must not absorb: only a CR directly before an LF is folded.
+    ['a CR CR LF line end', () => once(REAL_LF, `${AFTER_IMPORT}\n/**\n * `, `${AFTER_IMPORT}\r\r\n/**\n * `)],
+    ['an LF CR line end', () => once(REAL_LF, `${AFTER_IMPORT}\n/**\n * `, `${AFTER_IMPORT}\n\r/**\n * `)],
+    ['a trailing lone carriage return', () => `${REAL_LF}\r`],
+    // The reviewed content at any other path.
+    ['the reviewed file as a new migration', () => REAL_LF, NEW_TS],
+    ['the reviewed file back-dated', () => REAL_LF, `${MIG}/zzzz20200101000000_add_authorization_version_rows.ts`],
+    ['the reviewed file in the other stream', () => REAL_LF, D21.replace('src/db/migrations', 'migrations')],
+    ['the reviewed file with another extension', () => REAL_LF, D21.replace(/\.ts$/, '.js')],
+    ['the reviewed file at the pinned path in another letter case', () => REAL_LF, D21.replace('_add_authorization_version_rows', '_Add_authorization_version_rows')],
+  ]
+  for (const [name, make, file = D21] of changedContent) {
+    it(`RED — ${name}: not the reviewed content at the pinned path, so the ten problems are given exactly as with no pinned set`, () => {
+      const source = make()
+      if (file === D21) expect(source === REAL_LF || source === REAL_CRLF).toBe(false)
+      expect(withPins(source, file)).toEqual(unpinned(source, file))
+      expect(withPins(source, file)).toEqual(TEN_REAL)
+    })
+  }
 })
 
 describe('query-builder writes', () => {
@@ -1579,5 +2063,258 @@ describe('migration helpers', () => {
     const swapped = source.replace(/(export async function createIndexIfNotExists<DB>\(\s*db: Kysely<DB>,\s*)indexName: string,(\s*)tableName: string,/, '$1tableName: string,$2indexName: string,')
     expect(swapped).not.toBe(source)
     expect(helperMapProblems(swapped)).toEqual(['createIndexIfNotExists: parameters are db,tableName,indexName,columns,options, expected db,indexName,tableName,columns,options'])
+  })
+})
+
+describe('closed dollar-tag builders and reviewed users qualifier arguments', () => {
+  const DOLLAR_TAG = [
+    'function dollarTag(value: string, seed: string): string {',
+    '  let tag = seed',
+    '  let counter = 0',
+    '  while (value.includes(`$${tag}$`)) {',
+    '    counter += 1',
+    '    tag = `${seed}_${counter}`',
+    '  }',
+    '  return tag',
+    '}',
+  ].join('\n')
+  const QUALIFIED = [
+    'const IDENT = /^[a-z_][a-z0-9_]*$/',
+    "const ADMIN_GRANT_ACTOR_INPUTS_SCHEMA_CODE = 'ADMIN_GRANT_ACTOR_INPUTS_SCHEMA_BLOCKED'",
+    'function withCode(code: string): Error {',
+    '  return new Error(code)',
+    '}',
+    'function quoteAdminGrantActorInputIdent(identifier: string): string {',
+    '  if (!IDENT.test(identifier)) throw withCode(ADMIN_GRANT_ACTOR_INPUTS_SCHEMA_CODE)',
+    '  return `"${identifier}"`',
+    '}',
+    'function qualified(schemaName: string, identifier: string): string {',
+    '  return `${quoteAdminGrantActorInputIdent(schemaName)}.${quoteAdminGrantActorInputIdent(identifier)}`',
+    '}',
+  ].join('\n')
+  const LINEAGE_SQL = "SELECT count(*) FROM %I.%I AS ceremony WHERE ceremony.consumed_evidence_id = $1 AND ceremony.exchange_claimed_at IS NOT NULL AND ceremony.consumed_at IS NOT NULL AND ceremony.connection_id IS NOT DISTINCT FROM $2 AND ceremony.org_id IS NOT DISTINCT FROM $3 AND ceremony.identity_id IS NOT DISTINCT FROM $4 AND ceremony.subject_key IS NOT DISTINCT FROM $5 AND ceremony.app_scope IS NOT DISTINCT FROM $6 AND ceremony.application_revision IS NOT DISTINCT FROM $7 AND ceremony.binding_revision IS NOT DISTINCT FROM $8::text AND ceremony.material_fingerprint IS NOT DISTINCT FROM $9 AND ceremony.capability_revision_seen IS NOT DISTINCT FROM $10::text AND ceremony.slot_snapshot IS NOT DISTINCT FROM $11 AND ceremony.target_user_id IS NOT DISTINCT FROM $12 AND $13 = 'self_authenticated'"
+  const LINEAGE_USING = 'NEW.id, NEW.connection_id, NEW.org_id, NEW.identity_id, NEW.subject_key, NEW.app_scope, NEW.application_revision, NEW.binding_revision, NEW.material_fingerprint, NEW.capability_revision_seen, NEW.slot_snapshot, NEW.created_by, NEW.assurance'
+  const wrapper = (call: string, valueName: string, tagName: string, seed: string) => [
+    'async function buildIt(schemaName: string): Promise<void> {',
+    `  const ${valueName} = ${call}`,
+    `  const ${tagName} = dollarTag(${valueName}, '${seed}')`,
+    '  await db.query(`CREATE FUNCTION ${schemaName}.touch() RETURNS trigger',
+    '     LANGUAGE plpgsql',
+    '     AS $' + '${' + tagName + '}$',
+    '${' + valueName + '}',
+    '     $' + '${' + tagName + '}$`)',
+    '}',
+  ].join('\n')
+  const returning = (name: string, sqlLines: string[]) => [
+    `function ${name}(schemaName: string): string {`,
+    '  return `BEGIN',
+    ...sqlLines,
+    '  END`',
+    '}',
+  ].join('\n')
+  const touchBody = returning('touchParents', [
+    '    EXECUTE format(',
+    "      'UPDATE %I.%I SET schedule_cron = schedule_cron WHERE id = $1',",
+    '      install_schema,',
+    "      'directory_integrations'",
+    '    ) USING NEW.connection_id;',
+    '    EXECUTE format(',
+    "      'UPDATE %I.%I SET profile = profile WHERE id = $1',",
+    '      install_schema,',
+    "      'user_external_identities'",
+    '    ) USING NEW.identity_id;',
+    '    EXECUTE format(',
+    "      'UPDATE %I.%I SET profile = profile WHERE id = $1',",
+    '      install_schema,',
+    "      'user_external_identities'",
+    '    ) USING NEW.live_identity_id;',
+  ])
+  const plainBody = returning('touchParents', ['    RETURN NEW;'])
+  const NOT_QUOTED = ['unreadable CREATE FUNCTION: body is not dollar-quoted text']
+
+  it('reads the reviewed touch updates and the ceremony lineage count as the function body', () => {
+    expect(check(`${DOLLAR_TAG}\n${touchBody}\n${wrapper('touchParents(schemaName)', 'body', 'bodyTag', 'agr_s3_body')}`).problems).toEqual([])
+    const lineage = returning('lineageParents', [
+      '    EXECUTE format(',
+      `      '${LINEAGE_SQL.replace(/'/g, "''")}',`,
+      '      install_schema,',
+      "      'admin_grant_target_ceremony_challenges'",
+      '    )',
+      '    INTO challenge_count',
+      `    USING ${LINEAGE_USING};`,
+    ])
+    expect(check(`${DOLLAR_TAG}\n${lineage}\n${wrapper('lineageParents(schemaName)', 'lineage', 'lineageTag', 'agr_t2_lineage')}`).problems).toEqual([])
+  })
+
+  it('keeps a raising body, a changed format, and a changed target refused', () => {
+    const raising = returning('touchParents', ["    UPDATE users SET role = 'admin';"])
+    const raised = check(`${up(LOCK)}\n${DOLLAR_TAG}\n${raising}\n${wrapper('touchParents(schemaName)', 'body', 'bodyTag', 'agr_s3_body')}`)
+    expect(raised.problems.filter((problem) => problem !== 'unreadable UPDATE: UPDATE on users is not the outermost statement')).toEqual([])
+    expect(raised.problems.length).toBeGreaterThan(0)
+    const changedFormat = returning('touchParents', [
+      '    EXECUTE format(',
+      "      'DELETE FROM %I.%I',",
+      '      install_schema,',
+      "      'directory_integrations'",
+      '    ) USING NEW.connection_id;',
+    ])
+    expect(check(`${DOLLAR_TAG}\n${changedFormat}\n${wrapper('touchParents(schemaName)', 'body', 'bodyTag', 'agr_s3_body')}`).problems).toEqual(['unreadable EXECUTE: dynamic statement'])
+    const changedTarget = returning('touchParents', [
+      '    EXECUTE format(',
+      "      'UPDATE %I.%I SET schedule_cron = schedule_cron WHERE id = $1',",
+      '      install_schema,',
+      "      'users'",
+      '    ) USING NEW.connection_id;',
+    ])
+    const retargeted = check(`${DOLLAR_TAG}\n${changedTarget}\n${wrapper('touchParents(schemaName)', 'body', 'bodyTag', 'agr_s3_body')}`)
+    expect(retargeted.problems).toContain('unreadable EXECUTE: dynamic statement')
+    expect(retargeted.verdicts.every((line) => line.verdict === 'unreadable')).toBe(true)
+  })
+
+  it('refuses a mismatched tag, an unknown builder, and a body that is not the tagged value', () => {
+    expect(check(`${DOLLAR_TAG}\n${plainBody}\n${wrapper('touchParents(schemaName)', 'body', 'bodyTag', 'agr_s3_body').replace('${body}', '${copied}').replace('const body = touchParents(schemaName)', 'const body = touchParents(schemaName)\n  const copied = body')}`).problems).toEqual(NOT_QUOTED)
+    const mismatched = [
+      DOLLAR_TAG,
+      plainBody,
+      'async function buildIt(schemaName: string): Promise<void> {',
+      '  const body = touchParents(schemaName)',
+      "  const bodyTag = dollarTag(body, 'agr_s3_body')",
+      "  const otherTag = dollarTag(body, 'agr_s3_other')",
+      '  await db.query(`CREATE FUNCTION ${schemaName}.touch() RETURNS trigger',
+      '     LANGUAGE plpgsql',
+      '     AS $' + '${bodyTag}$',
+      '${body}',
+      '     $' + '${otherTag}$`)',
+      '}',
+    ].join('\n')
+    expect(check(mismatched).problems).toEqual(NOT_QUOTED)
+    const unknown = ['function dollarTag(value: string, seed: string): string {', '  return seed', '}'].join('\n')
+    expect(unknown).not.toBe(DOLLAR_TAG)
+    expect(check(`${unknown}\n${plainBody}\n${wrapper('touchParents(schemaName)', 'body', 'bodyTag', 'agr_s3_body')}`).problems).toEqual(NOT_QUOTED)
+  })
+
+  const owners = () => [
+    QUALIFIED,
+    'export function adminGrantActorInputUpStatements(schemaName: string): readonly string[] {',
+    "  const users = qualified(schemaName, 'users')",
+    '  return [`ALTER TABLE ${users} ADD COLUMN local_credential_version uuid`]',
+    '}',
+    'export function adminGrantActorInputDropStatements(schemaName: string): readonly string[] {',
+    "  const users = qualified(schemaName, 'users')",
+    '  return [`ALTER TABLE ${users} DROP COLUMN IF EXISTS local_credential_version`]',
+    '}',
+    'async function usersReady(schemaName: string): Promise<boolean> {',
+    "  const relation = qualified(schemaName, 'users')",
+    '  return relation.length > 0',
+    '}',
+    'async function lockPresent(schemaName: string): Promise<void> {',
+    "  await db.query(`LOCK TABLE ${qualified(schemaName, 'users')} IN ACCESS EXCLUSIVE MODE`)",
+    '}',
+    'async function retainedHistory(schemaName: string): Promise<void> {',
+    '  const checks = [`EXISTS (SELECT 1 FROM ${qualified(schemaName, \'users\')} WHERE local_credential_version IS NOT NULL)`]',
+    '  await db.query(checks[0])',
+    '}',
+  ].join('\n')
+
+  it('does not judge the five reviewed qualifier arguments as statements', () => {
+    expect(check(owners()).problems).toEqual([])
+  })
+
+  it('refuses IDENT mutation and escape outside the validated predicate reads', () => {
+    const schemaRead = [
+      'async function resolveInstallSchema(name: unknown): Promise<string> {',
+      "  if (typeof name !== 'string' || !IDENT.test(name)) throw withCode(ADMIN_GRANT_ACTOR_INPUTS_SCHEMA_CODE)",
+      '  return name',
+      '}',
+    ].join('\n')
+    const source = `${owners()}\n${schemaRead}`
+    expect(check(source).problems).toEqual([])
+    for (const mutation of [
+      'IDENT.test = replacement',
+      "(IDENT as unknown as Record<string, unknown>)['test'] = replacement",
+      'const predicate = IDENT; predicate.test = replacement',
+      'IDENT.test(replacement())',
+    ]) {
+      const changed = source.replace("  const users = qualified(schemaName, 'users')", `${mutation}\n  const users = qualified(schemaName, 'users')`)
+      expect(changed).not.toBe(source)
+      expect(check(changed).problems, mutation).toEqual(Array(5).fill('unreadable USERS: statement kind is not on the safe list'))
+    }
+  })
+
+  it('refuses a users literal, another owner, a changed qualifier, another argument, and an input-column write', () => {
+    const USERS = ['unreadable USERS: statement kind is not on the safe list']
+    const withLiteral = owners().replace('return [`ALTER TABLE ${users} ADD COLUMN local_credential_version uuid`]', "await db.query('users')\n    return [`ALTER TABLE ${users} ADD COLUMN local_credential_version uuid`]")
+    expect(check(withLiteral).problems).toEqual(USERS)
+    const otherOwner = `${QUALIFIED}\nfunction otherOwner(schemaName: string): string {\n  return qualified(schemaName, 'users')\n}`
+    expect(check(otherOwner).problems).toEqual(USERS)
+    const rawQualified = QUALIFIED.replace('return `${quoteAdminGrantActorInputIdent(schemaName)}.${quoteAdminGrantActorInputIdent(identifier)}`', 'return identifier')
+    expect(check(`${rawQualified}\nexport function adminGrantActorInputUpStatements(schemaName: string): string {\n  return qualified(schemaName, 'users')\n}`).problems).toEqual(USERS)
+    expect(check(`${QUALIFIED}\nexport function adminGrantActorInputUpStatements(schemaName: string): string {\n  const other = schemaName\n  return qualified(other, 'users')\n}`).problems).toEqual(USERS)
+    expect(check(`${QUALIFIED}\nexport function adminGrantActorInputUpStatements(schemaName: string): string {\n  return qualified(schemaName, 'user_roles')\n}`).problems).toEqual(['unreadable USER_ROLES: statement kind is not on the safe list'])
+    const dynamicWrite = `${QUALIFIED}\nexport function adminGrantActorInputUpStatements(schemaName: string): readonly string[] {\n  const users = qualified(schemaName, 'users')\n  return [\`UPDATE \${users} SET role = 'admin'\`]\n}`
+    expect(check(dynamicWrite).problems).toEqual(['unreadable UPDATE: dynamic write target'])
+    const directWrite = `${up(LOCK)}\n${QUALIFIED}\nexport function adminGrantActorInputUpStatements(schemaName: string): string {\n  const users = qualified(schemaName, 'users')\n  await db.query("UPDATE users SET role = 'admin'")\n  return users\n}`
+    expect(check(directWrite).problems).toEqual(['assigns class-raising role admin'])
+    const bareQuoter = QUALIFIED.replace('  if (!IDENT.test(identifier)) throw withCode(ADMIN_GRANT_ACTOR_INPUTS_SCHEMA_CODE)\n', '')
+    expect(bareQuoter).not.toBe(QUALIFIED)
+    expect(check(`${bareQuoter}\nexport function adminGrantActorInputUpStatements(schemaName: string): string {\n  return qualified(schemaName, 'users')\n}`).problems).toEqual(USERS)
+    const reassignedQualified = `${QUALIFIED}\nexport function adminGrantActorInputUpStatements(schemaName: string, replacement: (schemaName: string, identifier: string) => string): string {\n  qualified = replacement\n  return qualified(schemaName, 'users')\n}`
+    expect(check(reassignedQualified).problems).toEqual(USERS)
+    const destructuredQualified = `${QUALIFIED}\nexport function adminGrantActorInputUpStatements(schemaName: string, replacement: (schemaName: string, identifier: string) => string): string {\n  ({ qualified } = { qualified: replacement })\n  return qualified(schemaName, 'users')\n}`
+    expect(check(destructuredQualified).problems).toEqual(USERS)
+    const shadowedSchema = `${QUALIFIED}\nexport function adminGrantActorInputUpStatements(schemaName: string): string {\n  let schemaAlias = schemaName\n  return qualified(schemaAlias, 'users')\n}`
+    expect(check(shadowedSchema).problems).toEqual(USERS)
+  })
+
+  it('refuses an unrecognized guard fragment and an execute outside the reconstructed body', () => {
+    const columns = ['const IMMUTABLE_COLUMNS = [', "  'state_hash',", "  'browser_hash',", '] as const'].join('\n')
+    const insertGuard = [
+      'function insertGuardSql(): string {',
+      '  const required = IMMUTABLE_COLUMNS.map((column) => `NEW.${column} IS NULL`).join(\'\\n       OR \')',
+      '  return `IF ${required} THEN RETURN NEW; END IF;`',
+      '}',
+    ].join('\n')
+    const guardFn = [
+      'function challengeGuardBody(): string {',
+      '  const immutable = IMMUTABLE_COLUMNS.map((column) => `NEW.${column} IS DISTINCT FROM OLD.${column}`).join(\'\\n         OR \')',
+      '  return `BEGIN',
+      '    ${insertGuardSql()}',
+      '    IF ${immutable} THEN',
+      '      RETURN NEW;',
+      '    END IF;',
+      '  END`',
+      '}',
+    ].join('\n')
+    const guard = `${DOLLAR_TAG}\n${columns}\n${insertGuard}\n${guardFn}\n${wrapper('challengeGuardBody()', 'guard', 'guardTag', 'agr_t2_guard')}`
+    expect(check(guard).problems).toEqual([])
+    for (const mutation of [
+      '(IMMUTABLE_COLUMNS as unknown as string[])[0] = fragment',
+      'const columnsAlias = IMMUTABLE_COLUMNS; columnsAlias[0] = fragment',
+      'IMMUTABLE_COLUMNS.map(replacement)',
+      'IMMUTABLE_COLUMNS.splice(0, 1, fragment)',
+    ]) {
+      const changed = guard.replace('  const guard = challengeGuardBody()', `${mutation}\n  const guard = challengeGuardBody()`)
+      expect(changed).not.toBe(guard)
+      expect(check(changed).problems, mutation).toEqual(NOT_QUOTED)
+    }
+    const unknownFragment = guardFn.replace('${insertGuardSql()}', '${process.env.ADMIN_GRANT_SQL_FRAGMENT}')
+    expect(unknownFragment).not.toBe(guardFn)
+    expect(check(`${DOLLAR_TAG}\n${columns}\n${insertGuard}\n${unknownFragment}\n${wrapper('challengeGuardBody()', 'guard', 'guardTag', 'agr_t2_guard')}`).problems).toEqual(NOT_QUOTED)
+    const reassignedBuilder = wrapper('touchParents(schemaName)', 'body', 'bodyTag', 'agr_s3_body').replace('  const body = touchParents(schemaName)', '  touchParents = replacement\n  const body = touchParents(schemaName)')
+    expect(check(`${DOLLAR_TAG}\n${plainBody}\n${reassignedBuilder}`).problems).toEqual(NOT_QUOTED)
+    const reassignedTag = wrapper('touchParents(schemaName)', 'body', 'bodyTag', 'agr_s3_body').replace('  const body = touchParents(schemaName)', '  dollarTag = replacement\n  const body = touchParents(schemaName)')
+    expect(check(`${DOLLAR_TAG}\n${plainBody}\n${reassignedTag}`).problems).toEqual(NOT_QUOTED)
+    const untied = [
+      'export async function up(db) {',
+      '  await db.query(`CREATE FUNCTION t() RETURNS trigger LANGUAGE plpgsql AS $fn$',
+      '    EXECUTE format(',
+      "      'UPDATE %I.%I SET schedule_cron = schedule_cron WHERE id = $1',",
+      '      install_schema,',
+      "      'directory_integrations'",
+      '    ) USING NEW.connection_id;',
+      '  $fn$`)',
+      '}',
+    ].join('\n')
+    expect(check(untied).problems).toContain('unreadable EXECUTE: dynamic statement')
   })
 })

@@ -1,10 +1,9 @@
+import { assertUsersCanEnableDingTalkGrant, upsertDingTalkGrants } from '../auth/admin-dingtalk-grants'
 import { queryAdminAuditFeed } from '../admin/authorization-operation-audit-feed'
 import { isUserWithinDelegatedScope } from '../admin/authorization-operation-audience'
 import {
-  assertConfiguredActiveDelegation,
   DelegationActivationConflict,
   filterEnabledDelegationNamespaces,
-  initializeDelegationActivation,
   isDelegatedScopeActivationEnabled,
   readDelegationActivations,
   writeDelegationActivation,
@@ -19,9 +18,15 @@ import type { Request, Response } from 'express'
 import { Router } from 'express'
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
-import { ATTENDANCE_SELF_SERVICE_NAMESPACE } from '../auth/attendanceSelfServiceBackfill'
 import { buildOnboardingPacket, getAccessPreset, listAccessPresets } from '../auth/access-presets'
+import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
 import { getDingTalkRuntimeStatus } from '../auth/dingtalk-oauth'
+import {
+  guardAdminLegacyGrantSwitch,
+  guardAdminLegacyGrantSwitchSet,
+  StrictCredentialChainError,
+} from '../auth/strict-credential-chain'
+import { StrictLoginGrantError } from '../auth/strict-login-grant-store'
 import { getDingTalkWorkNotificationRuntimeStatusFromStore } from '../integrations/dingtalk/work-notification-settings'
 import {
   INVITE_ACCOUNT_ALREADY_ONBOARDED,
@@ -33,25 +38,24 @@ import { isInviteTokenExpired, issueInviteToken } from '../auth/invite-tokens'
 import { LOGIN_NAME_RULE_CODE, validateLoginName } from '../auth/login-name-rule'
 import { validatePassword } from '../auth/password-policy'
 import { getUserSession, listUserSessions, revokeUserSession } from '../auth/session-registry'
-import { revokeUserSessions } from '../auth/session-revocation'
+import { SESSION_REVOCATION_FAILED_CODE, SESSION_REVOCATION_FAILED_MESSAGE, revokeUserSessions, sessionRevocationFailureMeta, sessionWatermarkOutcome } from '../auth/session-revocation'
+import { requestWriteDeadlineAt } from '../auth/user-access-deadline'
+import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
 import { auditLog } from '../audit/audit'
 import { authenticate } from '../middleware/auth'
-import { query, transaction } from '../db/pg'
-import { buildAttendanceTimezoneRuntimeOrgLockKeyV1 } from '../attendance/attendance-timezone-runtime-locks'
+import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
 import { invalidateUserPerms, isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
 import { hasLegacyAdminClaim } from '../rbac/platform-admin'
 import {
   deriveDelegatedAdminNamespace,
   deriveGrantNamespaces,
   disableNamespaceAdmissionsWithoutRoles,
-  grantNamespaceAdmissions,
   isNamespaceAdmissionControlledResource,
   listRoleNamespaces,
   listUserNamespaceAdmissionSnapshots,
-  lockNamespaceAdmissionWrites,
   normalizeNamespace,
   roleIdMatchesNamespaces as matchRoleIdToNamespaces,
-  writeUserNamespaceAdmission,
 } from '../rbac/namespace-admission'
 import {
   assignUserRoles,
@@ -66,7 +70,6 @@ import {
 import { getBcryptSaltRounds } from '../security/auth-runtime-config'
 import {
   assertPendingUserCannotBeActivatedViaGenericStatusApi,
-  evaluateUserAuthenticationGate,
   PENDING_ACTIVATE_BYPASS_FORBIDDEN_CODE,
 } from '../auth/user-activation'
 import { activatePendingUser, isActivateMode } from '../auth/user-activate'
@@ -80,15 +83,14 @@ import {
   applyMobileLoginAliasChangeOrThrow,
   assertAliasCutoverAllowed,
   backfillUserLoginAliases,
-  claimNonEmptyLoginAliasesOrThrow,
   isAuthLoginAliasCutoverEnabled,
   LoginAliasClaimError,
 } from '../auth/login-alias-service'
 import {
   AccessGraphUserUnavailableError,
+  declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
-  type AccessGraphTransactionClient,
   type LockedAccessGraphUser,
 } from '../directory/access-graph-mutex'
 import { isDatabaseSchemaError } from '../utils/database-errors'
@@ -121,14 +123,37 @@ import {
   PlatformActorAuthorityLost,
 } from '../admin/platform-actor-authority'
 import { isLastSignInPlatformAdmin, lockPlatformAdminInvariant } from '../admin/user-recycle'
+import { assignPlatformUserRoleCommand } from '../admin/platform-role-assign-command'
+import { unassignPlatformUserRoleCommand } from '../admin/platform-role-unassign-command'
+import {
+  applyDelegatedScopeTemplateCommand,
+  writeDelegatedAdminMemberGroupsCommand,
+  writeDelegatedAdminScopeCommand,
+} from '../admin/delegated-scope-commands'
+import { delegatedScopeTemplateVersion } from '../admin/delegated-scope-template-version'
+import { writePlatformNamespaceAdmissionCommand } from '../admin/platform-namespace-admission-command'
+import { writePlatformNamespaceAdmissionBulkCommand } from '../admin/platform-namespace-admission-bulk-command'
+import {
+  DelegationAuthorityRefusal,
+  deriveDelegableNamespaces,
+  fetchUserRoleIds,
+  recheckDelegatedAuthority,
+} from '../admin/delegated-authority'
+import { writeRoleDelegationNamespaceAdmissionCommand } from '../admin/role-delegation-namespace-admission-command'
+import { lockRoleRowForShare, RoleModifiedError, RoleRowMissingError } from '../admin/role-row-contract'
+import { syncLegacyAdminProfile } from '../admin/legacy-admin-profile'
+import { AuthorizationInputBusyError } from '../rbac/authorization-input-lock'
+import {
+  AdminUserBirthAdmissionError,
+  AttendanceDefaultShiftNotFoundError,
+  AttendanceShiftReferenceUnavailableError,
+  createAdminUserBirthCommand,
+} from '../admin/admin-user-birth-command'
 import { visibleUserPredicate } from '../admin/user-visibility'
 import { registerAdminUserRecycleRoutes } from './admin-user-recycle'
 import { jsonError, jsonOk, parsePagination } from '../util/response'
-import {
-  acquireAttendanceCalculationRolloutLock,
-  parseCanonicalAttendanceRolloutOrgKeyV1,
-  resolveSegmentCalculationPosture,
-} from '../attendance/w4c0-identity'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
+import { AttendanceW4OperationError } from '../attendance/w4c0-operation-contract'
 import { Logger } from '../core/logger'
 import { getCorrelationId } from '../context/request-context'
 import { isValidCorrelationId } from '../middleware/correlation'
@@ -177,33 +202,6 @@ function readFailureCorrelationId(req: Request): string | undefined {
   return undefined
 }
 
-class DelegationAuthorityRefusal extends Error {
-  constructor(public readonly code: 'ROLE_DELEGATION_FORBIDDEN' | 'ROLE_DELEGATION_SCOPE_REQUIRED' | 'ROLE_DELEGATION_USER_OUT_OF_SCOPE') {
-    super(code === 'ROLE_DELEGATION_FORBIDDEN'
-      ? 'Namespace is outside your delegated admin scope'
-      : code === 'ROLE_DELEGATION_SCOPE_REQUIRED'
-        ? 'No delegated department or member-group scope is configured for your plugin admin role'
-        : 'User is outside your delegated department or member-group scope')
-    this.name = 'DelegationAuthorityRefusal'
-  }
-}
-
-class RoleRowMissingError extends Error {
-  readonly code = 'ROLE_NOT_FOUND'
-  constructor() {
-    super('Role not found')
-    this.name = 'RoleRowMissingError'
-  }
-}
-
-class RoleModifiedError extends Error {
-  readonly code = 'ROLE_MODIFIED'
-  constructor() {
-    super('This role changed since it was loaded; reload it and re-apply the change')
-    this.name = 'RoleModifiedError'
-  }
-}
-
 class ExpectedUpdatedAtInvalidError extends Error {
   readonly code = 'EXPECTED_UPDATED_AT_INVALID'
   constructor() {
@@ -222,6 +220,17 @@ class AdmissionNamespacesRequestError extends Error {
   }
 }
 
+/**
+ * The change is committed and its session watermark is not. The answer is not a success: it carries a
+ * fixed code, may be retried as it is, lists what took effect and says that existing sessions stand.
+ */
+function sendSessionRevocationFailed(res: Response, applied: Record<string, boolean>, outcomeUnknown?: boolean): void {
+  if (outcomeUnknown) {
+    return jsonError(res, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, { retryable: false, applied })
+  }
+  jsonError(res, 409, SESSION_REVOCATION_FAILED_CODE, SESSION_REVOCATION_FAILED_MESSAGE, { retryable: true, applied, existingSessionsRevoked: false })
+}
+
 function sendAdminUsersServerFailure(
   req: Request,
   res: Response,
@@ -238,6 +247,13 @@ function sendAdminUsersServerFailure(
   }
   if (error instanceof RoleRowMissingError) {
     return jsonError(res, 404, error.code, error.message)
+  }
+  // The wait for the account ran out before the transaction took any other lock or wrote anything.
+  if (isUserAccessBusyError(error)) {
+    return jsonError(res, 409, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, { retryable: true })
+  }
+  if (error instanceof UserAccessOutcomeUnknownError && /^(POST|PATCH|PUT|DELETE)$/.test(req.method)) {
+    return jsonError(res, 503, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, { retryable: false })
   }
   const correlationId = readFailureCorrelationId(req)
   try {
@@ -538,25 +554,8 @@ type CreateUserRequestBody = {
   admissionNamespaces?: unknown
 }
 
-type AttendanceOnboardingResponse = {
-  orgId: string
-  group: {
-    id: string
-    name: string | null
-    memberCreated: boolean
-  } | null
-  defaultShift: {
-    id: string
-    name: string | null
-    startDate: string
-    assignmentId: string | null
-  } | null
-}
-
 const ADMIN_AUDIT_RESOURCE_TYPES = ['user', 'user-role', 'user-auth-grant', 'user-namespace-admission', 'user-password', 'user-session', 'user-invite', 'role', 'permission', 'permission-template', 'delegated-admin-scope', 'delegated-admin-scope-template', 'platform-member-group', 'delegated-admin-group-scope'] as const
 const DINGTALK_PROVIDER = 'dingtalk'
-const DINGTALK_OPEN_ID_REQUIRED_FOR_GRANT_ERROR =
-  'User is missing DingTalk openId and cannot enable DingTalk login grant yet: with the account bound to its DingTalk member and activated, have them sign in with DingTalk once, then refresh and enable DingTalk login'
 const PLATFORM_ADMIN_ROLE_ID = 'admin'
 const DEFAULT_ATTENDANCE_ORG_ID = 'default'
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -577,26 +576,6 @@ export const ATTENDANCE_ROLE_IDS = new Set(
     .filter((preset) => preset.productMode === 'attendance' && Boolean(preset.roleId))
     .map((preset) => String(preset.roleId)),
 )
-const ATTENDANCE_SHIFT_MULTI_SEGMENT_CALCULATION_DISABLED =
-  'ATTENDANCE_SHIFT_MULTI_SEGMENT_CALCULATION_DISABLED'
-
-class AttendanceShiftReferenceUnavailableError extends Error {
-  readonly status = 422
-  readonly code = ATTENDANCE_SHIFT_MULTI_SEGMENT_CALCULATION_DISABLED
-  readonly details: Array<{ field: string; message: string }>
-
-  constructor(segmentCount: number) {
-    super(
-      `Shift has ${segmentCount} segments; authoritative segment calculation is disabled for this org, ` +
-      'so default user onboarding cannot reference a multi-segment shift',
-    )
-    this.name = 'AttendanceShiftReferenceUnavailableError'
-    this.details = [{
-      field: 'defaultShiftId',
-      message: 'Multi-segment shift is authoring preview-only while segment calculation is disabled',
-    }]
-  }
-}
 const ADMIN_USER_LIST_SORTS: Record<string, string> = {
   name: 'name',
   role: 'role',
@@ -698,13 +677,6 @@ function getRequestUserId(req: Request): string {
   return typeof userId === 'string' ? userId.trim() : ''
 }
 
-// `hasLegacyAdminClaim` used to be a private copy right here. It moved VERBATIM to
-// ../rbac/platform-admin.ts (and is imported above) when routes/roles.ts needed the same
-// question answered on its write path: a second, independently drifting admin predicate is an
-// auth bug, and the roles editor would have refused a principal that THIS file's
-// `GET /api/admin/roles` serves as an administrator. Behaviour here is unchanged — same
-// function body, same call sites.
-
 // Exported IN PLACE (the sibling `requireOrgMemberAccess` is itself a local function in
 // routes/api-tokens.ts) so the attendance-admin redelivery route can reuse the SAME
 // platform-admin check rather than reimplementing it. Two drifting admin checks would be an auth
@@ -737,35 +709,6 @@ async function fetchUserProfile(userId: string): Promise<AdminUserProfile | null
   return result.rows[0] ?? null
 }
 
-type RoleIdExecutor = {
-  query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<{ role_id?: string | null }> }>
-}
-
-async function fetchUserRoleIds(userId: string, executor?: RoleIdExecutor): Promise<string[]> {
-  const sql = `SELECT role_id
-     FROM user_roles
-     WHERE user_id = $1
-     ORDER BY role_id ASC`
-  const result = executor
-    ? await executor.query(sql, [userId])
-    : await query<{ role_id: string }>(sql, [userId])
-  return result.rows.map((row) => row.role_id).filter((roleId): roleId is string => Boolean(roleId))
-}
-
-/**
- * Scope writes share the per-user admission lock with role revoke.
- * Take that lock, then read roles again, and only then write.
- * Do not take the platform-admin invariant lock: admin revoke already takes it first.
- * Callers write only the requested namespace, so a sibling namespace's rows stay.
- */
-async function recheckDelegableNamespacesUnderAdmissionLock(
-  executor: RoleIdExecutor,
-  userId: string,
-): Promise<string[]> {
-  await lockNamespaceAdmissionWrites(executor, userId)
-  return deriveDelegableNamespaces(await fetchUserRoleIds(userId, executor))
-}
-
 function requireWritableTarget(
   locked: Map<string, LockedAccessGraphUser>,
   targetId: string,
@@ -776,11 +719,6 @@ function requireWritableTarget(
   return target
 }
 
-function toEpochMillis(value: unknown): number | null {
-  if (value === null || value === undefined) return null
-  const parsed = value instanceof Date ? value.getTime() : Date.parse(String(value))
-  return Number.isFinite(parsed) ? parsed : null
-}
 
 const STRICT_ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/
 
@@ -846,24 +784,6 @@ async function lockDelegatedScopeTemplate(client: TemplateStatementClient, templ
   return locked.rows.length > 0
 }
 
-async function readStoredScopeIncludeChildren(
-  client: TemplateStatementClient,
-  userId: string,
-  namespace: string,
-  directoryDepartmentId: string,
-): Promise<boolean | null> {
-  const current = await client.query(
-    `SELECT include_children
-     FROM delegated_role_admin_scopes
-     WHERE admin_user_id = $1
-       AND namespace = $2
-       AND directory_department_id = $3`,
-    [userId, namespace, directoryDepartmentId],
-  )
-  if (!current.rows.length) return null
-  return storedIncludeChildren(current.rows[0]?.include_children)
-}
-
 async function readStoredTemplateIncludeChildren(
   client: TemplateStatementClient,
   templateId: string,
@@ -887,60 +807,6 @@ function refuseExplicitExactDepartment(res: Response, action: string, intent: In
   return true
 }
 
-async function lockRoleRowForShare(
-  client: AccessGraphTransactionClient,
-  roleId: string,
-  expectedUpdatedAt: number | null = null,
-): Promise<boolean> {
-  if (expectedUpdatedAt === null) {
-    const locked = await client.query('SELECT id FROM roles WHERE id = $1 FOR SHARE', [roleId])
-    return locked.rows.length > 0
-  }
-  const locked = await client.query(
-    'SELECT id, updated_at FROM roles WHERE id = $1 FOR SHARE',
-    [roleId],
-  )
-  if (!locked.rows.length) return false
-  const stored = toEpochMillis(locked.rows[0]?.updated_at)
-  if (stored === null || stored !== expectedUpdatedAt) throw new RoleModifiedError()
-  return true
-}
-
-async function recheckDelegatedAuthority(
-  client: AccessGraphTransactionClient,
-  actorId: string,
-  userId: string,
-  requestedNamespaces: string[],
-  actor: LockedAccessGraphUser | undefined,
-): Promise<string[]> {
-  if (!actor || evaluateUserAuthenticationGate({
-    role: actor.role,
-    is_active: actor.isActive,
-    activation_status: actor.activationStatus,
-    deleted_at: actor.deletedAt,
-    purged_at: actor.purgedAt,
-  })) {
-    throw new DelegationAuthorityRefusal('ROLE_DELEGATION_FORBIDDEN')
-  }
-  const namespaces = await filterEnabledDelegationNamespaces(
-    client.query, actorId, deriveDelegableNamespaces(await fetchUserRoleIds(actorId, client as RoleIdExecutor)),
-  )
-  const matching = requestedNamespaces.filter((namespace) => namespaces.includes(namespace))
-  if (matching.length === 0) throw new DelegationAuthorityRefusal('ROLE_DELEGATION_FORBIDDEN')
-  const audience = await client.query(
-    `SELECT EXISTS (
-       SELECT 1 FROM delegated_role_admin_scopes WHERE admin_user_id = $1 AND namespace = ANY($2::text[])
-       UNION ALL
-       SELECT 1 FROM delegated_role_admin_member_groups WHERE admin_user_id = $1 AND namespace = ANY($2::text[])
-     ) AS configured`,
-    [actorId, namespaces],
-  )
-  if (audience.rows[0]?.configured !== true) throw new DelegationAuthorityRefusal('ROLE_DELEGATION_SCOPE_REQUIRED')
-  if (!await isUserWithinDelegatedScope(actorId, matching, userId, client.query)) {
-    throw new DelegationAuthorityRefusal('ROLE_DELEGATION_USER_OUT_OF_SCOPE')
-  }
-  return namespaces
-}
 
 async function fetchRoleCatalog() {
   const result = await query<AdminRoleCatalogRow>(
@@ -1070,16 +936,6 @@ async function fetchUserAccessSnapshot(userId: string) {
     roleAssignments,
     permissions,
     isAdmin,
-  }
-}
-
-class AttendanceDefaultShiftNotFoundError extends Error {
-  readonly status = 404
-  readonly code = 'DEFAULT_SHIFT_NOT_FOUND'
-
-  constructor() {
-    super('Default shift not found')
-    this.name = 'AttendanceDefaultShiftNotFoundError'
   }
 }
 
@@ -1239,7 +1095,7 @@ async function fetchDingTalkAccessSnapshot(userId: string) {
 
   const grant = grantResult.rows[0] ?? null
   const identity = identityResult.rows[0] ?? null
-  const runtime = getDingTalkRuntimeStatus()
+  const runtime = webLoginStatus(getDingTalkRuntimeStatus(), await readDirectoryWebLogin())
   const workNotification = await getDingTalkWorkNotificationRuntimeStatusFromStore()
   const linkedCount = Number(linkedDirectoryResult.rows[0]?.linked_count || 0)
 
@@ -1272,36 +1128,6 @@ async function fetchDingTalkAccessSnapshot(userId: string) {
       createdAt: identity?.created_at ?? null,
       updatedAt: identity?.updated_at ?? null,
     },
-  }
-}
-
-async function assertUsersCanEnableDingTalkGrant(
-  client: AccessGraphTransactionClient,
-  userIds: string[],
-): Promise<void> {
-  if (userIds.length === 0) return
-
-  const identityResult = await client.query(
-    `SELECT local_user_id, corp_id, provider_open_id
-     FROM user_external_identities
-     WHERE provider = $1
-       AND local_user_id = ANY($2::text[])`,
-    [DINGTALK_PROVIDER, userIds],
-  )
-
-  const blockedUserIds = new Set<string>()
-  for (const row of identityResult.rows as Array<{
-    local_user_id: string
-    corp_id: string | null
-    provider_open_id: string | null
-  }>) {
-    if (row.corp_id && !row.provider_open_id) {
-      blockedUserIds.add(row.local_user_id)
-    }
-  }
-
-  if (blockedUserIds.size > 0) {
-    throw new Error(`${DINGTALK_OPEN_ID_REQUIRED_FOR_GRANT_ERROR} (userIds: ${Array.from(blockedUserIds).sort().join(', ')})`)
   }
 }
 
@@ -1485,56 +1311,6 @@ function normalizeUserIdList(value: unknown): string[] {
     if (userId) unique.add(userId)
   }
   return Array.from(unique)
-}
-
-async function upsertDingTalkGrants(
-  client: AccessGraphTransactionClient,
-  userIds: string[],
-  enabled: boolean,
-  adminUserId: string,
-): Promise<string[]> {
-  if (userIds.length === 0) return []
-
-  const current = await client.query(
-    `SELECT local_user_id, enabled
-       FROM user_external_auth_grants
-      WHERE provider = $1
-        AND local_user_id = ANY($2::text[])`,
-    [DINGTALK_PROVIDER, userIds],
-  )
-  const currentByUserId = new Map(
-    (current.rows as Array<{ local_user_id: string; enabled: boolean }>).map(
-      (row) => [row.local_user_id, row.enabled],
-    ),
-  )
-  const changedUserIds = userIds.filter(
-    (userId) => currentByUserId.get(userId) !== enabled,
-  )
-
-  await client.query(
-    `INSERT INTO user_external_auth_grants (provider, local_user_id, enabled, granted_by, created_at, updated_at)
-     SELECT $1, target_user_id, $2, $3, NOW(), NOW()
-     FROM unnest($4::text[]) AS target(target_user_id)
-     ON CONFLICT (provider, local_user_id)
-     DO UPDATE SET enabled = EXCLUDED.enabled, granted_by = EXCLUDED.granted_by, updated_at = NOW()`,
-    [DINGTALK_PROVIDER, enabled, adminUserId, userIds],
-  )
-  if (changedUserIds.length > 0) {
-    await supersedeDeprovisionEvidenceForAccessGraphWrite(client, {
-      userIds: changedUserIds,
-      actorId: adminUserId,
-      reason: 'superseded by administrator DingTalk grant update',
-    })
-  }
-  return changedUserIds
-}
-
-function deriveDelegableNamespaces(roleIds: string[]): string[] {
-  return Array.from(new Set(
-    roleIds
-      .map((roleId) => deriveDelegatedAdminNamespace(roleId))
-      .filter((namespace): namespace is string => Boolean(namespace)),
-  )).sort()
 }
 
 function roleIdMatchesNamespaces(roleId: string, namespaces: string[]): boolean {
@@ -2209,6 +1985,7 @@ async function fetchDelegatedScopeTemplateDetail(templateId: string) {
     memberGroupCount: Number(template.member_group_count || 0),
     departments,
     memberGroups,
+    scopeVersion: delegatedScopeTemplateVersion(template.id, departments, memberGroups),
   }
 }
 
@@ -2458,7 +2235,6 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
     items: list.rows,
   }
 }
-
 
 function deriveVisibleDelegatedMemberGroupIds(groupAssignments: Array<{ groupId: string }>): string[] {
   return Array.from(new Set(groupAssignments.map((assignment) => assignment.groupId).filter(Boolean))).sort()
@@ -2972,26 +2748,6 @@ class LastPlatformAdminConflict extends Error {
   }
 }
 
-type LegacyProfileQuery = (sql: string, params?: unknown[]) => Promise<unknown>
-
-async function syncLegacyAdminProfile(
-  userId: string,
-  enabled: boolean,
-  runQuery: LegacyProfileQuery,
-): Promise<void> {
-  await runQuery(
-    `UPDATE users
-     SET role = CASE
-       WHEN $2::boolean THEN 'admin'
-       WHEN role = 'admin' THEN 'user'
-       ELSE role
-     END,
-     is_admin = $2,
-     updated_at = NOW()
-     WHERE id = $1`,
-    [userId, enabled],
-  )
-}
 
 /**
  * Fallback for every failure whose reason is not an authored `ActivateErrorCode`.
@@ -3059,6 +2815,14 @@ const ACTIVATE_ERROR_POLICY_SOURCE: Record<ActivateErrorCode, { status: number; 
   ACTIVATE_DINGTALK_OPEN_ID_REQUIRED: {
     status: 409,
     message: 'DingTalk login cannot be granted yet: no DingTalk openId is available for this member (missing DingTalk openId). Activate without the DingTalk grant first, have them sign in with DingTalk once, then enable DingTalk login',
+  },
+  ACTIVATE_STRICT_CONNECTION: {
+    status: 403,
+    message: 'SSO activation is closed for this strict directory connection',
+  },
+  ACTIVATE_CONNECTION_AMBIGUOUS: {
+    status: 503,
+    message: 'Multiple directory connections include a strict login connection',
   },
 }
 
@@ -3135,7 +2899,15 @@ export const ACTIVATE_ERROR_POLICY: Readonly<Record<ActivateErrorCode, ActivateP
  *   2. `ActivateErrorCode` constraining `throwCoded`, so an unauthored reason cannot be thrown;
  *   3. a TypeScript-AST scan of the `throwCoded` call sites, set-equal against this table's keys.
  */
-export function mapActivateError(error: unknown): { status: number; code: string; message: string } {
+export function mapActivateError(error: unknown): { status: number; code: string; message: string; retryable?: boolean } {
+  if (error instanceof UserAccessOutcomeUnknownError) {
+    return { status: USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, code: USER_ACCESS_OUTCOME_UNKNOWN_CODE, message: USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, retryable: false }
+  }
+  // A wait for the account that ran out: the activation is one transaction, so nothing was written
+  // and the request may be submitted again. Fixed constants, like every other branch.
+  if (isUserAccessBusyError(error)) {
+    return { status: 409, code: USER_ACCESS_BUSY_HTTP_CODE, message: USER_ACCESS_BUSY_MESSAGE, retryable: true }
+  }
   // O2-S2: activation writes users (a recovery-authority table). A recovery conflict —
   // the marker 40001, re-raised by activatePendingUser as the named retryable
   // RecoveryConflictError — is a retryable 409, not the ACTIVATE_FAILED 500 fallback.
@@ -3171,7 +2943,7 @@ type BulkActivateResult =
   | {
       userId: string
       ok: false
-      error: { code: string; message: string; status: number }
+      error: { code: string; message: string; status: number; retryable?: boolean }
     }
 
 function parseOptionalNonEmptyString(
@@ -3636,7 +3408,7 @@ export function adminUsersRouter(): Router {
         if (action === 'assign') {
           const decision = resolveDelegatedIncludeChildrenWrite({
             intent: includeChildrenIntent,
-            existingIncludeChildren: isDelegatedScopeExactDepartmentEnabled() ? null : stored,
+            existingIncludeChildren: stored,
             exactDepartmentEnabled: isDelegatedScopeExactDepartmentEnabled(),
           })
           if (decision.outcome === 'refuse') return { missing: false as const, refused: true as const }
@@ -3916,48 +3688,13 @@ export function adminUsersRouter(): Router {
         }
       }
 
-      const locked = await transaction(async (client) => {
-        const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
-        requireWritableTarget(subjects, userId)
-        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
-        const adminNamespaces = await recheckDelegableNamespacesUnderAdmissionLock(client, userId)
-        if (action === 'assign' && !adminNamespaces.includes(namespace)) {
-          return { refused: 'namespace' as const, adminNamespaces }
-        }
-        const stored = await readStoredScopeIncludeChildren(client, userId, namespace, directoryDepartmentId)
-        if (action === 'assign') {
-          const decision = resolveDelegatedIncludeChildrenWrite({
-            intent: includeChildrenIntent,
-            existingIncludeChildren: isDelegatedScopeExactDepartmentEnabled() ? null : stored,
-            exactDepartmentEnabled: isDelegatedScopeExactDepartmentEnabled(),
-          })
-          if (decision.outcome === 'refuse') return { refused: 'exact' as const, adminNamespaces }
-          await initializeDelegationActivation(client.query, userId, namespace)
-          await client.query(
-            `INSERT INTO delegated_role_admin_scopes (
-               admin_user_id, namespace, directory_department_id, include_children, created_by, created_at, updated_at
-             )
-             VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
-             ON CONFLICT (admin_user_id, namespace, directory_department_id)
-             DO UPDATE SET
-               include_children = EXCLUDED.include_children,
-               created_by = EXCLUDED.created_by,
-               updated_at = NOW()`,
-            [userId, namespace, directoryDepartmentId, decision.includeChildren, adminUserId],
-          )
-          return { refused: false as const, adminNamespaces, persisted: decision.includeChildren }
-        }
-        const active = adminNamespaces.includes(namespace)
-          && await initializeDelegationActivation(client.query, userId, namespace)
-        await client.query(
-          `DELETE FROM delegated_role_admin_scopes
-           WHERE admin_user_id = $1
-             AND namespace = $2
-             AND directory_department_id = $3`,
-          [userId, namespace, directoryDepartmentId],
-        )
-        await assertConfiguredActiveDelegation(client.query, userId, namespace, active)
-        return { refused: false as const, adminNamespaces, persisted: stored }
+      const locked = await writeDelegatedAdminScopeCommand({
+        actorId: adminUserId,
+        userId,
+        action: action === 'assign' ? 'assign' : 'unassign',
+        namespace,
+        directoryDepartmentId,
+        includeChildrenIntent,
       })
       if (locked.refused === 'namespace') {
         return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
@@ -3992,6 +3729,9 @@ export function adminUsersRouter(): Router {
       })
     } catch (error) {
       if (error instanceof DelegationActivationConflict) return jsonError(res, 409, error.code, error.message)
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_DELEGATION_SCOPE_UPDATE_FAILED', 'Failed to update delegated admin scope', error)
     }
   })
@@ -4022,39 +3762,12 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
       }
 
-      const locked = await transaction(async (client) => {
-        const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
-        requireWritableTarget(subjects, userId)
-        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
-        const adminNamespaces = await recheckDelegableNamespacesUnderAdmissionLock(client, userId)
-        if (action === 'assign' && !adminNamespaces.includes(namespace)) {
-          return { refused: true as const, adminNamespaces }
-        }
-        const active = adminNamespaces.includes(namespace)
-          && await initializeDelegationActivation(client.query, userId, namespace)
-        if (action === 'assign') {
-          await client.query(
-            `INSERT INTO delegated_role_admin_member_groups (
-               admin_user_id, namespace, group_id, created_by, created_at, updated_at
-             )
-             VALUES ($1, $2, $3, $4, NOW(), NOW())
-             ON CONFLICT (admin_user_id, namespace, group_id)
-             DO UPDATE SET
-               created_by = EXCLUDED.created_by,
-               updated_at = NOW()`,
-            [userId, namespace, groupId, adminUserId],
-          )
-        } else {
-          await client.query(
-            `DELETE FROM delegated_role_admin_member_groups
-             WHERE admin_user_id = $1
-               AND namespace = $2
-               AND group_id = $3`,
-            [userId, namespace, groupId],
-          )
-          await assertConfiguredActiveDelegation(client.query, userId, namespace, active)
-        }
-        return { refused: false as const, adminNamespaces }
+      const locked = await writeDelegatedAdminMemberGroupsCommand({
+        actorId: adminUserId,
+        userId,
+        action: action === 'assign' ? 'assign' : 'unassign',
+        namespace,
+        groupId,
       })
       if (locked.refused) {
         return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
@@ -4088,6 +3801,9 @@ export function adminUsersRouter(): Router {
       })
     } catch (error) {
       if (error instanceof DelegationActivationConflict) return jsonError(res, 409, error.code, error.message)
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_DELEGATION_GROUP_SCOPE_UPDATE_FAILED', 'Failed to update delegated admin member-group scope', error)
     }
   })
@@ -4171,10 +3887,14 @@ export function adminUsersRouter(): Router {
       const namespace = String(req.body?.namespace || '').trim()
       const templateId = String(req.body?.templateId || '').trim()
       const mode = String(req.body?.mode || 'replace').trim().toLowerCase()
+      const expectedScopeVersion = req.body?.expectedScopeVersion
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
       if (!namespace) return jsonError(res, 400, 'NAMESPACE_REQUIRED', 'namespace is required')
       if (!templateId) return jsonError(res, 400, 'TEMPLATE_ID_REQUIRED', 'templateId is required')
-      if (!['replace', 'merge'].includes(mode)) return jsonError(res, 400, 'ROLE_DELEGATION_SCOPE_TEMPLATE_MODE_INVALID', 'mode must be replace or merge')
+      if (mode !== 'replace' && mode !== 'merge') return jsonError(res, 400, 'ROLE_DELEGATION_SCOPE_TEMPLATE_MODE_INVALID', 'mode must be replace or merge')
+      if (expectedScopeVersion !== undefined && (typeof expectedScopeVersion !== 'string' || !/^[a-f0-9]{64}$/.test(expectedScopeVersion))) {
+        return jsonError(res, 400, 'ROLE_DELEGATION_SCOPE_TEMPLATE_VERSION_INVALID', 'Invalid scope template version')
+      }
 
       const [profile, roleIds] = await Promise.all([
         fetchUserProfile(userId),
@@ -4187,79 +3907,22 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
       }
 
-      const locked = await transaction(async (client) => {
-        const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
-        requireWritableTarget(subjects, userId)
-        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
-        const adminNamespaces = await recheckDelegableNamespacesUnderAdmissionLock(client, userId)
-        if (!adminNamespaces.includes(namespace)) {
-          return { refused: 'namespace' as const, adminNamespaces }
-        }
-        // Access-subject locks are already held. The parent lock then makes this
-        // the snapshot that is gated and written. A pre-transaction read is not used.
-        const templateHeld = await lockDelegatedScopeTemplate(client, templateId)
-        if (!templateHeld) return { refused: 'missing-template' as const, adminNamespaces }
-        const departments = await fetchDelegatedScopeTemplateDepartments(templateId, client)
-        const memberGroups = await fetchDelegatedScopeTemplateMemberGroups(templateId, client)
-        if (departments.length === 0 && memberGroups.length === 0) {
-          return { refused: 'empty' as const, adminNamespaces }
-        }
-        if (
-          !isDelegatedScopeExactDepartmentEnabled()
-          && departments.some((department) => department.includeChildren === false)
-        ) {
-          return { refused: 'exact' as const, adminNamespaces }
-        }
-        const active = await initializeDelegationActivation(client.query, userId, namespace)
-        if (mode === 'replace') {
-          await client.query(
-            `DELETE FROM delegated_role_admin_scopes
-             WHERE admin_user_id = $1
-               AND namespace = $2`,
-            [userId, namespace],
-          )
-          await client.query(
-            `DELETE FROM delegated_role_admin_member_groups
-             WHERE admin_user_id = $1
-               AND namespace = $2`,
-            [userId, namespace],
-          )
-        }
-        for (const department of departments) {
-          await client.query(
-            `INSERT INTO delegated_role_admin_scopes (
-               admin_user_id, namespace, directory_department_id, include_children, created_by, created_at, updated_at
-             )
-             VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
-             ON CONFLICT (admin_user_id, namespace, directory_department_id)
-             DO UPDATE SET
-               include_children = EXCLUDED.include_children,
-               created_by = EXCLUDED.created_by,
-               updated_at = NOW()`,
-            [userId, namespace, department.directoryDepartmentId, department.includeChildren, adminUserId],
-          )
-        }
-        for (const group of memberGroups) {
-          await client.query(
-            `INSERT INTO delegated_role_admin_member_groups (
-               admin_user_id, namespace, group_id, created_by, created_at, updated_at
-             )
-             VALUES ($1, $2, $3, $4, NOW(), NOW())
-             ON CONFLICT (admin_user_id, namespace, group_id)
-             DO UPDATE SET
-               created_by = EXCLUDED.created_by,
-               updated_at = NOW()`,
-            [userId, namespace, group.id, adminUserId],
-          )
-        }
-        await assertConfiguredActiveDelegation(client.query, userId, namespace, active)
-        return { refused: false as const, adminNamespaces, departments, memberGroups }
+      const locked = await applyDelegatedScopeTemplateCommand({
+        actorId: adminUserId,
+        userId,
+        namespace,
+        templateId,
+        mode,
+        expectedScopeVersion,
       })
       if (locked.refused === 'namespace') {
         return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
       }
       if (locked.refused === 'missing-template') {
         return jsonError(res, 404, 'ROLE_DELEGATION_SCOPE_TEMPLATE_NOT_FOUND', 'Scope template not found')
+      }
+      if (locked.refused === 'template-changed') {
+        return jsonError(res, 409, 'ROLE_DELEGATION_SCOPE_TEMPLATE_CHANGED', 'Scope template changed. Reload the template before applying it.')
       }
       if (locked.refused === 'empty') {
         return jsonError(res, 409, 'ROLE_DELEGATION_SCOPE_TEMPLATE_EMPTY', 'Scope template has no departments or member groups to apply')
@@ -4301,6 +3964,9 @@ export function adminUsersRouter(): Router {
       })
     } catch (error) {
       if (error instanceof DelegationActivationConflict) return jsonError(res, 409, error.code, error.message)
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_DELEGATION_SCOPE_TEMPLATE_APPLY_FAILED', 'Failed to apply scope template', error)
     }
   })
@@ -4490,27 +4156,12 @@ export function adminUsersRouter(): Router {
         }
       }
 
-      await transaction(async (client) => {
-        const subjects = await lockSharedAccessSubjects(client, [userId, delegation.actorId])
-        requireWritableTarget(subjects, userId)
-        if (delegation.isPlatformAdmin) {
-          await assertPlatformActorAuthority(client, subjects.get(delegation.actorId))
-        } else {
-          await recheckDelegatedAuthority(
-            client,
-            delegation.actorId,
-            userId,
-            [namespace],
-            subjects.get(delegation.actorId),
-          )
-        }
-        await writeUserNamespaceAdmission({
-          userId,
-          namespace,
-          enabled,
-          actorId: delegation.actorId,
-          source: delegation.isPlatformAdmin ? 'platform_admin' : 'delegated_admin',
-        }, client)
+      await writeRoleDelegationNamespaceAdmissionCommand({
+        actorId: delegation.actorId,
+        userId,
+        namespace,
+        enabled,
+        isPlatformAdmin: delegation.isPlatformAdmin,
       })
       const namespaceAdmissions = await listUserNamespaceAdmissionSnapshots(userId)
       invalidateUserPerms(userId)
@@ -4542,6 +4193,9 @@ export function adminUsersRouter(): Router {
           : namespaceAdmissions.filter((admission) => delegation.delegableNamespaces.includes(admission.namespace)),
       })
     } catch (error) {
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_DELEGATION_ADMISSION_FAILED', 'Failed to update delegated namespace admission', error)
     }
   })
@@ -4551,6 +4205,8 @@ export function adminUsersRouter(): Router {
     if (!delegation) return
 
     try {
+      // One budget for the request: it covers the membership transaction.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const action = String(req.params.action || '').trim()
       const roleId = String(req.body?.roleId || '').trim()
@@ -4618,6 +4274,9 @@ export function adminUsersRouter(): Router {
       try {
         membership = await transaction(async (client) => {
           const runQuery = (sql: string, params?: unknown[]) => client.query(sql, params)
+          // The subject and the actor are declared before any other lock. The subject is written;
+          // the actor is only read as the basis of the decision, so the actor is taken shared.
+          await declareUsersForAccessGraphWrite(client, [userId], { shared: [delegation.actorId], deadlineAt })
           // Last-admin refusal stays before admission and user locks.
           if (action === 'unassign' && roleId === PLATFORM_ADMIN_ROLE_ID) {
             await lockPlatformAdminInvariant(client)
@@ -4685,6 +4344,7 @@ export function adminUsersRouter(): Router {
         if (error instanceof LastPlatformAdminConflict) {
           return jsonError(res, 409, 'LAST_PLATFORM_ADMIN', error.message)
         }
+        if (error instanceof UserAccessOutcomeUnknownError) invalidateUserPerms(userId)
         if (!(error instanceof DelegatedRoleRefusal)) throw error
         if (error.code !== 'ROLE_NOT_FOUND') {
           await auditDelegatedRoleRefusal({
@@ -5365,17 +5025,18 @@ export function adminUsersRouter(): Router {
         }
       }
 
-      // W4-PRE-1b item D: the group/shift-derived resolution below is UNCHANGED — every
-      // existing caller that never sends `attendanceOrgId` gets byte-identical behavior. The
-      // new explicit param is evaluated independently and merged in afterward, so it can also
-      // stand alone (no group/shift required) — closing the circular dependency the owner named
-      // (the ONLY prior way to write `user_orgs` from this route required a group/shift ID,
-      // which itself needs a pre-existing org to belong to).
-      const derivedAttendanceOrgId = cleanAttendanceGroupId || cleanDefaultShiftId
-        ? resolveAttendanceOnboardingOrgId(req)
-        : null
+      // Group and shift onboarding follows the session under enforce. An explicit org alone
+      // is a platform-admin membership grant and keeps its independent authority below.
+      let attendanceOrgId: string | null = null
+      if (cleanAttendanceGroupId || cleanDefaultShiftId) {
+        attendanceOrgId = readAttendanceSessionOrgEnforceFlagV1()
+          ? readAuthenticatedTenantId(req)
+          : resolveAttendanceOnboardingOrgId(req)
+        if (!attendanceOrgId) {
+          return jsonError(res, 403, 'SESSION_ORG_REQUIRED', 'An authenticated session organization is required')
+        }
+      }
 
-      let attendanceOrgId = derivedAttendanceOrgId
       if (cleanExplicitAttendanceOrgId) {
         // The owner's item-D text is "支持显式 attendanceOrgId（不依赖考勤组/班次）⇒ canonical
         // surface 变为真无条件" — it does not itself say how an unrecognized org id should be
@@ -5393,7 +5054,7 @@ export function adminUsersRouter(): Router {
         if (orgAnchor.rows.length === 0) {
           return jsonError(res, 404, 'ATTENDANCE_ORG_NOT_FOUND', 'attendanceOrgId does not match a known org')
         }
-        if (derivedAttendanceOrgId && derivedAttendanceOrgId !== cleanExplicitAttendanceOrgId) {
+        if (attendanceOrgId && attendanceOrgId !== cleanExplicitAttendanceOrgId) {
           return jsonError(
             res,
             400,
@@ -5443,215 +5104,30 @@ export function adminUsersRouter(): Router {
         userId,
       })
 
-      const attendanceOnboarding: AttendanceOnboardingResponse | null = attendanceOrgId
-        ? {
-            orgId: attendanceOrgId,
-            group: null,
-            defaultShift: null,
-          }
-        : null
-
-      // W4-PRE-1 (§3.3 of the Wave-4 onboarding design lock): this route is the first-priority
-      // user_orgs write site — it already resolves and validates a KNOWN AUTHORITATIVE org
-      // (attendanceOrgId — set either from the group/shift-derivation fallback, matched against
-      // attendance_groups/attendance_shifts.org_id above, OR from W4-PRE-1b's explicit
-      // `attendanceOrgId` body param, validated against `directory_integrations` above — see
-      // that block's comment) but historically wrote
-      // users/user_roles/user_permissions/attendance_group_members/attendance_shift_assignments
-      // as independent auto-commit statements with no shared transaction boundary. The W4-PRE-1
-      // atomicity requirement (a user_orgs write failure must roll back the whole admission —
-      // never a `users` row with no membership row) cannot be met without a transaction, and none
-      // existed to reuse, so this establishes the single boundary for the whole write sequence
-      // (not a second/competing one — every write below moved from `query()` to `client.query()`
-      // inside this one call).
-      await transaction(async (client) => {
-        if (attendanceOrgId && attendanceOnboarding && (cleanAttendanceGroupId || cleanDefaultShiftId)) {
-          // Only a new subject is admitted here. Serialize its source writes
-          // before shift/user/role locks; no existing subject is reassigned.
-          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
-            buildAttendanceTimezoneRuntimeOrgLockKeyV1(attendanceOrgId),
-          ])
-        }
-        if (attendanceOnboarding && cleanDefaultShiftId && defaultShiftStartDate) {
-          // W3 safety erratum: this core route is a reference producer outside the
-          // attendance plugin. Lock the same parent row that canonical shift delete
-          // locks FOR UPDATE, and reject preview-only multi-segment shifts before any
-          // user/onboarding write. W4 must replace this hard block only in the same
-          // reviewed change that adds authoritative segment calculation.
-          const lockedShift = await client.query(
-            `SELECT s.id,
-                    (
-                      SELECT COUNT(*)::int
-                        FROM attendance_shift_segments seg
-                       WHERE seg.org_id = s.org_id
-                         AND seg.shift_id = s.id
-                    ) AS segment_count
-               FROM attendance_shifts s
-              WHERE s.id = $1 AND s.org_id = $2
-              FOR SHARE`,
-            [cleanDefaultShiftId, attendanceOrgId],
-          )
-          if (!lockedShift.rows.length) {
-            throw new AttendanceDefaultShiftNotFoundError()
-          }
-          const segmentCount = Number(lockedShift.rows[0]?.segment_count ?? 0)
-          if (segmentCount > 1) {
-            let rolloutOrg: ReturnType<typeof parseCanonicalAttendanceRolloutOrgKeyV1>
-            try {
-              rolloutOrg = parseCanonicalAttendanceRolloutOrgKeyV1(attendanceOrgId)
-            } catch {
-              throw new AttendanceShiftReferenceUnavailableError(segmentCount)
-            }
-            await acquireAttendanceCalculationRolloutLock(client, rolloutOrg, 'shared')
-            const posture = await resolveSegmentCalculationPosture(client, rolloutOrg)
-            if (!posture.referenceSegments) {
-              throw new AttendanceShiftReferenceUnavailableError(segmentCount)
-            }
-          }
-        }
-
-        await client.query(
-          `INSERT INTO users (
-             id, email, username, name, mobile, employee_no, department, position, hire_date,
-             password_hash, must_change_password, role, permissions, is_active, is_admin,
-             activation_status, local_password_set,
-             created_at, updated_at
-           )
-           VALUES (
-             $1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13::jsonb, $14, $15,
-             'activated', TRUE,
-             NOW(), NOW()
-           )`,
-          [
-            userId,
-            cleanEmail || null,
-            cleanUsername,
-            cleanName,
-            cleanMobile,
-            cleanEmployeeNo,
-            cleanDepartment,
-            cleanPosition,
-            cleanHireDate,
-            passwordHash,
-            mustChangePassword,
-            effectiveRole,
-            JSON.stringify(directPermissions),
-            isActive,
-            effectiveRole === 'admin',
-          ],
-        )
-
-        // Load-bearing alias writer hook: admin create always inserts activation_status=activated.
-        // Removing claimNonEmptyLoginAliasesOrThrow must fail the admin_create writer tests.
-        await claimNonEmptyLoginAliasesOrThrow({
-          userId,
-          email: cleanEmail || null,
-          username: cleanUsername,
-          mobile: cleanMobile,
-          source: 'admin_create',
-          client,
-        })
-
-        if (roleId) {
-          await assignUserRoles({
-            userIds: [userId],
-            roleId,
-            assignmentSource: 'creation',
-            // This route is behind `ensurePlatformAdmin`; creating administrators is one of
-            // the things it exists to do, so the scope is unbounded — and stated, not implied.
-            scope: { kind: 'platform-admin' },
-            executor: client,
-          })
-        }
-
-        // The list was checked before this transaction: each namespace is supported
-        // and derived from the selected role id, its stored permission codes, and
-        // the preset codes. Only those explicit namespaces are enabled. A missing
-        // attendance row is not an opt-out — login bootstraps it — so an unchecked
-        // attendance admission is persisted disabled, including presets that do not
-        // derive attendance.
-        if (parsedAdmissionNamespaces.length > 0) {
-          await grantNamespaceAdmissions(client, {
-            userId,
-            namespaces: parsedAdmissionNamespaces,
-            actorId: adminUserId,
-            source: 'admin_create',
-          })
-        }
-        if (!parsedAdmissionNamespaces.includes(ATTENDANCE_SELF_SERVICE_NAMESPACE)) {
-          await writeUserNamespaceAdmission({
-            userId,
-            namespace: ATTENDANCE_SELF_SERVICE_NAMESPACE,
-            enabled: false,
-            actorId: adminUserId,
-            source: 'admin_create',
-          }, client)
-        }
-
-        if (directPermissions.length > 0) {
-          const values = directPermissions.map((_, index) => `($1, $${index + 2})`).join(', ')
-          await client.query(
-            `INSERT INTO user_permissions (user_id, permission_code)
-             VALUES ${values}
-             ON CONFLICT DO NOTHING`,
-            [userId, ...directPermissions],
-          )
-        }
-
-        if (attendanceOrgId) {
-          // W4-PRE-1 item 1 (first-priority site, §3.3): maintain user_orgs in the SAME
-          // transaction as the users row whenever the org is known-authoritative.
-          //
-          // user_orgs.is_active is hardcoded TRUE (mirrors directory-sync.ts's own admission
-          // write, ~L5097) — it deliberately does NOT mirror the created user's `isActive` flag.
-          // The RD-3 dual-is_active count (§3.3 item 4: user_orgs.is_active=true AND
-          // users.is_active=true) already excludes an admin-created-inactive user via
-          // users.is_active=false, so mirroring `isActive` here would add nothing to that count
-          // — but it WOULD create an unrecoverable stuck-false membership row: no production
-          // write path ever updates user_orgs.is_active after admission (PATCH
-          // /api/admin/users/:userId/status only touches users.is_active), so an
-          // admin-created-inactive user later reactivated via that endpoint would stay
-          // permanently excluded from the ① count with no repair surface. Hardcoding TRUE avoids
-          // the absorbing state entirely: membership existence is TRUE the moment it is known,
-          // and users.is_active alone gates the active-member-count filter.
-          await client.query(
-            `INSERT INTO user_orgs (user_id, org_id, is_active)
-             VALUES ($1, $2, TRUE)
-             ON CONFLICT (user_id, org_id) DO UPDATE SET is_active = EXCLUDED.is_active`,
-            [userId, attendanceOrgId],
-          )
-        }
-
-        if (attendanceOnboarding && cleanAttendanceGroupId) {
-          const memberResult = await client.query(
-            `INSERT INTO attendance_group_members (org_id, group_id, user_id, created_at, updated_at)
-             VALUES ($1, $2, $3, NOW(), NOW())
-             ON CONFLICT (org_id, group_id, user_id) DO NOTHING
-             RETURNING id AS "memberId"`,
-            [attendanceOrgId, cleanAttendanceGroupId, userId],
-          )
-          attendanceOnboarding.group = {
-            id: cleanAttendanceGroupId,
-            name: attendanceGroupName,
-            memberCreated: (memberResult.rows as Array<{ memberId: string }>).length > 0,
-          }
-        }
-        if (attendanceOnboarding && cleanDefaultShiftId && defaultShiftStartDate) {
-          const assignmentId = crypto.randomUUID()
-          const assignmentResult = await client.query(
-            `INSERT INTO attendance_shift_assignments
-               (id, org_id, user_id, shift_id, start_date, is_active, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5::date, true, NOW(), NOW())
-             RETURNING id AS "assignmentId"`,
-            [assignmentId, attendanceOrgId, userId, cleanDefaultShiftId, defaultShiftStartDate],
-          )
-          attendanceOnboarding.defaultShift = {
-            id: cleanDefaultShiftId,
-            name: defaultShiftName,
-            startDate: defaultShiftStartDate,
-            assignmentId: (assignmentResult.rows as Array<{ assignmentId: string }>)[0]?.assignmentId ?? assignmentId,
-          }
-        }
+      const attendanceOnboarding = await createAdminUserBirthCommand({
+        actorId: adminUserId,
+        userId,
+        email: cleanEmail || null,
+        username: cleanUsername,
+        name: cleanName,
+        mobile: cleanMobile,
+        employeeNo: cleanEmployeeNo,
+        department: cleanDepartment,
+        position: cleanPosition,
+        hireDate: cleanHireDate,
+        passwordHash,
+        mustChangePassword,
+        role: effectiveRole,
+        directPermissions,
+        isActive,
+        roleId,
+        admissionNamespaces: parsedAdmissionNamespaces,
+        attendanceOrgId,
+        attendanceGroupId: cleanAttendanceGroupId,
+        attendanceGroupName,
+        defaultShiftId: cleanDefaultShiftId,
+        defaultShiftName,
+        defaultShiftStartDate,
       })
 
       // Cache invalidation is a post-commit side effect, not part of the atomic write set.
@@ -5727,6 +5203,18 @@ export function adminUsersRouter(): Router {
       if (error instanceof AttendanceDefaultShiftNotFoundError) {
         return jsonError(res, error.status, error.code, error.message)
       }
+      if (error instanceof AdminUserBirthAdmissionError) {
+        if (error.code === 'NAMESPACE_NOT_SUPPORTED') {
+          return jsonError(res, 400, 'NAMESPACE_NOT_SUPPORTED', 'namespace is not managed by plugin admission controls')
+        }
+        return jsonError(res, 400, 'ADMISSION_NAMESPACE_NOT_DERIVED', 'admissionNamespaces must be derived from the selected role and preset')
+      }
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
+      if (error instanceof AttendanceW4OperationError && error.code === 'ATTENDANCE_CALCULATION_ROLLOUT_BUSY') {
+        return jsonError(res, 503, 'ATTENDANCE_CALCULATION_ROLLOUT_BUSY', 'ATTENDANCE_CALCULATION_ROLLOUT_BUSY')
+      }
       if (error instanceof LoginAliasClaimError) {
         // Fixed safe messages only — never echo error.stack / PG detail from nested drivers.
         if (error.code === 'ALIAS_CONFLICT') {
@@ -5747,6 +5235,8 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      // One budget for the request: it covers the profile transaction.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
 
@@ -5885,6 +5375,8 @@ export function adminUsersRouter(): Router {
             position: string | null
             hireDate: string | null
           }
+          // The user whose row is locked and written next is declared first.
+          await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
           const locked = await client.query(
             `SELECT ${ADMIN_USER_PROFILE_SELECT}
              FROM users
@@ -6072,17 +5564,11 @@ export function adminUsersRouter(): Router {
       const profile = await fetchUserProfile(userId)
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      await transaction(async (client) => {
-        const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
-        requireWritableTarget(subjects, userId)
-        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
-        await writeUserNamespaceAdmission({
-          userId,
-          namespace,
-          enabled,
-          actorId: adminUserId,
-          source: 'platform_admin',
-        }, client)
+      await writePlatformNamespaceAdmissionCommand({
+        actorId: adminUserId,
+        userId,
+        namespace,
+        enabled,
       })
       const namespaceAdmissions = await listUserNamespaceAdmissionSnapshots(userId)
       invalidateUserPerms(userId)
@@ -6107,6 +5593,9 @@ export function adminUsersRouter(): Router {
         namespaceAdmissions,
       })
     } catch (error) {
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'MEMBER_NAMESPACE_ADMISSION_FAILED', 'Failed to update namespace admission', error)
     }
   })
@@ -6138,20 +5627,11 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 404, 'USERS_NOT_FOUND', 'One or more users were not found', { missingUserIds })
       }
 
-      const sortedUserIds = [...userIds].sort()
-      await transaction(async (client) => {
-        const subjects = await lockSharedAccessSubjects(client, [adminUserId, ...sortedUserIds])
-        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
-        for (const targetId of sortedUserIds) requireWritableTarget(subjects, targetId)
-        for (const targetId of sortedUserIds) {
-          await writeUserNamespaceAdmission({
-            userId: targetId,
-            namespace,
-            enabled,
-            actorId: adminUserId,
-            source: 'platform_admin',
-          }, client)
-        }
+      await writePlatformNamespaceAdmissionBulkCommand({
+        actorId: adminUserId,
+        namespace,
+        enabled,
+        userIds,
       })
       for (const userId of userIds) invalidateUserPerms(userId)
       await Promise.all(userIds.map((userId) => auditLog({
@@ -6178,6 +5658,9 @@ export function adminUsersRouter(): Router {
         userIds,
       })
     } catch (error) {
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'MEMBER_NAMESPACE_ADMISSION_BULK_FAILED', 'Failed to update namespace admission in bulk', error)
     }
   })
@@ -6187,15 +5670,18 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const enabled = req.body?.enabled
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
       if (typeof enabled !== 'boolean') return jsonError(res, 400, 'ENABLED_REQUIRED', 'enabled boolean is required')
 
       const found = await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
         const locked = await lockUsersForAccessGraphWrite(client, [userId])
         if (!locked.has(userId)) return false
         if (enabled) await assertUsersCanEnableDingTalkGrant(client, [userId])
+        await guardAdminLegacyGrantSwitch(client, { userId, actorId: adminUserId, enabled })
         await upsertDingTalkGrants(client, [userId], enabled, adminUserId)
         return true
       })
@@ -6221,6 +5707,15 @@ export function adminUsersRouter(): Router {
         ...(await fetchDingTalkAccessSnapshot(userId)),
       })
     } catch (error) {
+      if (error instanceof StrictCredentialChainError && error.code === 'strict_connection') {
+        return jsonError(res, 403, 'strict_connection', 'DingTalk legacy grant enable is closed for this connection')
+      }
+      if (error instanceof StrictCredentialChainError && error.code === 'strict_connection_ambiguous') {
+        return jsonError(res, 503, 'strict_connection_ambiguous', 'DingTalk legacy grant disable cannot choose among strict connections')
+      }
+      if (error instanceof StrictCredentialChainError || error instanceof StrictLoginGrantError) {
+        return jsonError(res, 503, 'grant_state_unavailable', 'Unable to verify DingTalk login authorization; please retry')
+      }
       const message = (error as Error)?.message || 'Failed to update DingTalk access'
       if (message.includes('missing DingTalk openId')) {
         return jsonError(res, 400, 'DINGTALK_OPEN_ID_REQUIRED', message)
@@ -6234,16 +5729,19 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      const deadlineAt = requestWriteDeadlineAt()
       const enabled = req.body?.enabled
       const userIds = normalizeUserIdList(req.body?.userIds)
       if (typeof enabled !== 'boolean') return jsonError(res, 400, 'ENABLED_REQUIRED', 'enabled boolean is required')
       if (userIds.length === 0) return jsonError(res, 400, 'USER_IDS_REQUIRED', 'userIds array is required')
 
       const missingUserIds = await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, userIds, { deadlineAt })
         const locked = await lockUsersForAccessGraphWrite(client, userIds)
         const missing = userIds.filter((userId) => !locked.has(userId))
         if (missing.length > 0) return missing
         if (enabled) await assertUsersCanEnableDingTalkGrant(client, userIds)
+        await guardAdminLegacyGrantSwitchSet(client, { userIds, actorId: adminUserId, enabled })
         await upsertDingTalkGrants(client, userIds, enabled, adminUserId)
         return []
       })
@@ -6274,6 +5772,15 @@ export function adminUsersRouter(): Router {
         userIds,
       })
     } catch (error) {
+      if (error instanceof StrictCredentialChainError && error.code === 'strict_connection') {
+        return jsonError(res, 403, 'strict_connection', 'DingTalk legacy grant enable is closed for this connection')
+      }
+      if (error instanceof StrictCredentialChainError && error.code === 'strict_connection_ambiguous') {
+        return jsonError(res, 503, 'strict_connection_ambiguous', 'DingTalk legacy grant disable cannot choose among strict connections')
+      }
+      if (error instanceof StrictCredentialChainError || error instanceof StrictLoginGrantError) {
+        return jsonError(res, 503, 'grant_state_unavailable', 'Unable to verify DingTalk login authorization; please retry')
+      }
       const message = (error as Error)?.message || 'Failed to update DingTalk access in bulk'
       if (message.includes('missing DingTalk openId')) {
         return jsonError(res, 400, 'DINGTALK_OPEN_ID_REQUIRED', message)
@@ -6308,24 +5815,7 @@ export function adminUsersRouter(): Router {
       if (!roleRow.rows.length) return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      // Role share, then actor and target locks, then the membership and legacy profile.
-      const membership = await transaction(async (client) => {
-        if (!await lockRoleRowForShare(client, roleId, expectedUpdatedAt)) throw new RoleRowMissingError()
-        const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
-        requireWritableTarget(subjects, userId)
-        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
-        const assigned = await assignUserRoles({
-          userIds: [userId],
-          roleId,
-          assignmentSource: 'manual',
-          scope: { kind: 'platform-admin' },
-          executor: client,
-        })
-        if (roleId === PLATFORM_ADMIN_ROLE_ID) {
-          await syncLegacyAdminProfile(userId, true, (sql, params) => client.query(sql, params))
-        }
-        return assigned
-      })
+      const membership = await assignPlatformUserRoleCommand({ actorId: adminUserId, userId, roleId, expectedUpdatedAt })
       await auditDelegatedAdminScopeCleanup({
         actorId: adminUserId,
         roleId,
@@ -6362,6 +5852,9 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 409, 'ROLE_MODIFIED', error.message, { retryable: true })
       }
       if (sendIfRecoveryAuthorityBusy(res, error)) return
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_ASSIGN_FAILED', 'Failed to assign role', error)
     }
   })
@@ -6379,36 +5872,8 @@ export function adminUsersRouter(): Router {
       const profile = await fetchUserProfile(userId)
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      // Last-admin refusal returns before the role share and before any subject lock.
-      // A missing role row still drops an orphan membership.
-      const unassigned = await transaction(async (client) => {
-        if (roleId === PLATFORM_ADMIN_ROLE_ID) {
-          await lockPlatformAdminInvariant(client)
-          if (await isLastSignInPlatformAdmin(client, userId)) return { blocked: true as const }
-        }
-        await lockRoleRowForShare(client, roleId)
-        const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
-        requireWritableTarget(subjects, userId)
-        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
-        const membership = await unassignUserRoles({
-          userIds: [userId],
-          roleId,
-          scope: { kind: 'platform-admin' },
-          executor: client,
-        })
-        const disabledNamespaces = await disableNamespaceAdmissionsWithoutRoles({
-          userId,
-          namespaces: await listRoleNamespaces(roleId, client.query),
-          actorId: adminUserId,
-          source: 'role_unassigned',
-          revokedRoleId: roleId,
-        }, client.query)
-        if (roleId === PLATFORM_ADMIN_ROLE_ID) {
-          await syncLegacyAdminProfile(userId, false, (sql, params) => client.query(sql, params))
-        }
-        return { blocked: false as const, membership, disabledNamespaces }
-      })
-      if (unassigned.blocked) {
+      const unassigned = await unassignPlatformUserRoleCommand({ actorId: adminUserId, userId, roleId })
+      if (unassigned.blocked === true) {
         return jsonError(res, 409, 'LAST_PLATFORM_ADMIN', '至少保留一名可登录的平台管理员')
       }
       const { membership, disabledNamespaces } = unassigned
@@ -6444,6 +5909,9 @@ export function adminUsersRouter(): Router {
       })
     } catch (error) {
       if (sendIfRecoveryAuthorityBusy(res, error)) return
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_UNASSIGN_FAILED', 'Failed to unassign role', error)
     }
   })
@@ -6453,6 +5921,8 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      // One budget for the request: it covers the status transaction and the session watermark.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const isActive = req.body?.isActive
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
@@ -6462,6 +5932,9 @@ export function adminUsersRouter(): Router {
       }
 
       const updateResult = await transaction(async (client) => {
+        // The subject and the actor are declared before any other lock. The subject is written;
+        // the actor is only read as the basis of the decision, so the actor is taken shared.
+        await declareUsersForAccessGraphWrite(client, [userId], { shared: [adminUserId], deadlineAt })
         // Disable shares the platform-admin lease with recycle and demotion.
         // Then admission locks and user rows, actor included, sorted. The token
         // claim that passed ensurePlatformAdmin is not re-read here.
@@ -6531,12 +6004,15 @@ export function adminUsersRouter(): Router {
         )
       }
 
-      const revocation = !isActive
-        ? await revokeUserSessions(userId, {
+      const watermark = !isActive
+        ? await sessionWatermarkOutcome(() => revokeUserSessions(userId, {
             updatedBy: adminUserId,
             reason: 'user-disabled',
-          })
+            deadlineAt,
+          }))
         : null
+      const revocation = watermark?.written ? watermark.revocation : null
+      const revocationFailed = watermark !== null && !watermark.written
 
       await auditLog({
         actorId: adminUserId,
@@ -6549,8 +6025,11 @@ export function adminUsersRouter(): Router {
           before: { is_active: updateResult.beforeIsActive },
           after: { is_active: isActive },
           revokedAfter: revocation?.revokedAfter || null,
+          ...(revocationFailed ? sessionRevocationFailureMeta(watermark.outcomeUnknown) : {}),
         },
       })
+      // The account is disabled; the watermark was not confirmed.
+      if (revocationFailed) return sendSessionRevocationFailed(res, { isActive: false }, watermark.outcomeUnknown)
 
       const snapshot = await fetchUserAccessSnapshot(userId)
       return jsonOk(res, {
@@ -6568,6 +6047,8 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      // One budget for the request: it covers the password hash, the password write and the session watermark.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const requestedPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : ''
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
@@ -6581,20 +6062,25 @@ export function adminUsersRouter(): Router {
       }
 
       const passwordHash = await bcrypt.hash(temporaryPassword, getBcryptSaltRounds())
-      await query(
-        `UPDATE users
-         SET password_hash = $1,
-             must_change_password = TRUE,
-             local_password_set = TRUE,
-             updated_at = NOW()
-         WHERE id = $2`,
-        [passwordHash, userId],
-      )
+      await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
+        await client.query(
+          `UPDATE users
+           SET password_hash = $1,
+               must_change_password = TRUE,
+               local_password_set = TRUE,
+               updated_at = NOW()
+           WHERE id = $2`,
+          [passwordHash, userId],
+        )
+      })
 
-      const revocation = await revokeUserSessions(userId, {
+      const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(userId, {
         updatedBy: adminUserId,
         reason: 'password-reset',
-      })
+        deadlineAt,
+      }))
+      const revocation = watermark.written ? watermark.revocation : null
 
       await auditLog({
         actorId: adminUserId,
@@ -6606,8 +6092,11 @@ export function adminUsersRouter(): Router {
           adminUserId,
           generated: requestedPassword.length === 0,
           revokedAfter: revocation?.revokedAfter || null,
+          ...(watermark.written ? {} : sessionRevocationFailureMeta(watermark.outcomeUnknown)),
         },
       })
+      // The password is replaced; the watermark may not have taken effect.
+      if (!watermark.written) return sendSessionRevocationFailed(res, { passwordReset: true }, watermark.outcomeUnknown)
 
       return jsonOk(res, {
         userId,
@@ -6634,10 +6123,12 @@ export function adminUsersRouter(): Router {
         ? req.body.reason.trim().slice(0, 255)
         : 'admin-force-logout'
 
-      const revocation = await revokeUserSessions(userId, {
+      const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(userId, {
         updatedBy: adminUserId,
         reason,
-      })
+        deadlineAt: requestWriteDeadlineAt(),
+      }))
+      const revocation = watermark.written ? watermark.revocation : null
 
       await auditLog({
         actorId: adminUserId,
@@ -6649,8 +6140,11 @@ export function adminUsersRouter(): Router {
           adminUserId,
           reason,
           revokedAfter: revocation?.revokedAfter || null,
+          ...(watermark.written ? {} : sessionRevocationFailureMeta(watermark.outcomeUnknown)),
         },
       })
+      // Only a confirmed watermark can be reported as a completed sign-out.
+      if (!watermark.written) return sendSessionRevocationFailed(res, {}, watermark.outcomeUnknown)
 
       return jsonOk(res, {
         userId,
@@ -7094,6 +6588,7 @@ export function adminUsersRouter(): Router {
             status: mapped.status,
             code: mapped.code,
             message: mapped.message,
+            ...(mapped.retryable !== undefined ? { retryable: mapped.retryable } : {}),
           },
         })
       }
@@ -7137,12 +6632,12 @@ export function adminUsersRouter(): Router {
       const result = await activatePendingUser({
         ...input,
         adminUserId,
-      })
+      }, undefined, { deadlineAt: requestWriteDeadlineAt() })
       await auditActivateSuccess(adminUserId, result, input.mode, 'admin_activate')
       return jsonOk(res, result)
     } catch (error) {
       const mapped = mapActivateError(error)
-      return jsonError(res, mapped.status, mapped.code, mapped.message)
+      return jsonError(res, mapped.status, mapped.code, mapped.message, mapped.retryable === undefined ? undefined : { retryable: mapped.retryable })
     }
   })
 

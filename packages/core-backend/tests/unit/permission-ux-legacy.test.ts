@@ -159,8 +159,8 @@ describe('legacy revoke waits for the live actor', () => {
             await gate
             return { rows: [] }
           }
-          if (text.includes('ORDER BY role_id ASC')) {
-            return { rows: actor.roles.map((roleId) => ({ role_id: roleId })) }
+          if (text.includes("role_id = 'admin' FOR SHARE")) {
+            return { rows: actor.roles.filter(roleId => roleId === 'admin').map((roleId) => ({ role_id: roleId })) }
           }
           if (text.includes('FROM user_roles')) return { rows: [{ role_id: 'attendance_employee' }] }
           if (text.includes('FOR SHARE') || text.includes('pg_advisory_xact_lock')) return { rows: [{ id: params?.[0] }] }
@@ -184,6 +184,8 @@ describe('legacy revoke waits for the live actor', () => {
             permissionWrite = params
             return { rows: [{ id: params?.[0] }], rowCount: 1 }
           }
+          // D21 (Y5a): the access-graph mutex's subject authorization version bump (a protocol upsert).
+          if (text.includes('INSERT INTO subject_authorization_versions')) return { rows: [], rowCount: 1 }
           throw new Error(`unexpected sql ${text.slice(0, 120)}`)
         },
       }
@@ -227,10 +229,10 @@ describe('legacy revoke waits for the live actor', () => {
             await gate
             return { rows: [] }
           }
-          if (text.includes('ORDER BY role_id ASC')) {
-            return { rows: actor.roles.map((roleId) => ({ role_id: roleId })) }
+          if (text.includes("role_id = 'admin' FOR SHARE")) {
+            return { rows: actor.roles.filter(roleId => roleId === 'admin').map((roleId) => ({ role_id: roleId })) }
           }
-          if (text.includes('FROM user_roles')) return { rows: actor.roles.map((roleId) => ({ role_id: roleId })) }
+          if (text.includes('FROM user_roles')) return { rows: actor.roles.filter(roleId => roleId === 'admin').map((roleId) => ({ role_id: roleId })) }
           if (text.includes('FOR SHARE') || text.includes('pg_advisory_xact_lock')) return { rows: [{ id: params?.[0] }] }
           if (text.includes('FOR UPDATE')) {
             const id = String(params?.[0] ?? '')
@@ -252,6 +254,8 @@ describe('legacy revoke waits for the live actor', () => {
             permissionWrite = params
             throw new Error('legacy revoke wrote after a role-only demotion')
           }
+          // D21 (Y5a): the access-graph mutex's subject authorization version bump (a protocol upsert).
+          if (text.includes('INSERT INTO subject_authorization_versions')) return { rows: [], rowCount: 1 }
           throw new Error(`unexpected sql ${text.slice(0, 120)}`)
         },
       }
@@ -282,7 +286,7 @@ describe('legacy revoke waits for the live actor', () => {
         query: async (sql: string, params?: unknown[]) => {
           const text = String(sql)
           if (text.startsWith('SET TRANSACTION') || text.includes('current_setting(') || text.includes('set_config(')) return { rows: [] }
-          if (text.includes('ORDER BY role_id ASC')) return { rows: [{ role_id: 'admin' }] }
+          if (text.includes("role_id = 'admin' FOR SHARE")) return { rows: [{ role_id: 'admin' }] }
           if (text.includes('FROM user_roles')) return { rows: [{ role_id: 'attendance_employee' }] }
           if (text.includes('FOR SHARE') || text.includes('pg_advisory_xact_lock')) return { rows: [] }
           if (text.includes('FOR UPDATE')) {
@@ -308,6 +312,8 @@ describe('legacy revoke waits for the live actor', () => {
           }
           if (text.includes('directory_deprovision')) return { rows: [] }
           if (text.includes('SET access_generation')) return { rows: [{ access_generation: 5 }] }
+          // D21 (Y5a): the access-graph mutex's subject authorization version bump (a protocol upsert).
+          if (text.includes('INSERT INTO subject_authorization_versions')) return { rows: [], rowCount: 1 }
           throw new Error(`unexpected sql ${text.slice(0, 120)}`)
         },
       }
@@ -339,12 +345,15 @@ describe('legacy revoke waits for the live actor', () => {
       query: async (sql: string, params?: unknown[]) => {
         const text = String(sql)
         if (text.startsWith('SET TRANSACTION') || text.includes('current_setting(') || text.includes('set_config(')) return { rows: [] }
-        if (text.includes('ORDER BY role_id ASC')) return { rows: [{ role_id: 'admin' }] }
+        if (text.includes("role_id = 'admin' FOR SHARE")) return { rows: [{ role_id: 'admin' }] }
         if (text.includes('FROM user_roles')) return { rows: [{ role_id: 'admin' }] }
         if (text.includes('FOR SHARE') || text.includes('pg_advisory_xact_lock')) return { rows: [] }
         if (text.includes('FOR UPDATE')) return { rows: [{ id: params?.[0], role: 'user', activation_status: 'activated', is_active: true, access_generation: 4, deleted_at: null, purged_at: null }] }
         if (text.includes('pg_typeof')) return { rows: [{ permissions_type: 'jsonb', permissions: ['changed'] }] }
         if (text.includes('to_jsonb(permissions)')) return { rows: [{ permissions: ['workflow:read'] }] }
+        // D21 (Y5a): the access-graph mutex's subject authorization version bump (a protocol upsert,
+        // before the users rows; it rolls back with the refused transaction).
+        if (text.includes('INSERT INTO subject_authorization_versions')) return { rows: [], rowCount: 1 }
         writes.push(text)
         throw new Error('unexpected write after stale before-image')
       },
@@ -375,7 +384,7 @@ describe('legacy revoke waits for the live actor', () => {
         query: async (sql: string, params?: unknown[]) => {
           const text = String(sql)
           if (text.startsWith('SET TRANSACTION') || text.includes('current_setting(') || text.includes('set_config(')) return { rows: [] }
-          if (text.includes('ORDER BY role_id ASC')) return { rows: [{ role_id: 'admin' }] }
+          if (text.includes("role_id = 'admin' FOR SHARE")) return { rows: [{ role_id: 'admin' }] }
           if (text.includes('FROM user_roles')) return { rows: [{ role_id: 'attendance_employee' }] }
           if (text.includes('FOR SHARE') || text.includes('pg_advisory_xact_lock')) return { rows: [] }
           if (text.includes('FOR UPDATE')) {
@@ -416,6 +425,8 @@ describe('legacy revoke waits for the live actor', () => {
             database.generation += 1
             throw new Error('injected legacy generation failure')
           }
+          // D21 (Y5a): the access-graph mutex's subject authorization version bump (a protocol upsert).
+          if (text.includes('INSERT INTO subject_authorization_versions')) return { rows: [], rowCount: 1 }
           throw new Error(`unexpected sql ${text.slice(0, 120)}`)
         },
       }

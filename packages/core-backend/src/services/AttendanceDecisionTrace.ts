@@ -21,7 +21,8 @@
  * `snapshot_frozen` environment — §3.1 hard rule 6, "快照排他").
  *
  * Scope note (disclosed, W5-0 PR body "deviations"): the ①/③ "current effective rule" environment
- * resolves shift-assignment → org default rule → global default rule (mirrors two of the three
+ * resolves shift-assignment → org default rule → global default rule (last step only with
+ * session-org enforcement off). This mirrors two of the three
  * `resolveWorkContext` priority tiers, `index.cjs:14347-14394`) but does NOT walk
  * `attendance_rotation_rules` (the first, highest-priority tier) — `source.ref` only ever claims
  * `'shift_assignment' | 'org_default_rule' | 'global_default_rule'`, never `'rotation'`, so the
@@ -34,6 +35,7 @@ import {
   type AttendanceSetupReadinessQueryFn,
 } from './AttendanceSetupReadinessAggregate'
 import { loadActiveCurrentAttendanceRecordForDecisionTraceV1 } from '../attendance/w4c3c-active-current'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import {
   AttendanceCalculationSchemaUnsupportedError,
   readAttendanceW4TraceEvidence,
@@ -299,6 +301,7 @@ async function resolveCurrentRuleGraceParams(
         row.absence_late_threshold_minutes == null ? null : Number(row.absence_late_threshold_minutes),
     }
   }
+  if (readAttendanceSessionOrgEnforceFlagV1()) return null
   const globalDefault = await runQuery<{
     late_grace_minutes: number
     early_grace_minutes: number

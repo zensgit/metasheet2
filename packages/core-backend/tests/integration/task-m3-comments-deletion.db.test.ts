@@ -30,6 +30,7 @@ import {
   type TasksListener,
 } from '../helpers/tasks-http-harness'
 import { orgMemberSeeds } from '../helpers/task-m4-fixtures'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 if (process.env.EXPECT_DB !== '1') {
   throw new Error('task-m3-comments-deletion.db.test.ts requires EXPECT_DB=1')
@@ -478,6 +479,7 @@ describe('tasks M3 comments and deletion real db', () => {
       while (rowsRead < total) {
         const res = await http().get(`/api/tasks/${task.id}/comments?limit=100&offset=${rowsRead}`).set('Authorization', `Bearer ${bearer}`)
         expect(res.status, `offset ${rowsRead}`).toBe(200)
+        assertTaskResponse('GET', '/api/tasks/{id}/comments', res.status, res.body)
         expect(Number.isInteger(res.body.total)).toBe(true)
         total = res.body.total
         const items = res.body.items as Array<{ id: string; deleted: boolean }>

@@ -160,7 +160,10 @@ const EXPECTED_STORE_FIELDS = [
   'integration_external_systems.credentials_encrypted',
   'attendance_integrations.config.appSecret|appsecret|app_secret',
   'system_configs.value (is_encrypted)',
-  ...YIDA_FIELDS.map(([store, field]) => `${store}.${field}`),
+  `${YIDA_FIELDS[0][0]}.${YIDA_FIELDS[0][1]}`,
+  'integration_yida_saved_connections.material_encrypted',
+  'integration_yida_setup_drafts.payload_encrypted',
+  ...YIDA_FIELDS.slice(1).map(([store, field]) => `${store}.${field}`),
   'dingtalk_login_repairs.before_identity',
 ]
 
@@ -247,6 +250,8 @@ async function yidaWriterFixtures(): Promise<Record<string, string>> {
       if (sql.startsWith('SET TRANSACTION')) return { rows: [] }
       if (sql.includes("current_setting('transaction_isolation')")) return { rows: [{ isolation: 'read committed' }] }
       if (sql.includes('pg_current_xact_id')) return { rows: [{ xid: 'synthetic-probe-xid' }] }
+      // D21 phase 1 (slice Y5): approve() ensures and holds the actor's subject version row before the live-actor rows.
+      if (sql.includes('subject_authorization_versions')) return sql.includes('FOR SHARE') ? { rows: [{ subject_id: context.ownerId, version: '1' }] } : { rows: [] }
       if (sql.includes('FROM user_roles')) return { rows: [{ role_id: 'admin' }] }
       if (sql.includes('FROM users')) return { rows: [{ id: context.ownerId, role: 'admin', is_active: true, activation_status: 'activated', permissions: [] }] }
       if (sql.includes('FROM user_orgs')) return { rows: [{ user_id: context.ownerId, org_id: context.tenantId, is_active: true }] }
@@ -270,6 +275,8 @@ async function yidaWriterFixtures(): Promise<Record<string, string>> {
         executionPayloadDigest(value, grant) { return crypto.createHash('sha256').update(JSON.stringify({ value, grant })).digest('hex') },
         // Gate 4: the approval service requires the send-budget primitive; this synthetic row is within it.
         sendBudget() { return Object.freeze({ withinBudget: true }) },
+        // P1 generated-layout seal: this v2 probe row carries no generated entry, so the real primitive would answer this too.
+        async sealGeneratedLayoutInTransaction() { return Object.freeze({ admissible: true, sealed: false }) },
         async prepareInTransaction() { throw new Error('YiDa fixture: no admission or sending') },
       },
     })
@@ -324,6 +331,12 @@ beforeAll(async () => {
     fixture.plaintexts.push(plain)
     fixture.rows[field] = [value, plain]
   }
+  // #7066: the saved-connection store has no plugin writer in this fixture; seed the same pair directly.
+  fixture.rows['integration_yida_saved_connections.material_encrypted'] = [await p('yida-connection'), M('yida-connection-plain')]
+  fixture.plaintexts.push(M('yida-connection-plain'))
+  // #7066 setup drafts: same, seeded directly.
+  fixture.rows['integration_yida_setup_drafts.payload_encrypted'] = [await p('yida-setup-draft'), M('yida-setup-draft-plain')]
+  fixture.plaintexts.push(M('yida-setup-draft-plain'))
   fixture.plaintexts.push(M('ds-pw-plain'), M('robot-secret-plain'), M('ies-plain'))
 }, 60_000)
 
@@ -344,7 +357,11 @@ const EXPECTED_UNDER_A = [
   ['integration_external_systems.credentials_encrypted', 'ok', 3, 1, 0, 1, 1],
   ['attendance_integrations.config.appSecret|appsecret|app_secret', 'ok', 1, 1, 0, 0, null],
   ['system_configs.value (is_encrypted)', 'ok', 5, 2, 0, 3, null],
-  ...YIDA_FIELDS.map(([store, field]) => [`${store}.${field}`, 'ok', 2, 1, 0, 1, null]),
+  [`${YIDA_FIELDS[0][0]}.${YIDA_FIELDS[0][1]}`, 'ok', 2, 1, 0, 1, null],
+  // #7066: no plugin writer seeds this one in the in-memory fixture; the pair is set directly in beforeAll.
+  ['integration_yida_saved_connections.material_encrypted', 'ok', 2, 1, 0, 1, null],
+  ['integration_yida_setup_drafts.payload_encrypted', 'ok', 2, 1, 0, 1, null],
+  ...YIDA_FIELDS.slice(1).map(([store, field]) => [`${store}.${field}`, 'ok', 2, 1, 0, 1, null]),
   ['dingtalk_login_repairs.before_identity', 'ok', 0, 0, 0, 0, null],
 ]
 
@@ -407,7 +424,7 @@ describe('probeEncryptedStores: trial decrypt with the current material', () => 
     expect(report.material).toEqual({ status: 'ok', issues: [] })
     expect(report.decryptChecked).toBe(true)
     expect(table(report)).toEqual(EXPECTED_UNDER_A)
-    expect(report.totals).toEqual({ encrypted: 17, undecryptable: 0, plaintext: 12, legacyNotChecked: 1, unreadable: 0, missing: 0 })
+    expect(report.totals).toEqual({ encrypted: 19, undecryptable: 0, plaintext: 14, legacyNotChecked: 1, unreadable: 0, missing: 0 })
   })
 
   it('material B (the key changed): every encrypted value is undecryptable; plaintext and legacy counts unchanged', async () => {
@@ -418,7 +435,7 @@ describe('probeEncryptedStores: trial decrypt with the current material', () => 
       copy[4] = row[3] // undecryptable = encrypted
       return copy
     }))
-    expect(report.totals).toMatchObject({ encrypted: 17, undecryptable: 17, plaintext: 12, legacyNotChecked: 1 })
+    expect(report.totals).toMatchObject({ encrypted: 19, undecryptable: 19, plaintext: 14, legacyNotChecked: 1 })
   })
 
   it('mixed material: only the values sealed under the OTHER material count as undecryptable', async () => {
@@ -587,7 +604,8 @@ describe('probeEncryptedStores: trial decrypt with the current material', () => 
 
   it('YiDa stores read at most maxRows (50; 20 for draft operations and send approvals): more rows are sampled with LIMIT maxRows + 1 and say `truncated`; other stores keep rowLimit', async () => {
     expect(ENCRYPTED_STORE_CATALOG.filter((e) => e.maxRows !== undefined).map((e) => `${e.store}.${e.field}`))
-      .toEqual([...YIDA_FIELDS.map(([store, field]) => `${store}.${field}`), 'dingtalk_login_repairs.before_identity'])
+      .toEqual([`${YIDA_FIELDS[0][0]}.${YIDA_FIELDS[0][1]}`, 'integration_yida_saved_connections.material_encrypted',
+        'integration_yida_setup_drafts.payload_encrypted', ...YIDA_FIELDS.slice(1).map(([store, field]) => `${store}.${field}`), 'dingtalk_login_repairs.before_identity'])
     const many = (label: string) => Array.from({ length: 120 }, () => (fixture.rows[label] as string[])[0])
     const rows: FixtureRows = { 'data_sources.config.credentials.password': many('data_sources.config.credentials.password') }
     for (const [store, field] of YIDA_FIELDS) rows[`${store}.${field}`] = many(`${store}.${field}`)
@@ -854,7 +872,7 @@ describe('probeEncryptedStores: material and key derivation', () => {
       expect(pbkdf2).not.toHaveBeenCalled()
       expect(pbkdf2Sync).not.toHaveBeenCalled()
       expect(decipher).not.toHaveBeenCalled()
-      expect(report.totals).toMatchObject({ encrypted: 17, undecryptable: 0, plaintext: 12 })
+      expect(report.totals).toMatchObject({ encrypted: 19, undecryptable: 0, plaintext: 14 })
       vi.restoreAllMocks()
     }
   })
@@ -875,7 +893,7 @@ describe('probeEncryptedStores: material and key derivation', () => {
     expect(pbkdf2).toHaveBeenCalledTimes(1)
     expect(pbkdf2Sync).not.toHaveBeenCalled()
     expect(decipher).toHaveBeenCalledTimes(report.totals.encrypted)
-    expect(report.totals.encrypted).toBe(17)
+    expect(report.totals.encrypted).toBe(19)
   })
 
   it('the async derivation yields the byte-identical key the writers derive synchronously', async () => {
@@ -943,9 +961,9 @@ describe('runEncryptedStoreProbeAtStartup: one summary, one warning per broken s
   it('key changed: one info summary + one warn per store field with undecryptable values, each with the fixed re-enter hint', async () => {
     const logger = captureLogger()
     const report = await runEncryptedStoreProbeAtStartup({ resolvePool: () => fakeDatabase(fixture.rows), env: ENV_B, logger })
-    expect(report?.totals.undecryptable).toBe(17)
+    expect(report?.totals.undecryptable).toBe(19)
     expect(logger.info).toHaveBeenCalledTimes(1)
-    expect(logger.info.mock.calls[0][0]).toMatch(/^Encrypted store probe: 17 encrypted value\(s\) across 18 store field\(s\); 17 undecryptable/)
+    expect(logger.info.mock.calls[0][0]).toMatch(/^Encrypted store probe: 19 encrypted value\(s\) across 20 store field\(s\); 19 undecryptable/)
     const broken = EXPECTED_UNDER_A.filter((row) => (row[3] as number) > 0).map((row) => row[0])
     expect(logger.warn).toHaveBeenCalledTimes(broken.length)
     expect(logger.warn.mock.calls.map((call) => `${call[1].store}.${call[1].field}`)).toEqual(broken)

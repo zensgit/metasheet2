@@ -10,6 +10,7 @@
  */
 import type { Request, Response, Router } from 'express'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { deriveUserAccessLockKey, USER_BATCH_NAMESPACE } from '../../src/auth/user-access-lock'
 
 const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
@@ -28,6 +29,13 @@ vi.mock('../../src/db/pg', () => ({
   query: pgMocks.query,
   transaction: pgMocks.transaction,
   pool: { query: pgMocks.poolQuery },
+}))
+vi.mock('../../src/integration/db/connection-pool', () => ({
+  poolManager: { get: () => ({
+    query: pgMocks.query,
+    transaction: pgMocks.transaction,
+    getInternalPool: () => ({ connect: async () => { throw new Error('UNEXPECTED_ATOMICITY_POOL_ACCESS') } }),
+  }) },
 }))
 
 vi.mock('../../src/rbac/service', () => rbacServiceMocks)
@@ -68,6 +76,8 @@ type SqlResult = { rows: unknown[]; rowCount: number }
 type RouteCall = {
   events: string[]
   lockKeys: string[]
+  userKeys: number[]
+  sharedUserKeys: number[]
   roleLockIds: string[]
   /** `users.id` values locked `FOR UPDATE`, in the order the handler took them. */
   userLockIds: string[]
@@ -148,6 +158,8 @@ function installTransaction(options: {
   const call: RouteCall = {
     events: [],
     lockKeys: [],
+    userKeys: [],
+    sharedUserKeys: [],
     roleLockIds: [],
     userLockIds: [],
     witnessParams: [],
@@ -158,12 +170,37 @@ function installTransaction(options: {
   }
   const clientQuery = vi.fn(async (sql: string, params?: unknown[]): Promise<SqlResult> => {
     const text = sql.replace(/\s+/g, ' ').trim()
+    if (/SET TRANSACTION|set_config/.test(text)) return { rows: [], rowCount: 0 }
+    if (/current_setting/.test(text)) return { rows: [{ lock_timeout: '0', statement_timeout: '0' }], rowCount: 1 }
+    // The subjects are declared first, ahead of the world lock: the wait is bounded, the gate is
+    // taken, then one key per subject, exclusive for a written user and shared for the operator.
+    if (text.startsWith("SELECT setting AS previous, set_config('lock_timeout', LEAST($1::int,")) return { rows: [{ previous: '0' }], rowCount: 1 }
+    if (text === "SELECT set_config('lock_timeout', $1, true)") return { rows: [], rowCount: 1 }
+    if (text === 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)' && params?.[0] === USER_BATCH_NAMESPACE) {
+      call.events.push('user-gate')
+      return { rows: [], rowCount: 1 }
+    }
+    if (text === 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)' || text === 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)') {
+      call.events.push('user-key')
+      ;(text.includes('_shared') ? call.sharedUserKeys : call.userKeys).push(Number(params?.[1]))
+      return { rows: [], rowCount: 1 }
+    }
+    if (/pg_advisory_xact_lock_shared/.test(text)) {
+      call.events.push('world-lock')
+      return { rows: [], rowCount: 1 }
+    }
     if (/pg_advisory_xact_lock/.test(text)) {
       call.events.push('lock')
       call.lockKeys.push(String(params?.[0] ?? ''))
       return { rows: [], rowCount: 1 }
     }
-    if (/FROM roles WHERE id = \$1 FOR SHARE/.test(text)) {
+    // D21 (Y5a): unassignUserRoles bumps the targets' subject authorization version rows (sorted,
+    // one statement) immediately before the membership DELETE, on the same transaction client.
+    if (/INSERT INTO subject_authorization_versions/.test(text)) {
+      call.events.push('authz-version')
+      return { rows: [], rowCount: 1 }
+    }
+    if (/FROM roles WHERE id = \$1(?:::text)? FOR SHARE/.test(text)) {
       call.events.push('role-lock')
       call.roleLockIds.push(String(params?.[0] ?? ''))
       return { rows: [{ id: params?.[0] }], rowCount: 1 }
@@ -276,11 +313,12 @@ function installTransaction(options: {
       throw error
     }
   })
-  pgMocks.query.mockImplementation(async (sql: string) => {
+  pgMocks.query.mockImplementation(async (sql: string, params?: unknown[]) => {
     call.poolSql.push(sql)
-    if (/pg_advisory_xact_lock|DELETE FROM user_roles|INSERT INTO user_namespace_admissions|FROM role_permissions|SELECT TRUE AS allowed/.test(sql)) {
+    if (/pg_advisory_xact_lock|DELETE FROM user_roles|INSERT INTO user_namespace_admissions|FROM role_permissions|SELECT TRUE AS allowed|FOR SHARE|FOR UPDATE|SET TRANSACTION|current_setting|set_config|INSERT INTO subject_authorization_versions/.test(sql)) {
       throw new Error('transaction statement reached the pool')
     }
+    if (/uo\.user_id = \$1|u\.id = ANY\(\$1::text\[\]\)/.test(sql)) return clientQuery(sql, params)
     return { rows: [], rowCount: 0 }
   })
   return call
@@ -365,7 +403,8 @@ describe('attendance-admin unassign scope and target guards do not mutate', () =
 
     expect(res.statusCode).toBe(403)
     expect(res.body).toMatchObject({ ok: false, error: { code: 'ORG_SCOPED_ROLE_WRITE_UNAVAILABLE' } })
-    expect(call.events).toEqual(['begin', 'actor-membership', 'rollback'])
+    expect(call.events).toEqual(['actor-membership'])
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
     expectNoMembershipMutation(call)
     expect(rbacServiceMocks.listUserPermissions).not.toHaveBeenCalled()
   })
@@ -381,7 +420,8 @@ describe('attendance-admin unassign scope and target guards do not mutate', () =
 
     expect(res.statusCode).toBe(404)
     expect(res.body).toMatchObject({ ok: false, error: { code: 'USER_TARGET_NOT_FOUND' } })
-    expect(call.events).toEqual(['begin', 'resolve-targets', 'rollback'])
+    expect(call.events).toEqual(['resolve-targets'])
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
     expect(call.roleLockIds).toEqual([])
     expectNoMembershipMutation(call)
   })
@@ -397,7 +437,8 @@ describe('attendance-admin unassign scope and target guards do not mutate', () =
     }, forbiddenRes)
     expect(forbiddenRes.statusCode).toBe(403)
     expect(forbiddenRes.body).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } })
-    expect(forbidden.events).toEqual(['begin', 'rollback'])
+    expect(forbidden.events).toEqual([])
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
     expectNoMembershipMutation(forbidden)
 
     const anonymous = installTransaction()
@@ -410,7 +451,8 @@ describe('attendance-admin unassign scope and target guards do not mutate', () =
     }, anonymousRes)
     expect(anonymousRes.statusCode).toBe(401)
     expect(anonymousRes.body).toMatchObject({ ok: false, error: { code: 'UNAUTHENTICATED' } })
-    expect(anonymous.events).toEqual(['begin', 'rollback'])
+    expect(anonymous.events).toEqual([])
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
     expectNoMembershipMutation(anonymous)
   })
 })
@@ -428,11 +470,15 @@ describe('attendance-admin unassign rechecks the locked actor and targets after 
     const subjects = lockedWriteSubjectIds(entry.name)
     expect(res.statusCode).toBe(404)
     expect(res.body).toMatchObject({ ok: false, error: { code: 'USER_TARGET_NOT_FOUND' } })
-    expect(call.events).toEqual([
-      'begin',
+    expect(call.events, JSON.stringify(call.events)).toEqual([
       'resolve-targets',
+      'begin',
+      'user-gate',
+      ...subjects.map(() => 'user-key'),
+      'world-lock',
       'role-lock',
       ...subjects.map(() => 'lock'),
+      'authz-version',
       ...subjects.map(() => 'user-lock'),
       'actor-roles',
       'resolve-targets',
@@ -441,6 +487,9 @@ describe('attendance-admin unassign rechecks the locked actor and targets after 
     expect(call.resolveLocked).toEqual([false, true])
     expect(call.events.indexOf('role-lock')).toBeLessThan(call.events.indexOf('lock'))
     expect(call.events.indexOf('lock')).toBeLessThan(call.events.indexOf('user-lock'))
+    // D21 (Y5a): the access-graph mutex bumps the subject version rows after the admission locks and before users FOR UPDATE.
+    expect(call.events.indexOf('authz-version')).toBeGreaterThan(call.events.lastIndexOf('lock'))
+    expect(call.events.indexOf('authz-version')).toBeLessThan(call.events.indexOf('user-lock'))
     expect(call.events.lastIndexOf('user-lock')).toBeLessThan(call.events.indexOf('actor-roles'))
     expect(call.events.indexOf('actor-roles')).toBeLessThan(call.events.lastIndexOf('resolve-targets'))
     expect(call.roleLockIds).toEqual(['attendance_employee'])
@@ -467,11 +516,15 @@ describe('attendance-admin unassign rechecks the locked actor and targets after 
     const subjects = lockedWriteSubjectIds(entry.name)
     expect(res.statusCode).toBe(403)
     expect(res.body).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } })
-    expect(call.events).toEqual([
-      'begin',
+    expect(call.events, JSON.stringify(call.events)).toEqual([
       'resolve-targets',
+      'begin',
+      'user-gate',
+      ...subjects.map(() => 'user-key'),
+      'world-lock',
       'role-lock',
       ...subjects.map(() => 'lock'),
+      'authz-version',
       ...subjects.map(() => 'user-lock'),
       'actor-roles',
       'rollback',
@@ -479,6 +532,9 @@ describe('attendance-admin unassign rechecks the locked actor and targets after 
     expect(call.resolveLocked).toEqual([false])
     expect(call.events.indexOf('role-lock')).toBeLessThan(call.events.indexOf('lock'))
     expect(call.events.indexOf('lock')).toBeLessThan(call.events.indexOf('user-lock'))
+    // D21 (Y5a): the access-graph mutex bumps the subject version rows after the admission locks and before users FOR UPDATE.
+    expect(call.events.indexOf('authz-version')).toBeGreaterThan(call.events.lastIndexOf('lock'))
+    expect(call.events.indexOf('authz-version')).toBeLessThan(call.events.indexOf('user-lock'))
     expect(call.events.lastIndexOf('user-lock')).toBeLessThan(call.events.indexOf('actor-roles'))
     expect(call.roleLockIds).toEqual(['attendance_employee'])
     expect(call.lockKeys).toEqual(subjects.map((id) => `namespace-admission:${id}`))
@@ -513,16 +569,22 @@ describe('attendance-admin unassign lock, DELETE and witness share one transacti
       },
     })
     expect((res.body as { data: Record<string, unknown> }).data).not.toHaveProperty('disabledNamespaces')
-    expect(call.events).toEqual([
-      'begin',
+    expect(call.events, JSON.stringify(call.events)).toEqual([
       'resolve-targets',
+      'begin',
+      'user-gate',
+      'user-key',
+      'user-key',
+      'world-lock',
       'role-lock',
       'lock',
       'lock',
+      'authz-version',
       'user-lock',
       'user-lock',
       'actor-roles',
       'resolve-targets',
+      'authz-version',
       'delete',
       'list-namespaces',
       'remaining-role',
@@ -571,20 +633,28 @@ describe('attendance-admin unassign lock, DELETE and witness share one transacti
       inactiveUserIds: [],
     })
     expect(data).not.toHaveProperty('disabledNamespaces')
-    expect(call.events).toEqual([
-      'begin',
+    expect(call.events, JSON.stringify(call.events)).toEqual([
       'resolve-targets',
+      'begin',
+      'user-gate',
+      'user-key',
+      'user-key',
+      'user-key',
+      'user-key',
+      'world-lock',
       'role-lock',
       'lock',
       'lock',
       'lock',
       'lock',
+      'authz-version',
       'user-lock',
       'user-lock',
       'user-lock',
       'user-lock',
       'actor-roles',
       'resolve-targets',
+      'authz-version',
       'delete',
       'list-namespaces',
       'remaining-role',
@@ -602,6 +672,9 @@ describe('attendance-admin unassign lock, DELETE and witness share one transacti
     expect(call.events.indexOf('lock')).toBeLessThan(call.events.indexOf('user-lock'))
     expect(call.events.lastIndexOf('resolve-targets')).toBeGreaterThan(call.events.lastIndexOf('user-lock'))
     expect(call.lockKeys).toEqual([ACTOR_ID, ...BATCH_SORTED_ORDER].map((id) => `namespace-admission:${id}`))
+    // The written users are taken exclusive, in key order; the operator, which is only read, is taken shared.
+    expect(call.userKeys).toEqual(BATCH_SORTED_ORDER.map(deriveUserAccessLockKey).sort((x, y) => x - y))
+    expect(call.sharedUserKeys).toEqual([deriveUserAccessLockKey(ACTOR_ID)])
     expect(call.userLockIds).toEqual([ACTOR_ID, ...BATCH_SORTED_ORDER])
     expect(call.namespaceRoleIds).toEqual([
       'attendance_employee',
@@ -615,7 +688,8 @@ describe('attendance-admin unassign lock, DELETE and witness share one transacti
     expect(call.events.indexOf('commit')).toBeGreaterThan(lastWitness)
     expect(call.events.indexOf('lock')).toBeLessThan(call.events.indexOf('delete'))
     expect(call.committed).toBe(true)
-    expect(call.poolSql).toEqual([])
+    expect(call.poolSql).toHaveLength(1)
+    expect(call.poolSql[0]).toMatch(/u\.id = ANY\(\$1::text\[\]\)/)
     expect(rbacServiceMocks.listUserPermissions).not.toHaveBeenCalled()
     expect(rbacServiceMocks.invalidateUserPerms).not.toHaveBeenCalled()
   })

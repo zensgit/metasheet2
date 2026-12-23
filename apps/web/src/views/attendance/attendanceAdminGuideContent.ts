@@ -222,7 +222,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
     steps: [
       {
         path: ['Payroll templates → Timezone, start day, end day', '计薪模板 → 时区、起始日、结束日'],
-        detail: ['Chinese timezone labels show a place name, such as UTC+08:00 · 台北. The saved value is the IANA id. Start and end dates follow the anchor’s calendar day.', '中文时区显示地名，例如 UTC+08:00 · 台北。保存的是 IANA 标识。起止日期按锚点的日历日计算。'],
+        detail: ['Chinese timezone labels show a place name, such as +08:00 · 台北. The saved value is the IANA id. Start and end dates follow the anchor’s calendar day.', '中文时区显示地名，例如 +08:00 · 台北。保存的是 IANA 标识。起止日期按锚点的日历日计算。'],
       },
       {
         path: ['Payroll cycles → Generate cycles', '计薪周期 → 生成周期'],
@@ -261,8 +261,8 @@ export const attendanceGuideTopics: GuideTopic[] = [
     labelZh: '规则',
     sectionId: 'attendance-admin-default-rule',
     intro: [[
-      'Punch calculation uses the rotation’s shift, otherwise the person’s shift assignment, otherwise the default rule. A group timezone is stored policy and is not what retimes an existing shift.',
-      '打卡计算依次用轮班上的班次、否则用个人排班上的班次、否则用默认规则。考勤组时区只作为组策略保存，不会因此重算已有班次的上下班时间。',
+      'Punch calculation uses the rotation’s shift, otherwise the person’s shift assignment, otherwise the default rule. Its clock times are read in the attendance timezone: the system default when multiple timezones are off; with them on, an approved business trip, otherwise the employee’s own timezone, otherwise the group timezone if set, otherwise the system default.',
+      '打卡计算依次用轮班上的班次、否则用个人排班上的班次、否则用默认规则。这些钟点按考勤时区读取：未启用多时区时用系统默认时区；启用后依次用已批准出差、员工时区配置、考勤组时区（已设置时）、系统默认时区。',
     ]],
     scenarios: [[
       'Set the default rule when someone has no shift yet and should still have a work window. Attach a rule set on the group when that group should not use the organization default. Leave types, overtime rules, and approval flows stay in their own sections.',
@@ -296,7 +296,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
     ],
     faqs: [{
       q: ['I changed the group timezone. Why are shift times the same?', '我改了考勤组时区，为什么班次时间没变？'],
-      a: ['The group timezone is stored policy. Punch times follow the shift timezone, or the default rule when there is no shift.', '考勤组时区只作为组策略保存。打卡时间跟随班次时区；没有班次时才用默认规则。'],
+      a: ['The shift clock times, such as 09:00, do not change; the timezone they are read in can. With multiple timezones off, the system default timezone is used and the group timezone has no effect. With them on, the group timezone applies unless an approved business trip or the employee’s own timezone takes precedence. Days already recorded keep the timezone they saved.', '班次钟点（如 09:00）本身不变，变的是按哪个时区读取。未启用多时区时用系统默认时区，考勤组时区不起作用；启用后按考勤组时区，已批准出差或员工时区配置优先。已记录的日期保留当时保存的时区。'],
     }],
   },
   {
@@ -662,8 +662,8 @@ export const attendanceGuideTopics: GuideTopic[] = [
       },
     ],
     callout: [
-      'Group timezone is stored policy. Punch times follow the shift timezone, or the default rule when there is no shift.',
-      '考勤组时区只作为组策略保存。打卡时间跟随班次时区；没有班次时才用默认规则。',
+      'Shift times are read in the attendance timezone, not the shift’s own timezone: the system default when multiple timezones are off; with them on, an approved business trip, otherwise the employee’s own timezone, otherwise the group timezone if set, otherwise the system default.',
+      '班次钟点按考勤时区读取，不按班次自身时区：未启用多时区时用系统默认时区；启用后依次用已批准出差、员工时区配置、考勤组时区（已设置时）、系统默认时区。',
     ],
     faqs: [{
       q: ['Where does an employee punch?', '员工在哪里打卡？'],
@@ -1010,7 +1010,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
     ],
     faqs: [{
       q: ['I changed the shift timezone. Which punches move?', '我改了班次时区，哪些打卡会变？'],
-      a: ['Later calculations use the shift timezone. A group timezone change does not retime an existing shift. Historical rows keep the context they already froze.', '之后的计算使用班次时区。改考勤组时区不会重算已有班次。历史记录保留已经冻结的上下文。'],
+      a: ['None, while the attendance timezone stays the same: the effective attendance timezone replaces the shift’s own timezone. It is the system default when multiple timezones are off; with them on, an approved business trip, otherwise the employee’s own timezone, otherwise the group timezone if set, otherwise the system default. Historical rows keep the context they already froze.', '只要考勤时区不变，就不会变：生效的考勤时区会替换班次自身的时区。未启用多时区时用系统默认时区；启用后依次用已批准出差、员工时区配置、考勤组时区（已设置时）、系统默认时区。历史记录保留已经冻结的上下文。'],
     }],
   },
   {
@@ -1022,8 +1022,8 @@ export const attendanceGuideTopics: GuideTopic[] = [
       'A shift assignment is a person, a shift, a date range, and a slot. Status moves from draft to pending to published. Save draft and Update draft do not publish. Preflight checks the selected drafts. Publish selected drafts locks the published rows. The same draft and publish flow exists for rotation assignments.',
       '排班分配是一个人、一个班次、一段日期和一个槽位。状态从草稿到待发布，再到已发布。保存草稿和更新草稿不会发布。预检选中草稿只做检查。发布选中草稿会锁定已发布的行。轮班分配走同一套草稿和发布。',
     ], [
-      'A temporary shift is a one-day replacement draft against an already published assignment. Publish that draft to make the replacement active. A direct immediate temporary assignment is rejected. Advanced scheduling is a read-only snapshot of published rows, coverage, and conflicts. Comprehensive hours is a read-only comparison of planned or actual minutes against a cap; it does not save and does not block a schedule save.',
-      '临时替班是针对一条已发布分配的单日替换草稿。发布该草稿后替换才生效。直接写成立即生效的临时分配会被拒绝。高级排班是已发布排班、覆盖和冲突的只读快照。综合工时是计划工时或实际工时与上限的只读对比；它不保存，也不拦住排班保存。',
+      'A temporary shift is a one-day replacement draft against an already published assignment. Publish that draft to make the replacement active. A direct immediate temporary assignment is rejected. Advanced scheduling is a read-only snapshot of published rows, coverage, and conflicts. Comprehensive hours lets you compare scheduled or recorded work with each employee’s cap.',
+      '临时替班是针对一条已发布分配的单日替换草稿。发布该草稿后替换才生效。直接写成立即生效的临时分配会被拒绝。高级排班是已发布排班、覆盖和冲突的只读快照。在「综合工时」可逐人核对计划工时或实际工时与上限的差额。',
     ]],
     scenarios: [[
       'Publish who works which shift, replace one day, or preview a fixed weekly pattern before applying it.',
@@ -1039,8 +1039,22 @@ export const attendanceGuideTopics: GuideTopic[] = [
         detail: ['Filter drafts or published rows. A rotation rule is a name, a timezone, an ordered list of shift ids, and an enabled flag. A rotation assignment binds a person, a rule, and a date range. Writing these rows needs dispatch scope over the person’s schedule group, and it also follows the shift edit window.', '按草稿或已发布筛选。轮班规则包含名称、时区、有序的班次和启用开关。轮班分配把一个人、一条规则和一段日期绑在一起。写入这些行需要对该人所在排班组具备「调度」，并且还要落在排班编辑窗口内。'],
       },
       {
+        path: ['Comprehensive hours → Preview comprehensive hours', '综合工时 → 预览综合工时'],
+        detail: [
+          'Select the employees and period. Choose Planned minutes for the effective schedule or Actual minutes for recorded attendance. Enter the cap in hours and run the read-only preview. Compare each employee’s minutes with the cap shown in their row. A total equal to that limit is within the cap.',
+          '选择员工和周期。核对生效排班选「计划工时」，核对考勤记录选「实际工时」。按小时填写上限，再点「预览综合工时」。本次预览只读。逐人查看结果表中的指标分钟与上限，恰好等于该分钟上限时为正常。',
+        ],
+      },
+      {
+        path: ['Comprehensive hours → Save-time strong control', '综合工时 → 保存时强管控'],
+        detail: [
+          'With Save-time strong control selected, saving a shift or rotation assignment checks planned minutes for that employee and the assignment dates. A violation blocks the save. A warning, a failed preview or a degraded result allows the save to proceed to the organization’s Shift compliance checks.',
+          '勾选「保存时强管控」后，保存班次或轮班分配时会按该员工和分配日期检查计划工时。结果为违规时拦截本次保存。预警、预览失败或结果降级时可继续提交，组织的「排班合规」上限仍会独立检查。',
+        ],
+      },
+      {
         path: ['Settings → Shift compliance and Multi-shift day', '设置 → 排班合规，以及一天多班次'],
-        detail: ['Block on save with a filled daily, weekly, or monthly cap rolls the save back when explicit scheduled minutes exceed it. The cap counts days covered by a shift or rotation assignment. Days that only fall back to the default rule are not counted. Warn does not block. Multi-shift day is off until saved. The maximum slots field accepts 1–3. Attendance results still summarize the day’s punches.', '「保存时阻断」并且填写了每日、每周或每月上限时，显式排班分钟超出上限会回滚这次保存。上限统计的是班次或轮班覆盖到的日期。只回落到默认规则的日期不计入。「预警」不拦截。一天多班次在保存打开之前是关闭的。每日最多槽位可填 1–3。出勤结果仍按当日打卡汇总。'],
+        detail: ['Enter the limits in minutes, select Block on save, then click Save shift compliance. A saved daily, weekly, or monthly cap rolls the save back when explicit scheduled minutes exceed it. The cap counts days covered by a shift or rotation assignment. Days that only fall back to the default rule are not counted. Warn does not block. Multi-shift day is off until saved. The maximum slots field accepts 1–3. Attendance results still summarize the day’s punches.', '按分钟填写每日、每周或每月上限，选择「保存时阻断」，再点击「保存排班合规」。保存后，显式排班分钟超出上限会回滚这次保存。上限统计的是班次或轮班覆盖到的日期。只回落到默认规则的日期不计入。「预警」不拦截。一天多班次在保存打开之前是关闭的。每日最多槽位可填 1–3。出勤结果仍按当日打卡汇总。'],
       },
       {
         path: ['Who can publish', '前提条件/权限'],
@@ -1366,7 +1380,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
     steps: [
       {
         path: ['Admin → User access', '管理 → 用户权限'],
-        detail: ['Search by email, name, or id, select the person, and assign a role template. Employee is read plus write. Approver is read plus approve. Administrator is read, write, approve, import, and admin: attendance:read, attendance:write, attendance:approve, attendance:import, and attendance:admin. Remove role takes the template back. Batch provisioning applies the same templates to many people.', '按邮箱、姓名或 ID 搜索，选中人员，再分配角色模板。员工是读加写。审批人是读加审批。管理员是读、写、审批、导入和管理，即 attendance:read、attendance:write、attendance:approve、attendance:import、attendance:admin。移除角色收回该模板。批量授权用同一套模板处理多人。'],
+        detail: ['Search by email, name, or id, select the person, and assign a role template. Employee is read plus write. Approver is read plus approve. Importer is read plus import. Administrator is read, write, approve, import, and admin: attendance:read, attendance:write, attendance:approve, attendance:import, and attendance:admin. Remove role unassigns the template. Batch provisioning uses the same templates. On older deployments, the global fallback grants or revokes direct permissions one at a time.', '按邮箱、姓名或 ID 搜索，选中人员，再分配角色模板。员工是读加写。审批人是读加审批。导入员是读加导入。管理员是读、写、审批、导入和管理，即 attendance:read、attendance:write、attendance:approve、attendance:import、attendance:admin。移除角色会解除模板分配。批量授权使用同一套模板。使用旧版全局兼容入口时，页面会逐条授予或撤销直接权限。'],
       },
       {
         path: ['Group owners and scheduler scopes sit beside these keys', '考勤组负责人和排班范围在这些权限旁边'],
@@ -1384,6 +1398,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
     figureRows: [
       ['Employee: read + write', '员工：读 + 写'],
       ['Approver: read + approve', '审批人：读 + 审批'],
+      ['Importer: read + import', '导入员：读 + 导入'],
       ['Administrator: read + write + approve + import + admin', '管理员：读 + 写 + 审批 + 导入 + 管理'],
     ],
   },

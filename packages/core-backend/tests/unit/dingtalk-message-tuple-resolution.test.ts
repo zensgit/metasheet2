@@ -328,6 +328,7 @@ describe('readDingTalkMessageConfigFromRuntime with the switch as an input', () 
       vi.stubEnv('DINGTALK_AGENT_ID', ENV_AGENT)
 
       await expect(readDingTalkMessageConfigFromRuntime('dir-1')).resolves.toEqual({
+        integrationId: 'dir-1',
         appKey: ENV_KEY,
         appSecret: ENV_SECRET,
         agentId: ENV_AGENT,
@@ -342,6 +343,7 @@ describe('readDingTalkMessageConfigFromRuntime with the switch as an input', () 
       dbMocks.query.mockResolvedValueOnce({ rows: [storedRow({ baseUrl: ROW_BASE })] })
 
       await expect(readDingTalkMessageConfigFromRuntime('dir-1')).resolves.toEqual({
+        integrationId: 'dir-1',
         appKey: ENV_KEY,
         appSecret: ENV_SECRET,
         agentId: ROW_AGENT,
@@ -354,6 +356,7 @@ describe('readDingTalkMessageConfigFromRuntime with the switch as an input', () 
       dbMocks.query.mockResolvedValueOnce({ rows: [storedRow({}, 'paused')] })
 
       await expect(readDingTalkMessageConfigFromRuntime('dir-1')).resolves.toEqual({
+        integrationId: 'dir-1',
         appKey: ROW_KEY,
         appSecret: ROW_SECRET,
         agentId: ROW_AGENT,
@@ -402,6 +405,7 @@ describe('readDingTalkMessageConfigFromRuntime with the switch as an input', () 
       dbMocks.query.mockResolvedValueOnce({ rows: [storedRow()] })
 
       await expect(readDingTalkMessageConfigFromRuntime('dir-1')).resolves.toEqual({
+        integrationId: 'dir-1',
         appKey: ROW_KEY,
         appSecret: ENV_SECRET,
         agentId: ENV_AGENT,
@@ -418,6 +422,7 @@ describe('readDingTalkMessageConfigFromRuntime with the switch as an input', () 
       dbMocks.query.mockResolvedValueOnce({ rows: [storedRow({ baseUrl: ROW_BASE })] })
 
       await expect(readDingTalkMessageConfigFromRuntime('dir-1')).resolves.toEqual({
+        integrationId: 'dir-1',
         appKey: ROW_KEY,
         appSecret: ENV_SECRET,
         agentId: ROW_AGENT,
@@ -432,6 +437,7 @@ describe('readDingTalkMessageConfigFromRuntime with the switch as an input', () 
       dbMocks.query.mockResolvedValueOnce({ rows: [storedRow()] })
 
       await expect(readDingTalkMessageConfigFromRuntime('dir-1')).resolves.toEqual({
+        integrationId: 'dir-1',
         appKey: ROW_KEY,
         appSecret: ROW_SECRET,
         agentId: ROW_AGENT,
@@ -446,6 +452,7 @@ describe('readDingTalkMessageConfigFromRuntime with the switch as an input', () 
       dbMocks.query.mockResolvedValueOnce({ rows: [storedRow({ baseUrl: ROW_BASE })] })
 
       await expect(readDingTalkMessageConfigFromRuntime('dir-1')).resolves.toEqual({
+        integrationId: 'dir-1',
         appKey: ROW_KEY,
         appSecret: ROW_SECRET,
         agentId: ROW_AGENT,

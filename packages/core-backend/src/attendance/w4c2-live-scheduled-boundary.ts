@@ -1833,26 +1833,57 @@ export function __computeAttendanceOuterAttributionValueForTestsV1(input: {
   return attribution.posture === 'resolved_v2' ? (attribution.value as unknown as Record<string, unknown>) : null
 }
 
+/**
+ * Maps `attendance_events` rows to W4 live punch evidence.
+ *
+ * Only rows whose `event_type` is exactly `check_in` or `check_out` become `kind: 'punch'`
+ * evidence. Every other row is dropped, never turned into a check-in. The case that matters is
+ * the row the plugin writes when it finally approves a missed-punch, correction, leave or
+ * overtime request: `event_type = 'adjustment'`, `source = 'request'`, `occurred_at` = the
+ * approval time. That row is an audit record (the decision trace reads it on its own), and the
+ * W4 design lock admits only `attendance_event`, `outdoor_approval` and `import` as punch
+ * sources. `loadLivePunchEvidence` also filters these rows in its SELECT; this mapper is the
+ * second line of defence, so a future caller that forgets the filter still gets no audit rows.
+ *
+ * Kept rows are mapped exactly as before: same order, the `outdoor_approval` source kept, any
+ * other source recorded as `attendance_event`.
+ */
+export function mapLivePunchEvidenceRowsV1(
+  rows: ReadonlyArray<Record<string, unknown>>,
+): AttendanceEvidenceV1[] {
+  const evidence: AttendanceEvidenceV1[] = []
+  for (const row of rows) {
+    const direction = row.event_type
+    if (direction !== 'check_in' && direction !== 'check_out') continue
+    evidence.push({
+      kind: 'punch',
+      ref: String(row.id),
+      direction,
+      occurredAt: new Date(row.occurred_at as string | Date).toISOString(),
+      source: row.source === 'outdoor_approval' ? 'outdoor_approval' : 'attendance_event',
+    })
+  }
+  return evidence
+}
+
 async function loadLivePunchEvidence(
   client: AttendanceW4TransactionClientV1,
   orgId: string,
   userId: string,
   workDate: string,
 ): Promise<AttendanceEvidenceV1[]> {
+  // The event_type filter keeps approval `adjustment` audit rows out of the punch evidence
+  // (see mapLivePunchEvidenceRowsV1). The table also allows `adjustment`, so the filter has to
+  // be here, on the read.
   const result = await client.query(
     `SELECT id::text AS id, event_type, occurred_at, source
        FROM attendance_events
       WHERE user_id = $1 AND org_id = $2 AND work_date = $3
+        AND event_type IN ('check_in', 'check_out')
       ORDER BY occurred_at, id`,
     [userId, orgId, workDate],
   )
-  return result.rows.map((row) => ({
-    kind: 'punch' as const,
-    ref: String(row.id),
-    direction: row.event_type === 'check_out' ? ('check_out' as const) : ('check_in' as const),
-    occurredAt: new Date(row.occurred_at as string | Date).toISOString(),
-    source: row.source === 'outdoor_approval' ? ('outdoor_approval' as const) : ('attendance_event' as const),
-  }))
+  return mapLivePunchEvidenceRowsV1(result.rows)
 }
 
 /**

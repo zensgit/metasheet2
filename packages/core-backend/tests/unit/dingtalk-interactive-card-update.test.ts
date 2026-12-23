@@ -1,3 +1,8 @@
+// This suite injects or mocks transport; persistent stop enforcement has its own real-DB gate.
+vi.mock('../../src/directory/connection-disable', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/directory/connection-disable')>(),
+  withDingTalkConnectionOperation: (_key: string, perform: () => Promise<unknown>) => perform(),
+}))
 /**
  * B-4 terminal card update (Slice B design lock §B-4) — unit matrix for the copy builder and the
  * presentation-follow-up orchestration.
@@ -22,6 +27,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  DINGTALK_APPROVAL_CARD_HANDLE_IN_APP_TEXT,
   DINGTALK_APPROVAL_CARD_NEUTRAL_UNPROCESSABLE_TEXT,
   DINGTALK_APPROVAL_CARD_NO_PERMISSION_TEXT,
   DINGTALK_APPROVAL_CARD_SYSTEM_UNAVAILABLE_TEXT,
@@ -31,6 +37,7 @@ import {
   createDingTalkApprovalCardStreamUpdateSender,
 } from '../../src/integrations/dingtalk/interactive-card-update'
 import type { DingTalkApprovalCardCallbackResult } from '../../src/integrations/dingtalk/interactive-card-callback'
+import { CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE } from '../../src/approvals/approval-cancel-round-central-decision-gate'
 import { __resetDingTalkAppAccessTokenCacheForTests } from '../../src/integrations/dingtalk/client'
 import { Logger } from '../../src/core/logger'
 import type { ApprovalCardDeliverySummary } from '../../src/services/ApprovalCardDeliveryAction'
@@ -340,6 +347,48 @@ describe('buildDingTalkApprovalCardTerminalUpdate (§B-4 mapping table)', () => 
     expect(update?.actionsVisible).toBeUndefined()
   })
 
+  it('AOI-12: the cancel-round central-decision refusal → 请在应用内处理, with the buttons hidden', () => {
+    const summary = canarySummary({ cardState: 'sent', actedAction: null, actedAt: null }, { status: 'pending' })
+    const update = buildDingTalkApprovalCardTerminalUpdate({
+      outcome: 'engine_rejected', deliveryId: DELIVERY_ID, code: CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE, httpStatus: 409, summary,
+    })
+    expect(update).toEqual({ outTrackId: DELIVERY_ID, statusText: '请在应用内处理', actionsVisible: false })
+    expect(DINGTALK_APPROVAL_CARD_HANDLE_IN_APP_TEXT).toBe('请在应用内处理')
+    expect(CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE).toBe('ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED')
+    // Keyed on the code alone: the same code under another HTTP class maps the same way.
+    const drifted = buildDingTalkApprovalCardTerminalUpdate({
+      outcome: 'engine_rejected', deliveryId: DELIVERY_ID, code: CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE, httpStatus: 400, summary,
+    })
+    expect(drifted).toEqual(update)
+  })
+
+  it('AOI-12 controls: every other 409 keeps the reason-coded copy and its buttons', () => {
+    const summary = canarySummary({ cardState: 'sent', actedAction: null, actedAt: null }, { status: 'pending' })
+    for (const code of ['ATTENDANCE_CENTRAL_MUTATION_UNSUPPORTED', 'APPROVAL_VERSION_CONFLICT', 'CANCEL_ROUND_OUTLET_FORBIDDEN']) {
+      const update = buildDingTalkApprovalCardTerminalUpdate({
+        outcome: 'engine_rejected', deliveryId: DELIVERY_ID, code, httpStatus: 409, summary,
+      })
+      expect(update, code).toEqual({ outTrackId: DELIVERY_ID, statusText: `无法处理该审批（${code}）` })
+      expect(update?.actionsVisible, code).toBeUndefined()
+    }
+  })
+
+  it('AOI-12: the web deep-link builder still builds nothing for an engine refusal, the new code included', async () => {
+    const sender = vi.fn()
+    const outcome = await applyDingTalkApprovalCardWebTerminalUpdate(
+      {
+        status: 'engine_rejected',
+        code: CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE,
+        message: 'MESSAGE_CANARY',
+        httpStatus: 409,
+        summary: canarySummary({ cardState: 'sent', actedAction: null, actedAt: null }, { status: 'pending' }),
+      },
+      sender,
+    )
+    expect(outcome).toEqual({ status: 'skipped', reason: 'no_update_for_outcome' })
+    expect(sender).not.toHaveBeenCalled()
+  })
+
   it('parse-level rejections and unsupported actions are a NO-OP (no card update built)', () => {
     expect(buildDingTalkApprovalCardTerminalUpdate({ outcome: 'rejected', reason: 'payload_not_object' })).toBeNull()
     expect(buildDingTalkApprovalCardTerminalUpdate({ outcome: 'ignored_unsupported_action', outTrackId: DELIVERY_ID })).toBeNull()
@@ -409,7 +458,7 @@ describe('applyDingTalkApprovalCardTerminalUpdate (presentation follow-up, never
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
 
-    const outcome = await applyDingTalkApprovalCardTerminalUpdate(executed(), { operatorDisplayName: '张审批' })
+    const outcome = await applyDingTalkApprovalCardTerminalUpdate(executed(), { operatorDisplayName: '张审批', integrationId: 'synthetic-integration' })
     expect(outcome).toEqual({ status: 'skipped', reason: 'stream_config_disabled' })
     expect(fetchMock).not.toHaveBeenCalled()
     expect(createDingTalkApprovalCardStreamUpdateSender()).toBeNull()
@@ -427,7 +476,7 @@ describe('applyDingTalkApprovalCardTerminalUpdate (presentation follow-up, never
       .mockResolvedValueOnce(new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
     vi.stubGlobal('fetch', fetchMock)
 
-    const outcome = await applyDingTalkApprovalCardTerminalUpdate(executed(), { operatorDisplayName: '张审批' })
+    const outcome = await applyDingTalkApprovalCardTerminalUpdate(executed(), { operatorDisplayName: '张审批', integrationId: 'synthetic-integration' })
     expect(outcome).toEqual({ status: 'updated', outTrackId: DELIVERY_ID })
 
     expect(fetchMock).toHaveBeenCalledTimes(2)

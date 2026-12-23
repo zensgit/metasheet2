@@ -22,6 +22,7 @@
  * Paths are relative to the repository root.
  */
 import type { AuthorizationInputIntent } from './authorization-input-lock'
+import { MO_A2A_ORGANIZATION_ID_TABLES } from '../db/migrations/_org-registry-columns'
 
 export type AuthorizationInputWriteVerb = 'INSERT' | 'UPDATE' | 'DELETE' | 'TRUNCATE' | 'MERGE' | 'COPY'
 
@@ -62,6 +63,7 @@ export type AuthorizationInputWriterEntry = Readonly<{
 }>
 
 const SRC = 'packages/core-backend/src'
+const MO_A2A_MIGRATION = `${SRC}/db/migrations/zzzz20261217100000_org_registry.ts`
 
 const st = (table: string, verb: AuthorizationInputWriteVerb, count = 1): AuthorizationInputWriterStatement => Object.freeze({ table, verb, count })
 
@@ -75,17 +77,17 @@ export const AUTHORIZATION_INPUT_WRITERS: readonly AuthorizationInputWriterEntry
   entry({ id: 'W-02', file: `${SRC}/rbac/role-assignment.ts`, symbol: 'unassignUserRoles', intent: 'REVOKE_ROLE', class: 'U-', statements: [st('user_roles', 'DELETE')], actor: 'human', slice: 'AIS-2a' }),
   entry({ id: 'W-03', file: `${SRC}/rbac/role-assignment.ts`, symbol: 'clearDelegatedAdminScopesWhereNamespaceLost', intent: 'REVOKE_ROLE', class: 'U-', statements: [st('delegated_role_admin_scopes', 'DELETE'), st('delegated_role_admin_member_groups', 'DELETE'), st('delegated_role_admin_activation', 'INSERT')], actor: 'human', slice: 'AIS-2a' }),
   // Direct and template grants use the same statement after the locked actor check.
-  entry({ id: 'W-04', file: `${SRC}/admin/authorization-exception-write.ts`, symbol: 'writeAuthorizationException', intent: 'GRANT_DIRECT', class: 'U+', statements: [st('user_permissions', 'INSERT')], actor: 'human', slice: 'AIS-2a' }),
-  entry({ id: 'W-05', file: `${SRC}/admin/authorization-exception-write.ts`, symbol: 'writeAuthorizationException', intent: 'REVOKE_DIRECT', class: 'U-', statements: [st('user_permissions', 'DELETE')], actor: 'human', slice: 'AIS-2a' }),
+  entry({ id: 'W-04', file: `${SRC}/admin/authorization-exception-write.ts`, symbol: 'writeAuthorizationException', intent: 'GRANT_DIRECT', class: 'U+', statements: [st('user_permissions', 'INSERT')], actor: 'human', slice: 'AIS-2a', status: 'converted' }),
+  entry({ id: 'W-05', file: `${SRC}/admin/authorization-exception-write.ts`, symbol: 'writeAuthorizationException', intent: 'REVOKE_DIRECT', class: 'U-', statements: [st('user_permissions', 'DELETE')], actor: 'human', slice: 'AIS-2a', status: 'converted' }),
   entry({ id: 'W-07a', file: `${SRC}/auth/AuthService.ts`, symbol: 'createUserInTransaction', intent: 'BIRTH', class: 'B', statements: [st('user_permissions', 'INSERT')], actor: 'n/a', slice: 'AIS-2a' }),
-  entry({ id: 'W-07b', file: `${SRC}/routes/admin-users.ts`, symbol: 'callback:transaction', intent: 'BIRTH', class: 'B', statements: [st('user_permissions', 'INSERT')], actor: 'human', slice: 'AIS-2c' }),
+  entry({ id: 'W-07b', file: `${SRC}/admin/admin-user-birth-command.ts`, symbol: 'callback:withAuthorizationInputTransaction', intent: 'BIRTH', class: 'B', statements: [st('user_permissions', 'INSERT')], actor: 'human', slice: 'AIS-2c' }),
   // One statement serves both directions: its `enabled` argument is a runtime boolean, so the same UPDATE is U+ when it is true and U- when it is false.
-  entry({ id: 'W-08', file: `${SRC}/routes/admin-users.ts`, symbol: 'syncLegacyAdminProfile', intent: 'SET_ADMIN_PROFILE', class: 'U+', statements: [st('users', 'UPDATE')], actor: 'human', slice: 'AIS-2c' }),
+  entry({ id: 'W-08', file: `${SRC}/admin/legacy-admin-profile.ts`, symbol: 'syncLegacyAdminProfile', intent: 'SET_ADMIN_PROFILE', class: 'U+', statements: [st('users', 'UPDATE')], actor: 'human', slice: 'AIS-2c' }),
   entry({ id: 'W-10', file: `${SRC}/routes/admin-user-batch.ts`, symbol: 'callback:transaction', intent: 'SET_ADMIN_PROFILE', class: 'U+', statements: [st('users', 'UPDATE')], actor: 'human', slice: 'AIS-2c' }),
   entry({ id: 'W-11', file: `${SRC}/admin/user-recycle.ts`, symbol: 'applyRecyclePurge', intent: 'PURGE', class: 'U-', statements: [st('user_permissions', 'DELETE'), st('users', 'UPDATE')], actor: 'human', slice: 'AIS-2a' }),
-  entry({ id: 'W-12', file: `${SRC}/routes/admin-users.ts`, symbol: 'callback:transaction', intent: 'SET_DELEGATED_SCOPE', class: 'U+', statements: [st('delegated_role_admin_scopes', 'INSERT'), st('delegated_role_admin_scopes', 'DELETE')], actor: 'human', slice: 'AIS-2c' }),
-  entry({ id: 'W-13', file: `${SRC}/routes/admin-users.ts`, symbol: 'callback:transaction', intent: 'SET_DELEGATED_SCOPE', class: 'U+', statements: [st('delegated_role_admin_member_groups', 'INSERT'), st('delegated_role_admin_member_groups', 'DELETE')], actor: 'human', slice: 'AIS-2c' }),
-  entry({ id: 'W-14', file: `${SRC}/routes/admin-users.ts`, symbol: 'callback:transaction', intent: 'SET_DELEGATED_SCOPE', class: 'U+', statements: [st('delegated_role_admin_scopes', 'DELETE'), st('delegated_role_admin_member_groups', 'DELETE'), st('delegated_role_admin_scopes', 'INSERT'), st('delegated_role_admin_member_groups', 'INSERT')], actor: 'human', slice: 'AIS-2c' }),
+  entry({ id: 'W-12', file: `${SRC}/admin/delegated-scope-commands.ts`, symbol: 'writeDelegatedAdminScopeOnTx', intent: 'SET_DELEGATED_SCOPE', class: 'U+', statements: [st('delegated_role_admin_scopes', 'INSERT'), st('delegated_role_admin_scopes', 'DELETE')], actor: 'human', slice: 'AIS-2c', status: 'converted' }),
+  entry({ id: 'W-13', file: `${SRC}/admin/delegated-scope-commands.ts`, symbol: 'writeDelegatedAdminMemberGroupsOnTx', intent: 'SET_DELEGATED_SCOPE', class: 'U+', statements: [st('delegated_role_admin_member_groups', 'INSERT'), st('delegated_role_admin_member_groups', 'DELETE')], actor: 'human', slice: 'AIS-2c', status: 'converted' }),
+  entry({ id: 'W-14', file: `${SRC}/admin/delegated-scope-commands.ts`, symbol: 'applyDelegatedScopeTemplateOnTx', intent: 'SET_DELEGATED_SCOPE', class: 'U+', statements: [st('delegated_role_admin_scopes', 'DELETE'), st('delegated_role_admin_member_groups', 'DELETE'), st('delegated_role_admin_scopes', 'INSERT'), st('delegated_role_admin_member_groups', 'INSERT')], actor: 'human', slice: 'AIS-2c', status: 'converted' }),
   entry({ id: 'W-14a', file: `${SRC}/admin/delegated-scope-activation.ts`, symbol: 'initializeDelegationActivation', intent: 'SET_DELEGATED_SCOPE', class: 'U-', statements: [st('delegated_role_admin_activation', 'INSERT')], actor: 'human', slice: 'AIS-2c' }),
   entry({ id: 'W-14b', file: `${SRC}/admin/delegated-scope-activation.ts`, symbol: 'writeDelegationActivation', intent: 'SET_DELEGATED_SCOPE', class: 'U+', statements: [st('delegated_role_admin_activation', 'INSERT')], actor: 'human', slice: 'AIS-2c' }),
   entry({ id: 'W-15', file: `${SRC}/rbac/namespace-admission.ts`, symbol: 'grantNamespaceAdmissions', intent: 'SET_ADMISSION', class: 'U0', statements: [st('user_namespace_admissions', 'INSERT')], actor: 'human', slice: 'AIS-2a' }),
@@ -95,28 +97,29 @@ export const AUTHORIZATION_INPUT_WRITERS: readonly AuthorizationInputWriterEntry
   entry({ id: 'W-19', file: `${SRC}/routes/roles.ts`, symbol: 'callback:transaction', intent: 'EDIT_ROLE_CONTENT', class: 'W+', statements: [st('roles', 'INSERT'), st('role_permissions', 'INSERT')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'W-20', file: `${SRC}/routes/roles.ts`, symbol: 'callback:transaction', intent: 'EDIT_ROLE_CONTENT', class: 'W+', statements: [st('roles', 'UPDATE', 2), st('role_permissions', 'DELETE'), st('role_permissions', 'INSERT')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'W-21', file: `${SRC}/routes/roles.ts`, symbol: 'callback:transaction', intent: 'DELETE_ROLE', class: 'X', statements: [st('role_permissions', 'DELETE'), st('roles', 'DELETE')], actor: 'human', slice: 'AIS-3a' }),
+  entry({ id: 'W-27', file: `${SRC}/rbac/role-assignment.ts`, symbol: 'unassignOrdinaryRoleMembers', intent: 'DELETE_ROLE', class: 'X', statements: [st('user_roles', 'DELETE')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'W-22', file: `${SRC}/services/PluginRbacProvisioningService.ts`, symbol: 'applyRoleMatrix', intent: 'EDIT_ROLE_CONTENT', class: 'W+', statements: [st('roles', 'INSERT'), st('role_permissions', 'INSERT')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'W-23', file: `${SRC}/services/stock-preparation-members.ts`, symbol: 'callback:runLockedWrite', intent: 'EDIT_ROLE_CONTENT', class: 'W+', statements: [st('roles', 'INSERT'), st('roles', 'UPDATE'), st('role_permissions', 'INSERT', 2), st('role_permissions', 'DELETE')], actor: 'human', slice: 'AIS-3a' }),
-  entry({ id: 'W-24', file: `${SRC}/routes/attendance-admin.ts`, symbol: 'ensureAttendanceRoleTemplates', intent: 'EDIT_ROLE_CONTENT', class: 'W+', statements: [st('role_permissions', 'INSERT')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'W-25', file: `${SRC}/routes/admin-routes.ts`, symbol: 'callback:router.put', intent: 'SET_ADMIN_PROFILE', class: 'D', statements: [], dynamic: { form: 'query_builder_non_literal', count: 1 }, actor: 'human', slice: 'AIS-2a' }),
   // Two statements, one per stored type of the column; each writes the list back without the revoked code.
-  entry({ id: 'W-26', file: `${SRC}/admin/legacy-permission-revoke.ts`, symbol: 'revokeLockedLegacyUserPermission', intent: 'REVOKE_DIRECT', class: 'U+', statements: [st('users', 'UPDATE', 2)], actor: 'human', slice: 'AIS-2a' }),
+  entry({ id: 'W-26', file: `${SRC}/admin/legacy-permission-revoke.ts`, symbol: 'revokeLockedLegacyUserPermission', intent: 'REVOKE_DIRECT', class: 'U+', statements: [st('users', 'UPDATE', 2)], actor: 'human', slice: 'AIS-2a', status: 'converted' }),
   entry({ id: 'X-03', file: `${SRC}/routes/admin-routes.ts`, symbol: 'callback:router.delete', intent: 'PURGE', class: 'D', statements: [], dynamic: { form: 'query_builder_non_literal', count: 1 }, actor: 'human', slice: 'AIS-2a' }),
   entry({ id: 'X-02', file: `${SRC}/directory/controlled-handover.ts`, symbol: 'callback:transaction', intent: 'CASCADE_PARENT_DELETE', class: 'X', statements: [st('directory_departments', 'DELETE')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'B-01', file: `${SRC}/auth/AuthService.ts`, symbol: 'createUserInTransaction', intent: 'BIRTH', class: 'B', statements: [st('users', 'INSERT')], actor: 'n/a', slice: 'AIS-2a' }),
   entry({ id: 'B-02', file: `${SRC}/auth/dingtalk-oauth.ts`, symbol: 'callback:transaction', intent: null, class: 'B0', statements: [st('users', 'INSERT')], actor: 'n/a', slice: 'none' }),
   entry({ id: 'B-03', file: `${SRC}/directory/directory-sync.ts`, symbol: 'createDirectoryAdmittedUserInTransaction', intent: 'PROJECTION_GRANT', class: 'B', statements: [st('users', 'INSERT')], actor: 'human', slice: 'AIS-2b' }),
-  entry({ id: 'B-04', file: `${SRC}/routes/admin-users.ts`, symbol: 'callback:transaction', intent: 'BIRTH', class: 'B', statements: [st('users', 'INSERT')], actor: 'human', slice: 'AIS-2c' }),
-  entry({ id: 'B-05', file: `${SRC}/routes/admin-user-batch.ts`, symbol: 'callback:transaction', intent: 'BIRTH', class: 'B', statements: [st('users', 'INSERT')], actor: 'human', slice: 'AIS-2c' }),
+  entry({ id: 'B-04', file: `${SRC}/admin/admin-user-birth-command.ts`, symbol: 'createAdminUserBirthCommand', intent: 'BIRTH', class: 'B', statements: [], actor: 'human', slice: 'AIS-2c' }),
+  entry({ id: 'B-05', file: `${SRC}/admin/admin-user-batch-birth-command.ts`, symbol: 'createAdminBatchUserCommand', intent: 'BIRTH', class: 'B', statements: [], actor: 'human', slice: 'AIS-2c' }),
   // Permission catalogue inserts: they register codes and grant them to nobody.
   entry({ id: 'C-01', file: `${SRC}/services/PluginRbacProvisioningService.ts`, symbol: 'applyRoleMatrix', intent: null, class: 'C', statements: [st('permissions', 'INSERT')], actor: 'human', slice: 'none' }),
-  entry({ id: 'C-02', file: `${SRC}/routes/attendance-admin.ts`, symbol: 'ensureAttendanceRoleTemplates', intent: null, class: 'C', statements: [st('permissions', 'INSERT')], actor: 'human', slice: 'none' }),
   // Content writes on cascade parents that are not deletes: they cannot remove an input row.
   entry({ id: 'P-01', file: `${SRC}/directory/controlled-handover.ts`, symbol: 'callback:transaction', intent: null, class: 'P', statements: [st('directory_departments', 'INSERT')], actor: 'human', slice: 'none' }),
   entry({ id: 'P-02', file: `${SRC}/directory/directory-sync.ts`, symbol: 'callback:transaction', intent: null, class: 'P', statements: [st('directory_departments', 'INSERT'), st('directory_departments', 'UPDATE')], actor: 'n/a', slice: 'none' }),
   entry({ id: 'P-03', file: `${SRC}/directory/directory-sync.ts`, symbol: 'syncProjectedDepartmentMemberGroupsInTransaction', intent: null, class: 'P', statements: [st('platform_member_groups', 'INSERT'), st('platform_member_groups', 'UPDATE')], actor: 'n/a', slice: 'none' }),
   entry({ id: 'P-04', file: `${SRC}/directory/local-directory-org.ts`, symbol: 'callback:withLocalAnchorTransaction', intent: null, class: 'P', statements: [st('directory_departments', 'INSERT'), st('directory_departments', 'UPDATE', 2)], actor: 'human', slice: 'none' }),
   entry({ id: 'P-05', file: `${SRC}/routes/admin-users.ts`, symbol: 'callback:r.post', intent: null, class: 'P', statements: [st('platform_member_groups', 'INSERT')], actor: 'human', slice: 'none' }),
+  entry({ id: 'P-06', file: `${SRC}/directory/single-member-intake.ts`, symbol: 'ensureDepartmentPaths', intent: null, class: 'P', statements: [st('directory_departments', 'INSERT')], actor: 'human', slice: 'none' }),
+  entry({ id: 'D-01', file: `${SRC}/auth/admin-grant-local-credential.ts`, symbol: 'adminGrantCredentialStatements', intent: null, class: 'D', statements: [], dynamic: { form: 'template_substitution', count: 1 }, actor: 'human', slice: 'none' }),
 ])
 
 /* ───────────────────────────── late role rows ───────────────────────────── */
@@ -183,6 +186,16 @@ export const AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS: readonly AuthorizationInput
   exemption({ id: 'DX-12', file: `${SRC}/db/migrations/_patterns.ts`, form: 'query_builder_non_literal', count: 1, reachableTables: ['<migration helper parameter>'], reason: 'migration helper; callers are frozen migrations or pass a non-input table' }),
   exemption({ id: 'DX-13', file: `${SRC}/db/migrations/zzzz20260724120000_create_attendance_shift_segments.ts`, form: 'template_substitution', count: 1, reachableTables: ['attendance_shift_segments'], reason: 'same-file constant passed through sql.table()' }),
   exemption({ id: 'DX-14', file: `${SRC}/db/migrations/zzzz20260804120000_attendance_shift_flex_policy.ts`, form: 'template_substitution', count: 1, reachableTables: ['attendance_shifts'], reason: 'same-file constant passed through sql.table()' }),
+  exemption({ id: 'DX-15', file: `${SRC}/db/migrations/zzzz20261117120100_create_security_action_session_flight.ts`, form: 'template_substitution', count: 2, reachableTables: ['security_action_session_flight'], reason: 'schema-qualified session latch from same-file table constant' }),
+  exemption({ id: 'DX-16', file: `${SRC}/auth/admin-grant-browser-context.ts`, form: 'template_substitution', count: 2, reachableTables: ['security_action_browser_bindings', 'user_session_revocations'], reason: 'schema-qualified browser binding and session-watermark inserts' }),
+  exemption({ id: 'DX-17', file: `${SRC}/auth/strict-login-grant-store.ts`, form: 'template_substitution', count: 6, reachableTables: ['directory_connection_login_scope', 'user_external_identity_evidence', 'user_external_identity_login_grants', 'user_session_revocations', 'user_sessions'], reason: 'schema-qualified strict login scope, revocation and session writes named by imported or same-file constants' }),
+  exemption({ id: 'DX-18', file: `${SRC}/auth/admin-grant-local-credential.ts`, form: 'template_substitution', count: 3, reachableTables: ['user_local_credential_establishments', 'user_session_revocations'], reason: 'schema-qualified credential watermark and establishment writes; the users update is the separate checked writer' }),
+  exemption({ id: 'DX-19', file: `${SRC}/auth/strict-login-grant-bundle.ts`, form: 'template_substitution', count: 2, reachableTables: ['admin_login_grant_command_receipts', 'user_external_identity_login_grants'], reason: 'cold consumed-proof bundle inserts only the receipt and grants named by imported constants' }),
+  // DX-20 (MO-A2a): the registry backfill union (reads the organization-id columns that exist, inserts into orgs only)
+  // and the isolation switch guard's two counts per table (reads only, in scoped tables among the same tables, joined
+  // with orgs and the evidence ledger; any other scoped table is refused unchecked). The reach is the frozen list of the slice's organization-id columns, imported by name:
+  // none is an input or a cascade parent (tests/unit/org-registry-columns.guard.test.ts pins it).
+  exemption({ id: 'DX-20', file: MO_A2A_MIGRATION, form: 'dynamic_statement', count: 3, reachableTables: [...MO_A2A_ORGANIZATION_ID_TABLES, 'org_backfill_evidence', 'orgs'], reason: 'registry backfill and isolation switch guard over the frozen organization-id tables' }),
 ])
 
 /**
@@ -369,6 +382,10 @@ export const AUTHORIZATION_INPUT_SCRIPT_CLASSES: readonly AuthorizationInputScri
       'scripts/ops/dingtalk-lifecycle-staging-canary-remote.sh',
       'scripts/ops/attendance-staging-window-runner-remote.sh',
       'scripts/ops/stock-preparation-synth-large-bom.mjs',
+      // The Qian runner builds an isolated loopback cluster. The fixture owns
+      // the connection and calls the source helper in its seed transaction.
+      'scripts/ops/qian-cross-system-fixture.mjs',
+      'scripts/ops/qian-cross-system-source.mjs',
       'scripts/ops/run-sealed-export-s2-sqlserver-evidence.cjs',
       'packages/core-backend/scripts/verify-',
       'packages/core-backend/scripts/cleanup-attendance-test-users.mjs',

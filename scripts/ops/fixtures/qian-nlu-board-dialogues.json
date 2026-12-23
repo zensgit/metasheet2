@@ -1,0 +1,311 @@
+[
+  {
+    "id": "board-001",
+    "category": "unanswered",
+    "turns": [
+      {"question": "哪些外购项还没回复？", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "还有几条？", "expect": "count", "intent": "unanswered_purchases", "rows": ["A", "C"]}
+    ]
+  },
+  {
+    "id": "board-002",
+    "category": "unfinished",
+    "turns": [
+      {"question": "哪些采购还没完成？", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "还有多少条？", "expect": "count", "intent": "unfinished_purchases", "rows": ["A", "B"]}
+    ]
+  },
+  {
+    "id": "board-003",
+    "category": "intersection",
+    "turns": [
+      {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购的", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "其中哪些还没完成？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "其中有几条？", "expect": "count", "intent": "unanswered_unfinished_purchases", "rows": ["A"]}
+    ]
+  },
+  {
+    "id": "board-004",
+    "category": "reverse_order",
+    "turns": [
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购项", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "其中哪些还没回复？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "再查一次", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]}
+    ]
+  },
+  {
+    "id": "board-005",
+    "category": "english",
+    "turns": [
+      {"question": "Which purchased items are awaiting a reply?", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "Purchased items only.", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "Which of these are still unfinished?", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "How many are left?", "expect": "count", "intent": "unanswered_unfinished_purchases", "rows": ["A"]}
+    ]
+  },
+  {
+    "id": "board-006",
+    "category": "english",
+    "turns": [
+      {"question": "WHICH PURCHASES ARE UNFINISHED?", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "Only purchased items", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "Which of these have no reply?", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "Check again!", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]}
+    ]
+  },
+  {
+    "id": "board-007",
+    "category": "paraphrase",
+    "turns": [
+      {"question": "供应商还有哪些没回的？", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "这批里还有哪些没做完？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]}
+    ]
+  },
+  {
+    "id": "board-008",
+    "category": "paraphrase",
+    "turns": [
+      {"question": "哪些采购项还没收到回复？", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购的。", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "只看未完成的！", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]}
+    ]
+  },
+  {
+    "id": "board-009",
+    "category": "paraphrase",
+    "turns": [
+      {"question": "还没办完的采购有哪些？", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "这批里哪些还没回？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]}
+    ]
+  },
+  {
+    "id": "board-010",
+    "category": "replace_filter",
+    "turns": [
+      {"question": "哪些采购尚未完成？", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "其中哪些还没回复？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "哪些外购项未回复？", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "哪些外购项未完成？", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]}
+    ]
+  },
+  {
+    "id": "board-011",
+    "category": "repeat_filter",
+    "turns": [
+      {"question": "哪些外购项还没有采购回复？", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "其中哪些未回复？", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "其中哪些还没完成？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "只看未完成的", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]}
+    ]
+  },
+  {
+    "id": "board-012",
+    "category": "missing_context",
+    "turns": [
+      {"question": "还有几条？", "expect": "query", "rows": []},
+      {"question": "把这些做成跟进表", "expect": "query", "rows": []},
+      {"question": "只看外购", "expect": "query", "rows": []},
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]}
+    ]
+  },
+  {
+    "id": "board-013",
+    "category": "clarification",
+    "turns": [
+      {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "其中哪些还没完成？", "expect": "choice", "intent": "unanswered_purchases", "rows": []},
+      {"question": "把这些做成今天的跟进表", "expect": "choice", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "其中哪些还没完成？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]}
+    ]
+  },
+  {
+    "id": "board-014",
+    "category": "ambiguous_batch",
+    "turns": [
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "上一批呢？", "expect": "batch", "rows": []},
+      {"question": "还有几条？", "expect": "query", "rows": []}
+    ]
+  },
+  {
+    "id": "board-015",
+    "category": "model_off",
+    "turns": [
+      {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "把所有采购项改成已完成并直接提交。", "expect": "write", "rows": []},
+      {"question": "其中哪些还没完成？", "expect": "query", "rows": []}
+    ]
+  },
+  {
+    "id": "board-016",
+    "category": "reset",
+    "turns": [
+      {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "重新开始", "expect": "reset", "rows": []},
+      {"question": "还有几条？", "expect": "query", "rows": []},
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]}
+    ]
+  },
+  {
+    "id": "board-017",
+    "category": "reopen",
+    "turns": [
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "只看未回复的", "before": "reopen", "expect": "query", "rows": []},
+      {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]}
+    ]
+  },
+  {
+    "id": "board-018",
+    "category": "project_switch",
+    "turns": [
+      {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "其中哪些未完成？", "before": "switch_project", "expect": "query", "rows": []},
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["E"]}
+    ]
+  },
+  {
+    "id": "board-019",
+    "category": "view_switch",
+    "turns": [
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "只看外购", "before": "switch_view", "expect": "query", "rows": []},
+      {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]}
+    ]
+  },
+  {
+    "id": "board-020",
+    "category": "session_switch",
+    "turns": [
+      {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "其中哪些还没完成？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "把这些做成跟进表", "before": "switch_session", "expect": "query", "rows": []},
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]}
+    ]
+  },
+  {
+    "id": "board-021",
+    "category": "assistant_access",
+    "turns": [
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "刷新结果", "before": "revoke_assistant", "expect": "unavailable", "intent": "unfinished_purchases", "rows": []},
+      {"question": "还有多少条？", "expect": "query", "rows": []}
+    ]
+  },
+  {
+    "id": "board-022",
+    "category": "view_access",
+    "turns": [
+      {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "还有几条？", "before": "revoke_view", "expect": "unavailable", "intent": "unanswered_purchases", "rows": []},
+      {"question": "把这些做成跟进表", "expect": "query", "rows": []}
+    ]
+  },
+  {
+    "id": "board-023",
+    "category": "field_access",
+    "turns": [
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "重新查询", "before": "hide_reply", "expect": "missing", "intent": "unfinished_purchases", "rows": []},
+      {"question": "还有几条？", "expect": "query", "intent": "unfinished_purchases", "rows": []}
+    ]
+  },
+  {
+    "id": "board-024",
+    "category": "row_access",
+    "turns": [
+      {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "还有几条？", "before": "hide_a", "expect": "count", "intent": "unanswered_purchases", "rows": ["C"]},
+      {"question": "哪些采购项还没回复？", "expect": "list", "intent": "unanswered_purchases", "rows": ["C"]}
+    ]
+  },
+  {
+    "id": "board-025",
+    "category": "empty_selection",
+    "turns": [
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "其中哪些还没回复？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "刷新结果", "before": "hide_a", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": []},
+      {"question": "把这些做成跟进表", "expect": "empty", "intent": "unanswered_unfinished_purchases", "rows": []}
+    ]
+  },
+  {
+    "id": "board-026",
+    "category": "deadline",
+    "turns": [
+      {"question": "哪些已经逾期？", "expect": "deadline", "rows": []},
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "Which of these are overdue?", "expect": "deadline", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "其中哪些还没回复？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]}
+    ]
+  },
+  {
+    "id": "board-027",
+    "category": "share_access",
+    "turns": [
+      {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "保存共享筛选视图", "expect": "permission", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "只看未完成的", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]}
+    ]
+  },
+  {
+    "id": "board-028",
+    "category": "combined_view",
+    "turns": [
+      {"question": "查未完成", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "只看外购", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "其中哪些还没回复？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "Save a shared filtered view", "expect": "combined", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "Clear context.", "expect": "reset", "rows": []}
+    ]
+  },
+  {
+    "id": "board-029",
+    "category": "preview",
+    "turns": [
+      {"question": "外购件有哪些没回复？", "select": "外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
+      {"question": "这里面还有哪些没做完？", "expect": "list", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "还有几条", "expect": "count", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "把这些做成跟进表", "expect": "preview", "intent": "unanswered_unfinished_purchases", "rows": ["A"]},
+      {"question": "帮我全部改成已完成", "before": "cancel_preview", "expect": "disabled", "rows": []}
+    ]
+  },
+  {
+    "id": "board-030",
+    "category": "preview",
+    "turns": [
+      {"question": "Which purchases are unfinished?", "expect": "choose", "intent": "unfinished_purchases", "rows": []},
+      {"question": "Only purchased items", "expect": "list", "intent": "unfinished_purchases", "rows": ["A", "B"]},
+      {"question": "Create a follow-up table from these matches", "expect": "preview", "intent": "unfinished_purchases", "rows": ["A", "B"]}
+    ]
+  }
+]

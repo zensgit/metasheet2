@@ -52,8 +52,8 @@ const harness = require('./support/stock-preparation-project-sheet-harness.cjs')
 const refreshKit = require('./support/stock-preparation-refresh-store-kit.cjs')
 const { STOCK_PREP_OPERATE, STOCK_PREP_PULL, STOCK_PREP_READ } = require(path.join(LIB, 'stock-preparation-workbench-access.cjs'))
 const { REFRESH_STORE_TABLES, REFRESH_STORE_ERROR_CODES } = require(path.join(LIB, 'stock-preparation-continuation-store.cjs'))
-const { PROJECT_WRITE_LOCK_TABLE, PROJECT_WRITE_ERROR_CODES, sheetWriteScopeKey } = require(path.join(LIB, 'stock-preparation-project-write-lock.cjs'))
-const { REFRESH_DECISION_ERROR_CODES, REFRESH_DECISION_AUDIT, READ_RECEIPT_KEY_PREFIX } = require(path.join(LIB, 'stock-preparation-refresh-decisions.cjs'))
+const { PROJECT_WRITE_LOCK_TABLE, PROJECT_WRITE_ERROR_CODES, PROJECT_WRITE_ROW_LOCK_WAIT_MS, sheetWriteScopeKey } = require(path.join(LIB, 'stock-preparation-project-write-lock.cjs'))
+const { REFRESH_DECISION_ERROR_CODES, REFRESH_DECISION_AUDIT, READ_RECEIPT_KEY_PREFIX, readHoldEvidence } = require(path.join(LIB, 'stock-preparation-refresh-decisions.cjs'))
 const { CONTINUATION_SUPPORT_VERSION } = require(path.join(LIB, 'stock-preparation-continuation-support.cjs'))
 const CF = require('./support/stock-preparation-continuation-fixtures.cjs')
 
@@ -141,6 +141,7 @@ const call = (st, method, routePath, { user = PULLER, body, query = {}, params =
   harness.call(st.h.routes, method, routePath, { user, body, query, params: { projectNo: PROJECT, ...params }, ...(authenticatedTenantId !== undefined ? { authenticatedTenantId } : {}) })
 
 const listHolds = (st, query = {}, options = {}) => call(st, 'GET', PATHS.holds, { query, ...options })
+const deferredSummary = (st, options = {}) => call(st, 'GET', `${BASE}/deferred-summary`, options)
 const evidence = (st, holdId, options = {}) => call(st, 'GET', PATHS.evidence, { params: { holdId }, ...options })
 const keep = (st, holdId, body = {}, options = {}) => call(st, 'POST', PATHS.keep, { params: { holdId }, body: { confirmProjectNo: PROJECT, ...body }, ...options })
 const detail = (st, id, options = {}) => call(st, 'GET', PATHS.detail, { params: { id }, ...options })
@@ -401,6 +402,7 @@ test('RT-U03e every value read appends exactly ONE values-free audit row (projec
     const { row } = await seedCandidate(st, planted)
     const page = await listHolds(st)
     assert.equal(page.statusCode, 200, JSON.stringify(page.body))
+    assert.equal(page.headers['Cache-Control'], 'private, no-store')
     assert.ok(JSON.stringify(page.body).includes(SENTINEL), 'the private page carries the value')
     assert.equal(st.audits().length, 1)
     assert.equal(st.audits()[0].action, REFRESH_DECISION_AUDIT.readAction)
@@ -409,6 +411,7 @@ test('RT-U03e every value read appends exactly ONE values-free audit row (projec
     assertNoSentinel(st.audits(), 'audit')
     const ev = await evidence(st, row.id)
     assert.equal(ev.statusCode, 200, JSON.stringify(ev.body))
+    assert.equal(ev.headers['Cache-Control'], 'private, no-store')
     assert.ok(JSON.stringify(ev.body).includes(SENTINEL), 'the evidence carries the value')
     assert.equal(st.audits().length, 2)
     assert.equal(st.audits()[1].mode, REFRESH_DECISION_AUDIT.modes.evidenceRead)
@@ -437,6 +440,145 @@ test('RT-U03e every value read appends exactly ONE values-free audit row (projec
       st.h.services.stockPreparationAuditStore.append = append
     }
   } finally { st.restore() }
+})
+
+test('RT-PRIVATE archived projects still serve uncached holds, evidence and continuation detail to a puller', async () => {
+  const st = mount()
+  try {
+    const { row, hold } = await seedCandidate(st)
+    const { body } = await readAndBind(st, row, hold)
+    const { continuationId } = dataOf(await confirm(st, body))
+    Object.assign(st.h.registryRows()[0], { status: 'archived', archived_at: new Date('2026-12-19T00:00:00Z'), archived_by: 'u_admin' })
+    const page = await listHolds(st)
+    const facts = await evidence(st, row.id)
+    const relation = await detail(st, continuationId)
+    assert.deepEqual(dataOf(page).page.holds, [])
+    assert.equal(dataOf(facts).history.continuationId, continuationId)
+    assert.equal(dataOf(relation).continuation.id, continuationId)
+    for (const response of [page, facts, relation]) assert.equal(response.headers['Cache-Control'], 'private, no-store')
+  } finally { st.restore() }
+})
+
+for (const change of ['replaced', 'archived then restored', 'pre-upgrade']) {
+  test(`RT-RECEIPT ${change} pages cannot confirm a relationship for the active registration`, async () => {
+    const st = mount()
+    try {
+      const { row, hold } = await seedCandidate(st)
+      const target = st.h.registryRows()[0]
+      const original = { ...target }
+      if (change === 'archived then restored') {
+        Object.assign(target, { status: 'archived', archived_at: new Date('2026-12-19T00:00:00Z'), archived_by: 'u_admin' })
+      }
+      const { body, receipt } = await readAndBind(st, row, hold)
+      assert.doesNotMatch(JSON.stringify(receipt), /registrationId/)
+      Object.assign(target, original)
+      if (change === 'replaced') target.id = 'replacement-synthetic'
+      if (change === 'pre-upgrade') {
+        const old = st.h.context.storage.get(READ_RECEIPT_KEY_PREFIX + receipt.id)
+        old.v = 1
+        delete old.registrationId
+      }
+      const before = st.state().decision_version
+      const refused = await confirm(st, body)
+      assert.equal(refused.statusCode, 409)
+      assert.equal(errorOf(refused).code, 'STOCK_PREP_REFRESH_DECISION_STALE')
+      assert.equal(st.state().decision_version, before)
+      assert.equal(st.continuations().length, 0)
+      assert.equal(st.holds()[0].status, 'open')
+      const fresh = dataOf(await listHolds(st, { receipt: receipt.id })).readReceipt
+      assert.notEqual(fresh.id, receipt.id)
+      assert.equal((await confirm(st, { ...body, readReceipt: fresh.id })).statusCode, 201)
+      assert.equal(st.continuations().length, 1)
+    } finally { st.restore() }
+  })
+}
+
+for (const read of ['holds', 'next pair page', 'evidence', 'continuation']) {
+  test(`RT-PRIVATE ${read} refuses a changed caller after audit without issuing or extending a receipt`, async () => {
+    for (const [change, code] of [
+      ['revoked', 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED'],
+      ['tenant', 'OPERATOR_SCOPE_TENANT_MISMATCH'],
+      ['principal', 'OPERATOR_SCOPE_PRINCIPAL_UNKNOWN'],
+      ['tier', 'OPERATOR_SCOPE_TIER_REQUIRED'],
+      ['directory', 'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE'],
+    ]) {
+      const st = mount()
+      try {
+        const { row, hold } = await seedCandidate(st)
+        const user = { ...PULLER }
+        let request = () => listHolds(st, {}, { user })
+        if (read === 'next pair page') {
+          const first = dataOf(await listHolds(st, { pairLimit: 3 }))
+          assert.equal(first.readReceipt.holds[row.id].complete, false)
+          request = () => listHolds(st, { holdId: row.id, pairLimit: 3, pairCursor: 1, receipt: first.readReceipt.id }, { user })
+        } else if (read === 'evidence') {
+          request = () => evidence(st, row.id, { user })
+        } else if (read === 'continuation') {
+          const { body } = await readAndBind(st, row, hold)
+          const { continuationId } = dataOf(await confirm(st, body))
+          request = () => detail(st, continuationId, { user })
+        }
+        const before = JSON.stringify([...st.h.context.storage.entries()])
+        const count = st.audits().length
+        const { tenantPrincipalDirectory: directory, stockPreparationAuditStore: audit } = st.h.services
+        const append = audit.append.bind(audit)
+        audit.append = async entry => {
+          const result = await append(entry)
+          if (change === 'revoked') directory.verifyTenantMembership = async () => ({ member: false })
+          if (change === 'tenant') user.tenantId = OTHER_TENANT
+          if (change === 'principal') user.id = 'u_rd_other'
+          if (change === 'tier') user.permissions = OPERATOR.permissions
+          if (change === 'directory') directory.verifyTenantMembership = async () => {
+            throw Object.assign(new Error(SENTINEL), { status: 422, code: SENTINEL, details: { hint: SENTINEL } })
+          }
+          return result
+        }
+        const response = await request()
+        assert.equal(st.audits().length, count + 1)
+        assert.equal(st.audits()[count].actor, PULLER.id)
+        assert.equal(st.audits()[count].tenantId, TENANT)
+        assert.equal(response.statusCode, change === 'directory' ? 503 : 403, change)
+        assert.equal(errorOf(response).code, code, change)
+        assert.equal(response.headers['Cache-Control'], 'private, no-store')
+        assert.equal(response.body.data, undefined)
+        assertNoSentinel(response.body, change)
+        assert.ok(!JSON.stringify(response.body).includes(row.id))
+        assert.equal(JSON.stringify([...st.h.context.storage.entries()]), before, change)
+      } finally { st.restore() }
+    }
+  })
+}
+
+test('RT-PRIVATE revocation while loading a prior receipt leaves both ordinary and deferred pair coverage unchanged', async () => {
+  for (const read of [listHolds, filteredHolds]) {
+    const st = mount()
+    try {
+      const { row } = await seedCandidate(st)
+      st.h.services.stockPreparationAuditStore.listKeptOpenHoldIds = async () => [row.id]
+      const first = dataOf(await read(st, { pairLimit: 3 }))
+      const receipt = first.readReceipt.id
+      assert.deepEqual(first.readReceipt.holds[row.id].pagesServed, [0])
+      const storage = st.h.context.storage
+      const before = JSON.stringify([...storage.entries()])
+      const get = storage.get.bind(storage)
+      let loaded = false
+      storage.get = async key => {
+        const value = await get(key)
+        if (key === READ_RECEIPT_KEY_PREFIX + receipt) {
+          loaded = true
+          st.h.services.tenantPrincipalDirectory.verifyTenantMembership = async () => ({ member: false })
+        }
+        return value
+      }
+      const response = await read(st, { holdId: row.id, pairLimit: 3, pairCursor: 1, receipt })
+      assert.ok(loaded)
+      assert.equal(response.statusCode, 403)
+      assert.equal(errorOf(response).code, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED')
+      assert.equal(response.body.data, undefined)
+      assert.equal(response.headers['Cache-Control'], 'private, no-store')
+      assert.equal(JSON.stringify([...storage.entries()]), before)
+    } finally { st.restore() }
+  }
 })
 
 // ── RT-U04 ───────────────────────────────────────────────────────────────────────────────────────
@@ -1302,7 +1444,938 @@ test('RT-K1 keep: 200 { kept: true, holdId }, ONE audit row (exception_resolve /
   } finally { st.restore() }
 })
 
+// The frozen store reads a copy via the autocommit handle. Intervene after the read has
+// captured that copy, leaving the independent transaction handle untouched.
+function afterDecisionRead(st, kind, id, between) {
+  const { db } = st.env
+  const selectOne = db.selectOne
+  db.selectOne = async (table, where) => {
+    const row = await selectOne(table, where)
+    if (table === REFRESH_STORE_TABLES[kind] && where.id === id) {
+      db.selectOne = selectOne
+      await between()
+    }
+    return row
+  }
+}
+
+test('RT-K-LOCK a keep bounds lock waits before taking the state or registration lock and refuses an unbounded wait', async () => {
+  const st = mount()
+  try {
+    const { row } = await seedCandidate(st)
+    const db = st.env.db
+    const before = decisionSnapshot(st)
+    db.log.length = 0
+    db.faults.setLocalLockTimeout = new Error('private-lock-failure')
+    const response = await keep(st, row.id)
+    assert.equal(response.statusCode, 503)
+    assert.equal(errorOf(response).code, REFRESH_STORE_ERROR_CODES.STORE_FAILED)
+    assert.equal(errorOf(response).details.operation, 'lock_timeout')
+    assert.doesNotMatch(JSON.stringify(response.body), /private-lock-failure/)
+    assert.equal(stateRowTaken(st), false)
+    assert.equal(decisionSnapshot(st), before)
+    assert.equal(st.audits().some(item => item.mode === REFRESH_DECISION_AUDIT.modes.kept), false)
+    db.log.length = 0
+    assert.equal(dataOf(await keep(st, row.id)).kept, true)
+    const bound = db.log.findIndex(([method, args]) => method === 'trx.setLocalLockTimeout' && args.ms === PROJECT_WRITE_ROW_LOCK_WAIT_MS)
+    assert.ok(bound >= 0 && bound < db.log.findIndex(([method]) => method === 'trx.selectOneForUpdate'))
+  } finally { st.restore() }
+})
+
+function decisionSnapshot(st) {
+  return JSON.stringify([st.env.snapshot(), st.lockRow(), [...st.h.context.storage.entries()]])
+}
+
+// Write the audit on the refresh database so rollback has to remove inserted rows.
+function transactionalAudit(st) {
+  const { AUDIT_TABLE, createStockPreparationAuditStore } = require('../lib/stock-preparation-audit-store.cjs')
+  const { db } = st.env
+  const columns = ['id', 'tenant_id', 'workspace_id', 'project_id', 'action', 'subject_id', 'mode', 'actor', 'detail']
+  db.schema[AUDIT_TABLE] = { columns: Object.fromEntries(columns.map(name => [name, {}])), enums: [] }
+  db.tables.set(AUDIT_TABLE, new Map())
+  const audit = st.h.services.stockPreparationAuditStore
+  const writer = createStockPreparationAuditStore({ db })
+  audit.append = writer.append
+  audit.appendWithin = writer.appendWithin
+  const entries = () => db.rows(AUDIT_TABLE)
+  return { audit, db, entries }
+}
+
+// The request already owns a valid receipt (confirm/reconfirm) or has read the exact
+// relationship (end). Change only what the route must recheck before committing.
+async function relationshipPostFixture(st, action) {
+  const escalate = action === 'escalate_special_repair'
+  const ending = action === 'end' || escalate
+  let body
+  let id
+  if (ending) {
+    const { confirmed, hold } = await needsReconfirmation(st, { count: escalate ? 1 : 0 })
+    id = confirmed.continuationId
+    const row = st.holds().find(item => item.status === 'open')
+    body = escalate
+      ? { revision: 1, outcome: 'escalate_special_repair', note: 'specialist' }
+      : { revision: 1, outcome: 'release_to_normal_refresh', factsHoldId: row.id, factsHoldFingerprint: hold.fingerprint }
+  } else if (action === 'reconfirm') {
+    const fixture = await refreshKit.candidateHoldFixture()
+    const confirmed = await st.env.seedConfirmedContinuation(st.scope, fixture.hold, { sourceIdentity: fixture.sourceIdentity })
+    id = confirmed.continuationId
+    const verdict = 'source_scope_changed'
+    const hold = refreshKit.reconfirmHoldFor(id, { verdict })
+    await st.env.seedHolds(st.scope, [hold], { verdicts: { [id]: verdict } })
+    const row = st.holds().find(item => item.status === 'open')
+    const page = dataOf(await listHolds(st))
+    body = {
+      holdId: row.id, holdFingerprint: hold.fingerprint, comparisonFingerprint: hold.comparisonFingerprint,
+      evidenceFingerprint: hold.evidenceFingerprint, readReceipt: page.readReceipt.id,
+      continuation: { id, revision: 1 }, acknowledge: { historyUnknown: true },
+    }
+  } else {
+    const { row, hold } = await seedCandidate(st)
+    body = (await readAndBind(st, row, hold)).body
+  }
+
+  // Start with a real prior generation so rollback must restore its token and reason too.
+  await st.env.lock().bumpGeneration(sheetWriteScopeKey(st.sheetId), { reason: 'small_preview', tenantId: TENANT })
+  const { audit, db, entries } = transactionalAudit(st)
+  const modes = REFRESH_DECISION_AUDIT.modes
+  const mode = ending ? modes.ended : action === 'confirm' ? modes.confirmed : modes.reconfirmed
+  const pending = st.holds().find(row => row.status === 'open')
+  const generation = st.lockRow().generation
+  const version = st.state().decision_version
+  const snapshot = () => JSON.stringify([decisionSnapshot(st), st.audits(), entries()])
+  const before = snapshot()
+  const post = (user = PULLER) => ending ? end(st, id, body, { user }) : confirm(st, body, { user })
+  db.log.length = 0
+
+  function afterRead(invalidate) {
+    if (ending) return afterDecisionRead(st, 'continuation', id, invalidate)
+    const storage = st.h.context.storage
+    const get = storage.get.bind(storage)
+    storage.get = async key => {
+      const value = await get(key)
+      if (key === READ_RECEIPT_KEY_PREFIX + body.readReceipt) {
+        storage.get = get
+        invalidate()
+      }
+      return value
+    }
+  }
+
+  async function retryOnce() {
+    assert.equal(snapshot(), before, 'all decision rows, receipts, generation and audit restored')
+    if (id) assert.deepEqual(st.continuations().map(row => [row.id, row.revision, row.status, row.claim_active]),
+      [[id, 1, 'needs_reconfirmation', true]])
+    const response = await post()
+    assert.equal(response.statusCode, ending ? 200 : 201)
+    const result = dataOf(response)
+    assert.equal(result.decisionVersion, version + 1)
+    assert.equal(st.state().decision_version, version + 1)
+    assert.equal(st.lockRow().generation, generation + 1)
+    assert.equal(st.lockRow().generation_reason, ending ? 'continuation_end' : 'continuation_confirm')
+    assert.equal(st.holds().filter(row => row.status === 'open').length, escalate ? 1 : 0)
+    const active = !ending
+    assert.deepEqual(st.continuations().map(row => [row.id, row.revision, row.status, row.claim_active]),
+      [[id || result.continuationId, action === 'reconfirm' ? 2 : 1, active ? 'active' : 'ended', active]])
+    assert.equal(st.members().length, 4)
+    assert.ok(st.members().every(row => row.claim_active === active))
+    assert.deepEqual(entries().map(row => [row.actor, row.tenant_id, row.mode, row.subject_id]),
+      [[PULLER.id, TENANT, mode, result.continuationId]])
+    if (escalate) {
+      assert.deepEqual([result.endedOutcome, result.holdsResolved, result.holdsEscalated], [body.outcome, 0, 1])
+      const history = dataOf(await detail(st, id))
+      assert.equal(history.continuation.endedOutcome, body.outcome)
+      assert.equal(history.continuation.endedBy, PULLER.id)
+      assert.equal(history.continuation.endedNote, body.note)
+      assert.equal(history.continuation.evidenceSnapshot.pairs.length, 4)
+      assert.deepEqual(history.holds, [{
+        id: pending.id, kind: 'relationship_reconfirm', status: 'open', confirmable: false,
+        runbookOnly: true, fingerprint: pending.fingerprint,
+      }])
+      assert.equal(dataOf(await listHolds(st)).refresh.status, 'pending_confirmation')
+    }
+  }
+  return { post, afterRead, retryOnce, audit, db, entries, generation, mode }
+}
+
+function expectRelationshipRefusal(response, status, code) {
+  assert.equal(response.statusCode, status)
+  assert.equal(errorOf(response).code, code)
+  assert.equal(response.body.data, undefined)
+  assertNoSentinel(response.body, 'relationship refusal')
+  assert.doesNotMatch(JSON.stringify(response.body), /reused-number|replacement-sheet|holdFingerprint|readReceipt|continuationId|candidateId/)
+}
+
+for (const action of ['confirm', 'reconfirm', 'end']) {
+  for (const [change, invalidate, status = 409, code = 'STOCK_PREP_REFRESH_DECISION_STALE'] of [
+    ['archived', row => { row.status = 'archived' }],
+    ['replaced on the same sheet', row => { row.id = 'reused-number-and-sheet' }],
+    ['different sheet', row => { row.sheet_id = 'replacement-sheet' }],
+    ['missing lock', (_row, target) => { target.getActiveRegistrationIdWithin = undefined }, 501, CODES.STORE_UNAVAILABLE],
+    ['lookup failure', (_row, target) => {
+      target.getActiveRegistrationIdWithin = async () => { throw new Error(SENTINEL) }
+    }, 503, CODES.STORE_FAILED],
+  ]) {
+    test(`RT-REL-REGISTRATION ${action} refuses ${change} during POST and accepts one explicit retry`, async () => {
+      const st = mount()
+      try {
+        const { afterRead, post, retryOnce } = await relationshipPostFixture(st, action)
+        const row = st.h.registryRows()[0]
+        const original = { ...row }
+        const target = st.h.projectTargetStore
+        const lock = target.getActiveRegistrationIdWithin
+        let changed
+        afterRead(() => {
+          invalidate(row, target)
+          changed = { ...row }
+        })
+        const response = await post()
+        assert.deepEqual(st.h.registryRows()[0], changed)
+        expectRelationshipRefusal(response, status, code)
+        Object.assign(row, original)
+        target.getActiveRegistrationIdWithin = lock
+        await retryOnce()
+      } finally { st.restore() }
+    })
+  }
+}
+
+for (const action of ['confirm', 'reconfirm', 'end', 'escalate_special_repair']) {
+  for (const stage of ['read', 'audit append']) {
+    test(`RT-REL-ACCESS ${action} refuses a changed caller during ${stage} and accepts one explicit retry`, async () => {
+      for (const [change, code, status = 403] of [
+        ['revoked', 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED'],
+        ['tenant', 'OPERATOR_SCOPE_TENANT_MISMATCH'],
+        ['principal', 'OPERATOR_SCOPE_PRINCIPAL_UNKNOWN'],
+        ['tier', 'OPERATOR_SCOPE_TIER_REQUIRED'],
+        ['directory', 'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE', 503],
+      ]) {
+        const st = mount()
+        try {
+          const { afterRead, post, retryOnce, audit, db, entries, generation, mode } = await relationshipPostFixture(st, action)
+          const user = { ...PULLER }
+          const directory = st.h.services.tenantPrincipalDirectory
+          const verify = directory.verifyTenantMembership
+          const append = audit.appendWithin
+          let changed = false
+          const invalidate = () => {
+            changed = true
+            if (change === 'revoked') directory.verifyTenantMembership = async () => ({ member: false })
+            if (change === 'tenant') user.tenantId = OTHER_TENANT
+            if (change === 'principal') user.id = 'u_rd_other'
+            if (change === 'tier') user.permissions = OPERATOR.permissions
+            if (change === 'directory') directory.verifyTenantMembership = async () => { throw new Error(SENTINEL) }
+          }
+          if (stage === 'read') afterRead(invalidate)
+          else audit.appendWithin = async (trx, entry) => {
+            assert.equal(trx, db.lastTransactionHandle)
+            const result = await append(trx, entry)
+            assert.equal(entries()[0].mode, mode)
+            assert.equal(st.lockRow().generation, generation + 1)
+            invalidate()
+            return result
+          }
+          const response = await post(user)
+          assert.equal(changed, true, change)
+          expectRelationshipRefusal(response, status, code)
+          assert.equal(stateRowTaken(st), stage === 'audit append', change)
+          if (stage === 'audit append') assert.equal(db.log.at(-1)[0], 'rollback')
+          audit.appendWithin = append
+          directory.verifyTenantMembership = verify
+          await retryOnce()
+        } finally { st.restore() }
+      }
+    })
+  }
+}
+
+async function keepAccessFixture(st) {
+  const { hold } = await refreshKit.candidateHoldFixture()
+  await st.env.seedHolds(st.scope, [hold, refreshKit.disjointCandidateHold(hold)])
+  const [old, target] = dataOf(await listHolds(st, { pairLimit: 3 })).page.holds
+  const { audit, db, entries } = transactionalAudit(st)
+  dataOf(await keep(st, old.id, {}, { user: TENANT_ADMIN }))
+  const prior = entries()
+  assert.deepEqual(prior.map(row => row.subject_id), [old.id])
+  db.log.length = 0
+  return { audit, db, entries, prior, target }
+}
+
+async function keepPostFixture(st) {
+  const { db, entries, prior, target } = await keepAccessFixture(st)
+  const before = decisionSnapshot(st)
+  const post = (user = PULLER) => keep(st, target.id, { holdFingerprint: target.fingerprint }, { user })
+  const afterRead = invalidate => afterDecisionRead(st, 'hold', target.id, invalidate)
+  async function retryOnce() {
+    assert.equal(decisionSnapshot(st), before)
+    assert.deepEqual(entries(), prior)
+    assert.deepEqual(dataOf(await post()), { kept: true, holdId: target.id })
+    assert.equal(decisionSnapshot(st), before)
+    assert.deepEqual(entries().slice(0, 1), prior)
+    assert.deepEqual(entries().slice(1).map(row => [row.actor, row.mode, row.subject_id]),
+      [[PULLER.id, REFRESH_DECISION_AUDIT.modes.kept, target.id]])
+  }
+  return { db, post, afterRead, retryOnce }
+}
+
+// The governance consult has its own REPEATABLE READ transaction. Arm the failure only
+// after the POST has read its receipt/relationship/hold, then inspect the write transaction.
+for (const action of ['confirm', 'reconfirm', 'end', 'escalate_special_repair', 'keep']) {
+  for (const missing of [false, true]) {
+    test(`RT-DECISION-ISOLATION ${action} refuses ${missing ? 'missing' : 'failed'} isolation and retries with READ COMMITTED before locking`, async () => {
+      const st = mount()
+      try {
+        const { db, post, afterRead, retryOnce } = action === 'keep'
+          ? await keepPostFixture(st)
+          : await relationshipPostFixture(st, action)
+        const denied = await post(OPERATOR)
+        assert.equal(denied.statusCode, 403)
+        assert.equal(errorOf(denied).code, 'FORBIDDEN')
+        assert.equal(db.log.length, 0)
+        // Wrap the underlying kit method, not the proxy that queues each transaction.
+        const transaction = Object.getOwnPropertyDescriptor(db, 'transaction').value
+        afterRead(() => {
+          if (missing) {
+            db.transaction = fn => transaction(trx => {
+              trx.setTransactionIsolationLevel = undefined
+              return fn(trx)
+            })
+          } else db.faults.setTransactionIsolationLevel = refreshKit.sqlError('25001', SENTINEL)
+        })
+        const response = await post()
+        expectRelationshipRefusal(response, missing ? 501 : 503, missing ? CODES.STORE_UNAVAILABLE : CODES.STORE_FAILED)
+        if (!missing) assert.equal(errorOf(response).details.operation, 'decision_isolation')
+        const isolation = ['trx.setTransactionIsolationLevel', { level: 'read committed' }]
+        const begin = db.log.findLastIndex(([method]) => method === 'transaction')
+        assert.ok(begin >= 0)
+        assert.deepEqual(db.log.slice(begin + 1), [...(missing ? [] : [isolation]), ['rollback', {}]])
+        assert.equal(stateRowTaken(st), false)
+
+        db.transaction = transaction
+        db.log.length = 0
+        await retryOnce()
+        const lock = db.log.findIndex(([method, args]) => method === 'trx.selectOneForUpdate' && args.table === REFRESH_STORE_TABLES.state)
+        assert.ok(lock >= 3)
+        assert.deepEqual(db.log.slice(lock - 3, lock), [
+          ['transaction', {}], isolation, ['trx.setLocalLockTimeout', { ms: PROJECT_WRITE_ROW_LOCK_WAIT_MS }],
+        ])
+      } finally { st.restore() }
+    })
+  }
+}
+
+for (const stage of ['hold read', 'audit append']) {
+  test(`RT-K6 access changes during the ${stage} cannot mark a hold as kept or disturb a previous keep`, async () => {
+    for (const [change, code, status = 403] of [
+      ['revoked', 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED'],
+      ['tenant', 'OPERATOR_SCOPE_TENANT_MISMATCH'],
+      ['tier', 'OPERATOR_SCOPE_TIER_REQUIRED'],
+      ['late principal', 'OPERATOR_SCOPE_PRINCIPAL_UNKNOWN'],
+      ['directory', 'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE', 503],
+    ]) {
+      const st = mount()
+      try {
+        const { audit, db, entries, prior, target } = await keepAccessFixture(st)
+        const before = decisionSnapshot(st)
+        const user = { ...PULLER }
+        const directory = st.h.services.tenantPrincipalDirectory
+        const verify = directory.verifyTenantMembership
+        let changed = false
+        const invalidate = () => {
+          changed = true
+          if (change === 'revoked') directory.verifyTenantMembership = async () => ({ member: false })
+          if (change === 'tenant') user.tenantId = OTHER_TENANT
+          if (change === 'tier') user.permissions = OPERATOR.permissions
+          if (change === 'late principal') directory.verifyTenantMembership = async input => {
+            const verdict = await verify(input)
+            user.id = 'u_rd_other'
+            return verdict
+          }
+          if (change === 'directory') directory.verifyTenantMembership = async () => { throw new Error(SENTINEL) }
+        }
+        const append = audit.appendWithin
+        if (stage === 'hold read') afterDecisionRead(st, 'hold', target.id, invalidate)
+        else audit.appendWithin = async (trx, entry) => {
+          assert.equal(trx, db.lastTransactionHandle)
+          const result = await append(trx, entry)
+          assert.equal(entries()[1].subject_id, target.id)
+          invalidate()
+          return result
+        }
+        const body = { holdFingerprint: target.fingerprint }
+        const response = await keep(st, target.id, body, { user })
+        assert.equal(response.statusCode, status, change)
+        assert.equal(changed, true, change)
+        assert.equal(errorOf(response).code, code)
+        assert.equal(response.body.data, undefined)
+        assertNoSentinel(response.body, change)
+        assert.doesNotMatch(JSON.stringify(response.body), /holdFingerprint|readReceipt|previouslyKept|holdId/)
+        assert.ok(!JSON.stringify(response.body).includes(target.id))
+        assert.equal(stateRowTaken(st), stage === 'audit append', change)
+        if (stage === 'audit append') assert.equal(db.log.at(-1)[0], 'rollback')
+        assert.deepEqual(entries(), prior)
+        assert.equal(decisionSnapshot(st), before)
+
+        audit.appendWithin = append
+        directory.verifyTenantMembership = verify
+        assert.deepEqual(dataOf(await keep(st, target.id, body)), { kept: true, holdId: target.id })
+        assert.equal(decisionSnapshot(st), before)
+        assert.deepEqual(entries().slice(0, 1), prior)
+        assert.deepEqual(entries().slice(1).map(row => [row.actor, row.tenant_id, row.mode, row.subject_id]),
+          [[PULLER.id, TENANT, REFRESH_DECISION_AUDIT.modes.kept, target.id]])
+      } finally { st.restore() }
+    }
+  })
+}
+
+for (const reason of ['hold_not_open', 'hold_fingerprint']) {
+  test(`RT-K7 keep rechecks ${reason} under the state lock even without a client fingerprint`, async () => {
+    const st = mount()
+    try {
+      const { row, hold, fixture } = await seedCandidate(st)
+      let moved
+      afterDecisionRead(st, 'hold', row.id, async () => {
+        if (reason === 'hold_not_open') {
+          await st.env.seedConfirmedContinuation(st.scope, hold, { sourceIdentity: fixture.sourceIdentity })
+          assert.equal(st.holds().find(entry => entry.id === row.id).status, 'resolved')
+        } else {
+          // Reconciliation normally issues a new id. Isolate the same-id fingerprint check here.
+          await st.env.db.updateRow(REFRESH_STORE_TABLES.hold, { fingerprint: 'e'.repeat(64) }, { id: row.id })
+        }
+        moved = decisionSnapshot(st)
+        st.env.db.log.length = 0
+      })
+      const response = await keep(st, row.id)
+      assert.equal(response.statusCode, 409)
+      assert.equal(errorOf(response).code, CODES.CONFIRM_STALE)
+      assert.equal(errorOf(response).details.reason, reason)
+      assert.equal(stateRowTaken(st), true)
+      assert.equal(decisionSnapshot(st), moved)
+      assert.deepEqual(st.audits(), [])
+    } finally { st.restore() }
+  })
+}
+
+test('RT-DS1 on-demand counts include only the active sheet, never private pages, receipts or a decision', async () => {
+  const st = mount()
+  try {
+    const { hold } = await refreshKit.candidateHoldFixture()
+    await st.env.seedHolds(st.scope, [hold, refreshKit.disjointCandidateHold(hold)])
+    const [first, second] = st.holds()
+    const audit = st.h.services.stockPreparationAuditStore
+    const calls = []
+    audit.countKeptOpenHolds = async input => {
+      calls.push(input)
+      return new Set(st.audits().filter(row => row.mode === REFRESH_DECISION_AUDIT.modes.kept
+        && row.tenantId === input.tenantId && input.holdIds.includes(row.subjectId)).map(row => row.subjectId)).size
+    }
+    const initial = JSON.stringify([st.holds(), st.state()])
+    assert.deepEqual(dataOf(await deferredSummary(st)), { openCount: 2, deferredCount: 0 })
+    for (let i = 0; i < 2; i++) dataOf(await keep(st, second.id, { holdFingerprint: second.fingerprint }))
+    const response = await deferredSummary(st, { user: TENANT_ADMIN, query: { tenantId: TENANT } })
+    assert.equal(response.headers['Cache-Control'], 'private, no-store')
+    assert.deepEqual(response.body, { ok: true, data: { openCount: 2, deferredCount: 1 } })
+    assert.equal(calls.length, 2)
+    for (const input of calls) assert.deepEqual({ ...input, holdIds: [...input.holdIds].sort() },
+      { ...st.scope, holdIds: [first.id, second.id].sort() })
+    const reads = st.audits().filter(row => row.mode === 'refresh_deferred_summary_read')
+    assert.equal(reads.length, 2)
+    assert.deepEqual(reads[1].detail, { operation: 'refresh_deferred_summary_read', tenantClaimVerified: false })
+    assert.equal(reads[1].action, 'project_board_read')
+    assert.equal(reads[1].actor, TENANT_ADMIN.id)
+    assert.equal(st.audits().length, 4)
+    assert.equal(JSON.stringify([st.holds(), st.state()]), initial)
+    assert.deepEqual(st.receipts(), [])
+  } finally { st.restore() }
+})
+
+test('RT-DS2 counts reject non-pullers, steered tenants, client scope, private page options and archived registrations', async () => {
+  const st = mount()
+  try {
+    let calls = 0
+    st.h.services.stockPreparationAuditStore.countKeptOpenHolds = async () => { calls++; return 0 }
+    for (const user of [READER, LEGACY_READER, OPERATOR, TENANTLESS_ADMIN]) {
+      assert.equal((await deferredSummary(st, { user })).statusCode, 403)
+    }
+    for (const query of [{ sheetId: st.sheetId }, { workspaceId: 'never' }, { projectNo: PROJECT },
+      { holdIds: ['untrusted'] }, { cursor: 'x' }, { receipt: '1'.repeat(32) }, { history: true }]) {
+      assert.equal((await deferredSummary(st, { query })).statusCode, 400)
+    }
+    for (const options of [{ authenticatedTenantId: OTHER_TENANT }, { query: { tenantId: OTHER_TENANT } }]) {
+      assert.equal((await deferredSummary(st, options)).statusCode, 403)
+    }
+    st.h.registryRows()[0].status = 'archived'
+    assert.equal((await deferredSummary(st)).statusCode, 409)
+    assert.equal(calls, 0)
+    assert.deepEqual(st.audits(), [])
+    assert.deepEqual(st.receipts(), [])
+  } finally { st.restore() }
+})
+
+test('RT-DS3 unknown history is never zero, rejected audit never serves counts, and no failures disclose values', async () => {
+  const st = mount()
+  try {
+    const audit = st.h.services.stockPreparationAuditStore
+    assert.equal((await deferredSummary(st)).statusCode, 501)
+    audit.countKeptOpenHolds = async () => 0
+    assert.deepEqual(dataOf(await deferredSummary(st)), { openCount: 0, deferredCount: 0 })
+    await seedCandidate(st)
+    for (const fn of [async () => { throw new Error(SENTINEL) }, ...[null, 2, -1, 0.5, '1', { data: SENTINEL }].map(v => async () => v)]) {
+      audit.countKeptOpenHolds = fn
+      const response = await deferredSummary(st)
+      assert.equal(response.statusCode, 503)
+      assert.equal(response.body.data, undefined)
+      assertNoSentinel(response.body, 'summary')
+    }
+    audit.countKeptOpenHolds = async () => 1
+    audit.append = async () => { throw new Error(SENTINEL) }
+    const response = await deferredSummary(st)
+    assert.equal(response.statusCode, 503)
+    assert.equal(response.body.data, undefined)
+    assertNoSentinel(response.body, 'failed audit')
+    assert.deepEqual(st.receipts(), [])
+  } finally { st.restore() }
+})
+
+test('RT-DS4 same-number recreation, archive and revoked membership while reading withdraw the result', async () => {
+  for (const drift of ['registration', 'archive', 'revoked']) {
+    const st = mount()
+    try {
+      await seedCandidate(st)
+      const row = st.h.registryRows()[0]
+      st.h.services.stockPreparationAuditStore.countKeptOpenHolds = async () => {
+        if (drift === 'registration') row.id += '-new'
+        if (drift === 'archive') row.status = 'archived'
+        if (drift === 'revoked') st.h.services.tenantPrincipalDirectory.verifyTenantMembership = async () => ({ member: false })
+        return 1
+      }
+      const response = await deferredSummary(st)
+      assert.equal(response.statusCode, drift === 'revoked' ? 403 : 409)
+      assert.equal(response.body.data, undefined)
+      assert.deepEqual(st.receipts(), [])
+    } finally { st.restore() }
+  }
+})
+
+test('RT-DS5 registration changes during the second membership check still withdraw the count', async () => {
+  for (const patch of [{ status: 'archived' }, { id: 'replacement' }]) {
+    const st = mount()
+    try {
+      await seedCandidate(st)
+      let reads = 0
+      st.h.services.stockPreparationAuditStore.countKeptOpenHolds = async () => 1
+      st.h.services.tenantPrincipalDirectory.verifyTenantMembership = async () => {
+        if (++reads === 2) Object.assign(st.h.registryRows()[0], patch)
+        return { member: true }
+      }
+      const response = await deferredSummary(st)
+      assert.equal(reads, 2)
+      assert.equal(response.statusCode, 409)
+      assert.equal(response.body.data, undefined)
+      assert.deepEqual(st.receipts(), [])
+    } finally { st.restore() }
+  }
+})
+
+test('RT-DS6 a directory failure cannot inject its own status, code, message or detail into the summary response', async () => {
+  for (const failOn of [1, 2]) {
+    const st = mount()
+    try {
+      let reads = 0
+      st.h.services.stockPreparationAuditStore.countKeptOpenHolds = async () => 0
+      st.h.services.tenantPrincipalDirectory.verifyTenantMembership = async () => {
+        if (++reads === failOn) throw Object.assign(new Error(SENTINEL), { status: 422, code: SENTINEL, details: { hint: SENTINEL } })
+        return { member: true }
+      }
+      const response = await deferredSummary(st)
+      assert.equal(reads, failOn)
+      assert.equal(response.statusCode, 503)
+      assert.equal(response.body.data, undefined)
+      assert.equal(errorOf(response).code, 'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE')
+      assertNoSentinel(response.body, 'membership failure')
+      assert.deepEqual(st.receipts(), [])
+    } finally { st.restore() }
+  }
+})
+
+const filteredHolds = (st, query = {}, options) => listHolds(st, { deferredOnly: 'true', ...query }, options)
+
+test('RT-DF1 filter before paging, never issue a receipt for skipped holds, and retain the project summary', async () => {
+  const st = mount()
+  try {
+    const pairing = require(path.join(LIB, 'stock-preparation-continuation-pairing.cjs'))
+    const inputs = Array.from({ length: 43 }, (_, index) => {
+      const hold = {
+        kind: 'content_change', confirmable: false, notConfirmableReason: 'needs_step5',
+        subject: { keyDigest: String(index).padStart(64, 'a') },
+        detail: { recordId: null, recordVersion: null, key: 'demo_' + index, reason: 'plm_system_refresh', fields: {}, inContinuation: null, humanColumnsPresent: {} },
+      }
+      hold.fingerprint = pairing.holdFingerprint(hold)
+      return hold
+    })
+    await st.env.seedHolds(st.scope, inputs)
+    const all = st.holds().slice().sort((a, b) => Number(new Date(a.opened_at)) - Number(new Date(b.opened_at)) || (a.id < b.id ? -1 : 1))
+    const selected = all.slice(22)
+    const audit = st.h.services.stockPreparationAuditStore
+    const ordinaryReads = harness.observeKeptHoldReads(st.h)
+    audit.listKeptOpenHoldIds = async input => {
+      assert.deepEqual({ ...input, holdIds: [...input.holdIds].sort() }, { ...st.scope, holdIds: all.map(row => row.id).sort() })
+      return selected.map(row => row.id).reverse()
+    }
+    const response = await filteredHolds(st)
+    assert.equal(response.headers['Cache-Control'], 'private, no-store')
+    const first = dataOf(response)
+    assert.equal(first.page.deferredOnly, true)
+    assert.equal(first.page.deferredCount, 21)
+    assert.deepEqual(first.page.holds.map(row => row.id), selected.slice(0, 20).map(row => row.id))
+    assert.ok(first.page.holds.every(row => row.previouslyKept === true))
+    assert.equal(first.page.next, selected[19].id)
+    assert.deepEqual(Object.keys(first.readReceipt.holds).sort(), selected.slice(0, 20).map(row => row.id).sort())
+    const last = dataOf(await filteredHolds(st, { cursor: first.page.next, receipt: first.readReceipt.id }))
+    assert.equal(last.page.next, null)
+    assert.equal(last.page.deferredCount, 21)
+    assert.deepEqual(last.page.holds.map(row => row.id), [selected[20].id])
+    assert.equal(last.readReceipt.id, first.readReceipt.id)
+    assert.deepEqual(Object.keys(last.readReceipt.holds).sort(), selected.map(row => row.id).sort())
+    assert.deepEqual(ordinaryReads, [])
+    assert.deepEqual(st.audits().map(row => [row.mode, row.detail.deferredOnly, row.detail.openHolds, row.detail.count]),
+      [['refresh_hold_read', true, 43, 20], ['refresh_hold_read', true, 43, 1]])
+    assert.equal(JSON.stringify(st.audits()).includes('demo_'), false)
+    const full = dataOf(await listHolds(st))
+    assert.deepEqual(full.refresh, first.refresh)
+    assert.equal(first.holdSetFingerprint, full.holdSetFingerprint)
+    assert.match(first.holdPageIdentity, /^[a-f0-9]{64}$/)
+    assert.equal(first.holdPageIdentity, full.holdPageIdentity)
+    assert.equal(first.holdPageIdentity, last.holdPageIdentity)
+    assert.equal(JSON.stringify(st.audits()).includes(first.holdPageIdentity), false)
+    assert.equal('deferredCount' in full.page || 'deferredOnly' in full.page, false)
+    assert.deepEqual(full.page.holds.map(row => row.id), all.slice(0, 20).map(row => row.id))
+  } finally { st.restore() }
+})
+
+test('RT-DF2 filtered pair reads cover only the requested page and cannot reach a non-deferred or foreign id', async () => {
+  const st = mount()
+  try {
+    const { hold } = await refreshKit.candidateHoldFixture()
+    await st.env.seedHolds(st.scope, [hold, refreshKit.disjointCandidateHold(hold)])
+    const [ordinary, chosen] = st.holds()
+    const audit = st.h.services.stockPreparationAuditStore
+    audit.listKeptOpenHoldIds = async () => []
+    const empty = dataOf(await filteredHolds(st))
+    assert.deepEqual(empty.page.holds, [])
+    assert.equal(empty.page.deferredCount, 0)
+    assert.equal(empty.refresh.status, 'pending_confirmation')
+    assert.equal(empty.readReceipt, null)
+    assert.deepEqual(st.receipts(), [])
+    audit.listKeptOpenHoldIds = async () => [chosen.id]
+    for (const holdId of [ordinary.id, 'foreign_unknown']) {
+      assert.equal((await filteredHolds(st, { holdId })).statusCode, 404)
+      assert.equal((await filteredHolds(st, { cursor: holdId })).statusCode, 400)
+    }
+    assert.deepEqual(st.receipts(), [])
+    const page = dataOf(await filteredHolds(st, { holdId: chosen.id, pairCursor: 1, pairLimit: 3 }))
+    assert.equal(page.page.deferredCount, 1)
+    assert.equal(page.page.holds[0].previouslyKept, true)
+    assert.deepEqual(page.readReceipt.holds, { [chosen.id]: { pageCount: 2, pagesServed: [1], complete: false } })
+    const complete = dataOf(await filteredHolds(st, { holdId: chosen.id, receipt: page.readReceipt.id, pairLimit: 3 }))
+    assert.deepEqual(complete.readReceipt.holds, { [chosen.id]: { pageCount: 2, pagesServed: [0, 1], complete: true } })
+  } finally { st.restore() }
+})
+
+test('RT-DF3 invalid selectors, missing history, bad projections and failed audit never return a fallback page or earn coverage', async () => {
+  const st = mount()
+  try {
+    const { row } = await seedCandidate(st)
+    const audit = st.h.services.stockPreparationAuditStore
+    for (const deferredOnly of ['false', 'TRUE', '', true, 1, ['true'], null]) {
+      assert.equal((await filteredHolds(st, { deferredOnly })).statusCode, 400)
+    }
+    assert.equal((await filteredHolds(st, { cursor: row.id, holdId: row.id })).statusCode, 400)
+    assert.equal((await filteredHolds(st, { pairCursor: 0 })).statusCode, 400)
+    for (const tenantId of [[TENANT, OTHER_TENANT], [TENANT], {}, '', null]) {
+      assert.equal((await filteredHolds(st, { tenantId })).statusCode, 400)
+      assert.equal((await deferredSummary(st, { query: { tenantId } })).statusCode, 400)
+    }
+    for (const query of [{ receipt: ['a'.repeat(32)] }, { limit: ['1'] }, { holdPageIdentity: 'bad' }]) {
+      assert.equal((await filteredHolds(st, query)).statusCode, 400)
+    }
+    assert.equal((await listHolds(st, { holdPageIdentity: 'a'.repeat(64) })).statusCode, 400)
+    for (const user of [READER, OPERATOR, TENANTLESS_ADMIN]) {
+      assert.equal((await filteredHolds(st, {}, { user })).statusCode, 403)
+    }
+    assert.equal((await filteredHolds(st, { tenantId: OTHER_TENANT })).statusCode, 403)
+    assert.equal((await filteredHolds(st)).statusCode, 501)
+    for (const result of [null, {}, [SENTINEL], [row.id, row.id], [null], new Error(SENTINEL)]) {
+      audit.listKeptOpenHoldIds = async () => {
+        if (result instanceof Error) throw result
+        return result
+      }
+      const response = await filteredHolds(st)
+      assert.equal(response.statusCode, 503)
+      assert.equal(response.body.data, undefined)
+      assertNoSentinel(response.body, 'kept ids')
+    }
+    audit.listKeptOpenHoldIds = async () => [row.id]
+    audit.append = async () => { throw Object.assign(new Error(SENTINEL), { status: 422, code: 'INVALID' }) }
+    const refused = await filteredHolds(st)
+    assert.equal(refused.statusCode, 503)
+    assertNoSentinel(refused.body, 'audit')
+    assert.deepEqual(st.receipts(), [])
+    assert.deepEqual(st.audits(), [])
+  } finally { st.restore() }
+})
+
+test('RT-DF4 recheck the actor and active registration after the audit and before extending a receipt', async () => {
+  for (const drift of ['registration', 'archive', 'revoked']) {
+    const st = mount()
+    try {
+      const { row } = await seedCandidate(st)
+      const audit = st.h.services.stockPreparationAuditStore
+      audit.listKeptOpenHoldIds = async () => [row.id]
+      const prior = dataOf(await listHolds(st, { pairLimit: 3 }))
+      const before = JSON.stringify([...st.h.context.storage.entries()])
+      audit.append = async () => {
+        if (drift === 'registration') st.h.registryRows()[0].id += '-replacement'
+        if (drift === 'archive') st.h.registryRows()[0].status = 'archived'
+        if (drift === 'revoked') st.h.services.tenantPrincipalDirectory.verifyTenantMembership = async () => ({ member: false })
+      }
+      const refused = await filteredHolds(st, { holdId: row.id, pairCursor: 1, pairLimit: 3, receipt: prior.readReceipt.id })
+      assert.equal(refused.statusCode, drift === 'revoked' ? 403 : 409)
+      assert.equal(refused.body.data, undefined)
+      assert.equal(JSON.stringify([...st.h.context.storage.entries()]), before)
+    } finally { st.restore() }
+  }
+})
+
+test('RT-DF5 two different page sizes cannot grant complete coverage while skipping a comparison', async () => {
+  const st = mount()
+  try {
+    const { hold, row } = await seedCandidate(st)
+    st.h.services.stockPreparationAuditStore.listKeptOpenHoldIds = async () => [row.id]
+    // Four pairs. Page 0 of size 2 plus page 1 of size 3 never served pair 3.
+    const first = dataOf(await listHolds(st, { holdId: row.id, pairLimit: 2 }))
+    const receipt = first.readReceipt.id
+    const second = dataOf(await filteredHolds(st, { holdId: row.id, pairLimit: 3, pairCursor: 1, receipt }))
+    assert.equal(first.page.holds[0].candidates[0].pairs.length, 2)
+    assert.equal(second.page.holds[0].candidates[0].pairs.length, 1)
+    const body = {
+      holdId: row.id, holdFingerprint: hold.fingerprint, comparisonFingerprint: hold.comparisonFingerprint,
+      evidenceFingerprint: hold.evidenceFingerprint, candidateId: hold.pairingFingerprint, readReceipt: receipt,
+      basis: { kind: 'puller_confirmed_same_demand' }, acknowledge: { historyUnknown: true },
+    }
+    const incomplete = await confirm(st, body)
+    assert.equal(incomplete.statusCode, 409)
+    assert.equal(errorOf(incomplete).code, CODES.READ_RECEIPT_INCOMPLETE)
+    assert.deepEqual(second.readReceipt.holds[row.id], { pageCount: 2, pagesServed: [1], complete: false })
+    assert.equal(st.continuations().length, 0)
+    const complete = dataOf(await listHolds(st, { holdId: row.id, pairLimit: 3, receipt }))
+    assert.equal(complete.readReceipt.holds[row.id].complete, true)
+    assert.equal((await confirm(st, body)).statusCode, 201)
+  } finally { st.restore() }
+})
+
+test('RT-DF6 a non-existent comparison page of a single-page hold never serves page zero or creates a receipt', async () => {
+  const st = mount()
+  try {
+    const hold = { kind: 'content_change', confirmable: false, notConfirmableReason: 'needs_step5',
+      subject: { keyDigest: '6'.repeat(64) }, detail: { key: 'synthetic', fields: {}, humanColumnsPresent: {} } }
+    hold.fingerprint = require(path.join(LIB, 'stock-preparation-continuation-pairing.cjs')).holdFingerprint(hold)
+    await st.env.seedHolds(st.scope, [hold])
+    const holdId = st.holds()[0].id
+    st.h.services.stockPreparationAuditStore.listKeptOpenHoldIds = async () => [holdId]
+    for (const read of [filteredHolds, listHolds]) {
+      const refused = await read(st, { holdId, pairCursor: 1 })
+      assert.equal(refused.statusCode, 400)
+      assert.equal(errorOf(refused).details.field, 'pairCursor')
+    }
+    assert.deepEqual(st.receipts(), [])
+    assert.deepEqual(st.audits(), [])
+  } finally { st.restore() }
+})
+
+test('RT-DF7 a recreated hold can have the same business fingerprint but cannot extend an earlier filtered read', async () => {
+  const st = mount()
+  try {
+    const { hold, row } = await seedCandidate(st)
+    const prior = dataOf(await listHolds(st))
+    await st.env.seedHolds(st.scope, [])
+    await st.env.seedHolds(st.scope, [hold])
+    const next = st.holds().find(item => item.status === 'open')
+    assert.notEqual(next.id, row.id)
+    const audit = st.h.services.stockPreparationAuditStore
+    audit.listKeptOpenHoldIds = async () => [next.id]
+    const refused = await filteredHolds(st, { holdPageIdentity: prior.holdPageIdentity, receipt: prior.readReceipt.id })
+    assert.equal(refused.statusCode, 409)
+    assert.equal(errorOf(refused).code, 'STOCK_PREP_REFRESH_HOLD_SET_MOVED')
+    assert.equal(st.audits().length, 1)
+    assert.deepEqual(Object.keys(st.h.context.storage.get(READ_RECEIPT_KEY_PREFIX + prior.readReceipt.id).holds), [row.id])
+    const fresh = dataOf(await listHolds(st))
+    assert.equal(fresh.holdSetFingerprint, prior.holdSetFingerprint)
+    assert.notEqual(fresh.holdPageIdentity, prior.holdPageIdentity)
+    const read = dataOf(await filteredHolds(st, { holdPageIdentity: fresh.holdPageIdentity }))
+    assert.deepEqual(read.page.holds.map(item => item.id), [next.id])
+  } finally { st.restore() }
+})
+
+test('RT-K2 only the served page is looked up; a repeated keep follows its id across cursors, pair pages and pullers without changing the receipt or summary', async () => {
+  const st = mount()
+  try {
+    const reads = harness.observeKeptHoldReads(st.h)
+    const { hold } = await refreshKit.candidateHoldFixture()
+    await st.env.seedHolds(st.scope, [hold, refreshKit.disjointCandidateHold(hold)])
+    const before = dataOf(await listHolds(st))
+    const [first, second] = before.page.holds
+    assert.deepEqual(before.page.holds.map(entry => entry.previouslyKept), [false, false])
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual(dataOf(await keep(st, second.id, { holdFingerprint: second.fingerprint })), { kept: true, holdId: second.id })
+    }
+    const page1 = dataOf(await listHolds(st, { limit: 1 }))
+    const page2 = dataOf(await listHolds(st, { limit: 1, cursor: page1.page.next, receipt: page1.readReceipt.id }))
+    assert.deepEqual(page1.page.holds, [first])
+    assert.deepEqual(page2.page.holds, [{ ...second, previouslyKept: true }])
+    assert.deepEqual(page2.refresh, before.refresh)
+    assert.deepEqual(page2.readReceipt.holds, before.readReceipt.holds)
+    const pair = dataOf(await listHolds(st, { holdId: second.id, pairCursor: 1, pairLimit: 3 }, { user: TENANT_ADMIN }))
+    assert.equal(pair.page.holds[0].previouslyKept, true)
+    assert.deepEqual(pair.readReceipt.holds[second.id], { pageCount: 2, pagesServed: [1], complete: false })
+    assert.deepEqual(reads, [[first.id, second.id], [first.id], [second.id], [second.id]].map(holdIds => ({ tenantId: TENANT, holdIds })))
+    assert.equal(st.audits().filter(entry => entry.mode === REFRESH_DECISION_AUDIT.modes.kept).length, 2)
+    assert.equal(JSON.stringify(st.audits()).includes('previouslyKept'), false)
+  } finally { st.restore() }
+})
+
+test('RT-K3 reconciliation keeps the marker only while the same open row survives; moved evidence and the original fingerprint returning both start fresh', async () => {
+  const st = mount()
+  try {
+    const reads = harness.observeKeptHoldReads(st.h)
+    const { hold, row } = await seedCandidate(st)
+    dataOf(await keep(st, row.id, { holdFingerprint: hold.fingerprint }))
+    await st.env.seedHolds(st.scope, [hold])
+    const unchanged = dataOf(await listHolds(st)).page.holds[0]
+    assert.equal(unchanged.id, row.id)
+    assert.equal(unchanged.previouslyKept, true)
+
+    const changed = { ...hold, evidenceFingerprint: 'f'.repeat(64) }
+    changed.fingerprint = require(path.join(LIB, 'stock-preparation-continuation-pairing.cjs')).holdFingerprint(changed)
+    assert.notEqual(changed.fingerprint, hold.fingerprint)
+    const seen = new Set([row.id])
+    for (const candidate of [changed, hold]) {
+      await st.env.seedHolds(st.scope, [candidate])
+      const page = dataOf(await listHolds(st))
+      assert.equal(page.page.holds.length, 1)
+      const current = page.page.holds[0]
+      assert.equal(current.fingerprint, candidate.fingerprint)
+      assert.equal(seen.has(current.id), false)
+      assert.equal(current.previouslyKept, false)
+      seen.add(current.id)
+    }
+    assert.equal((await listHolds(st, { holdId: row.id })).statusCode, 404)
+    assert.deepEqual(reads, [...seen].map(id => ({ tenantId: TENANT, holdIds: [id] })))
+  } finally { st.restore() }
+})
+
+test('RT-K4 unavailable, malformed or out-of-page history stays unknown without leaking diagnostics; a failed mandatory read audit still refuses the page', async () => {
+  const st = mount()
+  try {
+    const { row } = await seedCandidate(st)
+    dataOf(await keep(st, row.id))
+    const audit = st.h.services.stockPreparationAuditStore
+    for (const lookup of [undefined, async () => ({ ids: [row.id] }), async () => [row.id, SENTINEL], async () => { throw new Error(SENTINEL) }]) {
+      audit.listKeptHoldIds = lookup
+      const page = dataOf(await listHolds(st))
+      assert.equal(page.page.holds[0].id, row.id)
+      assert.equal(page.page.holds[0].previouslyKept, null)
+      assert.equal(page.readReceipt.holds[row.id].complete, true)
+      assertNoSentinel(page, 'history failure')
+    }
+    assertNoSentinel(st.audits(), 'history failure audit')
+    assert.equal(st.audits().filter(entry => entry.mode === REFRESH_DECISION_AUDIT.modes.holdRead).length, 4)
+    const receipts = st.receipts()
+    audit.append = async () => { throw Object.assign(new Error('synthetic read failure'), { status: 503, code: 'AUDIT_STORE_DOWN' }) }
+    const refused = await listHolds(st)
+    assert.equal(refused.statusCode, 503)
+    assert.equal(errorOf(refused).code, 'AUDIT_STORE_DOWN')
+    assertNoSentinel(refused.body, 'refused read')
+    assert.deepEqual(st.receipts(), receipts)
+  } finally { st.restore() }
+})
+
+test('RT-K5 no history lookup before authorization, on empty pages or for another project; refused and failed keeps leave no marker', async () => {
+  const st = mount()
+  try {
+    const reads = harness.observeKeptHoldReads(st.h)
+    assert.deepEqual(dataOf(await listHolds(st)).page.holds, [])
+    const { row, hold } = await seedCandidate(st)
+    for (const options of [{ user: READER }, { user: OPERATOR }, { authenticatedTenantId: OTHER_TENANT }]) {
+      assert.equal((await listHolds(st, { holdId: row.id }, options)).statusCode, 403)
+      assert.equal((await keep(st, row.id, {}, options)).statusCode, 403)
+    }
+    const other = 'PRJ-RD-OTHER'
+    st.h.seedRegistryRow(other)
+    assert.equal((await listHolds(st, { holdId: row.id }, { params: { projectNo: other } })).statusCode, 404)
+    assert.equal((await listHolds(st, { previouslyKept: true })).statusCode, 400)
+    assert.equal((await keep(st, row.id, { previouslyKept: true })).statusCode, 400)
+    assert.equal((await keep(st, row.id, { holdFingerprint: 'moved' })).statusCode, 409)
+    assert.deepEqual(reads, [])
+    const audit = st.h.services.stockPreparationAuditStore
+    const appendWithin = audit.appendWithin
+    audit.appendWithin = async () => { throw Object.assign(new Error('synthetic keep failure'), { status: 503, code: 'AUDIT_STORE_DOWN' }) }
+    const failed = await keep(st, row.id, { holdFingerprint: hold.fingerprint })
+    assert.equal(failed.statusCode, 503)
+    audit.appendWithin = appendWithin
+    assert.equal(dataOf(await listHolds(st)).page.holds[0].previouslyKept, false)
+    assert.deepEqual(reads, [{ tenantId: TENANT, holdIds: [row.id] }])
+    assert.equal(st.audits().some(entry => entry.mode === REFRESH_DECISION_AUDIT.modes.kept), false)
+  } finally { st.restore() }
+})
+
 // ── RT-EV / RT-D: the evidence and the detail ────────────────────────────────────────────────────
+
+test('RT-EV an explicit history link wins regardless of order, and conflicts cannot borrow another relationship', async () => {
+  const scope = { tenantId: TENANT, sheetId: 'synthetic-sheet', projectNo: PROJECT }
+  const link = {
+    ...scope, id: 'relation-new', status: 'active', oldRootRecordId: 'old-root', pairingFingerprint: 'pair',
+    newRootKeyDigest: 'new-position', evidenceSnapshot: { demand: { oldRoot: { componentSourceId: 'matched' } } },
+  }
+  const retired = {
+    ...link, id: 'relation-old', status: 'ended', evidenceSnapshot: { demand: { oldRoot: { componentSourceId: SENTINEL } } },
+  }
+  const subject = { oldRootRecordId: 'old-root', newRootKeyDigest: link.newRootKeyDigest }
+  const hold = { ...scope, id: 'hold-one', kind: 'continuation_candidate', status: 'resolved', subject, pairingFingerprint: 'pair' }
+  const audits = []
+  const read = (override, rows) => readHoldEvidence({
+    scope, actorId: 'synthetic-puller', consult: { ok: true, continuations: rows },
+    store: { async readHold() { return { ...hold, ...override } }, async readContinuation() { throw new Error('unexpected read') } },
+    audit: { async append(input) { audits.push(input) } },
+  }, hold.id)
+  for (const rows of [[retired, link], [link, retired]]) {
+    const exact = await read({ continuationId: link.id }, rows)
+    assert.equal(exact.history.continuationId, link.id)
+    assert.equal(exact.history.observations[0].componentSourceId, 'matched')
+    assert.deepEqual((await read({}, rows)).history, { status: 'history_unknown' })
+  }
+  assert.equal((await read({}, [link])).history.continuationId, link.id)
+  assert.equal((await read({ subject: { continuationId: link.id } }, [retired, link])).history.continuationId, link.id)
+  for (const [override, rows] of [
+    [{ continuationId: 'missing' }, [retired]],
+    [{ continuationId: ' ' }, [retired]],
+    [{ continuationId: link.id, subject: { ...subject, continuationId: retired.id } }, [link, retired]],
+    [{ continuationId: link.id }, [link, { ...link }]],
+    [{ continuationId: link.id, subject: { ...subject, oldRootRecordId: 'another' } }, [link]],
+    [{ subject: { ...subject, newRootKeyDigest: 'another' } }, [retired]],
+    [{ pairingFingerprint: 'different' }, [retired]],
+    [{ subject: { oldRootRecordId: 'old-root' }, pairingFingerprint: null }, [retired]],
+    ...['tenantId', 'sheetId', 'projectNo'].map(key => [{ continuationId: link.id }, [{ ...link, [key]: 'another' }]]),
+  ]) {
+    const reply = await read(override, rows)
+    assert.deepEqual(reply.history, { status: 'history_unknown' })
+    assert.equal(JSON.stringify(reply).includes(SENTINEL), false)
+  }
+  for (const key of ['id', 'tenantId', 'sheetId', 'projectNo']) {
+    await assert.rejects(read({ [key]: 'another' }, [link]), error => error.status === 404)
+  }
+  assert.equal(JSON.stringify(audits).includes(SENTINEL), false)
+  assert.equal(JSON.stringify(audits).includes('matched'), false)
+})
 
 test('RT-EV the evidence behind a hold: the demand facts the computation recorded (old root / new parent, completeness, classification), history_unknown before any relationship; after the confirm the resolved hold\'s evidence names the relationship snapshot; the continuation detail lists header, members and the holds naming it', async () => {
   const st = mount()

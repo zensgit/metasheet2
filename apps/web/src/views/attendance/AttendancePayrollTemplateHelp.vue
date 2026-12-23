@@ -35,8 +35,8 @@ defineProps<{
           <p>
             {{
               tr(
-                'Chinese shows a place name, such as UTC+08:00 · 台北. The saved value is still the IANA id, such as Asia/Taipei. It is stored with the template and shown as the cycle page’s timezone hint. The start and end dates themselves follow the anchor’s calendar day, not a timezone shift of that day.',
-                '中文界面显示地名，例如 UTC+08:00 · 台北。保存的仍是 IANA 标识，例如 Asia/Taipei。它随模板保存，并出现在计薪周期页的时区提示里。起止日期按锚点的日历日计算，不因时区把这一天再挪一天。',
+                'Chinese shows a place name, such as +08:00 · 台北. The saved value is still the IANA id, such as Asia/Taipei. It is stored with the template and shown as the cycle page’s timezone hint. The start and end dates themselves follow the anchor’s calendar day, not a timezone shift of that day.',
+                '中文界面显示地名，例如 +08:00 · 台北。保存的仍是 IANA 标识，例如 Asia/Taipei。它随模板保存，并出现在计薪周期页的时区提示里。起止日期按锚点的日历日计算，不因时区把这一天再挪一天。',
               )
             }}
           </p>

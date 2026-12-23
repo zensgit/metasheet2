@@ -31,8 +31,14 @@ const pgMocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }))
 
+// An unbind reads the holder of the binding on the pool before its transaction, to declare it. That
+// read is answered here with the holder the transaction harness shows, apart from the queued outer reads.
 vi.mock('../../src/db/pg', () => ({
-  query: pgMocks.query,
+  query: (sql: string, params?: unknown[]) => (
+    /^\s*SELECT l\.local_user_id\s+FROM directory_account_links l\s+WHERE l\.directory_account_id = \$1\s+LIMIT 1\s*$/.test(String(sql))
+      ? Promise.resolve({ rows: [{ local_user_id: 'user-1' }] })
+      : pgMocks.query(sql, params)
+  ),
   transaction: pgMocks.transaction,
 }))
 
@@ -59,6 +65,7 @@ import {
   batchUnbindDirectoryAccounts,
   type DirectoryAccountBatchOutcome,
 } from '../../src/directory/directory-sync'
+import { strictLoginUninstalledRows } from '../utils/strict-login-uninstalled-fixture'
 import { DirectoryUserPaginationError } from '../../src/directory/directory-user-pagination'
 import { LoginAliasClaimError } from '../../src/auth/login-alias-service'
 import { LoginNameRuleError } from '../../src/auth/login-name-rule'
@@ -114,7 +121,7 @@ const MEMBER_FACTORIES: Readonly<Record<string, () => Error>> = {
 
 const accountRow = (id: string, overrides: Record<string, unknown> = {}) => ({
   id,
-  integration_id: 'dir-1',
+  integration_id: '00000000-0000-4000-8000-0000000000d1',
   provider: 'dingtalk',
   corp_id: 'dingcorp',
   external_user_id: '0447654442691174',
@@ -128,7 +135,7 @@ const accountRow = (id: string, overrides: Record<string, unknown> = {}) => ({
 })
 
 const summaryRow = (id: string, linked: boolean) => ({
-  integration_id: 'dir-1',
+  integration_id: '00000000-0000-4000-8000-0000000000d1',
   provider: 'dingtalk',
   corp_id: 'dingcorp',
   directory_account_id: id,
@@ -163,6 +170,8 @@ function installTransaction(failInside?: (sql: string, params: unknown[]) => unk
   const client: { query: ClientQuery } = {
     query: async (sql, params = []) => {
       const text = String(sql)
+      const uninstalled = strictLoginUninstalledRows(text)
+      if (uninstalled !== undefined) return { rows: uninstalled }
       const failure = failInside?.(text, params)
       if (failure !== undefined) throw failure
       if (/SELECT org_id\s+FROM directory_integrations/.test(text)) return { rows: [{ org_id: 'default' }] }

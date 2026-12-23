@@ -52,10 +52,10 @@ import { useLocale } from '../composables/useLocale'
 import { TASKS_FMT_EN, TASKS_FMT_ZH } from './labels'
 import { useTasksBadge } from './useTasksBadge'
 
-const props = withDefaults(defineProps<{ label?: string }>(), { label: '' })
+const props = withDefaults(defineProps<{ label?: string, showReminder?: boolean }>(), { label: '' })
 
 const { isZh } = useLocale()
-const { state, count, scope } = useTasksBadge()
+const { state, count, scope, reminderScope } = useTasksBadge(() => !!props.showReminder)
 
 const fmt = computed(() => (isZh.value ? TASKS_FMT_ZH : TASKS_FMT_EN))
 
@@ -75,22 +75,25 @@ const ariaLabel = computed(() => {
   return `${props.label}${count.value ?? 0}`
 })
 
-defineExpose({ state, count, scope })
+defineExpose({ state, count, scope, reminderScope })
 </script>
 
 <style scoped>
+/* Compact and tabular (2026-12-05 top-bar refresh): 16px tall, 11px figures of equal width, so a
+   changing count does not make the entry next to it shift sideways. */
 .tasks-todo-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 5px;
   margin-left: 4px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--el-color-danger);
   color: var(--el-color-white);
-  font-size: 12px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
   font-weight: 600;
 }

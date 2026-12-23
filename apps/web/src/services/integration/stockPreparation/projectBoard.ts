@@ -38,6 +38,8 @@ export interface StockPreparationFillTarget {
 
 /** The frozen board projection. Mirrors STOCK_PREPARATION_PROJECT_BOARD_KEYS server-side. */
 export interface StockPreparationProjectBoard {
+  /** Client capability from the authorized board response header. */
+  assistantEnabled?: boolean
   tenantId: string
   /**
    * Internal MetaSheet handle. Kept in state, never rendered. NULL when this project has rows but no
@@ -151,11 +153,16 @@ const BOARD_BASE = '/api/integration/stock-preparation'
  */
 export async function readStockPreparationProjectBoard(
   scope: IntegrationScope & { projectNo: string },
+  options?: Pick<RequestInit, 'cache' | 'signal'>,
 ): Promise<StockPreparationProjectBoard> {
   const query = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
   const path = `${BOARD_BASE}/projects/${encodeURIComponent(scope.projectNo)}/board${query}`
-  const response = await apiFetch(path)
-  return parseStockPreparationConfirmResponse<StockPreparationProjectBoard>(response)
+  const response = await apiFetch(path, options)
+  const board = await parseStockPreparationConfirmResponse<StockPreparationProjectBoard>(response)
+  if (board && response.headers?.get('X-Stock-Prep-Board-Assistant') === '1') {
+    return { ...board, assistantEnabled: true }
+  }
+  return board
 }
 
 /**

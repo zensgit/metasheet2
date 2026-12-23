@@ -2,11 +2,16 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { createApp, nextTick, ref, type App, type Ref } from 'vue'
 import UserManagementView from '../src/views/UserManagementView.vue'
+import { orgOptionLabelsKey } from '../src/composables/useOrgOptionLabel'
 import { useLocale } from '../src/composables/useLocale'
+import { notifyAuthPrincipalChange, readAuthSessionSignature } from '../src/composables/authPrincipal'
+import { authHeaders, type ApiFetchOptions } from '../src/utils/api'
+import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
 import { describeCreateUserError } from '../src/utils/createUserValidationCopy'
 
+const userBatchUpdatePath = ['/api/admin', 'users/batch/update'].join('/')
 const apiFetchMock = vi.fn()
 const authState = vi.hoisted(() => ({ adminId: 'admin-actor' }))
 const AUTHORIZATION_PENDING_KEY = 'metasheet.adminAuthorizationOperation.pending.v1'
@@ -19,9 +24,15 @@ vi.mock('../src/composables/useAuth', () => ({
   }),
 }))
 
-vi.mock('../src/utils/api', () => ({
+vi.mock('../src/utils/api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/utils/api')>(),
   apiFetch: (...args: unknown[]) => apiFetchMock(...args),
 }))
+
+beforeEach(() => {
+  // The view binds invitation reads and confirmations to the signed-in test administrator.
+  localStorage.setItem('auth_token', 'test-admin-session')
+})
 
 async function flushUi(cycles = 8): Promise<void> {
   for (let index = 0; index < cycles; index += 1) {
@@ -37,6 +48,11 @@ async function waitForCondition(predicate: () => boolean, attempts = 40): Promis
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
   throw new Error('Condition not reached in time')
+}
+
+async function settleRendered(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await nextTick()
 }
 
 function clearAuthorizationRecovery(): void {
@@ -2177,9 +2193,10 @@ describe('UserManagementView', () => {
   })
 
   describe('W1-6: create-form org selector (owner ruling 2026-10-10)', () => {
-    function mountWith(options: ApiImplementationOptions): void {
+    function mountWith(options: ApiImplementationOptions, labels?: Ref<ReadonlyMap<string, string>>): void {
       apiFetchMock.mockImplementation(createApiImplementation(callLog, createApiState(), options))
       app = createApp(UserManagementView)
+      if (labels) app.provide(orgOptionLabelsKey, labels)
       registerRouterLink(app, true)
       app.mount(container!)
     }
@@ -2303,6 +2320,366 @@ describe('UserManagementView', () => {
         .toBe('当前账号没有可选的组织；不指定组织时不会写入组织归属。')
     })
 
+    describe('attendance options across session switches', () => {
+      const exp = Math.floor(Date.now() / 1000) + 3600
+      function publishOrg(tenantId: string, actor = authState.adminId): void {
+        const token = 'e30.' + btoa(JSON.stringify({ sub: actor, tenantId, exp })) + '.test'
+        localStorage.setItem('auth_token', token)
+        localStorage.setItem('jwt', token)
+        localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({
+          state: 'ready', actor, token, tenantId, exp, epoch: crypto.randomUUID(),
+        }))
+      }
+
+      function signalSwitch(): void {
+        notifyAuthPrincipalChange()
+        window.dispatchEvent(new StorageEvent('storage', { key: EXPLICIT_SESSION_ORG_KEY }))
+      }
+
+      function mountCatalogues(holdAlpha?: Promise<void>, ordinarySession = false): string[] {
+        publishOrg('alpha')
+        if (ordinarySession) {
+          localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+          localStorage.setItem('tenantId', 'alpha')
+        }
+        const base = createApiImplementation(callLog, createApiState(), { sessionOrgs: ['alpha', 'beta'] })
+        const reads: string[] = []
+        apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+          const path = String(input).split('?')[0]
+          if (path !== '/api/attendance/groups' && path !== '/api/attendance/shifts') return base(input, init)
+          const org = authHeaders()['x-tenant-id']
+          const item = org + '-' + path.split('/').pop()
+          reads.push(item)
+          if (org === 'alpha' && holdAlpha) await holdAlpha
+          return createJsonResponse({ ok: true, data: { items: [{ id: item, name: item, orgId: org }] } })
+        })
+        app = createApp(UserManagementView)
+        registerRouterLink(app)
+        app.mount(container!)
+        return reads
+      }
+
+      function field<T extends HTMLElement>(selector: string): T {
+        const element = container!.querySelector<T>(selector)
+        if (!element) throw new Error('Invitation field missing: ' + selector)
+        return element
+      }
+      const group = () => field<HTMLSelectElement>('select[aria-label="考勤组（可选）"]')
+      const shift = () => field<HTMLSelectElement>('select[aria-label="默认班次（可选）"]')
+      const start = () => field<HTMLInputElement>('input[aria-label="默认班次生效日期（可选）"]')
+      const name = () => field<HTMLInputElement>('input[placeholder="姓名"]')
+      const creates = () => apiFetchMock.mock.calls.filter(([url, opts]) => url === '/api/admin/users' && opts?.method === 'POST')
+
+      it('reloads once and clears the old attendance arrangement while preserving unrelated input and explicit membership', async () => {
+        const reads = mountCatalogues()
+        await flushUi(20)
+        name().value = '测试成员'
+        name().dispatchEvent(new Event('input', { bubbles: true }))
+        await setSelectValue(group(), 'alpha-groups')
+        await setSelectValue(shift(), 'alpha-shifts')
+        start().value = '2026-12-10'
+        start().dispatchEvent(new Event('input', { bubbles: true }))
+        await setSelectValue(orgSelect(), 'alpha')
+        findButtonByText(container!, '创建用户').click()
+        await flushUi()
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).not.toBeNull()
+        publishOrg('beta')
+        signalSwitch()
+        window.dispatchEvent(new Event('focus'))
+        await flushUi(20)
+        expect(reads).toEqual(['alpha-groups', 'alpha-shifts', 'beta-groups', 'beta-shifts'])
+        expect(Array.from(group().options, (option) => option.value)).toEqual(['', 'beta-groups'])
+        expect(Array.from(shift().options, (option) => option.value)).toEqual(['', 'beta-shifts'])
+        expect([group().value, shift().value, start().value]).toEqual(['', '', ''])
+        expect(name().value).toBe('测试成员')
+        expect(orgSelect().value).toBe('alpha')
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
+        expect(creates()).toHaveLength(0)
+      })
+
+      it.each(['success', 'failure'])('ignores a late %s from the previous catalogue', async (result) => {
+        let release!: () => void
+        const held = new Promise<void>((resolve, reject) => {
+          release = result === 'success' ? resolve : () => reject(new Error('Old catalogue unavailable'))
+        })
+        mountCatalogues(held)
+        await flushUi()
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        release()
+        await flushUi(20)
+        expect(Array.from(group().options, (option) => option.value)).toEqual(['', 'beta-groups'])
+        expect(Array.from(shift().options, (option) => option.value)).toEqual(['', 'beta-shifts'])
+        expect(orgSelect().value).toBe('')
+        expect(container!.textContent).not.toContain('考勤配置选项暂不可用')
+      })
+
+      it('reloads for a changed ordinary tenant hint under the same token and ignores the earlier read', async () => {
+        let release!: () => void
+        const held = new Promise<void>((resolve) => { release = resolve })
+        const reads = mountCatalogues(held, true)
+        await flushUi()
+        const signature = readAuthSessionSignature()
+        localStorage.setItem('tenantId', 'beta')
+        localStorage.setItem('workspaceId', 'beta')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' }))
+        await flushUi(20)
+        expect(readAuthSessionSignature()).toBe(signature)
+        release()
+        await flushUi(20)
+        expect(reads).toEqual(['alpha-groups', 'alpha-shifts', 'beta-groups', 'beta-shifts'])
+        expect(Array.from(group().options, (option) => option.value)).toEqual(['', 'beta-groups'])
+        const previous = apiFetchMock.getMockImplementation()!
+        apiFetchMock.mockImplementation((url: string, init?: ApiFetchOptions) => {
+          init?.assertSession?.(new Headers(authHeaders()))
+          return previous(url, init)
+        })
+        await setSelectValue(group(), 'beta-groups')
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        await flushUi(20)
+        expect(creates()).toHaveLength(1)
+        expect(container!.textContent).toContain('用户已创建')
+      })
+
+      it('rejects an open creation confirmation even before switch notification, then accepts a fresh choice', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        await setSelectValue(group(), 'alpha-groups')
+        findButtonByText(container!, '创建用户').click()
+        await flushUi()
+        const oldConfirm = field<HTMLButtonElement>('[data-testid="admin-authorization-confirm"]')
+        publishOrg('beta')
+        oldConfirm.click()
+        await flushUi(20)
+        expect(creates()).toHaveLength(0)
+        expect(group().value).toBe('')
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
+        await setSelectValue(group(), 'beta-groups')
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        const body = JSON.parse(creates()[0][1].body)
+        expect(body.attendanceGroupId).toBe('beta-groups')
+        expect(body).not.toHaveProperty('attendanceOrgId')
+      })
+
+      it('requires an explicit choice when the former membership cannot be verified again', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        await setSelectValue(orgSelect(), 'alpha')
+        const previous = apiFetchMock.getMockImplementation()!
+        apiFetchMock.mockImplementation((url: string, init?: RequestInit) =>
+          url === '/api/auth/session-orgs' ? createJsonResponse({}, 503) : previous(url, init))
+        publishOrg('beta')
+        // Discover the switch on the first Create click, before a storage event.
+        findButtonByText(container!, '创建用户').click()
+        await flushUi(20)
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
+        expect(orgSelect().value).toBe('alpha')
+        expect(findButtonByText(container!, '创建用户').disabled).toBe(true)
+        field<HTMLButtonElement>('[data-create-user-org-clear]').click()
+        await flushUi()
+        expect(orgSelect().value).toBe('')
+        expect(findButtonByText(container!, '创建用户').disabled).toBe(false)
+        expect(creates()).toHaveLength(0)
+      })
+
+      it('requires a fresh confirmation after leaving and returning to the same explicit organization', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        await setSelectValue(shift(), 'alpha-shifts')
+        findButtonByText(container!, '创建用户').click()
+        await flushUi()
+        const confirm = field<HTMLButtonElement>('[data-testid="admin-authorization-confirm"]')
+        const original = authHeaders()
+        publishOrg('beta')
+        publishOrg('alpha')
+        expect(authHeaders()).toEqual(original)
+        confirm.click()
+        await flushUi(20)
+        expect(shift().value).toBe('')
+        expect(creates()).toHaveLength(0)
+      })
+
+      it('ignores an already sent create response after the invite moves to a new organization', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        await setSelectValue(group(), 'alpha-groups')
+        let release!: () => void
+        const held = new Promise<void>((resolve) => { release = resolve })
+        const previous = apiFetchMock.getMockImplementation()!
+        apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+          if (url === '/api/admin/users' && init?.method === 'POST') await held
+          return previous(url, init)
+        })
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        expect(creates()).toHaveLength(1)
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        name().value = '新邀请'
+        name().dispatchEvent(new Event('input', { bubbles: true }))
+        release()
+        await flushUi(20)
+        expect(name().value).toBe('新邀请')
+        expect(container!.textContent).not.toContain('用户已创建')
+        expect(creates()).toHaveLength(1)
+      })
+
+      it.each(['create', 'account update'])('releases the previous create without unlocking a pending %s in the new org', async (action) => {
+        mountCatalogues()
+        await flushUi(20)
+        const release: Array<() => void> = []
+        const base = apiFetchMock.getMockImplementation()!
+        apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+          if ((url === '/api/admin/users' && init?.method === 'POST') || (url.endsWith('/status') && init?.method === 'PATCH')) {
+            await new Promise<void>((resolve) => { release.push(resolve) })
+          }
+          return base(url, init)
+        })
+        const createButton = () => findButtonByText(container!, '创建用户')
+        createButton().click()
+        await confirmAdminAuthorization(container!)
+        expect(release).toHaveLength(1)
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        expect(createButton().disabled).toBe(false)
+        expect(container!.textContent).toContain('请在原企业核对邀请结果')
+        if (action === 'create') {
+          createButton().click()
+          await confirmAdminAuthorization(container!)
+        } else {
+          await openListedUser(container!, 'Alpha')
+          findButtonByText(container!, '停用账号').click()
+        }
+        await flushUi()
+        expect(release).toHaveLength(2)
+        release[0]()
+        await flushUi(20)
+        expect(createButton().disabled).toBe(true)
+        createButton().click()
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
+        if (action === 'account update') {
+          publishOrg('alpha')
+          signalSwitch()
+          await flushUi()
+          expect(createButton().disabled).toBe(true)
+        }
+        release[1]()
+        await flushUi(20)
+        expect(createButton().disabled).toBe(false)
+      })
+
+      it('discards a late parsed error from each invite readback after a confirmed create', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        const base = apiFetchMock.getMockImplementation()!
+        const reads: string[] = []
+        let release!: () => void
+        const held = new Promise<void>((resolve) => { release = resolve })
+        apiFetchMock.mockImplementation(async (url: string, init?: ApiFetchOptions) => {
+          const path = url.split('?')[0]
+          if ((init?.method ?? 'GET') === 'GET' && (
+            path === '/api/admin/users' || path === '/api/admin/invites' || path.endsWith('/member-admission')
+          )) {
+            reads.push(path)
+            return { ok: false, status: 401, json: async () => {
+              await held
+              return { ok: false, error: { message: 'former invitation read failed' } }
+            } }
+          }
+          return base(url, init)
+        })
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        await flushUi(20)
+        expect(reads).toEqual(['/api/admin/users', '/api/admin/invites', '/api/admin/users/user-created/member-admission'])
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        release()
+        await flushUi(20)
+        expect(container!.textContent).not.toContain('former invitation read failed')
+        expect(container!.textContent).not.toContain('成员准入信息暂时无法加载')
+      })
+
+      it('keeps the current session when a created member’s three former GETs return 401 before the switch event', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        const actual = await vi.importActual<typeof import('../src/utils/api')>('../src/utils/api')
+        const base = apiFetchMock.getMockImplementation()!
+        const reads: Array<Promise<Response>> = []
+        let release!: () => void
+        const held = new Promise<void>((resolve) => { release = resolve })
+        vi.stubGlobal('fetch', async () => {
+          await held
+          return new Response(JSON.stringify({ error: { message: 'Previous session expired' } }), {
+            status: 401, headers: { 'Content-Type': 'application/json' },
+          })
+        })
+        onTestFinished(() => vi.unstubAllGlobals())
+        apiFetchMock.mockImplementation((url: string, init?: ApiFetchOptions) => {
+          const path = url.split('?')[0]
+          if ((init?.method ?? 'GET') === 'GET' && (
+            path === '/api/admin/users' || path === '/api/admin/invites' || path.endsWith('/member-admission')
+          )) {
+            const read = actual.apiFetch(url, init)
+            reads.push(read)
+            return read
+          }
+          return base(url, init)
+        })
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        await flushUi(20)
+        expect(reads).toHaveLength(3)
+        publishOrg('beta')
+        publishOrg('alpha')
+        const current = readAuthSessionSignature()
+        release()
+        const results = await Promise.allSettled(reads)
+        expect(results.every((result) => result.status === 'rejected')).toBe(true)
+        expect(readAuthSessionSignature()).toBe(current)
+      })
+
+      it('keeps the newly created member selected during the create readback on an existing member deep link', async () => {
+        window.history.replaceState({}, '', '/admin/users?userId=user-1')
+        mountCatalogues()
+        await flushUi(25)
+        expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha')
+        name().value = '新建成员'
+        name().dispatchEvent(new Event('input', { bubbles: true }))
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        await flushUi(25)
+        expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('新建成员')
+      })
+
+      it('drops the former account’s invite choices at sign-out and reloads for the next administrator', async () => {
+        const reads = mountCatalogues()
+        await flushUi(20)
+        await setSelectValue(orgSelect(), 'alpha')
+        await setSelectValue(group(), 'alpha-groups')
+        localStorage.clear()
+        authState.adminId = ''
+        signalSwitch()
+        await flushUi(20)
+        expect(reads).toEqual(['alpha-groups', 'alpha-shifts'])
+        expect(group().options).toHaveLength(1)
+        expect(orgSelect().value).toBe('')
+        authState.adminId = 'second-admin'
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        expect(Array.from(group().options, (option) => option.value)).toEqual(['', 'beta-groups'])
+        expect(orgSelect().value).toBe('')
+        expect(creates()).toHaveLength(0)
+      })
+    })
+
     // W1-6 ⑥ (owner ruling 2026-10-10): show which org a picked attendance group / default shift puts
     // the new user in -- display only, never an implicit attendanceOrgId.
     describe('⑥ the org an attendance group / default shift puts the new user in', () => {
@@ -2402,6 +2779,24 @@ describe('UserManagementView', () => {
         .toBe('所选组织与考勤组/默认班次所属的组织不一致，未创建用户')
       expect(describeCreateUserError({ code: 'ATTENDANCE_ORG_NOT_FOUND' }, 'en')).toContain('not set up in the directory')
     })
+
+    it('uses names for display and submits exactly the chosen membership ID', async () => {
+      const labels = ref(new Map([['org-alpha', 'Synthetic North'], ['org-beta', 'Synthetic South']]))
+      mountWith({ sessionOrgs: ['org-alpha', 'org-beta'], sessionCurrentOrgId: 'org-alpha' }, labels)
+      await flushUi(20)
+
+      const options = () => Array.from(orgSelect().options, option => [option.value, option.text.trim()])
+      const blank = ['', '不指定组织（不写入组织归属）']
+      expect(orgSelect().value).toBe('')
+      expect(options()).toEqual([blank, ['org-alpha', 'Synthetic North'], ['org-beta', 'Synthetic South']])
+      await setSelectValue(orgSelect(), 'org-beta')
+      labels.value = new Map([['org-beta', 'South renamed'], ['unavailable', 'Not an option']])
+      await flushUi(2)
+      expect(options()).toEqual([blank, ['org-alpha', 'org-alpha'], ['org-beta', 'South renamed']])
+      expect(orgSelect().value).toBe('org-beta')
+      expect((await fillRequiredAndSubmit()).attendanceOrgId).toBe('org-beta')
+      expect(callLog).not.toContain('/api/org-profiles/mine')
+    })
   })
 
   it('can auto-focus a user from directory query params', async () => {
@@ -2490,6 +2885,7 @@ describe('UserManagementView', () => {
 
     const searchInput = container!.querySelector('input[type="search"]')
     expect(searchInput).toBeInstanceOf(HTMLInputElement)
+    expect(searchInput?.getAttribute('placeholder')).toBe('搜索邮箱、登录名、手机号、姓名、员工号、部门或用户 ID')
     expect((searchInput as HTMLInputElement).value).toBe('')
   })
 
@@ -2654,6 +3050,326 @@ describe('UserManagementView', () => {
       expect(orgBlock()).toBeNull()
       expect(container!.textContent).not.toContain(NONE_NOTICE)
     })
+  })
+
+  it('keeps the current member session refresh spinning when an older read finishes', async () => {
+    let releaseAlpha: () => void = () => {}
+    let releaseBravo: () => void = () => {}
+    const alphaGate = new Promise<void>((resolve) => {
+      releaseAlpha = resolve
+    })
+    const bravoGate = new Promise<void>((resolve) => {
+      releaseBravo = resolve
+    })
+    let alphaReads = 0
+    let bravoReads = 0
+    let alphaSettled = false
+    const sessionItem = (id: string) => ({
+      id,
+      issuedAt: '2026-04-09T00:00:00.000Z',
+      expiresAt: '2026-04-10T00:00:00.000Z',
+      lastSeenAt: '2026-04-09T01:00:00.000Z',
+    })
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      const sessions = pathname.match(/^\/api\/admin\/users\/([^/]+)\/sessions$/)
+      if (sessions) {
+        const userId = decodeURIComponent(sessions[1] ?? '')
+        if (userId === 'user-1') {
+          alphaReads += 1
+          await alphaGate
+          return {
+            ok: true,
+            status: 200,
+            json: async () => {
+              setTimeout(() => {
+                alphaSettled = true
+              }, 0)
+              return { ok: true, data: { items: [sessionItem('stale-alpha')] } }
+            },
+          }
+        }
+        if (userId === 'user-2') {
+          bravoReads += 1
+          await bravoGate
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, data: { items: [sessionItem('bravo-live')] } }),
+          }
+        }
+      }
+      return base(input, init)
+    })
+
+    function sessionRefreshButton(): HTMLButtonElement {
+      const section = Array.from(container!.querySelectorAll('.user-admin__section')).find((node) => node.querySelector('h3')?.textContent?.trim() === '会话')
+      const button = section?.querySelector('button')
+      if (!(button instanceof HTMLButtonElement)) throw new Error('session refresh missing')
+      return button
+    }
+
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => alphaReads >= 1)
+    await openListedUser(container!, 'Bravo')
+    await waitForCondition(() => (
+      bravoReads >= 1
+      && sessionRefreshButton().textContent?.includes('刷新中...') === true
+    ))
+    releaseAlpha()
+    await waitForCondition(() => alphaSettled)
+    await settleRendered()
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(sessionRefreshButton().textContent).toContain('刷新中...')
+    expect(container!.textContent).not.toContain('stale-alpha')
+
+    releaseBravo()
+    await waitForCondition(() => (
+      container!.textContent?.includes('bravo-live') === true
+      && sessionRefreshButton().textContent?.includes('刷新会话') === true
+    ))
+    await settleRendered()
+    expect(container!.textContent).toContain('bravo-live')
+    expect(container!.textContent).not.toContain('stale-alpha')
+    expect(sessionRefreshButton().textContent).toContain('刷新会话')
+  })
+
+  it('drops the previous member sessions when the next member session read fails', async () => {
+    let bravoSessionSettled = false
+    const sessionItem = (id: string) => ({
+      id,
+      issuedAt: '2026-04-09T00:00:00.000Z',
+      expiresAt: '2026-04-10T00:00:00.000Z',
+      lastSeenAt: '2026-04-09T01:00:00.000Z',
+    })
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      const sessions = pathname.match(/^\/api\/admin\/users\/([^/]+)\/sessions$/)
+      if (sessions) {
+        const userId = decodeURIComponent(sessions[1] ?? '')
+        if (userId === 'user-1') {
+          return { ok: true, status: 200, json: async () => ({ ok: true, data: { items: [sessionItem('alpha-sess-1')] } }) }
+        }
+        if (userId === 'user-2') {
+          return {
+            ok: false,
+            status: 500,
+            json: async () => {
+              setTimeout(() => {
+                bravoSessionSettled = true
+              }, 0)
+              return { ok: false, error: { message: 'sessions failed' } }
+            },
+          }
+        }
+      }
+      return base(input, init)
+    })
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => (container!.textContent || '').includes('alpha-sess-1'))
+    expect(Array.from(container!.querySelectorAll('button')).some((button) => button.textContent?.trim() === '踢下线')).toBe(true)
+
+    await openListedUser(container!, 'Bravo')
+    await waitForCondition(() => (
+      bravoSessionSettled
+      && container!.querySelector('[data-testid="selected-user-heading"]')?.textContent?.includes('Bravo') === true
+    ))
+    await settleRendered()
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(container!.textContent).not.toContain('alpha-sess-1')
+    expect(Array.from(container!.querySelectorAll('button')).some((button) => button.textContent?.trim() === '踢下线')).toBe(false)
+  })
+
+  function lateDingTalkPayload(openId: string, enabled: boolean) {
+    return {
+      provider: 'dingtalk',
+      userId: 'user-1',
+      requireGrant: true,
+      server: {
+        configured: true,
+        available: true,
+        corpId: 'dingcorp',
+        allowedCorpIds: ['dingcorp'],
+        requireGrant: true,
+        autoLinkEmail: false,
+        autoProvision: false,
+        unavailableReason: null,
+      },
+      grant: { exists: true, enabled, grantedBy: 'admin-1', createdAt: '2026-04-09T00:00:00.000Z', updatedAt: '2026-04-10T00:00:00.000Z' },
+      identity: {
+        exists: true,
+        corpId: 'dingcorp',
+        unionId: 'user-1-union',
+        openId,
+        hasUnionId: true,
+        hasOpenId: true,
+        lastLoginAt: null,
+        createdAt: '2026-04-09T00:00:00.000Z',
+        updatedAt: '2026-04-10T00:00:00.000Z',
+      },
+    }
+  }
+
+  it('keeps a late DingTalk grant from the previous member off the member selected now', async () => {
+    let releaseGrant: () => void = () => {}
+    const grantGate = new Promise<void>((resolve) => {
+      releaseGrant = resolve
+    })
+    let grantSettled = false
+    let grantEntered = false
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      if (/^\/api\/admin\/users\/user-1\/dingtalk-grant$/.test(pathname) && (init?.method || 'GET').toUpperCase() === 'PATCH') {
+        grantEntered = true
+        await grantGate
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            setTimeout(() => {
+              grantSettled = true
+            }, 0)
+            return { ok: true, data: lateDingTalkPayload('alpha-grant-openid', false) }
+          },
+        }
+      }
+      return base(input, init)
+    })
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => {
+      const button = Array.from(container!.querySelectorAll('button')).find((item) => item.textContent?.trim() === '关闭钉钉扫码')
+      return button instanceof HTMLButtonElement && !button.disabled
+    })
+    const disableGrant = Array.from(container!.querySelectorAll('button')).find((item) => item.textContent?.trim() === '关闭钉钉扫码')
+    if (!(disableGrant instanceof HTMLButtonElement)) throw new Error('disable DingTalk grant missing')
+    disableGrant.click()
+    await waitForCondition(() => grantEntered)
+    await openListedUser(container!, 'Bravo')
+    await waitForCondition(() => (container!.textContent || '').includes('Open ID：user-2-open'))
+    releaseGrant()
+    await waitForCondition(() => grantSettled)
+    await settleRendered()
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(container!.textContent).toContain('Open ID：user-2-open')
+    expect(container!.textContent).not.toContain('alpha-grant-openid')
+    expect(container!.textContent).toContain('未开通钉钉扫码')
+  })
+
+  it('keeps a late DingTalk read from the previous member off the member selected now', async () => {
+    let releaseRead: () => void = () => {}
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    let readSettled = false
+    let alphaReads = 0
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      if (pathname === '/api/admin/users/user-1/dingtalk-access') {
+        alphaReads += 1
+        await readGate
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            setTimeout(() => {
+              readSettled = true
+            }, 0)
+            return { ok: true, data: lateDingTalkPayload('alpha-late-openid', true) }
+          },
+        }
+      }
+      return base(input, init)
+    })
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => alphaReads >= 1)
+    await openListedUser(container!, 'Bravo')
+    await waitForCondition(() => (container!.textContent || '').includes('Open ID：user-2-open'))
+    releaseRead()
+    await waitForCondition(() => readSettled)
+    await settleRendered()
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(container!.textContent).toContain('Open ID：user-2-open')
+    expect(container!.textContent).not.toContain('alpha-late-openid')
+    expect(container!.textContent).toContain('未开通钉钉扫码')
+  })
+
+  it('keeps a late invite list from the previous member off the member selected now', async () => {
+    let releaseInvites: () => void = () => {}
+    const inviteGate = new Promise<void>((resolve) => {
+      releaseInvites = resolve
+    })
+    let alphaInviteSettled = false
+    let alphaInviteReads = 0
+    const inviteItem = (id: string, email: string) => ({
+      id,
+      email,
+      user_name: email,
+      status: 'pending',
+      product_mode: 'platform',
+      created_at: '2026-04-09T00:00:00.000Z',
+      last_sent_at: '2026-04-09T00:00:00.000Z',
+      invite_token: id,
+    })
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/admin/invites' && url.searchParams.get('userId') === 'user-1') {
+        alphaInviteReads += 1
+        await inviteGate
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            setTimeout(() => {
+              alphaInviteSettled = true
+            }, 0)
+            return { ok: true, data: { items: [inviteItem('invite-alpha', 'alpha-invite@example.com')] } }
+          },
+        }
+      }
+      if (url.pathname === '/api/admin/invites' && url.searchParams.get('userId') === 'user-2') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, data: { items: [inviteItem('invite-bravo', 'bravo-invite@example.com')] } }),
+        }
+      }
+      return base(input, init)
+    })
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => alphaInviteReads >= 1)
+    await openListedUser(container!, 'Bravo')
+    await waitForCondition(() => (container!.textContent || '').includes('bravo-invite@example.com'))
+    releaseInvites()
+    await waitForCondition(() => alphaInviteSettled)
+    await settleRendered()
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(container!.textContent).toContain('bravo-invite@example.com')
+    expect(container!.textContent).not.toContain('alpha-invite@example.com')
   })
 
   describe('slice C: 加入默认组织 for a zero-org user (owner 2026-10-13)', () => {
@@ -2837,6 +3553,29 @@ describe('UserManagementView', () => {
       expect(joinCalls).toEqual([])
     })
 
+    for (const [label, account] of [
+      ['different user', { id: 'acct-1', localUserId: 'user-2' }],
+      ['null user', { id: 'acct-1', localUserId: null }],
+      ['missing user', { id: 'acct-1' }],
+      ['blank account ID', { id: '  ', localUserId: 'user-1' }],
+    ] as const) {
+      it(`requires a receipt for the selected local member: ${label}`, async () => {
+        installJoin(ZERO_ORG_CLEAR, {
+          respond: () => createJsonResponse({ ok: true, data: { account } }),
+        })
+        await mountPage()
+        await waitForCondition(() => joinButton() !== null)
+        const loadsBefore = admissionLoads()
+
+        await confirmJoin()
+
+        expect(joinCalls).toEqual([{ method: 'POST', body: { localUserId: 'user-1' } }])
+        expect(container!.textContent).not.toContain('已加入默认组织')
+        expect(errorStatus()).toBe('本次回执无法确认加入结果；请以「刷新准入状态」后的组织归属为准。')
+        expect(admissionLoads()).toBe(loadsBefore)
+      })
+    }
+
     it('on confirm posts the user id, reloads the admission and shows the default chip', async () => {
       installJoin(ZERO_ORG_CLEAR)
       await mountPage()
@@ -2941,12 +3680,21 @@ describe('UserManagementView', () => {
       expect(container!.querySelector('[data-testid="member-admission-load-failure"]')).toBeNull()
     })
 
-    it('an admission whose userId is not the selected user never offers a join', async () => {
+    it('a member-admission success for another user clears the panel and records a load failure', async () => {
       installJoin(ZERO_ORG_CLEAR, { admissionUserId: 'user-other' })
-      await mountPage()
-      await waitForCondition(() => container!.querySelector('[data-testid="member-admission-org-none"]') !== null)
+      app = createApp(UserManagementView)
+      registerRouterLink(app)
+      app.mount(container!)
+      await flushUi(20)
+      await openListedUser(container!, 'Alpha')
+      await waitForCondition(() => container!.querySelector('[data-testid="member-admission-load-failure"]') !== null)
+      await settleRendered()
 
+      expect(container!.querySelector('[data-testid="member-admission-org-none"]')).toBeNull()
+      expect(container!.querySelector('[data-testid="member-admission-organizations"]')).toBeNull()
       expect(joinButton()).toBeNull()
+      expect(container!.textContent).not.toContain('user-other')
+      expect(container!.querySelector('[data-testid="member-admission-load-failure"]')!.textContent).toContain('成员准入信息暂时无法加载')
     })
 
     it('a confirm clicked after the selection moved (before the page re-rendered) posts nothing and says so', async () => {
@@ -3038,7 +3786,7 @@ describe('UserManagementView', () => {
       [
         'a 2xx without the created account',
         () => createJsonResponse({ ok: true, data: { message: SERVER_TEXT } }),
-        GENERIC_FAILURE,
+        '本次回执无法确认加入结果；请以「刷新准入状态」后的组织归属为准。',
       ],
       [
         'a network failure',
@@ -4386,11 +5134,12 @@ describe('UserManagementView', () => {
         isActive: true,
       }],
     })
-    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('更新完成') === true)
+    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('已更新 1 行、无变化 0 行、失败 0 行') === true)
     expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
     expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
     const status = container!.querySelector('.user-admin__status')?.textContent || ''
-    expect(status).toContain('更新完成：成功 1，失败 0')
+    expect(status).toContain('已更新 1 行、无变化 0 行、失败 0 行')
+    expect(status).not.toContain('更新完成')
     expect(status).not.toContain('批量操作完成')
     expect(userCheckbox('Delta').checked).toBe(true)
   })
@@ -4419,10 +5168,11 @@ describe('UserManagementView', () => {
       isActive: true,
     }])
     expect(items?.some((item) => item.roleId)).toBe(false)
-    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('更新完成') === true)
+    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('已更新 1 行、无变化 0 行、失败 0 行') === true)
     expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
     const departmentStatus = container!.querySelector('.user-admin__status')?.textContent || ''
-    expect(departmentStatus).toContain('更新完成')
+    expect(departmentStatus).toContain('已更新 1 行、无变化 0 行、失败 0 行')
+    expect(departmentStatus).not.toContain('更新完成')
     expect(departmentStatus).not.toContain('批量操作完成')
   })
 
@@ -4686,6 +5436,662 @@ describe('UserManagementView', () => {
     expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
     expect(pageStatus()).toContain('角色目录已变化，本次未写入。请刷新角色后再确认。')
     expect(batchUpdateBodies().some((body) => body.dryRun === false)).toBe(false)
+  })
+
+  function departmentReimportCsv(): string {
+    return repeatedDepartmentCsv(1)
+  }
+
+  function repeatedDepartmentCsv(count: number, department = '新部门'): string {
+    const lines = ['userId,email,name,roleId,department,isActive,roleIds']
+    for (let index = 0; index < count; index += 1) {
+      lines.push(`user-2,bravo@example.com,Bravo,,${department},true,`)
+    }
+    return lines.join('\n')
+  }
+
+  function reimportResult(index: number, ok: boolean, code: string | null, userId = 'user-2'): Record<string, unknown> {
+    return { index, ok, code, userId, email: 'bravo@example.com', roleId: 'crm_admin' }
+  }
+
+  function reimportPayload(
+    phase: 'preview' | 'confirmed',
+    results: Array<Record<string, unknown>>,
+    counts?: { successCount?: number; failureCount?: number; dryRun?: boolean | null },
+  ): unknown {
+    const successCount = counts?.successCount ?? results.filter((row) => row.ok === true).length
+    const failureCount = counts?.failureCount ?? results.filter((row) => row.ok === false).length
+    const data: Record<string, unknown> = { successCount, failureCount, results }
+    if (counts?.dryRun !== null) data.dryRun = counts?.dryRun ?? phase === 'preview'
+    return { ok: true, data }
+  }
+
+  function installQueuedBatchUpdate(payloads: unknown[]): void {
+    const base = createApiImplementation(callLog)
+    let cursor = 0
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      if (pathname === userBatchUpdatePath) {
+        const payload = payloads[Math.min(cursor, Math.max(payloads.length - 1, 0))]
+        cursor += 1
+        return realJsonResponse(payload)
+      }
+      return base(input, init)
+    })
+  }
+
+  async function openReimportDialog(): Promise<void> {
+    if (!container!.querySelector('[data-testid="reimport-dialog"]')) {
+      findButtonByText(container!, '导入更新').click()
+      await flushUi()
+    }
+  }
+
+  async function previewDepartmentReimport(csv = departmentReimportCsv()): Promise<void> {
+    await openReimportDialog()
+    await uploadCsv('reimport-file', csv, 'department-update.csv')
+    const priorRequests = batchUpdateBodies().length
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => batchUpdateBodies().length === priorRequests + 1)
+    expect(batchUpdateBodies().at(-1)?.dryRun).toBe(true)
+    await flushUi()
+  }
+
+  function reimportReceiptText(): string {
+    return container!.querySelector('[data-testid="reimport-receipt"]')?.textContent || ''
+  }
+
+  it('does not invent a zero count for incomplete update previews or confirmations', async () => {
+    const results = [reimportResult(0, true, 'UNCHANGED')]
+    installQueuedBatchUpdate([
+      { ok: true, data: { dryRun: true, successCount: 1, results } },
+      { ok: true, data: { dryRun: false, failureCount: 0, results } },
+    ])
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(reimportReceiptText()).toBe('服务端未提供完整结果统计')
+    expect(reimportAction('确认更新').disabled).toBe(false)
+    reimportAction('确认更新').click()
+    await waitForCondition(() => container!.querySelector('[data-testid="reimport-dialog"]') === null)
+    expect(pageStatus()).toBe('服务端未提供完整结果统计')
+    expect(batchUpdateBodies().map((body) => body.dryRun)).toEqual([true, false])
+  })
+
+  it('reimport row receipt splits preview rows into pending, unchanged, and failed without counting persons', async () => {
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'DRY_RUN', 'user-2'),
+        reimportResult(1, true, 'UNCHANGED', 'user-2'),
+        reimportResult(2, false, 'NOT_FOUND', 'user-2'),
+      ]),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport(repeatedDepartmentCsv(3))
+    const previewBody = batchUpdateBodies().find((body) => body.dryRun === true)
+    expect(Object.keys(previewBody || {}).sort()).toEqual(['dryRun', 'items'])
+    expect(previewBody?.items).toHaveLength(3)
+    expect(reimportReceiptText()).toBe('待更新 1 行、无变化 1 行、失败 1 行')
+    expect(reimportReceiptText()).not.toContain('已更新')
+    const dialog = container!.querySelector('[data-testid="reimport-dialog"]')
+    const receipt = container!.querySelector('[data-testid="reimport-receipt"]')
+    expect(dialog?.contains(receipt ?? null)).toBe(true)
+    expect(receipt?.parentElement).toBe(dialog)
+    expect(container!.querySelectorAll('[data-testid="reimport-receipt"]')).toHaveLength(1)
+    expect(dialog?.textContent).not.toContain('成功 2')
+    expect(pageStatus()).toContain('已生成差异预览，确认后才会写入')
+    expect(pageStatus()).not.toContain('待更新')
+    expect(pageStatus()).not.toContain('批量操作完成')
+    expect(pageStatus()).not.toContain('批量邀请完成')
+    expect(container!.querySelector('[data-testid="batch-import-report"]')).toBeNull()
+  })
+
+  it('reimport row receipt counts a confirmed write per returned row and keeps the last-admin warning', async () => {
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'DRY_RUN', 'user-2'),
+        reimportResult(1, true, 'UNCHANGED', 'user-2'),
+        reimportResult(2, true, 'DRY_RUN', 'user-2'),
+      ]),
+      reimportPayload('confirmed', [
+        reimportResult(0, true, null, 'user-2'),
+        reimportResult(1, true, 'UNCHANGED', 'user-2'),
+        reimportResult(2, false, 'LAST_PLATFORM_ADMIN', 'user-2'),
+      ]),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport(repeatedDepartmentCsv(3))
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => pageStatus().includes('已更新 1 行、无变化 1 行、失败 1 行'))
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="reimport-receipt"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+    expect(pageStatus()).toContain('已更新 1 行、无变化 1 行、失败 1 行')
+    expect(pageStatus()).toContain('不能取消最后一名平台管理员')
+    expect(pageStatus()).not.toContain('待更新')
+    expect(pageStatus()).not.toContain('批量操作完成')
+    expect(pageStatus()).not.toContain('成功 2')
+    expect(container!.querySelector('.user-admin__status')?.classList.contains('user-admin__status--error')).toBe(true)
+    const write = batchUpdateBodies().find((body) => body.dryRun === false)
+    expect(write?.items).toEqual([0, 1, 2].map(() => ({
+      userId: 'user-2',
+      email: 'bravo@example.com',
+      name: 'Bravo',
+      department: '新部门',
+      isActive: true,
+    })))
+  })
+
+  it('reimport row receipt refuses to classify incomplete or disagreeing details', async () => {
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, null),
+      ]),
+      reimportPayload('confirmed', [
+        { index: 0, ok: true, userId: 'user-2', email: 'bravo@example.com' },
+      ]),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(reimportReceiptText()).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(reimportReceiptText()).not.toContain('待更新')
+    expect(reimportReceiptText()).not.toContain('无变化')
+    expect(reimportReceiptText()).not.toContain('已更新')
+    const previewDialog = container!.querySelector('[data-testid="reimport-dialog"]')
+    expect(previewDialog?.contains(container!.querySelector('[data-testid="reimport-receipt"]'))).toBe(true)
+    expect(pageStatus()).toContain('已生成差异预览，确认后才会写入')
+    expect(pageStatus()).not.toContain('处理成功')
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => pageStatus().includes('更新完成：成功 1，失败 0'))
+    expect(pageStatus()).toContain('更新完成：成功 1，失败 0')
+    expect(pageStatus()).not.toContain('批量操作完成')
+    expect(pageStatus()).not.toContain('处理成功')
+    expect(reimportReceiptText()).toBe('')
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
+
+    app?.unmount()
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'UNCHANGED'),
+        reimportResult(1, true, 'UNCHANGED'),
+      ], { successCount: 1, failureCount: 0 }),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(reimportReceiptText()).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(reimportReceiptText()).not.toContain('无变化')
+
+    app?.unmount()
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'DRY_RUN'),
+      ], { dryRun: false }),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(reimportReceiptText()).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(container!.textContent).not.toContain('待更新')
+    expect(container!.textContent).not.toContain('已更新')
+
+    app?.unmount()
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'DRY_RUN'),
+      ]),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport(repeatedDepartmentCsv(2))
+    expect(reimportReceiptText()).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(reimportReceiptText()).not.toContain('待更新')
+    expect(pageStatus()).toContain('已生成差异预览，确认后才会写入')
+    expect(batchUpdateBodies().at(-1)?.items).toHaveLength(2)
+  })
+
+  it('reimport row receipt does not keep a stale invite or reimport result as the next operation', async () => {
+    await mountMembers()
+    findButtonByText(container!, '邀请用户').click()
+    await flushUi()
+    ;(container!.querySelector('[data-testid="batch-import-tab"]') as HTMLButtonElement).click()
+    await flushUi()
+    await uploadCsv('batch-import-file', 'name,email,roleId,department\n林岚,lin-import@example.com,crm_admin,装配\n', 'create.csv')
+    findButtonByText(container!, '确认导入').click()
+    await waitForCondition(() => Boolean(container!.querySelector('[data-testid="batch-create-confirm"]')))
+    ;(container!.querySelector('[data-testid="batch-create-confirm"]') as HTMLButtonElement).click()
+    await waitForCondition(() => pageStatus().includes('批量邀请完成：成功 1，失败 0'))
+    const inviteReport = () => container!.querySelector('[data-testid="batch-import-report"]')?.textContent || ''
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+    expect(inviteReport()).not.toContain('待更新')
+    expect(inviteReport()).not.toContain('已更新')
+
+    await openReimportDialog()
+    const dialog = () => container!.querySelector('[data-testid="reimport-dialog"]')
+    expect(dialog()?.textContent).not.toContain('导入结果')
+    expect(dialog()?.textContent).not.toContain('成功 1，失败 0')
+    expect(container!.querySelector('[data-testid="reimport-receipt"]')).toBeNull()
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'DRY_RUN', 'user-2'),
+        reimportResult(1, true, 'UNCHANGED', 'user-2'),
+      ]),
+      reimportPayload('confirmed', [
+        reimportResult(0, true, null, 'user-2'),
+        reimportResult(1, true, 'UNCHANGED', 'user-2'),
+      ]),
+    ])
+    await uploadCsv('reimport-file', repeatedDepartmentCsv(2), 'department-update.csv')
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => reimportReceiptText() === '待更新 1 行、无变化 1 行、失败 0 行')
+    expect(dialog()?.contains(container!.querySelector('[data-testid="reimport-receipt"]'))).toBe(true)
+    expect(pageStatus()).toContain('已生成差异预览，确认后才会写入')
+    expect(pageStatus()).not.toContain('待更新')
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+    expect(inviteReport()).not.toContain('待更新')
+    expect(inviteReport()).not.toContain('无变化')
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => pageStatus().includes('已更新 1 行、无变化 1 行、失败 0 行'))
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="reimport-receipt"]')).toBeNull()
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+    expect(inviteReport()).not.toContain('已更新')
+    expect(inviteReport()).not.toContain('无变化')
+    expect(pageStatus()).not.toContain('批量邀请完成')
+
+    findButtonByText(container!, '邀请用户').click()
+    await flushUi()
+    ;(container!.querySelector('[data-testid="batch-import-tab"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+    expect(inviteReport()).not.toContain('bravo@example.com')
+    expect(inviteReport()).not.toContain('将更新')
+    expect(pageStatus()).not.toContain('已更新')
+    expect(pageStatus()).not.toContain('更新完成')
+
+    findButtonByText(container!, '导入更新').click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="reimport-receipt"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')?.textContent).not.toContain('已更新')
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')?.textContent).not.toContain('待更新')
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')?.textContent).not.toContain('将更新')
+    expect(pageStatus()).not.toContain('已更新')
+    expect(pageStatus()).not.toContain('更新完成')
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+  })
+
+  it('keeps an export status when reopening reimport after a preview', async () => {
+    await mountMembers()
+    await previewDepartmentReimport()
+    reimportAction('取消').click()
+    await flushUi()
+    findButtonByText(container!, '导出以便修改').click()
+    await flushUi()
+    const exported = pageStatus()
+    expect(exported).toContain('已导出 4 名用户')
+    await openReimportDialog()
+    expect(pageStatus()).toBe(exported)
+  })
+
+  it.each(['cancel', 'replace'] as const)('reports an accepted reimport write after %s before its response', async (action) => {
+    let finish!: () => void
+    let reloads = 0
+    let writing = false
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === userBatchUpdatePath) {
+        const preview = JSON.parse(String(init?.body)).dryRun === true
+        if (!preview) {
+          writing = true
+          await new Promise<void>((resolve) => { finish = resolve })
+        }
+        return realJsonResponse(reimportPayload(preview ? 'preview' : 'confirmed', [
+          reimportResult(0, true, preview ? 'DRY_RUN' : null, 'user-2'),
+        ]))
+      }
+      if (writing && path === '/api/admin/users') reloads += 1
+      return base(input, init)
+    })
+    await mountMembers()
+    await previewDepartmentReimport()
+    reimportAction('确认更新').click()
+    await flushUi()
+    expect(writing).toBe(true)
+    expect(pageStatus()).toBe('正在提交确认更新…')
+    if (action === 'cancel') {
+      reimportAction('取消').click()
+      await flushUi()
+      await reopenReimportAndChoose('标记B')
+    } else {
+      await uploadCsv('reimport-file', markedReimportCsv('标记B'), 'next.csv')
+    }
+    finish()
+    await flushUi(20)
+    expect(reloads).toBe(1)
+    expect(pageStatus()).toContain('上一份文件的确认写入')
+    expect(pageStatus()).toContain('已更新 1 行')
+    expect(pageStatus()).not.toContain('确认后才会写入')
+    expect(reimportDialog().textContent).toContain('标记B')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).not.toContain('已更新')
+  })
+
+  it.each(['cancel', 'replace'] as const)('reports a failed earlier confirmed write after %s', async (action) => {
+    let fail!: () => void
+    let writing = false
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === userBatchUpdatePath) {
+        const preview = JSON.parse(String(init?.body)).dryRun === true
+        if (!preview) {
+          writing = true
+          await new Promise<void>((resolve) => { fail = resolve })
+          throw new Error('synthetic network failure')
+        }
+        return realJsonResponse(reimportPayload('preview', [reimportResult(0, true, 'DRY_RUN', 'user-2')]))
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    await previewDepartmentReimport()
+    reimportAction('确认更新').click()
+    await flushUi()
+    expect(writing).toBe(true)
+    expect(pageStatus()).toBe('正在提交确认更新…')
+    if (action === 'cancel') {
+      reimportAction('取消').click()
+      await flushUi()
+    } else {
+      await uploadCsv('reimport-file', markedReimportCsv('标记B'), 'next.csv')
+    }
+    fail()
+    await flushUi(20)
+    expect(pageStatus()).toBe('上一份文件的确认写入失败：synthetic network failure')
+    expect(container!.querySelector('.user-admin__status--error')).not.toBeNull()
+    if (action === 'cancel') {
+      expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
+      await openReimportDialog()
+      expect(pageStatus()).toContain('上一份文件的确认写入失败')
+    } else {
+      expect(reimportDialog().textContent).toContain('标记B')
+      expect(reimportAction('确认更新').disabled).toBe(true)
+    }
+    expect(reimportReceiptText()).not.toContain('synthetic network failure')
+  })
+
+  it('keeps a member status when a later reimport dismissal runs', async () => {
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(pageStatus()).toContain('已生成差异预览，确认后才会写入')
+    const bravoButton = Array.from(findUserRow(container!, 'Bravo').querySelectorAll('button'))
+      .find((candidate) => candidate.textContent?.includes('Bravo'))
+    if (!(bravoButton instanceof HTMLButtonElement)) throw new Error('Bravo detail button missing')
+    bravoButton.click()
+    await waitForCondition(() => container!.querySelector('input[placeholder="手机号，可留空"]') !== null)
+    const mobileInput = container!.querySelector('input[placeholder="手机号，可留空"]')
+    if (!(mobileInput instanceof HTMLInputElement)) throw new Error('Profile mobile input missing')
+    mobileInput.value = '13800138000'
+    mobileInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    findButtonByText(container!, '保存资料').click()
+    await waitForCondition(() => pageStatus().includes('用户资料已更新'))
+    findButtonByText(container!, '邀请用户').click()
+    await flushUi()
+    ;(container!.querySelector('[data-testid="batch-import-tab"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(pageStatus()).toContain('用户资料已更新')
+    findButtonByText(container!, '导入更新').click()
+    await flushUi()
+    expect(pageStatus()).toContain('用户资料已更新')
+    expect(pageStatus()).not.toContain('已生成差异预览，确认后才会写入')
+  })
+
+  it('reimport row receipt leaves a non-reimport batch completion unchanged', async () => {
+    installQueuedBatchUpdate([
+      reimportPayload('confirmed', [reimportResult(0, true, null, 'user-1')]),
+    ])
+    await mountMembers()
+    await confirmDepartmentUpdate()
+    await waitForCondition(() => pageStatus().includes('批量操作完成：成功 1，失败 0'))
+    expect(pageStatus()).toContain('批量操作完成：成功 1，失败 0')
+    expect(pageStatus()).not.toContain('已更新')
+    expect(pageStatus()).not.toContain('导入更新失败')
+    expect(container!.querySelector('[data-testid="reimport-receipt"]')).toBeNull()
+    expect(container!.textContent).not.toContain('已更新')
+    expect(container!.textContent).not.toContain('待更新')
+    expect(container!.querySelector('[data-testid="batch-import-report"]')).toBeNull()
+  })
+
+  function markedReimportCsv(marker: string): string {
+    return [
+      'userId,email,name,roleId,department,isActive,roleIds',
+      `user-2,bravo@example.com,Bravo,,${marker},true,`,
+    ].join('\n')
+  }
+
+  function reimportDialog(): HTMLElement {
+    const dialog = container!.querySelector('[data-testid="reimport-dialog"]')
+    if (!(dialog instanceof HTMLElement)) throw new Error('reimport dialog missing')
+    return dialog
+  }
+
+  function reimportAction(label: string): HTMLButtonElement {
+    const button = Array.from(reimportDialog().querySelectorAll('button')).find((candidate) => candidate.textContent?.trim() === label)
+    if (!(button instanceof HTMLButtonElement)) throw new Error(`reimport button missing: ${label}`)
+    return button
+  }
+
+  function heldReimportFile(csv: string, fileName: string): { file: File; release: () => void } {
+    let resolveText: (value: string) => void = () => {}
+    const pending = new Promise<string>((resolve) => {
+      resolveText = resolve
+    })
+    const file = new File([csv], fileName, { type: 'text/csv' })
+    Object.defineProperty(file, 'text', { configurable: true, value: () => pending })
+    return { file, release: () => resolveText(csv) }
+  }
+
+  function chooseReimportFile(file: File): void {
+    const input = reimportDialog().querySelector<HTMLInputElement>('[data-testid="reimport-file"]')
+    if (!input) throw new Error('reimport file missing')
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+
+  it('shows a fixed message for an unreadable update file without enabling confirmation', async () => {
+    await mountMembers()
+    await openReimportDialog()
+    const failedFile = new File(['sample'], 'sample.csv', { type: 'text/csv' })
+    const marker = 'synthetic-file-reader-detail'
+    const read = vi.fn().mockRejectedValue(new Error(marker))
+    Object.defineProperty(failedFile, 'text', { value: read })
+    chooseReimportFile(failedFile)
+    await flushUi()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(pageStatus()).not.toContain(marker)
+    expect(pageStatus()).toBe('读取文件失败')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(batchUpdateBodies()).toHaveLength(0)
+  })
+
+  async function reopenReimportAndChoose(marker: string): Promise<void> {
+    findButtonByText(container!, '导入更新').click()
+    await flushUi()
+    await uploadCsv('reimport-file', markedReimportCsv(marker), `${marker}.csv`)
+  }
+
+  it('drops a reimport file read that finishes after cancel and another file', async () => {
+    await mountMembers()
+    await openReimportDialog()
+    const slow = heldReimportFile(markedReimportCsv('标记A'), 'a.csv')
+    chooseReimportFile(slow.file)
+    await flushUi()
+    reimportAction('取消').click()
+    await flushUi()
+    await reopenReimportAndChoose('标记B')
+    expect(reimportDialog().textContent).toContain('标记B')
+    expect(reimportDialog().textContent).not.toContain('标记A')
+    slow.release()
+    await flushUi(12)
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
+    expect(reimportDialog().textContent).toContain('标记B')
+    expect(reimportDialog().textContent).not.toContain('标记A')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).toBe('')
+    expect(pageStatus()).not.toContain('待更新')
+    expect(pageStatus()).not.toContain('已更新')
+    expect(batchUpdateBodies()).toEqual([])
+  })
+
+  it('clears an accepted reimport before the next file is read and keeps a newer file when that read returns', async () => {
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [reimportResult(0, true, 'DRY_RUN', 'user-2')]),
+    ])
+    await mountMembers()
+    await openReimportDialog()
+    await uploadCsv('reimport-file', markedReimportCsv('标记A'), 'a.csv')
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => reimportReceiptText() === '待更新 1 行、无变化 0 行、失败 0 行')
+    expect(reimportAction('确认更新').disabled).toBe(false)
+
+    const slowB = heldReimportFile(markedReimportCsv('标记B'), 'b.csv')
+    chooseReimportFile(slowB.file)
+    await flushUi()
+    expect(reimportDialog().textContent).not.toContain('标记A')
+    expect(reimportDialog().textContent).not.toContain('标记B')
+    expect(reimportReceiptText()).toBe('')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+
+    chooseReimportFile(new File([markedReimportCsv('标记C')], 'c.csv', { type: 'text/csv' }))
+    await waitForCondition(() => reimportDialog().textContent?.includes('标记C') === true)
+    const current = reimportDialog().textContent || ''
+    expect(current).not.toContain('标记B')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).toBe('')
+    slowB.release()
+    await flushUi(12)
+    const settled = reimportDialog().textContent || ''
+    expect(settled).toContain('标记C')
+    expect(settled).not.toContain('标记B')
+    expect(settled).not.toContain('标记A')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).toBe('')
+    expect(batchUpdateBodies().filter((body) => body.dryRun === true)).toHaveLength(1)
+    expect(batchUpdateBodies().some((body) => body.dryRun === false)).toBe(false)
+  })
+
+  it('drops the reimport role preview when the next file is selected before its bytes return', async () => {
+    await mountMembers()
+    await openReimportRolePreview(roleUpdateCsv('finance_admin'), 'role-update.csv')
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeTruthy()
+    const slow = heldReimportFile(roleUpdateCsv('crm_admin'), 'role-next.csv')
+    chooseReimportFile(slow.file)
+    await flushUi()
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportDialog().textContent).not.toContain('finance_admin')
+    slow.release()
+    await flushUi(12)
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+    expect(reimportDialog().textContent).toContain('crm_admin')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(batchUpdateBodies().some((body) => body.dryRun === false)).toBe(false)
+  })
+
+  it('does not let a late reimport preview enable or relabel the next file', async () => {
+    const paused: Array<() => void> = []
+    const payloads = [
+      reimportPayload('preview', [reimportResult(0, true, 'DRY_RUN', 'user-2')]),
+      reimportPayload('preview', [reimportResult(0, true, 'UNCHANGED', 'user-2')]),
+    ]
+    const base = createApiImplementation(callLog)
+    let cursor = 0
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      if (pathname === userBatchUpdatePath) {
+        const payload = payloads[Math.min(cursor, payloads.length - 1)]
+        cursor += 1
+        await new Promise<void>((resolve) => { paused.push(resolve) })
+        return realJsonResponse(payload)
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    await openReimportDialog()
+    await uploadCsv('reimport-file', markedReimportCsv('标记A'), 'a.csv')
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => paused.length === 1)
+    reimportAction('取消').click()
+    await flushUi()
+    await reopenReimportAndChoose('标记B')
+    const statusBefore = pageStatus()
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).toBe('')
+    const releaseA = paused.shift()
+    if (!releaseA) throw new Error('preview A was not held')
+    releaseA()
+    await flushUi(12)
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).toBe('')
+    expect(pageStatus()).toBe(statusBefore)
+    expect(reimportDialog().textContent).toContain('标记B')
+    expect(reimportDialog().textContent).not.toContain('标记A')
+    expect(batchUpdateBodies().some((body) => body.dryRun === false)).toBe(false)
+    expect(batchUpdateBodies()).toHaveLength(1)
+
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => paused.length === 1)
+    const releaseB = paused.shift()
+    if (!releaseB) throw new Error('preview B was not held')
+    releaseB()
+    await waitForCondition(() => reimportReceiptText() === '待更新 0 行、无变化 1 行、失败 0 行')
+    expect(reimportAction('确认更新').disabled).toBe(false)
+    expect(reimportReceiptText()).not.toContain('待更新 1')
+    expect(batchUpdateBodies().filter((body) => body.dryRun === false)).toHaveLength(0)
+  })
+
+  it('does not close the next reimport when an earlier write finishes loading users', async () => {
+    const listGate: { release: (() => void) | null } = { release: null }
+    let holdList = false
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === userBatchUpdatePath) {
+        const body = JSON.parse(String(init?.body || '{}')) as { dryRun?: boolean }
+        const phase = body.dryRun === true ? 'preview' : 'confirmed'
+        const code = body.dryRun === true ? 'DRY_RUN' : null
+        return realJsonResponse(reimportPayload(phase, [reimportResult(0, true, code, 'user-2')]))
+      }
+      if (holdList && url.pathname === '/api/admin/users' && (init?.method || 'GET').toUpperCase() === 'GET') {
+        await new Promise<void>((resolve) => { listGate.release = resolve })
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(reimportAction('确认更新').disabled).toBe(false)
+    holdList = true
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => listGate.release !== null)
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
+    reimportAction('取消').click()
+    await flushUi()
+    await reopenReimportAndChoose('标记B')
+    const release = listGate.release
+    if (!release) throw new Error('user reload was not held')
+    listGate.release = null
+    release()
+    await flushUi(12)
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
+    expect(reimportDialog().textContent).toContain('标记B')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).not.toContain('已更新')
+    expect(pageStatus()).toContain('上一份文件的确认写入')
+    expect(pageStatus()).toContain('已更新')
+    expect(batchUpdateBodies().filter((body) => body.dryRun === false)).toHaveLength(1)
+    expect(batchUpdateBodies().filter((body) => body.dryRun === true)).toHaveLength(1)
   })
 
   it('cancels bulk plugin admission without posting and drops a stale selection or namespace', async () => {
@@ -5166,6 +6572,387 @@ describe('UserManagementView authorization handlers', () => {
     const created = postCalls().find((call) => call.url === '/api/admin/users')
     expect(created?.body.admissionNamespaces).toEqual(['stock-prep'])
     expect(created?.body.roleId).toBe('missing-role')
+  })
+
+  function attendanceEmployeePreset(admissionNamespaces: string[], permissions = ['attendance:read', 'attendance:write']) {
+    return {
+      id: 'attendance-employee',
+      name: '考勤员工',
+      description: '适用于日常打卡与补卡申请。',
+      productMode: 'attendance',
+      role: 'user',
+      roleId: 'attendance_employee',
+      permissions,
+      admissionNamespaces,
+      homePath: '/attendance',
+      welcomeTitle: '欢迎',
+      checklist: [],
+    }
+  }
+
+  async function chooseCreatePreset(root: HTMLElement, label: string, presetId: string): Promise<void> {
+    const nameInput = Array.from(root.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input')).find((input) => input.placeholder === '姓名')
+    if (!nameInput) throw new Error('name input missing')
+    nameInput.value = '林岚'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    const preset = Array.from(root.querySelectorAll('select')).find((select) => select.innerHTML.includes(label))
+    if (!(preset instanceof HTMLSelectElement)) throw new Error('preset select missing')
+    preset.value = presetId
+    preset.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+  }
+
+  it('shows 考勤 as a checkable plugin for the attendance employee preset when the catalog list is empty', async () => {
+    install({
+      presets: [attendanceEmployeePreset([])],
+      roleItems: [{
+        id: 'attendance_employee',
+        name: 'Attendance Employee',
+        memberCount: 0,
+        permissions: ['attendance:read', 'attendance:write'],
+        updatedAt: '2026-11-01T00:00:00.000Z',
+        admissionNamespaces: [],
+      }],
+    })
+    const root = await mount()
+    await chooseCreatePreset(root, '考勤员工', 'attendance-employee')
+    const offer = root.querySelector('[data-testid="create-admission-namespaces"]')
+    expect(offer?.textContent).toContain('考勤')
+    expect(offer?.textContent).toContain('可查看本人考勤、上下班打卡和申请补卡。')
+    expect(offer?.textContent).not.toContain('没有可勾选的插件使用')
+    const box = Array.from(offer?.querySelectorAll('input') ?? []).find((input) => input.parentElement?.textContent?.includes('考勤'))
+    if (!(box instanceof HTMLInputElement)) throw new Error('attendance checkbox missing')
+    expect(box.checked).toBe(true)
+    findButtonByText(root, '创建用户').click()
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => postCalls().some((call) => call.url === '/api/admin/users'))
+    expect(postCalls().find((call) => call.url === '/api/admin/users')?.body.admissionNamespaces).toEqual(['attendance'])
+  })
+
+  it.each([true, false])('applies only the chosen self-service permissions to a plain invite (enabled=%s)', async enabled => {
+    install({
+      presets: [attendanceEmployeePreset(['attendance'])],
+      roleItems: [{ id: 'attendance_employee', name: '员工', permissions: ['attendance:read', 'attendance:write'], admissionNamespaces: ['attendance'] }],
+    })
+    const root = await mount()
+    await chooseCreatePreset(root, '考勤员工', '')
+    const selector = '[data-testid="create-admission-namespaces"] input'
+    const box = root.querySelector<HTMLInputElement>(selector)!
+    expect(box.checked).toBe(true)
+    if (!enabled) { box.click(); await flushUi() }
+    findButtonByText(root, '创建用户').click()
+    await waitForCondition(() => Boolean(root.querySelector('[data-testid="admin-authorization-dialog"]')))
+    expect(root.querySelector('[data-testid="admin-authorization-dialog"]')?.textContent).toContain(
+      enabled ? 'attendance' : '不会开通插件使用',
+    )
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => postCalls().some(call => call.url === '/api/admin/users'))
+    const body = postCalls().find(call => call.url === '/api/admin/users')!.body
+    expect(body.admissionNamespaces).toEqual(enabled ? ['attendance'] : [])
+    expect(body.presetId).toBe(enabled ? 'attendance-employee' : undefined)
+    expect(body.roleId).toBe(enabled ? 'attendance_employee' : undefined)
+    await waitForCondition(() => root.querySelector('[data-testid="created-attendance-result"]')?.textContent?.includes('员工考勤未开通') === true)
+    // The common fixture returns a successful account creation and no active namespace.
+    expect(root.querySelector('[data-testid="created-attendance-result"]')?.textContent).toContain('员工考勤未开通')
+    expect(root.querySelector<HTMLInputElement>(selector)?.checked).toBe(true)
+  })
+
+  it('keeps employee attendance unavailable when this administrator cannot read the attendance setup', async () => {
+    install({
+      presets: [attendanceEmployeePreset(['attendance'])],
+      roleItems: [{ id: 'attendance_employee', name: '员工', permissions: ['attendance:read', 'attendance:write'], admissionNamespaces: ['attendance'] }],
+    })
+    const original = apiFetchMock.getMockImplementation()!
+    apiFetchMock.mockImplementation(async (input, init) => {
+      if (String(input).startsWith('/api/attendance/groups?')) return createJsonResponse({ ok: false }, 403)
+      return original(input, init)
+    })
+    const root = await mount()
+    const input = root.querySelector<HTMLInputElement>('[data-testid="create-admission-namespaces"] input')!
+    expect(input.disabled).toBe(true)
+    expect(input.checked).toBe(false)
+    expect(root.textContent).toContain('暂不能在本次邀请中开通员工考勤')
+  })
+
+  it('does not preselect a broadened employee role for an ordinary invitation', async () => {
+    install({
+      presets: [attendanceEmployeePreset(['attendance'])],
+      roleItems: [{ id: 'attendance_employee', name: '员工', permissions: ['attendance:read', 'attendance:write', 'attendance:approve'], admissionNamespaces: ['attendance'] }],
+    })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="create-admission-namespaces"] input')).toBeNull()
+  })
+
+  it('keeps the reported attendance plugin visible and does not invent extra namespaces', async () => {
+    install({
+      presets: [attendanceEmployeePreset(['attendance'])],
+      roleItems: [{
+        id: 'attendance_employee',
+        name: 'Attendance Employee',
+        memberCount: 0,
+        permissions: ['attendance:read', 'attendance:write'],
+        updatedAt: '2026-11-01T00:00:00.000Z',
+        admissionNamespaces: ['attendance'],
+      }],
+    })
+    const root = await mount()
+    await chooseCreatePreset(root, '考勤员工', 'attendance-employee')
+    const offer = root.querySelector('[data-testid="create-admission-namespaces"]')
+    expect(offer?.textContent).toContain('考勤')
+    expect(offer?.textContent).not.toContain('目录没有列出插件范围')
+    expect(offer?.querySelectorAll('input')).toHaveLength(1)
+  })
+
+  it('explains where to fix attendance when the preset cannot offer the plugin', async () => {
+    install({
+      presets: [attendanceEmployeePreset([], ['multitable:read'])],
+      roleItems: [{
+        id: 'attendance_employee',
+        name: 'Attendance Employee',
+        memberCount: 0,
+        permissions: ['multitable:read'],
+        updatedAt: '2026-11-01T00:00:00.000Z',
+        admissionNamespaces: [],
+      }],
+    })
+    const root = await mount()
+    await chooseCreatePreset(root, '考勤员工', 'attendance-employee')
+    const blocked = root.querySelector('[data-testid="attendance-plugin-offer-blocked"]')
+    expect(blocked?.textContent).toContain('没有可勾选的考勤插件')
+    expect(blocked?.textContent).toContain('考勤读取和考勤写入')
+    expect(blocked?.querySelector('a')?.getAttribute('href')).toBe('/admin/roles')
+    expect(root.querySelector('[data-testid="create-admission-namespaces"]')?.textContent).not.toContain('没有可勾选的插件使用')
+    expect(root.querySelector('[data-testid="create-admission-namespaces"] input')).toBeNull()
+  })
+
+  function attendanceEnableImpact() {
+    const permission = (code: string, effective: boolean) => ({
+      code,
+      sources: [
+        { kind: 'direct', id: null },
+        { kind: 'legacy', id: null },
+        { kind: 'role', id: 'attendance_employee' },
+      ],
+      effective,
+    })
+    return {
+      sourceChanges: [],
+      admissionChanges: [{ namespace: 'attendance', before: false, after: true, cause: 'explicit' }],
+      scopeCleanup: [],
+      effectiveBefore: [permission('attendance:read', false), permission('attendance:write', false)],
+      effectiveAfter: [permission('attendance:read', true), permission('attendance:write', true)],
+      retainedOtherGrants: [],
+      warnings: [],
+    }
+  }
+
+  it('previews and confirms attendance for one employee without changing another member', async () => {
+    const admissions: Record<string, Array<{ namespace: string; enabled: boolean; effective: boolean; hasRole: boolean; updatedAt: string | null }>> = {
+      'user-1': [{ namespace: 'attendance', enabled: false, effective: false, hasRole: true, updatedAt: null }],
+      'user-2': [{ namespace: 'attendance', enabled: false, effective: false, hasRole: true, updatedAt: null }],
+    }
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {}
+      if (url.pathname === '/api/admin/roles') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [{
+              id: 'attendance_employee',
+              name: 'Attendance Employee',
+              memberCount: 1,
+              permissions: ['attendance:read', 'attendance:write'],
+              updatedAt: '2026-11-01T00:00:00.000Z',
+              admissionNamespaces: ['attendance'],
+            }],
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/access-presets') {
+        return createJsonResponse({ ok: true, data: { items: [] }, capabilities: { explicitNamespaceAdmission: true } })
+      }
+      if (url.pathname === '/api/admin/users' && method === 'GET') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [
+              { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, is_admin: false },
+              { id: 'user-2', email: 'bravo@example.com', name: 'Bravo', role: 'user', is_active: true, is_admin: false },
+            ],
+            total: 2,
+          },
+        })
+      }
+      const accessMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/access$/)
+      if (accessMatch) {
+        const userId = decodeURIComponent(accessMatch[1] ?? '')
+        return createJsonResponse({
+          ok: true,
+          data: {
+            user: { id: userId, name: userId === 'user-1' ? 'Alpha' : 'Bravo', role: 'user', is_active: true, is_admin: false },
+            roles: ['attendance_employee'],
+            permissions: ['attendance:read', 'attendance:write'],
+            isAdmin: false,
+          },
+        })
+      }
+      const admissionMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/member-admission$/)
+      if (admissionMatch) {
+        const userId = decodeURIComponent(admissionMatch[1] ?? '')
+        return createJsonResponse({
+          ok: true,
+          data: {
+            userId,
+            accountEnabled: true,
+            platformAdminEnabled: false,
+            attendanceAdminEnabled: false,
+            businessRoleIds: [],
+            directoryMemberships: [],
+            dingtalk: { grant: { enabled: false } },
+            namespaceAdmissions: admissions[userId] ?? [],
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/authorization-operations/preview' && method === 'POST') {
+        return createJsonResponse({ expectedVersion: 'opaque-v1:' + 'a'.repeat(64), impact: attendanceEnableImpact() })
+      }
+      if (url.pathname === '/api/admin/authorization-operations' && method === 'POST') {
+        const targetUserId = typeof body.targetUserId === 'string' ? body.targetUserId : ''
+        const rows = admissions[targetUserId]
+        const change = Array.isArray(body.admissionChanges) ? body.admissionChanges[0] as { namespace?: string; enabled?: boolean } : undefined
+        const row = rows?.find((item) => item.namespace === change?.namespace)
+        if (row && change) {
+          row.enabled = change.enabled === true
+          row.effective = row.enabled && row.hasRole
+        }
+        return createJsonResponse({
+          status: 'committed',
+          clientOperationId: body.clientOperationId,
+          receipt: {
+            targetUserId,
+            action: body.action,
+            impact: attendanceEnableImpact(),
+            resultVersion: 'opaque-v1:' + 'b'.repeat(64),
+          },
+        })
+      }
+      if (url.pathname.endsWith('/dingtalk-access')) {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            provider: 'dingtalk',
+            requireGrant: false,
+            grant: { exists: false, enabled: false, grantedBy: null, createdAt: null, updatedAt: null },
+            identity: { exists: false, corpId: null, unionId: null, openId: null, hasUnionId: false, hasOpenId: false, lastLoginAt: null, createdAt: null, updatedAt: null },
+          },
+        })
+      }
+      if (method === 'GET') return createJsonResponse({ ok: true, data: { items: [] } })
+      return createJsonResponse({ ok: false, error: { message: 'unexpected' } }, 500)
+    })
+    const root = await mount()
+    await openListedUser(root, 'Alpha')
+    const card = root.querySelector('.user-admin__role-card--namespace')
+    expect(card?.textContent).toContain('考勤')
+    expect(card?.textContent).toContain('已分配角色')
+    expect(card?.textContent).toContain('插件使用未开通')
+    expect(card?.textContent).toContain('当前不可用')
+    findButtonByText(card as HTMLElement, '开通插件使用').click()
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => root.textContent?.includes('已开通 attendance 插件使用') ?? false)
+    expect(root.textContent).toContain('当前实际可用')
+    const commits = postCalls().filter((call) => call.url === '/api/admin/authorization-operations')
+    expect(commits).toHaveLength(1)
+    expect(commits[0]?.body.targetUserId).toBe('user-1')
+    expect(commits[0]?.body.admissionChanges).toEqual([{ namespace: 'attendance', enabled: true }])
+    expect(admissions['user-2']?.[0]?.enabled).toBe(false)
+    expect(admissions['user-2']?.[0]?.effective).toBe(false)
+  })
+
+  it('shows the preview failure code and does not submit attendance enablement', async () => {
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.pathname === '/api/admin/roles') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [{
+              id: 'attendance_employee',
+              name: 'Attendance Employee',
+              memberCount: 1,
+              permissions: ['attendance:read', 'attendance:write'],
+              updatedAt: '2026-11-01T00:00:00.000Z',
+              admissionNamespaces: ['attendance'],
+            }],
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/access-presets') {
+        return createJsonResponse({ ok: true, data: { items: [] }, capabilities: { explicitNamespaceAdmission: true } })
+      }
+      if (url.pathname === '/api/admin/users' && method === 'GET') {
+        return createJsonResponse({
+          ok: true,
+          data: { items: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, is_admin: false }], total: 1 },
+        })
+      }
+      const accessMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/access$/)
+      if (accessMatch) {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            user: { id: 'user-1', name: 'Alpha', role: 'user', is_active: true, is_admin: false },
+            roles: ['attendance_employee'],
+            permissions: ['attendance:read', 'attendance:write'],
+            isAdmin: false,
+          },
+        })
+      }
+      if (url.pathname.endsWith('/member-admission')) {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            userId: 'user-1',
+            accountEnabled: true,
+            platformAdminEnabled: false,
+            attendanceAdminEnabled: false,
+            businessRoleIds: [],
+            directoryMemberships: [],
+            dingtalk: { grant: { enabled: false } },
+            namespaceAdmissions: [{ namespace: 'attendance', enabled: false, effective: false, hasRole: true, updatedAt: null }],
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/authorization-operations/preview' && method === 'POST') {
+        return createJsonResponse({ ok: false, error: { code: 'AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE', message: 'Authorization operation input fence is unavailable' } }, 503)
+      }
+      if (url.pathname.endsWith('/dingtalk-access')) {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            provider: 'dingtalk',
+            requireGrant: false,
+            grant: { exists: false, enabled: false, grantedBy: null, createdAt: null, updatedAt: null },
+            identity: { exists: false, corpId: null, unionId: null, openId: null, hasUnionId: false, hasOpenId: false, lastLoginAt: null, createdAt: null, updatedAt: null },
+          },
+        })
+      }
+      if (method === 'GET') return createJsonResponse({ ok: true, data: { items: [] } })
+      return createJsonResponse({ ok: false, error: { message: 'unexpected' } }, 500)
+    })
+    const root = await mount()
+    await openListedUser(root, 'Alpha')
+    const card = root.querySelector('.user-admin__role-card--namespace')
+    if (!(card instanceof HTMLElement)) throw new Error('attendance card missing')
+    findButtonByText(card, '开通插件使用').click()
+    await waitForCondition(() => root.textContent?.includes('数据库结构没有通过授权操作校验') ?? false)
+    const confirm = root.querySelector('[data-testid="admin-authorization-confirm"]')
+    expect(confirm instanceof HTMLButtonElement && confirm.disabled).toBe(true)
+    expect(postCalls().some((call) => call.url === '/api/admin/authorization-operations')).toBe(false)
+    expect(root.textContent).toContain('本次没有提交。')
   })
 
   it('blocks create until explicit namespace capability is loaded and does not replay a 409 role write', async () => {

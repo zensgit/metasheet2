@@ -83,3 +83,11 @@ http_requests_total{method="GET",status="200"} 5
   assert.equal(result.total, 0);
   assert.equal(result.hit_rate, 0);
 });
+
+test('counts complete sample lines when a cache key pattern contains spaces', async () => {
+  const result = await calculateCacheHitRate([
+    'cache_hits_total{impl="memory",key_pattern="team } A"} 4 1700000000000',
+    'cache_miss_total{impl="memory",key_pattern="team } A"} 1 1700000000000',
+  ].join('\n'));
+  assert.deepEqual(result, { source: 'generic_cache', hits: 4, misses: 1, total: 5, hit_rate: 80 });
+});

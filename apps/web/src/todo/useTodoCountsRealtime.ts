@@ -27,7 +27,9 @@
  */
 import { onBeforeUnmount, onMounted } from 'vue'
 import { io, type Socket } from 'socket.io-client'
+import { installRealtimeReconnect, type RealtimeReconnectHandle } from '../utils/realtimeReconnect'
 import { useAuth } from '../composables/useAuth'
+import { onTodoSessionChange } from './session'
 import { TASKS_COUNTS_UPDATED_EVENT } from '../tasks/useTasksCountsRealtime'
 import { getApiBase } from '../utils/api'
 import type { PendingSourceStatus } from './api'
@@ -47,6 +49,8 @@ interface UseTodoCountsRealtimeOptions {
   /** `tasks:counts-updated` on the same socket: a bare signal that something changed. Nothing is read
    *  from its payload. Without this callback the event is not listened to. */
   onTasksCountsUpdated?: () => void
+  /** A later connect may have missed events while disconnected; the first connect does not call this. */
+  onReconnected?: () => void
 }
 
 function stripApiSuffix(pathname: string): string {
@@ -105,16 +109,22 @@ function normalizePayload(payload: unknown): TodoCountsUpdatedPayload | null {
 export function useTodoCountsRealtime(options: UseTodoCountsRealtimeOptions) {
   const auth = useAuth()
   let socket: Socket | null = null
+  let reconnectHandle: RealtimeReconnectHandle | null = null
   let disconnected = false
+  let subscribed = false
   let connectionPromise: Promise<Socket | null> | null = null
 
   function cleanupSocket() {
+    reconnectHandle?.stop()
+    reconnectHandle = null
     socket?.disconnect()
     socket = null
     connectionPromise = null
   }
 
   async function ensureSocket(): Promise<Socket | null> {
+    if (disconnected) return null
+    subscribed = true
     if (socket) return socket
     if (connectionPromise) return connectionPromise
 
@@ -128,15 +138,24 @@ export function useTodoCountsRealtime(options: UseTodoCountsRealtimeOptions) {
           transports: ['websocket', 'polling'],
           auth: { token },
         })
+        // The server re-enters the per-user room; the owner re-reads anything missed while away.
+        reconnectHandle = installRealtimeReconnect(nextSocket, {
+          onReconnected: () => {
+            if (socket === nextSocket) options.onReconnected?.()
+          },
+        })
 
         nextSocket.on('todo:counts-updated', (payload: unknown) => {
+          if (socket !== nextSocket) return
           const normalized = normalizePayload(payload)
           if (normalized) options.onCountsUpdated(normalized)
         })
 
         const onTasksCountsUpdated = options.onTasksCountsUpdated
         if (onTasksCountsUpdated) {
-          nextSocket.on(TASKS_COUNTS_UPDATED_EVENT, () => onTasksCountsUpdated())
+          nextSocket.on(TASKS_COUNTS_UPDATED_EVENT, () => {
+            if (socket === nextSocket) onTasksCountsUpdated()
+          })
         }
 
         socket = nextSocket
@@ -153,13 +172,26 @@ export function useTodoCountsRealtime(options: UseTodoCountsRealtimeOptions) {
     if (import.meta.env.MODE !== 'test') void ensureSocket()
   })
 
+  const stopSession = onTodoSessionChange(() => {
+    if (!subscribed) return
+    cleanupSocket()
+    // Let useAuth finish writing the new token and the shell unmount any old badge.
+    queueMicrotask(() => {
+      if (subscribed && !disconnected && auth.getToken()) void ensureSocket()
+    })
+  })
+
   onBeforeUnmount(() => {
+    stopSession()
     disconnected = true
     cleanupSocket()
   })
 
   return {
     reconnect: ensureSocket,
-    disconnect: cleanupSocket,
+    disconnect: () => {
+      subscribed = false
+      cleanupSocket()
+    },
   }
 }

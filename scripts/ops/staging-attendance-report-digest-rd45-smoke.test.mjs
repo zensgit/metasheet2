@@ -250,6 +250,10 @@ test('rd45 classifier captures direct evidence (last_error/attempt_count/next_at
   })
 })
 
+test('rd45 seam uses the membership policy from the deployed attendance plugin', () => {
+  assert.match(script, /seam\.runAttendanceReportDigestOnce\(createPluginDb\(\), \{\s*enforceSessionOrg: seam\.readAttendanceSessionOrgEnforceFlagV1\(\),/)
+})
+
 test('rd45 helper does not claim the final staging pass and prints the exact API/DB pass-line shape', () => {
   assert.match(script, /RD45_REPORT_DIGEST_API_DB_SMOKE_PASS deploy=\$\{DEPLOY_SHA\} stamp=\$\{STAMP\} org=\$\{ORG_ID\} produced=\$\{subjects\.length\} dedupOk=\$\{dedupOk \? 1 : 0\} residue=0/)
   assert.doesNotMatch(script, /RD45_REPORT_DIGEST_STAGING_SMOKE_PASS/)

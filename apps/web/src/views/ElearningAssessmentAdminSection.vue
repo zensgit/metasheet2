@@ -85,6 +85,14 @@
           </button>
         </div>
 
+        <ElearningBankQuestionForm
+          v-if="selectedBankId"
+          :key="selectedBankId"
+          :disabled="busy || pipelineFrozen"
+          :is-zh="isZh"
+          @save="addQuestion"
+        />
+
         <form class="assessment-row" @submit.prevent="void importQuestions()">
           <label class="assessment-field assessment-field--grow">
             <span>{{ elearningLabel('assessment.importFile', isZh) }}</span>
@@ -131,7 +139,7 @@
               <span>{{ elearningAssessmentRevision(question.revision, isZh) }}</span>
               <span>{{ elearningQuestionPoints(question.points, isZh) }}</span>
             </span>
-            <span>
+            <span v-if="question.questionType !== 'short_answer'">
               {{ elearningLabel('assessment.correctAnswers', isZh) }}:
               {{ question.correctOptionIds.join(', ') }}
             </span>
@@ -317,13 +325,16 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import ElearningBankQuestionForm from './ElearningBankQuestionForm.vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import {
   ElearningApiError,
   getElearningCapabilities,
-  type ElearningQuestionType,
+  type ElearningExamQuestionType,
 } from '../services/elearning'
 import {
+  createElearningBankQuestion,
   createElearningQuestionBank,
   importElearningQuestionBankXlsx,
   isElearningAssessmentAdminReady,
@@ -332,6 +343,7 @@ import {
   publishElearningFixedPaper,
   publishElearningPaperExam,
   type ElearningAdminQuestionRevision,
+  type ElearningBankQuestionInput,
   type ElearningExamDisclosurePolicy,
   type ElearningFixedPaperResult,
   type ElearningPaperExamResult,
@@ -349,11 +361,12 @@ import {
   elearningQuestionPoints,
 } from './elearningLabels'
 
-type BusyAction = 'loading' | 'create_bank' | 'load_questions' | 'import' | 'paper' | 'exam'
+type BusyAction = 'loading' | 'create_bank' | 'create_question' | 'load_questions' | 'import' | 'paper' | 'exam'
 
 const BANK_PAGE_SIZE = 50
 const QUESTION_PAGE_SIZE = 100
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const ready = ref(false)
 const busyAction = ref<BusyAction | null>('loading')
@@ -401,13 +414,14 @@ function showValidation(key: Parameters<typeof elearningLabel>[0]): void {
 }
 
 async function runAction(action: BusyAction, operation: () => Promise<void>): Promise<boolean> {
-  if (busy.value) return false
+  if (busy.value || !draftSession.isCurrent()) return false
   busyAction.value = action
   status.value = ''
   try {
     await operation()
-    return true
+    return draftSession.isCurrent()
   } catch (error) {
+    if (!draftSession.isCurrent()) return false
     statusTone.value = 'error'
     status.value = formatError(error)
     return false
@@ -417,6 +431,7 @@ async function runAction(action: BusyAction, operation: () => Promise<void>): Pr
 }
 
 async function loadQuestions(page = questionPage.value): Promise<void> {
+  if (!draftSession.isCurrent()) return
   questions.value = []
   const bankId = selectedBankId.value
   if (loadedQuestionBankId.value !== bankId) {
@@ -428,7 +443,8 @@ async function loadQuestions(page = questionPage.value): Promise<void> {
     questionTotal.value = 0
     return
   }
-  const result = await listElearningBankQuestions(bankId, page, QUESTION_PAGE_SIZE)
+  const result = await listElearningBankQuestions(bankId, page, QUESTION_PAGE_SIZE, draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   if (result.items.length === 0 && result.total > 0 && result.page > 1) {
     await loadQuestions(result.page - 1)
     return
@@ -439,7 +455,8 @@ async function loadQuestions(page = questionPage.value): Promise<void> {
 }
 
 async function loadBanks(preferredBankId?: string, page = bankPage.value): Promise<void> {
-  const result = await listElearningQuestionBanks(page, BANK_PAGE_SIZE)
+  const result = await listElearningQuestionBanks(page, BANK_PAGE_SIZE, draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   if (result.items.length === 0 && result.total > 0 && result.page > 1) {
     await loadBanks(preferredBankId, result.page - 1)
     return
@@ -486,9 +503,33 @@ async function createBank(): Promise<void> {
     return
   }
   await runAction('create_bank', async () => {
-    const result = await createElearningQuestionBank(title)
+    const result = await createElearningQuestionBank(title, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     newBankTitle.value = ''
     await loadBanks(result.bankId, 1)
+  })
+}
+
+async function addQuestion(question: ElearningBankQuestionInput, clearDraft: () => void): Promise<void> {
+  if (!ready.value || pipelineFrozen.value || !selectedBankId.value) return
+  await runAction('create_question', async () => {
+    await createElearningBankQuestion(selectedBankId.value, question, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    clearDraft()
+    try {
+      const lastPage = Math.ceil((questionTotal.value + 1) / QUESTION_PAGE_SIZE)
+      await loadQuestions(lastPage)
+      if (!draftSession.isCurrent()) return
+      const bank = banks.value.find(item => item.bankId === selectedBankId.value)
+      if (bank) bank.questionCount = questionTotal.value
+    } catch {
+      if (!draftSession.isCurrent()) return
+      statusTone.value = 'error'
+      status.value = isZh.value ? '题目已保存，请刷新题库查看。' : 'Question saved. Refresh the bank to see it.'
+      return
+    }
+    statusTone.value = 'info'
+    status.value = isZh.value ? '题目已保存到题库。' : 'Question saved to the bank.'
   })
 }
 
@@ -518,8 +559,10 @@ async function importQuestions(): Promise<void> {
     return
   }
   await runAction('import', async () => {
-    const result = await importElearningQuestionBankXlsx(selectedBankId.value, file)
+    const result = await importElearningQuestionBankXlsx(selectedBankId.value, file, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     await loadQuestions(1)
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'info'
     status.value = elearningAssessmentImported(result.importedCount, isZh.value)
   })
@@ -541,7 +584,8 @@ async function publishPaper(): Promise<void> {
     points: question.points,
   }))
   await runAction('paper', async () => {
-    const result = await publishElearningFixedPaper({ title, items })
+    const result = await publishElearningFixedPaper({ title, items }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     publishedPaper.value = result
     examTitle.value = examTitle.value.trim() || title
     passScore.value = Math.min(passScore.value, result.totalPoints)
@@ -597,7 +641,8 @@ async function publishExam(): Promise<void> {
       shuffleQuestions: shuffleQuestions.value,
       shuffleOptions: shuffleOptions.value,
       disclosurePolicy: disclosurePolicy.value,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     publishedExam.value = result
     statusTone.value = 'info'
     status.value = elearningAssessmentExamPublished(result.totalPoints, isZh.value)
@@ -620,7 +665,8 @@ function resetPaperFlow(): void {
   status.value = ''
 }
 
-function questionTypeLabel(type: ElearningQuestionType): string {
+function questionTypeLabel(type: ElearningExamQuestionType): string {
+  if (type === 'short_answer') return isZh.value ? '简答题' : 'Short answer'
   if (type === 'single_choice') return elearningLabel('admin.questionTypeSingle', isZh.value)
   if (type === 'multiple_choice') return elearningLabel('admin.questionTypeMultiple', isZh.value)
   return elearningLabel('admin.questionTypeTrueFalse', isZh.value)
@@ -629,13 +675,15 @@ function questionTypeLabel(type: ElearningQuestionType): string {
 onMounted(() => {
   void (async () => {
     try {
-      const capabilities = await getElearningCapabilities()
+      const capabilities = await getElearningCapabilities(draftSession.fetch)
+      if (!draftSession.isCurrent()) return
       if (!isElearningAssessmentAdminReady(capabilities)) {
         throw new ElearningApiError('feature_disabled', 404)
       }
       ready.value = true
       await loadBanks()
     } catch (error) {
+      if (!draftSession.isCurrent()) return
       ready.value = false
       statusTone.value = 'error'
       status.value = formatError(error)

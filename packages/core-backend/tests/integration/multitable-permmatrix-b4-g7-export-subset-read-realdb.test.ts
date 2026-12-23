@@ -15,7 +15,8 @@
  * this file adds: export's masked set is provably a SUBSET of read's masked set for one actor, one
  * fixture, one request — the multi-modifier (M1+M2+M7) combination the spec calls out as the actual gap.
  *
- * Why GET /records is the read-side comparator (not GET /view): GET /records and the export-xlsx
+ * GET /view supplies the hydrated cell comparison. For the original stored-field cases, GET /records
+ * remains the read-side comparator since GET /records and the export-xlsx
  * no-view branch derive their allowed-field-id set through the IDENTICAL chokepoints —
  * `deriveFieldPermissions` (M1) → `maskStoredRecordFieldIds` (M7 taint) — and their row set through the
  * IDENTICAL M2 primitives — `loadRowLevelReadDenyEnabled` + `loadDeniedRecordIds` /
@@ -57,6 +58,14 @@ const F_LOOKUP = `fld_b4g7_lookup_${TS}` // 'Lookup' — over FS_X.F_XTARGET via
 const F_FORMULA = `fld_b4g7_formula_${TS}` // 'FormulaCol' = {Lookup}+1 — M7-tainted for ACTOR.
 const F_XTARGET = `fld_b4g7_xtarget_${TS}` // 'XTarget' on FS_X — M1-denied for ACTOR (the taint trigger).
 
+const F_ROLLUP = `fld_b4g7_total_${TS}`
+const F_PERSON = `fld_b4g7_person_${TS}`
+const F_FILES = `fld_b4g7_files_${TS}`
+const F_CREATOR = `fld_b4g7_creator_${TS}`
+const F_EDITOR = `fld_b4g7_editor_${TS}`
+const MEMBER = `user_b4g7_member_${TS}`
+const FILTERED_VIEW = `view_b4g7_${TS}`
+
 const NAME_BY_ID: Record<string, string> = {
   [F_KEY]: 'Key',
   [F_PLAIN]: 'Plain',
@@ -64,6 +73,11 @@ const NAME_BY_ID: Record<string, string> = {
   [F_LINK]: 'Link',
   [F_LOOKUP]: 'Lookup',
   [F_FORMULA]: 'FormulaCol',
+  [F_ROLLUP]: 'Total',
+  [F_PERSON]: 'Person',
+  [F_FILES]: 'Files',
+  [F_CREATOR]: 'Creator',
+  [F_EDITOR]: 'Editor',
 }
 const ID_BY_NAME: Record<string, string> = Object.fromEntries(Object.entries(NAME_BY_ID).map(([id, name]) => [name, id]))
 
@@ -74,7 +88,7 @@ const ID_BY_NAME: Record<string, string> = Object.fromEntries(Object.entries(NAM
 // COMPLETENESS fact, orthogonal to the G-7 masking property this file tests, so a presence-in-`data`
 // comparison would misreport it as "masked". F_LOOKUP still exists as a real field row (needed for the
 // F_FORMULA lookup-config + `formula_dependencies` edge that drives the M7 taint on F_FORMULA); it is
-// simply not one of the ids either projection below considers.
+// excluded only from the stored-field projections. The hydrated /view comparison includes it.
 const COMPARISON_FIELD_IDS = [F_KEY, F_PLAIN, F_SECRET, F_LINK, F_FORMULA]
 
 const REC_OK_A = `rec_b4g7_oka_${TS}` // Key='row_a' — always readable.
@@ -113,9 +127,10 @@ async function readRecords(app: Express): Promise<{ id: string; data: Record<str
   return (res.body?.data?.records ?? []) as Array<{ id: string; data: Record<string, unknown> }>
 }
 
-async function exportRows(app: Express): Promise<string[][]> {
+async function exportRows(app: Express, viewId?: string): Promise<string[][]> {
   const res = await request(app)
     .get(`/api/multitable/sheets/${SHEET_ID}/export-xlsx`)
+    .query({ viewId })
     .buffer(true)
     .parse((r, cb) => {
       const chunks: Buffer[] = []
@@ -173,23 +188,44 @@ describeIfDatabase('W1-2 B4 G-7 — export ⊆ interactive read, same actor (rea
     await field(F_LINK, SHEET_ID, 'link', 4, { foreignSheetId: FS_X_ID })
     await field(F_LOOKUP, SHEET_ID, 'lookup', 5, { linkFieldId: F_LINK, targetFieldId: F_XTARGET, foreignSheetId: FS_X_ID })
     await field(F_FORMULA, SHEET_ID, 'formula', 6, { expression: `={${F_LOOKUP}}+1` })
+    await field(F_ROLLUP, SHEET_ID, 'rollup', 7, { linkFieldId: F_LINK, targetFieldId: F_XTARGET, aggregation: 'sum' })
+    await field(F_PERSON, SHEET_ID, 'person', 8)
+    await field(F_FILES, SHEET_ID, 'attachment', 9)
+    await field(F_CREATOR, SHEET_ID, 'createdBy', 10)
+    await field(F_EDITOR, SHEET_ID, 'modifiedBy', 11)
     await field(F_XTARGET, FS_X_ID, 'number', 1)
+
+    await q(`INSERT INTO users (id, name, email, password_hash) VALUES ($1,'Sample member',$2,'x')`, [MEMBER, `${MEMBER}@example.test`])
+    await q(
+      `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, hidden_field_ids)
+       VALUES ($1,$2,'Filtered','grid',$3::jsonb,$4::jsonb)`,
+      [FILTERED_VIEW, SHEET_ID, JSON.stringify({ conjunction: 'and', conditions: [{ fieldId: F_PLAIN, operator: 'is', value: 'visible' }] }), JSON.stringify([F_EDITOR])],
+    )
 
     await q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1,$2,$3::jsonb,1)', [REC_FX, FS_X_ID, JSON.stringify({ [F_XTARGET]: 7 })])
 
     const record = (id: string, key: string, extra: Record<string, unknown> = {}) =>
-      q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1,$2,$3::jsonb,1)', [
-        id, SHEET_ID, JSON.stringify({ [F_KEY]: key, [F_PLAIN]: 'visible', [F_SECRET]: SECRET_VALUE, [F_LINK]: [REC_FX], [F_FORMULA]: FORMULA_VALUE, ...extra }),
+      q('INSERT INTO meta_records (id, sheet_id, data, version, created_by, modified_by) VALUES ($1,$2,$3::jsonb,1,$4,$4)', [
+        id, SHEET_ID, JSON.stringify({
+          [F_KEY]: key, [F_PLAIN]: 'visible', [F_SECRET]: SECRET_VALUE, [F_LINK]: [REC_FX], [F_FORMULA]: FORMULA_VALUE,
+          [F_PERSON]: [MEMBER], [F_FILES]: [`file_${id}`], ...extra,
+        }), MEMBER,
       ])
     await record(REC_OK_A, 'row_a')
-    await record(REC_OK_B, 'row_b')
+    await record(REC_OK_B, 'row_b', { [F_PLAIN]: 'other' })
     await record(REC_DENIED, 'row_denied')
     for (const rid of [REC_OK_A, REC_OK_B, REC_DENIED]) {
+      await q(
+        `INSERT INTO multitable_attachments (id, sheet_id, record_id, field_id, storage_file_id, filename, mime_type, storage_path)
+         VALUES ($1,$2,$3,$4,$5,'report.txt','text/plain',$6)`,
+        [`file_${rid}`, SHEET_ID, rid, F_FILES, `storage_${rid}`, `${rid}/path`],
+      )
       await q('INSERT INTO meta_links (id, field_id, record_id, foreign_record_id) VALUES ($1,$2,$3,$4)', [`lnk_b4g7_${rid}`, F_LINK, rid, REC_FX])
     }
     await q('INSERT INTO formula_dependencies (sheet_id, field_id, depends_on_field_id, depends_on_sheet_id) VALUES ($1,$2,$3,$4)', [SHEET_ID, F_FORMULA, F_LOOKUP, SHEET_ID])
 
-    // M1: Secret denied for ACTOR only.
+    // M1: Secret and Files denied for ACTOR only.
+    await q('INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1,$2,$3,$4,$5,$6)', [SHEET_ID, F_FILES, 'user', ACTOR, false, false])
     await q('INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1,$2,$3,$4,$5,$6)', [SHEET_ID, F_SECRET, 'user', ACTOR, false, false])
     // M7 trigger: the cross-base foreign target is denied for ACTOR only → taints FormulaCol for ACTOR.
     await q('INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1,$2,$3,$4,$5,$6)', [FS_X_ID, F_XTARGET, 'user', ACTOR, false, false])
@@ -198,11 +234,14 @@ describeIfDatabase('W1-2 B4 G-7 — export ⊆ interactive read, same actor (rea
   })
 
   afterAll(async () => {
+    await q('DELETE FROM multitable_attachments WHERE sheet_id = $1', [SHEET_ID])
+    await q('DELETE FROM meta_views WHERE id = $1', [FILTERED_VIEW])
     await q('DELETE FROM record_permissions WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM formula_dependencies WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM field_permissions WHERE sheet_id = ANY($1::text[])', [[SHEET_ID, FS_X_ID]]).catch(() => {})
     await q('DELETE FROM meta_links WHERE field_id = $1', [F_LINK]).catch(() => {})
     await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [[SHEET_ID, FS_X_ID]]).catch(() => {})
+    await q('DELETE FROM users WHERE id = $1', [MEMBER])
     await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [[SHEET_ID, FS_X_ID]]).catch(() => {})
     await q('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [[SHEET_ID, FS_X_ID]]).catch(() => {})
     await q('DELETE FROM meta_bases WHERE id = ANY($1::text[])', [[BASE_ID, BASE_X_ID]]).catch(() => {})
@@ -211,6 +250,44 @@ describeIfDatabase('W1-2 B4 G-7 — export ⊆ interactive read, same actor (rea
   test('sentinel: DATABASE_URL set', () => {
     expect(process.env.DATABASE_URL).toBeTruthy()
   })
+
+  for (const [path, viewId] of [['cursor', undefined], ['filtered', FILTERED_VIEW]] as const) {
+    test.each([{ scope: 'limited', actor: ACTOR }, { scope: 'full', actor: ALLOW_USER }])(
+      `${path} export matches /view row, column and display presence for the $scope actor`,
+      async ({ actor }) => {
+        const app = buildApp(actor)
+        const res = await request(app).get('/api/multitable/view')
+          .query({ sheetId: SHEET_ID, viewId, includeLinkSummaries: 'true' }).expect(200)
+        const view = res.body.data
+        const rows: Array<{ id: string; data: Record<string, unknown> }> = view.rows
+        const [header, ...body] = await exportRows(app, viewId)
+        const ids = header.map(name => ID_BY_NAME[name])
+        const hidden = new Set(actor === ACTOR ? [F_SECRET, F_FILES, F_FORMULA] : [])
+        if (viewId) hidden.add(F_EDITOR)
+        expect(ids).toEqual(Object.keys(NAME_BY_ID).filter(id => !hidden.has(id)))
+        const keys = rows.map(row => row.data[F_KEY]).sort()
+        expect(keys).toEqual(['row_a', ...(viewId ? [] : ['row_b']), ...(actor === ACTOR ? [] : ['row_denied'])])
+        expect(body.map(cells => cells[ids.indexOf(F_KEY)]).sort()).toEqual(keys)
+
+        for (const { id, data } of rows) {
+          const cells = body.find(row => row[ids.indexOf(F_KEY)] === data[F_KEY])!
+          const visible = Object.keys(data).filter(fid => view.meta.permissions.fieldPermissions[fid]?.visible !== false)
+          assertSubset(new Set(ids), new Set(visible), 'hydrated fields')
+          // A retained link id is not a display value. Compare only summary or computed-cell presence.
+          const display = new Set(visible.filter(fid => {
+            if (fid === F_LINK) return !!view.linkSummaries?.[id]?.[fid]?.[0]?.display
+            if (fid === F_FILES) return !!view.attachmentSummaries?.[id]?.[fid]?.[0]?.filename
+            if ([F_PERSON, F_CREATOR, F_EDITOR].includes(fid)) return !!view.personSummaries?.[id]?.[fid]?.[0]?.display
+            const value = data[fid]
+            return Array.isArray(value) ? value.length > 0 : value != null
+          }))
+          const masked = actor === ACTOR ? [F_LINK, F_LOOKUP, F_ROLLUP] : []
+          expect(display).toEqual(new Set(ids.filter(fid => !masked.includes(fid))))
+          expect(new Set(ids.filter((_, col) => !!cells[col]))).toEqual(display)
+        }
+      },
+    )
+  }
 
   test('control (non-vacuous baseline): ALLOW actor sees the SAME fields+rows on both channels (no denial anywhere → subset holds because the sets are EQUAL, not because either is empty)', async () => {
     const app = buildApp(ALLOW_USER)

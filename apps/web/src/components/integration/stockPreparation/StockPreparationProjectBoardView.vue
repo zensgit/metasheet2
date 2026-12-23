@@ -7,23 +7,30 @@
       ) }}
     </p>
 
+    <p v-if="showHome && projectDeleteSucceeded" class="sp-board__delete-success" role="status" data-testid="stock-prep-project-delete-success">
+      {{ bi('项目及全部备料数据已删除。', 'The project and all its stock-preparation data were deleted.') }}
+    </p>
+
     <!-- P0-2 (§2.3 寄生): `?projectNo=` empty renders the task-oriented home page, right here inside
          the SAME `project-board` tab — zero tab-structure change, zero landing-page change. Once a
          project is opened (below, or from a home card) this gives way to the existing workspace,
          which renders exactly as it did before this pass. -->
     <StockPreparationOperatorHome
       v-if="showHome"
+      :key="homeGeneration"
       :scope="scope"
       :directory="directory"
       :directory-loaded="directoryLoaded"
       :memory="recentProjects"
       :can-pull="canRunPull"
+      :can-open-refresh-queue="canOpenRefreshQueue"
       :project-targets="projectTargetList"
       :can-refresh-overview="canRefreshOverview"
       :can-ensure-overview="canEnsureOverview"
       :target-api="projectTargetApi"
       @open-project="onHomeOpenProject"
       @open-project-in-queue="onHomeOpenProjectInQueue"
+      @open-project-in-refresh="onHomeOpenProjectInRefresh"
       @focus-quick-open="focusProjectNoInput"
       @open-multitable="onHomeOpenMultitable"
       @overview-refreshed="loadProjectTargetList"
@@ -42,6 +49,13 @@
       >
         {{ bi('‹ 返回今天要处理', '‹ Back to what needs you today') }}
       </button>
+      <StockPreparationProjectDelete
+        :key="openedProjectNo"
+        :project-no="openedProjectNo"
+        :scope="scope"
+        :disabled="busy || refreshing"
+        @receipt-closed="returnFromDeleteReceipt"
+      />
     </div>
 
     <!-- The clamped enum code stays on screen — it is what a person quotes when they ask for help —
@@ -166,12 +180,12 @@
          it. A caller without the pull right is told to contact a pull operator — never pointed at a
          button they do not have. -->
     <section
-      v-if="openedProjectNo && projectTarget"
+      v-if="openedProjectNo && (projectTarget || targetRecheck !== 'idle')"
       class="sp-board__target"
-      data-testid="stock-prep-project-target-status"
-      :data-target-status="projectTarget.status"
+      :data-testid="projectTarget ? 'stock-prep-project-target-status' : undefined"
+      :data-target-status="projectTarget?.status"
     >
-      <p class="sp-board__target-line">
+      <p v-if="projectTarget" class="sp-board__target-line">
         {{ bi(targetStatusText.zh, targetStatusText.en) }}
         <span v-if="targetRowsText" class="sp-board__target-rows" data-testid="stock-prep-project-target-rows">{{ targetRowsText }}</span>
       </p>
@@ -185,10 +199,50 @@
         data-testid="stock-prep-project-target-open"
         @click="openProjectTargetSheet"
       >
-        {{ projectTarget.status === 'archived'
+        {{ projectTarget?.status === 'archived'
           ? bi(targetPlain('open_archived_action').zh, targetPlain('open_archived_action').en)
           : bi(targetPlain('open_action').zh, targetPlain('open_action').en) }}
       </button>
+      <button
+        v-if="registeredTodoTarget && targetRecheck !== 'checking' && targetRecheck !== 'confirm'"
+        type="button"
+        class="sp-board__link"
+        data-testid="stock-prep-project-target-open-todo"
+        :disabled="todoNavigation === 'checking'"
+        @click="openRegisteredTodo"
+      >
+        {{ todoNavigation === 'checking'
+          ? bi('正在核对待填写视图…', 'Checking pending entries…')
+          : bi('打开待填写', 'Open pending entries') }}
+      </button>
+      <p
+        v-if="registeredTodoTarget && todoNavigation === 'unavailable'"
+        class="sp-board__hint" role="status" data-testid="stock-prep-project-target-todo-status"
+      >
+        {{ bi('暂时无法打开待填写视图，请核对表格访问权限。', 'Cannot open pending entries right now. Check your access to the table.') }}
+      </p>
+      <button
+        v-if="todoNavigation === 'unavailable' || targetRecheck === 'unavailable' || targetRecheck === 'checking'"
+        type="button" class="sp-board__link" data-testid="stock-prep-project-target-recheck"
+        :disabled="targetRecheckBusy || targetRecheck === 'confirm'" @click="requestTargetRecheck"
+      >{{ bi('重新核对登记表', 'Recheck the registered table') }}</button>
+      <div v-if="targetRecheck === 'confirm'" data-testid="stock-prep-project-target-recheck-confirmation">
+        <p class="sp-board__hint">
+          {{ bi('项目资料有未保存的修改。重新核对登记表会丢弃这些修改。', 'Unsaved changes to project details will be discarded if you recheck the registered table.') }}
+        </p>
+        <button
+          type="button" class="sp-board__link" data-testid="stock-prep-project-target-recheck-confirm"
+          :disabled="targetRecheckBusy" @click="recheckProjectTarget"
+        >{{ bi('丢弃修改并重新核对', 'Discard changes and recheck') }}</button>
+        <button
+          type="button" class="sp-board__link" data-testid="stock-prep-project-target-recheck-cancel"
+          @click="targetRecheck = 'idle'"
+        >{{ bi('取消', 'Cancel') }}</button>
+      </div>
+      <p
+        v-if="targetRecheckText" class="sp-board__hint" role="status" data-testid="stock-prep-project-target-recheck-status"
+        :data-recheck-state="targetRecheck"
+      >{{ targetRecheckText }}</p>
       <!-- S4 (ADR §6, register R-38) — 归档代替删除 (Q2). The projectTarget.archive / .restore controls
            of the workbench manifest (PULL tier): rendered only when the caller holds that capability
            AND the server says the action fits this sheet's state (`may.archive` / `may.restore`). A
@@ -447,15 +501,28 @@
         :refresh-status="refreshStanza ? refreshStanza.status : null"
         :refresh-settled="refreshStanza ? refreshStanza.settled : false"
         :can-open-refresh-queue="canOpenRefreshQueue"
+        :can-open-project-batches="canOpenProjectBatches"
+        :project-target="projectTarget"
         @navigate-stage="(key: string) => emit('navigate-stage', key)"
         @open-multitable="openFillTarget"
+        @open-project-batches="openProjectBatches"
         @synced="onSyncReportChanged"
+        @received-archive-available="receivedArchiveRevision++"
         @busy-changed="onSyncBusyChanged"
         @project-target-changed="onProjectTargetChanged"
       />
     </section>
 
     <template v-if="board">
+      <StockPreparationBoardAssistant
+        v-if="board.assistantEnabled && board.projectNo === openedProjectNo"
+        :key="openedProjectNo"
+        :project-no="openedProjectNo"
+        :scope="scope"
+        :target="targetRecheck === 'idle' && !blockLegacyFillTarget ? board.fillTarget : projectTargetFillTarget"
+        :can-read-plan="canOpenRefreshQueue"
+        @open-multitable="onHomeOpenMultitable"
+      />
       <!-- ── 2. 状态条 ──────────────────────────────────────────────────────────────────────────
            Everything an operator needs to know before deciding what to press, in one line each. No
            row values: a name, a number, counts, a step key and two timestamps. -->
@@ -492,6 +559,14 @@
             @click="openRefreshQueue"
           >{{ bi('去「拉取待确认」', 'Open “Pull holds”') }}</button>
         </p>
+        <StockPreparationProjectBatches
+          v-if="canOpenProjectBatches"
+          ref="projectBatchesEl"
+          :key="JSON.stringify([homeGeneration, targetRecheckRevision, openedProjectNo, projectBatchesSheetId, scope.tenantId, scope.workspaceId])"
+          :project-no="openedProjectNo" :scope="scope" :is-current="projectBatchesCurrent"
+          :processing-history-revision="processingHistoryRevision"
+          :received-archive-revision="receivedArchiveRevision"
+        />
         <dl class="sp-board__facts">
           <div class="sp-board__fact" data-testid="stock-prep-project-board-rows">
             <dt :title="bi(rowsTooltip.zh, rowsTooltip.en)">{{ bi('表里有多少行', 'Rows in the table') }}</dt>
@@ -506,7 +581,8 @@
             <dd>{{ turnText }}</dd>
           </div>
           <div class="sp-board__fact" data-testid="stock-prep-project-board-last-changed-from-plm">
-            <dt :title="bi(
+            <dt
+              :title="bi(
               '该项目最近一次同步中有行发生变更(新增/更新/失效)的时间;同步无变更时不更新,不代表最近一次同步的时间。',
               'The last time a sync for this project actually changed a row (added/updated/inactivated). It does not update on a sync with no changes, so it is NOT the last sync time.',
             )">{{ bi('最近变更(来自 PLM)', 'Last change (from PLM)') }}</dt>
@@ -626,7 +702,8 @@
             class="sp-board__confirm-progress"
             data-testid="stock-prep-project-board-confirm-progress"
           >
-            <span :title="bi(
+            <span
+              :title="bi(
               '「共」= 已确认 + 待确认,不含已作废(被新一次扫描取代)的行,所以它可能小于下面表格的行数。',
               'The total counts confirmed + pending only. Superseded rows (replaced by a later scan) are excluded, so it can be smaller than the row count in the table below.',
             )">{{ bi(
@@ -714,7 +791,7 @@
               class="sp-board__button"
               data-testid="stock-prep-project-board-yida-preview-toggle"
               @click="toggleYidaPreview"
-            >宜搭静态预演（不发送）</button>
+            >宜搭表单配置（不发送）</button>
           </template>
           <button
             v-else
@@ -744,8 +821,11 @@
       <!-- ── 4. 填写区 ──────────────────────────────────────────────────────────────────────────
            Filling happens in the multitable grid, not here — this page has no editable cell by
            design. What it offers is the shortest path to the right sheet. -->
-      <section class="sp-board__fill" data-testid="stock-prep-project-board-fill">
-        <template v-if="board.fillTarget">
+      <section
+        v-if="!blockLegacyFillTarget || projectTargetFillTarget"
+        class="sp-board__fill" data-testid="stock-prep-project-board-fill"
+      >
+        <template v-if="board.fillTarget || (targetRecheck !== 'idle' && projectTargetFillTarget)">
           <button
             type="button"
             class="sp-board__fill-cta"
@@ -789,6 +869,8 @@
 </template>
 
 <script setup lang="ts">
+import StockPreparationBoardAssistant from './StockPreparationBoardAssistant.vue'
+import StockPreparationProjectBatches from './StockPreparationProjectBatches.vue'
 // 项目备料页 — THE PAGE THAT STRINGS THE FOUR STEPS TOGETHER.
 //
 // WHAT THIS COMPONENT IS, AND WHAT IT DELIBERATELY IS NOT.
@@ -818,6 +900,7 @@ import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import StockPreparationProjectSyncPanel from './StockPreparationProjectSyncPanel.vue'
 import StockPreparationOperatorHome from './StockPreparationOperatorHome.vue'
+import StockPreparationProjectDelete from './StockPreparationProjectDelete.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
 import StockPreparationYidaPreviewPanel from './StockPreparationYidaPreviewPanel.vue'
 import {
@@ -833,14 +916,20 @@ import {
   type StockPreparationOperatorDirectory,
   type StockPreparationOperatorProject,
 } from '../../../services/integration/stockPreparation/confirmationQueue'
-import { readStockPreparationOperatorHomeDirectory } from '../../../services/integration/stockPreparation/operatorHomeDirectory'
+import { invalidateStockPreparationOperatorHomeDirectory, readStockPreparationOperatorHomeDirectory } from '../../../services/integration/stockPreparation/operatorHomeDirectory'
+import { homePendingWork } from '../../../services/integration/stockPreparation/operatorHomePending'
+import { onStockPrepProjectDeleteCommitted } from '../../../services/integration/stockPreparation/projectDelete'
 import {
   readStockPreparationHandoff,
   readStockPreparationProjectBoard,
   type StockPreparationHandoffCursor,
   type StockPreparationProjectBoard,
 } from '../../../services/integration/stockPreparation/projectBoard'
-import type { StockPreparationProjectSyncApi, StockPreparationProjectSyncReport } from '../../../services/integration/stockPreparation/projectSync'
+import {
+  STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON,
+  type StockPreparationProjectSyncApi,
+  type StockPreparationProjectSyncReport,
+} from '../../../services/integration/stockPreparation/projectSync'
 import {
   changeStockPreparationProjectTargetLifecycle,
   createStockPreparationProjectTargetApi,
@@ -880,6 +969,7 @@ import {
 } from '../../../services/integration/stockPreparation/plainLanguage'
 import { copyTextToClipboard } from '../../../views/plm/plmClipboard'
 import {
+  canOpenStockPrepProjectBoard,
   canOpenStockPrepRefreshQueue,
   canOpenStockPrepYidaEntries,
   canRunStockPrepProjectSync,
@@ -899,6 +989,7 @@ import {
   type StockPrepPullBatchBoard,
 } from '../../../services/integration/stockPreparation/pullBatch'
 import { useAuth } from '../../../composables/useAuth'
+import { isStockPreparationDispatchLocatorHandle } from '../../../services/integration/stockPreparation/bomSnapshotDiff'
 import {
   operatorNextStep,
   STOCK_PREP_NOTIFY_LAST_STEP_LABEL,
@@ -917,6 +1008,8 @@ const props = withDefaults(
     scope?: IntegrationScope
     /** Seeded from the shell's `?projectNo=` query so a reload or a shared link keeps the project. */
     projectNo?: string
+    /** One explicit request from the queue for this project's batch picker. */
+    openBatchHistory?: boolean
     /** Test seam ONLY — forwarded to the composed sync panel so specs never hit a real endpoint. */
     syncApi?: StockPreparationProjectSyncApi | null
     /** Test seam ONLY — forwarded to the large-BOM sub-panel. */
@@ -934,7 +1027,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   /** Reuses the shell's ONE tab-nav surface. */
-  (e: 'navigate-stage', viewKey: string): void
+  (e: 'navigate-stage', viewKey: string, projectNo?: string): void
   /**
    * The shell owns routing; this view composes no route. `null` means "no handle — open the plain
    * multitable workbench", which is what the legacy tab's own button does. It is never "do nothing".
@@ -942,6 +1035,8 @@ const emit = defineEmits<{
   (e: 'open-multitable', target: { sheetId: string; viewId: string } | null): void
   /** Mirrors the opened project into the shell's `?projectNo=` query. */
   (e: 'select-project-no', projectNo: string): void
+  (e: 'batch-history-opened'): void
+  (e: 'project-deleted'): void
   /**
    * 备料分批拉取第一期 step 4 PR-7: the open project's refresh stanza (values-free tokens / counts / booleans — the
    * parsed board `refresh` key), or null when none is open / the backend sends none. The shell's 拉取待确认 rail
@@ -993,6 +1088,9 @@ const handoffNotice = ref<string>('')
 const exportEmptyNotice = ref(false)
 const projectNoInputEl = ref<HTMLInputElement | null>(null)
 const directory = ref<StockPreparationOperatorDirectory | null>(null)
+const projectDeleteSucceeded = ref(false)
+let directoryGeneration = 0
+const homeGeneration = ref(0)
 /** True once the FIRST directory read has settled (success or failure) — see `directoryLoaded` below. */
 const directoryLoaded = ref(false)
 /**
@@ -1011,10 +1109,12 @@ watch([openedProjectNo, () => props.projectNo, () => props.scope.tenantId, () =>
   yidaPreviewOpen.value = false
 }, { flush: 'sync' })
 
-function yidaPreviewSessionSignature(): string {
+function boardSessionSignature(): string {
   try {
+    const session = readAuthSessionSignature()
+    if (session === 'invalid') return 'invalid'
     return JSON.stringify([
-      readAuthSessionSignature(),
+      session,
       localStorage.getItem('user_permissions'),
       localStorage.getItem('user_roles'),
     ])
@@ -1023,37 +1123,46 @@ function yidaPreviewSessionSignature(): string {
   }
 }
 
-let yidaPreviewSession = yidaPreviewSessionSignature()
+let boardSession = boardSessionSignature()
+let disposed = false
 /** R-11: the 宜搭 entries follow the same session snapshot, re-read whenever that snapshot changes. */
 const yidaEntriesVisible = ref<boolean>(canOpenStockPrepYidaEntries(auth.getAccessSnapshot()))
-function checkYidaPreviewSession(): boolean {
-  const current = yidaPreviewSessionSignature()
-  if (current === yidaPreviewSession) return false
-  yidaPreviewSession = current
+function checkBoardSession(): boolean {
+  if (disposed) return true
+  const current = boardSessionSignature()
+  if (current === boardSession) return current === 'invalid'
+  boardSession = current
   yidaPreviewOpen.value = false
   yidaEntriesVisible.value = canOpenStockPrepYidaEntries(auth.getAccessSnapshot())
+  invalidateStockPreparationOperatorHomeDirectory(props.scope)
+  resetHomeContext()
   return true
 }
 
 function toggleYidaPreview(): void {
   // A missed cross-tab event must first unmount the old editor. Reopening in this same
   // tick could let Vue batch false -> true and retain the previous account's inputs.
-  if (checkYidaPreviewSession() || !yidaEntriesVisible.value) return
+  if (checkBoardSession() || !yidaEntriesVisible.value) return
   yidaPreviewOpen.value = !yidaPreviewOpen.value
 }
 
 function openYidaPreparation(): void {
-  if (checkYidaPreviewSession() || !yidaEntriesVisible.value) return
+  if (checkBoardSession() || !yidaEntriesVisible.value) return
   yidaPreviewOpen.value = true
 }
 
-const stopYidaPreviewSessionSwitch = onAuthSessionSwitch(checkYidaPreviewSession)
-window.addEventListener('storage', checkYidaPreviewSession)
-window.addEventListener('focus', checkYidaPreviewSession)
+const stopBoardSessionSwitch = onAuthSessionSwitch(checkBoardSession)
+window.addEventListener('storage', checkBoardSession)
+window.addEventListener('focus', checkBoardSession)
 onBeforeUnmount(() => {
-  stopYidaPreviewSessionSwitch()
-  window.removeEventListener('storage', checkYidaPreviewSession)
-  window.removeEventListener('focus', checkYidaPreviewSession)
+  disposed = true
+  loadGeneration++
+  projectTargetGeneration++
+  directoryGeneration++
+  projectTargetListGeneration++
+  stopBoardSessionSwitch()
+  window.removeEventListener('storage', checkBoardSession)
+  window.removeEventListener('focus', checkBoardSession)
 })
 
 // ---------------------------------------------------------------------------
@@ -1085,8 +1194,11 @@ const memoryOnlyProjectNos = computed<string[]>(() => {
 
 /** The composed sync panel's own report, mirrored up here ONLY so the "下一步" bar can read it. */
 const syncReport = ref<StockPreparationProjectSyncReport | null>(null)
+const processingHistoryRevision = ref(0)
+const receivedArchiveRevision = ref(0)
 const syncBusy = ref(false)
 const syncPanelEl = ref<InstanceType<typeof StockPreparationProjectSyncPanel> | null>(null)
+const projectBatchesEl = ref<InstanceType<typeof StockPreparationProjectBatches> | null>(null)
 
 // ---------------------------------------------------------------------------
 // P1-2 (§6.2 P1-2, 线框 C/D) — Panel 2: 就地展开 embedded 队列 + 进度条.
@@ -1252,9 +1364,6 @@ const directoryProjects = computed<StockPreparationOperatorProject[]>(() => {
  * on, so the empty state below can never point at a button this caller does not have.
  */
 const canRunPull = computed<boolean>(() => canRunStockPrepProjectSync(auth.getAccessSnapshot()))
-
-const projectKnown = computed<boolean>(() =>
-  directoryProjects.value.some((project) => project.projectNo === openedProjectNo.value))
 
 /**
  * WHICH empty state, if any — decided by #5445's pure helper rather than inline, so the copy and the
@@ -1569,7 +1678,36 @@ const posture = computed<StockPrepPosture>(() => {
  */
 const refreshStanza = computed<StockPrepRefreshStanza | null>(() => parseStockPrepRefreshStanza(board.value?.refresh))
 /** 「拉取待确认」 is the PULL tier exactly — the six routes' own gate (R-62 ①). */
-const canOpenRefreshQueue = computed<boolean>(() => canOpenStockPrepRefreshQueue(auth.getAccessSnapshot()))
+const canOpenRefreshQueue = computed<boolean>(() => {
+  // The access snapshot also comes from storage, outside Vue's dependency tracking.
+  void homeGeneration.value
+  return canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())
+})
+const projectBatchesSheetId = computed(() => {
+  const target = projectTarget.value
+  if (!openedProjectNo.value || board.value?.projectNo !== openedProjectNo.value || target?.status !== 'active') return null
+  return target.sheetId
+})
+const canOpenProjectBatches = computed(() => canOpenRefreshQueue.value && !!projectBatchesSheetId.value)
+
+function projectBatchesCurrent(): boolean {
+  return !checkBoardSession() && !!projectBatchesSheetId.value
+    && canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())
+}
+
+function openProjectBatches(): boolean {
+  const picker = projectBatchesEl.value
+  if (!picker || !projectBatchesCurrent()) return false
+  void picker.openProjectBatches()
+  return true
+}
+
+// The board and its active target arrive independently. Only the mounted
+// picker can accept the request. The operator still chooses the batch.
+watch([() => props.openBatchHistory, projectBatchesEl], ([requested, picker]) => {
+  if (requested && picker && openedProjectNo.value === props.projectNo.trim()
+    && projectTargetHomeGeneration.value === homeGeneration.value && openProjectBatches()) emit('batch-history-opened')
+}, { flush: 'post' })
 /**
  * The board's 「等您拿主意」 is LEDGER work only (R-62 ⑥): since PR-5 `board.pendingDecisionCount` is the union of
  * the ledger's pending rows and the open holds; the holds are a puller's, shown by the banner. For an absent /
@@ -1590,7 +1728,7 @@ const pullBatchMeaning = computed<StockPrepPlainText[]>(() => (
 ))
 
 function openRefreshQueue(): void {
-  if (!canOpenRefreshQueue.value) return
+  if (checkBoardSession() || !canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())) return
   emit('navigate-stage', 'refresh-queue')
 }
 
@@ -1696,7 +1834,7 @@ watch(refreshStanza, (stanza) => {
 }, { immediate: true })
 
 watch(posture, (value) => {
-  if (!openedProjectNo.value || board.value === null) return
+  if (!openedProjectNo.value || board.value === null || checkBoardSession()) return
   recordStockPrepProjectVisit(openedProjectNo.value, value.key, props.scope)
   recentProjects.value = readStockPrepRecentProjects(props.scope)
 })
@@ -1754,20 +1892,27 @@ async function loadDirectory(): Promise<void> {
   // Read the face ONCE, up front: `showHome` can flip while the request is in flight, and a `finally`
   // that re-read it could label the response with the wrong mode.
   const home = showHome.value
+  const mine = ++directoryGeneration
   try {
+    if (checkBoardSession()) return
     // See operatorHomeDirectory.ts for why the home call (and only it) opts in and throttles: the
     // confirmation queue's own directory read stays the plain, un-opted-in, un-throttled call too.
     if (home) void loadProjectTargetList()
-    directory.value = home
+    const next = home
       ? await readStockPreparationOperatorHomeDirectory(props.scope)
       : await readStockPreparationOperatorDirectory(props.scope)
+    if (mine === directoryGeneration && !checkBoardSession()) {
+      if (home && props.scope.tenantId && next.tenantId !== props.scope.tenantId) throw new Error('Directory scope mismatch')
+      directory.value = next
+      if (home && next.deletedRecentProjectNos?.length) recentProjects.value = readStockPrepRecentProjects(props.scope)
+    }
   } catch {
-    directory.value = null
+    if (mine === directoryGeneration) directory.value = null
   } finally {
     // P0-2: lets the home page tell "the read failed" (directory stays null AFTER this settles) apart
     // from "still loading" (directory is null BEFORE it settles) — see StockPreparationOperatorHome
     // .vue's `directoryAvailable`.
-    directoryLoaded.value = true
+    if (mine === directoryGeneration) directoryLoaded.value = true
   }
 }
 
@@ -1785,7 +1930,9 @@ async function loadDirectory(): Promise<void> {
  * is a superset of what the workspace needs; re-reading there would pay for less data.
  */
 watch(showHome, (isHome) => {
-  if (isHome) void loadDirectory()
+  if (!isHome) return
+  resetProjectDirectory()
+  void loadDirectory()
 })
 
 /**
@@ -1806,9 +1953,12 @@ watch(showHome, (isHome) => {
  * a different project would be worse than none.
  */
 async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): Promise<void> {
+  if (checkBoardSession()) return
   const mine = ++loadGeneration
   const target = projectNo.trim()
-  const refresh = mode === 'refresh' && board.value !== null && openedProjectNo.value === target
+  const stale = () => mine !== loadGeneration || openedProjectNo.value !== target || checkBoardSession()
+  const changesProject = openedProjectNo.value !== target
+  const refresh = mode === 'refresh' && board.value !== null && !changesProject
   // Read the remembered conclusion BEFORE this mount's own `watch(posture)` overwrites it — that
   // watch fires as soon as the board lands, so anything read afterwards would be this mount's own
   // echo rather than what the previous mount left behind. A refresh must not re-read it: by then the
@@ -1818,15 +1968,14 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
       && readStockPrepRememberedPosture(target, props.scope) === 'pending_decision'
   }
   openedProjectNo.value = target
+  if (target) projectDeleteSucceeded.value = false
   if (!refresh) {
     board.value = null
     handoff.value = null
     handoffNotice.value = ''
     exportEmptyNotice.value = false
     projectTarget.value = null
-    // S4: a question about one project's lifecycle never survives a switch to another project.
-    closeLifecyclePrompt()
-    lifecycleNotice.value = null
+    if (changesProject || !lifecycleBusy.value) resetLifecycle()
   }
   if (!target) return
   // S2: this project's sheet state — independent of the board read, silent on failure (switch off is
@@ -1838,11 +1987,12 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     errorShape.value = 'read'
     try {
       const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
+      if (stale()) return
       const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
       // STALE RESPONSES ARE DROPPED, not rendered. If a newer load started while this one was in
       // flight — the operator opened another project — this answer is about a project nobody is
       // looking at any more, and writing it would silently show them the wrong board.
-      if (mine !== loadGeneration || openedProjectNo.value !== target) return
+      if (stale()) return
       board.value = next
       handoff.value = nextHandoff
     } catch {
@@ -1856,10 +2006,11 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
   }
   await run(async () => {
     const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
+    if (stale()) return
     // The handoff route may not exist on this deployment. `null` means "render no button", and only
     // an absent/unconfigured route produces it — a real failure still surfaces as an error code.
     const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
-    if (mine !== loadGeneration || openedProjectNo.value !== target) return
+    if (stale()) return
     board.value = next
     handoff.value = nextHandoff
   })
@@ -1886,6 +2037,55 @@ function goHome(): void {
   void loadBoard('')
 }
 
+function resetProjectDirectory(): void {
+  directoryGeneration += 1
+  directory.value = null
+  directoryLoaded.value = false
+  projectTargetListGeneration += 1
+  projectTargetList.value = null
+}
+
+function resetHomeContext(): void {
+  resetProjectDirectory()
+  loadGeneration++
+  projectTargetGeneration++
+  refreshing.value = false
+  homeGeneration.value++
+  resetLifecycle()
+  recentProjects.value = readStockPrepRecentProjects(props.scope)
+  if (showHome.value) {
+    projectNoInput.value = ''
+    if (boardSession !== 'invalid') {
+      // A workspace that is being closed for a session change unmounts before this tick.
+      void nextTick(() => { if (!disposed && showHome.value) void loadDirectory() })
+    } else directoryLoaded.value = true
+  }
+}
+watch([() => props.scope.tenantId, () => props.scope.workspaceId], resetHomeContext, { flush: 'sync' })
+
+function returnFromDeleteReceipt(): void {
+  resetProjectDirectory()
+  goHome()
+}
+
+const stopProjectDelete = onStockPrepProjectDeleteCommitted(({ projectNo, scope }) => {
+  if (scope.tenantId !== props.scope.tenantId) return
+  recentProjects.value = readStockPrepRecentProjects(props.scope)
+  resetProjectDirectory()
+  if (projectNo !== openedProjectNo.value) {
+    void loadDirectory()
+    return
+  }
+  projectNoInput.value = ''
+  errorCode.value = null
+  errorReason.value = null
+  refreshing.value = false
+  projectDeleteSucceeded.value = true
+  emit('project-deleted')
+  goHome()
+})
+onBeforeUnmount(stopProjectDelete)
+
 async function focusProjectNoInput(): Promise<void> {
   await nextTick()
   projectNoInputEl.value?.focus()
@@ -1893,13 +2093,23 @@ async function focusProjectNoInput(): Promise<void> {
 
 /** P0-2: a home card / the home page's own fallback input opened a project. */
 async function onHomeOpenProject(projectNo: string): Promise<void> {
+  if (checkBoardSession()) return
   await openProjectByNo(projectNo)
 }
 
-/** P0-2: a home card whose posture is 等您拿主意 — open the project AND land straight in the queue. */
-async function onHomeOpenProjectInQueue(projectNo: string): Promise<void> {
-  await openProjectByNo(projectNo)
-  emit('navigate-stage', 'confirmation-queue')
+/** Bind the project and regular queue in a single navigation, without a speculative board read. */
+function onHomeOpenProjectInQueue(projectNo: string): void {
+  if (checkBoardSession() || !showHome.value || !directoryLoaded.value) return
+  const work = homePendingWork(directory.value, props.scope.tenantId).get(projectNo)
+  if (!work?.ledger) return
+  emit('navigate-stage', 'confirmation-queue', projectNo)
+}
+
+/** One shell navigation binds the project and queue together. No speculative board or private hold read. */
+function onHomeOpenProjectInRefresh(projectNo: string): void {
+  if (checkBoardSession() || !showHome.value || !directoryLoaded.value || !canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())) return
+  const work = homePendingWork(directory.value, props.scope.tenantId).get(projectNo)
+  if (work?.kind === 'pull' || work?.kind === 'review') emit('navigate-stage', 'refresh-queue', projectNo)
 }
 
 /**
@@ -1914,6 +2124,12 @@ async function reloadBoard(): Promise<void> {
 /** P0-3: the composed sync panel just finished a run (or forwarded the large-BOM channel's own). */
 function onSyncReportChanged(report: StockPreparationProjectSyncReport | null): void {
   syncReport.value = report
+  // The received rows are an archive, but their processing history can change in place.
+  if (report?.imported || report?.verdict === 'partial' || report?.steps.some(step =>
+    step.id === 'dry-run' && step.reason === 'PLAN_SUSPENDED' &&
+    step.detail.reopenedReason === STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON)) {
+    processingHistoryRevision.value++
+  }
   void reloadBoard()
 }
 
@@ -2083,6 +2299,7 @@ const composedFillTarget = computed(() => {
   // S2: once the project has its OWN sheet (switch on, registry row), that sheet's fill view is the
   // destination — the registry is the one authority for "which sheet is this project's" (ADR §3).
   if (projectTargetFillTarget.value) return projectTargetFillTarget.value
+  if (blockLegacyFillTarget.value) return null
   if (board.value) return board.value.fillTarget ?? null
   return directory.value?.fillTarget ?? null
 })
@@ -2104,7 +2321,7 @@ function openFillTarget(): void {
   // from the SAME tenant gate, so preferring the board's is a matter of freshness, not of trust.
   // The workspace's own directory read is un-opted-in and carries no handle, which is exactly why
   // this falls through to `null` there rather than inventing one.
-  emit('open-multitable', composedFillTarget.value)
+  if (!blockLegacyFillTarget.value || composedFillTarget.value) emit('open-multitable', composedFillTarget.value)
 }
 
 /**
@@ -2114,6 +2331,8 @@ function openFillTarget(): void {
  * shell unchanged — the shell's `handleOpenFillTarget` pushes `/multitable/<sheetId>/<viewId>`.
  */
 function onHomeOpenMultitable(target?: { sheetId: string; viewId: string }): void {
+  if (checkBoardSession()) return
+  if (openedProjectNo.value && blockLegacyFillTarget.value && !projectTargetFillTarget.value) return
   if (target && typeof target.sheetId === 'string' && target.sheetId && typeof target.viewId === 'string' && target.viewId) {
     emit('open-multitable', { sheetId: target.sheetId, viewId: target.viewId })
     return
@@ -2137,29 +2356,44 @@ watch(() => props.projectNo, (next) => {
 
 /** This project's sheet; null = no line (switch off, unreadable, or not loaded yet). */
 const projectTarget = ref<StockPrepProjectTargetState | null>(null)
+// A project number can be reused across scopes. Only a target read for this board can offer pending entries.
+const projectTargetHomeGeneration = ref(-1)
 /** The tenant's registry rows, for 今天要处理; null = the switch is off or the list was unreadable. */
 const projectTargetList = ref<StockPrepProjectTargetList | null>(null)
 let projectTargetGeneration = 0
+let projectTargetListGeneration = 0
 
 function projectTargetClient(): StockPreparationProjectTargetApi {
   return props.projectTargetApi ?? createStockPreparationProjectTargetApi(props.scope)
 }
 
-async function loadProjectTarget(projectNo: string): Promise<void> {
+async function loadProjectTarget(
+  projectNo: string, ownerCurrent?: () => boolean,
+): Promise<StockPrepProjectTargetState | null | undefined> {
   const mine = ++projectTargetGeneration
+  const current = () => mine === projectTargetGeneration && openedProjectNo.value === projectNo
+    && (!ownerCurrent || ownerCurrent()) && !checkBoardSession()
   try {
-    const state = await projectTargetClient().get(projectNo)
-    if (mine === projectTargetGeneration && openedProjectNo.value === projectNo) projectTarget.value = state
+    const api = projectTargetClient()
+    const state = ownerCurrent ? await api.get(projectNo, current) : await api.get(projectNo)
+    if (!current()) return
+    projectTargetHomeGeneration.value = homeGeneration.value
+    projectTarget.value = state
+    return state
   } catch {
-    if (mine === projectTargetGeneration) projectTarget.value = null
+    if (!current()) return
+    projectTarget.value = null
+    return null
   }
 }
 
 async function loadProjectTargetList(): Promise<void> {
+  const mine = ++projectTargetListGeneration
   try {
-    projectTargetList.value = await projectTargetClient().list()
+    const list = await projectTargetClient().list()
+    if (mine === projectTargetListGeneration && !checkBoardSession()) projectTargetList.value = list
   } catch {
-    projectTargetList.value = null
+    if (mine === projectTargetListGeneration) projectTargetList.value = null
   }
 }
 
@@ -2167,13 +2401,120 @@ async function loadProjectTargetList(): Promise<void> {
 function onProjectTargetChanged(state: StockPrepProjectTargetState | null): void {
   if (state) {
     projectTargetGeneration += 1
+    projectTargetHomeGeneration.value = homeGeneration.value
     projectTarget.value = state
   } else if (openedProjectNo.value) {
     void loadProjectTarget(openedProjectNo.value)
   }
 }
 
-const projectTargetFillTarget = computed(() => stockPrepProjectTargetFillTarget(projectTarget.value))
+const targetRecheck = ref<'idle' | 'confirm' | 'checking' | 'active' | 'archived' | 'absent' | 'unavailable'>('idle')
+const targetRecheckRevision = ref(0)
+const boardBeforeTargetRecheck = ref<StockPreparationProjectBoard | null>(null)
+const blockLegacyFillTarget = computed(() =>
+  targetRecheck.value === 'checking' || targetRecheck.value === 'absent' || targetRecheck.value === 'unavailable'
+  || (boardBeforeTargetRecheck.value !== null && boardBeforeTargetRecheck.value === board.value))
+const projectTargetFillTarget = computed(() => projectTargetHomeGeneration.value === homeGeneration.value
+  && targetRecheck.value !== 'checking' ? stockPrepProjectTargetFillTarget(projectTarget.value) : null)
+const registeredTodoTarget = computed(() => {
+  const state = projectTarget.value
+  const projectNo = openedProjectNo.value
+  if (!projectNo || board.value?.projectNo !== projectNo || projectTargetHomeGeneration.value !== homeGeneration.value
+    || state?.status !== 'active' || !canOpenStockPrepProjectBoard(auth.getAccessSnapshot())
+    || (props.projectTargetApi && !props.projectTargetApi.readVerifiedTodo)
+    || !isStockPreparationDispatchLocatorHandle(state.sheetId) || !isStockPreparationDispatchLocatorHandle(state.viewId)
+    || !isStockPreparationDispatchLocatorHandle(state.todoViewId) || state.todoViewId === state.viewId
+    || state.todoViewId === state.sheetId || state.viewId === state.sheetId) return null
+  return { sheetId: state.sheetId, viewId: state.todoViewId }
+})
+const todoNavigation = ref<'idle' | 'checking' | 'unavailable'>('idle')
+let todoNavigationGeneration = 0
+watch(registeredTodoTarget, () => {
+  todoNavigationGeneration += 1
+  todoNavigation.value = 'idle'
+}, { flush: 'sync' })
+
+async function openRegisteredTodo(): Promise<void> {
+  if (checkBoardSession() || todoNavigation.value === 'checking'
+    || targetRecheck.value === 'checking' || targetRecheck.value === 'confirm') return
+  const target = registeredTodoTarget.value
+  const client = projectTargetClient()
+  if (!target || !client.readVerifiedTodo) return
+  const read = client.readVerifiedTodo
+  const providedApi = props.projectTargetApi
+  const projectNo = openedProjectNo.value
+  const scope = props.scope
+  const targetGeneration = projectTargetGeneration
+  const ticket = ++todoNavigationGeneration
+  const current = () => ticket === todoNavigationGeneration && target === registeredTodoTarget.value
+    && targetGeneration === projectTargetGeneration && openedProjectNo.value === projectNo && scope === props.scope
+    && providedApi === props.projectTargetApi && client.readVerifiedTodo === read
+    && canOpenStockPrepProjectBoard(auth.getAccessSnapshot()) && !checkBoardSession()
+  if (!current()) return
+  todoNavigation.value = 'checking'
+  try {
+    const verified = await client.readVerifiedTodo(projectNo, target.sheetId, current)
+    if (!current()) return
+    if (verified?.sheetId === target.sheetId && verified.viewId === target.viewId) emit('open-multitable', target)
+    else todoNavigation.value = 'unavailable'
+  } catch {
+    if (current()) todoNavigation.value = 'unavailable'
+  } finally {
+    if (ticket === todoNavigationGeneration && todoNavigation.value === 'checking') todoNavigation.value = 'idle'
+  }
+}
+
+const targetRecheckBusy = computed(() => targetRecheck.value === 'checking' || fieldsBusy.value
+  || lifecycleBusy.value || pilotBusy.value || syncBusy.value || refreshing.value)
+const targetRecheckText = computed(() => {
+  switch (targetRecheck.value) {
+    case 'checking': return bi('正在核对登记表…', 'Checking the registered table…')
+    case 'active': return registeredTodoTarget.value
+      ? bi('已重新核对登记表。请再次点击「打开待填写」。', 'Registered table verified. Select Open pending entries again.')
+      : bi('已核对登记表，当前没有可用的待填写视图。', 'Registered table verified. A pending entries view is unavailable.')
+    case 'archived': return bi('项目已归档，当前不能打开待填写。', 'This project is archived. Pending entries cannot be opened.')
+    case 'absent': return bi('项目当前没有已登记的备料表。', 'No stock preparation table is registered for this project.')
+    case 'unavailable': return bi('暂时无法核对登记表，请稍后重试。', 'Cannot verify the registered table right now. Try again later.')
+    default: return ''
+  }
+})
+watch([openedProjectNo, homeGeneration, () => props.projectTargetApi], () => {
+  targetRecheck.value = 'idle'
+}, { flush: 'sync' })
+
+function requestTargetRecheck(): void {
+  if (checkBoardSession() || targetRecheckBusy.value || !canOpenStockPrepProjectBoard(auth.getAccessSnapshot())) return
+  if (fieldsChanged.value) targetRecheck.value = 'confirm'
+  else void recheckProjectTarget()
+}
+
+async function recheckProjectTarget(): Promise<void> {
+  if (checkBoardSession() || targetRecheckBusy.value || !canOpenStockPrepProjectBoard(auth.getAccessSnapshot())) return
+  if (fieldsChanged.value && targetRecheck.value !== 'confirm') return
+  const projectNo = openedProjectNo.value
+  if (!projectNo) return
+  const scope = props.scope
+  const api = props.projectTargetApi
+  const owner = homeGeneration.value
+  const revision = ++targetRecheckRevision.value
+  const current = () => revision === targetRecheckRevision.value && targetRecheck.value === 'checking'
+    && owner === homeGeneration.value && openedProjectNo.value === projectNo && scope === props.scope
+    && api === props.projectTargetApi && canOpenStockPrepProjectBoard(auth.getAccessSnapshot()) && !checkBoardSession()
+  targetRecheck.value = 'checking'
+  boardBeforeTargetRecheck.value = board.value
+  todoNavigation.value = 'idle'
+  // The registration may have changed even if all its public handles are reused.
+  projectTarget.value = null
+  projectFieldsGeneration += 1
+  setProjectFields(null)
+  fieldsNotice.value = null
+  closeLifecyclePrompt()
+  closePilotPrompt()
+  lifecycleNotice.value = null
+  pilotNotice.value = null
+  const state = await loadProjectTarget(projectNo, current)
+  if (current()) targetRecheck.value = state?.status ?? 'unavailable'
+}
 
 function targetPlain(id: string): StockPrepPlainEntry {
   return stockPrepProjectTargetPlain(id) ?? { zh: id, en: id }
@@ -2241,6 +2582,8 @@ const lifecyclePrompt = ref<StockPrepProjectLifecycleAction | null>(null)
 const lifecycleTyped = ref('')
 const lifecycleBusy = ref(false)
 const lifecycleNotice = ref<StockPrepProjectLifecycleOutcome | null>(null)
+let lifecycleGeneration = 0
+watch(() => props.projectTargetApi, resetLifecycle, { flush: 'sync' })
 const lifecycleTypedMatches = computed<boolean>(() => stockPrepProjectNumbersMatch(openedProjectNo.value, lifecycleTyped.value))
 
 function openLifecyclePrompt(action: StockPrepProjectLifecycleAction): void {
@@ -2254,28 +2597,34 @@ function closeLifecyclePrompt(): void {
   lifecycleTyped.value = ''
 }
 
+function resetLifecycle(): void {
+  lifecycleGeneration += 1
+  closeLifecyclePrompt()
+  lifecycleNotice.value = null
+  lifecycleBusy.value = false
+}
+
 async function confirmLifecycle(): Promise<void> {
   const action = lifecyclePrompt.value
   const projectNo = openedProjectNo.value
-  if (!action || !projectNo || lifecycleBusy.value) return
+  if (!action || !projectNo || lifecycleBusy.value || checkBoardSession()) return
+  const ticket = ++lifecycleGeneration
+  const current = () => ticket === lifecycleGeneration && openedProjectNo.value === projectNo && !checkBoardSession()
   lifecycleBusy.value = true
   try {
     const outcome = await changeStockPreparationProjectTargetLifecycle({
       targetApi: projectTargetClient(),
       canPull: holdsLifecycleCapability(action === 'archive' ? 'projectTarget.archive' : 'projectTarget.restore'),
+      isCurrent: current,
     }, action, projectNo, lifecycleTyped.value)
+    if (!current()) return
     lifecycleNotice.value = outcome
     if (outcome.kind === 'done') {
       closeLifecyclePrompt()
-      if (outcome.state && openedProjectNo.value === projectNo) {
-        projectTargetGeneration += 1
-        projectTarget.value = outcome.state
-      } else if (openedProjectNo.value === projectNo) {
-        void loadProjectTarget(projectNo)
-      }
+      onProjectTargetChanged(outcome.state)
     }
   } finally {
-    lifecycleBusy.value = false
+    if (current()) lifecycleBusy.value = false
   }
 }
 
@@ -2436,7 +2785,7 @@ async function loadProjectFields(projectNo: string): Promise<void> {
 watch(
   // Multi-source on purpose: Vue compares each source on its own, so replacing `projectTarget` with
   // an equal-status state (every board re-read does) does not re-read the fields.
-  [openedProjectNo, () => projectTarget.value?.status ?? null],
+  [openedProjectNo, () => projectTarget.value?.status ?? null, targetRecheckRevision],
   ([projectNo, status], previous) => {
     if (!previous || previous[0] !== projectNo) fieldsNotice.value = null
     if (!projectNo || (status !== 'active' && status !== 'archived') || !holdsWorkbenchCapability('projectFields.read')) {
@@ -2448,10 +2797,11 @@ watch(
   },
 )
 
-/** Editable iff the caller holds `projectFields.update` AND the server says the sheet takes it (`may.update`, active). */
+/** Editing also waits while an uncertain registration is being rechecked or the draft discard is undecided. */
 const canSaveProjectFields = computed<boolean>(() => {
   const state = projectFields.value
-  return Boolean(state && state.status === 'active' && state.may.update && holdsWorkbenchCapability('projectFields.update'))
+  return Boolean(targetRecheck.value !== 'confirm' && targetRecheck.value !== 'checking'
+    && state && state.status === 'active' && state.may.update && holdsWorkbenchCapability('projectFields.update'))
 })
 
 const fieldsEditable = computed<boolean>(() => canSaveProjectFields.value)
@@ -2501,8 +2851,9 @@ const fieldsNoticeText = computed<StockPrepPlainEntry>(() => {
 
 onMounted(async () => {
   const seeded = (props.projectNo ?? '').trim()
+  const generation = homeGeneration.value
   await loadDirectory()
-  if (seeded) await loadBoard(seeded)
+  if (seeded && generation === homeGeneration.value && seeded === openedProjectNo.value && !checkBoardSession()) await loadBoard(seeded)
 })
 </script>
 
@@ -2627,6 +2978,18 @@ onMounted(async () => {
 
 .sp-board__back {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ms-space-2);
+}
+
+.sp-board__delete-success {
+  color: var(--ms-text-1);
+  background: color-mix(in srgb, var(--ms-color-success) 12%, var(--ms-bg-card));
+  border-inline-start: 3px solid var(--ms-color-success);
+  border-radius: var(--ms-radius-sm);
+  padding: var(--ms-space-3);
 }
 
 .sp-board__back-button {

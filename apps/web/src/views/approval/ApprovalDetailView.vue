@@ -4,7 +4,7 @@
       class="approval-detail__header"
       :title="headerTitle"
       back
-      :back-label="t.backToList"
+      :back-label="backLabel"
       @back="goBack"
     >
       <template #actions>
@@ -42,7 +42,8 @@
         </el-button>
       </template>
       <template v-if="approval" #meta>
-        <StatusTag v-bind="approvalStatusTagProps(approval)" />
+        <strong v-if="isBatchPostComplete(approval)">{{ batchCompletedLabel(isZh) }}</strong>
+        <StatusTag v-else v-bind="approvalStatusTagProps(approval)" />
         <!-- B1-03: 已等待 aging — glanceable next to the status tag, only while still pending. -->
         <el-tag
           v-if="approval.status === 'pending'"
@@ -125,7 +126,7 @@
           <el-button type="primary" data-testid="approval-not-found-retry" @click="retryLoad">
             {{ t.reload }}
           </el-button>
-          <el-button data-testid="approval-not-found-back" @click="goBack">{{ t.backToList }}</el-button>
+          <el-button data-testid="approval-not-found-back" @click="goBack">{{ backLabel }}</el-button>
         </template>
       </AsyncStateBlock>
       <div v-if="approval" class="approval-detail__body">
@@ -149,12 +150,26 @@
               <span class="approval-detail__label">{{ t.metaCreatedAt }}</span>
               <span>{{ formatDate(approval.createdAt) }}</span>
             </div>
-            <div class="approval-detail__meta-item">
+            <div v-if="(approval.totalSteps ?? 0) > 0" class="approval-detail__meta-item">
               <span class="approval-detail__label">{{ t.metaProgress }}</span>
               <span>{{ approval.currentStep ?? '-' }} / {{ approval.totalSteps ?? '-' }}</span>
             </div>
           </div>
 
+          <StockPrepFlowContext v-if="approval.stockPreparationHandoffId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" />
+          <BatchPostProgress v-if="approval.batchPost" :posts="approval.batchPost.postProgress" :is-zh="isZh" />
+          <BatchPushContext v-if="showBatchSource(approval, currentUserId)" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" :version="approval.version" />
+          <section v-if="personalSubmissions.length" class="approval-detail__responses" data-testid="approval-independent-results">
+            <h3>{{ t.independentResponses }}</h3>
+            <div v-for="result in personalSubmissions" :key="JSON.stringify([result.nodeKey, result.entryEpoch, result.actorId])">
+              <strong>{{ historyActorName(result) }}</strong>
+              <span class="approval-detail__label"> · {{ t.independentRound.replace('{round}', String(result.entryEpoch)) }}</span>
+              <div v-for="field in result.fields" :key="field.key" class="approval-detail__field">
+                <span class="approval-detail__label">{{ field.label }}</span>
+                <span>{{ field.value }}</span>
+              </div>
+            </div>
+          </section>
           <el-divider />
 
           <div v-if="approval.formSnapshot" class="approval-detail__snapshot">
@@ -566,12 +581,35 @@
 
       <!-- Action bar -->
       <div v-if="approval" class="approval-detail__actions">
+        <template v-if="isAttendanceSourcedApproval">
+          <span>{{ attendanceRequestIdOf(approval) ? t.attendanceDecisionHint : t.attendanceRequestMissing }}</span>
+          <el-button
+            v-if="canOpenAttendance"
+            type="primary"
+            :disabled="!actionsEnabled"
+            data-testid="approval-open-attendance"
+            @click="openAttendanceRequest"
+          >
+            {{ approval.status === 'pending' && canDecideAttendance && canDecideCurrentNode ? t.handleInAttendance : t.openAttendanceRequests }}
+          </el-button>
+        </template>
         <template v-if="approval.status === 'pending'">
           <!-- B3-13 按动作 loading: every action button binds to `inFlightAction === '<its own
                action>'` instead of the store-global `loading` flag, so only the button whose
                request is actually in flight spins/disables — the rest of the bar stays usable
                (and a detail/history refresh no longer spins the whole bar). -->
           <div class="approval-detail__actions-primary">
+            <BatchFillLink v-if="approval.batchPost?.postLabel && actionsEnabled && canAct" :row="approval" :is-zh="isZh" />
+            <el-button
+              v-if="canHandle"
+              type="primary"
+              :loading="inFlightAction === 'handle'"
+              :disabled="!actionsEnabled"
+              data-testid="approval-handle-button"
+              @click="openActionDialog('handle')"
+            >
+              {{ t.handle }}
+            </el-button>
             <el-button
               v-if="canDecidePrimary"
               type="success"
@@ -600,7 +638,7 @@
                  control is additionally gated on `!isMobileLayout`. 评论 stays
                  visible on both surfaces. -->
             <el-button
-              v-if="canDecide && !isMobileLayout && returnableNodes.length > 0 && allowReturn"
+              v-if="canDecide && !isHandlerNode && !isMobileLayout && returnableNodes.length > 0 && allowReturn"
               type="warning"
               :loading="inFlightAction === 'return'"
               :disabled="!actionsEnabled"
@@ -621,7 +659,7 @@
             </el-button>
             <!-- P1-B 加签: pull additional co-signer(s) into the current node. -->
             <el-button
-              v-if="canDecide && !isMobileLayout && allowAddSign"
+              v-if="canDecide && !isHandlerNode && !isMobileLayout && allowAddSign"
               type="primary"
               plain
               :loading="inFlightAction === 'add_sign'"
@@ -634,7 +672,7 @@
             <!-- P1-B 减签: remove a previously add-signed co-signer at the
                  current node. Only shown when at least one such row exists. -->
             <el-button
-              v-if="canDecide && !isMobileLayout && reducibleAssignees.length > 0 && allowReduceSign"
+              v-if="canDecide && !isHandlerNode && !isMobileLayout && reducibleAssignees.length > 0 && allowReduceSign"
               type="primary"
               plain
               :loading="inFlightAction === 'reduce_sign'"
@@ -665,7 +703,7 @@
                  check via `allowRevoke` below: absent/legacy/null policy hides it (fail-closed,
                  mirroring the backend default-deny for instances without a runtime graph). -->
             <el-popconfirm
-              v-if="isRequester && !isMobileLayout && allowRevoke"
+              v-if="isRequester && !isMobileLayout && allowRevoke && !isAttendanceSourcedApproval"
               :title="t.revokeConfirmTitle"
               :confirm-button-text="t.confirm"
               :cancel-button-text="t.cancel"
@@ -695,7 +733,7 @@
         </template>
         <template v-else>
           <el-alert
-            :title="t.ended"
+            :title="isBatchPostComplete(approval) ? batchCompletedLabel(isZh) : t.ended"
             type="info"
             show-icon
             :closable="false"
@@ -715,7 +753,7 @@
       </div>
     </div>
 
-    <!-- Approve / Reject dialog -->
+    <!-- Approve / Reject / Handle dialog -->
     <el-dialog
       v-model="actionDialogVisible"
       :title="actionDialogTitle"
@@ -735,7 +773,27 @@
         data-testid="approval-action-dialog-error"
         class="approval-detail__dialog-error"
       />
+      <el-alert
+        v-if="currentAction === 'handle' && !handlerContextCurrent"
+        :title="t.handlerContextChanged"
+        type="warning"
+        :closable="false"
+        data-testid="approval-handler-context-changed"
+      />
       <el-form>
+        <p v-if="currentAction === 'handle' && approval?.handlerWorkMode === 'independent' && handlerContextCurrent">
+          {{ t.independentResponseHint }}
+        </p>
+        <ApprovalHandlerFields
+          v-if="currentAction === 'handle' && handlerContextCurrent"
+          v-model="handlerWrites"
+          :schema="approval?.formSchema"
+          :snapshot="approval?.formSnapshot"
+          :independent="approval?.handlerWorkMode === 'independent'"
+          :field-access="approval?.fieldAccess"
+          :current-user-id="currentUserId"
+          :disabled="!actionsEnabled || inFlightAction !== null"
+        />
         <el-form-item :label="actionCommentLabel">
           <!-- B1-05: quick phrases — this user's recently-used phrases first, then the fixed
                preset list for 通过/驳回. Clicking a chip fills (or appends to) the textarea;
@@ -766,7 +824,7 @@
       <template #footer>
         <el-button @click="actionDialogVisible = false">{{ t.cancel }}</el-button>
         <el-button
-          :type="currentAction === 'approve' ? 'success' : 'danger'"
+          :type="currentAction === 'handle' ? 'primary' : currentAction === 'approve' ? 'success' : 'danger'"
           :loading="inFlightAction === currentAction"
           :disabled="actionConfirmDisabled || !actionsEnabled"
           data-testid="approval-action-dialog-confirm"
@@ -1163,18 +1221,22 @@ import {
   Remove,
 } from '@element-plus/icons-vue'
 import type { ApprovalActionType, ApprovalAssignmentDTO, ApprovalGraph, UnifiedApprovalDTO } from '../../types/approval'
+import { attendanceRequestIdOf, attendanceRequestQuery, isAttendanceApproval } from '../../approvals/attendanceRequestLink'
 import { useApprovalStore } from '../../approvals/store'
 import { useApprovalPermissions } from '../../approvals/permissions'
 import { useApprovalTemplateStore } from '../../approvals/templateStore'
 import { markApprovalRead, remindApproval, type ApprovalDirectoryUser } from '../../approvals/api'
+import { remindSuccessText } from '../../approvals/remindNotifySummary'
 import {
   approvalStatusTagProps,
   canDecideCancelRoundWith,
   cancelRoundStatusKeyFromApproval,
   decideCancelRoundFromApproval,
+  describeCancelRoundError,
   isCancelRoundClientRefusal,
   isCancelRoundSystemActor,
   isCancelRoundWorkflow,
+  withdrawCancelRoundFromApproval,
 } from '../../approvals/cancelRound'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
 import ApprovalUserPicker from '../../approvals/components/ApprovalUserPicker.vue'
@@ -1219,6 +1281,7 @@ import {
 import { fetchApprovalAttachmentBlob } from '../../approvals/attachmentDownload'
 import { phrasesForAction, recentPhrases, rememberPhrase } from '../../approvals/quickPhrases'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
+import { formatApprovalInstant } from '../../approvals/instantDisplay'
 import { buildUpcomingNodes, type UpcomingApprovalNode } from '../../approvals/upcomingNodes'
 import {
   addSignModeHint,
@@ -1235,7 +1298,15 @@ import AsyncStateBlock from '../../components/status/AsyncStateBlock.vue'
 // ApprovalCommentsPanel.vue is the actual shared/comments importer the P3-A census tripwire
 // (approval-member-identity-coverage-enumeration.spec.ts) triages.
 import ApprovalCommentsPanel from './ApprovalCommentsPanel.vue'
+import ApprovalHandlerFields from './ApprovalHandlerFields.vue'
+import StockPrepFlowContext from './StockPrepFlowContext.vue'
+import BatchPushContext from './BatchPushContext.vue'
+import BatchPostProgress from './BatchPostProgress.vue'
+import BatchFillLink from './BatchFillLink.vue'
+import { batchCompletedLabel, batchSubmitLabel, isBatchPostComplete, isBatchPostStep, showBatchSource, visibleHandlerResults } from './batchPost'
+import { handlerFieldStates, handlerFieldsMissingRequired, handlerFieldWrites } from './handlerFields'
 import { resolveStatusDisplay } from '../../utils/statusDomains'
+import { cameFromTodo } from '../../todo/todoReturn'
 
 const route = useRoute()
 const router = useRouter()
@@ -1244,12 +1315,15 @@ const store = useApprovalStore()
 // and the template center already read).
 const { isZh } = useLocale()
 const t = computed(() => (isZh.value ? DETAIL_ZH : DETAIL_EN))
+const backLabel = computed(() => cameFromTodo(route?.fullPath)
+  ? t.value.backToTodo
+  : t.value.backToList)
 // The five member-action dialogs' copy for the current locale (testids / row counts are shared).
 const grammar = computed(() => memberActionDialogGrammar(isZh.value))
 // F4-S1: the add-sign dialog's placement / after-sign / aggregation copy for the current locale.
 const addSignCopy = computed(() => addSignPlacementCopy(isZh.value))
 const templateStore = useApprovalTemplateStore()
-const { canAct, permissions: approvalAccess } = useApprovalPermissions()
+const { canAct, canManageTemplates, permissions: approvalAccess } = useApprovalPermissions()
 const actionCommentInputRef = ref<{ focus: () => void } | null>(null)
 const MEMBER_ACTION_DIALOG_WIDTH = 'min(480px, calc(100vw - 32px))'
 const MEMBER_ACTION_FOCUSABLE_SELECTOR = [
@@ -1574,6 +1648,18 @@ const detailTables = computed<Record<string, DetailDisplayTable>>(() => {
 // `buildDisplayFields` for the full contract. `detail` fields are excluded; they render via
 // `detailTables` above. Attachment fields are included ONLY while the pipeline flag is OFF
 // (legacy string/object values); flag ON excludes them so the refs block owns rendering.
+// Attendance-sourced instances carry no template schema; their snapshot's requested punch times are
+// UTC ISO strings (plugin-attendance `buildAttendanceApprovalInstancePayload`). Name exactly those
+// two keys so they render as zone-labelled local times instead of the raw `...Z` text, mirroring the
+// approval center's own attendance detection (`isAttendanceApproval` in ApprovalCenterView.vue).
+const ATTENDANCE_SNAPSHOT_INSTANT_KEYS = ['requestedInAt', 'requestedOutAt'] as const
+const isAttendanceSourcedApproval = computed(() => !!approval.value && isAttendanceApproval(approval.value))
+const personalSubmissions = computed(() => visibleHandlerResults(approval.value, currentUserId.value).map(result => ({
+  ...result,
+  fields: buildDisplayFields(approval.value?.formSchema, result.values, {
+    isZh: isZh.value, resolveUserName: getResolvedUserName,
+  }).filter(field => Object.prototype.hasOwnProperty.call(result.values, field.key)),
+})))
 const displayFields = computed<DisplayField[]>(() =>
   buildDisplayFields(approval.value?.formSchema ?? null, approval.value?.formSnapshot ?? null, {
     attachmentPipelineEnabled: attachmentPipelineEnabled.value,
@@ -1581,6 +1667,7 @@ const displayFields = computed<DisplayField[]>(() =>
     // Test report 2026-10-08 T4b: `user` (人员) values render the directory-resolved name (ensured
     // by the form-user watch below), never the stored id.
     resolveUserName: getResolvedUserName,
+    schemaLessInstantKeys: isAttendanceSourcedApproval.value ? ATTENDANCE_SNAPSHOT_INSTANT_KEYS : undefined,
   }),
 )
 
@@ -1759,11 +1846,16 @@ const canDecideCurrentNode = computed(() => approval.value?.canDecideCurrentNode
 // other member verbs stay hidden — the lock's §9-9 allowed set refuses transfer / add_sign /
 // reduce_sign / return on a cancel round. The server (seat check, §9-9, grant) remains the authority.
 const isCancelRound = computed(() => isCancelRoundWorkflow(approval.value))
-const canActOnCancelRound = computed(() => canDecideCancelRoundWith(approvalAccess?.value))
+const canDecideAttendance = computed(() => canDecideCancelRoundWith(approvalAccess?.value))
+const canOpenAttendance = computed(() => canDecideAttendance.value || approvalAccess?.value?.permissions.includes('attendance:read'))
+const isHandlerNode = computed(() => approval.value?.currentNodeType === 'handler')
+const canHandle = computed(() => isHandlerNode.value && !isBatchPostStep(approval.value) && !isAttendanceSourcedApproval.value && !isCancelRound.value
+  && canAct.value && approval.value?.canDecideCurrentNode === true && approval.value.status === 'pending'
+  && Number.isSafeInteger(approval.value.version) && (approval.value.version ?? -1) >= 0)
 const canDecidePrimary = computed(() =>
-  (isCancelRound.value ? canActOnCancelRound.value : canAct.value) && canDecideCurrentNode.value,
+  !isHandlerNode.value && !isAttendanceSourcedApproval.value && (isCancelRound.value ? canDecideAttendance.value : canAct.value) && canDecideCurrentNode.value,
 )
-const canDecide = computed(() => !isCancelRound.value && canAct.value && canDecideCurrentNode.value)
+const canDecide = computed(() => !isCancelRound.value && !isAttendanceSourcedApproval.value && canAct.value && canDecideCurrentNode.value)
 
 // Process-evidence (过程附件) uploader affordance — the server's answer, not a client mirror. The
 // backend resolves it with the decision door's own seat predicate restricted to the seat-gated door
@@ -1944,6 +2036,9 @@ watch(
   () => {
     const ids: string[] = []
     for (const a of approval.value?.assignments ?? []) ids.push(a.assigneeId)
+    for (const result of visibleHandlerResults(approval.value, currentUserId.value)) {
+      ids.push(result.actorId, ...collectFormUserIds(approval.value?.formSchema ?? null, result.values))
+    }
     for (const item of store.history) {
       const cancelled = item.metadata?.aggregateCancelled
       if (Array.isArray(cancelled)) for (const id of cancelled) ids.push(String(id))
@@ -2066,6 +2161,19 @@ onBeforeUnmount(() => {
 const returnDialogVisible = ref(false)
 const currentAction = ref<ApprovalActionType>('approve')
 const actionComment = ref('')
+const handlerWrites = ref<Record<string, unknown>>({})
+const handlerDialogContext = ref<string | null>(null)
+// Bind the draft to the exact displayed node and read snapshot, including field permissions.
+// A same-instance refresh must not transplant typed values into a later node or changed form.
+const handlerReadContext = computed(() => {
+  const detail = approval.value
+  return detail ? JSON.stringify([detail.id, detail.currentNodeKey, detail.updatedAt,
+    detail.formSchema, detail.formSnapshot, detail.fieldAccess, detail.handlerOpinionRequired, detail.handlerWorkMode, detail.version]) : null
+})
+const handlerContextCurrent = computed(() => handlerDialogContext.value !== null
+  && handlerDialogContext.value === handlerReadContext.value && canHandle.value)
+const handlerStates = computed(() => handlerFieldStates(approval.value?.formSchema,
+  approval.value?.formSnapshot, approval.value?.fieldAccess, handlerWrites.value, approval.value?.handlerWorkMode === 'independent'))
 // B1-04, extended by P5-C-1: dialog-scoped failure message, now shared by ALL SIX member-action
 // dialogs (approve/reject/comment originally; transfer/add-sign/reduce-sign/return joined in
 // P5-C-1's failure-surfacing unification — see `handleMemberActionFailure` below). Cleared on
@@ -2182,7 +2290,8 @@ const returnableNodes = computed(() => {
 })
 
 const actionDialogTitle = computed(() =>
-  currentAction.value === 'approve' ? t.value.actionDialogApprove : t.value.actionDialogReject,
+  currentAction.value === 'handle' ? t.value.actionDialogHandle
+    : currentAction.value === 'approve' ? t.value.actionDialogApprove : t.value.actionDialogReject,
 )
 
 // B1-04: reject-comment pre-flight. `policy.rejectCommentRequired` defaults to "required" — only
@@ -2202,16 +2311,19 @@ const effectiveCommentRequired = computed<'never' | 'reject_only' | 'always'>(()
 const commentRequiredForAction = computed(() => {
   if (currentAction.value === 'reject') return effectiveCommentRequired.value !== 'never'
   if (currentAction.value === 'approve') return effectiveCommentRequired.value === 'always'
+  if (currentAction.value === 'handle') return approval.value?.handlerOpinionRequired === true
   return false
 })
 // Retained name: four template bindings and several specs key on the reject-side meaning.
 const rejectCommentRequired = computed(() => currentAction.value === 'reject' && commentRequiredForAction.value)
 const actionCommentLabel = computed(() => {
+  if (currentAction.value === 'handle') return commentRequiredForAction.value ? t.value.handlerOpinionRequired : t.value.handlerOpinion
   if (rejectCommentRequired.value) return t.value.rejectReasonRequired
   return commentRequiredForAction.value ? t.value.opinionRequired : t.value.opinion
 })
 const actionCommentPlaceholder = computed(() => (rejectCommentRequired.value ? t.value.rejectReasonPlaceholder : t.value.opinionPlaceholder))
-const actionConfirmDisabled = computed(() => commentRequiredForAction.value && !actionComment.value.trim())
+const actionConfirmDisabled = computed(() => (commentRequiredForAction.value && !actionComment.value.trim())
+  || (currentAction.value === 'handle' && (!handlerContextCurrent.value || handlerFieldsMissingRequired(handlerStates.value))))
 
 // B1-05: quick-phrase chips for whichever action's dialog is currently open — this user's own
 // recently-used phrases (most-recent-first) first, then the fixed preset list, deduped, capped
@@ -2258,6 +2370,10 @@ function statusTagType(status: string) {
 }
 
 function actionLabel(action: string, metadata?: Record<string, unknown>) {
+  if (isAutomaticHandlerAction(action, metadata)) return t.value.autoHandled
+  if (action === 'handle' && approval.value?.batchPost?.postProgress.some(post => post.nodeKey === metadata?.nodeKey)) {
+    return batchSubmitLabel(isZh.value)
+  }
   if (action === 'approve' && metadata?.autoApproved) return t.value.autoPassed
   // 撤销锁 P-2 / lock:131: a cancel round the SYSTEM closed writes a `reject` row whose bounded
   // close-reason token (`cancelRoundCloseReason`, whitelisted onto the history DTO) is what tells it
@@ -2273,7 +2389,12 @@ function actionLabel(action: string, metadata?: Record<string, unknown>) {
   return map[action] ?? action
 }
 
-type HistoryActorFields = { actorId?: string | null; actorName?: string | null; metadata?: Record<string, unknown> | null }
+type HistoryActorFields = { action?: string; actorId?: string | null; actorName?: string | null; metadata?: Record<string, unknown> | null }
+
+function isAutomaticHandlerAction(action?: string, metadata?: Record<string, unknown> | null): boolean {
+  return action === 'handle'
+    && (metadata?.reason === 'handler-dedup-adjacent' || metadata?.reason === 'handler-dedup-historical')
+}
 
 // Test report 2026-10-08 T4cd — the engine's own actor sentinels. Since the platform branch of
 // `/history` started sending its camelCase fields, the stored actor reaches this view as written:
@@ -2297,6 +2418,7 @@ function historySystemActorKind(actorId: string | null | undefined): 'autoApprov
 // rows (`actorName: null`, the UPSTREAM system's user id as `actorId`), and looking such an id up in
 // the local directory could name an unrelated local account. They keep the system fallback.
 function historyActorIdToResolve(item: HistoryActorFields): string | null {
+  if (isAutomaticHandlerAction(item.action, item.metadata)) return null
   const actorId = typeof item.actorId === 'string' ? item.actorId.trim() : ''
   if (!actorId || historySystemActorKind(actorId)) return null
   const storedName = (item.actorName ?? '').trim()
@@ -2310,6 +2432,7 @@ function historyActorIdToResolve(item: HistoryActorFields): string | null {
 // and so does a row whose stored name is missing or blank (see historyActorIdToResolve), which
 // would otherwise render an empty label.
 function historyActorName(item: HistoryActorFields): string {
+  if (isAutomaticHandlerAction(item.action, item.metadata)) return t.value.systemAutoHandling
   if (item.metadata?.autoApproved) return t.value.systemAutoApproval
   if (isCancelRoundSystemActor(item.actorId, item.actorName)) return t.value.system
   const systemKind = historySystemActorKind(item.actorId)
@@ -2329,6 +2452,7 @@ function instanceStatusLabel(detail: UnifiedApprovalDTO): string {
 
 // G-B2-09: initial-letter avatar for timeline actors — display only, token-styled.
 function actorInitial(item: HistoryActorFields): string {
+  if (isAutomaticHandlerAction(item.action, item.metadata)) return t.value.systemInitial
   if (item.metadata?.autoApproved) return t.value.systemInitial
   if (isCancelRoundSystemActor(item.actorId, item.actorName)) return t.value.systemInitial
   // T4cd: every engine sentinel gets the system avatar; an id-only person row takes its initial
@@ -2349,12 +2473,14 @@ function timelineItemType(action: string, toStatus: string): string {
 }
 
 function timelineActionTagType(action: string, metadata?: Record<string, unknown>): string {
+  if (isAutomaticHandlerAction(action, metadata)) return 'info'
   if (action === 'approve' && metadata?.autoApproved) return 'info'
   if (action === 'return') return 'warning'
   return statusTagType(action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'pending')
 }
 
 function timelineIcon(action: string, metadata?: Record<string, unknown>) {
+  if (isAutomaticHandlerAction(action, metadata)) return Bell
   if (action === 'return') return RefreshLeft
   if (action === 'approve' && metadata?.autoApproved) return Bell
   const map: Record<string, any> = {
@@ -2510,7 +2636,8 @@ function nodeLabel(nodeKey: string): string {
 
 function formatDate(dateStr: string) {
   if (!dateStr) return '-'
-  return new Date(dateStr).toLocaleString(isZh.value ? 'zh-CN' : 'en-US')
+  // Shared approval-time formatter: same text as before plus the zone it is shown in.
+  return formatApprovalInstant(dateStr, isZh.value ? 'zh-CN' : 'en-US') ?? dateStr
 }
 
 // P7-R2 candidate #1 fix (values-free doctrine, confirmed member-facing raw-JSON exposure):
@@ -2567,7 +2694,7 @@ function formatFieldValue(value: unknown, column?: DetailDisplayColumn): string 
 // Actions
 // ---------------------------------------------------------------------------
 function goBack() {
-  router.push({ name: 'approval-list' })
+  router.push(cameFromTodo(route?.fullPath) ? '/todo' : { name: 'approval-list' })
 }
 
 // G-B2-10: after a successful approve/reject, offer the next pending item — clearing N items
@@ -2608,7 +2735,16 @@ function handleResubmit(): void {
   })
 }
 
-function openActionDialog(action: 'approve' | 'reject') {
+function openAttendanceRequest() {
+  if (!actionsEnabled.value || !canOpenAttendance.value || !approval.value || !isAttendanceSourcedApproval.value) return
+  void router.push({ name: 'attendance', query: attendanceRequestQuery(approval.value) })
+}
+
+function openActionDialog(action: 'approve' | 'reject' | 'handle') {
+  if (isAttendanceSourcedApproval.value || !actionsEnabled.value) return
+  if (action === 'handle' ? !canHandle.value : !canDecidePrimary.value) return
+  handlerWrites.value = {}
+  handlerDialogContext.value = action === 'handle' ? handlerReadContext.value : null
   currentAction.value = action
   actionComment.value = ''
   actionDialogError.value = null
@@ -2736,6 +2872,9 @@ function is4xxConflict(error: unknown): boolean {
 // status-coded fallback); anything else (a non-Error throw) falls back to the caller-supplied
 // generic copy so the dialog never renders a blank alert.
 function dialogErrorMessage(error: unknown, fallback: string): string {
+  if ((error as { code?: string } | null)?.code === 'BATCH_RESULTS_INCOMPLETE') {
+    return t.value.batchResultsIncomplete
+  }
   return error instanceof Error && error.message ? error.message : fallback
 }
 
@@ -2774,6 +2913,7 @@ async function refreshHistoryForActedInstance(id: string): Promise<void> {
 }
 
 async function submitAction() {
+  if (isAttendanceSourcedApproval.value) return
   if (actionConfirmDisabled.value) return
   if (inFlightAction.value) return
   // Instance-consistency gate: act on the instance actually displayed, never on whatever the
@@ -2783,6 +2923,10 @@ async function submitAction() {
   actionDialogError.value = null
   inFlightAction.value = currentAction.value
   const displayed = approval.value
+  const submittedAction = currentAction.value
+  const submittedComment = actionComment.value
+  const submittedVersion = displayed?.version
+  const writes = submittedAction === 'handle' ? handlerFieldWrites(handlerStates.value, handlerWrites.value) : {}
   try {
     if (
       displayed
@@ -2807,19 +2951,23 @@ async function submitAction() {
       if (id === routeInstanceId.value) await store.loadDetail(id)
     } else {
       await store.executeAction(id, {
-        action: currentAction.value,
-        comment: actionComment.value || undefined,
+        action: submittedAction,
+        comment: submittedComment || undefined,
+        ...(submittedAction === 'handle' ? { expectedVersion: submittedVersion } : {}),
+        ...(submittedAction === 'handle' && Object.keys(writes).length > 0 ? { fieldWrites: writes } : {}),
       })
     }
     // Round 3 (B10/B13): everything the PAGE says or shows about this verb is scoped to the
     // instance it acted on. The two refresh helpers below stay OUTSIDE this block on purpose —
     // each keeps its own captured-id refusal so it remains independently observable.
     if (stillActingOn(id)) {
-      ElMessage.success(currentAction.value === 'approve' ? t.value.toastApproved : t.value.toastRejected)
+      ElMessage.success(submittedAction === 'handle' ? t.value.toastHandled : submittedAction === 'approve' ? t.value.toastApproved : t.value.toastRejected)
       rememberQuickPhraseIfOffered(actionComment.value)
       actionDialogVisible.value = false
       showNextEntry.value = true
     }
+    // Action responses omit viewer-scoped field access. Re-read before the next handler draft.
+    if (submittedAction === 'handle' && stillActingOn(id)) await store.loadDetail(id)
     await refreshHistoryForActedInstance(id)
   } catch (error) {
     // B1-04: keep the dialog open + show the server's own reason inline instead of a generic
@@ -3082,24 +3230,40 @@ async function submitReturn() {
 
 // P5-C-1: 撤回 has no dialog (a popconfirm, not a member-action dialog — deliberately OUT of the
 // grammar unification per the scout brief: wrapping it in one would ADD a flow, not unify one).
-// The only in-scope fix here is message FIDELITY — the old bare `catch {}` discarded whatever the
-// server actually said and always rendered the same fixed copy. `dialogErrorMessage` (already used
-// by `submitAction`/`submitComment` above) prefers the thrown error's own message and falls back to
-// this same fixed string only for a message-less/non-`Error` throw, so a legacy/mocked rejection
-// still renders something instead of a blank toast.
+// Cancel rounds withdraw through the attendance route; every other instance keeps the central action.
+// Registered cancel-round failures use their fixed copy, while other failures keep the server's message.
 async function handleRevoke() {
   if (inFlightAction.value) return
   // Instance-consistency gate: act on the instance actually displayed, never on whatever the
   // route happens to say right now. `null` = mid-switch / mid-load, so this verb does nothing.
   const id = actionInstanceId()
   if (!id) return
+  const displayed = approval.value
+  const cancelRound = displayed?.id === id && isCancelRound.value ? displayed : null
   inFlightAction.value = 'revoke'
   try {
-    await store.executeAction(id, { action: 'revoke' })
+    if (cancelRound) {
+      try {
+        await withdrawCancelRoundFromApproval(cancelRound, isZh.value)
+      } catch (error) {
+        if (isCancelRoundClientRefusal(error) && id === routeInstanceId.value) {
+          await Promise.all([store.loadDetail(id), store.loadHistory(id)]).catch(() => undefined)
+        }
+        throw error
+      }
+      if (id === routeInstanceId.value) await store.loadDetail(id)
+    } else {
+      await store.executeAction(id, { action: 'revoke' })
+    }
     if (stillActingOn(id)) ElMessage.success(t.value.revoked)
     await refreshHistoryForActedInstance(id)
   } catch (error) {
-    if (stillActingOn(id)) ElMessage.error(dialogErrorMessage(error, t.value.revokeFailed))
+    if (stillActingOn(id)) {
+      const message = cancelRound
+        ? describeCancelRoundError(error, isZh.value, t.value.revokeFailed).message
+        : dialogErrorMessage(error, t.value.revokeFailed)
+      ElMessage.error(message)
+    }
   } finally {
     inFlightAction.value = null
   }
@@ -3180,7 +3344,7 @@ async function handleRemind() {
   try {
     const result = await remindApproval(id)
     if (result.ok) {
-      if (stillActingOn(id)) ElMessage.success(t.value.reminded)
+      if (stillActingOn(id)) ElMessage.success(remindSuccessText(result.data, t.value.reminded, isZh.value))
       await refreshHistoryForActedInstance(id)
     } else if (result.status === 429) {
       if (stillActingOn(id)) ElMessage.warning(remindedAgoToast(formatRemindAgo(result.error.lastRemindedAt)))
@@ -3227,7 +3391,9 @@ async function loadDetailPage() {
     // `pinnedGraph`/the current+upcoming synthesis can walk the FROZEN graph. Kept as an
     // ADDITIONAL fetch (not a replacement) so `nodeLabel`'s existing history lookups keep using
     // the live template exactly as before.
-    if (detail.templateVersionId) {
+    // The version endpoint is admin-only. A post assignee already has the pinned scope and
+    // participant projection in the instance, so opening the fill task needs no admin request.
+    if (detail.templateVersionId && (!detail.batchPost || canManageTemplates?.value)) {
       templateFetches.push(templateStore.loadVersion(detail.templateId, detail.templateVersionId).catch(() => undefined))
     }
     await Promise.all(templateFetches)
@@ -3254,6 +3420,8 @@ onMounted(loadDetailPage)
  */
 function resetActionDialogState(): void {
   actionDialogVisible.value = false
+  handlerWrites.value = {}
+  handlerDialogContext.value = null
   transferDialogVisible.value = false
   addSignDialogVisible.value = false
   reduceSignDialogVisible.value = false
@@ -3438,6 +3606,23 @@ watch(
 .approval-detail__label {
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+
+.approval-detail__responses {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+  overflow-wrap: anywhere;
+}
+
+.approval-detail__responses h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.approval-detail__responses .approval-detail__field {
+  margin-top: 6px;
+  white-space: pre-wrap;
 }
 
 .approval-detail__snapshot {

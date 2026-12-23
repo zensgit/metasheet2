@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { addTaskToList, createTask, removeTaskFromList } from '../src/tasks/tasksApi'
 import { apiFetch, authHeaders, clearStoredAuthState } from '../src/utils/api'
 import { useAuth } from '../src/composables/useAuth'
 import { getAuthPrincipalKey } from '../src/composables/authPrincipal'
 import { createAttendanceSessionGuard } from '../src/composables/useAttendanceSessionGuard'
+import { createElearningDraft, provideElearningDraft, useElearningDraft } from '../src/composables/useElearningDraft'
 import { NETWORK_UNAVAILABLE, networkUnavailableMessage } from '../src/utils/networkErrors'
 import { getDeleteTransport, probeDeleteTransport, resetDeleteTransportForTests } from '../src/utils/delete-fallback'
 
@@ -16,6 +19,9 @@ function httpResponse(status: number, opts: { receipt?: boolean } = {}): Respons
 describe('apiFetch', () => {
   const store: Record<string, string> = {}
   const localStorageMock = {
+    get length() { return Object.keys(store).length },
+    key: (index: number) => Object.keys(store)[index] ?? null,
+    clear: () => Object.keys(store).forEach((key) => delete store[key]),
     getItem: vi.fn((key: string) => store[key] ?? null),
     setItem: vi.fn((key: string, value: string) => {
       store[key] = value
@@ -29,7 +35,7 @@ describe('apiFetch', () => {
 
   beforeEach(() => {
     ;(globalThis as typeof globalThis & { localStorage: typeof localStorageMock }).localStorage = localStorageMock
-    Object.keys(store).forEach((key) => delete store[key])
+    localStorageMock.clear()
     sessionStorage.clear()
     resetDeleteTransportForTests()
     vi.clearAllMocks()
@@ -113,6 +119,86 @@ describe('apiFetch', () => {
     expect(store.tenantId).toBeUndefined()
     expect(store.workspaceId).toBeUndefined()
     expect(authHeaders()['x-tenant-id']).toBeUndefined()
+  })
+
+  it('rejects an old classroom draft after a round trip to the same organization and token', async () => {
+    const auth = useAuth()
+    const token = (tenantId: string) => `header.${btoa(JSON.stringify({ userId: 'member', tenantId, exp: 2 ** 32 })).replace(/=+$/, '')}.signature`
+    const a = token('org-a')
+    const b = token('org-b')
+    auth.setToken(a)
+    expect(auth.setExplicitSessionOrg(a, 'org-a', a)).toBe(true)
+    const oldDraft = createElearningDraft()
+    expect(auth.setExplicitSessionOrg(b, 'org-b', a)).toBe(true)
+    expect(auth.setExplicitSessionOrg(a, 'org-a', b)).toBe(true)
+    const fetchMock = vi.fn().mockResolvedValue(httpResponse(200))
+    vi.stubGlobal('fetch', fetchMock)
+    const path = '/api/elearning/courses/publish'
+    await expect(oldDraft.fetch(path, { method: 'POST' })).rejects.toThrow('SESSION_CHANGED')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await createElearningDraft().fetch(path, { method: 'POST' })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls[0][1].headers.get('x-tenant-id')).toBe('org-a')
+  })
+
+  it('checks the final request headers before sending a classroom draft', async () => {
+    store.auth_token = 'same-member'
+    store.tenantId = 'org-a'
+    const draft = createElearningDraft()
+    const fetchMock = vi.fn().mockResolvedValue(httpResponse(200))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(draft.fetch('/api/elearning/courses/publish', {
+      method: 'POST', omitHeaders: ['x-tenant-id'],
+    })).rejects.toThrow('SESSION_CHANGED')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(draft.stale.value).toBe(true)
+  })
+
+  it('retires a closed classroom editor even if its replacement uses the same host and session', async () => {
+    const editors: ReturnType<typeof useElearningDraft>[] = []
+    const key = ref(0)
+    const editor = defineComponent({
+      setup() {
+        editors.push(useElearningDraft())
+        return () => h('form')
+      },
+    })
+    const app = createApp(defineComponent({
+      setup() {
+        provideElearningDraft()
+        return () => h(editor, { key: key.value })
+      },
+    }))
+    const fetchMock = vi.fn().mockResolvedValue(httpResponse(200))
+    vi.stubGlobal('fetch', fetchMock)
+    app.mount(document.createElement('div'))
+    try {
+      key.value++
+      await nextTick()
+      await expect(editors[0].fetch('/api/elearning/courses/publish', { method: 'POST' })).rejects.toThrow('SESSION_CHANGED')
+      expect(fetchMock).not.toHaveBeenCalled()
+      await editors[1].fetch('/api/elearning/courses/publish', { method: 'POST' })
+      expect(fetchMock).toHaveBeenCalledOnce()
+    } finally {
+      app.unmount()
+    }
+  })
+
+  it.each(['token', 'tenant hint'])('leaves the new session intact after a change of %s and a late classroom 401', async change => {
+    store.auth_token = 'original-member'
+    store.tenantId = 'org-a'
+    const draft = createElearningDraft()
+    let reply!: (response: Response) => void
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { reply = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+    const pending = draft.fetch('/api/elearning/courses/publish', { method: 'POST' })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+    if (change === 'token') store.auth_token = 'next-member'
+    else store.tenantId = 'org-b'
+    reply(httpResponse(401))
+    await expect(pending).rejects.toThrow('SESSION_CHANGED')
+    expect(store.auth_token).toBe(change === 'token' ? 'next-member' : 'original-member')
+    expect(store.tenantId).toBe(change === 'token' ? 'org-a' : 'org-b')
   })
 
   it('keeps the explicit organization when another tab has no tab-local metadata', () => {
@@ -246,6 +332,180 @@ describe('apiFetch', () => {
     expect(authHeaders().Authorization).toBeUndefined()
   })
 
+  describe('reauthentication on the current page', () => {
+    const originalLocation = window.location
+    const cardPath = '/api/approval-card-deliveries/synthetic-card'
+    const decisionPage = '/m/approval-decision'
+    const replace = vi.fn()
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: { ...originalLocation, pathname: decisionPage, href: decisionPage, replace },
+      })
+      store.auth_token = 'employee-session'
+      store.user_permissions = '["approvals:act"]'
+    })
+
+    afterEach(() => {
+      vi.runOnlyPendingTimers()
+      vi.useRealTimers()
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+    })
+
+    it('clears the expired session and its stored user state without leaving the page', async () => {
+      store.jwt = store.auth_token
+      store.tenantId = 'synthetic-org'
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 401 })))
+
+      const response = await apiFetch(cardPath, { reauthenticateInPlace: true })
+
+      expect(response.status).toBe(401)
+      expect(store.auth_token).toBeUndefined()
+      expect(store.jwt).toBeUndefined()
+      expect(store.tenantId).toBeUndefined()
+      expect(store.user_permissions).toBeUndefined()
+      expect(replace).not.toHaveBeenCalled()
+      expect(window.location.href).toBe(decisionPage)
+    })
+
+    it('retains the active session and follows the forced password change route', async () => {
+      const response = new Response(JSON.stringify({ error: { code: 'PASSWORD_CHANGE_REQUIRED' } }), { status: 403 })
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+
+      expect(await apiFetch(cardPath, { reauthenticateInPlace: true })).toBe(response)
+
+      expect(replace).toHaveBeenCalledWith('/force-password-change')
+      expect(store.auth_token).toBe('employee-session')
+      expect(store.user_permissions).toBe('["approvals:act"]')
+    })
+
+    it('preserves a newer session when the previous request later returns 401', async () => {
+      let finishRequest!: (response: Response) => void
+      const pending = new Promise<Response>((resolve) => { finishRequest = resolve })
+      const fetchMock = vi.fn().mockReturnValue(pending)
+      vi.stubGlobal('fetch', fetchMock)
+      const request = apiFetch(cardPath, { reauthenticateInPlace: true })
+      expect(fetchMock.mock.calls[0][1].headers.get('Authorization')).toBe('Bearer employee-session')
+
+      store.auth_token = 'replacement-session'
+      store.user_permissions = '["approvals:read"]'
+      finishRequest(new Response(null, { status: 401 }))
+
+      expect((await request).status).toBe(401)
+      expect(store.auth_token).toBe('replacement-session')
+      expect(store.user_permissions).toBe('["approvals:read"]')
+      expect(replace).not.toHaveBeenCalled()
+      expect(window.location.href).toBe(decisionPage)
+    })
+  })
+
+  describe('retired login on ordinary task create and list append', () => {
+    const originalLocation = window.location
+    const replace = vi.fn()
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      replace.mockReset()
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: { ...originalLocation, pathname: '/tasks', href: '/tasks', search: '', hash: '', replace },
+      })
+      store.auth_token = 'original-session'
+    })
+
+    afterEach(() => {
+      vi.runOnlyPendingTimers()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+    })
+
+    const writes = [
+      ['keyed create', () => createTask({ title: 'Drawings', createKey: 'ordinary-key' })],
+      ['list append', () => addTaskToList('tlst_1', 'tsk_1')],
+    ] as const
+
+    // Switch while apiFetch is inspecting the response, after its initial session check.
+    function switchDuringRead(response: Response, method: 'text' | 'json') {
+      const clone = response.clone.bind(response)
+      response.clone = () => {
+        const copy = clone()
+        const read = copy[method].bind(copy)
+        copy[method] = async () => {
+          const data = await read()
+          store.auth_token = 'replacement-session'
+          return data
+        }
+        return copy
+      }
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+    }
+
+    it.each(writes)('keeps the replacement signed in when a late %s 401 is read', async (_label, call) => {
+      switchDuringRead(new Response(null, { status: 401 }), 'text')
+      await expect(call()).resolves.toEqual({ kind: 'error', status: 0 })
+      expect(store.auth_token).toBe('replacement-session')
+      expect(replace).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledOnce()
+    })
+
+    it.each(writes)('does not redirect on a late %s password-change 403', async (_label, call) => {
+      switchDuringRead(new Response(JSON.stringify({ error: { code: 'PASSWORD_CHANGE_REQUIRED' } }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      }), 'json')
+      await expect(call()).resolves.toEqual({ kind: 'error', status: 0 })
+      expect(store.auth_token).toBe('replacement-session')
+      expect(replace).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ...writes,
+      ['unkeyed create', () => createTask({ title: 'Drawings' })],
+      ['dispatch create', () => createTask({
+        title: 'Drawings',
+        source: { sheetId: 'sht_1', recordId: 'rec_1' },
+        dispatchKey: 'dispatch-key',
+      })],
+      ['list removal', () => removeTaskFromList('tlst_1', 'tsk_1')],
+    ])('still signs the current session out on a %s 401', async (_label, call) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 401 })))
+      await expect(call()).resolves.toEqual({ kind: 'error', status: 401 })
+      expect(store.auth_token).toBeUndefined()
+      expect(replace).toHaveBeenCalled()
+    })
+
+    it('still redirects the current session when a keyed create requires a password change', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+        JSON.stringify({ error: { code: 'PASSWORD_CHANGE_REQUIRED' } }),
+        { status: 403, headers: { 'content-type': 'application/json' } },
+      )))
+      await expect(createTask({ title: 'Drawings', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'forbidden' })
+      expect(store.auth_token).toBe('original-session')
+      expect(replace).toHaveBeenCalledWith('/force-password-change')
+    })
+
+    it.each([
+      ['keyed create', () => createTask({ title: 'Drawings', createKey: 'ordinary-key' }), { title: 'Drawings', createKey: 'ordinary-key' }, { id: 't1', version: 1 }, { kind: 'ok', id: 't1', version: 1 }],
+      ['list append', () => addTaskToList('tlst_1', 'tsk_1'), { taskId: 'tsk_1' }, { listId: 'tlst_1', taskId: 'tsk_1' }, { kind: 'ok', listId: 'tlst_1', taskId: 'tsk_1' }],
+    ])('returns A\'s old %s 200 while B is current, with the original body', async (_label, call, requestBody, body, expected) => {
+      const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => {
+        store.auth_token = 'replacement-session'
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      const pending = call()
+      await expect(pending).resolves.toEqual(expected)
+      const init = fetchMock.mock.calls[0][1]
+      expect(JSON.parse(String(init.body))).toEqual(requestBody)
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer original-session')
+      expect(store.auth_token).toBe('replacement-session')
+      expect(replace).not.toHaveBeenCalled()
+    })
+  })
+
   // ---------------------------------------------------------------------------
   // F4-B: transport-failure copy + idempotent-read retry (apps/web/src/utils/api.ts
   // fetchWithTransportCopy). The upgrade window takes the backend offline for ~2.5
@@ -296,6 +556,62 @@ describe('apiFetch', () => {
         fetchMock.mock.calls[0][0],
         fetchMock.mock.calls[0][0],
       ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    { method: 'GET', priorRetries: 0, delay: 1200 },
+    { method: 'HEAD', priorRetries: 1, delay: 3500 },
+  ])('rechecks the original headers after backoff for a guarded $method', async ({ method, priorRetries, delay }) => {
+    vi.useFakeTimers()
+    try {
+      store.auth_token = 'session-a'
+      const sessionChanged = new Error('Session changed')
+      const assertSession = vi.fn((headers: Headers) => {
+        if (headers.get('Authorization') !== authHeaders().Authorization) throw sessionChanged
+      })
+      const fetchMock = vi.fn().mockRejectedValueOnce(transportFailure())
+      if (priorRetries) fetchMock.mockRejectedValueOnce(transportFailure())
+      fetchMock.mockResolvedValue(httpResponse(200))
+      vi.stubGlobal('fetch', fetchMock)
+      const rejected = expect(apiFetch('/api/multitable/records', { method, assertSession })).rejects.toBe(sessionChanged)
+      await flushMicrotasks()
+      if (priorRetries) await vi.advanceTimersByTimeAsync(1200)
+      expect(fetchMock).toHaveBeenCalledTimes(1 + priorRetries)
+
+      // No auth notification and no AbortSignal. The caller must get its original guard refusal.
+      store.auth_token = 'session-b'
+      await vi.advanceTimersByTimeAsync(delay)
+      await rejected
+      const sent = fetchMock.mock.calls[0][1].headers
+      expect(sent.get('Authorization')).toBe('Bearer session-a')
+      expect(assertSession.mock.calls.every(([headers]) => headers === sent)).toBe(true)
+      expect(fetchMock).toHaveBeenCalledTimes(1 + priorRetries)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('replays a guarded read with its original headers while the session is current', async () => {
+    vi.useFakeTimers()
+    try {
+      const ok = httpResponse(200)
+      const fetchMock = vi.fn().mockRejectedValueOnce(transportFailure()).mockResolvedValueOnce(ok)
+      vi.stubGlobal('fetch', fetchMock)
+      store.auth_token = 'stable-session'
+      const assertSession = vi.fn((headers: Headers) => {
+        expect(headers.get('Authorization')).toBe(authHeaders().Authorization)
+      })
+      const pending = apiFetch('/api/multitable/records', { assertSession })
+      await flushMicrotasks()
+      await vi.advanceTimersByTimeAsync(1200)
+      await expect(pending).resolves.toBe(ok)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      const sent = fetchMock.mock.calls[0][1].headers
+      expect(fetchMock.mock.calls[1][1].headers).toBe(sent)
+      expect(assertSession.mock.calls).toEqual([[sent], [sent], [sent]]) // initial send, retry, response
     } finally {
       vi.useRealTimers()
     }
@@ -625,14 +941,16 @@ describe('apiFetch', () => {
     }
   })
 
-  it('F4-B: aborting DURING the backoff stops the retry immediately and reports the abort, not an outage', async () => {
+  it.each([false, true])('F4-B: aborting during backoff cancels the retry before the session recheck (guarded=%s)', async guarded => {
     vi.useFakeTimers()
     try {
       const controller = new AbortController()
+      const assertSession = guarded ? vi.fn() : undefined
       const fetchMock = vi.fn().mockRejectedValue(transportFailure())
       vi.stubGlobal('fetch', fetchMock)
 
       const settled = apiFetch('/api/multitable/records', {
+        assertSession,
         signal: controller.signal,
         suppressUnauthorizedRedirect: true,
       }).then(() => null, (error: unknown) => error)
@@ -650,6 +968,7 @@ describe('apiFetch', () => {
       await vi.advanceTimersByTimeAsync(60_000)
       await flushMicrotasks()
       expect(fetchMock).toHaveBeenCalledTimes(1)
+      if (assertSession) expect(assertSession).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
     }

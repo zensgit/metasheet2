@@ -157,9 +157,9 @@ import ts from 'typescript'
  * literal lists the compiler checked in only ONE direction — are now BOTH derived from a single
  * `NODE_FIELD_ACCESS_MEMBERS` tuple per side, so the type and the runtime value cannot desynchronise
  * BY CONSTRUCTION, not merely by a test (the compiler-gate teeth proof at the top of this file's
- * docstring is this same conversion's payoff). `approvalNodeEdit.ts` had exactly one literal cluster
- * in the whole file, so converting it removed its ONLY carrier — the file drops out of
- * `expectedFiles` below entirely, not merely out of `SITES`. `packages/openapi/src/base.yml` (C-8, a
+ * docstring is this same conversion's payoff). The independent-handler check in `approvalNodeEdit.ts`
+ * uses the writable subset only. C-6 still uses the canonical tuple for enum validation.
+ * `packages/openapi/src/base.yml` (C-8, a
  * YAML wire enum) and Vue TEMPLATE markup are the two classes that structurally cannot import a
  * TypeScript constant and remain allowlisted/hand-written carriers — named, not silently left as an
  * oversight (see the carrier inventory in the PR body).
@@ -511,16 +511,9 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
   // believed to leave open — CLOSED, retroactively, by MECHANISM FIX v4's complete-cluster count pin;
   // see (f)'s own entry for the re-verification.
   //
-  // Clustering with 2+ distinct words finds THIRTEEN files with at least one candidate cluster in the
-  // scanned trees at this window (MECHANISM FIX v5: down from fourteen — converting `approvalNodeEdit
-  // .ts`'s only cluster away removed the file from this list entirely, not merely from `SITES`) — only
-  // SIX of which are complete four-member NodeFieldAccess copies (MECHANISM FIX v5: down from seven —
-  // the C-1/C-2 and C-5 tuple collapses did not remove a FILE from this count, only a redundant
-  // DECLARATION within `approval-product.ts` and `apps/web/src/types/approval.ts`, so those two files
-  // still count once each; `approvalNodeEdit.ts` dropping out is what actually shrank the file count).
-  // See `EXPECTED_COMPLETE_CLUSTER_COUNT` below for the authoritative per-file counts — not a number
-  // transcribed into prose that can silently go stale the next time a site is converted, per this
-  // file's own COUNT HISTORY discipline. Every other cluster is a real but UNRELATED or
+  // `expectedFiles` lists every file with a cluster of 2+ distinct members. See
+  // `EXPECTED_COMPLETE_CLUSTER_COUNT` below for the authoritative per-file counts of complete
+  // four-member NodeFieldAccess copies. Every other cluster is a real but UNRELATED or
   // DELIBERATELY-PARTIAL collision — most are the multitable `MetaFieldPermission {visible,
   // readOnly}` / after-sales `TicketFieldPolicy` / plugin `RoleFieldPolicy` systems this repo's own
   // prior audits already named as distinct from `NodeFieldAccess`, plus one JSON-Schema `required:`
@@ -544,9 +537,7 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
   // remaining hand copy that COULD import/derive rather than hand-write (the carrier inventory in the
   // PR body has the full accounting): `apps/web/src/approvals/approvalNodeEdit.ts` (C-6) and
   // `apps/web/src/approvals/templateAuthoring.ts`'s `isNodeFieldAccess` (C-7) now read
-  // `NODE_FIELD_ACCESS_VALUES` instead of hand-writing the member list/disjunction a second time —
-  // `approvalNodeEdit.ts` had exactly one literal cluster in the whole file, so this conversion
-  // removed its ONLY carrier and the file drops out of `expectedFiles` below entirely. Backend
+  // `NODE_FIELD_ACCESS_VALUES` instead of hand-writing the member list/disjunction a second time. Backend
   // `NodeFieldAccess`/`NODE_FIELD_ACCESS_VALUES` (C-1/C-2) and FE
   // `NodeFieldAccess`/`NODE_FIELD_ACCESS_VALUES` (C-5) go further still: each was previously TWO
   // independent hand-written literal lists (a type union and a runtime Set/array) that the compiler
@@ -1130,9 +1121,8 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
   // asserting nothing until it later drifts.
   //
   // MECHANISM FIX v5 changed these counts via CONVERSION, not detection: `approvalNodeEdit.ts` (C-6)
-  // is gone from this table entirely — it had exactly one literal cluster in the whole file, so
-  // converting it to import `NODE_FIELD_ACCESS_VALUES` removed its only carrier, and it also drops
-  // out of `expectedFiles` below. `approval-product.ts` (backend C-1/C-2), `apps/web/src/types/
+  // is gone from this table entirely. Its independent-handler check is a partial carrier.
+  // `approval-product.ts` (backend C-1/C-2), `apps/web/src/types/
   // approval.ts` (FE C-5), and `templateAuthoring.ts` (C-7) each go from 2 complete clusters to 1:
   // the backend/FE pairs used to be TWO separate declarations (a type alias plus a Set/array) that
   // each independently held all four literals; both are now DERIVED from one shared
@@ -1161,6 +1151,76 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
     symbolWindow: number
     reason: string
   }> = [
+    {
+      file: 'packages/core-backend/src/multitable/batch-workflow.ts',
+      members: ['hidden', 'readonly'],
+      nearSymbol: 'field.fieldId === BATCH_OWNER_FIELD',
+      symbolWindow: 115,
+      reason: 'Batch routing requires the owner field to be explicitly protected against writes at every handler.',
+    },
+    {
+      file: 'apps/web/src/approvals/approvalNodeEdit.ts',
+      members: ['editable', 'required'],
+      nearSymbol: 'permission.fieldId.trim() === source.fieldId.trim()',
+      symbolWindow: 90,
+      reason: 'Independent handlers reject both writable states on the field that selects their assignees.',
+    },
+    {
+      file: 'apps/web/src/approvals/simpleWorkflow.ts',
+      members: ['editable', 'readonly', 'required'],
+      nearSymbol: "field.stage === 'handling' && field.required",
+      symbolWindow: 60,
+      reason: 'The simple editor emits optional or required writes for selected fields and readonly for all others. It offers no hidden option.',
+    },
+    {
+      file: 'apps/web/src/approvals/simpleWorkflow.ts',
+      members: ['editable', 'required'],
+      nearSymbol: 'editableFieldIds: (config?.fieldPermissions',
+      symbolWindow: 110,
+      reason: 'Reopening a simple workflow restores selected fields from exactly the two writable states.',
+    },
+    {
+      file: 'packages/core-backend/src/services/approval-inbox-decision.ts',
+      members: ['readonly', 'required'],
+      nearSymbol: "config.fieldPermissions?.some(field => field.access !== 'readonly')",
+      symbolWindow: 8,
+      reason: 'Inbox decisions accept only readonly overrides. The adjacent required property belongs to the signature policy.',
+    },
+    {
+      file: 'packages/core-backend/src/services/ApprovalBridgeService.ts',
+      members: ['hidden', 'readonly'],
+      nearSymbol: 'collectRoutingDriverFieldIds(detailRuntimeGraph',
+      symbolWindow: 230,
+      reason: 'Handler detail preserves hidden fields and projects routing drivers as readonly using the write guard collector.',
+    },
+    {
+      file: 'apps/web/src/views/approval/handlerFields.ts',
+      members: ['editable', 'readonly', 'required'],
+      nearSymbol: 'interface HandlerFieldState',
+      symbolWindow: 300,
+      reason: 'Handler field state uses boolean editing and required flags plus a readonly display reason, not a second access enum.',
+    },
+    {
+      file: 'apps/web/src/views/approval/handlerFields.ts',
+      members: ['hidden', 'required'],
+      nearSymbol: 'previouslyVisible.has(field.id)',
+      symbolWindow: 160,
+      reason: 'The handler editor omits hidden fields and keeps previously visible required fields fillable after conditional edits.',
+    },
+    {
+      file: 'apps/web/src/views/approval/handlerFields.ts',
+      members: ['editable', 'required'],
+      nearSymbol: 'const editable = access',
+      symbolWindow: 140,
+      reason: 'Only the two writable states enable an input, matching the backend writable subset.',
+    },
+    {
+      file: 'apps/web/src/views/approval/handlerFields.ts',
+      members: ['editable', 'readonly', 'required'],
+      nearSymbol: 'required: permission',
+      symbolWindow: 210,
+      reason: 'The handler editor derives control state from the canonical access type; the omitted hidden case is filtered earlier.',
+    },
     {
       file: 'packages/core-backend/src/types/approval-product.ts',
       members: ['editable', 'required'],
@@ -1395,10 +1455,9 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
   it('carrier file census: exactly this set of files carries a 2+-member literal co-occurrence within the proximity window', () => {
     const carrierFiles = new Set(allClusters.map((c) => c.file))
     const expectedFiles = [
-      // MECHANISM FIX v5: `approvalNodeEdit.ts` (C-6) is gone from this list — converting its field-
-      // permission check to `NODE_FIELD_ACCESS_VALUES.includes(...)` removed its only literal cluster
-      // entirely, so the file no longer carries ANY 2+-member co-occurrence for `scanTree` to find.
+      'apps/web/src/approvals/approvalNodeEdit.ts',
       'apps/web/src/approvals/components/ApprovalGraphNodeConfigEditor.vue',
+      'apps/web/src/approvals/simpleWorkflow.ts',
       'apps/web/src/approvals/templateAuthoring.ts',
       'apps/web/src/multitable/components/MetaSheetPermissionManager.vue',
       'apps/web/src/multitable/utils/meta-permission-labels.ts',
@@ -1406,8 +1465,12 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
       'apps/web/src/views/AfterSalesView.vue',
       'apps/web/src/views/FormView.vue',
       'apps/web/src/views/approval/TemplateAuthoringView.vue',
+      'apps/web/src/views/approval/handlerFields.ts',
+      'packages/core-backend/src/multitable/batch-workflow.ts',
+      'packages/core-backend/src/services/ApprovalBridgeService.ts',
       'packages/core-backend/src/services/PluginRbacProvisioningService.ts',
       'packages/core-backend/src/services/approval-form-redaction.ts',
+      'packages/core-backend/src/services/approval-inbox-decision.ts',
       'packages/core-backend/src/types/approval-product.ts',
       'packages/core-backend/src/types/plugin.ts',
       'packages/openapi/src/base.yml',

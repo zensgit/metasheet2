@@ -2262,7 +2262,26 @@ async function theIdentifierExemptionIsByLeafValueAndStaysNarrow() {
 
 // ---------------------------------------------------------------------------
 
+async function declaredBomPositionsAreMeasuredWithoutPublishingIds() {
+  const base = PLM_STOCK_PREPARATION_BOM_READ_PLAN
+  const readPlan = { ...base, bomDetail: { ...base.bomDetail, relationshipIdField: 'LineId', relationshipConfigField: 'LineCfg' } }
+  const catalog = orderModuleSource()
+  const details = catalog.DN_PDM_BomDetailsInfo
+  for (const [index, row] of details.entries()) Object.assign(row, { LineId: 'private-position-' + index, LineCfg: 'private-config-' + index })
+  const { report: ok } = await preflight(catalog, { readPlan })
+  assert.deepEqual(checkOf(ok, 'bomData').positionSample, { examined: details.length, incompleteRows: 0, repeatedRows: 0 })
+  assert.equal(ok.verdict, 'go')
+  details[3].LineCfg = details[0].LineCfg
+  delete details[1].LineId
+  const { report } = await preflight(catalog, { readPlan })
+  const blocker = report.blockers.find(item => item.code === SOURCE_PREFLIGHT_BLOCKER_CODES.BOM_POSITION_IDENTITIES_UNVERIFIED)
+  assert.deepEqual(blocker?.detail, { examined: details.length, incompleteRows: 1, repeatedRows: 1 })
+  assert.equal(report.verdict, 'no-go')
+  assert.ok(!JSON.stringify(report).includes('private-position-') && !JSON.stringify(report).includes('private-config-'))
+}
+
 async function main() {
+  await declaredBomPositionsAreMeasuredWithoutPublishingIds()
   await healthyOrderModuleSource()
   console.log('  ✓ S-01 a healthy order-module source reads as go, and the node-type count is measured')
   await incidentAIsDetectedAndBlocked()

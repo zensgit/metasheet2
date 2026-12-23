@@ -463,10 +463,12 @@ const MEMBER_CLASSIFICATION: Record<SurfaceName, Record<string, 'FIELD_VALUE_WRI
     // Only visible since the AST rewrite of discoverClassMembers (it is a PropertyDeclaration, not a
     // method — the old line regex could not see it, which is the hole r2 tests-ci ② named).
     formulaRecalcHook: 'private state slot holding the injected recalc hook; not a callable port of the surface (its only setter, setFormulaRecalcHook, is classified below)',
+    patchRecalcHook: 'private state slot for the injected patch recalculation hook',
     deleteRecord: 'row-level delete; carries no field value, so there is nothing PER-FIELD to gate (row/ownership gates live in the service: canDeleteRecord + ensureRecordWriteAllowed)',
     listDeletedRecords: 'read path (recycle bin listing)',
     setPostCommitHooks: 'boot-time wiring; takes no record and no field value',
     setFormulaRecalcHook: 'boot-time wiring; takes no record and no field value',
+    setPatchRecalcHook: 'boot-time wiring for patch recalculation, takes no record or field value',
     setYjsInvalidator: 'boot-time wiring; back-compat shim over setPostCommitHooks',
   },
   'records.ts': {
@@ -541,12 +543,26 @@ const WRITE_PORTS: Record<PortId, Port> = {
         {
           disposition: 'GATED',
           reason:
-            '人工补充行 PATCH /records/:recordId/manual-fields (ADR adr-stock-prep-manual-rows-20261030 §3.4) — ' +
+            '人工补充行 PATCH /records/:recordId/manual-fields (ADR adr-stock-prep-manual-rows-20261030 §3.4, §12) — ' +
             'manualEditFieldPermissions = deriveFieldPermissions over the fields with the human write lock lifted from ' +
-            'the six fillable columns ONLY, with the per-subject fieldScopeMap (loadFieldPermissionScopeMap), then the ' +
-            'isFieldWriteForbidden pre-check and sendForbidden BEFORE patchRecords. Only the six fillable columns are ' +
-            'accepted at all, on a row that satisfies M (re-checked in the transaction by the preWriteGuard).',
+            'the eight lock-exempt columns ONLY (the six fillable ones and, since §12, the parent pair), with the ' +
+            'per-subject fieldScopeMap (loadFieldPermissionScopeMap), then the isFieldWriteForbidden pre-check and ' +
+            'sendForbidden BEFORE patchRecords. The pre-check judges every submitted column and, when the request names ' +
+            'either parent column, BOTH of them (manualRowWriteGatedFieldIds — rule P7: the pair is written together or ' +
+            'not at all). Only those eight columns are accepted at all, on a row that satisfies M (re-checked in the ' +
+            'transaction by the preWriteGuard, which also decides the pair rules P3 – P5 under the row lock). Two more ' +
+            'refusals stand before patchRecords since the final review of §12: the row is read through the shared ' +
+            'record gate first (requireRecordReadable — a row the row policy denies is refused like a record read), ' +
+            'and a patch whose rule-P5 comparison would read a stored cell outside the actor\'s read set is refused ' +
+            'after the write gate (manualRowEditFieldIdsComparedWithUnreadableCell over readableEchoFieldIds), so the ' +
+            'rule\'s 422 never says what a cell the actor cannot read holds.',
         },
+      ],
+      'routes/stock-preparation-row-handoffs.ts': [
+        { disposition: 'GATED', reason: 'Row save or correction calls patchRecords with a preWriteGuard. Inside the writer transaction it resolves the sheet and actor again and admits only step fields that are readable and writable by this subject.' },
+      ],
+      'routes/multitable-batch-push.ts': [
+        { disposition: 'GATED', reason: 'Batch result write-back checks every frozen result column against the actor’s readable and writable fields, then repeats the row and field checks inside preWriteGuard under authority locks.' },
       ],
       'routes/multitable-ai.ts': [
         { disposition: 'GATED', reason: 'AI shortcut run (single target field) — targetPermission pre-check via buildRecordPatchContext.fieldPermissions (pre-existing #2106 F3 enforcement point)' },
@@ -634,12 +650,13 @@ const WRITE_PORTS: Record<PortId, Port> = {
           reason:
             '人工补充行 create — createManualSupplementRow, the ONE createRecord call shared by POST ' +
             '/sheets/:sheetId/manual-rows and POST /records/:recordId/manual-copy (ADR ' +
-            'adr-stock-prep-manual-rows-20261030 §3.2/§3.3). assertManualRowCreateFieldsWritable runs the layer-3 ' +
+            'adr-stock-prep-manual-rows-20261030 §3.2/§3.3, §12). assertManualRowCreateFieldsWritable runs the layer-3 ' +
             'per-subject gate (loadFieldPermissionScopeMap + deriveFieldPermissions(allowCreateOnly) + ' +
-            'isFieldWriteForbidden) over EVERY submitted field before the create, on fields whose human write lock is ' +
-            'lifted for the six fillable columns only; the copy payload is additionally built from columns the actor ' +
-            'can read AND write. The create runs on the actor\'s own capabilities with a minted manual-row extension. ' +
-            'Session-only routes.',
+            'isFieldWriteForbidden) over EVERY submitted field before the create — and over BOTH parent columns when ' +
+            'either is submitted (rule P7) — on fields whose human write lock is lifted for the eight lock-exempt ' +
+            'columns only (the six fillable ones and the parent pair); the copy payload is additionally built from ' +
+            'columns the actor can read AND write, the parent pair only when that holds for both of its columns. The ' +
+            'create runs on the actor\'s own capabilities with a minted manual-row extension. Session-only routes.',
         },
       ],
       'multitable/copy-sheet-service.ts': [
@@ -723,6 +740,22 @@ const WRITE_PORTS: Record<PortId, Port> = {
             'Enforced, not asserted in prose: see the attendance smoke test below.',
         },
       ],
+      'multitable/stock-preparation-selected-reduction.ts': [
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'A PLM system correction, authorized by the live puller and verified against both desks. Only the ' +
+            'canonical, human-locked plm_system totalQuantity can change, under the lease and exact row version.',
+        },
+      ],
+      'multitable/stock-preparation-selected-archive.ts': [
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'The admin-only archive unit of work updates the internal project pointer on the registered ' +
+            'project sheet with its expected version. This port cannot patch a selected project data row.',
+        },
+      ],
       'index.ts': [
         {
           disposition: 'UNGATED_CHARACTERIZED',
@@ -740,6 +773,13 @@ const WRITE_PORTS: Record<PortId, Port> = {
             'the host-owned transaction, additionally constrained to the declared sheet set. Still actor-less, ' +
             'still no per-subject field_permissions read.',
         },
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'Stock-preparation row replacement is an actor-less system write. It retires the version-checked predecessor under the ' +
+            'same sheet lease and in the same host transaction as the other leg. ' +
+            'The stock-preparation write-lock real-DB suite pins both legs and rollback.',
+        },
       ],
     },
   },
@@ -749,6 +789,22 @@ const WRITE_PORTS: Record<PortId, Port> = {
     member: 'createRecord',
     scan: { mode: 'importBinding', module: RECORDS_MODULE, needle: 'createRecord' },
     sites: {
+      'multitable/stock-preparation-selected-append.ts': [
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'The live puller authorizes a PLM import. The system creates only canonical plm_system cells ' +
+            'whose schema and human write locks are verified under the registered project lease.',
+        },
+      ],
+      'multitable/stock-preparation-selected-archive.ts': [
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'The admin-only archive writer persists system snapshots, lines, runs and project metadata ' +
+            'only inside the locked unit of work for the four plugin-owned archive sheets.',
+        },
+      ],
       'index.ts': [
         {
           disposition: 'UNGATED_CHARACTERIZED',
@@ -761,6 +817,13 @@ const WRITE_PORTS: Record<PortId, Port> = {
           reason:
             'the stock-preparation persist unit-of-work records API (P4) createRecord — same function inside ' +
             'the host-owned transaction, constrained to the declared sheet set.',
+        },
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'Stock-preparation row replacement is an actor-less system write. It creates its successor under the ' +
+            'same sheet lease and in the same host transaction as the other leg. ' +
+            'The stock-preparation write-lock real-DB suite pins both legs and rollback.',
         },
       ],
     },
@@ -978,6 +1041,138 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
   })
 
   // ── THE SMOKE LAYER: the dispositions that point AWAY from the call site must still hold ────────
+  // The actor grants permission to run a system operation. The actor is not the editor of the
+  // destination cells. permission-derivation.ts deliberately makes humanWriteLock read-only for
+  // people, including admins. A pull grant alone must never authorize arbitrary field edits.
+  describe('selected PLM system writes', () => {
+    const host = read('services/integration-selected-append-context.ts')
+    const archive = read('multitable/stock-preparation-selected-archive.ts')
+    function inOrder(source: string, ...steps: string[]) {
+      const code = source.replace(/^\s*\/\/.*$/gm, '').replace(/\s+/g, ' ')
+      let offset = 0
+      for (const step of steps) {
+        const index = code.indexOf(step, offset)
+        expect(index, 'missing or out of order: ' + step).toBeGreaterThanOrEqual(offset)
+        offset = index + step.length
+      }
+    }
+
+    test('the private host requires live tenant membership and limits archival to administrators', () => {
+      inOrder(host,
+        'async function authorizeSelectedDispatch(',
+        'const user = await readStrictPrincipal(query, actorId)',
+        "if (!user || user.id !== actorId || user.role === 'disabled') return false",
+        'WHERE user_id = $1 AND org_id = $2 AND is_active = TRUE FOR SHARE',
+        'if (membership.rows.length !== 1) return false',
+        'if (await hasLiveRbacAdmin(query, actorId)) return true',
+        "if (permissions.includes('integration:admin')) return true",
+        'if (archive) return false',
+        "return permissions.includes('stock-prep:admin') || ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'].every(code => permissions.includes(code))",
+        'createIntegrationSelectedAppendContext(pluginName, host, authorizeSelectedDispatch)',
+      )
+      inOrder(host,
+        'runArchiveWithin<T>(',
+        "if (process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED !== 'true' || !await authorizeSelectedDispatch(query, scope, true)) refuse('NOT_ALLOWED')",
+        'await check() const result = await runSelectedArchiveWithin(query, scope, operation) await check()',
+      )
+    })
+
+    test('append creates only system-owned PLM cells after validating the exact payload and live schema', () => {
+      const append = read('multitable/stock-preparation-selected-append.ts')
+      inOrder(append,
+        'assertStockPreparationReplacementFence(input.sheetId, writeFence)',
+        '!Object.keys(map).every(key => columns.some(col => col === key))',
+        'fields.length !== new Set(fields).size || fields.length !== Object.keys(data).length',
+        "!fields.every(id => text(id) && Object.hasOwn(data, id))) refuse('INVALID')",
+        'await assertPluginWriteFence(query, input.writeFence)',
+        'await acquireCanonicalSheetFence(query, input.sheetId)',
+        'await assertSheetLiveForUpdate(query, input.sheetId)',
+        'async function lockFields(',
+        'FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR SHARE',
+        'const id = getObjectFieldId(target.project_id, target.object_id, key)',
+        'input.fieldIdMap[key] !== id',
+        "humanWriteLockKindOfProperty(field.property) !== 'plm_system' || stanza?.ownership !== 'plm_system'",
+        "refuse('SCHEMA_CHANGED')",
+      )
+      inOrder(append,
+        'const input = snapshot(raw)',
+        "await authorize(query, input) !== true) refuse('AUTHORITY_REVOKED')",
+        'const target = await lockTarget(query, input) await checkAuthority() const ids = await lockFields(query, input, target)',
+        'await lockAndCheckRows(query, input, ids)',
+        'const created = await createRecord({ query, sheetId: input.sheetId, data: input.data })',
+        'INSERT INTO public.integration_stock_prep_selected_append_receipt',
+        'await checkAuthority()',
+      )
+    })
+
+    test('reduction patches only the system quantity on the checked row version and rechecks at commit', () => {
+      const reduction = read('multitable/stock-preparation-selected-reduction.ts')
+      inOrder(reduction,
+        'assertStockPreparationReplacementFence(b.sheetId, writeFence)',
+        "const qty = fields.find(f => f.id === field('totalQuantity'))",
+        "humanWriteLockKindOfProperty(qty.property) !== 'plm_system'",
+        "property.ownership !== 'plm_system') conflict()",
+        'm.version !== a.recordVersion || m.created_by !== null',
+        '(m.locked && a.reduceBy > 0)) conflict()',
+        'await assertPluginWriteFence(query, writeFence)',
+        'await lockDecision(query, request, target)',
+        'await acquireCanonicalSheetFence(query, r.sheetId)',
+        'await assertSheetLiveForUpdate(query, r.sheetId)',
+        'await checkAuthority(query, r, authorize)',
+        'await lockRows(query, r, target, line)',
+        'await verifyMembership(query, r, original)',
+        'await verifyEvidence(query, request, protectedRows)',
+        'await checkAuthority(query, r, authorize)',
+        "const quantity = target.field('totalQuantity')",
+        'if (a.reduceBy === 0) continue const changes = { [quantity]: a.afterQuantity }',
+        'const updated = await patchRecord({ query, sheetId: r.sheetId, recordId: a.recordId, expectedVersion: a.recordVersion, changes })',
+        'INSERT INTO public.integration_stock_prep_selected_reduction_receipt',
+        'await checkAuthority(query, r, authorize)',
+        'async function verifySelectedReductionCommit(',
+        'await checkAuthority(query, r, authorize)',
+      )
+      inOrder(host, 'if (scope.reduced)', 'await verifySelectedReductionCommit(', 'scope.reduced, authorizeSelectedDispatch)', 'return result')
+      inOrder(host, 'scope.lease !== writeFence', 'await reduceStockPreparationSelectedWithin(query, { ...payload, writeFence }, authorizeSelectedDispatch)', 'scope.reduced = receipt')
+    })
+
+    test('archive opens its private writer only after registration, ownership and unit-of-work locks', () => {
+      inOrder(archive,
+        'generation_token = $2 AND lease_id IS NULL',
+        "const objects = ['bom_snapshot_batch', 'bom_snapshot_line', 'run', 'project']",
+        'const sheets = objects.map(object => getObjectSheetId(project, object))',
+        'const [batchSheet, , , projectSheet] = sheets',
+        "AND status = 'active' FOR SHARE",
+        'if (registration.rows.length !== 1) conflict()',
+        "WHERE r.plugin_name = 'plugin-integration-core' AND r.project_id = $1",
+        'if (ownership.rows.length !== 4 || !sheets.every(',
+        'registered.sheet_id === id && registered.object_id === objects[i]',
+        'createRecord: () => guard(async () => conflict())',
+        'patchRecord: () => guard(async () => conflict())',
+        'const input = validateStockPreparationPersistUnitOfWorkInput(raw)',
+        'input.sheetIds.some(id => !sheets.includes(id))) conflict()',
+        'await validateSheets() await acquireStockPreparationPersistUnitOfWorkLocks(query, input) writing = true',
+        'try { return await persist(Object.freeze(records)) } finally { writing = false }',
+        'if (failed || pending || (batchId && !result)) conflict()',
+        'if (proof.rows.length !== 1) conflict()',
+      )
+    })
+
+    test('archive create rejects writes outside the declared internal sheets', () => {
+      inOrder(archive, 'createRecord: raw => guard(async () => {',
+        "refusePluginWriteFenceOnUnfencedSurface(raw, 'selectedArchive.createRecord')",
+        'if (!writing || !sheets.includes(sheetId)) conflict() return createRecord({ query, sheetId, data })',
+      )
+    })
+
+    test('archive patch is versioned and confined to the internal project sheet', () => {
+      inOrder(archive, 'patchRecord: raw => guard(async () => {',
+        "refusePluginWriteFenceOnUnfencedSurface(raw, 'selectedArchive.patchRecord')",
+        'if (!writing || sheetId !== projectSheet || writeCondition !== undefined) conflict()',
+        'return patchRecord({ query, sheetId, recordId, expectedVersion, changes })',
+      )
+    })
+  })
+
   test('smoke: the Yjs bridge write-input builder (index.ts) textually contains the GATED_BY_CALLER gate the allowlist above relies on', () => {
     const indexTs = read('index.ts')
     expect(indexTs).toContain('loadFieldPermissionScopeMap(')
@@ -1051,16 +1246,118 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     expect(gate).toContain('deriveFieldPermissions(')
     expect(gate).toContain('allowCreateOnly: true')
     expect(gate).toContain('isFieldWriteForbidden(manualCreateFieldPermissions[fid])')
+    // ADR §12 rule P7: the gated ids are the submitted ones PLUS both parent columns when either is submitted.
+    expect(gate).toContain('manualRowWriteGatedFieldIds(sheet, submitted).filter((fid) => isFieldWriteForbidden(manualCreateFieldPermissions[fid]))')
     expect(univerMeta.slice(createAt, copyAt)).toMatch(
       /loadFieldPermissionScopeMap\([\s\S]{0,300}assertManualRowCreateFieldsWritable\([\s\S]{0,800}recordService\.createRecord\(\{/,
     )
   })
 
+  test('smoke: row handoff patches authorize all submitted fields inside the writer transaction', () => {
+    const source = read('routes/stock-preparation-row-handoffs.ts')
+    const guard = source.split('const transaction = async (tx: QueryFn) => {')[1].split('await deps.writer(req).patchRecords({')[0]
+    expect(source).toMatch(/deps\.writer\(req\)\.patchRecords\(\{[^}]*preWriteGuard: transaction,/)
+    expect(guard).toMatch(/await assertSheetLiveForUpdate\(tx, s.sheet\)[\s\S]*const authorized = await scope\(req, tx\)[\s\S]*if \(!r.row \|\| !r.writable\) denied\(\)/)
+    expect(guard).toMatch(/const ctx = await deps\.context\(\s*req,\s*tx,[\s\S]*?const fields = new Map\(fieldList\(ctx, authorized, targetStep\)[\s\S]*?for \(const \[key, value\] of Object.entries\(input.data\)\)[\s\S]*?const f = fields.get\(key\)\s*if \(!f\) denied\(\)[\s\S]*?if \(!validValue\(f.type, value\)\)[\s\S]*?await changeItem\(/)
+    const allowed = source.split('function fieldList(')[1].split('function validValue(')[0]
+    expect(allowed).toContain('ctx.readableEchoFields.filter(')
+    expect(allowed).toContain('ids.has(f.id) &&')
+    expect(allowed).toContain('!isFieldWriteForbidden(ctx.fieldPermissions[f.id])')
+  })
+
+  test('smoke: batch result write-back rechecks the actor’s field and row permissions in the writer transaction', () => {
+    const source = read('routes/multitable-batch-push.ts')
+    const authority = source.split('async function resultAuthority(')[1].split('\n  }')[0].replace(/\s+/g, ' ')
+    expect(authority).toContain('const source = await loadBatchSources(query, await actor(req), group.sheet_id, ids, false)')
+    expect(authority).toContain('const ctx = await buildRecordPatchContext(req, query, group.sheet_id, source.access, auth.capabilities)')
+    expect(authority).toContain('const grants = await loadRecordPermissionScopeMap(query, group.sheet_id, ids, source.access.userId!)')
+    expect(authority).toContain('const fieldsWritable = group.result_fields.every(frozen => ctx.readableEchoFields.some(field => field.id === frozen.id && field.type === frozen.type) && !isFieldWriteForbidden(ctx.fieldPermissions[frozen.id]))')
+    expect(authority).toContain("const writableIds = new Set(fieldsWritable ? owners.filter(row => ensureRecordWriteAllowed(auth.capabilities, auth.sheetScope, source.access, row.created_by, 'edit', grants, row.id)).map(row => row.id) : [])")
+    expect(authority).toContain('const editable = ids.filter(id => writableIds.has(id))')
+
+    const route = source.split("router.post('/batch-push-context/:instanceId/results'")[1].split('\n  })')[0]
+    const [before, guarded] = route.split('const preWriteGuard = async (q: BatchQuery) => {')
+    expect(before).toMatch(/const before = await resultAuthority\(req, query, group, \[row\.id\]\)\s+if \(!before\.editable\.includes\(row\.id\)\) denied\(\)/)
+    expect(before).toContain('const post = postFor(storedGroup, input.nodeKey, access.userId!)')
+    expect(before).toContain('result_fields: post?.fields ?? effectiveBatchResultFields(storedGroup, input.nodeKey)')
+    expect(before).toContain('const draftFields = post ? post.fields.map(field => ({ ...field, required: false })) : group.result_fields')
+    expect(before).toContain('const changesByRecord = batchResultChanges(row, draftFields,')
+    // The recheck must use the transaction query, not the pool query used for the preflight.
+    const [guard, writes] = guarded.split('\n          }')
+    const authorityLock = guard.indexOf('await lockRecordLinkMultiTargetAuthorityPhasedOnQuery(q,')
+    expect(authorityLock).toBeGreaterThan(-1)
+    const lock = guard.indexOf('await acquireRecordLinkRowAuthLockOnQuery(q, group.sheet_id, row.id)')
+    expect(lock).toBeGreaterThan(authorityLock)
+    const recheck = guard.indexOf('const fresh = await resultAuthority(req, q, group, [row.id])')
+    expect(recheck).toBeGreaterThan(lock)
+    const receipt = guard.indexOf('await receipt.insert(q,')
+    expect(receipt).toBeGreaterThan(recheck)
+    const checked = guard.slice(recheck, receipt)
+    expect(checked).toContain("if (!fresh.editable.includes(row.id) || (!fresh.source.access.isAdminRole && !hasPermission(fresh.source.access.permissions, 'approvals:act'))) denied()")
+    expect(checked).toMatch(/recordPermissionScopes\.clear\(\)\s+for \(const \[id, scope\] of fresh\.grants\) recordPermissionScopes\.set\(id, scope\)/)
+    expect(writes).toContain('if (active.independent && !post) await pool.transaction(({ query }) => preWriteGuard(query))')
+    expect(writes).toMatch(/else await writer\.patchRecords\(\{[^}]*recordPermissionScopes, changesByRecord, preWriteGuard,/)
+  })
+
   test('smoke: PATCH /records/:recordId/manual-fields gates per subject BEFORE recordWriteService.patchRecords', () => {
     const univerMeta = read('routes/univer-meta.ts')
-    expect(univerMeta).toMatch(
-      /isFieldWriteForbidden\(manualEditFieldPermissions\[fid\]\)[\s\S]{0,400}sendForbidden\(res, `Field\(s\) not writable[\s\S]{0,2500}recordWriteService\.patchRecords\(\{/,
+    const route = univerMeta.split("router.patch('/records/:recordId/manual-fields'")[1].split("router.get('/records/:recordId/manual-parent-dependents'")[0]
+    const [before, writer] = route.split('await recordWriteService.patchRecords({')
+    expect(writer).toContain('preWriteGuard: manualRowRecheck')
+    expect(before).toMatch(
+      /isFieldWriteForbidden\(manualEditFieldPermissions\[fid\]\)[\s\S]{0,400}sendForbidden\(res, `Field\(s\) not writable[\s\S]{0,1000}manualRowEditFieldIdsComparedWithUnreadableCell\([\s\S]{0,600}sendForbidden\(res, `Field\(s\) not writable/,
     )
+    // ADR §12 rule P7: the same widening as the create gate — a request naming either parent column is judged on both.
+    expect(univerMeta).toContain('manualRowWriteGatedFieldIds(sheet, submittedFieldIds).filter((fid) => isFieldWriteForbidden(manualEditFieldPermissions[fid]))')
+  })
+
+  test('smoke: PATCH /records/:recordId/manual-fields reads the row through the record gate BEFORE it judges or writes it, and gives rule P5\'s answer only about a readable cell (ADR §12)', () => {
+    const univerMeta = read('routes/univer-meta.ts')
+    const headAt = univerMeta.indexOf("router.patch('/records/:recordId/manual-fields'")
+    const endAt = univerMeta.indexOf("router.get('/records/:recordId/manual-parent-dependents'")
+    expect(headAt, 'the manual-fields route is gone or renamed').toBeGreaterThan(-1)
+    expect(endAt, 'the route after it is gone or renamed').toBeGreaterThan(headAt)
+    const handler = univerMeta.slice(headAt, endAt)
+    const at = (needle: string) => {
+      const index = handler.indexOf(needle)
+      expect(index, `not in the manual-fields handler: ${needle}`).toBeGreaterThan(-1)
+      return index
+    }
+    // (a) The shared record gate — the one the copy route and every record read use — and it is the handler's ONLY
+    // capability resolver: nothing about the row (is it a manual row; rule P5) is judged for an actor it refuses.
+    const recordGate = at('await requireRecordReadable(req, query, sheetId, recordId)')
+    expect(handler).not.toContain('resolveSheetCapabilities(')
+    expect(handler.split('requireRecordReadable(').length - 1).toBe(2)
+    expect(at('await assertSheetLiveForUpdate(txQuery, sheetId)')).toBeLessThan(at('await requireRecordReadable(req, txQuery, sheetId, recordId)'))
+    for (const judged of ["loadManualRowsVerdict(query, sheetId, fields, 'edit'", 'isManualSupplementRow({', 'buildRecordPatchContext(', 'recordWriteService.patchRecords({']) {
+      expect(recordGate, judged).toBeLessThan(at(judged))
+    }
+    // (b) Rule P5 compares the patch with a stored cell; the handler asks the pure rule whether the actor may read that
+    // cell — from the set the echo of this very request is masked with — before the transaction that makes the comparison.
+    const cellGate = at('manualRowEditFieldIdsComparedWithUnreadableCell(')
+    const cellGateCall = handler.slice(cellGate, cellGate + 500)
+    expect(cellGateCall).toContain('sheet.derived,')
+    expect(cellGateCall).toContain('submittedFieldIds,')
+    expect(cellGateCall).toContain('(fieldId) => !patchContext.fieldById.has(fieldId) || patchContext.readableEchoFieldIds.has(fieldId),')
+    expect(cellGateCall).toContain('if (cellUnreadableFieldIds.length > 0) {')
+    expect(cellGate).toBeLessThan(at('for (const [id, rowChanges] of familyChanges)'))
+    expect(handler).toContain('assertManualRowEditInTransaction(txQuery, sheet, id, rowChanges, !!parsed.data.parentRef || !!family)')
+    expect(cellGate).toBeLessThan(at('recordWriteService.patchRecords({'))
+    expect(univerMeta.split('manualRowEditFieldIdsComparedWithUnreadableCell(').length - 1).toBe(2)
+    expect(handler).toContain('sheet.derived, submittedFieldIds, fid => !context.fieldById.has(fid) || context.readableEchoFieldIds.has(fid)')
+  })
+
+  test('smoke: the manual-row write gates judge BOTH parent columns whenever a request names either (ADR §12 rule P7)', () => {
+    const univerMeta = read('routes/univer-meta.ts')
+    const headAt = univerMeta.indexOf('function manualRowWriteGatedFieldIds(')
+    expect(headAt, 'manualRowWriteGatedFieldIds is gone or renamed').toBeGreaterThan(-1)
+    const body = univerMeta.slice(headAt, univerMeta.indexOf('function assertManualRowCreateFieldsWritable('))
+    expect(body).toContain('const gated = new Set(submittedFieldIds)')
+    expect(body).toContain('if (namesManualRowParentPair(sheet.derived, submittedFieldIds)) {')
+    expect(body).toContain('gated.add(sheet.derived.parent.code)')
+    expect(body).toContain('gated.add(sheet.derived.parent.name)')
+    // exactly the two gates call it
+    expect(univerMeta.split('manualRowWriteGatedFieldIds(').length - 1).toBe(4)
   })
 
   /**
@@ -1098,9 +1395,11 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     // The wiring window in index.ts: from the plugin-SDK patchRecord method head to the records.ts call.
     // PR #6501: the head also takes the plugin's optional `writeFence` (the host fenced write — a LEASE
     // check, not a per-subject column gate; tests/unit/multitable-plugin-write-fence.test.ts pins the
-    // same head shape, so the two needles must stay identical).
+    // same head shape, so the two needles must stay identical). #6812 review P2: and the optional host
+    // `writeCondition` (the YiDa issue-confirm write-back's project-registry + live-authority re-decision —
+    // row locks, NOT a per-subject column gate; the vocabulary loop below still proves no gate token).
     const indexTs = read('index.ts')
-    const head = indexTs.indexOf('patchRecord: async ({ sheetId, recordId, changes, expectedVersion, writeFence }) => {')
+    const head = indexTs.indexOf('patchRecord: async ({ sheetId, recordId, changes, expectedVersion, writeFence, writeCondition }) => {')
     expect(head, 'index.ts no longer wires the plugin-SDK patchRecord in the shape this characterization reads').toBeGreaterThan(-1)
     const call = indexTs.indexOf('return patchMultitableRecord({', head)
     expect(call, 'index.ts plugin-SDK patchRecord no longer reaches records.ts patchRecord').toBeGreaterThan(head)
@@ -1180,6 +1479,8 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
       'multitable/record-service.ts': 'IN SCOPE — the RecordService surface itself (patch/create/restore/delete).',
       'multitable/records.ts': 'IN SCOPE — the plugin-lane module surface itself.',
       // ── OUT OF SCOPE: raw-SQL writers the surface-level enumeration above can never see ──────────
+      'collab/yjs-record-incarnation.ts':
+        'OUT OF SCOPE — updates only the Yjs document owner on rows already locked by a guarded record edit.',
       'routes/univer-meta.ts':
         'OUT OF SCOPE for the surface enumeration (route-level raw SQL: field-value cleanup on field delete, ' +
         'row lock/unlock, seed/import inserts). Its per-field-gated writes go through the surfaces and ARE ' +
@@ -1204,6 +1505,8 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
         'to the owner in the PR; NOT covered by this lock.',
       'multitable/approval-record-projection-service.ts':
         'OUT OF SCOPE — approval projection INSERTs a system-authored row.',
+      'services/elearning-assignment-results-snapshot.ts':
+        'OUT OF SCOPE — the export checks the entire assignment roster and projects course results into a fixed system-owned sheet.',
       'services/elearning-stats-multitable-projection.ts':
         'OUT OF SCOPE — e-learning stats projection INSERTs a system-authored row.',
     }

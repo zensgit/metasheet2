@@ -36,6 +36,7 @@ describe('AttendanceNotificationDeliveryWorker.runBatch quiet-hours gate', () =>
     const query = makeQuery()
     const quietHours: AttendanceNotificationQuietHoursConfig = { start: '09:00', end: '17:00', timeZone: 'UTC' }
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query,
       quietHours,
       now: () => new Date('2026-07-09T12:00:00Z'),
@@ -51,6 +52,7 @@ describe('AttendanceNotificationDeliveryWorker.runBatch quiet-hours gate', () =>
     const query = makeQuery()
     const quietHours: AttendanceNotificationQuietHoursConfig = { start: '09:00', end: '17:00', timeZone: 'UTC' }
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query,
       quietHours,
       now: () => new Date('2026-07-09T20:00:00Z'),
@@ -68,6 +70,7 @@ describe('AttendanceNotificationDeliveryWorker.runBatch quiet-hours gate', () =>
 
     const late = makeQuery()
     const lateWorker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: late,
       quietHours,
       now: () => new Date('2026-07-09T23:30:00Z'),
@@ -77,6 +80,7 @@ describe('AttendanceNotificationDeliveryWorker.runBatch quiet-hours gate', () =>
 
     const early = makeQuery()
     const earlyWorker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: early,
       quietHours,
       now: () => new Date('2026-07-09T07:30:00Z'),
@@ -86,6 +90,7 @@ describe('AttendanceNotificationDeliveryWorker.runBatch quiet-hours gate', () =>
 
     const noon = makeQuery()
     const noonWorker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: noon,
       quietHours,
       now: () => new Date('2026-07-09T12:00:00Z'),
@@ -100,6 +105,7 @@ describe('AttendanceNotificationDeliveryWorker.runBatch quiet-hours gate', () =>
     const warn = vi.fn()
     const quietHours: AttendanceNotificationQuietHoursConfig = { start: '22:00', end: '08:00', timeZone: 'UTC' }
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: makeQuery(),
       quietHours,
       now: () => new Date('2026-07-09T23:30:00Z'),
@@ -124,6 +130,7 @@ describe('AttendanceNotificationDeliveryWorker.runBatch quiet-hours gate', () =>
     let current = new Date('2026-07-09T23:00:00Z') // inside window
     const query = makeQuery()
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query,
       quietHours,
       now: () => current,
@@ -278,6 +285,7 @@ describe('isAttendanceNotificationQuietHours: broken Intl fails OPEN, not toward
     const query = makeQuery()
     const quietHours: AttendanceNotificationQuietHoursConfig = { start: '22:00', end: '08:00', timeZone: 'UTC' }
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query,
       quietHours,
       now: () => new Date('2026-07-09T00:00:00Z'),
@@ -307,6 +315,7 @@ describe('AttendanceNotificationDeliveryWorker: quiet-hours env resolution at co
     process.env.ATTENDANCE_NOTIFICATION_QUIET_HOURS = 'garbage'
     const query = makeQuery()
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query,
       now: () => new Date('2026-07-09T23:30:00Z'),
     })
@@ -320,6 +329,7 @@ describe('AttendanceNotificationDeliveryWorker: quiet-hours env resolution at co
     delete process.env.ATTENDANCE_NOTIFICATION_QUIET_HOURS
     const query = makeQuery()
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query,
       now: () => new Date('2026-07-09T23:30:00Z'),
     })
@@ -340,6 +350,7 @@ describe('AttendanceNotificationDeliveryWorker: quiet-hours env resolution at co
     process.env.ATTENDANCE_NOTIFICATION_QUIET_HOURS_TZ = 'UTC'
     const query = makeQuery()
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query,
       now: () => new Date('2026-07-09T23:30:00Z'), // 23:30 UTC — inside the cross-midnight window
     })
@@ -449,6 +460,7 @@ describe('R8 quiet-hours × the FULL channel roster (DingTalk + WeCom S4 + email
     ])
     const quietHours: AttendanceNotificationQuietHoursConfig = { start: '22:00', end: '08:00', timeZone: 'UTC' }
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: claimQuery,
       channels: roster.channels,
       quietHours,
@@ -479,6 +491,7 @@ describe('R8 quiet-hours × the FULL channel roster (DingTalk + WeCom S4 + email
     ])
     const quietHours: AttendanceNotificationQuietHoursConfig = { start: '22:00', end: '08:00', timeZone: 'UTC' }
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: claimQuery,
       channels: roster.channels,
       quietHours,
@@ -507,6 +520,7 @@ describe('R8 quiet-hours × the FULL channel roster (DingTalk + WeCom S4 + email
       claimedRow('dlv-email', EMAIL_SMTP_CHANNEL_NAME),
     ])
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: claimQuery,
       channels: roster.channels,
       quietHours: null, // explicit off

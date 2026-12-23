@@ -1,10 +1,12 @@
 import type { Request, Response, NextFunction } from 'express'
+import { Logger } from '../core/logger'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
 import { metrics } from '../metrics/metrics'
 import { apiPathEquals, isGateException } from './api-path-policy'
 import { authService } from './AuthService'
 import { pool } from '../db/pg'
 import { validateStrictSession } from '../rbac/strict-principal'
+import { strictSelectorMismatch, strictSessionOrgIdOf } from './strict-dingtalk-entry'
 
 const PASSWORD_CHANGE_WHITELIST = [
   '/api/auth/me',
@@ -82,6 +84,29 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
       }
     }
 
+    const strictOrgId = strictSessionOrgIdOf(user)
+    if (
+      strictOrgId
+      && strictSelectorMismatch({
+        orgId: strictOrgId,
+        headers: req.headers,
+        query: req.query,
+        body: req.body,
+      })
+    ) {
+      return {
+        ok: false,
+        statusCode: 403,
+        body: {
+          ok: false,
+          error: {
+            code: 'SESSION_ORG_NOT_MEMBER',
+            message: 'Not a member of the requested organization',
+          },
+        },
+      }
+    }
+
     // DingTalk-protected public forms use optional auth. A local temporary
     // password requirement should not block this external-auth form flow.
     if (
@@ -107,9 +132,11 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
       req.authenticatedTenantId = authenticatedTenantId
     }
 
-    const headerTenantId = extractTenantFromHeaders(req.headers as Record<string, unknown> | undefined)
-    if (!user.tenantId && headerTenantId) {
-      user.tenantId = headerTenantId
+    if (!strictOrgId) {
+      const headerTenantId = extractTenantFromHeaders(req.headers as Record<string, unknown> | undefined)
+      if (!user.tenantId && headerTenantId) {
+        user.tenantId = headerTenantId
+      }
     }
 
     req.user = user as Express.Request['user']
@@ -129,9 +156,33 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
 }
 
 type HydratedAuthResult = Awaited<ReturnType<typeof hydrateAuthenticatedUser>>
+type JwtAuthRefusal = Extract<HydratedAuthResult, { ok: false }>
 
-function isHydrateFailure(result: HydratedAuthResult): result is Extract<HydratedAuthResult, { ok: false }> {
+function isHydrateFailure(result: HydratedAuthResult): result is JwtAuthRefusal {
   return result.ok === false
+}
+
+const STOCK_PREP_ARCHIVE_PATH = /^\/api\/integration\/table-actions\/[^/]+\/mvp-persist\/?$/i
+const STOCK_PREP_ARCHIVE_AUTH_CODES = new Set(['UNAUTHORIZED', 'SESSION_ORG_NOT_MEMBER', 'PASSWORD_CHANGE_REQUIRED'])
+let archiveAuthLogger: Logger | undefined
+
+function sendJwtAuthRefusal(req: Request, res: Response, status: number, body: JwtAuthRefusal['body']) {
+  const response = res.status(status).json(body)
+  if (req.method !== 'POST' || !STOCK_PREP_ARCHIVE_PATH.test(req.path) || (status !== 401 && status !== 403)) {
+    return response
+  }
+  const code = STOCK_PREP_ARCHIVE_AUTH_CODES.has(body.error.code) ? body.error.code : 'UNLISTED'
+  try {
+    archiveAuthLogger ??= new Logger('StockPrepArchiveAuth')
+    archiveAuthLogger.logWithoutRequestContext(
+      'info',
+      '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist',
+      { outcome: 'skip', status, code },
+    )
+  } catch {
+    // The JWT response stands if the diagnostic logger fails.
+  }
+  return response
 }
 
 export async function optionalJwtAuthMiddleware(req: Request, res: Response, next: NextFunction) {
@@ -140,6 +191,9 @@ export async function optionalJwtAuthMiddleware(req: Request, res: Response, nex
 
   const result = await hydrateAuthenticatedUser(req, token)
   if (isHydrateFailure(result)) {
+    if (result.body.error.code === 'SESSION_ORG_NOT_MEMBER') {
+      return res.status(result.statusCode).json(result.body)
+    }
     if (isPublicFormAuthBypass(req)) {
       // Public-form auth is optional. A stale local browser token should not
       // block anonymous or DingTalk re-authenticated form access.
@@ -160,7 +214,7 @@ export async function jwtAuthMiddleware(req: Request, res: Response, next: NextF
   if (!token) {
     metrics.jwtAuthFail.inc({ reason: 'missing_token' })
     metrics.authFailures.inc()
-    return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Missing Bearer token' } })
+    return sendJwtAuthRefusal(req, res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: 'Missing Bearer token' } })
   }
 
   const result = await hydrateAuthenticatedUser(req, token)
@@ -169,7 +223,7 @@ export async function jwtAuthMiddleware(req: Request, res: Response, next: NextF
       metrics.jwtAuthFail.inc({ reason: result.metricReason })
       metrics.authFailures.inc()
     }
-    return res.status(result.statusCode).json(result.body)
+    return sendJwtAuthRefusal(req, res, result.statusCode, result.body)
   }
   return next()
 }
@@ -221,6 +275,7 @@ export async function readOnlyAuthorizationJwtAuth(req: Request, res: Response, 
 export function isReadOnlyAuthorizationRequest(method: string, path: string): boolean {
   if (isReadOnlyPermissionCheckRequest(method, path)) return true
   const verb = method.toUpperCase()
+  if (['GET', 'HEAD', 'POST'].includes(verb) && /^\/api\/approvals\/[^/]+\/inbox-decision\/?$/i.test(path)) return true
   if (verb === 'POST' && (apiPathEquals(path, '/api/admin/authorization-operations')
     || apiPathEquals(path, '/api/admin/authorization-operations/preview'))) return true
   return (verb === 'GET' || verb === 'HEAD') && /^\/api\/admin\/authorization-operations\/[^/]+\/?$/i.test(path)

@@ -62,7 +62,7 @@ const LINEAR_GRAPH = {
 }
 
 type PolicyBody = { allowRevoke: boolean; revokeBeforeNodeKeys?: string[]; autoApproval?: Record<string, unknown> }
-type TemplateDetailBody = { policy: PolicyBody | null; formSchema: unknown; approvalGraph: unknown }
+type TemplateDetailBody = { id: string; name: string; revision: string; latestVersionId: string; activeVersionId: string | null; policy: PolicyBody | null; formSchema: unknown; approvalGraph: unknown }
 
 // Reproduces `buildPublishPolicy` (apps/web/src/approvals/templateAuthoring.ts) exactly: MERGE
 // onto the persisted policy, overlay only the editor-owned `allowRevoke`. This is the FE-side half
@@ -123,8 +123,10 @@ describeIfDatabase('L6-P1 policy carrier — real-DB publish/hydrate/PATCH/repub
   afterAll(async () => {
     try {
       const pool = poolManager.get()
-      const tids = (await pool.query(`SELECT id FROM approval_templates WHERE key LIKE $1`, [`l6p1-${TS}-%`])).rows.map((r) => r.id as string)
+      const tids = (await pool.query(`SELECT id FROM approval_templates WHERE key LIKE $1 OR key LIKE $2`, [`l6p1-${TS}-%`, `simple-edit-${TS}-%`])).rows.map((r) => r.id as string)
       if (tids.length > 0) {
+        for (const table of ['approval_records', 'approval_assignments']) await pool.query(`DELETE FROM ${table} WHERE instance_id IN (SELECT id FROM approval_instances WHERE template_id = ANY($1::uuid[]))`, [tids])
+        await pool.query(`DELETE FROM approval_instances WHERE template_id = ANY($1::uuid[])`, [tids])
         await pool.query(`DELETE FROM approval_published_definitions WHERE template_id = ANY($1::uuid[])`, [tids])
         await pool.query(`DELETE FROM approval_templates WHERE id = ANY($1::uuid[])`, [tids])
       }
@@ -183,6 +185,10 @@ describeIfDatabase('L6-P1 policy carrier — real-DB publish/hydrate/PATCH/repub
     const patched = await patchNoOp(tid, hydrated)
     expect(patched.policy?.allowRevoke).toBe(true)
     expect(patched.policy?.autoApproval).toEqual({ dedupeHistoricalApprover: true })
+    const reopenedDraft = await getDetail(tid)
+    expect(reopenedDraft.latestVersionId).not.toBe(reopenedDraft.activeVersionId)
+    expect(reopenedDraft.policy).toEqual(patched.policy)
+    expect(reopenedDraft.revision).toBe(patched.revision)
 
     // The editor toggles the ONE field it owns — allowRevoke — and republishes via the merge.
     const merged = buildPublishPolicyFromDetail(patched, false)
@@ -208,5 +214,101 @@ describeIfDatabase('L6-P1 policy carrier — real-DB publish/hydrate/PATCH/repub
     // Positive control: a present boolean publishes fine on the SAME template.
     const ok = await publish(tid, { allowRevoke: true })
     expect(ok.status, await ok.clone().text()).toBe(200)
+  })
+
+  it('serializes concurrent edits and rejects a stale publish before changing the active version', async () => {
+    const tid = await createTemplate(`simple-edit-${TS}-race`)
+    await publish(tid, { allowRevoke: true })
+    const original = await getDetail(tid)
+    const results = await Promise.all(['First edit', 'Second edit'].map(name => req(base, `/api/approval-templates/${tid}`, reqTok, {
+      method: 'PATCH', body: { name, formSchema: FORM_SCHEMA, approvalGraph: LINEAR_GRAPH, expectedRevision: original.revision },
+    })))
+    expect(results.map(result => result.status).sort()).toEqual([200, 409])
+    const winner = await results.find(result => result.status === 200)!.json() as TemplateDetailBody
+    const latest = await getDetail(tid)
+    expect(latest.revision).toBe(winner.revision)
+    expect(latest.name).toBe(winner.name)
+    expect(latest.latestVersionId).not.toBe(original.latestVersionId)
+    expect(latest.activeVersionId).toBe(original.activeVersionId)
+    const stalePublish = await req(base, `/api/approval-templates/${tid}/publish`, reqTok, {
+      method: 'POST', body: { policy: { allowRevoke: true }, expectedRevision: original.revision },
+    })
+    expect(stalePublish.status, await stalePublish.clone().text()).toBe(409)
+    expect(await stalePublish.text()).toContain('APPROVAL_TEMPLATE_REVISION_CONFLICT')
+    expect((await getDetail(tid)).activeVersionId).toBe(original.activeVersionId)
+    const validPublish = await req(base, `/api/approval-templates/${tid}/publish`, reqTok, {
+      method: 'POST', body: { policy: { allowRevoke: true }, expectedRevision: winner.revision },
+    })
+    expect(validPublish.status, await validPublish.clone().text()).toBe(200)
+    expect((await getDetail(tid)).activeVersionId).toBe(winner.latestVersionId)
+  })
+
+  it('roundtrips simple stage hints for every supported field type without changing runtime required flags', async () => {
+    const tid = await createTemplate(`simple-edit-${TS}-stages`)
+    const formSchema = { fields: ['text', 'textarea', 'number', 'date', 'select'].map(type => ({
+      id: type, type, label: type, required: false, simpleWorkflowStage: 'handling',
+      ...(type === 'select' ? { options: [{ label: 'One', value: 'One' }, { label: 'Two', value: 'Two' }] } : {}),
+    })) }
+    const result = await req(base, `/api/approval-templates/${tid}`, reqTok, { method: 'PATCH', body: { formSchema } })
+    expect(result.status, await result.clone().text()).toBe(200)
+    expect((await getDetail(tid)).formSchema).toEqual(formSchema)
+    const invalid = await req(base, `/api/approval-templates/${tid}`, reqTok, { method: 'PATCH', body: { formSchema: { fields: [{ ...formSchema.fields[0], simpleWorkflowStage: 'invalid' }] } } })
+    expect(invalid.status).toBe(400)
+  })
+
+  it('detects metadata changes and same-version policy republish, and rejects malformed revision tokens', async () => {
+    const tid = await createTemplate(`simple-edit-${TS}-policy-race`)
+    await publish(tid, { allowRevoke: true })
+    const first = await getDetail(tid)
+    await publish(tid, { allowRevoke: false })
+    const second = await getDetail(tid)
+    expect(second.latestVersionId).toBe(first.latestVersionId)
+    expect(second.revision).not.toBe(first.revision)
+    const stale = await req(base, `/api/approval-templates/${tid}`, reqTok, { method: 'PATCH', body: { name: 'Stale', expectedRevision: first.revision } })
+    expect(stale.status).toBe(409)
+    const patched = await req(base, `/api/approval-templates/${tid}`, reqTok, { method: 'PATCH', body: { name: 'Metadata edit', expectedRevision: second.revision } })
+    expect(patched.status).toBe(200)
+    expect((await getDetail(tid)).revision).not.toBe(second.revision)
+    for (const expectedRevision of [null, 123, '', 'invalid']) {
+      for (const path of ['', '/publish']) {
+        const result = await req(base, `/api/approval-templates/${tid}${path}`, reqTok, {
+          method: path ? 'POST' : 'PATCH', body: { name: 'Invalid', policy: { allowRevoke: true }, expectedRevision },
+        })
+        expect(result.status, await result.clone().text()).toBe(400)
+      }
+    }
+  })
+
+  it('keeps an in-flight instance on its frozen graph and form after publishing an edited version', async () => {
+    const tid = await createTemplate(`simple-edit-${TS}-frozen`)
+    await publish(tid, { allowRevoke: true })
+    const created = await req(base, '/api/approvals', reqTok, { method: 'POST', body: { templateId: tid, formData: { reason: 'Old request' } } })
+    expect(created.status, await created.clone().text()).toBe(201)
+    const instance = await created.json() as { id: string }
+    const before = await poolManager.get().query('SELECT published_definition_id FROM approval_instances WHERE id=$1', [instance.id])
+    const oldDefinitionId = before.rows[0].published_definition_id
+    const original = await getDetail(tid)
+    const formSchema = { fields: [...FORM_SCHEMA.fields, { id: 'new_required', type: 'text', label: 'New information', required: true }] }
+    const approvalGraph = structuredClone(LINEAR_GRAPH)
+    approvalGraph.nodes[1].name = 'Updated approval step'
+    const edited = await req(base, `/api/approval-templates/${tid}`, reqTok, { method: 'PATCH', body: { formSchema, approvalGraph, expectedRevision: original.revision } })
+    expect(edited.status, await edited.clone().text()).toBe(200)
+    const draft = await edited.json() as TemplateDetailBody
+    const published = await req(base, `/api/approval-templates/${tid}/publish`, reqTok, { method: 'POST', body: { policy: { allowRevoke: true }, expectedRevision: draft.revision } })
+    expect(published.status, await published.clone().text()).toBe(200)
+    const newDefinition = await published.json() as { publishedDefinitionId: string }
+    expect(newDefinition.publishedDefinitionId).not.toBe(oldDefinitionId)
+    const definitions = await poolManager.get().query('SELECT id, runtime_graph FROM approval_published_definitions WHERE id=ANY($1::uuid[])', [[oldDefinitionId, newDefinition.publishedDefinitionId]])
+    expect(definitions.rows.find(row => row.id === oldDefinitionId).runtime_graph.nodes[1].name).toBe('a')
+    expect(definitions.rows.find(row => row.id === newDefinition.publishedDefinitionId).runtime_graph.nodes[1].name).toBe('Updated approval step')
+    const after = await poolManager.get().query('SELECT published_definition_id FROM approval_instances WHERE id=$1', [instance.id])
+    expect(after.rows[0].published_definition_id).toBe(oldDefinitionId)
+    const completed = await req(base, `/api/approvals/${instance.id}/actions`, reqTok, { method: 'POST', body: { action: 'approve' } })
+    expect(completed.status, await completed.clone().text()).toBe(200)
+    const status = await poolManager.get().query('SELECT status FROM approval_instances WHERE id=$1', [instance.id])
+    expect(status.rows[0].status).toBe('approved')
+    const incomplete = await req(base, '/api/approvals', reqTok, { method: 'POST', body: { templateId: tid, formData: { reason: 'New request' } } })
+    expect(incomplete.status, await incomplete.clone().text()).toBe(400)
+    expect(await incomplete.text()).toContain('new_required is required')
   })
 })

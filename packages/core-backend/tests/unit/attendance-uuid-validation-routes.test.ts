@@ -11,6 +11,7 @@ import {
   buildAttendanceImportAttributionFreezeV1,
   buildAttendanceImportPolicySourceProofV1,
 } from '../../src/attendance/w4c3a-import-proof'
+import { AttendanceSyncImportError } from '../../src/attendance/w4c3a-sync-import-kernel'
 
 const require = createRequire(import.meta.url)
 const fsp = require('node:fs/promises')
@@ -110,6 +111,7 @@ async function createHarness(
   commitSyncImportPlan?: CommitSyncImportPlan,
   attendanceW4SegmentCalculation?: Record<string, unknown>,
   queue?: { add: ReturnType<typeof vi.fn> },
+  cancelRoundEntry?: Record<string, unknown>,
 ) {
   process.env.RBAC_BYPASS = rbacBypass
   process.env.ATTENDANCE_IMPORT_ASYNC_ENABLED = 'false'
@@ -166,6 +168,7 @@ async function createHarness(
         listSeatedPendingRounds: vi.fn(async () => {
           throw new Error('cancel-round entry port must not be reached in the unit harness')
         }),
+        ...(cancelRoundEntry ?? {}),
       },
       attendanceW4SegmentCalculation: {
         validateIanaTimezone: validateAttendanceIanaTimezoneV1,
@@ -693,11 +696,17 @@ function requestDecisionIdentityQueryResult(
     platformAdmin?: boolean
     activeMembership?: boolean
     permissions?: string[]
+    // Actors the request-party query reports as a party (counterparty or filer) of the request.
+    requestParties?: string[]
   } = {},
+  params?: unknown[],
 ) {
   if (sql === "SELECT org_id FROM attendance_requests WHERE id=$1 AND request_type='business_trip'") return []
   if (sql.includes('SELECT id, org_id, user_id, approval_instance_id, request_type')) {
     return [attendanceRequestRow()]
+  }
+  if (sql.includes('AS request_party')) {
+    return [{ request_party: (options.requestParties ?? []).includes(String(params?.[1])) }]
   }
   if (sql.includes('AS platform_admin') && sql.includes('FROM users u')) {
     return [{ platform_admin: options.platformAdmin ?? false }]
@@ -2050,6 +2059,147 @@ describe('attendance UUID route validation', () => {
     expect(statements.some(sql => sql.includes('UPDATE attendance_requests'))).toBe(false)
   })
 
+  it.each(['approve', 'reject'])('does not let an applicant %s their own attendance request', async action => {
+    const { db, routes } = await createHarness('true', undefined, {
+      lockRequestSnapshotBeforeTerminalDecision: async () => ({ kind: 'missing_shadow_allowed', writePosture: 'shadow' }),
+      bindRequestSnapshotOnTerminalDecision: async () => undefined,
+    })
+    db.query.mockImplementation(async (sql: string) => {
+      const identity = requestDecisionIdentityQueryResult(sql, { platformAdmin: true })
+      if (identity !== undefined) return identity
+      if (sql.includes('SELECT * FROM attendance_requests')) return [attendanceRequestRow()]
+      if (sql.includes('SELECT * FROM approval_instances')) return [approvalInstanceRow()]
+      if (sql.includes('FROM user_roles') || sql.includes('FROM approval_assignments')) return [{ ok: 1 }]
+      if (sql.includes('RETURNING id')) return [{ id: approvalInstanceId }]
+      return []
+    })
+    const result = await invokeRoute(routes, 'POST /api/attendance/requests/:id/' + action, {
+      params: { id: attendanceRequestId }, body: { comment: 'Decision' }, user: { id: 'worker-1', orgId: 'default' },
+    })
+    expect(result.statusCode, JSON.stringify(result.body)).toBe(403)
+    expect(result.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'Not authorized for this approval step' } })
+    expect(db.query.mock.calls.some(([sql]) => /^\s*(INSERT|UPDATE|DELETE) /i.test(String(sql)))).toBe(false)
+  })
+
+  it.each(['approve', 'reject'])('does not let the shift-swap counterparty or the filer %s the attendance request', async action => {
+    const { db, routes } = await createHarness('true', undefined, {
+      lockRequestSnapshotBeforeTerminalDecision: async () => ({ kind: 'missing_shadow_allowed', writePosture: 'shadow' }),
+      bindRequestSnapshotOnTerminalDecision: async () => undefined,
+    })
+    db.query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      const identity = requestDecisionIdentityQueryResult(sql, { platformAdmin: true, requestParties: ['party-1'] }, params)
+      if (identity !== undefined) return identity
+      if (sql.includes('SELECT * FROM attendance_requests')) return [attendanceRequestRow()]
+      if (sql.includes('SELECT * FROM approval_instances')) return [approvalInstanceRow()]
+      if (sql.includes('FROM user_roles') || sql.includes('FROM approval_assignments')) return [{ ok: 1 }]
+      if (sql.includes('RETURNING id')) return [{ id: approvalInstanceId }]
+      return []
+    })
+    const partyQueryParams = () => db.query.mock.calls
+      .filter(([sql]) => String(sql).includes('AS request_party'))
+      .map(([, params]) => params)
+    const writes = () => db.query.mock.calls.filter(([sql]) => /^\s*(INSERT|UPDATE|DELETE) /i.test(String(sql)))
+
+    const refused = await invokeRoute(routes, 'POST /api/attendance/requests/:id/' + action, {
+      params: { id: attendanceRequestId }, body: { comment: 'Decision' }, user: { id: 'party-1', orgId: 'default' },
+    })
+    expect(refused.statusCode, JSON.stringify(refused.body)).toBe(403)
+    expect(refused.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'Not authorized for this approval step' } })
+    expect(partyQueryParams()[0]).toEqual([attendanceRequestId, 'party-1'])
+    expect(writes()).toEqual([])
+
+    db.query.mockClear()
+    const decided = await invokeRoute(routes, 'POST /api/attendance/requests/:id/' + action, {
+      params: { id: attendanceRequestId }, body: { comment: 'Decision' }, user: { id: 'approver-2', orgId: 'default' },
+    })
+    expect(decided.statusCode, JSON.stringify(decided.body)).toBe(200)
+    expect(partyQueryParams().length).toBeGreaterThan(0)
+    expect(partyQueryParams().every(params => params?.[1] === 'approver-2')).toBe(true)
+    expect(writes().length).toBeGreaterThan(0)
+  })
+
+  it.each(['approve', 'reject'])('checks the request parties again after locking the request before letting anyone %s it', async action => {
+    // The actor becomes a party between preparation and the locked execution; with flipAfterLock false
+    // the same decision succeeds, so the refusal comes from the check made after the lock.
+    for (const flipAfterLock of [true, false]) {
+      const { db, routes } = await createHarness('true', undefined, {
+        lockRequestSnapshotBeforeTerminalDecision: async () => ({ kind: 'missing_shadow_allowed', writePosture: 'shadow' }),
+        bindRequestSnapshotOnTerminalDecision: async () => undefined,
+      })
+      let locked = false
+      db.query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+        if (sql === 'SELECT * FROM attendance_requests WHERE id = $1 FOR UPDATE') locked = true
+        const requestParties = flipAfterLock && locked ? ['approver-2'] : []
+        const identity = requestDecisionIdentityQueryResult(sql, { platformAdmin: true, requestParties }, params)
+        if (identity !== undefined) return identity
+        if (sql.includes('SELECT * FROM attendance_requests')) return [attendanceRequestRow()]
+        if (sql.includes('SELECT * FROM approval_instances')) return [approvalInstanceRow()]
+        if (sql.includes('FROM user_roles') || sql.includes('FROM approval_assignments')) return [{ ok: 1 }]
+        if (sql.includes('RETURNING id')) return [{ id: approvalInstanceId }]
+        return []
+      })
+      const writes = () => db.query.mock.calls.filter(([sql]) => /^\s*(INSERT|UPDATE|DELETE) /i.test(String(sql)))
+      const result = await invokeRoute(routes, 'POST /api/attendance/requests/:id/' + action, {
+        params: { id: attendanceRequestId }, body: { comment: 'Decision' }, user: { id: 'approver-2', orgId: 'default' },
+      })
+      expect(locked).toBe(true)
+      if (flipAfterLock) {
+        expect(result.statusCode, JSON.stringify(result.body)).toBe(403)
+        expect(result.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'Not authorized for this approval step' } })
+        expect(writes()).toEqual([])
+      } else {
+        expect(result.statusCode, JSON.stringify(result.body)).toBe(200)
+        expect(writes().length).toBeGreaterThan(0)
+      }
+      await attendancePlugin.deactivate()
+    }
+  })
+
+  it.each([
+    {
+      route: 'POST /api/attendance/business-trip-requests',
+      forOther: { userId: 'worker-1', destinationTimezone: 'Asia/Tokyo', startAt: '2049-06-01T09:00:00.000Z', endAt: '2049-06-02T09:00:00.000Z' },
+      own: { destinationTimezone: 'Asia/Tokyo', startAt: '2049-06-01T09:00:00.000Z', endAt: '2049-06-02T09:00:00.000Z' },
+      next: 'ATTENDANCE_TRIP_APPROVAL_FLOW_REQUIRED',
+    },
+    {
+      route: 'POST /api/attendance/schedule-dispatch-requests',
+      forOther: { userId: 'worker-1', targetScheduleGroupId: attendanceGroupId, targetShiftId: shiftId, startDate: '2049-06-01', endDate: '2049-06-02' },
+      own: { userId: 'admin-1', targetScheduleGroupId: attendanceGroupId, targetShiftId: shiftId, startDate: '2049-06-01', endDate: '2049-06-02' },
+      next: 'NOT_FOUND',
+    },
+    {
+      route: 'POST /api/attendance/shift-swap-requests',
+      forOther: { requesterAssignmentId: '00000000-0000-4000-8000-000000000a01', counterpartyAssignmentId: '00000000-0000-4000-8000-000000000a02' },
+      own: { requesterAssignmentId: '00000000-0000-4000-8000-000000000a03', counterpartyAssignmentId: '00000000-0000-4000-8000-000000000a02' },
+      next: 'SHIFT_SWAP_ASSIGNMENT_NOT_FOUND',
+    },
+  ])('requires an operation id when $route files a request for another employee', async ({ route, forOther, own, next }) => {
+    const { db, routes } = await createHarness()
+    db.query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('FROM attendance_shift_assignments') && sql.includes('WHERE id = $1::uuid AND org_id = $2')) {
+        return [{ user_id: params[0] === '00000000-0000-4000-8000-000000000a03' ? 'admin-1' : 'worker-1' }]
+      }
+      return []
+    })
+    const user = { id: 'admin-1', orgId: 'default' }
+    const writes = () => db.query.mock.calls.filter(([sql]) => /^\s*(INSERT|UPDATE|DELETE) /i.test(String(sql)))
+
+    const refused = await invokeRoute(routes, route, { body: forOther, user })
+    expect(refused.statusCode, JSON.stringify(refused.body)).toBe(422)
+    expect(refused.body).toMatchObject({ ok: false, error: { code: 'W4C0_OPERATION_ID_REQUIRED' } })
+    expect(writes()).toEqual([])
+
+    const identified = await invokeRoute(routes, route, {
+      body: { ...forOther, operationId: '00000000-0000-4000-8000-000000000b01' }, user,
+    })
+    // With an operation id, or for the caller's own request, the request goes on to the next check.
+    expect((identified.body as { error?: { code?: string } }).error?.code, JSON.stringify(identified.body)).toBe(next)
+    const ownRequest = await invokeRoute(routes, route, { body: own, user })
+    expect((ownRequest.body as { error?: { code?: string } }).error?.code, JSON.stringify(ownRequest.body)).toBe(next)
+    expect(writes()).toEqual([])
+  })
+
   it('fails a terminal request decision when approval_records RETURNING id is absent', async () => {
     const lockSnapshot = vi.fn(async () => ({
       kind: 'missing_shadow_allowed',
@@ -2070,7 +2220,7 @@ describe('attendance UUID route validation', () => {
       if (sql.includes('JOIN role_permissions')) return []
       if (sql.includes('SELECT * FROM attendance_requests WHERE id = $1')) {
         return [attendanceRequestRow({
-          user_id: 'approver-1',
+          user_id: 'worker-1',
           request_type: 'time_correction',
           metadata: {},
         })]
@@ -2099,6 +2249,35 @@ describe('attendance UUID route validation', () => {
     expect(lockSnapshot).toHaveBeenCalledTimes(1)
     expect(bindSnapshot).not.toHaveBeenCalled()
     expect(db.query.mock.calls.map(([sql]) => String(sql)).some(sql => sql.includes('UPDATE attendance_requests'))).toBe(false)
+  })
+
+  it.each(['approve', 'reject'])('does not let the requester %s the cancel round of their own leave', async action => {
+    const decide = vi.fn(async () => ({ ok: true, round: { roundId: 'apr_round-1', outcome: 'pending', status: 'pending' } }))
+    const { db, routes } = await createHarness('true', undefined, undefined, undefined, { decide })
+    db.query.mockImplementation(async (sql: string) => {
+      if (sql === "SELECT org_id FROM attendance_requests WHERE id=$1 AND request_type='business_trip'") return []
+      if (sql.includes('SELECT id, user_id, status, request_type, approval_instance_id FROM attendance_requests')) {
+        return [{ id: attendanceRequestId, user_id: 'worker-1', status: 'approved', request_type: 'leave', approval_instance_id: approvalInstanceId }]
+      }
+      throw new Error(`unexpected query: ${sql}`)
+    })
+    const body = { action, comment: 'Decision' }
+    const refused = await invokeRoute(routes, 'POST /api/attendance/requests/:id/cancel-round/actions', {
+      params: { id: attendanceRequestId }, body, user: { id: 'worker-1', orgId: 'default' },
+    })
+    expect(refused.statusCode, JSON.stringify(refused.body)).toBe(403)
+    expect(refused.body).toEqual({
+      ok: false,
+      error: { code: 'APPROVAL_ASSIGNMENT_REQUIRED', message: 'Approval assignment not found for actor' },
+    })
+    expect(decide).not.toHaveBeenCalled()
+
+    const decided = await invokeRoute(routes, 'POST /api/attendance/requests/:id/cancel-round/actions', {
+      params: { id: attendanceRequestId }, body, user: { id: 'approver-2', orgId: 'default' },
+    })
+    expect(decided.statusCode, JSON.stringify(decided.body)).toBe(200)
+    expect(decide).toHaveBeenCalledTimes(1)
+    expect(decide.mock.calls[0][0]).toBe(approvalInstanceId)
   })
 
   it('blocks a non-assignee attendance:approve holder from resolving a request under S7-0', async () => {
@@ -2276,7 +2455,7 @@ describe('attendance UUID route validation', () => {
         return [{ schedule_group_id: scheduleGroupId, department_ref: 'factory-1' }]
       }
       if (sql.includes('FROM attendance_current_records ar')) return [attendanceRecordRow()]
-      if (sql.includes('FROM attendance_requests') && sql.includes('GROUP BY work_date, request_type')) return []
+      if (sql.includes('FROM attendance_requests') && sql.includes("status = 'approved'") && sql.includes('AS segmentation')) return []
       if (sql.includes('FROM attendance_leave_types')) return []
       if (sql.includes('FROM attendance_overtime_rules')) return []
       if (sql.includes('SELECT value FROM system_configs')) return []
@@ -2459,6 +2638,121 @@ describe('attendance UUID route validation', () => {
     )
   })
 
+  it.each(['preview', 'commit', ''])('AOI-8 import %s checks every possible local date and subject before reporting a missing rule', async suffix => {
+    const orgPolicy = require('../../../../plugins/plugin-attendance/lib/attendance-session-org.cjs')
+    vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
+    const buildComplete = orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE
+    orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+    try {
+      const { db, routes } = await createHarness('false')
+      let denyNextDay = true
+      const secondEmployee = '00000000-0000-4000-8000-000000000422'
+      const checked: unknown[][] = []
+      Object.assign(db, { query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('FROM attendance_scheduler_scopes')) return [schedulerScopeImportRow()]
+        if (sql.includes('SELECT DISTINCT m.schedule_group_id')) {
+          checked.push(params.slice(1))
+          if (denyNextDay && params[2] === '2026-06-11') return []
+          return [{ schedule_group_id: scheduleGroupId }]
+        }
+        return actorContextQueryResult(sql) ?? []
+      } })
+      const route = 'POST /api/attendance/import' + (suffix ? '/' + suffix : '')
+      const request = { body: { commitToken: 'fixture', rows: [
+        { userId: importEmployeeId, workDate: '2026-06-10T22:30:00Z', fields: {} },
+        { userId: secondEmployee, workDate: '2026-06-14', fields: {} },
+      ] }, user: { id: 'scheduler-1', orgId: 'default' } }
+
+      const denied = await invokeRoute(routes, route, request)
+      expect(denied).toMatchObject({ statusCode: 403, body: { error: { code: 'SCHEDULER_SCOPE_FORBIDDEN' } } })
+      checked.length = 0
+      denyNextDay = false
+      const authorized = await invokeRoute(routes, route, request)
+      expect(authorized).toMatchObject({ statusCode: 422, body: { error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } } })
+      expect(checked).toEqual([
+        [importEmployeeId, '2026-06-09', '2026-06-09'],
+        [importEmployeeId, '2026-06-10', '2026-06-10'],
+        [importEmployeeId, '2026-06-11', '2026-06-11'],
+        [secondEmployee, '2026-06-14', '2026-06-14'],
+      ])
+      expect(db.transaction).not.toHaveBeenCalled()
+    } finally {
+      orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = buildComplete
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it.each([true, false])('AOI-8 integration sync checks scheduler scope before reporting a missing rule (enforce %s)', async enforce => {
+    const orgPolicy = require('../../../../plugins/plugin-attendance/lib/attendance-session-org.cjs')
+    const buildComplete = orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE
+    orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+    vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', String(enforce))
+    vi.stubEnv('DINGTALK_ALLOWED_CORP_IDS', '')
+    const instant = '2026-06-10T22:30:00Z'
+    const column = { column_vo: { id: 'in' }, column_vals: [{ date: instant, value: instant }] }
+    const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) =>
+      Response.json(init?.method === 'POST' ? { result: { column_vals: [column] } } : { access_token: importEmployeeId }))
+    try {
+      const { db, routes } = await createHarness('false')
+      const integrationId = '00000000-0000-4000-8000-000000000423'
+      const scopeDates: unknown[] = []
+      let importPermission: 'missing' | 'entry-only' | 'granted' = 'missing'
+      let deniedDate: string | null = enforce ? '2026-06-11' : '2026-06-10'
+      Object.assign(db, { query: async (sql: string, params: unknown[] = []) => {
+        // The route wrapper and the actor lookup read the grant separately. A
+        // revocation between them leaves the actor subject to scheduler scope.
+        if (sql.includes('FROM user_permissions') && params[1] === 'attendance:import') {
+          if (importPermission === 'missing') return []
+          if (importPermission === 'entry-only') importPermission = 'missing'
+          return [{ ok: 1 }]
+        }
+        if (sql.includes('FROM attendance_integrations')) return [{
+          id: integrationId, org_id: 'default', type: 'dingtalk', status: 'active',
+          config: { appKey: integrationId, appSecret: integrationId, userIds: [importEmployeeId], columnIds: ['in'] },
+        }]
+        if (sql.includes('INSERT INTO attendance_integration_runs')) return [{ id: 'sync-run' }]
+        if (sql.includes('FROM attendance_scheduler_scopes')) return [schedulerScopeImportRow()]
+        if (sql.includes('SELECT DISTINCT m.schedule_group_id')) {
+          expect(params[1]).toBe(importEmployeeId)
+          scopeDates.push(params[2])
+          return params[2] === deniedDate ? [] : [{ schedule_group_id: scheduleGroupId }]
+        }
+        return actorContextQueryResult(sql) ?? []
+      } })
+      const sync = () => invokeRoute(routes, 'POST /api/attendance/integrations/:id/sync', {
+        params: { id: integrationId }, body: { dryRun: true }, user: { id: 'scheduler-1', orgId: 'default' },
+      })
+      const refused = await sync()
+      expect(refused).toMatchObject({ statusCode: 403, body: { error: { code: 'FORBIDDEN' } } })
+      expect(fetched).not.toHaveBeenCalled()
+      importPermission = 'entry-only'
+      const denied = await sync()
+      expect(denied).toMatchObject({ statusCode: 403, body: { error: { code: 'SCHEDULER_SCOPE_FORBIDDEN' } } })
+      importPermission = 'entry-only'
+      deniedDate = null
+      scopeDates.length = 0
+      const allowed = await sync()
+      if (enforce) {
+        expect(allowed).toMatchObject({ statusCode: 422, body: { error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } } })
+        expect(scopeDates).toEqual(['2026-06-09', '2026-06-10', '2026-06-11'])
+      } else {
+        expect(allowed).toMatchObject({ statusCode: 200, body: { ok: true, data: { dryRun: true } } })
+        expect(scopeDates).toEqual(['2026-06-10'])
+      }
+      importPermission = 'granted'
+      scopeDates.length = 0
+      const fullAccess = await sync()
+      expect(fullAccess.statusCode).toBe(allowed.statusCode)
+      expect(fullAccess.body).toEqual(allowed.body)
+      expect(scopeDates).toEqual([])
+      expect(db.transaction).not.toHaveBeenCalled()
+    } finally {
+      orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = buildComplete
+      vi.unstubAllEnvs()
+      fetched.mockRestore()
+    }
+  })
+
   it('rejects scoped import preview outside scheduler scope before rule evaluation', async () => {
     const { db, routes } = await createHarness('false')
 
@@ -2610,6 +2904,127 @@ describe('attendance UUID route validation', () => {
     }))
     expect(db.query.mock.calls.map(([query]) => typeof query === 'string' ? query : String((query as { text?: unknown })?.text ?? query))
       .some(sql => sql.includes('INSERT INTO attendance_records'))).toBe(false)
+  })
+
+  describe('import apply refused because records changed after prepare', () => {
+    const planChangedCode = 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED'
+
+    function answerPrepareQueries(db: Awaited<ReturnType<typeof createHarness>>['db']) {
+      db.query.mockImplementation(async (query: unknown, paramsArg: unknown[] = []) => {
+        const sql = typeof query === 'string' ? query : String((query as { text?: unknown })?.text ?? query)
+        const params = typeof query === 'string'
+          ? paramsArg
+          : ((query as { values?: unknown[] })?.values ?? paramsArg)
+        const rbac = rbacQueryResult(sql, params)
+        if (rbac !== undefined) return rbac
+        const identity = importIdentifierQueryResult(sql, params, importEmployeeId)
+        if (identity !== undefined) return identity
+        const actor = actorContextQueryResult(sql)
+        if (actor !== undefined) return actor
+        if (sql.includes('FROM attendance_scheduler_scopes')) return [schedulerScopeImportRow()]
+        if (sql.includes('SELECT DISTINCT group_id') && sql.includes('FROM attendance_group_members')) return []
+        if (sql.includes('SELECT DISTINCT m.schedule_group_id')) {
+          return [{ schedule_group_id: scheduleGroupId, department_ref: 'factory-1' }]
+        }
+        if (sql.includes('FROM attendance_rules')) return []
+        if (sql.includes('SELECT value FROM system_configs')) return []
+        if (sql.includes('SELECT name, code, rule_set_id FROM attendance_groups')) return []
+        if (sql.includes('SET LOCAL statement_timeout')) return []
+        if (sql.includes('FROM attendance_holidays')) return []
+        if (sql.includes('FROM attendance_shift_assignments')) return []
+        if (sql.includes('FROM attendance_timezone_context_companions')) return []
+        if (sql.includes('FROM attendance_rotation_assignments')) return []
+        if (sql.includes('FROM attendance_records') && sql.includes('last_out_at IS NULL')) return []
+        if (sql.includes('FROM attendance_requests') && sql.includes("request_type = 'overtime'")) return []
+        if (sql.includes('FROM attendance_records ar')) return []
+        if (sql.includes('FROM attendance_records WHERE user_id = $1')) return []
+        throw new Error(`unexpected query: ${sql}`)
+      })
+    }
+
+    it.each([
+      'POST /api/attendance/import/commit',
+      'POST /api/attendance/import',
+    ])('%s answers 409 with the code when core refuses the apply', async (key) => {
+      const commitSyncImportPlan = vi.fn(async () => {
+        throw new AttendanceSyncImportError(planChangedCode)
+      })
+      const { db, logger, routes } = await createHarness('false', commitSyncImportPlan)
+      answerPrepareQueries(db)
+
+      const res = await invokeRoute(routes, key, {
+        body: {
+          rows: [
+            {
+              userId: importEmployeeId,
+              workDate: '2026-06-10',
+              fields: {
+                firstInAt: '2026-06-10T09:00:00.000Z',
+                lastOutAt: '2026-06-10T18:00:00.000Z',
+              },
+            },
+          ],
+        },
+        user: { id: 'scheduler-1', orgId: 'default' },
+      })
+
+      expect(commitSyncImportPlan).toHaveBeenCalledTimes(1)
+      expect(res.statusCode).toBe(409)
+      expect(res.body).toEqual({ ok: false, error: { code: planChangedCode, message: planChangedCode } })
+      expect(logger.error).not.toHaveBeenCalled()
+    })
+
+    it('integration sync answers 409 with the code when core refuses the apply', async () => {
+      vi.stubEnv('DINGTALK_ALLOWED_CORP_IDS', '')
+      const instant = '2026-06-10T09:00:00Z'
+      const column = { column_vo: { id: 'in' }, column_vals: [{ date: instant, value: instant }] }
+      const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) =>
+        Response.json(init?.method === 'POST' ? { result: { column_vals: [column] } } : { access_token: importEmployeeId }))
+      try {
+        const integrationId = '00000000-0000-4000-8000-000000000424'
+        const commitSyncImportPlan = vi.fn(async () => {
+          throw new AttendanceSyncImportError(planChangedCode)
+        })
+        const { db, logger, routes } = await createHarness('false', commitSyncImportPlan)
+        answerPrepareQueries(db)
+        const answerPrepare = db.query.getMockImplementation()!
+        const runUpdates: unknown[][] = []
+        db.query.mockImplementation(async (query: unknown, paramsArg: unknown[] = []) => {
+          const sql = typeof query === 'string' ? query : String((query as { text?: unknown })?.text ?? query)
+          // The integration route is gated by the attendance:import grant.
+          if (sql.includes('FROM user_permissions') && paramsArg[1] === 'attendance:import') return [{ ok: 1 }]
+          if (sql.includes('FROM attendance_integrations')) return [{
+            id: integrationId, org_id: 'default', type: 'dingtalk', status: 'active',
+            config: {
+              appKey: integrationId, appSecret: integrationId, userIds: [importEmployeeId],
+              columnIds: ['in'], columns: [{ id: 'in', alias: 'firstInAt' }],
+              userMapKeyField: 'userId', userMapSourceFields: ['userId'],
+            },
+          }]
+          if (sql.includes('INSERT INTO attendance_integration_runs')) return [{ id: 'sync-run' }]
+          if (sql.includes('UPDATE attendance_integration_runs')) {
+            runUpdates.push(paramsArg)
+            return [{ id: 'sync-run' }]
+          }
+          return answerPrepare(query, paramsArg)
+        })
+
+        const res = await invokeRoute(routes, 'POST /api/attendance/integrations/:id/sync', {
+          params: { id: integrationId },
+          body: { from: '2026-06-10', to: '2026-06-10' },
+          user: { id: 'scheduler-1', orgId: 'default' },
+        })
+
+        expect(commitSyncImportPlan).toHaveBeenCalledTimes(1)
+        expect(res.statusCode).toBe(409)
+        expect(res.body).toEqual({ ok: false, error: { code: planChangedCode, message: planChangedCode } })
+        expect(runUpdates.length).toBeGreaterThan(0)
+        expect(logger.error).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllEnvs()
+        fetched.mockRestore()
+      }
+    })
   })
 
   it('rejects scoped import commit outside scheduler scope before token consumption or writes', async () => {

@@ -8,6 +8,11 @@ export interface RecordReportCellPresentation {
   title?: string
 }
 
+export function formatRecordWorkMinutes(value: unknown): string {
+  const minutes = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
+  return typeof minutes === 'number' && Number.isFinite(minutes) ? String(minutes) : '--'
+}
+
 export function presentRecordInstantClock(value: string, timeZone: string | null): string | null {
   const trimmed = value.trim()
   if (!INSTANT_RE.test(trimmed) || !timeZone) return null

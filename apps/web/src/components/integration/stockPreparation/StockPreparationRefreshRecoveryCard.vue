@@ -239,6 +239,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
+import { refreshReadRefusal, type RefreshReadRefusal } from '../../../services/integration/stockPreparation/refreshReadAccess'
 import { StockPreparationConfirmApiError } from '../../../services/integration/stockPreparation/confirmApi'
 import {
   STOCK_PREP_EXECUTION_STATUS_PLAIN,
@@ -298,6 +299,7 @@ const emit = defineEmits<{
   (e: 'closed', outcome: { result: string; generationBumped: boolean }): void
   /** The execution is gone / already finished: the page reads its summary again. */
   (e: 'reread'): void
+  (e: 'access-lost', refusal: RefreshReadRefusal): void
 }>()
 
 const { locale } = useLocale()
@@ -351,6 +353,20 @@ function clearValues(): void {
   }
 }
 
+function withdrawOnRefusal(error: unknown, tier: 'pull' | 'admin' = 'pull'): boolean {
+  const refusal = refreshReadRefusal(error)
+  if (!refusal) return false
+  clearValues()
+  listFailed.value = true
+  errorCode.value = refusal.code
+  errorReason.value = null
+  // Refusal of an admin-only runbook action alone does not revoke the queue's pull grant.
+  const adminOnly = tier === 'admin' && refusal.status === 403 && error instanceof StockPreparationConfirmApiError
+    && (error.code === 'FORBIDDEN' || error.code === 'OPERATOR_SCOPE_TIER_REQUIRED')
+  if (!adminOnly) emit('access-lost', refusal)
+  return true
+}
+
 function recordError(error: unknown): void {
   if (error instanceof StockPreparationConfirmApiError) {
     errorCode.value = error.code
@@ -395,7 +411,7 @@ async function readList(options: { append?: boolean; keepError?: boolean } = {})
     }
     nextCursor.value = typeof answer.nextCursor === 'string' && answer.nextCursor.length > 0 ? answer.nextCursor : null
   } catch (error) {
-    if (mine !== ticket) return
+    if (mine !== ticket || withdrawOnRefusal(error)) return
     if (!options.append) listFailed.value = true
     recordError(error)
   } finally {
@@ -404,13 +420,16 @@ async function readList(options: { append?: boolean; keepError?: boolean } = {})
 }
 
 /** One request at a time; the refusal's reading decides what is kept. */
-async function guarded(executionId: string, work: () => Promise<void>): Promise<boolean> {
+async function guarded(executionId: string, work: (current: () => boolean) => Promise<void>, tier: 'pull' | 'admin' = 'pull'): Promise<boolean> {
+  const mine = ++ticket
+  const current = () => mine === ticket
   busy.value = true
   errorCode.value = null
   try {
-    await work()
-    return true
+    await work(current)
+    return current()
   } catch (error) {
+    if (!current() || withdrawOnRefusal(error, tier)) return false
     recordError(error)
     const code = errorCode.value ?? ''
     if (STOCK_PREP_RECOVERY_REVERIFY_CODES.includes(code)) dropReports(executionId)
@@ -422,7 +441,7 @@ async function guarded(executionId: string, work: () => Promise<void>): Promise<
     }
     return false
   } finally {
-    busy.value = false
+    if (current()) busy.value = false
   }
 }
 
@@ -487,8 +506,9 @@ async function verify(execution: StockPrepRefreshExecution, pageCursor: number |
   const body = verifyBodyFor(execution, pageCursor)
   if (!body || busy.value) return
   const projectNo = props.projectNo
-  await guarded(execution.id, async () => {
+  await guarded(execution.id, async current => {
     const answer = await props.api.recoverExecution(projectNo, execution.id, body)
+    if (!current()) return
     if (!answer || answer.operation !== 'verify' || !answer.report) throw new StockPreparationConfirmApiError(0, 'STOCK_PREPARATION_CONFIRM_REQUEST_FAILED', null)
     // Every verify is a fresh in-lease recompute: its report (and digest) replaces the shown one, page 2 included.
     verifyReports[execution.id] = answer.report
@@ -513,11 +533,12 @@ async function inspect(execution: StockPrepRefreshExecution): Promise<void> {
   const body = inspectBodyFor(execution)
   if (!body || busy.value) return
   const projectNo = props.projectNo
-  await guarded(execution.id, async () => {
+  await guarded(execution.id, async current => {
     const answer = await props.api.closeExecutionUnverified(projectNo, execution.id, body)
+    if (!current()) return
     if (!answer || answer.operation !== 'inspect' || !('report' in answer) || !answer.report) throw new StockPreparationConfirmApiError(0, 'STOCK_PREPARATION_CONFIRM_REQUEST_FAILED', null)
     inspectReports[execution.id] = answer.report
-  })
+  }, 'admin')
 }
 
 async function closeUnverified(execution: StockPrepRefreshExecution): Promise<void> {
@@ -529,7 +550,7 @@ async function closeUnverified(execution: StockPrepRefreshExecution): Promise<vo
     const answer = await props.api.closeExecutionUnverified(projectNo, execution.id, body)
     if (!answer || answer.operation === 'inspect' || (answer as StockPrepRecoveryCloseAnswer).closed !== true) throw new StockPreparationConfirmApiError(0, 'STOCK_PREPARATION_CONFIRM_REQUEST_FAILED', null)
     closed = answer as StockPrepRecoveryCloseAnswer
-  })
+  }, 'admin')
   if (ok && closed) afterClose(execution.id, closed)
 }
 
@@ -625,8 +646,8 @@ function changePlanText(report: StockPrepRecoveryReport): string {
   const p = report.changePlan
   if (!p) return ''
   return bi(
-    `这次执行带着变更计划:已写入 ${countText(p.landedRecords)} 行,没写入 ${countText(p.notLandedRecords)} 行,说不准 ${countText(p.possiblyLandedRecords)} 行${p.writtenPlanPending ? ';另有一份已写入的计划等复核' : ''}。`,
-    `This execution carries a change plan: ${countText(p.landedRecords)} row(s) landed, ${countText(p.notLandedRecords)} not landed, ${countText(p.possiblyLandedRecords)} uncertain${p.writtenPlanPending ? '; another written plan awaits its review' : ''}.`,
+    `本次变更计划中，已写入 ${countText(p.landedRecords)} 行，没写入 ${countText(p.notLandedRecords)} 行，说不准 ${countText(p.possiblyLandedRecords)} 行。${p.writtenPlanPending ? '另有一份计划等复核。' : ''}`,
+    `In this change plan, ${countText(p.landedRecords)} row(s) landed, ${countText(p.notLandedRecords)} did not land and ${countText(p.possiblyLandedRecords)} are uncertain.${p.writtenPlanPending ? ' Another plan awaits review.' : ''}`,
   )
 }
 
@@ -640,6 +661,9 @@ function listBatchText(execution: StockPrepRefreshExecution): string {
   if (!batch.shown) return ''
   const link = batch.value
   if (!link) return bi('拉取批次:这次执行没有关联拉取批次。', 'Pull batch: this execution has no pull batch.')
+  if (link.batchNo === null || link.label === null || link.status === null) {
+    return bi('这次执行有关联记录，但暂时无法核实所属拉取批次。', 'This execution has a link, but its pull batch could not be verified.')
+  }
   return bi(`拉取批次:${cellText(link.label)}(第 ${countText(link.batchNo)} 批)。`, `Pull batch: ${cellText(link.label)} (batch ${countText(link.batchNo)}).`)
 }
 
@@ -672,9 +696,9 @@ function pendingPagesText(executionId: string, report: StockPrepRecoveryReport):
 
 // A different project: drop every value of the previous one BEFORE reading the new one. The page bumps `generation`
 // on every re-read of its own summary — the card reads its executions again (its reports are dropped: a new verify).
-watch(() => [props.projectNo, props.generation] as const, ([projectNo], previous) => {
+watch(() => [props.projectNo, props.generation, props.api] as const, ([projectNo, , api], previous) => {
   ticket += 1
-  if (!previous || previous[0] !== projectNo) {
+  if (!previous || previous[0] !== projectNo || previous[2] !== api) {
     clearValues()
     errorCode.value = null
     void readList()

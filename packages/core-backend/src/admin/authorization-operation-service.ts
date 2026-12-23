@@ -116,10 +116,16 @@ async function consistentRead<T>(work: (query: OperationQuery) => Promise<T>, si
   try {
     return await transaction(async client => {
       if (signal.aborted) throw new AuthorizationOperationError(503, 'AUTHORIZATION_OPERATION_UNAVAILABLE')
-      const raw = (client as unknown as { __rawClient?: { connection?: { stream?: { destroy(): void } } } }).__rawClient
-      const stream = raw?.connection?.stream
+      const checkout = client as typeof client & {
+        __rawClient?: { connection?: { stream?: { destroy(): void } } }
+        __isBorrowed?: () => boolean
+      }
+      const stream = checkout.__rawClient?.connection?.stream
       if (!stream) throw new AuthorizationOperationError(503, 'AUTHORIZATION_OPERATION_UNAVAILABLE')
-      abort = () => stream.destroy()
+      abort = () => {
+        if (checkout.__isBorrowed?.() === false) return
+        stream.destroy()
+      }
       signal.addEventListener('abort', abort, { once: true })
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
       await client.query("SELECT pg_catalog.set_config('lock_timeout','500',true), pg_catalog.set_config('statement_timeout','2500',true)")
@@ -166,7 +172,18 @@ async function commitAuthorizationOperationWithinDeadline(actorId: string, input
     const plannedRoles = [...new Set([...memberships.rows.map(row => row.role_id), ...(isRoleAction(actual.action) ? [actual.action.roleId] : [])])].sort()
     if (signal.aborted) return deny(503, 'AUTHORIZATION_OPERATION_OUTCOME_UNKNOWN')
     try {
-      const result = await withAuthorizationInputTransaction({ intent: 'AUTHORIZATION_OPERATION', operation: { actorId, clientOperationId }, userIds: ids, admissionUserIds: ids, roleIds: plannedRoles }, async tx => {
+      const subjects = Object.freeze(ids)
+      // The target is the user whose authorization facts the operation writes; the operator is a witness.
+      const targets = Object.freeze([actual.targetUserId])
+      const plan = Object.freeze({
+        intent: 'AUTHORIZATION_OPERATION' as const,
+        operation: Object.freeze({ actorId, clientOperationId }),
+        userIds: targets,
+        admissionUserIds: targets,
+        roleIds: Object.freeze(plannedRoles),
+        witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),
+      })
+      const result = await withAuthorizationInputTransaction(plan, async tx => {
         if (!tx.locked.has(actorId)) return deny(403, 'FORBIDDEN')
         const stored = await readReceipt(tx.query, actorId, clientOperationId)
         if (stored && stored.target_user_id !== actual.targetUserId) throw new ReceiptReplan()
@@ -176,6 +193,8 @@ async function commitAuthorizationOperationWithinDeadline(actorId: string, input
         const impact=stored?.receipt.impact ?? calculateOperationImpact(checked,snapshot)
         const access=evaluateAuthorizationOperationAccess(snapshot,actorId,checked,impact)
         if (!tx.locked.has(actual.targetUserId)) return deny(access.kind==='platform' ? 404 : 403, access.kind==='platform' ? 'NOT_FOUND' : 'FORBIDDEN')
+        // A written user must be a target of the plan: a user named only as a witness is never written.
+        tx.requireWriteTargets([actual.targetUserId])
         if (stored) {
           if (stored.request_digest !== requestDigest) return deny(409, 'IDEMPOTENCY_CONFLICT')
           return { status: 'committed' as const, clientOperationId, receipt: {...stored.receipt,impact:redactAuthorizationOperationImpact(stored.receipt.impact,access)}, invalidate: false }
@@ -200,7 +219,11 @@ async function commitAuthorizationOperationWithinDeadline(actorId: string, input
         }
         if (isExceptionAction(request.action)) {
           const action=request.action.kind==='template.apply' ? {kind:'template.grant' as const,codes:snapshot.requestedCodes} : request.action
-          await writeAuthorizationException(tx, {actorId,userId:request.targetUserId,actor:tx.locked.get(actorId),target:tx.locked.get(request.targetUserId),action,expectedDirectCodes:snapshot.direct.map(row=>String(row.permission_code)),expectedLegacy:{value:snapshot.target?.permissions}})
+          await writeAuthorizationException(tx, Object.freeze({
+            actorId, userId: request.targetUserId, plan, action,
+            expectedDirectCodes: snapshot.direct.map(row => String(row.permission_code)),
+            expectedLegacy: { value: snapshot.target?.permissions },
+          }))
         }
         for (const change of request.admissionChanges) await writeUserNamespaceAdmission({ userId: request.targetUserId, namespace: change.namespace, enabled: change.enabled, actorId, source: access.kind==='platform' ? 'platform_admin' : 'delegated_admin' }, tx)
         const after = await readOperationSnapshot(tx.query, actorId, request)

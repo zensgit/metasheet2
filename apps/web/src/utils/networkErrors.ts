@@ -44,15 +44,15 @@
  * leaf imported by hundreds of specs, 10+ of which `vi.mock` the `useLocale`
  * composable with partial stubs; importing it here would make this module's import
  * depend on every one of those stubs (the same failure mode documented at the top of
- * composables/authPrincipal.ts). `useLocale.setLocale()` PERSISTS to this exact key,
- * so reading the key live is equivalent to — and never staler than — the composable.
+ * composables/authPrincipal.ts). `useLocale.setLocale()` PERSISTS the explicit choice,
+ * so reading it live is equivalent to — and never staler than — the composable. The
+ * read itself is `utils/localePreference.ts`, the dependency-free module the composable
+ * resolves its own initial value with, so the two cannot disagree.
  */
+import { resolvePreferredLocale } from './localePreference'
 
 /** Machine-readable discriminator carried on the thrown error (`error.code`). */
 export const NETWORK_UNAVAILABLE = 'NETWORK_UNAVAILABLE'
-
-/** Same key `composables/useLocale.ts` reads and persists. */
-const LOCALE_STORAGE_KEY = 'metasheet_locale'
 
 /**
  * A RESPONSE EXISTS but the service cannot serve the request (gateway 502/503/504, a
@@ -127,20 +127,9 @@ export function serviceUnavailableMessage(isZh: boolean): string {
   return isZh ? SERVICE_UNAVAILABLE_COPY.zh : SERVICE_UNAVAILABLE_COPY.en
 }
 
-/** Mirrors `useLocale.normalizeLocale` for the zh decision only. */
+/** Whether the UI is Chinese right now: the explicit choice, else the browser's preference. */
 export function isZhLocale(): boolean {
-  if (typeof window === 'undefined') return false
-  let stored: string | null = null
-  try {
-    stored = typeof window.localStorage?.getItem === 'function'
-      ? window.localStorage.getItem(LOCALE_STORAGE_KEY)
-      : null
-  } catch {
-    stored = null
-  }
-  const raw = stored || (typeof navigator !== 'undefined' ? navigator.language : '') || ''
-  const normalized = String(raw).trim().toLowerCase()
-  return normalized === 'zh' || normalized === 'zh-cn' || normalized === 'zh-hans'
+  return resolvePreferredLocale() === 'zh-CN'
 }
 
 /**
@@ -159,4 +148,98 @@ export function createNetworkUnavailableError(cause: unknown): NetworkUnavailabl
 /** True for errors produced by `createNetworkUnavailableError`. */
 export function isNetworkUnavailableError(value: unknown): value is NetworkUnavailableError {
   return Boolean(value) && (value as { code?: unknown }).code === NETWORK_UNAVAILABLE
+}
+
+/**
+ * GATEWAY INTERFERENCE (#6867). A security gateway on the customer's network path was observed
+ * resetting requests (native DELETE, bodies containing `<script>` / SQL fragments) and rewriting this
+ * server's JSON errors into NUL-padded HTML. Without a dedicated sentence the user sees "request
+ * failed" / "cannot reach the server" and reports an application bug. Classification lives in
+ * utils/gatewayDiagnostics.ts; this is only the copy and the error shape. The time and request id
+ * are part of the message because every catch site shows `e.message` verbatim (see the header above)
+ * and the network administrator needs both to find the request in server and gateway logs.
+ */
+export const GATEWAY_INTERFERENCE = 'GATEWAY_INTERFERENCE'
+
+export const GATEWAY_INTERFERENCE_COPY = {
+  en: 'The request may have been blocked by a network security device. Please contact your network administrator.',
+  zh: '请求可能被网络安全设备拦截，请联系网络管理员',
+} as const
+
+/** Why the request was classified as intercepted; kept on the error for telemetry and tests. */
+export type GatewayInterferenceReason = 'connection-reset' | 'nul-padded-body' | 'rewritten-error-page'
+
+export interface GatewayInterferenceError extends Error {
+  code: typeof GATEWAY_INTERFERENCE
+  /** HTTP status of the rewritten response, or 0 when the connection was reset. */
+  status: number
+  reason: GatewayInterferenceReason
+  /** The id this client sent with the request: the one the server logs (if it saw the request). */
+  requestId: string
+  /**
+   * A DIFFERENT id a hop put on the substituted response (a gateway / proxy's own request id).
+   * Never shown as "the request id": it is labelled as the network device's, separately.
+   */
+  responseRequestId?: string
+  /** ISO-8601 instant, for log correlation across time zones. */
+  occurredAt: string
+  cause?: unknown
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+/** Local wall-clock time `YYYY-MM-DD HH:mm:ss`, independent of the browser's locale formatting. */
+export function formatLocalTimestamp(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} `
+    + `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+}
+
+export function gatewayInterferenceMessage(requestId: string, at: Date, isZh: boolean, responseRequestId?: string): string {
+  const time = formatLocalTimestamp(at)
+  const deviceId = responseRequestId && responseRequestId !== requestId ? responseRequestId : undefined
+  if (isZh) {
+    const extra = deviceId ? `；网络设备返回的 ID：${deviceId}` : ''
+    return `${GATEWAY_INTERFERENCE_COPY.zh}（时间：${time}；请求 ID：${requestId}${extra}）`
+  }
+  const extra = deviceId ? `; ID returned by the network device: ${deviceId}` : ''
+  return `${GATEWAY_INTERFERENCE_COPY.en} (Time: ${time}; Request ID: ${requestId}${extra})`
+}
+
+/** The interception sentence re-rendered in the caller's language (a view that knows its own locale). */
+export function describeGatewayInterference(error: GatewayInterferenceError, isZh: boolean): string {
+  const at = new Date(error.occurredAt)
+  return gatewayInterferenceMessage(error.requestId, Number.isNaN(at.getTime()) ? new Date() : at, isZh, error.responseRequestId)
+}
+
+export function createGatewayInterferenceError(input: {
+  status: number
+  reason: GatewayInterferenceReason
+  requestId: string
+  responseRequestId?: string
+  cause?: unknown
+  at?: Date
+  isZh?: boolean
+}): GatewayInterferenceError {
+  const at = input.at ?? new Date()
+  const responseRequestId = input.responseRequestId && input.responseRequestId !== input.requestId
+    ? input.responseRequestId
+    : undefined
+  const error = new Error(
+    gatewayInterferenceMessage(input.requestId, at, input.isZh ?? isZhLocale(), responseRequestId),
+  ) as GatewayInterferenceError
+  error.name = 'GatewayInterferenceError'
+  error.code = GATEWAY_INTERFERENCE
+  error.status = input.status
+  error.reason = input.reason
+  error.requestId = input.requestId
+  if (responseRequestId) error.responseRequestId = responseRequestId
+  error.occurredAt = at.toISOString()
+  if (input.cause !== undefined) error.cause = input.cause
+  return error
+}
+
+export function isGatewayInterferenceError(value: unknown): value is GatewayInterferenceError {
+  return Boolean(value) && (value as { code?: unknown }).code === GATEWAY_INTERFERENCE
 }

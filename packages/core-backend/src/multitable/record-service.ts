@@ -6,6 +6,7 @@ import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from './automati
 import type { TransactionalQueryable } from './pg-transaction-guard'
 import type { MultitableCapabilities } from './access'
 import {
+  bindOwnDraftAttachments,
   ensureAttachmentIdsExist as ensureAttachmentIdsExistShared,
   normalizeAttachmentIds as normalizeAttachmentIdsShared,
 } from './attachment-service'
@@ -20,8 +21,10 @@ import {
   normalizeJsonArray,
   validateLongTextValue,
   validatePersonValue,
+  serializeFieldRow,
   type MultitableField,
 } from './field-codecs'
+import { cellInputError } from './cell-input'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
 import {
@@ -43,7 +46,8 @@ import {
 import { getDefaultValidationRules, validateRecord } from './field-validation-engine'
 import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-recheck'
 import type { FieldValidationConfig } from './field-validation'
-import { loadFieldsForSheet } from './loaders'
+import { loadFieldsForSheet, loadSheetFieldRows, snapshotSheetFieldDefinition, type SheetFieldDefinition } from './loaders'
+import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import {
   createYjsInvalidationPostCommitHook,
   type RecordPostCommitContext,
@@ -54,12 +58,14 @@ import { isFieldAlwaysReadOnly, isFieldPermissionHidden, isFieldReadOnlyForPeopl
 import { FIELD_READONLY_PLM_SYSTEM_CODE, fieldHumanWriteLockKind, humanWriteLockRefusalCode } from './human-write-lock'
 import {
   assertManualRowCreateInTransaction,
+  assertManualRowParentPairForCreate,
   isMintedManualRowCreateExtension,
   rewriteManualRowValidation,
   type ManualRowCreateExtension,
   type ManualRowsSheet,
 } from './stock-preparation-manual-rows-gate'
 import { manualRowKeyFor } from './stock-preparation-manual-rows'
+import { resolveManualParentBinding, linkManualParent } from './stock-preparation-parent-identity'
 import { pullBatchBandStampOf } from './stock-preparation-pull-batch-band'
 import { publishMultitableSheetRealtime } from './realtime-publish'
 import { mintOperation, sealOperation } from './operation-ledger'
@@ -321,8 +327,9 @@ export type RecordCreateInput = {
    * 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.2 「实现」): present ONLY on the two manual-row routes, and
    * only as an extension object minted by stock-preparation-manual-rows-gate.ts (any other object is refused before
    * any read). It turns the manual-row branch ON — the in-transaction re-check, the lock exemption for the six
-   * fillable columns, the stamps, the required rewrite — and NOTHING else: `capabilities` stays the actor's own and
-   * canCreateRecord is checked as on every create.
+   * fillable columns and the parent pair (ADR §12; the pair is held to rules P3 – P5 inside the branch), the stamps,
+   * the required rewrite — and NOTHING else: `capabilities` stays the actor's own and canCreateRecord is checked as
+   * on every create.
    */
   manualRow?: ManualRowCreateExtension
 }
@@ -632,8 +639,22 @@ export type FormulaRecalcHook = (
   recordIds: string[],
 ) => Promise<Array<{ recordId: string; data: Record<string, unknown> }>>
 
+export type PatchRecalcHook = (
+  query: QueryFn,
+  sheetId: string,
+  recordId: string,
+  changedFieldIds: string[],
+  fields: UniverMetaField[],
+  fieldRows: SheetFieldDefinition[],
+  skipped: { count: number },
+) => Promise<{
+  formulaData: Record<string, unknown>
+  relatedRecords: Array<{ sheetId: string; recordId: string; affectedFieldIds: string[] }>
+}>
+
 export class RecordService {
   private formulaRecalcHook?: FormulaRecalcHook
+  private patchRecalcHook?: PatchRecalcHook
 
   constructor(
     private pool: ConnectionPool,
@@ -648,6 +669,10 @@ export class RecordService {
   /** A-min-create: inject the route-supplied formula recalc hook (null clears it). */
   setFormulaRecalcHook(hook: FormulaRecalcHook | null): void {
     this.formulaRecalcHook = hook ?? undefined
+  }
+
+  setPatchRecalcHook(hook: PatchRecalcHook | null): void {
+    this.patchRecalcHook = hook ?? undefined
   }
 
   setYjsInvalidator(invalidator: YjsInvalidator | null): void {
@@ -726,15 +751,26 @@ export class RecordService {
       }
 
       // 人工补充行: conditions 3, 4 and 6 again, on the fields just re-read and the plugin registry row read on THIS
-      // transaction's query, after the fence (ADR §3.2). Refuses before any write; the stamps come from here.
+      // transaction's query, after the fence (ADR §3.2). Refuses before any write; the stamps come from here. The
+      // create's own field ids go along: when they name the parent pair, the pair's columns must still be present and
+      // locked on the re-read fields (ADR §12.3).
       const manualSheet: ManualRowsSheet | null = manualRow
-        ? await assertManualRowCreateInTransaction(query, manualRow, fieldRes.rows as Array<{ id?: unknown; property?: unknown }>)
+        ? await assertManualRowCreateInTransaction(query, manualRow, fieldRes.rows as Array<{ id?: unknown; property?: unknown }>, Object.keys(data))
         : null
-      const manualFillableFieldIds = new Set(manualSheet?.derived.fillable ?? [])
+      // The lock exemption: the six fillable columns and the parent pair derived for this sheet (8 physical ids).
+      const manualLockExemptFieldIds = manualSheet?.derived.lockExempt ?? new Set<string>()
       const manualNeverWrittenFieldIds = manualSheet?.derived.neverWritten ?? new Set<string>()
+      // 人工补充行, the parent pair (ADR §12.3 P3 – P5): both columns or neither, text or null, never a name without a
+      // 图号, never the new row's own 图号. Judged on the data as submitted, before anything is written; the values
+      // themselves are stored as submitted (the loop below does not rewrite a `string` cell).
+      if (manualSheet) assertManualRowParentPairForCreate(manualSheet, data, !!manualRow?.binding)
+      const stableParent = manualSheet && manualRow?.binding
+        ? await resolveManualParentBinding(query, manualSheet, recordId, data, manualRow.binding) : null
 
       const fieldById = buildCreateFieldGuardMap(fieldRes.rows)
       const linkUpdates = new Map<string, { ids: string[]; cfg: LinkFieldConfig }>()
+      // Attachment fields as stored; the writer's own draft uploads among them are bound after the INSERT.
+      const attachmentWrites = new Map<string, string[]>()
 
       // Native person (人员): #16 per-field allowed-assignee resolver (sheet members ∩ the field's
       // restrictToMemberGroupIds) — shared with RecordWriteService so REST create enforces the group
@@ -764,20 +800,25 @@ export class RecordService {
           throw new RecordValidationError(`Unknown fieldId: ${fieldId}`, 'VALIDATION_ERROR', fieldId)
         }
 
-        // 人工补充行: the stamps, the identity / RUN columns and the lineage pair are the server's on a manual row — a
-        // submitted value is refused with the closed code whether or not the column carries its lock.
+        // 人工补充行: the stamps and the identity / RUN columns are the server's on a manual row — a submitted value is
+        // refused with the closed code whether or not the column carries its lock.
         if (manualNeverWrittenFieldIds.has(fieldId)) {
           throw new RecordFieldForbiddenError(`Field is written by the server on a manual row: ${fieldId}`, fieldId, FIELD_READONLY_PLM_SYSTEM_CODE)
         }
         const humanLockKind = humanLockKindByFieldId.get(fieldId)
-        // The lock exemption: ONLY the six fillable columns derived for this sheet, and only on the manual-row branch.
-        if (humanLockKind && !manualFillableFieldIds.has(fieldId)) {
+        // The lock exemption: ONLY the six fillable columns and the parent pair derived for this sheet, and only on the
+        // manual-row branch (the set is empty on every other create).
+        if (humanLockKind && !manualLockExemptFieldIds.has(fieldId)) {
           throw new RecordFieldForbiddenError(`Field is read-only (system-written): ${fieldId}`, fieldId, humanWriteLockRefusalCode(humanLockKind))
         }
 
         if (isFieldAlwaysReadOnly(field)) {
           throw new RecordFieldForbiddenError(`Field is readonly: ${fieldId}`, fieldId)
         }
+
+        // A sheet copy retains historical inputs under CS-21.
+        const inputError = copy ? null : cellInputError(field.type, value)
+        if (inputError) throw new RecordValidationError(inputError, 'VALIDATION_ERROR', fieldId)
 
         if (field.type === 'person') {
           if (copy) {
@@ -877,6 +918,7 @@ export class RecordService {
             throw new RecordValidationError(attachmentError, 'VALIDATION_ERROR', fieldId)
           }
           patch[fieldId] = ids
+          attachmentWrites.set(fieldId, ids)
           continue
         }
 
@@ -965,6 +1007,8 @@ export class RecordService {
           [recordId, sheetId, JSON.stringify(patch), actorId],
         )
 
+      if (stableParent) await linkManualParent(query, sheetId, recordId, stableParent.id)
+
       if (linkUpdates.size > 0) {
         // Bidirectional / mirror links (design 2026-06-14 §4): a forward link write here changes what the
         // paired mirror RESOLVES TO, but the mirror-sheet realtime invalidation fan-out is wired only on
@@ -990,6 +1034,12 @@ export class RecordService {
             }
           }
         }
+      }
+
+      // A file uploaded before this record existed is a draft (`record_id` NULL) that the draft sweep deletes after
+      // the retention time; the writer's own drafts stored here are bound to this record (bindOwnDraftAttachments).
+      for (const [fieldId, ids] of attachmentWrites.entries()) {
+        await bindOwnDraftAttachments({ query, sheetId, recordId, fieldId, attachmentIds: ids, actorId })
       }
 
       const version = Number((inserted.rows[0] as { version?: unknown } | undefined)?.version ?? 1)
@@ -1506,14 +1556,24 @@ export class RecordService {
       if (occupied.rows.length > 0) {
         throw new RecordRestoreConflictError(`Record id is occupied, cannot restore: ${recordId}`)
       }
+      // The version of a record only ever goes up, across a delete and a restore too: the row comes
+      // back one above the version it was deleted at, which the trash row carries. A writer that
+      // still holds a version from before the delete can then never match the restored row again.
+      // A trash row that does not say which version the record was deleted at is not restored:
+      // starting over at a low version would bring back versions the record has already used.
+      const deletedAtVersion = Number(lockedRow.original_version)
+      if (!Number.isInteger(deletedAtVersion) || deletedAtVersion < 1) {
+        throw new RecordRestoreConflictError(`Record cannot be restored, the version it was deleted at is not recorded: ${recordId}`)
+      }
+      const restoreAtVersion = deletedAtVersion + 1
       let inserted: { rows: Array<{ version?: number }> }
       try {
-        // revision-emitted: trash restore — recordRecordRevision(action:'create', source:'restore') below.
+        // revision-emitted: trash restore — recordRecordRevision(action:'create', source:'rest') below.
         inserted = await query(
           `INSERT INTO meta_records (id, sheet_id, data, version, created_by, modified_by, created_at, updated_at)
-           VALUES ($1, $2, $3::jsonb, 1, $4, $5, COALESCE($6, now()), COALESCE($7, now()))
+           VALUES ($1, $2, $3::jsonb, $8, $4, $5, COALESCE($6, now()), COALESCE($7, now()))
            RETURNING version`,
-          [recordId, sheetId, JSON.stringify(snapshot), createdBy, actorId, originalCreatedAt, originalUpdatedAt],
+          [recordId, sheetId, JSON.stringify(snapshot), createdBy, actorId, originalCreatedAt, originalUpdatedAt, restoreAtVersion],
         )
       } catch (err) {
         // TOCTOU: a concurrent create/restore can take the id between the FOR UPDATE check and this INSERT.
@@ -1577,7 +1637,7 @@ export class RecordService {
           inboundOut = { replayed: 0, skipped: { neighborGone: 0, fieldGone: 0, fieldNotLink: 0, fieldMirror: 0, neighborDeclined: 0, alreadyPresent: 0 }, total: 0, recoverable: false }
         }
       }
-      const restoredVersion = Number((inserted.rows[0] as { version?: number } | undefined)?.version ?? 1)
+      const restoredVersion = Number((inserted.rows[0] as { version?: number } | undefined)?.version ?? restoreAtVersion)
       await recordRecordRevision(query, {
         sheetId,
         recordId,
@@ -1627,7 +1687,9 @@ export class RecordService {
       Object.keys(data),
     )
 
-    const fields = await loadFieldsForSheet(this.pool.query.bind(this.pool), sheetId)
+    const fieldRows = await loadSheetFieldRows(this.pool.query.bind(this.pool), sheetId)
+    const patchDefinitionRows = this.patchRecalcHook ? fieldRows.map(snapshotSheetFieldDefinition) : []
+    const fields = fieldRows.map(serializeFieldRow)
     if (fields.length === 0) {
       throw new RecordNotFoundError(`Sheet not found: ${sheetId}`)
     }
@@ -1639,6 +1701,8 @@ export class RecordService {
     const fieldErrors: Record<string, string> = {}
     const patch: Record<string, unknown> = {}
     const linkUpdates = new Map<string, { ids: string[]; cfg: LinkFieldConfig }>()
+    // Attachment fields as stored; the writer's own draft uploads among them are bound in the write's transaction.
+    const attachmentWrites = new Map<string, string[]>()
 
     // Native person (人员): #16 per-field allowed-assignee resolver (sheet members ∩ the field's
     // restrictToMemberGroupIds) — shared with RecordWriteService so REST patch enforces the group
@@ -1663,6 +1727,11 @@ export class RecordService {
       }
       if (field.readOnly === true || field.type === 'lookup' || field.type === 'rollup') {
         fieldErrors[fieldId] = 'Field is readonly'
+        continue
+      }
+      const inputError = cellInputError(field.type, value)
+      if (inputError) {
+        fieldErrors[fieldId] = inputError
         continue
       }
       if (field.type === 'person') {
@@ -1746,6 +1815,7 @@ export class RecordService {
           continue
         }
         patch[fieldId] = ids
+        attachmentWrites.set(fieldId, ids)
         continue
       }
       if (field.type === 'formula') {
@@ -1811,7 +1881,8 @@ export class RecordService {
       data: patch,
       actorId: access.userId ?? 'system',
     })
-    await this.pool.transaction(async ({ query }) => {
+    const committedOwners = await this.pool.transaction(async ({ query }) => {
+      const owners: YjsRecordIncarnation[] = []
       // W0-1 L4 (canonical fence): fence FIRST, then refuse if a recovery holds a durable block. No-op &
       // byte-identical when MULTITABLE_ENABLE_WRITER_FENCE is off.
       if (linkWriterFencePlan) {
@@ -1897,10 +1968,15 @@ export class RecordService {
           `UPDATE meta_records
            SET data = data || $1::jsonb, updated_at = now(), version = version + 1, modified_by = $4
            WHERE id = $2 AND sheet_id = $3
-           RETURNING version`,
+           RETURNING version, yjs_incarnation`,
           [JSON.stringify(patch), recordId, sheetId, patchActorId],
         )
-        nextVersion = Number((updateRes.rows[0] as { version?: unknown } | undefined)?.version ?? serverVersion)
+        const row = updateRes.rows[0] as { version: number; yjs_incarnation: string | null } | undefined
+        if (!row) throw new RecordNotFoundError(`Record not found: ${recordId}`)
+        nextVersion = Number(row.version)
+        const owner = { recordId, incarnation: row.yjs_incarnation, retired: true }
+        owners.push(owner)
+        if (this.postCommitHooks.length) await retireYjsRecordDocuments(query, [owner])
         const revisionId = await recordRecordRevision(query, {
           sheetId,
           recordId,
@@ -1922,6 +1998,7 @@ export class RecordService {
         }
       } else {
         nextVersion = serverVersion
+        if (this.postCommitHooks.length) owners.push(...await readYjsRecordOwners(query, [recordId]))
       }
 
       // Bidirectional / mirror links (design 2026-06-14 §4): same as the create path above — the mirror
@@ -1964,6 +2041,12 @@ export class RecordService {
         }
       }
 
+      // The writer's own draft uploads (stored with no record) written into this record are bound to it, so the
+      // draft sweep does not delete them (bindOwnDraftAttachments).
+      for (const [fieldId, ids] of attachmentWrites.entries()) {
+        await bindOwnDraftAttachments({ query, sheetId, recordId, fieldId, attachmentIds: ids, actorId: patchActorId })
+      }
+
       // OAPI-2a §6: committed token-write audit INSIDE the patch txn (fail-closed); fires on a successful
       // PATCH whether or not fields changed. No-op for session (no oapiAudit).
       if (input.oapiAudit) {
@@ -1977,6 +2060,7 @@ export class RecordService {
       // revision above (a version-conflict/permission throw rolls back and enqueues nothing). Fires even for a
       // zero-field patch, mirroring the legacy emit (which fired unconditionally post-commit). Flag OFF ⇒ no-op.
       await enqueueRecordEventIfDurable(asProducerTrx(query), 'multitable.record.updated', updatedEventPayload)
+      return owners
     })
 
     if (pendingSubscriberNotification) {
@@ -1990,6 +2074,7 @@ export class RecordService {
     if (this.postCommitHooks.length > 0) {
       const context: RecordPostCommitContext = {
         recordIds: [recordId],
+        committedOwners,
         sheetId,
         actorId: access.userId ?? 'system',
         source: 'rest',
@@ -1997,16 +2082,57 @@ export class RecordService {
       for (const hook of this.postCommitHooks) {
         try {
           await hook(context)
-        } catch (err) {
+        } catch {
           console.error(
-            `[record-service] Post-commit hook failed for record ${recordId} — downstream state may be stale until the next successful sync:`,
-            err,
+            '[record-service] Post-commit hook failed — downstream state may be stale until the next successful sync'
           )
         }
       }
     }
 
     const actorId = access.userId ?? 'system'
+    const changedFieldIds = Object.keys(patch)
+    let derived: Awaited<ReturnType<PatchRecalcHook>> = { formulaData: {}, relatedRecords: [] }
+    if (this.patchRecalcHook && changedFieldIds.length > 0) {
+      const skipped = { count: 0 }
+      try {
+        derived = await this.patchRecalcHook(this.pool.query.bind(this.pool), sheetId, recordId, changedFieldIds, fields, patchDefinitionRows, skipped)
+      } catch {
+        console.error('[record-service] Formula recalculation failed')
+      } finally {
+        if (skipped.count) console.warn('[record-service] Skipped derived writes after a concurrent change', skipped)
+      }
+    }
+
+    const affectedBySheet = new Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>()
+    for (const related of derived.relatedRecords) {
+      if (related.affectedFieldIds.length === 0) continue
+      let group = affectedBySheet.get(related.sheetId)
+      if (!group) {
+        group = { recordIds: new Set(), fieldIds: new Set() }
+        affectedBySheet.set(related.sheetId, group)
+      }
+      group.recordIds.add(related.recordId)
+      for (const fieldId of related.affectedFieldIds) group.fieldIds.add(fieldId)
+    }
+    for (const [relatedSheetId, group] of affectedBySheet) {
+      const context: RecordPostCommitContext = {
+        sheetId: relatedSheetId,
+        recordIds: [...group.recordIds],
+        committedOwners: committedOwners.filter((owner) => group.recordIds.has(owner.recordId)),
+        actorId,
+        source: 'rest',
+      }
+      for (const hook of this.postCommitHooks) {
+        try {
+          await hook(context)
+        } catch {
+          console.error('[record-service] Post-commit hook failed for related records')
+        }
+      }
+    }
+
+    const formulaIds = Object.keys(derived.formulaData)
     publishMultitableSheetRealtime({
       spreadsheetId: sheetId,
       actorId,
@@ -2014,13 +2140,23 @@ export class RecordService {
       kind: 'record-updated',
       recordId,
       recordIds: [recordId],
-      fieldIds: Object.keys(patch),
+      fieldIds: formulaIds.length ? [...new Set([...changedFieldIds, ...formulaIds])] : changedFieldIds,
       recordPatches: [{
         recordId,
         version: nextVersion,
-        patch,
+        patch: formulaIds.length ? { ...patch, ...derived.formulaData } : patch,
       }],
     })
+    // The single-record response omits dependants, so the editor's tabs also need to refetch them.
+    for (const [relatedSheetId, group] of affectedBySheet) {
+      publishMultitableSheetRealtime({
+        spreadsheetId: relatedSheetId,
+        source: 'multitable',
+        kind: 'record-updated',
+        recordIds: [...group.recordIds],
+        fieldIds: [...group.fieldIds],
+      })
+    }
     // P1#2 REPLACE: flag OFF ⇒ legacy post-commit emit (byte-identical — the payload's actorId is the same
     // `access.userId ?? 'system'` value); flag ON ⇒ SUPPRESSED (the same-txn enqueue above is the delivery path).
     emitRecordEventIfLegacy(this.eventBus, 'multitable.record.updated', updatedEventPayload)

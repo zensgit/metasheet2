@@ -1974,6 +1974,26 @@ function sinkCallAtLine(sf: ts.SourceFile, line: number): ts.CallExpression | un
   return found
 }
 
+function expectAdminUsersFailureHelperResponses(source: string): void {
+  const sf = parseSource(ADMIN_USERS, source)
+  const helperSinks = scanResponseErrorEcho(ADMIN_USERS, source).sinks.flatMap((sink) => {
+    const call = sinkCallAtLine(sf, sink.line)
+    return call && enclosingRouteOf(call) === `function ${ADMIN_USERS_FAILURE_HELPER}`
+      ? [{ ...sink, call }]
+      : []
+  }).sort((left, right) => String(left.status).localeCompare(String(right.status)))
+  expect(helperSinks.map(({ status }) => status)).toEqual([500, 503])
+  expect(helperSinks[0].call.expression.getText(sf)).toBe('res.status(500).json')
+  expect(helperSinks[1].call.expression.getText(sf)).toBe('jsonError')
+  expect(helperSinks[1].call.arguments.map((argument) => argument.getText(sf))).toEqual([
+    'res',
+    '503',
+    'USER_ACCESS_OUTCOME_UNKNOWN_CODE',
+    'USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE',
+    '{ retryable: false }',
+  ])
+}
+
 /** Offenders of a source text, keyed by route and error code. */
 function adminUsersOffenderKeys(source: string): string[] {
   const sf = parseSource(ADMIN_USERS, source)
@@ -2072,7 +2092,7 @@ describe('structural guard: routes/admin-users.ts (mounted at the root, outside 
       const sf = ts.createSourceFile(file.path, file.text, ts.ScriptTarget.Latest, true)
       const found: string[] = []
       const visit = (node: ts.Node): void => {
-        if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && classes.has(node.expression.text)) found.push(`${file.path}: ${node.getText(sf)}`)
+        if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && classes.has(node.expression.text)) found.push(`${file.path}: ${node.getText(sf).replace(/\s*\n\s*/g, ' ')}`)
         ts.forEachChild(node, visit)
       }
       visit(sf)
@@ -2090,6 +2110,19 @@ describe('structural guard: routes/admin-users.ts (mounted at the root, outside 
       "admin/authorization-operation-validation.ts: new AuthorizationOperationInvalid()",
       "admin/authorization-operation-validation.ts: new AuthorizationOperationInvalid('AUTHORIZATION_OPERATION_TOO_LARGE')",
       "admin/authorization-operation-validation.ts: new AuthorizationOperationInvalid('REASON_REQUIRED')",
+      "admin/admin-user-batch-birth-command.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_INVALID', { status: 500, retryable: false, reason: 'admin_batch_birth_context', message: 'Batch user birth transaction context is invalid', })",
+      "admin/admin-user-birth-command.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_INVALID', { status: 500, retryable: false, reason, message: 'Authorization input plan is invalid', })",
+      "admin/attendance-role-commands.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_INVALID', { status: 500, retryable: false, reason: 'attendance_global_role_context', message: 'Authorization input plan is invalid', })",
+      "admin/delegated-scope-commands.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_INVALID', { status: 500, retryable: false, reason: 'delegated_scope_context', message: 'Authorization input plan is invalid', })",
+      "admin/direct-permission-authority.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_INVALID', { status: 500, retryable: false, reason: 'permission_exception_root', message: 'Authorization input plan is invalid', })",
+      "admin/platform-namespace-admission-bulk-command.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_INVALID', { status: 500, retryable: false, reason: 'platform_namespace_admission_context', message: 'Authorization input plan is invalid', })",
+      "admin/platform-namespace-admission-command.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_INVALID', { status: 500, retryable: false, reason: 'platform_namespace_admission_context', message: 'Authorization input plan is invalid', })",
+      "admin/platform-role-assign-command.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_INVALID', { status: 500, retryable: false, reason: 'platform_role_assign_context', message: 'Platform role assignment transaction context is invalid', })",
+      "admin/platform-role-unassign-command.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_INVALID', { status: 500, retryable: false, reason: 'platform_role_unassign_context', message: 'Platform role unassignment transaction context is invalid', })",
+      "admin/role-delegation-namespace-admission-command.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_INVALID', { status: 500, retryable: false, reason: 'role_delegation_namespace_admission_context', message: 'Authorization input plan is invalid', })",
+      "admin/role-delegation-namespace-admission-command.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_STALE', { status: 500, retryable: false, reason, message: 'Authorization input plan is stale; retry this change.', })",
+      "rbac/authorization-privilege-witness-plan.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_INVALID', { status: 500, retryable: false, reason, message: 'Authorization input plan is invalid', })",
+      "rbac/authorization-privilege-witness-plan.ts: new AuthorizationInputContractError('AUTHORIZATION_INPUT_PLAN_STALE', { status: 409, retryable: false, reason: 'role_membership_changed', message: 'Authorization input plan is stale; retry this change.', })",
       "rbac/authorization-input-lock.ts: new AuthorizationInputContractError(code, { status, retryable: false, reason, message: CONTRACT_MESSAGES[code] })",
     ].sort()
     expect(constructions(files)).toEqual(expected)
@@ -2148,7 +2181,7 @@ describe('structural guard: routes/admin-users.ts (mounted at the root, outside 
     expect(nonLiteralSentenceSites(readRoute(ADMIN_USERS))).toEqual([])
   })
 
-  it('is not vacuous: 48 helper calls, each inside a catch and handing it the caught value; the helper itself is a 500 sink', () => {
+  it('is not vacuous: 48 helper calls, each inside a catch and handing it the caught value', () => {
     const source = readRoute(ADMIN_USERS)
     const sf = parseSource(ADMIN_USERS, source)
     const calls = failureHelperCalls(sf)
@@ -2161,13 +2194,20 @@ describe('structural guard: routes/admin-users.ts (mounted at the root, outside 
       expect({ at: enclosingRouteOf(call), caught: binding && ts.isIdentifier(binding) ? binding.text : null })
         .toEqual({ at: enclosingRouteOf(call), caught: errorText })
     }
-    const lines = source.split('\n')
-    const helperSinks = scanResponseErrorEcho(ADMIN_USERS, source).sinks.filter((sink) => {
-      const call = sinkCallAtLine(sf, sink.line)
-      return call !== undefined && enclosingRouteOf(call) === `function ${ADMIN_USERS_FAILURE_HELPER}`
-    })
-    expect(helperSinks.map((sink) => sink.status)).toEqual([500])
-    expect(lines[helperSinks[0].line - 1]).toContain('res.status(500).json(')
+  })
+
+  it('pins the failure helper to a generic 500 and a fixed outcome-unknown 503', () => {
+    expectAdminUsersFailureHelperResponses(readRoute(ADMIN_USERS))
+  })
+
+  it('mutation self-proof: an unexpected 5xx in the failure helper turns the response guard red', () => {
+    const source = readRoute(ADMIN_USERS)
+    const mutant = source.replace(
+      'jsonError(res, 503, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, { retryable: false })',
+      'jsonError(res, 502, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, { retryable: false })',
+    )
+    expect(mutant).not.toBe(source)
+    expect(() => expectAdminUsersFailureHelperResponses(mutant)).toThrow()
   })
 
   it('mutation self-proof: at EVERY helper call site, each echo shape turns this guard red', () => {
@@ -2261,6 +2301,56 @@ describe('structural guard: routes/admin-role-members.ts (mounted at the root, o
         status: 503,
         reason: 'reads .message',
       }),
+    ])
+  })
+})
+
+const ADMIN_NOTIFICATION_VERIFICATIONS = 'admin-notification-verifications.ts'
+
+function notificationVerificationOffenders(source: string) {
+  return scanResponseErrorEcho(ADMIN_NOTIFICATION_VERIFICATIONS, source).offenders
+}
+
+describe('structural guard: routes/admin-notification-verifications.ts (mounted outside the /api/admin tree)', () => {
+  it('admin-notification-verifications.ts is scanned on its own and its 5xx bodies carry no caught-error text', () => {
+    expect(routerTree().files).not.toContain(ADMIN_NOTIFICATION_VERIFICATIONS)
+    expect(notificationVerificationOffenders(readRoute(ADMIN_NOTIFICATION_VERIFICATIONS))).toEqual([])
+  })
+
+  it('flags a caught-error echo injected into the notification-verification 500', () => {
+    const source = readRoute(ADMIN_NOTIFICATION_VERIFICATIONS)
+    const injected = source.replace(
+      "res.status(500).json({ error: { code: 'INTERNAL' } })",
+      "res.status(500).json({ error: { code: 'INTERNAL', message: (error as Error).message } })",
+    )
+    expect(injected).not.toBe(source)
+    expect(notificationVerificationOffenders(injected)).toEqual([
+      expect.objectContaining({ file: ADMIN_NOTIFICATION_VERIFICATIONS, status: 500, reason: 'reads .message' }),
+    ])
+  })
+})
+
+const ORG_PROFILE = 'org-profile.ts'
+
+function orgProfileOffenders(source: string) {
+  return scanResponseErrorEcho(ORG_PROFILE, source).offenders
+}
+
+describe('structural guard: routes/org-profile.ts (mounted at the root, outside the /api/admin tree)', () => {
+  it('org-profile.ts is scanned on its own and its 5xx bodies carry no caught-error text', () => {
+    expect(routerTree().files).not.toContain(ORG_PROFILE)
+    expect(orgProfileOffenders(readRoute(ORG_PROFILE))).toEqual([])
+  })
+
+  it('flags a caught-error echo injected into the org-profile 503', () => {
+    const source = readRoute(ORG_PROFILE)
+    const injected = source.replace(
+      "jsonError(res, 503, 'ORG_PROFILE_UNAVAILABLE', 'Organization profile is temporarily unavailable')",
+      "jsonError(res, 503, 'ORG_PROFILE_UNAVAILABLE', (error as Error).message)",
+    )
+    expect(injected).not.toBe(source)
+    expect(orgProfileOffenders(injected)).toEqual([
+      expect.objectContaining({ file: ORG_PROFILE, kind: 'jsonError', status: 503, reason: 'reads .message' }),
     ])
   })
 })

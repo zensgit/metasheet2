@@ -1,0 +1,3 @@
+const a = body.attendanceOrgId
+const { attendanceOrgId } = input
+const c = req.query.AttendanceOrgId

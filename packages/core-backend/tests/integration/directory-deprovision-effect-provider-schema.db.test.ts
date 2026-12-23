@@ -25,6 +25,7 @@ import { randomUUID } from 'node:crypto'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool, type PoolClient } from 'pg'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { readStrictLoginInstallation } from '../../src/auth/strict-login-grant-store'
 
 import { up as weakLedgerUp } from '../../src/db/migrations/zzzz20260724170000_directory_deprovision_ledger_and_generation'
 import { up as hardenedLedgerUp } from '../../src/db/migrations/zzzz20260728100000_harden_directory_deprovision_ledger'
@@ -80,6 +81,14 @@ describeDb('deprovision effect provider witness (real DB, isolated schema)', () 
     db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: testPool }) })
 
     await sql`CREATE EXTENSION IF NOT EXISTS pgcrypto`.execute(db)
+    // Match Kysely's real ledger shape. This isolated historical schema has never
+    // installed strict login grants; an absent ledger would instead be unreadable.
+    await sql`
+      CREATE TABLE kysely_migration (
+        name varchar(255) PRIMARY KEY,
+        timestamp varchar(255) NOT NULL
+      )
+    `.execute(db)
     await sql`
       CREATE TABLE users (
         id text PRIMARY KEY,
@@ -136,6 +145,16 @@ describeDb('deprovision effect provider witness (real DB, isolated schema)', () 
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         integration_id uuid NOT NULL REFERENCES directory_integrations(id),
         status text NOT NULL DEFAULT 'success'
+      )
+    `.execute(db)
+    // D21 (Y5a): the subject authorization version row the deprovision writer bumps as its first protocol statement
+    // (lockCandidateUser, src/directory/deprovision-ledger.ts; table from zzzz20261106110500, no triggers in this
+    // private schema).
+    await sql`
+      CREATE TABLE subject_authorization_versions (
+        subject_id text PRIMARY KEY,
+        version bigint NOT NULL DEFAULT 1,
+        updated_at timestamptz NOT NULL DEFAULT NOW()
       )
     `.execute(db)
     await weakLedgerUp(db)
@@ -544,6 +563,7 @@ describeDb('deprovision effect provider witness (real DB, isolated schema)', () 
   it('after the migration the writer records the integration provider on the grant effect only, and the legacy INSERT still succeeds', async () => {
     await upInTransaction()
     await withLedgerClient(async (client) => {
+      expect(await readStrictLoginInstallation(client)).toEqual({ installation: 'never-installed' })
       expect(await probeDeprovisionEffectProviderColumn(client, {})).toBe(true)
     })
 

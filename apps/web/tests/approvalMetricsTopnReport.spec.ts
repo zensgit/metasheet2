@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { formatApprovalInstant } from '../src/approvals/instantDisplay'
 import {
   createApp,
   defineComponent,
@@ -226,6 +227,9 @@ describe('ApprovalMetricsView TopN report', () => {
     expect(container!.textContent).toContain('tmpl-risk-1')
     expect(container!.textContent).toContain('2.00h')
     expect(container!.textContent).toContain('50.0%')
+    // 完成时间 goes through the shared approval-time formatter: the zone it is shown in is on screen.
+    expect(container!.textContent).toContain(formatApprovalInstant('2026-04-25T10:00:00Z', undefined)!)
+    expect(container!.textContent).toMatch(/\(GMT/)
   })
 
   it('routes from TopN row links to approval detail and template detail', async () => {

@@ -458,6 +458,9 @@ describe('PermissionManagementView grant readback', () => {
     delayTemplateApply?: Promise<void>
     throwOnGrant?: boolean
     grantStatus?: number
+    grantBody?: Record<string, unknown>
+    previewStatus?: number
+    previewBody?: Record<string, unknown>
     legacyByUser?: Record<string, string[]>
     templateRoleId?: string | null
     inheritedRolesByUser?: Record<string, unknown>
@@ -719,12 +722,15 @@ describe('PermissionManagementView grant readback', () => {
         const userId = String(body.targetUserId || '')
         const committing = pathname === '/api/admin/authorization-operations'
         if (!committing) {
+          if (options.previewStatus) {
+            return createJsonResponse(options.previewBody ?? { error: 'preview failed' }, options.previewStatus)
+          }
           return createJsonResponse({ expectedVersion: 'perm-preview-1', impact: impactFor(action, true) })
         }
         if (action.kind === 'direct.grant' && options.throwOnGrant) throw new Error('timeout')
         if (action.kind === 'direct.grant' && options.delayGrant) await options.delayGrant
         if (action.kind === 'direct.grant' && options.grantStatus) {
-          return createJsonResponse({ error: 'Permission rejected' }, options.grantStatus)
+          return createJsonResponse(options.grantBody ?? { error: 'Permission rejected' }, options.grantStatus)
         }
         if (action.kind === 'template.apply' && options.delayTemplateApply) await options.delayTemplateApply
         if (action.kind === 'legacy.revoke' && options.throwOnLegacyRevoke) throw new Error('network down')
@@ -3359,6 +3365,68 @@ describe('PermissionManagementView grant readback', () => {
     expect(detail).not.toContain('允许')
     expect(api.calls.filter((call) => call === 'POST /api/permissions/check')).toEqual([])
     expect(api.calls.filter((call) => call === 'POST /api/permissions/v2/business-check')).toEqual(['POST /api/permissions/v2/business-check'])
+  })
+
+  it('shows a configured capacity refusal for a direct grant 503 and does not mark a reread', async () => {
+    createPermissionApi({
+      grantStatus: 503,
+      grantBody: {
+        error: {
+          code: 'USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED',
+          message: 'Batch capacity is not configured',
+        },
+      },
+    })
+    const root = mountView()
+    await chooseListedUser(root, 'Alpha')
+    await waitForCondition(() => Boolean(root.querySelector('[data-testid="permission-select"]')))
+    await selectPermission(root, 'crm:read')
+    ;(root.querySelector('[data-testid="grant-permission-button"]') as HTMLButtonElement).click()
+    await confirmPermissionMutation(root)
+    await waitForCondition(() => (root.querySelector('.permission-admin__status')?.textContent || '').includes('系统尚未配置批量操作的容量上限'))
+    expect(root.querySelector('.permission-admin__status')?.textContent?.trim()).toBe('系统尚未配置批量操作的容量上限，此操作暂不可用，重试不会成功。请联系系统管理员。')
+    expect(root.querySelector('.permission-admin__status')?.textContent).not.toContain('写入结果未确认')
+    expect(root.querySelector('.permission-admin__status')?.textContent).not.toContain('Batch capacity is not configured')
+    expect(root.querySelector('[data-testid="permission-unconfirmed-refresh"]')).toBeNull()
+    expect(root.querySelector('[data-testid="permission-operation-recovery-reread"]')).toBeNull()
+  })
+
+  it('shows the retry sentence when a permission preview is busy', async () => {
+    createPermissionApi({
+      previewStatus: 409,
+      previewBody: {
+        error: { code: 'USER_ACCESS_BUSY', message: 'account is busy' },
+      },
+    })
+    const root = mountView()
+    await chooseListedUser(root, 'Alpha')
+    await waitForCondition(() => Boolean(root.querySelector('[data-testid="permission-select"]')))
+    await selectPermission(root, 'crm:read')
+    ;(root.querySelector('[data-testid="grant-permission-button"]') as HTMLButtonElement).click()
+    await waitForCondition(() => (root.querySelector('.permission-admin__status')?.textContent || '').includes('请稍后重试'))
+    expect(root.querySelector('.permission-admin__status')?.textContent?.trim()).toBe('相关账号正在处理另一项变更，请稍后重试。')
+    expect(root.querySelector('.permission-admin__status')?.textContent).not.toContain('account is busy')
+    expect(root.querySelector('.permission-admin__status')?.textContent).not.toContain('还不能确认')
+    expect(root.querySelector('[data-testid="permission-unconfirmed-refresh"]')).toBeNull()
+  })
+
+  it('still marks a reread when a direct grant result is outcome unknown', async () => {
+    createPermissionApi({
+      grantStatus: 503,
+      grantBody: {
+        error: { code: 'USER_ACCESS_OUTCOME_UNKNOWN', message: 'outcome unknown' },
+      },
+    })
+    const root = mountView()
+    await chooseListedUser(root, 'Alpha')
+    await waitForCondition(() => Boolean(root.querySelector('[data-testid="permission-select"]')))
+    await selectPermission(root, 'crm:read')
+    ;(root.querySelector('[data-testid="grant-permission-button"]') as HTMLButtonElement).click()
+    await confirmPermissionMutation(root)
+    await waitForCondition(() => Boolean(root.querySelector('[data-testid="permission-unconfirmed-refresh"]')))
+    expect(root.querySelector('.permission-admin__status')?.textContent?.trim()).toBe('操作结果未确认，可能已经生效。请先刷新页面核对，再决定是否重试。')
+    expect(root.querySelector('.permission-admin__status')?.textContent).not.toContain('写入结果未确认')
+    expect(root.querySelector('[data-testid="permission-unconfirmed-refresh"]')).not.toBeNull()
   })
 
   it('wires this spec into the required web lane', () => {

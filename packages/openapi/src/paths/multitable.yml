@@ -1,4 +1,342 @@
 paths:
+  /api/multitable/sheets/{sheetId}/batch-workflow-template/{templateId}:
+    get:
+      summary: Read the published workflow form and batch-owner compatibility
+      description: Requires table read and either automation management or approval submission on the table, plus readable template scope. Always serves the active published form, even if a newer draft exists.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: path, name: templateId, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Published form and definition anchor
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/MultitableBatchWorkflowForm' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Table or template access denied
+          content: &batchErrorContent
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404': { description: Source sheet unavailable, content: *batchErrorContent }
+        '409': { description: No published workflow available, content: *batchErrorContent }
+        '500': &batchInternalError { description: Unexpected batch workflow failure, content: *batchErrorContent }
+  /api/multitable/sheets/{sheetId}/batch-workflow-dry-run:
+    post:
+      summary: Rehearse batch grouping, recipients and writeback columns without writing business data
+      description: Uses saved table configuration, the current requester and a pinned published workflow. Requires table read, automation management and approval submission, plus readable template scope and approval creation authority. Creates no batch, approval instance, notification or source write. Invalid groups are reported individually. Stale configuration, publication or source snapshots require a new rehearsal.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [recordIds, templateId, configVersion, definitionId]
+              properties:
+                recordIds: { type: array, minItems: 1, maxItems: 20, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 200 } }
+                templateId: { type: string, minLength: 1, maxLength: 200 }
+                configVersion: { type: integer, minimum: 0 }
+                definitionId: { type: string, format: uuid }
+                formData: { type: object, additionalProperties: true, description: 'Sample form values treated as empty when omitted. With owner routing, batch_handler_users is server-managed.' }
+      responses:
+        '200':
+          description: Read-only rehearsal with per-group previews or errors
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/MultitableBatchWorkflowDryRun' }
+        '400': { description: 'Invalid sample, configuration or owner override', content: *batchErrorContent }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: 'Table, template, row or approval access denied', content: *batchErrorContent }
+        '404': { description: 'Source records, sheet or requester unavailable', content: *batchErrorContent }
+        '409': { description: 'Configuration, publication or source snapshot changed', content: *batchErrorContent }
+        '422': { description: Workflow cannot be rehearsed with the supplied input, content: *batchErrorContent }
+        '500': *batchInternalError
+  /api/multitable/sheets/{sheetId}/batch-push-settings:
+    get:
+      summary: Read saved batch workflow settings
+      description: Requires table read and approval submission. A configured template must be readable and published. Returns an empty object when no settings are saved.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Saved workflow settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/MultitableBatchWorkflowSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Table or configured template access denied, content: *batchErrorContent }
+        '404': { description: Source sheet unavailable, content: *batchErrorContent }
+        '409': { description: Configured fields or published workflow unavailable, content: *batchErrorContent }
+        '500': *batchInternalError
+  /api/multitable/sheets/{sheetId}/batch-pushes/preview:
+    post:
+      summary: Create or reload a batch push plan
+      description: Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MultitableBatchPlanRequest' }
+      responses:
+        '200': &batchPlanResponse
+          description: Current plan and group states
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/MultitableBatchPlan' }
+        '400': { description: 'Invalid selection or grouping, too many groups or invalid handler node', content: *batchErrorContent }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: 'Table, source or configured template access denied', content: *batchErrorContent }
+        '404': { description: Source records or sheet unavailable, content: *batchErrorContent }
+        '409': { description: Operation ID conflict or unavailable or stale source or workflow configuration, content: *batchErrorContent }
+        '500': *batchInternalError
+  /api/multitable/sheets/{sheetId}/batch-pushes:
+    get:
+      summary: List the caller's batch push history
+      description: Requires table read and approval submission. Results are newest first. With neither query parameter, data is an array of up to 20 items. Supplying limit or cursor returns a page object. Cursor-only requests use a page size of 20.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - in: query
+          name: limit
+          description: Page size. Supplying this parameter selects the paged response.
+          schema: { type: integer, minimum: 1, maximum: 50 }
+        - in: query
+          name: cursor
+          description: Opaque nextCursor from a previous page.
+          schema: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        '200':
+          description: History array or page inside the response envelope
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    oneOf:
+                      - type: array
+                        maxItems: 20
+                        items: { $ref: '#/components/schemas/MultitableBatchHistoryItem' }
+                      - $ref: '#/components/schemas/MultitableBatchHistoryPage'
+        '400': { description: Invalid history query or cursor, content: *batchErrorContent }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Table access or approval submission denied, content: *batchErrorContent }
+        '404': { description: Source sheet unavailable, content: *batchErrorContent }
+        '500': *batchInternalError
+  /api/multitable/batch-pushes/{pushId}:
+    get:
+      summary: Read a batch push plan
+      description: Requires plan ownership, table read, approval submission and readable source records and grouping fields.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: pushId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': *batchPlanResponse
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Table or source access denied, content: *batchErrorContent }
+        '404': { description: Plan or source unavailable to the caller, content: *batchErrorContent }
+        '500': *batchInternalError
+  /api/multitable/batch-pushes/{pushId}/route-preview:
+    post:
+      summary: Preview approval routes for selected unsent groups
+      description: Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. Resolves the first-pass route as the caller without preparing a request or creating an approval. Send validates the saved source versions and result configuration.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: pushId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MultitableBatchRoutePreviewRequest' }
+      responses:
+        '200':
+          description: Route previews in the requested group order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [groupId, position, preview]
+                      properties:
+                        groupId: { type: string, format: uuid }
+                        position: { type: integer, minimum: 0 }
+                        preview: { $ref: '#/components/schemas/MultitableBatchRoutePreview' }
+        '400': { description: Invalid request or ineligible template or form values, content: *batchErrorContent }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Source or approval access denied, content: *batchErrorContent }
+        '404': { description: 'Plan, unsent group, source or requester unavailable', content: *batchErrorContent }
+        '409': { description: Publication or owner routing has changed, content: *batchErrorContent }
+        '422': { description: Group owners or workflow input cannot be resolved, content: *batchErrorContent }
+        '500': *batchInternalError
+  /api/multitable/batch-pushes/{pushId}/groups/{groupId}/send:
+    post:
+      summary: Send one batch group to approval
+      description: Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. An empty object retries the exact prepared request. A group already bound to an approval can return that binding without creating a duplicate.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: pushId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: groupId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/MultitableBatchApprovalRequest'
+                - { type: object, additionalProperties: false, maxProperties: 0, description: Retry the exact saved request for this group. }
+      responses:
+        '200': *batchPlanResponse
+        '400': { description: Invalid request or workflow input or no prepared request to retry, content: *batchErrorContent }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Source or approval access denied, content: *batchErrorContent }
+        '404': { description: 'Plan, group, source or requester unavailable', content: *batchErrorContent }
+        '409': { description: 'Prepared request, source snapshot, publication or result configuration conflict', content: *batchErrorContent }
+        '422': { description: Group owners or workflow input cannot be resolved, content: *batchErrorContent }
+        '500': *batchInternalError
+  /api/multitable/batch-pushes/{pushId}/groups/{groupId}/refresh:
+    post:
+      summary: Refresh the source snapshot of an unsent group
+      description: Requires plan ownership, table and source read access and approval submission. Refreshes saved record versions and clears the last error for an unsent group. Membership and prepared request are preserved. Sent groups are returned as-is.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: pushId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: groupId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': *batchPlanResponse
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Table or source access denied, content: *batchErrorContent }
+        '404': { description: 'Plan, group or source unavailable', content: *batchErrorContent }
+        '409': { description: Owner field unavailable or group owners changed, content: *batchErrorContent }
+        '422': { description: Group owners missing or ineligible, content: *batchErrorContent }
+        '500': *batchInternalError
+  /api/multitable/sheets/{sheetId}/batch-result-config:
+    get:
+      summary: Read batch result configuration
+      description: Requires table read and automation management. An unconfigured sheet returns version zero with empty fields and workflow and null handlerResults.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      responses:
+        '200': &batchConfigResponse
+          description: Result configuration and workflow settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/MultitableBatchResultConfig' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Table access denied or a configured field is hidden, content: *batchErrorContent }
+        '404': { description: Source sheet unavailable, content: *batchErrorContent }
+        '500': *batchInternalError
+    put:
+      summary: Save batch workflow and result configuration
+      description: Requires table read and automation management. The caller must be able to edit the selected result columns. Saving configuration grants no result-write permissions. A successful save increments the version and consumes any pending imported proposal atomically. An optional reviewed definitionId fences concurrent publication; failed saves retain the proposal.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MultitableBatchResultConfigRequest' }
+      responses:
+        '200': *batchConfigResponse
+        '400': { description: 'Invalid fields, workflow settings or handler node keys', content: *batchErrorContent }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Table or configured template access denied, content: *batchErrorContent }
+        '404': { description: Source sheet unavailable, content: *batchErrorContent }
+        '409': { description: Configuration version changed or configured published definition unavailable or stale, content: *batchErrorContent }
+        '500': *batchInternalError
+  /api/multitable/batch-push-context/{instanceId}:
+    get:
+      summary: Read the source records and result handling context of an approval
+      description: Requires approval read access to the instance plus read access to the bound source table and rows. Returns null data for a readable approval without a batch group. Handling reflects the caller's active seat and source write authority. Independent drafts are private to that seat. Completed independent answers are filtered by current read permissions.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: instanceId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Batch context or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/MultitableBatchContext' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Approval read capability or source access denied, content: *batchErrorContent }
+        '404': { description: Approval or source unavailable to the caller, content: *batchErrorContent }
+        '500': *batchInternalError
+  /api/multitable/batch-push-context/{instanceId}/results:
+    post:
+      summary: Save per-record results for the current handler round
+      description: New writes require source read and write authority for each record and field, approval action authority and the active handler seat. Rows commit separately. Shared handlers write the source. Independent handlers save personal answers or skips without changing source cells or versions. An exact retry can report a prior commit after the seat completes if source read access is retained.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: instanceId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MultitableBatchResultSaveRequest' }
+      responses:
+        '200':
+          description: Per-row outcomes. Validation, write permission, version and handler-round failures can appear in failed. A stale personal save returns BATCH_PERSONAL_RESULT_CHANGED for the row.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/MultitableBatchResultOutcome' }
+        '400': { description: Invalid request shape or row outside the group or no result fields for a shared node, content: *batchErrorContent }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Source read access denied, content: *batchErrorContent }
+        '404': { description: Bound batch group or source unavailable, content: *batchErrorContent }
+        '409': { description: Operation ID reused for a conflicting row receipt. Earlier rows in this request may already have committed., content: *batchErrorContent }
+        '500': *batchInternalError
   /api/multitable/bases:
     get:
       summary: List multitable bases
@@ -113,7 +451,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
   /api/multitable/templates:
     get:
-      summary: List built-in multitable templates
+      summary: List built-in and visible custom multitable templates
       security: [ { bearerAuth: [] } ]
       responses:
         '200':
@@ -128,15 +466,50 @@ paths:
                   data:
                     type: object
                     properties:
+                      customTemplatesUnavailable:
+                        type: boolean
+                        description: Custom templates could not be read; built-in templates remain available.
                       templates:
                         type: array
                         items:
                           $ref: '#/components/schemas/MultitableTemplate'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: saveMultitableTemplate
+      summary: Save selected table structure with optional batch workflow settings
+      description: >-
+        Saves a private custom template by default. Sharing is explicit. Captures configuration
+        only, never records, history or permissions. With includeBatchWorkflow, all structural
+        fields are restricted to the actor's native readable-field set and every workflow binding
+        must be retained. A missing or stale published workflow/configuration is rejected.
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MultitableTemplateSaveRequest' }
+      responses:
+        '201':
+          description: Saved template and structural conversion warnings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/MultitableTemplateSaveResult' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { description: Required configuration storage is unavailable }
   /api/multitable/templates/{templateId}/install:
     post:
-      summary: Install a built-in multitable template as a new base
+      summary: Install an accessible multitable template as a new base
+      description: Workflow-bearing templates install only pending configuration proposals. Structural creation and proposal storage are atomic; explicit review and native configuration save are required before activation. No records or runtime workflow instances are copied or started.
       security: [ { bearerAuth: [] } ]
       parameters:
         - in: path
@@ -1289,6 +1662,10 @@ paths:
           name: includeLinkSummaries
           schema: { type: boolean }
         - in: query
+          name: manualRowsOnly
+          schema: { type: boolean, default: false }
+          description: Restrict the authorized view to stock preparation manual supplementary rows before pagination.
+        - in: query
           name: search
           schema: { type: string }
           description: Case-insensitive partial match across text/number fields
@@ -1476,6 +1853,103 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/multitable/sheets/{sheetId}/manual-rows/parent-options:
+    get:
+      summary: List readable parent choices for manual supplementary rows
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: query, name: q, schema: { type: string, maxLength: 200 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: Parent choices after applying record and field visibility.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    required: [items, truncated]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/StockPreparationManualParentOption' }
+                      truncated: { type: boolean }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/multitable/sheets/{sheetId}/manual-rows:
+    post:
+      summary: Create a manual supplementary row and optionally associate a stable parent
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                data: { type: object, additionalProperties: true }
+                parentRef: { $ref: '#/components/schemas/StockPreparationManualParentRef' }
+      responses:
+        '200':
+          description: Saved manual supplementary row.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    required: [record]
+                    properties:
+                      record: { $ref: '#/components/schemas/MultitableRecord' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { description: Invalid parent or missing required material fields. }
+  /api/multitable/records/{recordId}/manual-fields:
+    patch:
+      summary: Edit manual material fields, reassign a parent, or supply its drawing number
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: recordId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data]
+              properties:
+                sheetId: { type: string }
+                expectedVersion: { type: integer, minimum: 0 }
+                data: { type: object, minProperties: 1, additionalProperties: true }
+                parentRef: { $ref: '#/components/schemas/StockPreparationManualParentRef' }
+                numberParentId:
+                  type: string
+                  format: uuid
+                  description: Atomically number this existing parent using its name and new drawing number in data. The path record must belong to this parent.
+      responses:
+        '200':
+          description: Versions and authorized data for the modified records.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean }
+                  data: { $ref: '#/components/schemas/MultitablePatchResult' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { description: Invalid parent assignment or drawing number. }
   /api/multitable/records/{recordId}:
     get:
       summary: Load multitable record drawer context
@@ -1976,3 +2450,447 @@ paths:
                     error:
                       code: FIELD_SCHEMA_CHANGED
                       message: A field this write touches changed type or options while the write was waiting; reload and retry
+
+  /api/multitable/sheets/{sheetId}/stock-prep-effective-demand-dates:
+    post:
+      operationId: readStockPreparationEffectiveDemandDates
+      summary: Read effective demand dates for selected project rows
+      description: Calculates dates from the committed project tree. Parents can be on another page. Rows hidden from the caller are omitted and cannot supply dates.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [recordIds]
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items: { type: string, minLength: 1, maxLength: 255 }
+      responses:
+        '200':
+          description: Read-only date projection. An unavailable projection returns a null field ID and an empty list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [available, manualDateFieldId, dates]
+                    properties:
+                      available: { type: boolean }
+                      manualDateFieldId: { type: string, nullable: true }
+                      dates:
+                        type: array
+                        items:
+                          type: object
+                          required: [recordId, effectiveDemandDate, status, valid]
+                          properties:
+                            recordId: { type: string }
+                            effectiveDemandDate: { type: string, format: date, nullable: true }
+                            status: { type: string, enum: [manual, calculated, needs_review] }
+                            valid: { type: boolean }
+        '400': { description: Invalid row selection }
+        '401': { description: Authentication required }
+        '403': { description: Sheet or project access denied }
+        '404': { description: Sheet is unavailable }
+
+  /api/multitable/sheets/{sheetId}/stock-prep-fill-progress:
+    post:
+      operationId: readStockPreparationFillProgress
+      summary: Read which authorized project rows still need fields filled
+      description: Read-only progress for the requested visible rows. Existing approvals and sequential handoffs keep their own progress. The response carries record versions and field identifiers without cell values.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [recordIds]
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  description: Current page or selected row IDs. Duplicate IDs are counted once.
+                  items: { type: string, minLength: 1, maxLength: 255 }
+      responses:
+        '200':
+          description: Authorized coverage or a minimal unavailable response when progress cannot be shown
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ['private, no-store'] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required: [available]
+                        properties:
+                          available: { type: boolean, enum: [false] }
+                      - type: object
+                        additionalProperties: false
+                        required: [available, sheetId, rows, roles]
+                        properties:
+                          available: { type: boolean, enum: [true] }
+                          executionCheckAvailable: { type: boolean, enum: [true] }
+                          sheetId: { type: string }
+                          rows:
+                            type: array
+                            minItems: 1
+                            maxItems: 200
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required: [id, version]
+                              properties:
+                                id: { type: string }
+                                version: { type: integer, minimum: 0 }
+                          roles:
+                            type: array
+                            minItems: 1
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required: [stepKey, mine, fieldIds, pendingIds]
+                              properties:
+                                stepKey: { type: string }
+                                mine: { type: boolean }
+                                fieldIds:
+                                  type: array
+                                  minItems: 1
+                                  uniqueItems: true
+                                  items: { type: string }
+                                pendingIds:
+                                  type: array
+                                  maxItems: 200
+                                  uniqueItems: true
+                                  description: IDs from rows with at least one unfilled field for this role
+                                  items: { type: string }
+        '400': { description: Invalid row selection }
+        '401': { description: Authentication required }
+        '403': { description: Sheet or project access denied }
+        '404': { description: Sheet is unavailable }
+
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs:
+    get:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      operationId: listStockPreparationRowHandoffs
+      summary: List the caller's handoffs on a registered project sheet
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Available row handoffs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    required: [available, canCreate, batches]
+                    properties:
+                      available: { type: boolean }
+                      canCreate: { type: boolean }
+                      batches:
+                        type: array
+                        items: { $ref: '#/components/schemas/StockPrepHandoffSummary' }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Sheet missing }
+    post:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      operationId: createStockPreparationRowHandoff
+      summary: Hand a fixed set of record identities to the next configured step
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, recordIds]
+              properties:
+                operationId: { type: string, format: uuid }
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  uniqueItems: true
+                  items: { type: string }
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StockPrepHandoffEnvelope' }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Resource missing }
+        '409': { description: State or version conflict }
+        '422': { description: Field validation failed }
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}:
+    get:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: path, name: batchId, required: true, schema: { type: string } }
+      operationId: getStockPreparationRowHandoff
+      summary: Read selected rows, authorized fields and handling history
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StockPrepHandoffEnvelope' }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Resource missing }
+        '409': { description: State or version conflict }
+        '422': { description: Field validation failed }
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/rows/{recordId}:
+    post:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: path, name: batchId, required: true, schema: { type: string } }
+        - { in: path, name: recordId, required: true, schema: { type: string } }
+      operationId: updateStockPreparationHandoffRow
+      summary: Handle or correct one selected row
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, expectedVersion, action]
+              properties:
+                operationId: { type: string, format: uuid }
+                expectedVersion: { type: integer, minimum: 1 }
+                action: { type: string, enum: [save, skip, withdraw, void, correct] }
+                targetStepKey: { type: string, description: Optional already handled step to correct. Defaults to the latest correctable step. }
+                result: { type: string, maxLength: 2000 }
+                reason: { type: string, maxLength: 2000 }
+                recordVersion: { type: integer, minimum: 0 }
+                data:
+                  type: object
+                  additionalProperties:
+                    oneOf: [{ type: string, nullable: true }, { type: number }, { type: boolean }]
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StockPrepHandoffEnvelope' }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Resource missing }
+        '409': { description: State or version conflict }
+        '422': { description: Field validation failed }
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/complete:
+    post:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: path, name: batchId, required: true, schema: { type: string } }
+      operationId: completeStockPreparationRowHandoffStep
+      summary: Complete this step once every actionable row has a result
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, expectedVersion]
+              properties:
+                operationId: { type: string, format: uuid }
+                expectedVersion: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StockPrepHandoffEnvelope' }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Resource missing }
+        '409': { description: State or version conflict }
+        '422': { description: Field validation failed }
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/retry-flow:
+    post:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: path, name: batchId, required: true, schema: { type: string, format: uuid } }
+      operationId: retryStockPreparationHandoffFlow
+      summary: Explicitly retry the current failed or returned native workflow attempt
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, expectedVersion, phase, expectedFlowId]
+              properties:
+                operationId: { type: string, format: uuid }
+                expectedVersion: { type: integer, minimum: 1 }
+                phase: { type: string, enum: [entry, completion_cc] }
+                expectedFlowId: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Current row handoff and native workflow state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StockPrepHandoffEnvelope' }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Resource missing }
+        '409': { description: Workflow attempt, original selection or version changed }
+  /api/multitable/stock-prep-flow-context/{instanceId}:
+    get:
+      parameters:
+        - { in: path, name: instanceId, required: true, schema: { type: string, format: uuid } }
+      operationId: getStockPreparationFlowContext
+      summary: Read the original handoff rows visible to a native workflow participant
+      description: Requires native approval visibility and current source access. No row write rights are granted. A readable native instance without a live handoff binding returns null.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Current authorized projection of the original selection, or no live binding
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    nullable: true
+                    allOf: [{ $ref: '#/components/schemas/StockPrepFlowContext' }]
+        '401': { description: Authentication required }
+        '403': { description: Approval read permission or project membership denied }
+        '404': { description: Malformed, missing or unreadable approval instance or source sheet }
+        '410': { description: Source sheet is deleted }
+  /api/multitable/sheets/{sheetId}/stock-prep-execution-checks/read:
+    post:
+      operationId: readStockPreparationExecutionCheck
+      summary: Read execution checks for one visible row
+      description: Requires current sheet and handoff access with the execution fields visible. An unavailable or stale row may return available=false.
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepExecutionCheckRead'}
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepExecutionCheckReadResult'}
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: The execution check could not be completed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+  /api/multitable/sheets/{sheetId}/stock-prep-execution-checks:
+    post:
+      operationId: changeStockPreparationExecutionCheck
+      summary: Confirm or withdraw a role’s unexecuted quantity
+      description: Requires the assigned role, an active registration, current row and expected revision. Confirmation requires a quantity between zero and the row total. Withdrawal omits quantity. The two roles must be confirmed by different people.
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepExecutionCheckUpdate'}
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepExecutionCheckState'}
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: The execution check could not be completed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}

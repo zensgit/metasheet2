@@ -29,10 +29,30 @@ const users = [
 let calls: Call[] = []
 let rolesByUser: Record<string, string[]> = {}
 let admissionsByUser: Record<string, AdmissionRow[]> = {}
-let commitMode: 'ok' | 'conflict' | 'last-admin' | 'throw' | 'malformed' | 'hold' = 'ok'
-let previewMode: 'ok' | 'missing' | 'unavailable' = 'ok'
+let commitMode: 'ok' | 'conflict' | 'last-admin' | 'throw' | 'malformed' | 'hold' | 'capacity-unconfigured' | 'outcome-unknown' = 'ok'
+let previewMode: 'ok' | 'missing' | 'unavailable' | 'last-admin' | 'busy' = 'ok'
 let lookupMode: 'committed' | 'unknown' | 'direct' = 'unknown'
+let heldPreviewRefusal: Record<string, { code: string; status: number }> = {}
+let immediatePreviewRefusal: Record<string, { code: string; status: number }> = {}
+let releaseHeldRefusal: Record<string, () => void> = {}
 let releaseCommit: (() => void) | null = null
+let statusGate: Promise<void> | null = null
+let statusMode: 'ok' | 'fail' = 'ok'
+let statusUserName = ''
+let statusBodyRead = false
+let statusContinuationSettled = false
+let committedTargetByOperation: Record<string, string> | null = null
+let previewModeByUser: Record<string, 'ok' | 'last-admin' | 'version'> | null = null
+let previewHoldUserId: string | null = null
+let releaseHeldPreview: (() => void) | null = null
+let heldPreviewEntered = false
+let heldPreviewSettled = false
+let secondaryPreviewSettled = false
+let holdAccessCall: { userId: string; index: number } | null = null
+let releaseHeldAccess: (() => void) | null = null
+let heldAccessEntered = false
+let heldAccessSettled = false
+let accessReadCounts: Record<string, number> = {}
 let applyRoleOnCommit = true
 let retainedGrants: unknown[] = []
 let richImpact = false
@@ -121,9 +141,64 @@ function installApi(): void {
       return jsonResponse({ ok: true, data: { items: users, total: users.length } })
     }
     if (pathname === '/api/admin/authorization-operations/preview' && method === 'POST') {
-      if (previewMode === 'missing') return jsonResponse({ ok: false, error: { message: 'missing' } }, 404)
-      if (previewMode === 'unavailable') return jsonResponse({ ok: false, error: { message: 'unavailable' } }, 503)
-      return jsonResponse({ expectedVersion: 'member-version-1', impact: emptyImpact(Array.isArray(body?.admissionChanges) ? body.admissionChanges : []) })
+      const targetUserId = typeof body?.targetUserId === 'string' ? body.targetUserId : ''
+      const heldRefusal = heldPreviewRefusal[targetUserId]
+      if (heldRefusal) {
+        await new Promise<void>((resolve) => {
+          releaseHeldRefusal[targetUserId] = resolve
+        })
+        return jsonResponse({
+          ok: false,
+          error: { code: heldRefusal.code, message: 'raw refusal' },
+        }, heldRefusal.status)
+      }
+      const immediateRefusal = immediatePreviewRefusal[targetUserId]
+      if (immediateRefusal) {
+        return jsonResponse({
+          ok: false,
+          error: { code: immediateRefusal.code, message: 'raw refusal' },
+        }, immediateRefusal.status)
+      }
+      const mode = previewModeByUser?.[targetUserId] ?? previewMode
+      const previewPayload = () => {
+        if (mode === 'missing') return { status: 404, body: { ok: false, error: { message: 'missing' } } }
+        if (mode === 'unavailable') return { status: 503, body: { ok: false, error: { message: 'unavailable' } } }
+        if (mode === 'busy') return { status: 409, body: { ok: false, error: { code: 'USER_ACCESS_BUSY', message: 'user access busy' } } }
+        if (mode === 'last-admin') return { status: 409, body: { ok: false, error: { code: 'LAST_PLATFORM_ADMIN' } } }
+        if (mode === 'version') return { status: 409, body: { ok: false, error: { code: 'ROLE_MODIFIED', message: 'bravo version changed' } } }
+        return { status: 200, body: { expectedVersion: 'member-version-1', impact: emptyImpact(Array.isArray(body?.admissionChanges) ? body.admissionChanges : []) } }
+      }
+      if (previewHoldUserId && targetUserId === previewHoldUserId) {
+        heldPreviewEntered = true
+        await new Promise<void>((resolve) => {
+          releaseHeldPreview = resolve
+        })
+        const preview = previewPayload()
+        return {
+          ok: preview.status >= 200 && preview.status < 300,
+          status: preview.status,
+          json: async () => {
+            setTimeout(() => {
+              heldPreviewSettled = true
+            }, 0)
+            return preview.body
+          },
+        }
+      }
+      const preview = previewPayload()
+      if (previewModeByUser && targetUserId && targetUserId !== previewHoldUserId) {
+        return {
+          ok: preview.status >= 200 && preview.status < 300,
+          status: preview.status,
+          json: async () => {
+            setTimeout(() => {
+              secondaryPreviewSettled = true
+            }, 0)
+            return preview.body
+          },
+        }
+      }
+      return jsonResponse(preview.body, preview.status)
     }
     if (pathname === '/api/admin/authorization-operations' && method === 'POST') {
       if (commitMode === 'hold') {
@@ -135,6 +210,21 @@ function installApi(): void {
       if (commitMode === 'malformed') return jsonResponse({ status: 'committed' }, 200)
       if (commitMode === 'conflict') return jsonResponse({ ok: false, error: { code: 'ROLE_MODIFIED' } }, 409)
       if (commitMode === 'last-admin') return jsonResponse({ ok: false, error: { code: 'LAST_PLATFORM_ADMIN' } }, 409)
+      if (commitMode === 'capacity-unconfigured') {
+        return jsonResponse({
+          ok: false,
+          error: {
+            code: 'USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED',
+            message: 'Batch capacity is not configured',
+          },
+        }, 503)
+      }
+      if (commitMode === 'outcome-unknown') {
+        return jsonResponse({
+          ok: false,
+          error: { code: 'USER_ACCESS_OUTCOME_UNKNOWN', message: 'outcome unknown' },
+        }, 503)
+      }
       const action = body?.action as { kind?: string; roleId?: string } | undefined
       const targetUserId = typeof body?.targetUserId === 'string' ? body.targetUserId : ''
       if (applyRoleOnCommit && action?.kind === 'role.assign' && action.roleId) {
@@ -184,22 +274,76 @@ function installApi(): void {
           },
         })
       }
+      const committedTarget = committedTargetByOperation?.[clientOperationId] ?? 'user-1'
       return jsonResponse({
         status: 'committed',
         clientOperationId,
         receipt: {
-          targetUserId: 'user-1',
+          targetUserId: committedTarget,
           action: { kind: 'role.assign', roleId: 'finance_admin' },
           impact: emptyImpact([]),
           resultVersion: 'member-version-2',
         },
       })
     }
+    const statusMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/status$/)
+    if (statusMatch && method === 'PATCH') {
+      const userId = decodeURIComponent(statusMatch[1] ?? '')
+      const gate = statusGate
+      if (gate) await gate
+      const listed = users.find((item) => item.id === userId)
+      const payload = statusMode === 'fail'
+        ? { ok: false, error: { message: 'status failed' } }
+        : {
+            ok: true,
+            data: {
+              user: {
+                ...(listed ?? { id: userId, email: '', role: 'user', is_admin: false }),
+                id: userId,
+                name: statusUserName || listed?.name || userId,
+                is_active: body?.isActive === true,
+              },
+              roles: [...(rolesByUser[userId] ?? [])],
+              permissions: [],
+              isAdmin: false,
+            },
+          }
+      return {
+        ok: statusMode !== 'fail',
+        status: statusMode === 'fail' ? 500 : 200,
+        json: async () => {
+          statusBodyRead = true
+          setTimeout(() => {
+            statusContinuationSettled = true
+          }, 0)
+          return payload
+        },
+      }
+    }
     const accessMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/access$/)
     if (accessMatch) {
       const userId = decodeURIComponent(accessMatch[1] ?? '')
       const user = users.find((item) => item.id === userId) ?? { id: userId, name: userId, role: 'user', is_active: true, is_admin: false }
-      return jsonResponse({ ok: true, data: { user, roles: rolesByUser[userId] ?? [], permissions: [], isAdmin: false } })
+      const accessIndex = accessReadCounts[userId] ?? 0
+      accessReadCounts[userId] = accessIndex + 1
+      const payload = { ok: true, data: { user, roles: rolesByUser[userId] ?? [], permissions: [], isAdmin: false } }
+      if (holdAccessCall && holdAccessCall.userId === userId && holdAccessCall.index === accessIndex) {
+        heldAccessEntered = true
+        await new Promise<void>((resolve) => {
+          releaseHeldAccess = resolve
+        })
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            setTimeout(() => {
+              heldAccessSettled = true
+            }, 0)
+            return payload
+          },
+        }
+      }
+      return jsonResponse(payload)
     }
     if (pathname.endsWith('/dingtalk-access')) {
       return jsonResponse({
@@ -247,6 +391,11 @@ async function flushUi(cycles = 8): Promise<void> {
     await Promise.resolve()
     await nextTick()
   }
+}
+
+async function settleRendered(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await nextTick()
 }
 
 async function waitFor(predicate: () => boolean, attempts = 40): Promise<void> {
@@ -335,7 +484,27 @@ describe('member page atomic authorization', () => {
     commitMode = 'ok'
     previewMode = 'ok'
     lookupMode = 'unknown'
+    heldPreviewRefusal = {}
+    immediatePreviewRefusal = {}
+    releaseHeldRefusal = {}
     releaseCommit = null
+    statusGate = null
+    statusMode = 'ok'
+    statusUserName = ''
+    statusBodyRead = false
+    statusContinuationSettled = false
+    committedTargetByOperation = null
+    previewModeByUser = null
+    previewHoldUserId = null
+    releaseHeldPreview = null
+    heldPreviewEntered = false
+    heldPreviewSettled = false
+    secondaryPreviewSettled = false
+    holdAccessCall = null
+    releaseHeldAccess = null
+    heldAccessEntered = false
+    heldAccessSettled = false
+    accessReadCounts = {}
     applyRoleOnCommit = true
     retainedGrants = []
     richImpact = false
@@ -614,6 +783,141 @@ describe('member page atomic authorization', () => {
     expect(oldWrites()).toEqual([])
   })
 
+  async function refuseAlphaThenOpenBravo(rootElement: HTMLElement): Promise<void> {
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({
+      formatVersion: 1,
+      entries: [{ principalId: 'admin-actor', targetId: 'user-2', clientOperationId: '33333333-3333-4333-8333-333333333333' }],
+    }))
+    await openUser(rootElement, 'Alpha')
+    await chooseRole(rootElement, 'finance_admin')
+    ;(rootElement.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+    ;(await confirmWhenReady(rootElement)).click()
+  }
+
+  it('keeps the next member pending reread after a definite refusal is closed', async () => {
+    commitMode = 'capacity-unconfigured'
+    ;({ app, root } = await mountView())
+    await refuseAlphaThenOpenBravo(root!)
+    await waitFor(() => root!.querySelector('[data-testid="admin-authorization-outcome"]')?.textContent?.includes('系统尚未配置批量操作的容量上限') === true)
+    ;(root!.querySelector('[data-testid="admin-authorization-close"]') as HTMLButtonElement).click()
+    await flushUi()
+    await openUser(root!, 'Bravo')
+    await waitFor(() => root!.querySelector('[data-testid="admin-authorization-outcome"]')?.textContent?.includes('还不能确认这次授权是否已经提交') === true)
+    expect(root!.querySelector('[data-testid="admin-authorization-outcome"]')?.textContent).toBe('还不能确认这次授权是否已经提交。请只重新读取，不要再次提交。')
+    expect(root!.textContent).not.toContain('系统尚未配置批量操作的容量上限')
+    expect(root!.querySelector('[data-testid="admin-authorization-read-again"]')).not.toBeNull()
+  })
+
+  it('does not attach an outcome-unknown refusal to the next member pending reread', async () => {
+    commitMode = 'outcome-unknown'
+    ;({ app, root } = await mountView())
+    await refuseAlphaThenOpenBravo(root!)
+    await waitFor(() => root!.querySelector('[data-testid="admin-authorization-outcome"]')?.textContent?.includes('操作结果未确认，可能已经生效') === true)
+    ;(root!.querySelector('[data-testid="admin-authorization-close"]') as HTMLButtonElement).click()
+    await flushUi()
+    await openUser(root!, 'Bravo')
+    await waitFor(() => root!.querySelector('[data-testid="admin-authorization-outcome"]')?.textContent?.includes('还不能确认这次授权是否已经提交') === true)
+    expect(root!.querySelector('[data-testid="admin-authorization-outcome"]')?.textContent).toBe('还不能确认这次授权是否已经提交。请只重新读取，不要再次提交。')
+    expect(root!.textContent).not.toContain('操作结果未确认，可能已经生效。请先刷新页面核对，再决定是否重试。')
+    expect(root!.querySelector('[data-testid="admin-authorization-read-again"]')).not.toBeNull()
+  })
+
+  it('shows a configured capacity refusal for a 503 instead of an unconfirmed reread', async () => {
+    commitMode = 'capacity-unconfigured'
+    ;({ app, root } = await mountView())
+    await openUser(root!, 'Alpha')
+    await chooseRole(root!, 'finance_admin')
+    ;(root!.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+    ;(await confirmWhenReady(root!)).click()
+    await waitFor(() => root!.querySelector('[data-testid="admin-authorization-outcome"]')?.textContent?.includes('系统尚未配置批量操作的容量上限') === true)
+    expect(root!.querySelector('[data-testid="admin-authorization-outcome"]')?.textContent).toBe('系统尚未配置批量操作的容量上限，此操作暂不可用，重试不会成功。请联系系统管理员。')
+    expect(root!.textContent).not.toContain('还不能确认这次授权是否已经提交')
+    expect(root!.textContent).not.toContain('Batch capacity is not configured')
+    expect(root!.querySelector('[data-testid="admin-authorization-read-again"]')).toBeNull()
+  })
+
+  it('keeps the current preview on its own refusal when an earlier preview answers late', async () => {
+    heldPreviewRefusal = {
+      'user-1': { code: 'USER_ACCESS_BUSY', status: 409 },
+      'user-2': { code: 'LAST_PLATFORM_ADMIN', status: 409 },
+    }
+    ;({ app, root } = await mountView())
+    await openUser(root!, 'Alpha')
+    await chooseRole(root!, 'finance_admin')
+    ;(root!.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+    await waitFor(() => typeof releaseHeldRefusal['user-1'] === 'function')
+    await openUser(root!, 'Bravo')
+    await chooseRole(root!, 'finance_admin')
+    ;(root!.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+    await waitFor(() => typeof releaseHeldRefusal['user-2'] === 'function')
+    const releaseBravo = releaseHeldRefusal['user-2']
+    const releaseAlpha = releaseHeldRefusal['user-1']
+    if (!releaseBravo || !releaseAlpha) throw new Error('preview release missing')
+    releaseBravo()
+    releaseAlpha()
+    await waitFor(() => (
+      root!.textContent?.includes('不能取消最后一名平台管理员') === true
+      || root!.textContent?.includes('相关账号正在处理另一项变更，请稍后重试。') === true
+    ))
+    expect(root!.textContent).toContain('不能取消最后一名平台管理员')
+    expect(root!.textContent).not.toContain('相关账号正在处理另一项变更，请稍后重试。')
+  })
+
+  it('does not show another member refusal when a held preview resumes on a later member', async () => {
+    users.push({ id: 'user-3', email: 'charlie@example.com', name: 'Charlie', role: 'user', is_active: true, is_admin: false })
+    try {
+      rolesByUser['user-3'] = []
+      heldPreviewRefusal = {
+        'user-1': { code: 'USER_ACCESS_BUSY', status: 409 },
+      }
+      immediatePreviewRefusal = {
+        'user-2': { code: 'LAST_PLATFORM_ADMIN', status: 409 },
+      }
+      ;({ app, root } = await mountView())
+      await openUser(root!, 'Alpha')
+      await chooseRole(root!, 'finance_admin')
+      ;(root!.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+      await waitFor(() => typeof releaseHeldRefusal['user-1'] === 'function')
+      await openUser(root!, 'Bravo')
+      await chooseRole(root!, 'finance_admin')
+      ;(root!.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+      await waitFor(() => previews().some((call) => call.body?.targetUserId === 'user-2'))
+      await flushUi(8)
+      await openUser(root!, 'Charlie')
+      expect(root!.textContent).not.toContain('不能取消最后一名平台管理员')
+      const releaseAlpha = releaseHeldRefusal['user-1']
+      if (!releaseAlpha) throw new Error('preview release missing')
+      releaseAlpha()
+      await flushUi(16)
+      expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Charlie')
+      expect(root!.textContent).not.toContain('不能取消最后一名平台管理员')
+      expect(root!.textContent).not.toContain('相关账号正在处理另一项变更，请稍后重试。')
+    } finally {
+      const index = users.findIndex((item) => item.id === 'user-3')
+      if (index >= 0) users.splice(index, 1)
+      immediatePreviewRefusal = {}
+    }
+  })
+
+  it('shows the stored reread after the signed-in admin changes', async () => {
+    previewMode = 'busy'
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({
+      formatVersion: 1,
+      entries: [{ principalId: 'admin-2', targetId: 'user-1', clientOperationId: '33333333-3333-4333-8333-333333333333' }],
+    }))
+    ;({ app, root } = await mountView())
+    await openUser(root!, 'Alpha')
+    await chooseRole(root!, 'finance_admin')
+    ;(root!.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+    await waitFor(() => root!.textContent?.includes('相关账号正在处理另一项变更，请稍后重试。') === true)
+    authState.adminId = 'admin-2'
+    window.dispatchEvent(new Event('focus'))
+    await flushUi(12)
+    expect(root!.querySelector('[data-testid="admin-authorization-outcome"]')?.textContent).toBe('还不能确认这次授权是否已经提交。请只重新读取，不要再次提交。')
+    expect(root!.textContent).not.toContain('相关账号正在处理另一项变更，请稍后重试。')
+    expect(root!.querySelector('[data-testid="admin-authorization-read-again"]')).not.toBeNull()
+  })
+
   it('labels batch role replacement as its own flow', async () => {
     ;({ app, root } = await mountView())
     const checkbox = root!.querySelector('.user-admin__user input[type="checkbox"]')
@@ -631,5 +935,273 @@ describe('member page atomic authorization', () => {
     await waitFor(() => Boolean(root!.querySelector('[data-testid="bulk-independent-flow"]')))
     expect(root!.querySelector('[data-testid="bulk-independent-flow"]')?.textContent).toContain('这是独立的批量流程，不会生成成员页单次授权的回执。')
     expect(commits()).toEqual([])
+  })
+
+  function pageStatusText(root: HTMLElement): string {
+    const nodes = Array.from(root.querySelectorAll('section.user-admin > p.user-admin__status'))
+    const status = nodes.find((node) => node.getAttribute('data-testid') !== 'authorization-foreign-receipt')
+    return status?.textContent?.trim() || ''
+  }
+
+  it('drops a preview refusal when the selected member changes and does not restore it', async () => {
+    previewMode = 'last-admin'
+    ;({ app, root } = await mountView())
+    await openUser(root!, 'Alpha')
+    await chooseRole(root!, 'finance_admin')
+    ;(root!.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+    await waitFor(() => pageStatusText(root!).includes('不能取消最后一名平台管理员'))
+    expect(root!.querySelector('[data-testid="role-action-feedback"]')).toBeNull()
+
+    await openUser(root!, 'Bravo')
+    expect(pageStatusText(root!)).not.toContain('不能取消最后一名平台管理员')
+    expect(root!.querySelector('[data-testid="role-action-feedback"]')?.textContent || '').not.toContain('不能取消最后一名平台管理员')
+    expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+
+    await openUser(root!, 'Alpha')
+    expect(pageStatusText(root!)).not.toContain('不能取消最后一名平台管理员')
+    expect(root!.querySelector('[data-testid="admin-authorization-dialog"]')).toBeNull()
+    expect(commits()).toEqual([])
+  })
+
+  it('drops another page receipt when the selected member has none, and reads it again only from storage', async () => {
+    const operationId = '22222222-2222-4222-8222-222222222222'
+    lookupMode = 'direct'
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({
+      formatVersion: 1,
+      entries: [{ principalId: 'admin-actor', targetId: 'user-1', clientOperationId: operationId }],
+    }))
+    ;({ app, root } = await mountView())
+    await openUser(root!, 'Alpha')
+    await waitFor(() => Boolean(root!.querySelector('[data-testid="authorization-foreign-receipt"]')))
+    expect(root!.querySelector('[data-testid="authorization-foreign-receipt-link"]')?.getAttribute('href')).toBe('/admin/permissions?userId=user-1')
+
+    await openUser(root!, 'Bravo')
+    expect(root!.querySelector('[data-testid="authorization-foreign-receipt"]')).toBeNull()
+    expect(root!.textContent).not.toContain('这次回执不是成员页的角色或准入变更')
+    expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+
+    await openUser(root!, 'Alpha')
+    await waitFor(() => Boolean(root!.querySelector('[data-testid="authorization-foreign-receipt"]')))
+    expect(root!.querySelector('[data-testid="authorization-foreign-receipt-link"]')?.getAttribute('href')).toBe('/admin/permissions?userId=user-1')
+
+    await openUser(root!, 'Bravo')
+    expect(root!.querySelector('[data-testid="authorization-foreign-receipt"]')).toBeNull()
+    sessionStorage.removeItem(PENDING_KEY)
+    await openUser(root!, 'Alpha')
+    await settleRendered()
+    expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha')
+    expect(root!.querySelector('[data-testid="authorization-foreign-receipt"]')).toBeNull()
+    expect(root!.textContent).not.toContain('这次回执不是成员页的角色或准入变更')
+    expect(commits()).toEqual([])
+  })
+
+  function accountStatusButton(root: HTMLElement): HTMLButtonElement {
+    const button = Array.from(root.querySelectorAll('button')).find((item) => {
+      const label = item.textContent?.trim()
+      return label === '停用账号' || label === '启用账号'
+    })
+    if (!(button instanceof HTMLButtonElement)) throw new Error('account status button missing')
+    return button
+  }
+
+  function holdAccountStatus(): () => void {
+    let release: () => void = () => {}
+    statusBodyRead = false
+    statusContinuationSettled = false
+    statusGate = new Promise<void>((resolve) => {
+      release = () => {
+        statusGate = null
+        resolve()
+      }
+    })
+    return release
+  }
+
+  it('ignores a late account-status success for the previous member', async () => {
+    statusUserName = 'Stale Alpha'
+    ;({ app, root } = await mountView())
+    await openUser(root!, 'Alpha')
+    const release = holdAccountStatus()
+    accountStatusButton(root!).click()
+    await waitFor(() => calls.some((call) => call.method === 'PATCH' && call.url.includes('/users/user-1/status')))
+
+    await openUser(root!, 'Bravo')
+    release()
+    await waitFor(() => statusContinuationSettled)
+    await settleRendered()
+
+    expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).not.toContain('Stale')
+    expect(pageStatusText(root!)).not.toContain('账号已停用')
+    expect(pageStatusText(root!)).not.toContain('账号已启用')
+    expect(accountStatusButton(root!).textContent?.trim()).toBe('停用账号')
+  })
+
+  it('ignores a late account-status failure for the previous member', async () => {
+    statusMode = 'fail'
+    ;({ app, root } = await mountView())
+    await openUser(root!, 'Alpha')
+    const release = holdAccountStatus()
+    accountStatusButton(root!).click()
+    await waitFor(() => calls.some((call) => call.method === 'PATCH' && call.url.includes('/users/user-1/status')))
+
+    await openUser(root!, 'Bravo')
+    release()
+    await waitFor(() => statusContinuationSettled)
+    await settleRendered()
+
+    expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(pageStatusText(root!)).not.toContain('更新用户状态失败')
+    expect(pageStatusText(root!)).not.toContain('status failed')
+    expect(accountStatusButton(root!).textContent?.trim()).toBe('停用账号')
+  })
+
+  it('ignores the first account-status response when that member is selected again', async () => {
+    statusUserName = 'Stale Alpha'
+    ;({ app, root } = await mountView())
+    await openUser(root!, 'Alpha')
+    const release = holdAccountStatus()
+    accountStatusButton(root!).click()
+    await waitFor(() => calls.some((call) => call.method === 'PATCH' && call.url.includes('/users/user-1/status')))
+
+    await openUser(root!, 'Bravo')
+    await openUser(root!, 'Alpha')
+    expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha')
+    expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).not.toContain('Stale')
+
+    release()
+    await waitFor(() => statusContinuationSettled)
+    await settleRendered()
+
+    expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha')
+    expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).not.toContain('Stale')
+    expect(pageStatusText(root!)).not.toContain('账号已停用')
+    expect(accountStatusButton(root!).textContent?.trim()).toBe('停用账号')
+  })
+
+  function admissionReads(userId: string): number {
+    return calls.filter((call) => call.method === 'GET' && call.url.includes(`/api/admin/users/${userId}/member-admission`)).length
+  }
+
+  function storeCommittedOperations(alphaOperationId: string, bravoOperationId: string): void {
+    lookupMode = 'committed'
+    committedTargetByOperation = {
+      [alphaOperationId]: 'user-1',
+      [bravoOperationId]: 'user-2',
+    }
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({
+      formatVersion: 1,
+      entries: [
+        { principalId: 'admin-actor', targetId: 'user-1', clientOperationId: alphaOperationId },
+        { principalId: 'admin-actor', targetId: 'user-2', clientOperationId: bravoOperationId },
+      ],
+    }))
+  }
+
+  it('reads one access snapshot and one member admission when a stored committed operation is selected', async () => {
+    const alphaOperationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const bravoOperationId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    storeCommittedOperations(alphaOperationId, bravoOperationId)
+    ;({ app, root } = await mountView())
+    await openUser(root!, 'Alpha')
+    await waitFor(() => (
+      Boolean(root!.querySelector('[data-testid="admin-authorization-dialog"]'))
+      && Boolean(root!.querySelector('[data-testid="admin-authorization-read-again"]'))
+      && calls.some((call) => call.url.includes(alphaOperationId))
+    ))
+    await settleRendered()
+    expect(accessReadCounts['user-1']).toBe(1)
+    expect(admissionReads('user-1')).toBe(1)
+    expect(root!.querySelector('[data-testid="admin-authorization-read-again"]')).toBeTruthy()
+    expect(root!.textContent).not.toContain('角色已分配，准入未开')
+
+    await openUser(root!, 'Bravo')
+    await waitFor(() => (
+      root!.querySelector('[data-testid="selected-user-heading"]')?.textContent?.includes('Bravo') === true
+      && Boolean(root!.querySelector('[data-testid="admin-authorization-read-again"]'))
+      && calls.some((call) => call.url.includes(bravoOperationId))
+    ))
+    await settleRendered()
+    expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(accessReadCounts['user-2']).toBe(1)
+    expect(admissionReads('user-2')).toBe(1)
+    expect(root!.querySelector('[data-testid="admin-authorization-read-again"]')).toBeTruthy()
+    expect(root!.textContent).not.toContain('角色已分配，准入未开')
+  })
+
+  it('lets the current member re-read once the previous verification releases its latch', async () => {
+    const alphaOperationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const bravoOperationId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    storeCommittedOperations(alphaOperationId, bravoOperationId)
+    rolesByUser['user-2'] = ['finance_admin']
+    holdAccessCall = { userId: 'user-1', index: 1 }
+    ;({ app, root } = await mountView())
+    try {
+      await openUser(root!, 'Alpha')
+      await waitFor(() => Boolean(root!.querySelector('[data-testid="admin-authorization-read-again"]')))
+      ;(root!.querySelector('[data-testid="admin-authorization-read-again"]') as HTMLButtonElement).click()
+      await waitFor(() => heldAccessEntered)
+      const close = root!.querySelector('[data-testid="admin-authorization-close"]')
+      if (!(close instanceof HTMLButtonElement) || close.disabled) throw new Error('close missing')
+      close.click()
+      await waitFor(() => root!.querySelector('[data-testid="admin-authorization-dialog"]') === null)
+
+      await openUser(root!, 'Bravo')
+      await waitFor(() => (
+        Boolean(root!.querySelector('[data-testid="admin-authorization-read-again"]'))
+        && accessReadCounts['user-2'] === 1
+      ))
+      ;(root!.querySelector('[data-testid="admin-authorization-read-again"]') as HTMLButtonElement).click()
+      await settleRendered()
+      expect(accessReadCounts['user-2']).toBe(1)
+      expect(root!.textContent).not.toContain('角色已分配，准入未开')
+      expect(root!.textContent).not.toContain('还没有核对成功')
+
+      releaseHeldAccess?.()
+      await waitFor(() => heldAccessSettled && admissionReads('user-1') >= 2)
+      await settleRendered()
+      expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+      expect(accessReadCounts['user-2']).toBe(1)
+      expect(root!.textContent).not.toContain('角色已分配，准入未开')
+
+      ;(root!.querySelector('[data-testid="admin-authorization-read-again"]') as HTMLButtonElement).click()
+      await waitFor(() => root!.textContent?.includes('角色已分配，准入未开') === true)
+      await settleRendered()
+      expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+      expect(root!.textContent).toContain('角色已分配，准入未开')
+      expect(root!.textContent).not.toContain('还没有核对成功')
+      expect(root!.querySelector('[data-testid="admin-authorization-read-again"]')).toBeNull()
+    } finally {
+      releaseHeldAccess?.()
+    }
+  })
+
+  it('keeps the previous member last-admin refusal off the member selected now', async () => {
+    previewModeByUser = { 'user-1': 'last-admin', 'user-2': 'version' }
+    previewHoldUserId = 'user-1'
+    ;({ app, root } = await mountView())
+    try {
+      await openUser(root!, 'Alpha')
+      await chooseRole(root!, 'finance_admin')
+      ;(root!.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+      await waitFor(() => heldPreviewEntered)
+
+      await openUser(root!, 'Bravo')
+      await chooseRole(root!, 'finance_admin')
+      ;(root!.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+      await waitFor(() => secondaryPreviewSettled)
+      releaseHeldPreview?.()
+      await waitFor(() => (
+        heldPreviewSettled
+        && pageStatusText(root!).includes('角色目录已变化，本次未写入。请刷新角色后再确认。')
+      ))
+      await settleRendered()
+      expect(root!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+      expect(pageStatusText(root!)).toContain('角色目录已变化，本次未写入。请刷新角色后再确认。')
+      expect(pageStatusText(root!)).not.toContain('不能取消最后一名平台管理员')
+      expect(root!.textContent).not.toContain('不能取消最后一名平台管理员')
+    } finally {
+      releaseHeldPreview?.()
+    }
   })
 })

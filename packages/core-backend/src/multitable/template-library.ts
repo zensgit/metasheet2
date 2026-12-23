@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'crypto'
 
+import { insertBatchConfigProposal } from './batch-config-proposals'
 import {
   createSheet,
   createView,
@@ -10,6 +11,13 @@ import {
   type MultitableProvisioningSheet,
   type MultitableProvisioningView,
 } from './provisioning'
+import {
+  assertBatchWorkflowFitsSheet,
+  MultitableTemplateBatchWorkflowError,
+  parseBatchWorkflowDescriptor,
+  remapBatchWorkflowDescriptor,
+  type BatchWorkflowDescriptor,
+} from './template-batch-workflow'
 
 export type MultitableTemplateField = MultitableProvisioningFieldDescriptor & {
   description?: string
@@ -32,6 +40,8 @@ export type MultitableTemplateSheet = {
   description?: string | null
   fields: MultitableTemplateField[]
   views: MultitableTemplateView[]
+  /** Present only when a custom template captured a batch workflow. Builtin templates omit the key. */
+  batchWorkflow?: BatchWorkflowDescriptor
 }
 
 export type MultitableTemplate = {
@@ -64,6 +74,7 @@ export type InstallMultitableTemplateInput = {
   template?: MultitableTemplate
   baseId?: string
   baseName?: string
+  createdBy?: string | null
   ownerId?: string | null
   workspaceId?: string | null
   idGenerator?: (prefix: string) => string
@@ -77,7 +88,7 @@ export type InstallMultitableTemplateResult = {
    * carries a server-owned kind — answers WITHOUT the `systemKind` key provisioning reads (byte-identical
    * to the pre-S3 response). A sheet that somehow did carry a kind keeps it.
    */
-  sheets: Array<Omit<MultitableProvisioningSheet, 'systemKind'> & { systemKind?: string | null }>
+  sheets: Array<Omit<MultitableProvisioningSheet, 'systemKind'> & { systemKind?: string | null; batchWorkflowPending?: true }>
   fields: MultitableProvisioningField[]
   views: MultitableProvisioningView[]
 }
@@ -579,6 +590,14 @@ export async function installMultitableTemplate(
   if (!template) {
     throw new MultitableTemplateNotFoundError(input.templateId)
   }
+  // Malformed descriptors fail before any occupancy probe or insert. A sheet without the key
+  // is the historical template and is not inspected.
+  template.sheets = template.sheets.map((sheet) => {
+    if (sheet.batchWorkflow === undefined) return sheet
+    const parsed = parseBatchWorkflowDescriptor(sheet.batchWorkflow)
+    assertBatchWorkflowFitsSheet(parsed, sheet.fields)
+    return { ...sheet, batchWorkflow: parsed }
+  })
 
   const makeId = input.idGenerator ?? generatedId
   const baseId = (input.baseId?.trim() || makeId('base')).slice(0, 50)
@@ -594,11 +613,11 @@ export async function installMultitableTemplate(
   }
 
   const baseInsert = await input.query(
-    `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id)
-     VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
      ON CONFLICT (id) DO NOTHING
      RETURNING id, name, icon, color, owner_id, workspace_id`,
-    [baseId, baseName, template.icon, template.color, input.ownerId ?? null, input.workspaceId ?? null],
+    [baseId, baseName, template.icon, template.color, input.ownerId ?? null, input.workspaceId ?? null, input.createdBy ?? null],
   )
   if ((baseInsert.rowCount ?? 0) === 0) {
     throw new MultitableTemplateConflictError(`Base already exists: ${baseId}`)
@@ -644,7 +663,7 @@ export async function installMultitableTemplate(
     }
     // S3 fix round 1 (R12): no `systemKind: null` key in the client-facing install response.
     const { systemKind: installedSheetKind, ...installedSheet } = sheetResult.sheet
-    sheets.push(installedSheetKind ? sheetResult.sheet : installedSheet)
+    let responseSheet: InstallMultitableTemplateResult['sheets'][number] = installedSheetKind ? sheetResult.sheet : installedSheet
 
     const fieldIds = mapFieldIds(sheetId, template.id, templateSheet)
     const installedFields = await ensureFields({
@@ -656,6 +675,24 @@ export async function installMultitableTemplate(
       })),
     })
     fields.push(...installedFields)
+
+    if (templateSheet.batchWorkflow) {
+      const installedByLocalId = new Map<string, { id: string; type: string }>()
+      for (const field of templateSheet.fields) {
+        const plannedId = fieldIds[field.id]
+        const actual = installedFields.find((row) => row.id === plannedId)
+        if (!actual) throw new MultitableTemplateBatchWorkflowError()
+        installedByLocalId.set(field.id, { id: actual.id, type: actual.type })
+      }
+      const proposal = remapBatchWorkflowDescriptor(templateSheet.batchWorkflow, installedByLocalId)
+      await insertBatchConfigProposal(input.query, {
+        sheetId,
+        proposal,
+        templateId: template.id,
+        definitionId: proposal.definitionId,
+      })
+      responseSheet = { ...responseSheet, batchWorkflowPending: true }
+    }
 
     for (const templateView of templateSheet.views) {
       const viewId = stableChildId('view', sheetId, template.id, templateSheet.id, templateView.id)
@@ -680,6 +717,7 @@ export async function installMultitableTemplate(
       }
       views.push(viewResult.view)
     }
+    sheets.push(responseSheet)
   }
 
   return {

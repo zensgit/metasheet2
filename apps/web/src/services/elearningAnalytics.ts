@@ -345,12 +345,13 @@ function readErrorCode(payload: unknown): string {
 export async function getElearningDepartmentStatsDaily(
   departmentId: string,
   statsDate: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningDepartmentStatsDaily> {
   const department = requireInputUuid(departmentId)
   const date = requireInputDate(statsDate)
   let response: Response
   try {
-    response = await apiFetch(
+    response = await send(
       `/api/elearning/admin/analytics/departments/${department}/daily/${date}`,
       { method: 'GET' },
     )
@@ -364,13 +365,65 @@ export async function getElearningDepartmentStatsDaily(
     payload = undefined
   }
   if (response.status !== 200) fail(readErrorCode(payload), response.status)
-  return parseDailyStats(payload, response.status)
+  const result = parseDailyStats(payload, response.status)
+  if (result.departmentId !== department || result.statsDate !== date) failShape(response.status)
+  return result
+}
+
+export interface ElearningDailySyncReceipt {
+  outcome: 'projected' | 'noop'
+  suppressed: boolean
+  href: string | null
+}
+
+async function analyticsTableLink(baseId: string, sheetId: string, send: typeof apiFetch): Promise<string | null> {
+  const { MultitableApiClient } = await import('../multitable/api/client')
+  const client = new MultitableApiClient({ fetchFn: send })
+  let context = await client.loadContext({ baseId, sheetId })
+  // The system projector owns the rows. Only the standard views API initializes a fresh grid.
+  if (context.views.length === 0 && context.capabilities.canManageViews && context.sheet?.id === sheetId) {
+    await client.listViews(sheetId)
+    context = await client.loadContext({ baseId, sheetId })
+  }
+  if (!context.capabilities.canRead || context.sheet?.id !== sheetId || context.sheet.baseId !== baseId) return null
+  const grid = context.views.find((view) => view.type === 'grid' && view.sheetId === sheetId
+    && /^[a-zA-Z0-9_-]{1,50}$/.test(view.id) && context.viewPermissions?.[view.id]?.canAccess === true)
+  return grid ? `/multitable/${sheetId}/${grid.id}?baseId=${baseId}` : null
+}
+
+export async function syncElearningDepartmentStatsDaily(
+  departmentId: string,
+  statsDate: string,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningDailySyncReceipt> {
+  const department = requireInputUuid(departmentId)
+  const date = requireInputDate(statsDate)
+  let response: Response
+  try {
+    response = await send(
+      `/api/elearning/admin/analytics/departments/${department}/daily/${date}/multitable`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    )
+  } catch {
+    fail('network_error', 0)
+  }
+  const payload = await readJson(response)
+  if (response.status !== 200) fail(readErrorCode(payload), response.status)
+  if (!isPlainObject(payload) || !exactKeys(payload, ['outcome', 'suppressed', 'baseId', 'sheetId'])) failShape(response.status)
+  const { outcome, suppressed, baseId, sheetId } = payload
+  if ((outcome !== 'projected' && outcome !== 'noop') || typeof suppressed !== 'boolean'
+    || typeof baseId !== 'string' || !/^base_el_stats_[a-f0-9]{32}$/.test(baseId)
+    || sheetId !== baseId.replace('base_', 'sht_')) failShape(response.status)
+  // The projection has committed even if this administrator cannot open the workbench.
+  const href = await analyticsTableLink(baseId, sheetId, send).catch(() => null)
+  return { outcome, suppressed, href }
 }
 
 export async function getElearningDepartmentStatsPeriod(
   departmentId: string,
   periodStart: string,
   periodEnd: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningDepartmentStatsPeriod> {
   const department = requireInputUuid(departmentId)
   const start = requireInputTimestamp(periodStart)
@@ -379,7 +432,7 @@ export async function getElearningDepartmentStatsPeriod(
   const query = new URLSearchParams({ periodStart: start, periodEnd: end })
   let response: Response
   try {
-    response = await apiFetch(
+    response = await send(
       `/api/elearning/admin/analytics/departments/${department}?${query.toString()}`,
       { method: 'GET' },
     )
@@ -396,10 +449,10 @@ export async function getElearningDepartmentStatsPeriod(
   return parsePeriodStats(payload, response.status)
 }
 
-export async function getElearningAnalyticsExportAvailability(): Promise<ElearningAnalyticsExportAvailability> {
+export async function getElearningAnalyticsExportAvailability(send: typeof apiFetch = apiFetch): Promise<ElearningAnalyticsExportAvailability> {
   let response: Response
   try {
-    response = await apiFetch('/api/elearning/admin/analytics/export-availability', { method: 'GET' })
+    response = await send('/api/elearning/admin/analytics/export-availability', { method: 'GET' })
   } catch {
     fail('network_error', 0)
   }
@@ -420,7 +473,7 @@ export async function createElearningAnalyticsExport(input: {
   departmentId: string
   periodStart: string
   periodEnd: string
-}): Promise<ElearningAnalyticsExport> {
+}, send: typeof apiFetch = apiFetch): Promise<ElearningAnalyticsExport> {
   const body = {
     requestId: requireInputUuid(input.requestId),
     departmentId: requireInputUuid(input.departmentId),
@@ -430,7 +483,7 @@ export async function createElearningAnalyticsExport(input: {
   if (body.periodStart >= body.periodEnd) fail('invalid_input', 400)
   let response: Response
   try {
-    response = await apiFetch('/api/elearning/admin/analytics/exports', {
+    response = await send('/api/elearning/admin/analytics/exports', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -447,11 +500,12 @@ export async function createElearningAnalyticsExport(input: {
 
 export async function getElearningAnalyticsExport(
   exportId: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningAnalyticsExport> {
   const id = requireInputUuid(exportId)
   let response: Response
   try {
-    response = await apiFetch(`/api/elearning/admin/analytics/exports/${id}`, { method: 'GET' })
+    response = await send(`/api/elearning/admin/analytics/exports/${id}`, { method: 'GET' })
   } catch {
     fail('network_error', 0)
   }
@@ -462,11 +516,12 @@ export async function getElearningAnalyticsExport(
 
 export async function downloadElearningAnalyticsExport(
   exportId: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningAnalyticsExportDownload> {
   const id = requireInputUuid(exportId)
   let response: Response
   try {
-    response = await apiFetch(
+    response = await send(
       `/api/elearning/admin/analytics/exports/${id}/download`,
       { method: 'GET' },
     )

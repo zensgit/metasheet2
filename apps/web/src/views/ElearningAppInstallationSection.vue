@@ -70,6 +70,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { getAuthPrincipalKey, onAuthPrincipalChange, readStoredToken } from '../composables/authPrincipal'
 import { useLocale } from '../composables/useLocale'
 import SessionOrgSwitcher from '../components/SessionOrgSwitcher.vue'
+import { createElearningDraft } from '../composables/useElearningDraft'
 import { useElearningSessionOrg } from '../composables/useElearningSessionOrg'
 import ElearningSessionOrgStaleBanner from './ElearningSessionOrgStaleBanner.vue'
 import {
@@ -103,6 +104,7 @@ const pending = ref(false)
 const error = ref('')
 let generation = 0
 let installationIdentity: string | null = null
+let installationDraft: ReturnType<typeof createElearningDraft> | null = null
 const { isZh } = useLocale()
 const {
   visible: sessionOrgVisible,
@@ -116,7 +118,7 @@ const {
   changeSessionOrg,
   reloadPage: reloadSessionOrgPage,
   explainOrgContext,
-} = useElearningSessionOrg()
+} = useElearningSessionOrg({ reloadsOnExternalSwitch: true })
 
 function sessionOrgText(en: string, zh: string): string {
   return isZh.value ? zh : en
@@ -158,6 +160,8 @@ function currentIdentity(): string {
 
 function clear(): void {
   generation++
+  installationDraft?.invalidate()
+  installationDraft = null
   installation.value = null
   installationIdentity = null
   notificationsEnabled.value = false
@@ -178,20 +182,25 @@ async function run(action: 'load' | 'install' | 'toggle' | 'save'): Promise<void
   let identity: string | null = null
   try {
     identity = currentIdentity()
-    if (action !== 'load') {
-      if (installationIdentity !== identity) { reload(); return }
-      if (!installation.value?.canManage) return
+    const draft = action === 'load' ? createElearningDraft() : installationDraft
+    if (action === 'load') installationDraft = draft
+    if (!draft || !draft.isCurrent() || (action !== 'load' && installationIdentity !== identity)) {
+      if (action === 'load') throw new Error(INSTALLATION_REQUEST_FAILED)
+      reload()
+      return
     }
+    if (action !== 'load' && !installation.value?.canManage) return
     const next = action === 'load'
-      ? await getElearningAppInstallation()
+      ? await getElearningAppInstallation(draft.fetch)
       : action === 'install'
-        ? await installElearningApp()
+        ? await installElearningApp(draft.fetch)
         : await updateElearningAppInstallation(
           action === 'toggle' ? installation.value?.status !== 'active' : installation.value?.status === 'active',
           notificationsEnabled.value,
+          draft.fetch,
         )
     if (current !== generation) return
-    if (identity !== currentIdentity()) { reload(); return }
+    if (identity !== currentIdentity() || !draft.isCurrent()) { reload(); return }
     installation.value = next
     installationIdentity = identity
     notificationsEnabled.value = next.notificationsEnabled
@@ -201,6 +210,8 @@ async function run(action: 'load' | 'install' | 'toggle' | 'save'): Promise<void
     try {
       if (identity !== null && identity !== currentIdentity()) { reload(); return }
     } catch { /* Invalid session context remains closed. */ }
+    installationDraft?.invalidate()
+    installationDraft = null
     installation.value = null
     installationIdentity = null
     notificationsEnabled.value = false
@@ -223,6 +234,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   generation++
+  installationDraft?.invalidate()
   unsubscribe()
   window.removeEventListener('storage', onStorage)
 })

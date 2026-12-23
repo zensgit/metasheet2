@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick } from 'vue'
+import { createApp, h, nextTick, ref } from 'vue'
+import type { MetaField } from '../src/multitable/types'
+import { resolveCalendarViewConfig } from '../src/multitable/utils/view-config'
 import MetaCalendarView from '../src/multitable/components/MetaCalendarView.vue'
+import MetaViewManager from '../src/multitable/components/MetaViewManager.vue'
 import { useLocale } from '../src/composables/useLocale'
 import { businessTodayKey, resetBusinessTimezone } from '../src/multitable/utils/business-timezone'
 
@@ -10,6 +13,113 @@ function isoDate(offsetDays = 0): string {
   const [year, month, day] = businessTodayKey().split('-').map(Number)
   return new Date(Date.UTC(year, month - 1, day + offsetDays)).toISOString().slice(0, 10)
 }
+
+describe('calendar field defaults', () => {
+  const f = (id: string, type: MetaField['type']): MetaField => ({ id, name: id, type })
+
+  it('uses the first dateTime or date after text and number', () => {
+    const fields = [f('title', 'string'), f('amount', 'number'), f('when', 'dateTime'), f('until', 'date')]
+    const resolved = resolveCalendarViewConfig(fields)
+    expect(resolved.titleFieldId).toBe('title')
+    expect(resolved.dateFieldId).toBe('when')
+    expect(resolved.endDateFieldId).toBe('until')
+  })
+
+  it('uses column order even when date comes before date-time', () => {
+    const date = f('day', 'date')
+    const time = f('time', 'dateTime')
+    expect(resolveCalendarViewConfig([date, time])).toMatchObject({ dateFieldId: 'day', endDateFieldId: 'time' })
+  })
+
+  it('accepts new settings after the parent saves a manual field choice', async () => {
+    const fields = [f('Title', 'string'), f('Amount', 'number')]
+    const viewConfig = ref<Record<string, unknown>>({})
+    const container = document.createElement('div')
+    const app = createApp({
+      render: () => h(MetaCalendarView, {
+        fields, rows: [], loading: false, viewConfig: viewConfig.value,
+        onUpdateViewConfig: ({ config }: { config: Record<string, unknown> }) => { viewConfig.value = config },
+      }),
+    })
+    app.mount(container)
+    try {
+      const picker = container.querySelector<HTMLSelectElement>('.meta-calendar__field-select')!
+      picker.value = 'Title'
+      picker.dispatchEvent(new Event('change'))
+      await nextTick()
+      expect(viewConfig.value).toMatchObject({ dateFieldId: 'Title', endDateFieldId: null })
+      expect(container.querySelector('.meta-calendar__field-label strong')?.textContent).toBe('Title')
+
+      viewConfig.value = { dateFieldId: 'Amount', defaultView: 'week' }
+      await nextTick()
+      expect(container.querySelector('.meta-calendar__field-label strong')?.textContent).toBe('Amount')
+      expect(container.querySelector<HTMLSelectElement>('.meta-calendar__mode-select')?.value).toBe('week')
+    } finally {
+      app.unmount()
+    }
+  })
+
+  it('uses the same defaults in view settings and keeps all manual options', async () => {
+    const container = document.createElement('div')
+    const fields = [f('title', 'string'), f('amount', 'number'), f('when', 'dateTime'), f('until', 'date')]
+    const app = createApp(MetaViewManager, {
+      visible: true, sheetId: 'sheet', activeViewId: 'calendar', fields,
+      views: [{ id: 'calendar', sheetId: 'sheet', name: 'Calendar', type: 'calendar' }],
+    })
+    app.mount(container)
+    try {
+      await nextTick()
+      container.querySelector<HTMLButtonElement>('.meta-view-mgr__action[title="Configure"]')!.click()
+      await nextTick()
+      const [start, end, title] = container.querySelectorAll<HTMLSelectElement>('.meta-view-mgr__config select')
+      expect([start.value, end.value, title.value]).toEqual(['when', 'until', 'title'])
+      for (const picker of [start, end]) {
+        expect(Array.from(picker.options, option => option.value)).toEqual(['', 'title', 'amount', 'when', 'until'])
+      }
+    } finally {
+      app.unmount()
+    }
+  })
+
+  it('keeps a saved text id', () => {
+    const fields = [f('title', 'string'), f('amount', 'number'), f('when', 'dateTime')]
+    const resolved = resolveCalendarViewConfig(fields, { dateFieldId: 'title', endDateFieldId: 'amount' })
+    expect(resolved.dateFieldId).toBe('title')
+    expect(resolved.endDateFieldId).toBe('amount')
+  })
+
+  it('retains a saved start that is missing', () => {
+    const fields = [f('title', 'string'), f('when', 'dateTime'), f('until', 'date')]
+    const resolved = resolveCalendarViewConfig(fields, { dateFieldId: 'gone' })
+    expect(resolved.dateFieldId).toBe('gone')
+    expect(resolved.endDateFieldId).toBe('gone')
+  })
+
+  it('uses the start when no later date exists', () => {
+    const fields = [f('early', 'date'), f('title', 'string'), f('late', 'dateTime')]
+    const resolved = resolveCalendarViewConfig(fields, { dateFieldId: 'late', endDateFieldId: null })
+    expect(resolved.dateFieldId).toBe('late')
+    expect(resolved.endDateFieldId).toBe('late')
+  })
+
+  it('shows the manual choices when there is no date field', async () => {
+    const fields = [f('Title', 'string'), f('Amount', 'number')]
+    expect(resolveCalendarViewConfig(fields)).toMatchObject({
+      dateFieldId: null, endDateFieldId: null, titleFieldId: 'Title',
+    })
+    const container = document.createElement('div')
+    const app = createApp(MetaCalendarView, { fields, rows: [], loading: false })
+    app.mount(container)
+    try {
+      await nextTick()
+      const picker = container.querySelector<HTMLSelectElement>('.meta-calendar__field-select')
+      expect(picker?.value).toBe('')
+      expect(Array.from(picker!.options, option => option.value)).toEqual(['', 'Title', 'Amount'])
+    } finally {
+      app.unmount()
+    }
+  })
+})
 
 describe('MetaCalendarView', () => {
   afterEach(() => {
