@@ -1066,6 +1066,7 @@ import {
   pasteRowsConfirm as fmtPasteRowsConfirm,
   pasteRowsLimit as fmtPasteRowsLimit,
   rowsPasted as fmtRowsPasted,
+  rowsPastedElsewhere as fmtRowsPastedElsewhere,
   rowsPastePartial as fmtRowsPastePartial,
   deleteRowsConfirm as fmtDeleteRowsConfirm,
   recordNotFound as fmtRecordNotFound,
@@ -4162,12 +4163,26 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
     else if (unknown) rowClipboard.value = null
   }
   const report = left.length || unknown ? fmtRowsPastePartial(done, left.length, unknown, reason, isZh.value) : null
-  // Also after leaving and coming back: the page shown may have been read before these rows were added.
-  if (operation.isCurrent() && (done || unknown)) await grid.loadViewData(grid.page.value.offset)
+  if (done || unknown) await refreshAfterPaste(operation.isCurrent)
   if (!isSameUser()) return
-  if (report) return showError(report)
-  showSuccess(fmtRowsPasted(done, isZh.value))
+  // The user may be on another sheet by now: name the one that received the rows.
+  const elsewhere = clip.sheetId === workbench.activeSheetId.value ? ''
+    : fmtRowsPastedElsewhere(workbench.sheets.value.find(sheet => sheet.id === clip.sheetId)?.name ?? clip.sheetId, isZh.value)
+  if (report) return showError(elsewhere + report)
+  showSuccess(elsewhere + fmtRowsPasted(done, isZh.value))
   if (created.length === 1 && isCurrent()) await resolveDeepLink(created[0], { isCurrentOpen: isCurrent })
+}
+
+/** Also after leaving and coming back: the page shown may have been read before the rows were added. */
+async function refreshAfterPaste(isCurrent: () => boolean) {
+  // A page the user has just asked for arrives first; reading the old one now would replace it.
+  if (grid.loading.value) {
+    await new Promise<void>((resolve) => {
+      const stop = watch(grid.loading, (loading) => { if (!loading) { stop(); resolve() } }, { flush: 'sync' })
+    })
+  }
+  // A read saves staged sort/filter edits to the view. They wait for the user's 「应用」, which reads the rows as well.
+  if (isCurrent() && !grid.sortFilterDirty.value) await grid.loadViewData(grid.page.value.offset)
 }
 
 async function onDeleteMenuRows(recordIds: string[], selected = recordIds.length) {

@@ -2472,6 +2472,49 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(showSuccessSpy.mock.calls.map(call => call[0])).toEqual(['已新增 1 行'])
   })
 
+  const pasteThenFinish = async (meanwhile: () => void) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a'])
+    let finish!: (value: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const running = pasteRows()
+    await flushUi()
+    meanwhile()
+    await flushUi()
+    gridMock.loadViewData.mockClear()
+    finish({ record: null })
+    await flushUi()
+    return { running }
+  }
+  const said = () => showSuccessSpy.mock.calls.map(call => call[0])
+
+  it('sort/filter edits not applied yet are never saved by the refresh after a paste', async () => {
+    try {
+      await (await pasteThenFinish(() => { gridMock.sortFilterDirty.value = true })).running
+      expect(gridMock.loadViewData).not.toHaveBeenCalled()
+      expect(said()).toEqual(['已新增 1 行'])
+    } finally { gridMock.sortFilterDirty.value = false }
+  })
+
+  it('a page requested meanwhile arrives before the refresh, which then reads that page', async () => {
+    const page = gridMock.page.value
+    try {
+      const { running } = await pasteThenFinish(() => { gridMock.loading.value = true })
+      expect(gridMock.loadViewData).not.toHaveBeenCalled()
+      gridMock.page.value = { ...page, offset: 50 }
+      gridMock.loading.value = false
+      await running
+      expect(gridMock.loadViewData.mock.calls).toEqual([[50]])
+    } finally { gridMock.page.value = page; gridMock.loading.value = false }
+  })
+
+  it('a paste that ends on another sheet names the sheet that got the row', async () => {
+    const name = workbenchMock.sheets.value.find((sheet: { id: string }) => sheet.id === 'sheet_wb').name
+    await (await pasteThenFinish(() => { workbenchMock.activeSheetId.value = 'sheet_other' })).running
+    expect(said()).toEqual([`「${name}」：已新增 1 行`])
+  })
+
   it.each([[0, true], [502, true], [404, false]])('「复制为新行」 of one row, status %s: warns that the row may exist: %s', async (status, warns) => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mount('grid', withBlock())
