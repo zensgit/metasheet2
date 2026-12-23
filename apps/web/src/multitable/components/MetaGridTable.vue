@@ -582,6 +582,7 @@ import { glyphForIconKey, type ScaleIconGlyph } from '../utils/scale-icons'
 import MetaCellRenderer from './cells/MetaCellRenderer.vue'
 import MetaCellEditor from './cells/MetaCellEditor.vue'
 import { dateTimeExportText, formatFieldDisplay } from '../utils/field-display'
+import { isRichLongTextField, richLongTextToPlainTextFE } from '../utils/rich-longtext'
 import { parseDateTimeTextToUtcMs, resolveDateTimeTimezone } from '../utils/business-timezone'
 import MetaFieldHeader from './MetaFieldHeader.vue'
 import MetaGridRangeToolbar from './MetaGridRangeToolbar.vue'
@@ -2248,14 +2249,22 @@ function onContextSelect(item: MenuItem) {
 /** Keep the plain value usable for a round trip; render structured fields as their user-visible text. */
 function clipboardCellValue(row: MetaRecord, field: MetaField): unknown {
   const value = cellDisplayValue(row, field.id)
-  return value !== null && (typeof value === 'object' || field.type === 'createdBy' || field.type === 'modifiedBy')
-    ? formatFieldDisplay({
-        field, value, isZh: isZh.value,
-        linkSummaries: props.linkSummaries?.[row.id]?.[field.id],
-        personSummaries: props.personSummaries?.[row.id]?.[field.id],
-        attachmentSummaries: props.attachmentSummaries?.[row.id]?.[field.id],
-      })
-    : value
+  if (value === null || (typeof value !== 'object' && field.type !== 'createdBy' && field.type !== 'modifiedBy')) return value
+  const text = formatFieldDisplay({
+    field, value, isZh: isZh.value,
+    linkSummaries: props.linkSummaries?.[row.id]?.[field.id],
+    personSummaries: props.personSummaries?.[row.id]?.[field.id],
+    attachmentSummaries: props.attachmentSummaries?.[row.id]?.[field.id],
+  })
+  // The formatter writes an empty cell (such as a link with nothing in it) as a dash. Copied, it is empty.
+  return text === '—' ? '' : text
+}
+
+/** A whole row is text for a spreadsheet, never a value for cells here: write the date-times and rich text the grid shows. */
+function clipboardRowText(row: MetaRecord, field: MetaField): unknown {
+  const value = cellDisplayValue(row, field.id)
+  if (isRichLongTextField(field)) return richLongTextToPlainTextFE(value)
+  return dateTimeExportText(field, value) ?? clipboardCellValue(row, field)
 }
 
 /** Text of the last row copy. A value with no tab or line break is one plain cell and stays a cell paste. */
@@ -2269,7 +2278,7 @@ function isCopiedRowsText(text: string): boolean {
 async function copyContextRows(recordIds: string[]) {
   const rows = recordIds.flatMap(id => filteredRows.value.find(row => row.id === id) ?? [])
   if (!rows.length) return
-  const matrix = rows.map(row => props.visibleFields.map(field => clipboardCellValue(row, field)))
+  const matrix = rows.map(row => props.visibleFields.map(field => clipboardRowText(row, field)))
   emit('copy-rows', rows.map(row => row.id))
   const sequence = ++clipboardSequence
   // Whole rows are never pasted back over cells, so the range limit (1000 cells: 25 rows of 40 columns) is not theirs.
@@ -2742,9 +2751,10 @@ function onGridPaste(e: ClipboardEvent) {
   e.preventDefault()
   if (!canStartPaste('native')) return
   // Copied rows never spill their first column into the focused cell; the workbench asks before it adds them.
-  // A cell chosen with the menu's 「粘贴」 and the range mode keep their own meaning.
+  // This holds in range mode too, where the text would otherwise overwrite the rows below the focused cell.
+  // A cell or range chosen with the menu's 「粘贴」 keeps its own meaning.
   // Also while this sheet's permissions are still loading and the row menu is off.
-  if (!cellPasteIntent.value && !range.enabled.value && !range.hasPendingPaste() && isCopiedRowsText(text)) {
+  if (!cellPasteIntent.value && !range.hasPendingPaste() && isCopiedRowsText(text)) {
     recopy = null
     cancelContextClipboard()
     if (props.canCopyAsNewRow && props.pasteRowCount && rowsOnClipboard.waiting) emit('paste-rows', 'keyboard')
