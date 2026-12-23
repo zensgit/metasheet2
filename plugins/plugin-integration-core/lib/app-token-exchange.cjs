@@ -242,6 +242,9 @@ function createAppTokenExchange(options) {
     } finally {
       EventTarget.prototype.removeEventListener.call(signal, 'abort', release)
       if (!complete) release()
+      if (reader) {
+        try { ReadableStreamDefaultReader.prototype.releaseLock.call(reader) } catch { /* already released */ }
+      }
     }
   }
 }

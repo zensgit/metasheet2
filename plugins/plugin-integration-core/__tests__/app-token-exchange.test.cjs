@@ -176,6 +176,13 @@ test('exactly one POST of the declared JSON fields to origin + path, redirects n
   assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
   await rejected(fake(() => json(success(), { status: 500 })).run(request(), controller.signal), 'HTTP_STATUS')
   assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+  // The body is not left locked, whether the exchange succeeded or failed while reading it.
+  const read = json(success())
+  await fake(() => read).run(request(), controller.signal)
+  assert.equal(read.body.locked, false)
+  const unread = new Response('not json', { status: 200 })
+  await rejected(fake(() => unread).run(request(), controller.signal), 'MALFORMED')
+  assert.equal(unread.body.locked, false)
 })
 
 test('field values: literals and credential members are sent byte for byte; anything else is refused before any request', async () => {
