@@ -185,8 +185,8 @@ describe('related document trusted target timezone state', () => {
     const code = 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'
     const toZh = (_en: string, zh: string) => zh
     const toEn = (en: string) => en
-    const zh = '这一天的时区已经冻结，因此写入已被拒绝，没有做任何修改。'
-    const en = 'This day\'s timezone is frozen, so the write was refused. Nothing was changed.'
+    const zh = '这一天的时区已经冻结，因此写入已被拒绝，考勤记录没有任何改动。'
+    const en = 'This day\'s timezone is frozen, so the write was refused. No attendance records were changed.'
     expect(attendanceTimezoneErrorMessage(code, toZh)).toBe(zh)
     expect(attendanceTimezoneErrorMessage(code, toZh)).toBe(attendanceTimezoneErrorMessage(code, toZh))
     expect(attendanceTimezoneErrorMessage(code, toEn)).toBe(en)

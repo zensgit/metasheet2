@@ -24,7 +24,7 @@ export function attendanceTimezoneErrorMessage(code: unknown, tr: Translate): st
     case 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT':
       return tr('Some employees have shifts that have already started (under the current or the changed settings), and this change would affect them. Nothing was saved. Save again after those shifts have ended.', '有员工的班次已经开始（按当前或修改后的设置计算），这项改动会影响这些班次，系统已拒绝保存，没有做任何修改。请在这些班次结束后再保存。')
     case 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT':
-      return tr('This day\'s timezone is frozen, so the write was refused. Nothing was changed.', '这一天的时区已经冻结，因此写入已被拒绝，没有做任何修改。')
+      return tr('This day\'s timezone is frozen, so the write was refused. No attendance records were changed.', '这一天的时区已经冻结，因此写入已被拒绝，考勤记录没有任何改动。')
     default:
       return null
   }

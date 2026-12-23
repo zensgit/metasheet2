@@ -1607,7 +1607,7 @@ describe('Attendance admin regressions', () => {
     await flushUi(16)
 
     const error = container!.querySelector<HTMLElement>('[data-attendance-result-edit-error]')
-    expect(error?.textContent).toContain('这一天的时区已经冻结，因此写入已被拒绝，没有做任何修改。')
+    expect(error?.textContent).toContain('这一天的时区已经冻结，因此写入已被拒绝，考勤记录没有任何改动。')
     expect(error?.textContent).not.toContain('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT')
     useLocale().setLocale('en')
   })
@@ -1658,7 +1658,7 @@ describe('Attendance admin regressions', () => {
     await flushUi(16)
 
     const message = container!.querySelector<HTMLElement>('.attendance__status-block--admin .attendance__status')
-    expect(message?.textContent).toContain('这一天的时区已经冻结，因此写入已被拒绝，没有做任何修改。')
+    expect(message?.textContent).toContain('这一天的时区已经冻结，因此写入已被拒绝，考勤记录没有任何改动。')
     expect(message?.textContent).not.toContain('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT')
     useLocale().setLocale('en')
   })
