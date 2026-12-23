@@ -1799,6 +1799,10 @@ paths:
           name: attachmentId
           required: true
           schema: { type: string }
+        - in: query
+          name: recordId
+          schema: { type: string }
+          description: The record to remove the file from; by default the record it was uploaded to. The stored file is deleted once no record lists it.
       responses:
         '200':
           description: OK

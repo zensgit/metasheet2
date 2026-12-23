@@ -112,6 +112,8 @@ export type ReadAttachmentMetadataResult = {
 export type ReadAttachmentForDeleteInput = {
   query: AttachmentQueryFn
   attachmentId: string
+  /** Take the row's lock for the rest of the caller's transaction. */
+  forUpdate?: boolean
 }
 
 export type ReadAttachmentForDeleteResult = {
@@ -139,6 +141,17 @@ export type ReadAttachmentBinaryInput = {
 export type SoftDeleteAttachmentInput = {
   query: AttachmentQueryFn
   attachmentId: string
+}
+
+export type RemoveAttachmentIfUnlistedInput = {
+  query: AttachmentQueryFn
+  attachmentId: string
+  /** The record the request took the attachment out of; its own list is not looked at. */
+  recordId: string | null
+  /** Whether that record listed the attachment until now. */
+  stripped: boolean
+  /** The owners (`record_id`; null for a draft) the caller may delete the attachment of. */
+  deletableOwnerIds: Array<string | null>
 }
 
 export type DeleteAttachmentBinaryInput = {
@@ -251,6 +264,22 @@ export function normalizeAttachmentIds(value: unknown): string[] {
     })
 }
 
+/**
+ * SQL: does the live record `r` list the attachment? A row with no `field_id` can be in any field, and a list
+ * stored as a string (legacy) is searched as text: both can only keep a file too long, never drop one in use.
+ */
+function recordListsAttachmentSql(attachmentId: string, fieldId: string): string {
+  return `CASE WHEN ${fieldId} IS NULL THEN strpos(r.data::text, ${attachmentId}) > 0
+            WHEN jsonb_typeof(r.data -> ${fieldId}) = 'string' THEN strpos(r.data ->> ${fieldId}, ${attachmentId}) > 0
+            ELSE r.data -> ${fieldId} ? ${attachmentId} END`
+}
+
+/** SQL condition on `multitable_attachments`: no live record lists the attachment (a copied row lists the original's). */
+export const ATTACHMENT_NOT_LISTED_SQL = `NOT EXISTS (
+            SELECT 1 FROM meta_records r
+            WHERE r.sheet_id = multitable_attachments.sheet_id
+              AND ${recordListsAttachmentSql('multitable_attachments.id', 'multitable_attachments.field_id')})`
+
 function isImageMimeType(mimeType: string | null | undefined): boolean {
   return typeof mimeType === 'string' && mimeType.toLowerCase().startsWith('image/')
 }
@@ -360,12 +389,10 @@ export async function ensureAttachmentIdsExist(
  * write's transaction, after the record row is written, with the field's ids as stored.
  *
  * A file uploaded before its record existed (a create form: the upload carries no recordId) is stored with
- * `record_id` NULL, and nothing bound it later. The draft sweep (`cleanupOrphanMultitableAttachments`,
- * attachment-orphan-retention.ts) deletes rows with `record_id IS NULL` once they are older than the
- * retention time and does not look at any record's list, so a file saved into a record from a create form
- * was deleted about a day later while the record still listed its id. Bound here, the row is no longer a
- * draft: the sweep leaves it, and the attachment delete route strips it from this record's list (it reads
- * the row's record and field).
+ * `record_id` NULL, and nothing bound it later. Bound here, the row is no longer a draft: the draft sweep
+ * (`cleanupOrphanMultitableAttachments`, attachment-orphan-retention.ts) leaves it without looking at any
+ * record's list, and the attachment delete route strips it from this record's list also when the request
+ * names no record (it then reads the row's record and field).
  *
  * Only a row that is still a draft (`record_id` NULL, not deleted), in this sheet, pinned to this field or
  * to none, and uploaded by this writer (`created_by`, the id the upload route stores) is bound. Anything
@@ -618,11 +645,11 @@ export async function readAttachmentBinary(
 export async function readAttachmentForDelete(
   input: ReadAttachmentForDeleteInput,
 ): Promise<ReadAttachmentForDeleteResult | null> {
-  const { query, attachmentId } = input
+  const { query, attachmentId, forUpdate } = input
   const result = await query(
     `SELECT id, sheet_id, record_id, field_id, storage_file_id, storage_path, created_by
      FROM multitable_attachments
-     WHERE id = $1 AND deleted_at IS NULL`,
+     WHERE id = $1 AND deleted_at IS NULL${forUpdate ? ' FOR UPDATE' : ''}`,
     [attachmentId],
   )
   const row = (result.rows as Array<Record<string, unknown>>)[0]
@@ -656,6 +683,56 @@ export async function softDeleteAttachmentRow(
     'UPDATE multitable_attachments SET deleted_at = now(), updated_at = now() WHERE id = $1',
     [attachmentId],
   )
+}
+
+/**
+ * After a record stopped listing an attachment: soft-deletes the attachment's row only when no other live record
+ * of the sheet lists it (a copied row lists the original's files). Returns whether it did, i.e. whether the
+ * caller removes the stored file. Call it in the transaction that changed the record, after that change.
+ *
+ * The attachment row is locked before the records are read, so of two removals at the same time the second sees
+ * what the first did: the last one deletes. Lock order is record, then attachment, as for every other writer.
+ *
+ * Still listed elsewhere: the row is bound to one of the records that list it, unless its record still does.
+ * Listed nowhere, but belonging to a record (or draft) the caller may not delete it from: the row becomes a
+ * draft again and the draft sweep takes it.
+ */
+export async function removeAttachmentIfUnlisted(input: RemoveAttachmentIfUnlistedInput): Promise<boolean> {
+  const { query, attachmentId, recordId, stripped, deletableOwnerIds } = input
+  const row = await readAttachmentForDelete({ query, attachmentId, forUpdate: true })
+  if (!row) return false
+
+  const listed = await query(
+    `SELECT r.id FROM meta_records r
+     WHERE r.sheet_id = $1 AND r.id IS DISTINCT FROM $2::text
+       AND ${recordListsAttachmentSql('$3::text', '$4::text')}`,
+    [row.sheetId, recordId, attachmentId, row.fieldId],
+  )
+  const listedBy = (listed.rows as Array<{ id: unknown }>).map((record) => String(record.id))
+  if (listedBy.length > 0) {
+    if (row.recordId && listedBy.includes(row.recordId)) return false
+    // SKIP LOCKED: waiting for a record another removal holds could deadlock. With none free the row keeps its
+    // record; whoever removes the file from the last record that lists it settles the row then.
+    await query(
+      `UPDATE multitable_attachments
+       SET record_id = COALESCE(
+             (SELECT id FROM meta_records WHERE id = ANY($2::text[]) ORDER BY id LIMIT 1 FOR KEY SHARE SKIP LOCKED),
+             record_id),
+           updated_at = now()
+       WHERE id = $1`,
+      [attachmentId, listedBy],
+    )
+    return false
+  }
+
+  if (deletableOwnerIds.includes(row.recordId)) {
+    await softDeleteAttachmentRow({ query, attachmentId })
+    return true
+  }
+  if (stripped && row.recordId) {
+    await query('UPDATE multitable_attachments SET record_id = NULL, updated_at = now() WHERE id = $1', [attachmentId])
+  }
+  return false
 }
 
 /**

@@ -72,6 +72,8 @@ describeDb('F10 multitable-attachments default-deleter root-escape containment (
         deleted_at TIMESTAMPTZ NULL
       )
     `.execute(testDb)
+    // The draft sweep looks up which records list a file; none do here.
+    await sql`CREATE TABLE meta_records (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, data JSONB NOT NULL)`.execute(testDb)
     await migrateUp(testDb)
 
     // `<tmp>/attachments` is the containment base (`ATTACHMENT_PATH`); `<tmp>/victim*.txt` sits ONE level

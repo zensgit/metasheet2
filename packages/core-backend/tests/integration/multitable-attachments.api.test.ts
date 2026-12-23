@@ -675,6 +675,8 @@ describe('Multitable attachment API', () => {
           if (sql === 'UPDATE multitable_attachments SET blob_purged_at = now() WHERE id = $1 AND blob_purged_at IS NULL') {
             return { rows: [] }
           }
+          // No other record lists the attachment.
+          if (sql.includes('SELECT r.id FROM meta_records r')) return { rows: [] }
           if (sql.includes('UPDATE multitable_attachments SET deleted_at = now(), updated_at = now()')) {
             expect(params).toEqual([uploadedAttachmentId])
             return { rows: [] }
@@ -799,6 +801,8 @@ describe('Multitable attachment API', () => {
           if (sql.includes('INSERT INTO meta_record_revisions')) {
             return { rows: [] }
           }
+          // No other record lists the attachment.
+          if (sql.includes('SELECT r.id FROM meta_records r')) return { rows: [] }
           if (sql.includes('UPDATE multitable_attachments SET deleted_at = now(), updated_at = now()')) {
             expect(params).toEqual(['att_sheet_write'])
             return { rows: [] }
@@ -873,6 +877,8 @@ describe('Multitable attachment API', () => {
               }],
             }
           }
+          // No other record lists the attachment.
+          if (sql.includes('SELECT r.id FROM meta_records r')) return { rows: [] }
           if (sql.includes('UPDATE multitable_attachments SET deleted_at = now(), updated_at = now()')) {
             expect(params).toEqual(['att_draft_own'])
             return { rows: [] }

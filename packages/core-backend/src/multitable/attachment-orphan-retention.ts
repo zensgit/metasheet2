@@ -5,6 +5,7 @@ import { query, transaction } from '../db/pg'
 import { fenceWriterEntry, type FenceQuery } from './canonical-sheet-fence'
 import { isDatabaseSchemaError } from '../utils/database-errors'
 import { resolveWithinBase } from '../services/StorageService'
+import { ATTACHMENT_NOT_LISTED_SQL } from './attachment-service'
 import { hasActiveArchiveSourcePin, markAttachmentPurgeClaim, stampClaimedAttachmentPurge } from './attachment-purge-claim'
 
 type AttachmentTransaction = <T>(work: (client: { query: FenceQuery }) => Promise<T>) => Promise<T>
@@ -107,6 +108,7 @@ async function claimOrphanAttachmentForPurge(
         WHERE id = $1
           AND record_id IS NULL
           AND deleted_at IS NULL
+          AND ${ATTACHMENT_NOT_LISTED_SQL}
         FOR UPDATE`,
       [row.id],
     )
@@ -160,6 +162,10 @@ async function claimAttachmentBlobPurge(
   })
 }
 
+/**
+ * Deletes drafts (no record) past the retention time. A file a live record still lists is kept: deleting a row
+ * unbinds its files (`record_id` ON DELETE SET NULL), while a copy of the row, or the row once restored, lists them.
+ */
 export async function cleanupOrphanMultitableAttachments(
   options: MultitableAttachmentCleanupOptions = {},
 ): Promise<AttachmentCleanupResult> {
@@ -187,6 +193,7 @@ export async function cleanupOrphanMultitableAttachments(
         WHERE record_id IS NULL
           AND deleted_at IS NULL
           AND created_at < now() - make_interval(hours => $1)
+          AND ${ATTACHMENT_NOT_LISTED_SQL}
         ORDER BY created_at ASC
         LIMIT $2`,
       [retentionHours, batchSize],
@@ -259,6 +266,7 @@ async function cleanupOrphanMultitableAttachmentsWithSourcePinGuard(input: {
         WHERE record_id IS NULL
           AND deleted_at IS NULL
           AND created_at < now() - make_interval(hours => $1)
+          AND ${ATTACHMENT_NOT_LISTED_SQL}
         ORDER BY created_at ASC
         LIMIT $2`,
       [retentionHours, batchSize],

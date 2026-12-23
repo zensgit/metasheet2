@@ -12,6 +12,10 @@
  * POST /patch. Everything is driven through the real routes; the first test uploads through the real upload
  * route, the others seed the draft row the way that route writes it (created_by = the uploader's id).
  *
+ * The second block: a copied row lists the original's files (the duplicate route copies the ids), so one file can
+ * be listed by several records. Removing it from one of them leaves the others alone, and the stored file goes
+ * away with the last live record that lists it.
+ *
  * Runs only with DATABASE_URL (tasks-realdb.yml, its own step).
  */
 import express, { type Express } from 'express'
@@ -19,7 +23,7 @@ import request from 'supertest'
 import * as fsp from 'fs/promises'
 import * as os from 'os'
 import * as path from 'path'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { cleanupOrphanMultitableAttachments } from '../../src/multitable/attachment-orphan-retention'
@@ -41,6 +45,7 @@ const PUBLIC_VIEW = `view_o2bind_public_${TS}`
 const PUB_TOKEN = `pub_o2bind_${TS}`
 const MEMBER = `u_o2bind_member_${TS}`
 const OTHER = `u_o2bind_other_${TS}`
+const OWN_ONLY = `u_o2bind_own_${TS}`
 
 const q = (sql: string, params?: unknown[]) => poolManager.get().query(sql, params)
 
@@ -137,15 +142,22 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       'INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1,$2,$3,$4,$5::jsonb)',
       [PUBLIC_VIEW, SHEET, 'Public form', 'form', JSON.stringify({ publicForm: { enabled: true, publicToken: PUB_TOKEN, accessMode: 'public' } })],
     )
-    for (const userId of [MEMBER, OTHER]) {
+    for (const userId of [MEMBER, OTHER, OWN_ONLY]) {
       await q(
         "INSERT INTO users (id, password_hash, permissions) VALUES ($1,'x',$2::jsonb) ON CONFLICT (id) DO UPDATE SET permissions = EXCLUDED.permissions, is_active = TRUE",
         [userId, JSON.stringify(['multitable:read', 'multitable:write'])],
       )
     }
+    // OWN_ONLY may edit only the records it created.
+    await q(
+      "INSERT INTO spreadsheet_permissions (sheet_id, user_id, subject_type, subject_id, perm_code) VALUES ($1,$2,'user',$2,'spreadsheet:write-own')",
+      [SHEET, OWN_ONLY],
+    )
   })
 
   afterAll(async () => {
+    await q('DELETE FROM spreadsheet_permissions WHERE sheet_id = $1', [SHEET]).catch(() => {})
+    await q('DELETE FROM meta_records_trash WHERE sheet_id = $1', [SHEET]).catch(() => {})
     await q('DELETE FROM multitable_attachments WHERE sheet_id = $1', [SHEET]).catch(() => {})
     await q('DELETE FROM meta_record_revisions WHERE sheet_id = $1', [SHEET]).catch(() => {})
     await q('DELETE FROM meta_records WHERE sheet_id = $1', [SHEET]).catch(() => {})
@@ -153,7 +165,7 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
     await q('DELETE FROM meta_fields WHERE sheet_id = $1', [SHEET]).catch(() => {})
     await q('DELETE FROM meta_sheets WHERE id = $1', [SHEET]).catch(() => {})
     await q('DELETE FROM meta_bases WHERE id = $1', [BASE]).catch(() => {})
-    await q('DELETE FROM users WHERE id = ANY($1::text[])', [[MEMBER, OTHER]]).catch(() => {})
+    await q('DELETE FROM users WHERE id = ANY($1::text[])', [[MEMBER, OTHER, OWN_ONLY]]).catch(() => {})
     if (attachmentDir) await fsp.rm(attachmentDir, { recursive: true, force: true }).catch(() => {})
     delete process.env.ATTACHMENT_PATH
   })
@@ -277,5 +289,234 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
     const row = live.rows[0] as { data: Record<string, unknown>; version: number }
     expect(row.data[FLD_FILES]).toEqual([])
     expect(Number(row.version)).toBe(record.version + 1)
+  })
+
+  describe('a file listed by a copied row as well', () => {
+    async function uploadTo(recordId: string, name: string): Promise<string> {
+      const res = await request(app)
+        .post('/api/multitable/attachments')
+        .field('sheetId', SHEET)
+        .field('recordId', recordId)
+        .field('fieldId', FLD_FILES)
+        .attach('file', Buffer.from(`content of ${name}`), name)
+      expect(res.status, JSON.stringify(res.body)).toBe(201)
+      return String((res.body as { data?: { attachment?: { id?: string } } }).data?.attachment?.id)
+    }
+
+    async function setFiles(recordId: string, ids: string[]): Promise<void> {
+      const res = await request(app).patch(`/api/multitable/records/${recordId}`).send({ sheetId: SHEET, data: { [FLD_FILES]: ids } })
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+    }
+
+    async function duplicate(recordId: string): Promise<string> {
+      const res = await request(app).post(`/api/multitable/records/${recordId}/duplicate`).send({ sheetId: SHEET })
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+      return String((res.body as { data?: { record?: { id?: string } } }).data?.record?.id)
+    }
+
+    /** A record of MEMBER with `count` uploaded files, and its copy made through the duplicate route. */
+    async function originalAndCopy(count = 1): Promise<{ original: string; copy: string; files: string[] }> {
+      asUser(MEMBER)
+      const original = await createRecord({ [FLD_NAME]: 'original' })
+      const files: string[] = []
+      for (let index = 0; index < count; index += 1) files.push(await uploadTo(original, `shared-${index}.txt`))
+      await setFiles(original, files)
+      const copy = await duplicate(original)
+      expect((await stored(copy)).files).toEqual(files)
+      return { original, copy, files }
+    }
+
+    async function stored(recordId: string): Promise<{ files: unknown; version: number }> {
+      const r = await q('SELECT data, version FROM meta_records WHERE id = $1', [recordId])
+      const row = r.rows[0] as { data: Record<string, unknown>; version: number }
+      return { files: row.data[FLD_FILES], version: Number(row.version) }
+    }
+
+    async function onDisk(attachmentId: string): Promise<boolean> {
+      const r = await q('SELECT storage_path FROM multitable_attachments WHERE id = $1', [attachmentId])
+      const file = path.join(attachmentDir, (r.rows[0] as { storage_path: string }).storage_path)
+      return fsp.access(file).then(() => true, () => false)
+    }
+
+    const remove = (attachmentId: string, recordId?: string) =>
+      request(app).delete(`/api/multitable/attachments/${attachmentId}`).query(recordId ? { recordId } : {})
+
+    const sweep = () => cleanupOrphanMultitableAttachments({ retentionHours: 24, batchSize: 1000 })
+
+    test('removed from the copy: the original keeps the file and its version; removed from the original too: the file goes', async () => {
+      const { original, copy, files: [file] } = await originalAndCopy()
+      const before = await stored(original)
+      const copyBefore = await stored(copy)
+
+      const res = await remove(file, copy)
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+
+      expect(await stored(copy)).toEqual({ files: [], version: copyBefore.version + 1 })
+      expect(await stored(original)).toEqual(before)
+      expect(await attachmentRow(file)).toMatchObject({ record_id: original, deleted_at: null })
+      expect(await onDisk(file)).toBe(true)
+
+      expect((await remove(file, original)).status).toBe(200)
+      expect((await stored(original)).files).toEqual([])
+      expect((await attachmentRow(file))?.deleted_at).not.toBeNull()
+      expect(await onDisk(file)).toBe(false)
+    })
+
+    test('removed from the original: the copy still opens the file, which now belongs to the copy', async () => {
+      const { original, copy, files: [file] } = await originalAndCopy()
+      const copyBefore = await stored(copy)
+
+      expect((await remove(file, original)).status).toBe(200)
+
+      expect((await stored(original)).files).toEqual([])
+      expect(await stored(copy)).toEqual(copyBefore)
+      expect(await attachmentRow(file)).toMatchObject({ record_id: copy, deleted_at: null })
+      const opened = await request(app).get(`/api/multitable/attachments/${file}`)
+      expect(opened.status).toBe(200)
+      expect(opened.text).toBe('content of shared-0.txt')
+
+      expect((await remove(file, copy)).status).toBe(200)
+      expect((await attachmentRow(file))?.deleted_at).not.toBeNull()
+      expect(await onDisk(file)).toBe(false)
+    })
+
+    test('a request that names no record strips the record the file belongs to, and keeps a file the copy lists', async () => {
+      const { original, copy, files: [file] } = await originalAndCopy()
+
+      expect((await remove(file)).status).toBe(200)
+
+      expect((await stored(original)).files).toEqual([])
+      expect((await stored(copy)).files).toEqual([file])
+      expect(await attachmentRow(file)).toMatchObject({ record_id: copy, deleted_at: null })
+      expect(await onDisk(file)).toBe(true)
+    })
+
+    test('the record named must be one the caller may edit, in this sheet, and not locked; the original\'s lock does not hold the copy', async () => {
+      const { original, copy, files: [file] } = await originalAndCopy()
+      const unchanged = async () => {
+        expect((await stored(original)).files).toEqual([file])
+        expect((await stored(copy)).files).toEqual([file])
+        expect(await attachmentRow(file)).toMatchObject({ record_id: original, deleted_at: null })
+      }
+
+      asUser(OWN_ONLY)
+      expect((await remove(file, copy)).status).toBe(403)
+      expect((await remove(file, original)).status).toBe(403)
+      await unchanged()
+
+      asUser(MEMBER)
+      expect((await remove(file, `rec_o2bind_absent_${TS}`)).status).toBe(404)
+      expect((await request(app).delete(`/api/multitable/attachments/${file}?recordId=${copy}&recordId=${original}`)).status).toBe(400)
+      await unchanged()
+
+      await q('UPDATE meta_records SET locked = true, locked_by = $2 WHERE id = $1', [copy, MEMBER])
+      asUser(OTHER)
+      expect((await remove(file, copy)).status).toBe(403)
+      await unchanged()
+
+      await q('UPDATE meta_records SET locked = false, locked_by = NULL WHERE id = $1', [copy])
+      await q('UPDATE meta_records SET locked = true, locked_by = $2 WHERE id = $1', [original, MEMBER])
+      expect((await remove(file, copy)).status).toBe(200)
+      expect((await stored(copy)).files).toEqual([])
+      expect((await stored(original)).files).toEqual([file])
+      expect(await attachmentRow(file)).toMatchObject({ record_id: original, deleted_at: null })
+    })
+
+    test('a caller cannot destroy another record\'s file through a record of their own', async () => {
+      asUser(MEMBER)
+      const original = await createRecord({ [FLD_NAME]: 'upload not saved yet' })
+      const pending = await uploadTo(original, 'pending.txt')
+      asUser(OWN_ONLY)
+      const own = await createRecord({ [FLD_NAME]: 'own' })
+
+      // The record named does not list the file: nothing happens to it.
+      expect((await remove(pending, own)).status).toBe(200)
+      expect(await attachmentRow(pending)).toMatchObject({ record_id: original, deleted_at: null })
+
+      // It lists the file, which belongs to a record the caller may not edit: only the caller's record changes. The
+      // file nothing lists is a draft again, so the draft sweep takes it unless its uploader saves it.
+      await setFiles(own, [pending])
+      expect((await remove(pending, own)).status).toBe(200)
+      expect((await stored(own)).files).toEqual([])
+      expect(await attachmentRow(pending)).toMatchObject({ record_id: null, created_by: MEMBER, deleted_at: null })
+      expect(await onDisk(pending)).toBe(true)
+
+      asUser(MEMBER)
+      await setFiles(original, [pending])
+      expect(await attachmentRow(pending)).toMatchObject({ record_id: original, deleted_at: null })
+    })
+
+    test('removed from both rows at the same time: neither lists the file and it is gone', async () => {
+      const { original, copy, files: [file] } = await originalAndCopy()
+
+      // Hold the attachment row until both requests wait: each has stripped its own record by then, and neither sees
+      // the other's uncommitted change.
+      let removals: Array<Promise<{ status: number }>> = []
+      await poolManager.get().transaction(async ({ query }) => {
+        await query('SELECT id FROM multitable_attachments WHERE id = $1 FOR UPDATE', [file])
+        removals = [original, copy].map((recordId) => remove(file, recordId).then((res) => ({ status: res.status })))
+        await vi.waitFor(async () => {
+          const waiting = await q(
+            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+          )
+          expect((waiting.rows[0] as { n: number }).n).toBe(2)
+        }, { timeout: 10_000 })
+      })
+
+      expect(await Promise.all(removals)).toEqual([{ status: 200 }, { status: 200 }])
+      expect((await stored(original)).files).toEqual([])
+      expect((await stored(copy)).files).toEqual([])
+      expect((await attachmentRow(file))?.deleted_at).not.toBeNull()
+      expect(await onDisk(file)).toBe(false)
+    })
+
+    test('different files removed from both rows at the same time: both requests go through', async () => {
+      const { original, copy, files } = await originalAndCopy(12)
+
+      const statuses = await Promise.all(files.map(async (file, index) =>
+        (await remove(file, index % 2 === 0 ? original : copy)).status))
+
+      expect(statuses).toEqual(files.map(() => 200))
+      expect((await stored(original)).files).toEqual(files.filter((_, index) => index % 2 === 1))
+      expect((await stored(copy)).files).toEqual(files.filter((_, index) => index % 2 === 0))
+      for (const file of files) expect((await attachmentRow(file))?.deleted_at).toBeNull()
+    })
+
+    test('the original row deleted: the draft sweep keeps the file while the copy lists it', async () => {
+      const { original, copy, files: [file] } = await originalAndCopy()
+      expect((await request(app).delete(`/api/multitable/records/${original}`)).status).toBe(200)
+      // The row's deletion leaves the file with no record of its own (ON DELETE SET NULL).
+      expect(await attachmentRow(file)).toMatchObject({ record_id: null, deleted_at: null })
+      await backdate([file])
+
+      await sweep()
+      expect(await attachmentRow(file)).toMatchObject({ deleted_at: null })
+      expect(await onDisk(file)).toBe(true)
+
+      await setFiles(copy, [])
+      await sweep()
+      expect((await attachmentRow(file))?.deleted_at).not.toBeNull()
+      expect(await onDisk(file)).toBe(false)
+    })
+
+    test('a deleted row that was restored keeps its file, and the file can be removed from it', async () => {
+      asUser(MEMBER)
+      const record = await createRecord({ [FLD_NAME]: 'restored' })
+      const file = await uploadTo(record, 'restored.txt')
+      await setFiles(record, [file])
+      expect((await request(app).delete(`/api/multitable/records/${record}`)).status).toBe(200)
+      const restored = await request(app).post(`/api/multitable/records/${record}/restore`).send({})
+      expect(restored.status, JSON.stringify(restored.body)).toBe(200)
+      await backdate([file])
+
+      await sweep()
+      expect((await stored(record)).files).toEqual([file])
+      expect(await attachmentRow(file)).toMatchObject({ deleted_at: null })
+      expect(await onDisk(file)).toBe(true)
+
+      expect((await remove(file, record)).status).toBe(200)
+      expect((await stored(record)).files).toEqual([])
+      expect(await onDisk(file)).toBe(false)
+    })
   })
 })

@@ -16797,7 +16797,10 @@ export interface paths {
         /** Delete a multitable attachment */
         delete: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description The record to remove the file from; by default the record it was uploaded to. The stored file is deleted once no record lists it. */
+                    recordId?: string;
+                };
                 header?: never;
                 path: {
                     attachmentId: string;

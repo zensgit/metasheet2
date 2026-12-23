@@ -455,9 +455,9 @@ import {
   readAttachmentBinary as readAttachmentBinaryShared,
   readAttachmentForDelete as readAttachmentForDeleteShared,
   readAttachmentMetadata as readAttachmentMetadataShared,
+  removeAttachmentIfUnlisted as removeAttachmentIfUnlistedShared,
   serializeAttachmentRow as serializeAttachmentRowShared,
   serializeAttachmentSummaryMap as serializeAttachmentSummaryMapShared,
-  softDeleteAttachmentRow as softDeleteAttachmentRowShared,
   storeAttachment as storeAttachmentShared,
   type MultitableAttachment as SharedMultitableAttachment,
 } from '../multitable/attachment-service'
@@ -22763,11 +22763,51 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
   })
 
+  /** Null when the caller may take an attachment out of the record, otherwise the message of the 403. */
+  async function attachmentRecordEditRefusal(
+    req: Request,
+    sheetId: string,
+    recordId: string,
+    access: ResolvedRequestAccess,
+    { capabilities, sheetScope }: Pick<Awaited<ReturnType<typeof resolveSheetCapabilities>>, 'capabilities' | 'sheetScope'>,
+  ): Promise<string | null> {
+    const pool = poolManager.get()
+    const creatorMap = await loadRecordCreatorMap(pool.query.bind(pool), sheetId, [recordId])
+    if (!ensureRecordWriteAllowed(capabilities, sheetScope, access, creatorMap.get(recordId), 'edit')) {
+      return 'Record editing is not allowed for this row'
+    }
+    // Record-lock guard (rank-8 review B3; decision d/e). Removing an attachment mutates the
+    // record's `data`, so it is an EDIT — blocked on a locked record for a non-locker/owner.
+    const lockRes = await pool.query(
+      'SELECT locked, locked_by, created_by FROM meta_records WHERE id = $1 AND sheet_id = $2',
+      [recordId, sheetId],
+    )
+    const lockRow = lockRes.rows[0] as
+      | { locked?: unknown; locked_by?: unknown; created_by?: unknown }
+      | undefined
+    if (lockRow) {
+      try {
+        ensureRecordNotLocked(getRequestActorId(req), lockRow, () => new RecordLockedError())
+      } catch (lockErr) {
+        if (lockErr instanceof RecordLockedError) return lockErr.message
+        throw lockErr
+      }
+    }
+    return null
+  }
+
+  // `?recordId=` names the record the file is removed from. A copied row lists the original's files, so it need not be
+  // the record the attachment belongs to (`record_id`), which is taken when the request names none.
   router.delete('/attachments/:attachmentId', async (req: Request, res: Response) => {
     const attachmentId = typeof req.params.attachmentId === 'string' ? req.params.attachmentId.trim() : ''
     if (!attachmentId) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'attachmentId is required' } })
     }
+    const recordIdParam = req.query.recordId ?? ''
+    if (typeof recordIdParam !== 'string') {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'recordId must be a single value' } })
+    }
+    const namedRecordId = recordIdParam.trim() || null
 
     try {
       const pool = poolManager.get()
@@ -22791,48 +22831,41 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return sendSheetNotLive(res, sheetCapabilities.sheetLiveness)
       }
       if (!sheetCapabilities.capabilities.canEditRecord) return sendForbidden(res)
-      if (attachmentRow.recordId) {
-        const creatorMap = await loadRecordCreatorMap(
-          pool.query.bind(pool),
-          attachmentRow.sheetId,
-          [attachmentRow.recordId],
-        )
-        if (!ensureRecordWriteAllowed(
-          sheetCapabilities.capabilities,
-          sheetCapabilities.sheetScope,
-          access,
-          creatorMap.get(attachmentRow.recordId),
-          'edit',
-        )) return sendForbidden(res, 'Record editing is not allowed for this row')
-        // Record-lock guard (rank-8 review B3; decision d/e). Removing an attachment mutates the
-        // record's `data`, so it is an EDIT — blocked on a locked record for a non-locker/owner.
-        const lockRes = await pool.query(
-          'SELECT locked, locked_by, created_by FROM meta_records WHERE id = $1 AND sheet_id = $2',
-          [attachmentRow.recordId, attachmentRow.sheetId],
-        )
-        const lockRow = lockRes.rows[0] as
-          | { locked?: unknown; locked_by?: unknown; created_by?: unknown }
-          | undefined
-        if (lockRow) {
-          try {
-            ensureRecordNotLocked(getRequestActorId(req), lockRow, () => new RecordLockedError())
-          } catch (lockErr) {
-            if (lockErr instanceof RecordLockedError) return sendForbidden(res, lockErr.message)
-            throw lockErr
-          }
-        }
-      } else if (!ensureRecordWriteAllowed(
+      const draftDeletable = ensureRecordWriteAllowed(
         sheetCapabilities.capabilities,
         sheetCapabilities.sheetScope,
         access,
         attachmentRow.createdBy,
         'edit',
-      )) {
+      )
+      const targetRecordId = namedRecordId ?? attachmentRow.recordId
+      if (targetRecordId) {
+        if (namedRecordId) {
+          const named = await pool.query(
+            'SELECT 1 FROM meta_records WHERE id = $1 AND sheet_id = $2',
+            [namedRecordId, attachmentRow.sheetId],
+          )
+          if (named.rows.length === 0) {
+            return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Record not found: ${namedRecordId}` } })
+          }
+        }
+        const refusal = await attachmentRecordEditRefusal(req, attachmentRow.sheetId, targetRecordId, access, sheetCapabilities)
+        if (refusal) return sendForbidden(res, refusal)
+      } else if (!draftDeletable) {
         return sendForbidden(res, 'Attachment deletion is not allowed for this draft attachment')
       }
+      // Editing the named record is no authority over a file that belongs to another record or is someone's draft.
+      const deletableOwnerIds = [targetRecordId]
+      if (attachmentRow.recordId !== targetRecordId) {
+        const ownerDeletable = attachmentRow.recordId
+          ? !await attachmentRecordEditRefusal(req, attachmentRow.sheetId, attachmentRow.recordId, access, sheetCapabilities)
+          : draftDeletable
+        if (ownerDeletable) deletableOwnerIds.push(attachmentRow.recordId)
+      }
 
+      let fileUnused = false
       await pool.transaction(async ({ query }) => {
-        const recordId = attachmentRow.recordId
+        const recordId = targetRecordId
         const fieldId = attachmentRow.fieldId
         const sheetId = attachmentRow.sheetId
         // W0-1 L4 (canonical fence): attachment cell-strip mutates meta_records.data — fence + durable-block
@@ -22913,25 +22946,33 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
         }
 
-        await softDeleteAttachmentRowShared({ query, attachmentId })
+        fileUnused = await removeAttachmentIfUnlistedShared({
+          query,
+          attachmentId,
+          recordId,
+          stripped: updatedRecordRealtimeScope !== null,
+          deletableOwnerIds,
+        })
         // W0-1 L6-a: seal the operation LAST (no-op when inert or when the attachment id was already absent
         // ⇒ zero-event operation ⇒ not an executable anchor).
         await sealOperation(query, op)
       })
 
-      const storage = getAttachmentStorageService()
-      // F9 design-lock GF9-1/GF9-2 (owner CHANGES-REQUESTED P2-1①/②): delete by the persisted
-      // storage_path (index-free, mirrors the download path's `:15569` storagePath usage above) instead
-      // of the drifting id-based index lookup, and pass query+attachmentId so a resolved delete stamps
-      // `blob_purged_at` for the compensating sweep.
-      await deleteAttachmentBinaryShared({
-        storage,
-        transaction: pool.transaction.bind(pool),
-        storageFileId: attachmentRow.storageFileId,
-        storagePath: attachmentRow.storagePath,
-        query: pool.query.bind(pool),
-        attachmentId,
-      })
+      if (fileUnused) {
+        const storage = getAttachmentStorageService()
+        // F9 design-lock GF9-1/GF9-2 (owner CHANGES-REQUESTED P2-1①/②): delete by the persisted
+        // storage_path (index-free, mirrors the download path's `:15569` storagePath usage above) instead
+        // of the drifting id-based index lookup, and pass query+attachmentId so a resolved delete stamps
+        // `blob_purged_at` for the compensating sweep.
+        await deleteAttachmentBinaryShared({
+          storage,
+          transaction: pool.transaction.bind(pool),
+          storageFileId: attachmentRow.storageFileId,
+          storagePath: attachmentRow.storagePath,
+          query: pool.query.bind(pool),
+          attachmentId,
+        })
+      }
 
       if (updatedRecordRealtimeScope) {
         publishMultitableSheetRealtime({

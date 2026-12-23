@@ -4,6 +4,7 @@ import {
   cleanupOrphanMultitableAttachments,
   sweepMultitableAttachmentBlobPurge,
 } from '../../src/multitable/attachment-orphan-retention'
+import { ATTACHMENT_NOT_LISTED_SQL } from '../../src/multitable/attachment-service'
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -114,6 +115,7 @@ describe('cleanupOrphanMultitableAttachments', () => {
         WHERE record_id IS NULL
           AND deleted_at IS NULL
           AND created_at < now() - make_interval(hours => $1)
+          AND ${ATTACHMENT_NOT_LISTED_SQL}
         ORDER BY created_at ASC
         LIMIT $2`)
     expect(events).toEqual(['storage', 'legacy-update'])
