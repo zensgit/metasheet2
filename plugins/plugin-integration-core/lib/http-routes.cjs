@@ -5095,11 +5095,11 @@ function testConnectionErrorResult(error) {
 }
 
 function resolveTestedStatus(system, result) {
-  if (!result || result.ok !== true) return 'error'
-  // A connection test must not silently enable an intentionally inactive
-  // external system. It only clears a previous error status after success.
+  // A connection test never enables an intentionally inactive external system, whatever its outcome:
+  // `error` is a readable status. The failure itself is still recorded in `lastError`.
   if (system && system.status === 'inactive') return 'inactive'
-  return 'active'
+  // Otherwise it only clears a previous error status after success.
+  return result && result.ok === true ? 'active' : 'error'
 }
 
 function resolveTestError(result) {
@@ -5132,7 +5132,23 @@ async function persistExternalSystemTestResult(externalSystems, req, system, res
   // lands. The loaded system carries the scope it was actually matched under; write exactly there.
   // A registry that does not report a scope (test doubles) keeps the request scope as before.
   if (system.workspaceId !== undefined) update.workspaceId = system.workspaceId ?? null
-  return externalSystems.upsertExternalSystem(update)
+  // Somebody may have disabled (or enabled) the system while the test ran. Their decision stands; the test then
+  // only records its own outcome.
+  try {
+    return await externalSystems.upsertExternalSystem({ ...update, expectedStatus: system.status })
+  } catch (error) {
+    if (!error || error.code !== 'EXTERNAL_SYSTEM_CHANGED_MEANWHILE') throw error
+    const { status: _staleStatus, ...outcome } = update
+    return externalSystems.upsertExternalSystem(outcome)
+  }
+}
+
+// A system somebody disabled is not read, approved config or not. `error` is NOT refused: it only
+// records that the last connection test failed, and the read itself is the better evidence.
+function assertReadSourceSystemEnabled(system) {
+  if (system && system.status === 'inactive') {
+    throw new HttpRouteError(409, 'READ_SOURCE_SYSTEM_INACTIVE', 'external system is disabled')
+  }
 }
 
 // S2-c: map read-source-config store errors to HTTP, keeping the payload values-free — the S1
@@ -9616,6 +9632,7 @@ function requireStockPreparationAudit() {
       if (!system || system.kind !== prepared.plan.requiredKind) {
         throw new HttpRouteError(409, 'READ_SOURCE_READ_KIND_MISMATCH', 'external system kind does not match the approved config')
       }
+      assertReadSourceSystemEnabled(system)
       try {
         const { evidence, data } = await executeConfiguredRead(
           prepared,
@@ -9772,6 +9789,7 @@ function requireStockPreparationAudit() {
           throw mapReadSourceConfigError(error)
         }
         const system = await loadSystem(scopedAdapterInput(req, { id: row.systemId }))
+        assertReadSourceSystemEnabled(system)
         stepConfigsById[step.readSourceConfigId] = { status: 'approved', config: row.config, system }
       }
 
