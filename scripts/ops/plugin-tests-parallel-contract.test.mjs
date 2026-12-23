@@ -56,6 +56,11 @@ const multitableMockedApiStep = {
     + '  tests/integration/multitable-record-form.api.test.ts \\\n'
     + '  --reporter=default\n',
 }
+const dispatchRealDbStep = {
+  name: 'Verify selected stock preparation dispatch in isolated PostgreSQL',
+  run: 'node --test scripts/ops/stock-preparation-dispatch-report.test.mjs\n'
+    + 'node scripts/ops/run-stock-preparation-dispatch-realdb.mjs\n',
+}
 const permissionStep = {
   name: 'Admin write-route inventory and permission preflight',
   run: 'pnpm --filter @metasheet/core-backend exec vitest run \\\n  tests/unit/admin-mounts-write-gate-guard.test.ts \\\n  tests/unit/admin-directory-routes.test.ts \\\n  tests/unit/admin-directory-5xx-values-free.test.ts\n',
@@ -287,6 +292,10 @@ function assertParallelWorkflow(doc) {
       }])
     }
     if (suite === 'multitable-db') {
+      const mainIndex = actual.findIndex(step => step.id === 'multitable-real-db-integration')
+      assert.ok(mainIndex >= 0, 'Preserve the original multitable PostgreSQL step')
+      assert.deepEqual(actual.splice(mainIndex + 1, 1), [dispatchRealDbStep],
+        'Run the isolated dispatch suite and require its report after multitable integration')
       const occurrences = Object.values(doc.jobs).flatMap(job => job.steps ?? [])
         .filter(step => step.name === multitableMockedApiStep.name)
       assert.equal(occurrences.length, 1, 'The multitable mocked API step must appear exactly once across all jobs')
@@ -675,6 +684,27 @@ test('all 129 original steps retain their commands, conditions and required-gate
     }
   }
   assertParallelWorkflow(parseYamlDocument(workflow))
+})
+
+test('the isolated dispatch checks cannot be skipped, duplicated, moved or made advisory', () => {
+  const doc = parseYamlDocument(workflow)
+  assertParallelWorkflow(doc)
+  for (const mutate of [
+    (steps, i) => steps.splice(i, 1),
+    (steps, i) => steps.splice(i, 0, structuredClone(steps[i])),
+    (steps, i) => steps.splice(i - 1, 0, ...steps.splice(i, 1)),
+    (steps, i) => { steps[i].if = false },
+    (steps, i) => { steps[i]['continue-on-error'] = true },
+    (steps, i) => { steps[i].run = 'node --test scripts/ops/stock-preparation-dispatch-report.test.mjs\n' },
+    (steps, i) => { steps[i].run = 'node scripts/ops/run-stock-preparation-dispatch-realdb.mjs\n' },
+  ]) {
+    const candidate = structuredClone(doc)
+    const steps = candidate.jobs['multitable-db'].steps
+    const index = steps.findIndex(step => step.name === dispatchRealDbStep.name)
+    assert.ok(index > 0)
+    mutate(steps, index)
+    assert.throws(() => assertParallelWorkflow(candidate))
+  }
 })
 
 test('multitable mocked API additive step rejects missing, duplicate, changed, incomplete and misplaced wiring', () => {
