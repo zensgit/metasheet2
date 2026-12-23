@@ -294,10 +294,17 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
         runLogger: plugin('run-log.cjs').createRunLogger({ pipelineRegistry }),
       })
       const inert = (names: string[]) => Object.fromEntries(names.map((name) => [name, async () => { throw new Error(`${name} is not part of this suite`) }]))
+      const tokens = new Map<string, unknown>()
+      const storage = {
+        async get(key: string) { return tokens.get(key) ?? null },
+        async set(key: string, value: unknown) { tokens.set(key, value) },
+        async delete(key: string) { tokens.delete(key) },
+        async consume(key: string) { const value = tokens.get(key) ?? null; tokens.delete(key); return value },
+      }
       type Handler = (req: unknown, res: unknown) => Promise<unknown>
       const routes = new Map<string, Handler>()
       plugin('http-routes.cjs').registerIntegrationRoutes({
-        context: { ...context, api: { ...context.api, http: { addRoute(method: string, route: string, handler: Handler) { routes.set(`${method} ${route}`, handler) } } }, config: {} },
+        context: { ...context, storage, api: { ...context.api, http: { addRoute(method: string, route: string, handler: Handler) { routes.set(`${method} ${route}`, handler) } } }, config: {} },
         services: {
           externalSystemRegistry, adapterRegistry, pipelineRegistry, pipelineRunner, deadLetterStore,
           stagingInstaller: inert(['installStaging', 'listStagingDescriptors']),
@@ -308,7 +315,7 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
         },
         logger: { info() {}, warn() {}, error() {} },
       })
-      const send = async (action: 'run' | 'dry-run') => {
+      const send = async (action: 'run' | 'dry-run' | 'external-write/dry-run') => {
         const res = {
           statusCode: 200, body: undefined as any,
           status(code: number) { this.statusCode = code; return this },
@@ -316,12 +323,13 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
         }
         await routes.get(`POST /api/integration/pipelines/:id/${action}`)!({
           user: { id: w.operatorId, tenantId: 'tenant_rs', permissions: ['integration:write'] },
-          params: { id: pipeline.id }, query: {}, body: { tenantId: 'tenant_rs', mode: 'full', operatorId: target.operatorId },
+          params: { id: pipeline.id }, query: {},
+          body: { tenantId: 'tenant_rs', ...(action === 'external-write/dry-run' ? {} : { mode: 'full', operatorId: target.operatorId }) },
         }, res)
         return res
       }
       const targetRows = async () => (await q('SELECT data FROM meta_records WHERE sheet_id = $1', [target.sheetId])).rows.map((row) => (row as { data: Row }).data[target.code]).sort()
-      return { w, runs, send, targetRows }
+      return { w, target, tokens, runs, send, targetRows }
     }
 
     test('without a grant both are refused, the run is closed as failed and nothing is written; with a grant both work', async () => {
@@ -341,6 +349,41 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
       const live = await p.send('run')
       expect({ status: live.statusCode, written: live.body?.data?.metrics?.rowsWritten }).toEqual({ status: 202, written: 2 })
       expect(await p.targetRows()).toEqual(['MAT-1', 'MAT-2'])
+    })
+
+    test('external write: a target column hidden by its definition is neither looked up nor compared', async () => {
+      const p = await pipelineWorld('hiddentarget')
+      const { target, w } = p
+      for (const sheetId of [w.sheetId, target.sheetId]) await grant(sheetId, w.operatorId)
+      await createRecord(id(`t1_${w.n}`), target.sheetId, { [target.code]: 'MAT-1', [target.name]: 'Bolt' })
+      const spare = id(`fspare_${w.n}`)
+      await createField(spare, target.sheetId, 'string', {}, 3)
+      const define = (fieldId: string, hidden: boolean) => q('UPDATE meta_fields SET property = $2::jsonb WHERE id = $1', [fieldId, JSON.stringify(hidden ? { hidden: true } : {})])
+      /** The preview when the source row that matches the stored target row holds this code and name. */
+      const preview = async (code: string, name: string) => {
+        await q('UPDATE meta_records SET data = $2::jsonb WHERE id = $1', [id(`r1_${w.n}`), JSON.stringify({ [w.code]: code, [w.name]: name })])
+        p.tokens.clear()
+        const { statusCode, body } = await p.send('external-write/dry-run')
+        const { add, update, skip } = body?.data?.counts ?? {}
+        return { status: statusCode, code: body?.error?.code, add, update, skip, tokens: p.tokens.size }
+      }
+      const visible = async () => [await preview('MAT-1', 'Bolt'), await preview('MAT-1', 'Other'), await preview('MAT-9', 'Bolt')]
+      const answers = [
+        { status: 200, code: undefined, add: 1, update: 0, skip: 1, tokens: 1 },
+        { status: 200, code: undefined, add: 1, update: 1, skip: 0, tokens: 1 },
+        { status: 200, code: undefined, add: 2, update: 0, skip: 0, tokens: 1 },
+      ]
+      expect(await visible()).toEqual(answers)
+
+      const refused = { status: 403, code: 'FORBIDDEN', add: undefined, update: undefined, skip: undefined, tokens: 0 }
+      for (const column of [target.name, target.code]) {
+        await define(column, true)
+        expect(await visible()).toEqual([refused, refused, refused])
+        await define(column, false)
+      }
+      // A hidden column that the pipeline does not use changes nothing.
+      await define(spare, true)
+      expect(await visible()).toEqual(answers)
     })
   })
 })

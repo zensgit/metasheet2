@@ -4573,11 +4573,17 @@ async function testRunRoutesNameTheRequester() {
 
 // External write from one sheet to another: the real staging source adapter, the real write source and the real C6
 // lifecycle. `grants` lists the sheets each user may read; the pipeline belongs to somebody who may read them all.
+// `hidden`: the columns of the target sheet that their definition hides from everyone.
 function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, contextOptions } = {}) {
   const { createAdapterRegistry } = require('../lib/contracts.cjs')
   const { createMetaSheetStagingSourceAdapterFactory } = require('../lib/adapters/metasheet-staging-source-adapter.cjs')
   const allowed = { user_creator: ['sheet_src', 'sheet_tgt', 'sheet_unrelated'], ...grants }
-  const port = sheetReadPort(({ userId, sheetId }) => ((allowed[userId] || []).includes(sheetId) ? { readableFieldIds: ['c', 'n', 'code', 'name'] } : null))
+  const hidden = []
+  const port = sheetReadPort(({ userId, sheetId }) => {
+    if (!(allowed[userId] || []).includes(sheetId)) return null
+    if (sheetId === 'sheet_src') return { readableFieldIds: ['c', 'n'] }
+    return { readableFieldIds: ['code', 'name', 'other'].filter((field) => !hidden.includes(field)), hiddenFieldIds: [...hidden] }
+  })
   const rows = [
     { id: 'rec_s1', sheetId: 'sheet_src', version: 1, data: { c: 'MAT-1', n: 'Bolt' } },
     { id: 'rec_t1', sheetId: 'sheet_tgt', version: 1, data: { code: 'MAT-0', name: 'Nut' } },
@@ -4623,7 +4629,7 @@ function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, c
     user: WRITE_USER, params: { id: pipeline.id }, body: { tenantId: 'tenant_1', workspaceId: 'workspace_1', ...body },
   })
   return {
-    port, rows, recordCalls, adapterDeps, allowed,
+    port, rows, recordCalls, adapterDeps, allowed, hidden,
     tokens: () => Array.from(storage.map.keys()).filter((key) => key.startsWith('integration:c6-write-dry-run-token:')),
     dryRun: (body) => send('dry-run', body),
     apply: (token) => send('apply', { confirm: { dryRunToken: token } }),
@@ -4655,6 +4661,29 @@ const externalWriteReadCases = {
     assertSheetReadRefused(await world.dryRun(), 'dry run')
     assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
     assert.deepEqual(world.port.calls.map((call) => call.sheetId), ['sheet_tgt'])
+  },
+  async 'a target key or mapped column hidden by its definition: refused before the source read and before a token'() {
+    for (const column of ['code', 'name']) {
+      const world = sheetReadWorld()
+      world.hidden.push(column)
+      assertSheetReadRefused(await world.dryRun(), `dry run, ${column}`)
+      assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
+    }
+  },
+  async 'a hidden target column that the pipeline does not map changes nothing'() {
+    const world = sheetReadWorld()
+    world.hidden.push('other')
+    const dry = await world.dryRun()
+    assertOkResponse(dry, 200)
+    assertOkResponse(await world.apply(dry.body.data.dryRunToken), 200)
+  },
+  async 'a mapped target column hidden after the dry run: the apply is refused, uses up its token and writes no row'() {
+    const world = sheetReadWorld()
+    const token = (await world.dryRun()).body.data.dryRunToken
+    world.hidden.push('name')
+    world.recordCalls.length = 0
+    assertSheetReadRefused(await world.apply(token), 'apply')
+    assert.deepEqual([world.tokens(), world.recordCalls, world.rows.length], [[], [], 2])
   },
   async 'source sheet not readable: refused with no row read and no token'() {
     const world = sheetReadWorld({ grants: { user_write: ['sheet_tgt'] } })

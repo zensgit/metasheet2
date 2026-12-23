@@ -30,6 +30,7 @@ function withReadableTarget(createWriteSource) {
   return (input) => createWriteSource({
     operatorId: OPERATOR_ID,
     targetObject: Object.keys(input.system.config.objects)[0],
+    targetFields: [],
     ...input,
     context: withSheetReadPort(input.context, sheetReadPort({ readableFieldIds: [] })),
   })
