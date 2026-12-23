@@ -119,6 +119,7 @@ vi.mock('../src/multitable/components/MetaTimelineView.vue', () => ({ default: c
 vi.mock('../src/multitable/components/MetaGanttView.vue', () => ({ default: capturingStub('MetaGanttView') }))
 vi.mock('../src/multitable/components/MetaHierarchyView.vue', () => ({ default: capturingStub('MetaHierarchyView') }))
 vi.mock('../src/multitable/components/MetaImportModal.vue', () => ({ default: stubComponent('MetaImportModal') }))
+vi.mock('../src/multitable/components/MetaNotificationBell.vue', () => ({ default: capturingStub('MetaNotificationBell') }))
 vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({ default: stubComponent('MetaBasePicker') }))
 vi.mock('../src/multitable/components/MetaToast.vue', () => ({
   default: defineComponent({
@@ -740,7 +741,7 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
   })
 
   it.each([
-    [503, '服务暂时不可用', '服务暂时不可用'], [404, 'Not found', '未找到记录：rec_clone'],
+    [503, '服务暂时不可用', '服务暂时不可用'], [0, '网络连接不可用', '网络连接不可用'], [404, 'Not found', '未找到记录：rec_clone'],
   ])('the new row cannot be read (%s): the message says why', async (status, message, shown) => {
     await mount('grid', { ...WRITER_CAPS })
     gridMock.duplicateRecord.mockResolvedValue(clone.id)
@@ -748,6 +749,58 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
     await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
     await flushUi()
     expect(showErrorSpy.mock.calls).toEqual([[shown]])
+  })
+
+  it.each(['read', 'refused'])('a record from the notification bell whose read is %s after a move to another sheet is not opened there', async (answer) => {
+    await mount('grid', { ...WRITER_CAPS })
+    let settle!: () => void
+    workbenchMock.client.getRecord.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => (answer === 'read' ? resolve({ record: clone }) : reject(Object.assign(new Error('Not found'), { status: 404 })))
+    }))
+    const open = (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_wb', recordId: clone.id })
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledOnce()
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    await flushUi()
+    settle()
+    await open
+    await flushUi()
+    expect(shownId()).toBeNull()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('a comment draft goes with the record that a move to another sheet closes', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    await select('rec_wb_plm')
+    ;(captured.MetaRecordInspector!['onUpdate:commentDraft'] as (text: string) => void)('draft')
+    await flushUi()
+    expect(workbenchRef.value!.getEmbedHostState().hasUnsavedDrafts).toBe(true)
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    await flushUi()
+    expect(workbenchRef.value!.getEmbedHostState().hasUnsavedDrafts).toBe(false)
+  })
+
+  it('a new record announced after a move to another sheet names the sheet it is on', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.createRecord.mockImplementationOnce(async () => {
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      return clone.id
+    })
+    await (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
+    expect(showSuccessSpy.mock.calls.map(([text]) => text)).toEqual(['「Sheet」：已新增 1 行'])
+  })
+
+  it('a refused delete leaves alone the page asked for meanwhile', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    await select('rec_wb_plm')
+    gridMock.deleteRecord.mockImplementationOnce(async () => {
+      gridMock.loading.value = true
+      gridMock.error.value = 'Changed elsewhere'
+      return false
+    })
+    await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    expect(showErrorSpy).toHaveBeenCalledWith('Changed elsewhere')
+    expect(gridMock.reloadCurrentPage).not.toHaveBeenCalled()
   })
 
   it('a failure after moving to another sheet names the sheet it is about', async () => {
