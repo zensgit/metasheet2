@@ -2472,7 +2472,7 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(showSuccessSpy.mock.calls.map(call => call[0])).toEqual(['已新增 1 行'])
   })
 
-  const pasteThenFinish = async (meanwhile: () => void) => {
+  const pasteThenFinish = async (meanwhile: () => void, answer?: Error) => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mount('grid', withBlock())
     await copyRows(['a'])
@@ -2483,7 +2483,7 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     meanwhile()
     await flushUi()
     gridMock.loadViewData.mockClear()
-    finish({ record: null })
+    finish(answer ? Promise.reject(answer) : { record: null })
     await flushUi()
     return { running }
   }
@@ -2493,7 +2493,15 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     try {
       await (await pasteThenFinish(() => { gridMock.sortFilterDirty.value = true })).running
       expect(gridMock.loadViewData).not.toHaveBeenCalled()
-      expect(said()).toEqual(['已新增 1 行'])
+      expect(said()).toEqual(['已新增 1 行（表中暂未刷新，请先应用筛选/排序更改再核对）'])
+    } finally { gridMock.sortFilterDirty.value = false }
+  })
+
+  it('a row that may have been added is not to be looked for in rows read before it', async () => {
+    try {
+      await (await pasteThenFinish(() => { gridMock.sortFilterDirty.value = true }, refusal(502, '网关错误'))).running
+      expect(gridMock.loadViewData).not.toHaveBeenCalled()
+      expect(showErrorSpy.mock.calls.at(-1)![0]).toMatch(/1 行结果不明.*表中暂未刷新，请先应用筛选\/排序更改再核对/)
     } finally { gridMock.sortFilterDirty.value = false }
   })
 
@@ -2502,6 +2510,8 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     try {
       const { running } = await pasteThenFinish(() => { gridMock.loading.value = true })
       expect(gridMock.loadViewData).not.toHaveBeenCalled()
+      // The result does not wait for that page, however slow it is.
+      expect(said()).toEqual(['已新增 1 行'])
       gridMock.page.value = { ...page, offset: 50 }
       gridMock.loading.value = false
       await running
@@ -2510,8 +2520,13 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
   })
 
   it('a paste that ends on another sheet names the sheet that got the row', async () => {
-    const name = workbenchMock.sheets.value.find((sheet: { id: string }) => sheet.id === 'sheet_wb').name
-    await (await pasteThenFinish(() => { workbenchMock.activeSheetId.value = 'sheet_other' })).running
+    let name = ''
+    await (await pasteThenFinish(() => {
+      name = workbenchMock.sheets.value.find((sheet: { id: string }) => sheet.id === 'sheet_wb').name
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      // Another base: its sheets replace the list.
+      workbenchMock.sheets.value = [{ id: 'sheet_other', name: 'Other' }]
+    })).running
     expect(said()).toEqual([`「${name}」：已新增 1 行`])
   })
 

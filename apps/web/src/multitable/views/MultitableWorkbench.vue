@@ -1067,6 +1067,7 @@ import {
   pasteRowsLimit as fmtPasteRowsLimit,
   rowsPasted as fmtRowsPasted,
   rowsPastedElsewhere as fmtRowsPastedElsewhere,
+  rowsPastedNotShown as fmtRowsPastedNotShown,
   rowsPastePartial as fmtRowsPastePartial,
   deleteRowsConfirm as fmtDeleteRowsConfirm,
   recordNotFound as fmtRecordNotFound,
@@ -4119,6 +4120,8 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
   }
   if (ask && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, clip.parents.size > 0, isZh.value))) return
   rowCopyPending.value = true
+  // Read now: after a move to another base its sheets replace this list.
+  const sheetName = workbench.sheets.value.find(sheet => sheet.id === clip.sheetId)?.name ?? clip.sheetId
   const params = { sheetId: clip.sheetId }
   const failed: string[] = []
   const created: string[] = []
@@ -4163,13 +4166,15 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
     else if (unknown) rowClipboard.value = null
   }
   const report = left.length || unknown ? fmtRowsPastePartial(done, left.length, unknown, reason, isZh.value) : null
-  if (done || unknown) await refreshAfterPaste(operation.isCurrent)
-  if (!isSameUser()) return
   // The user may be on another sheet by now: name the one that received the rows.
-  const elsewhere = clip.sheetId === workbench.activeSheetId.value ? ''
-    : fmtRowsPastedElsewhere(workbench.sheets.value.find(sheet => sheet.id === clip.sheetId)?.name ?? clip.sheetId, isZh.value)
-  if (report) return showError(elsewhere + report)
-  showSuccess(elsewhere + fmtRowsPasted(done, isZh.value))
+  const here = clip.sheetId === workbench.activeSheetId.value
+  const before = here ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)
+  const after = here && (done || unknown) && grid.sortFilterDirty.value ? fmtRowsPastedNotShown(isZh.value) : ''
+  // Said before the refresh, which can wait on a slow page: a user who sees no result may paste again.
+  if (report) showError(before + report + after)
+  else showSuccess(before + fmtRowsPasted(done, isZh.value) + after)
+  if (done || unknown) await refreshAfterPaste(operation.isCurrent)
+  if (report || !isSameUser()) return
   if (created.length === 1 && isCurrent()) await resolveDeepLink(created[0], { isCurrentOpen: isCurrent })
 }
 
