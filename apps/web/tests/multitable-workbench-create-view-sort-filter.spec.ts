@@ -779,8 +779,7 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
   })
 
   // N4: only a save that rewrites the CURRENT view's sort/filter discards the toolbar's staged edits. Otherwise the
-  // save's reload keeps them — and, as every reload does (pre-existing; PR body "Known follow-ups"), flushes them into
-  // the current view. A discard would instead have re-synced the toolbar to All Records' 3 stored rules.
+  // save's reload keeps them staged, unsaved, until 应用. A discard would instead have re-synced the toolbar to All Records' 3 stored rules.
   it('N4: renaming the CURRENT view (no sort/filter in the save) keeps the staged toolbar edit', async () => {
     const env = await mountWorkbench()
     await stageRemoveAllSorts(container!)
@@ -788,6 +787,8 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
 
     expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { name: 'All Records 2' }]])
     expect(gridSortRules(container!)).toEqual([])
+    expect(env.updateView).not.toHaveBeenCalled()
+    await clickSortApply(container!)
     expect(env.updateView.mock.calls).toEqual([['view_grid', { sortInfo: { rules: [] } }]])
   })
 
@@ -804,6 +805,8 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
 
     expect(env.workbenchUpdateView.mock.calls).toEqual([['view_other', { sortInfo: { rules: [{ fieldId: 'fld_title', desc: false }] } }]])
     expect(gridSortRules(container!)).toEqual([])
+    expect(env.updateView).not.toHaveBeenCalled()
+    await clickSortApply(container!)
     expect(env.updateView.mock.calls).toEqual([['view_grid', { sortInfo: { rules: [] } }]])
     expect(env.store.view_other.sortInfo).toEqual({ rules: [{ fieldId: 'fld_title', desc: false }] })
   })

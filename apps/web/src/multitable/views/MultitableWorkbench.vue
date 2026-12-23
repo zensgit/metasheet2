@@ -1067,7 +1067,6 @@ import {
   pasteRowsLimit as fmtPasteRowsLimit,
   rowsPasted as fmtRowsPasted,
   rowsPastedElsewhere as fmtRowsPastedElsewhere,
-  rowsPastedNotShown as fmtRowsPastedNotShown,
   rowsPastePartial as fmtRowsPastePartial,
   deleteRowsConfirm as fmtDeleteRowsConfirm,
   recordNotFound as fmtRecordNotFound,
@@ -4167,12 +4166,10 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
   }
   const report = left.length || unknown ? fmtRowsPastePartial(done, left.length, unknown, reason, isZh.value) : null
   // The user may be on another sheet by now: name the one that received the rows.
-  const here = clip.sheetId === workbench.activeSheetId.value
-  const before = here ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)
-  const after = here && (done || unknown) && grid.sortFilterDirty.value ? fmtRowsPastedNotShown(isZh.value) : ''
+  const before = clip.sheetId === workbench.activeSheetId.value ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)
   // Said before the refresh, which can wait on a slow page: a user who sees no result may paste again.
-  if (report) showError(before + report + after)
-  else showSuccess(before + fmtRowsPasted(done, isZh.value) + after)
+  if (report) showError(before + report)
+  else showSuccess(before + fmtRowsPasted(done, isZh.value))
   if (done || unknown) await refreshAfterPaste(operation.isCurrent)
   if (report || !isSameUser()) return
   if (created.length === 1 && isCurrent()) await resolveDeepLink(created[0], { isCurrentOpen: isCurrent })
@@ -4186,8 +4183,7 @@ async function refreshAfterPaste(isCurrent: () => boolean) {
       const stop = watch(grid.loading, (loading) => { if (!loading) { stop(); resolve() } }, { flush: 'sync' })
     })
   }
-  // A read saves staged sort/filter edits to the view. They wait for the user's 「应用」, which reads the rows as well.
-  if (isCurrent() && !grid.sortFilterDirty.value) await grid.loadViewData(grid.page.value.offset)
+  if (isCurrent()) await grid.loadViewData(grid.page.value.offset)
 }
 
 async function onDeleteMenuRows(recordIds: string[], selected = recordIds.length) {

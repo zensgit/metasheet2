@@ -727,7 +727,7 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
   // #6075 round 3 (S2) corrected this test's claim: the rollback keeps the edit staged for a retry only when the reload
   // after the failed PATCH ALSO fails (as here). When that reload succeeds, its re-sync replaces the edit — see the
   // round-3 "PATCH 403 + GET OK" test, which asserts the failure is surfaced instead.
-  it('a FAILED write whose reload ALSO fails is rolled back: the edit stays staged and the next load retries it', async () => {
+  it('a FAILED write whose reload ALSO fails is rolled back: the edit stays staged and 应用 retries it', async () => {
     const server = makeServer()
     const onFailed = vi.fn()
     const { grid } = mountHarness(server, 'view_all', undefined, onFailed)
@@ -746,10 +746,14 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     expect(grid().sortRules.value).toEqual([]) // the user's edit is still on screen…
     expect(grid().sortFilterDirty.value).toBe(true) // …and staged again
 
-    // The network is back: the next load retries exactly the failed write.
+    // The network is back: a reload keeps the edit staged, and 应用 retries exactly the failed write.
     server.heldUpdateViews.clear()
     server.failingLoads.clear()
     await grid().loadViewData(0)
+    await flush()
+    expect(server.updateView).toHaveBeenCalledTimes(1)
+    expect(grid().sortRules.value).toEqual([])
+    grid().applySortFilter()
     await flush()
     expect(server.updateView).toHaveBeenCalledTimes(2)
     expect(server.updateView.mock.calls[1]).toEqual(['view_all', { sortInfo: { rules: [] } }])
@@ -774,8 +778,8 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     server.landUpdate() // A's PATCH finally lands
     await flush()
     expect(grid().sortFilterDirty.value).toBe(true)
-    // …so B's next load still applies B's staged edit — into B only.
-    await grid().loadViewData(0)
+    // …so 应用 still saves B's staged edit — into B only.
+    grid().applySortFilter()
     await flush()
     expect(server.updateView).toHaveBeenCalledTimes(2)
     expect(server.updateView.mock.calls[1]).toEqual(['view_new', { sortInfo: { rules: [{ fieldId: 'fld_qty', desc: true }] } }])
@@ -805,6 +809,61 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     expect(server.updateView.mock.calls[1]).toEqual(['view_new', { sortInfo: { rules: [{ fieldId: 'fld_qty', desc: false }] } }])
     expect(server.store.view_new.sortInfo).toEqual({ rules: [{ fieldId: 'fld_qty', desc: false }] })
     expect(server.store.view_all).toEqual(viewA())
+  })
+
+  it('a read never saves a staged edit: it stays staged, and only the facet not edited follows the server', async () => {
+    const server = makeServer()
+    const { container, grid } = mountHarness(server)
+    await flush()
+    removeAllSorts(grid())
+    // Someone else changes the view's filter meanwhile.
+    const theirs = { conjunction: 'and', conditions: [{ fieldId: 'fld_key', operator: 'is', value: 'K' }] }
+    server.store.view_all.filterInfo = theirs
+    await grid().loadViewData(0)
+    await flush()
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(server.store.view_all.sortInfo).toEqual(viewA().sortInfo)
+    expect(grid().sortRules.value).toEqual([])
+    expect(grid().filterRules.value).toEqual([{ fieldId: 'fld_key', operator: 'is', value: 'K' }])
+    expect(grid().sortFilterDirty.value).toBe(true)
+    expect(badgeOf(sortTrigger(container))).toBeNull()
+
+    grid().applySortFilter()
+    await flush()
+    // Only the edited facet goes out: the other person's filter is not written back.
+    expect(server.updateView.mock.calls).toEqual([['view_all', { sortInfo: { rules: [] } }]])
+    expect(server.store.view_all.filterInfo).toEqual(theirs)
+    expect(grid().sortFilterDirty.value).toBe(false)
+  })
+
+  it('an edit staged WHILE a page loads is still there, unsaved, when the page arrives', async () => {
+    const server = makeServer()
+    const { grid } = mountHarness(server)
+    await flush()
+    const loading = grid().loadViewData(0)
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'K' })
+    await loading
+    await flush()
+    expect(grid().filterRules.value).toHaveLength(2)
+    expect(grid().sortFilterDirty.value).toBe(true)
+    expect(server.updateView).not.toHaveBeenCalled()
+  })
+
+  it('an edit staged while 应用 is being saved is not part of it, and stays staged', async () => {
+    const server = makeServer()
+    const { grid } = mountHarness(server)
+    await flush()
+    server.heldUpdateViews.add('view_all')
+    removeAllSorts(grid())
+    grid().applySortFilter()
+    await flush()
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'K' })
+    server.landUpdate()
+    await flush()
+    expect(server.updateView.mock.calls).toEqual([['view_all', { sortInfo: { rules: [] } }]])
+    expect(grid().sortRules.value).toEqual([])
+    expect(grid().filterRules.value).toHaveLength(2)
+    expect(grid().sortFilterDirty.value).toBe(true)
   })
 
   it('discardUnappliedSortFilterEdits (视图管理 save / revert): the reload re-syncs from the saved view and PATCHes nothing', async () => {
@@ -1145,7 +1204,7 @@ describe('#6075 round 3: bounded read-after-write, surfaced write failures, disc
     expect(onFailed.mock.calls).toEqual([['view_all']])
   })
 
-  it('S3: restore() after a FAILED dialog save puts the staged edit back — the next load PATCHes it as before', async () => {
+  it('S3: restore() after a FAILED dialog save puts the staged edit back — 应用 PATCHes it as before', async () => {
     const server = makeServer()
     const { container, grid } = mountHarness(server)
     await flush()
@@ -1157,9 +1216,9 @@ describe('#6075 round 3: bounded read-after-write, surfaced write failures, disc
     expect(grid().sortFilterDirty.value).toBe(false)
     restore()
     expect(grid().sortFilterDirty.value).toBe(true)
-    // The toolbar still shows the staged removal, and the next load applies it into A — against A's real baseline.
+    // The toolbar still shows the staged removal, and 应用 saves it into A — against A's real baseline.
     expect(badgeOf(sortTrigger(container))).toBeNull()
-    await grid().loadViewData(0)
+    grid().applySortFilter()
     await flush()
     expect(server.updateView.mock.calls).toEqual([['view_all', { sortInfo: { rules: [] } }]])
     expect(server.store.view_all.sortInfo).toEqual({ rules: [] })
