@@ -35,7 +35,7 @@ const OTHER_SHEET = `sheet_cc_other_${RUN}`
 const CREATOR = `u_cc_creator_${RUN}`
 const ADMIN_ELSEWHERE = `u_cc_admin_${RUN}`
 const ROLE = `role_cc_${RUN}`
-const ENV = ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]
+const ENV = ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]
 const q = (sqlText: string, params?: unknown[]) => poolManager.get().query(sqlText, params)
 
 /** The row's own workspace, whatever hint the client sent. */

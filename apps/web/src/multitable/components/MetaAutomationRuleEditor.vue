@@ -1555,6 +1555,7 @@
               :fields="fields"
               :row-input-on="callConnectionEnabled && stepOutputsEnabled"
               :is-first-read="idx === firstCallConnectionIndex"
+              :scheduled-reads-on="scheduledReadsEnabled"
               @rename-step="onProducerRename(idx, $event)"
               @rename-row-column="onRowColumnRename"
             />
@@ -2354,6 +2355,8 @@ const integrationRunActionEnabled = computed(() => featureFlags.hasFeature('inte
 // for step names / earlier-step numbers, the step-output switch, are on. A loaded action stays listed.
 const callConnectionEnabled = computed(() => featureFlags.hasFeature('integrationAutomationCallConnection'))
 const stepOutputsEnabled = computed(() => featureFlags.hasFeature('automationStepOutputs'))
+// Off: the server refuses to leave such a rule enabled, so it is saved switched off and previewed.
+const scheduledReadsEnabled = computed(() => featureFlags.hasFeature('integrationAutomationCallConnectionSchedule'))
 // R-69 I6d fix round 2 (F2): run_integration_job is its rule's ONLY action (server: validateRunIntegrationJobSoleAction).
 // While the draft carries one, no action is added beside it; a LOADED rule that already has others is shown whole
 // and blocked at save (runIntegrationJobSaveBlockReasons) until they are removed.
@@ -5053,6 +5056,8 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
   if (!stepOutputsEnabled.value && anyStepOutputs) push('callConnection:stepOutputs', 'step_outputs', null)
   if (props.rule?.enabled === true && built.some((entry) => isPlainRecord(entry.config.rowInput))) {
     push('callConnection:preview_only', 'preview_only', null)
+  } else if (props.rule?.enabled === true && !scheduledReadsEnabled.value) {
+    push('callConnection:schedule_off', 'schedule_off', null)
   }
   pushReferenceIssue(reasons, checkCallConnectionDraftReferences(referenceStepsOf(actions)))
   const trigger = checkCallConnectionTrigger(draft.value.triggerType, callConnectionTriggerConfigForCheck())
@@ -6936,8 +6941,10 @@ function buildPayload(): Partial<AutomationRule> {
   ) {
     (payload as Record<string, unknown>).conditions = null
   }
-  // The server switches a new rule on unless told otherwise, and refuses an enabled rule that reads a picked row.
-  if (!props.rule?.id && actions.some(({ config }) => isPlainRecord(config.rowInput))) payload.enabled = false
+  // The server switches a new rule on unless told otherwise, and refuses to enable one that can only be previewed.
+  if (!props.rule?.id && actions.some(({ type, config }) => (
+    type === CALL_CONNECTION_ACTION_TYPE && (!scheduledReadsEnabled.value || isPlainRecord(config.rowInput))
+  ))) payload.enabled = false
   return payload
 }
 

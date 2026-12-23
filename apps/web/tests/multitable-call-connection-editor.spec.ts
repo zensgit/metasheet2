@@ -30,6 +30,7 @@ const listSystems = vi.hoisted(() => vi.fn())
 const flagState = vi.hoisted(() => ({
   integrationAutomationCallConnection: false as boolean,
   automationStepOutputs: false as boolean,
+  integrationAutomationCallConnectionSchedule: true as boolean,
 }))
 
 vi.mock('../src/stores/featureFlags', () => ({

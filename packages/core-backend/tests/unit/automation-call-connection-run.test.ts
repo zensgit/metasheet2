@@ -12,6 +12,7 @@ import { activeStepOutputExecutionCount } from '../../src/multitable/automation-
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
 const CALL_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED'
+const SCHEDULE_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED'
 const OUTPUTS_FLAG = 'AUTOMATION_STEP_OUTPUTS_ENABLED'
 const TENANT = 'tenant_1'
 const CREATOR = 'u_creator'
@@ -62,7 +63,7 @@ const step = (config: Config = stamped(), extra: Partial<CallConnectionRunDeps> 
 }, deps(extra))
 
 beforeEach(() => {
-  for (const key of [CALL_FLAG, OUTPUTS_FLAG, STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]) vi.stubEnv(key, 'true')
+  for (const key of [CALL_FLAG, SCHEDULE_FLAG, OUTPUTS_FLAG, STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]) vi.stubEnv(key, 'true')
   reads = []
   descriptions = 0
   describeAnswer = () => described()
@@ -90,6 +91,7 @@ describe('one step', () => {
 
   const cases: Array<[string, string, () => { config?: Config; extra?: Partial<CallConnectionRunDeps>; input?: Row } | void]> = [
     ['the switch is off', 'skipped(action_disabled)', () => { vi.stubEnv(CALL_FLAG, 'TRUE') }],
+    ['scheduled reads are off', 'skipped(schedule_disabled)', () => { vi.stubEnv(SCHEDULE_FLAG, 'TRUE') }],
     ['the step-output switch is off and the step names its output', 'skipped(action_disabled)', () => { vi.stubEnv(OUTPUTS_FLAG, ''); return { config: stamped({ stepKey: 'list' }) } }],
     ['the stored config lost its stamp', 'not_started(config_invalid)', () => ({ config: stamped({ binding: undefined }) })],
     ['the step sits in a branch', 'not_started(config_invalid)', () => ({ input: { stepPath: '0.branch.a.0' } })],
@@ -110,6 +112,12 @@ describe('one step', () => {
     ['its row source changed', 'skipped(operation_changed)', () => { describeAnswer = () => described({ rowSource: 'raw_containers' }) }],
     ['a reference has no store', 'not_started(input_unresolved)', () => ({ config: stamped({ inputs: { key: '{{steps.a.output.count}}' } }) })],
   ]
+  it('a manual preview reads while scheduled reads are off', async () => {
+    vi.stubEnv(SCHEDULE_FLAG, '')
+    expect(await step(stamped(), {}, { origin: 'steps_preview' })).toMatchObject({ outcome: 'completed', reason: 'ok' })
+    expect(reads).toHaveLength(1)
+  })
+
   it.each(cases)('sends nothing when %s: %s', async (_name, expected, arrange) => {
     const { config, extra, input } = arrange() ?? {}
     const { outcome, reason, counts } = await step(config, extra, input)

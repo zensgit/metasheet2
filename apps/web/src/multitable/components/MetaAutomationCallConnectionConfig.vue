@@ -27,6 +27,7 @@ const props = defineProps<{
   config: Record<string, unknown>
   readOnly: boolean
   stepOutputsOn: boolean
+  scheduledReadsOn: boolean
   /** Names the other steps of the rule have now. */
   takenNames: readonly string[]
   earlierSteps: ReadonlyArray<{ stepKey: string; columns: readonly string[] }>
@@ -383,6 +384,10 @@ onMounted(() => {
         {{ automationLabel('callConnection.stepNameHint', isZh) }}
       </div>
     </template>
+
+    <div v-if="isFirstRead && !readOnly && !scheduledReadsOn && !showRowPreview" class="ms-cc__note" role="status" data-field="callConnectionScheduleOff">
+      {{ automationLabel('callConnection.scheduleOff', isZh) }}
+    </div>
 
     <section v-if="showRowSection" class="ms-cc__rows" data-field="callConnectionRowInput">
       <div class="ms-cc__label">{{ automationLabel('callConnection.rowSection', isZh) }}</div>

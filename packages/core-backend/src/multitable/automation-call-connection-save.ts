@@ -16,10 +16,12 @@ import {
   deriveCallConnectionPlan,
   isAutomationStepOutputsEnabled,
   isCallConnectionActionEnabled,
+  isCallConnectionScheduleEnabled,
   parseCallConnectionRequest,
   parsePersistedCallConnectionConfig,
   rowReferenceColumn,
   ruleCarriesCallConnection,
+  ruleTakesPickedRow,
   ruleCarriesTransformRecords,
   stampCallConnectionConfig,
   topLevelSteps,
@@ -38,6 +40,7 @@ import { isRunValueStoreError, type RunValueStoreErrorCode } from './automation-
 export type CallConnectionRefusalCode =
   | 'VALIDATION_ERROR'
   | 'CALL_CONNECTION_DISABLED'
+  | 'CALL_CONNECTION_SCHEDULE_DISABLED'
   | 'STEP_OUTPUTS_DISABLED'
   | 'CALL_CONNECTION_OPERATION_UNAVAILABLE'
   | 'CALL_CONNECTION_USER_UNAUTHORIZED'
@@ -46,7 +49,7 @@ export type CallConnectionRefusalCode =
 export type CallConnectionRefusal = Readonly<{ code: CallConnectionRefusalCode; message: string }>
 
 /** A switch that is off is a 403; every other refusal of a save is a 400. */
-export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'STEP_OUTPUTS_DISABLED'])
+export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED'])
 
 export interface CallConnectionReadDeps {
   readAuthority(principal: CallConnectionBinding): Promise<IntegrationRunPrincipalResolution>
@@ -77,6 +80,17 @@ export const ROW_INPUT_PREVIEW_ONLY: CallConnectionRefusal = Object.freeze({
   code: 'ROW_INPUT_PREVIEW_ONLY',
   message: 'a rule that reads from a picked row can only be previewed; save it switched off',
 })
+
+const SCHEDULE_DISABLED: CallConnectionRefusal = Object.freeze({
+  code: 'CALL_CONNECTION_SCHEDULE_DISABLED',
+  message: "scheduled reads are disabled on this deployment (INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED is not 'true'); a rule that reads a connection can only be saved switched off and previewed",
+})
+
+/** May a rule of this shape run without a person asking? Null: yes, or it reads no connection. */
+export function unattendedRunRefusal(shape: CallConnectionRuleShape): CallConnectionRefusal | null {
+  if (ruleTakesPickedRow(shape)) return ROW_INPUT_PREVIEW_ONLY
+  return ruleCarriesCallConnection(shape) && !isCallConnectionScheduleEnabled() ? SCHEDULE_DISABLED : null
+}
 
 const RULE_SHEET_MESSAGES: Readonly<Record<Exclude<RunIntegrationJobRuleSheetVerdict, { ok: true }>['refusal'], string>> = Object.freeze({
   switch_off: "call_connection rules need the project-sheet registry (MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED is not 'true'); the rule was not saved",

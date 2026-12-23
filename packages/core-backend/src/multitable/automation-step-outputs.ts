@@ -478,6 +478,7 @@ export type StepOutputOutcome = (typeof STEP_OUTPUT_OUTCOMES)[number]
 export const STEP_OUTPUT_REASON_OUTCOME = Object.freeze({
   ok: 'completed',
   action_disabled: 'skipped',
+  schedule_disabled: 'skipped',
   rule_sheet_unregistered: 'skipped',
   principal_unauthorized: 'skipped',
   operation_not_found: 'skipped',
