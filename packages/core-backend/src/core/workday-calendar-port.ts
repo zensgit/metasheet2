@@ -12,6 +12,8 @@
  * See docs/development/t3-2-business-calendar-sla-design-lock-20260703.md.
  */
 
+import { zonedWallClockToUtcMs } from '../multitable/automation-timezone'
+
 /**
  * A recurring intra-day non-counting window (Q6, v1: recurring windows / day masks,
  * NOT absolute date ranges). Minutes-of-day `[startMinuteOfDay, endMinuteOfDay)` in the
@@ -203,10 +205,11 @@ function countingSegments(
  * Walk forward from `start`, counting ONLY minutes that fall on a working day AND outside every
  * non-counting window (in the calendar's timezone), until `durationMinutes` have been consumed.
  *
- * Pure and DB-free. Real-millisecond arithmetic is used within a day and to hop to the next local
- * midnight; on a DST-transition day this can be off by the transition amount (accepted v1 imprecision,
- * documented). Caps the search at `capDays` days (Q10): if the budget is not consumed inside the
- * horizon the result is clamped to the horizon end and `clamped` is true.
+ * Pure and DB-free. A day has the real minutes up to the next local midnight, so 23 or 25 hours on a
+ * day the clocks change. Non-counting windows are still laid out as on a 24-hour day, so with them the
+ * minutes counted on such a day can be off by the change; no provider passes any yet. Caps the search at
+ * `capDays` days (Q10): if the budget is not consumed inside the horizon the result is clamped to the
+ * horizon end and `clamped` is true.
  */
 export function computeWorkdayDeadline(
   start: Date,
@@ -222,8 +225,12 @@ export function computeWorkdayDeadline(
 
   for (let day = 0; day <= capDays; day++) {
     const { dayIso, minuteOfDay } = tzParts(new Date(cursorMs), tz)
+    const [year, month, dayOfMonth] = dayIso.split('-').map(Number)
+    const nextMidnightMs = zonedWallClockToUtcMs({ year, month, day: dayOfMonth + 1, hour: 0, minute: 0 }, tz)
+    // Rounded up: a start with seconds keeps them, as it does on every other day.
+    const minutesLeft = Math.ceil((nextMidnightMs - cursorMs) / MS_PER_MINUTE)
     if (calendar.isWorkingDay(dayIso)) {
-      const segments = countingSegments(dayIso, minuteOfDay, MINUTES_PER_DAY, calendar.nonCountingWindows)
+      const segments = countingSegments(dayIso, minuteOfDay, minuteOfDay + minutesLeft, calendar.nonCountingWindows)
       for (const [a, b] of segments) {
         const segMinutes = b - a
         if (remaining <= segMinutes) {
@@ -236,8 +243,8 @@ export function computeWorkdayDeadline(
         remaining -= segMinutes
       }
     }
-    // Hop to the next local midnight (minutes left in this tz-day).
-    cursorMs += (MINUTES_PER_DAY - minuteOfDay) * MS_PER_MINUTE
+    // Hop to the next local midnight.
+    cursorMs += minutesLeft * MS_PER_MINUTE
   }
   // Horizon exhausted without consuming the budget → clamp + flag (caller logs).
   return { dueAt: new Date(cursorMs), clamped: true }

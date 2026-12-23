@@ -407,6 +407,28 @@ describeIfDatabase('Approval T3-2 business-calendar SLA — real DB', () => {
     expect(Math.abs(new Date(foreignRow!.sla_due_at as string).getTime() - foreignNaive)).toBeLessThan(2_000)
   })
 
+  it('clock change: both activation paths store a due instant that begins Monday at its own midnight', async () => {
+    // Friday 2027-03-12 17:00 in New York + 10 h, weekend off, clocks forward on the Sunday:
+    // 7 h on Friday and 3 h on Monday end at 03:00 local time, 07:00Z.
+    registerWorkdayCalendarProvider({ resolve: async () => weekendCalendar('America/New_York') })
+    const metrics = new ApprovalMetricsService(rawQuery)
+    const at = new Date('2027-03-12T22:00:00Z')
+    const calendarSla = { afterMinutes: 600, orgId: 'default' }
+    const startId = `t32-clock-start-${Date.now()}`
+    const nodeId = `t32-clock-node-${Date.now()}`
+    await seedInstance(startId, 'approval_1')
+    await seedInstance(nodeId, 'approval_2')
+    await metrics.recordInstanceStart({ instanceId: startId, templateId: null, startedAt: at, initialNodeKey: 'approval_1', timeoutEffect: 'remind', calendarSla })
+    await metrics.recordInstanceStart({ instanceId: nodeId, templateId: null, startedAt: at, initialNodeKey: null })
+    await metrics.recordNodeActivation({ instanceId: nodeId, nodeKey: 'approval_2', activatedAt: at, timeoutEffect: 'remind', calendarSla })
+    for (const id of [startId, nodeId]) {
+      const row = await fetchMetrics(id)
+      expect(row?.sla_timezone).toBe('America/New_York')
+      expect(new Date(row!.sla_due_at as string).toISOString()).toBe('2027-03-15T07:00:00.000Z')
+      expect(new Date(row!.current_node_deadline_at as string).toISOString()).toBe('2027-03-15T07:00:00.000Z')
+    }
+  })
+
   it('breach scan (§6): a past sla_due_at row is marked breached through the real checkSlaBreaches UPDATE', async () => {
     // Real-DB proof of the calendar branch (not just the mock unit test): a calendar row whose
     // business-time sla_due_at is in the past — and NO sla_hours (so the legacy branch cannot match it) —
