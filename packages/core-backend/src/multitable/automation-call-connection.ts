@@ -46,6 +46,7 @@ const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
 const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
 const CONFIG_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
 /** Any identifier the stores accept: a workspace or tenant id may hold spaces or non-ASCII letters. */
+// eslint-disable-next-line no-control-regex -- control characters are what this refuses
 const ID = /^(?!\s)[^\u0000-\u001f\u007f]{1,255}(?<!\s)$/
 const MAX_PAGE_INDEX = 10
 /** Both spellings an existing action would silently render as blank: a template, and a bare path expression. */
