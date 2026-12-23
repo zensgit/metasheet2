@@ -298,3 +298,24 @@ node --test scripts/ops/plugin-tests-parallel-contract.test.mjs scripts/ops/phas
 - GitHub 复核时 #6314 仍为 `38ad927f2`，90 成功、1 跳过，与主线冲突，待独立批准。其余四个 Draft 仍指向原父，成功数依次为 32、20、24、28，各有 2 个取消。此处只记录远端已有结果。本地组合未推送，无对应远端 CI。
 - Phase 5 最新三次自然运行仍为 50950147905、50949901643、50950793993，采集器 `786ad0f14`，均失败。维持 80% 门槛、无请求和缺样阻断。没有从采集器版本推断实际后端或历史根因。独立诊断线未并入。
 - 全部测试仅用合成数据。未做指定设备上的同一归档双场景演练、staging、部署或外部业务读写。
+
+## 本地托管复验与备料 CI 覆盖（2026-12-22 美东）
+
+### 恢复任务的完整复验
+
+在固定的 #6370 本地候选 `284c6ae4e`（树 `05520033478c4e96d8831a0b2d514ac536364c56`）上，从 Git 原始内容安装冻结依赖。使用 Node 20.20.2、Vitest 1.6.1、PostgreSQL 15 和 548 项测试迁移。新建独占 ext4 测试卷，临时目录位于该卷的根挂载点。进程实测设备仅有一个挂载点，原有挂载检查按原逻辑执行。
+
+跨环境试跑越过了原先的挂载拒绝，随后出现 `archive_process_worker_failed`。把数据库和运行器放在同一无外网容器内，使用非特权用户、同一专用测试卷和原有超时。整份 `multitable-recovery-archive-restore-jobs-realdb.test.ts` 在单次执行中 52/52 通过，零跳过、零重试，耗时 487.35 秒。提交前中断 146224 毫秒、提交后中断 133073 毫秒、本地托管及独立进程重开 129734 毫秒。未单独确定跨环境子进程失败的底层原因。该结果覆盖上节 51/52 的本地缺口，仅属于 Linux 集成测试。
+
+### 备料数据库持续检查
+
+- 旧版在未配置专用库时实际收集 89 项，全部跳过。把这份真实报告交给通用校验器，得到 `ASSERTION_SKIPPED`。五项专用校验也拒绝了报告。旧工作流在新增步骤契约下先失败。
+- `ca5faa834` 只改动工作流和运行、校验脚本。基础层文件树为 `bd162de3db552126726689bd38c96079c28fef22`，叠加四层后的树为 `95af746f401e3edd9f51675b2e8fb67deea225d4`。两层的十套 Node 契约各 198/198，包含工作流位置和命令变异、报告遗漏、重复、错套件及参数空格反例。
+- 在已安装 PostgreSQL 14 的非特权 Linux 测试环境中，先运行 `node --test scripts/ops/stock-preparation-dispatch-report.test.mjs`，再运行 `node scripts/ops/run-stock-preparation-dispatch-realdb.mjs`。实际整文件 89/89，零跳过，五项具名锁测试均通过。迁移中发送一次 SIGTERM 和测试中发送一次 SIGINT，均观察到非零退出、原数据库进程停止和本次临时目录消失。未模拟强制断电或无法捕获的信号。
+- 末端组合 `pnpm validate:all` 和 `pnpm openapi:guard` 通过。上述记录均为本地测试，远端 CI 须按实际推送的提交另记。
+
+### Phase 5 自然观察
+
+UTC 2026-12-23 02 时段的三个 `schedule` 均在 `035cf50fa` 第一次运行失败。逐份读取 [回归校验](https://github.com/zensgit/metasheet2/actions/runs/51224139408)、[夜间校验](https://github.com/zensgit/metasheet2/actions/runs/51223872348)、[夜间采集](https://github.com/zensgit/metasheet2/actions/runs/51224809833) 的 `phase5.json`，每份均为 4 项通过、7 项 NA。
+
+三份工件的 `counters.cache_counter_evidence` 均显示两个通用命中和未命中计数器只有声明，三个 RBAC 计数器均为零。缓存分母为零，来源为 `none`，维持 80% 门槛并拒绝无样本。插件重载、快照创建和快照恢复的 p95、p99 缺样。工件不能绑定实际后端实例和两个采样点，不能据此区分缓存旁路、空实现、无请求或后端不一致。未预热、注入流量、修改调度或使用历史回执替代真实验收。
