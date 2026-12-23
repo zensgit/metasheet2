@@ -17824,9 +17824,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageViews) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
-      const { userId } = await resolveRequestAccess(req)
+      // #2068 re-save guard: the writer's allowed-field set, as it was when the request was accepted. A field that
+      // becomes visible while the save waits below must not turn a redacted (value-less) condition into an erased one.
+      const allowedFieldIds = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, (await resolveRequestAccess(req)).userId, capabilities)
 
-      const { view, allowedFieldIds } = await pool.transaction(async ({ query }) => {
+      const view = await pool.transaction(async ({ query }) => {
         // D-H1: view patch is a config/view source writer. Fence-before-check on the view's sheet,
         // then UPDATE. Flag-off ⇒ no-op / byte-identical.
         await fenceWriterEntry(query, sheetId)
@@ -17840,10 +17842,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const row: any = locked.rows[0]
         if (!row || String(row.sheet_id) !== sheetId) throw new NotFoundError(`View not found: ${viewId}`)
         const beforeView = viewConfigSnapshotFromRow(row)
-        // #2068 re-save guard: compute the writer's allowed-field set up front, then merge the incoming
-        // filterInfo against the current DB filter so a redacted denied condition (echoed back with NO `value`)
-        // preserves the persisted literal instead of erasing it; reject 400 on a structural mismatch.
-        const allowedFieldIds = await loadAllowedFieldIds(query, sheetId, userId, capabilities)
+        // #2068: merge the incoming filterInfo against the current DB filter so a redacted denied condition (echoed
+        // back with NO `value`) preserves the persisted literal instead of erasing it; reject 400 on a structural mismatch.
         const nextName = parsed.data.name ?? String(row.name)
         const nextType = parsed.data.type ?? String(row.type ?? 'grid')
         let nextFilter: Record<string, unknown> = normalizeJson(row.filter_info)
@@ -17926,7 +17926,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             actorId: getRequestActorId(req),
           })
         }
-        return { view, allowedFieldIds }
+        return view
       })
 
       // Dropped, not set: two saves can get here in the opposite order of their commits.
