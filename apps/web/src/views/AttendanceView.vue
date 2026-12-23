@@ -191,6 +191,8 @@
         :hero-clock-time="heroClockTime"
         :hero-clock-date="heroClockDate"
         :hero-clock-timezone="heroClockTimezone"
+        :hero-local-time="heroLocalTime"
+        :hero-other-zones="heroOtherZones"
         :punching="punching"
         :refreshing-after-punch="refreshingAfterPunch"
         :hero-timeline="heroTodayTimeline"
@@ -895,6 +897,7 @@
               <span>{{ tr('Recent requests', '最近申请') }}</span>
               <button class="attendance__btn" :disabled="loading" @click="reloadRequestsWithStatus">{{ tr('Reload', '重载') }}</button>
             </div>
+            <small v-if="requests.length > 0 && overviewCompanyZoneHint" class="attendance__field-hint" data-attendance-requests-zone-hint>{{ overviewCompanyZoneHint }}</small>
             <div v-if="requests.length === 0" class="attendance__empty">{{ tr('No requests.', '暂无申请。') }}</div>
             <ul v-else class="attendance__request-list">
               <li
@@ -929,6 +932,8 @@
                   <span data-attendance-request-in>{{ tr('In', '入') }}: {{ formatRequestInstant(item.requested_in_at) }}</span>
                   <span data-attendance-request-out>{{ tr('Out', '出') }}: {{ formatRequestInstant(item.requested_out_at) }}</span>
                 </div>
+                <div v-if="requestZoneSecondaryLine(item)" class="attendance__request-meta" data-attendance-request-zone>{{ requestZoneSecondaryLine(item) }}</div>
+                <AttendanceOtherZonesLine class="attendance__request-other-zones" :items="requestOtherZones.get(item.id) ?? null" :is-zh="isZh" />
                 <div
                   v-if="attendanceRequestDecisionTimes(item).length"
                   class="attendance__request-meta"
@@ -4461,6 +4466,11 @@
                 :counts="defaultRulePreflightNotice"
                 @recheck="recheckDefaultRulePreflight"
                 @dismiss="dismissDefaultRulePreflight"
+              />
+              <AttendanceDisplayTimezonesPanel
+                :tr="tr"
+                :active="shouldShowAdminSection(ATTENDANCE_ADMIN_SECTION_IDS.defaultRule)"
+                :company-timezone="ruleSavedState?.source === 'stored' ? ruleSavedState.timezone : null"
               />
             </div>
 
@@ -10621,7 +10631,9 @@ import AttendanceSetupTemplatePrefillDialog from './attendance/AttendanceSetupTe
 // an ops env gate. Pure modules + one display component; no behaviour change (see the module headers).
 import AttendanceScheduledFeatureStatus from './attendance/AttendanceScheduledFeatureStatus.vue'
 import AttendanceTimezonePolicyPanel from './attendance/AttendanceTimezonePolicyPanel.vue'
+import AttendanceOtherZonesLine from './attendance/AttendanceOtherZonesLine.vue'
 import AttendanceDefaultRulePreflightNotice from './attendance/AttendanceDefaultRulePreflightNotice.vue'
+import AttendanceDisplayTimezonesPanel from './attendance/AttendanceDisplayTimezonesPanel.vue'
 import { useAttendanceDefaultRulePreflight } from './attendance/useAttendanceDefaultRulePreflight'
 import { attendanceTimezoneErrorMessage } from './attendance/attendanceTimezoneError'
 import {
@@ -10950,6 +10962,18 @@ import {
 import { formatRecordWorkMinutes, presentRecordInstantClock, presentRecordReportCell } from './attendance/recordReportPresentation'
 import { createAttendanceServerClock, ATTENDANCE_CLOCK_RESAMPLE_MS } from './attendance/attendanceServerClock'
 import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './attendance/attendanceCurrentTimeContext'
+import {
+  companyZoneFromCurrentContext,
+  companyZoneCountHint,
+  companyZonePageHint,
+  companyZoneStatusHint,
+  deviceLocalLine,
+  displayTimezonesFromRulesMe,
+  otherZoneItems,
+  type AttendanceOtherZoneItem,
+  readDeviceTimezone,
+  zoneSecondaryRangeLine,
+} from './attendance/attendanceCompanyZoneDisplay'
 import {
   attendanceDayTimezoneLabel,
   attendanceShiftVsDayTimezoneLabel,
@@ -11305,6 +11329,7 @@ interface MissedPunchReminderCandidate {
 
 interface AttendanceRequest {
   id: string
+  org_id?: string | null
   work_date: string
   request_type: string
   requested_in_at: string | null
@@ -12988,11 +13013,11 @@ const overviewTimezoneLabel = computed(() => {
         ? heroClockLoadingText.value
         : tr('Rule timezone unavailable', '规则时区不可用')
 })
-const overviewRefreshTimezoneContextHint = computed(() =>
-  `${tr('Overview timezone context', '总览时区上下文')}: ${overviewTimezoneLabel.value}`
+const overviewRefreshTimezoneContextHint = computed(() => overviewCompanyZoneStatusHint.value
+  ?? `${tr('Overview timezone context', '总览时区上下文')}: ${overviewTimezoneLabel.value}`
 )
-const calendarTimezoneContextHint = computed(() =>
-  `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
+const calendarTimezoneContextHint = computed(() => overviewCompanyZoneCountHint.value
+  ?? `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 const requestTimezoneFieldLabel = computed(() => {
   const target = requestTimezone.target.value
@@ -13001,12 +13026,20 @@ const requestTimezoneFieldLabel = computed(() => {
 const requestTimezoneContextHint = computed(() =>
   `${tr('Request timezone context', '申请时区上下文')}: ${requestTimezoneFieldLabel.value || tr('Awaiting attendance timezone confirmation', '等待确认考勤时区')}`
 )
-const summaryTimezoneContextHint = computed(() =>
-  `${tr('Summary timezone context', '汇总时区上下文')}: ${overviewTimezoneLabel.value}`
+const summaryTimezoneContextHint = computed(() => overviewCompanyZoneCountHint.value
+  ?? `${tr('Summary timezone context', '汇总时区上下文')}: ${overviewTimezoneLabel.value}`
 )
-const anomaliesTimezoneContextHint = computed(() =>
-  `${tr('Anomalies timezone context', '异常时区上下文')}: ${overviewTimezoneLabel.value}`
+const anomaliesTimezoneContextHint = computed(() => overviewCompanyZoneCountHint.value
+  ?? `${tr('Anomalies timezone context', '异常时区上下文')}: ${overviewTimezoneLabel.value}`
 )
+// Status banners append a clause (「时间按公司时区 +08:00 · 北京」), never the list hint
+// 「以下时间为公司时区 …」, which reads wrong glued onto a sentence such as 「异常已加载（…）。」.
+const overviewCompanyZoneStatusHint = computed(() => {
+  const zone = overviewNamedCompanyTimezone.value
+  return zone ? companyZoneStatusHint(zone, heroClockNow.value ?? new Date(), isZh.value) : null
+})
+const anomaliesStatusContext = computed(() => overviewCompanyZoneStatusHint.value ?? anomaliesTimezoneContextHint.value)
+const calendarStatusContext = computed(() => overviewCompanyZoneStatusHint.value ?? calendarTimezoneContextHint.value)
 function anomalyFilterLabel(filter: AttendanceAnomalyFilter = anomalyFilter.value): string {
   return filter === 'owed_punch'
     ? tr('Owed punch only', '仅欠卡')
@@ -18264,7 +18297,10 @@ function selfServiceRequestSubtitle(item: AttendanceRequest): string {
     item.requested_in_at ? `${tr('In', '入')}: ${formatRequestInstant(item.requested_in_at)}` : '',
     item.requested_out_at ? `${tr('Out', '出')}: ${formatRequestInstant(item.requested_out_at)}` : '',
   ].filter(Boolean)
-  if (pieces.length > 0) return pieces.join(' · ')
+  // Owner ruling 2026-12-17: the compact card states a differing request zone, like the full list.
+  // It is one long joined string, so it does not repeat the organization's other display zones.
+  const zoneLine = requestZoneSecondaryLine(item)
+  if (pieces.length > 0) return [...pieces, ...(zoneLine ? [zoneLine] : [])].join(' · ')
   return tr('No explicit time range', '没有显式时间段')
 }
 
@@ -18303,11 +18339,24 @@ function requestDecisionTimeLabel(kind: AttendanceRequestDecisionKind): string {
 // differ only by the offset. Same zone choice as formatDateTime: the attendance zone on the
 // overview/report surfaces, else the browser zone; no attendance zone there means no time, as
 // formatDateTime does.
+// Owner ruling 2026-12-17: on the overview the company zone (the org's default-rule zone) comes
+// first, so an old request is never re-rendered in a zone the employee later moved to.
 function formatRequestInstant(value: string | null | undefined): string {
   if (!value) return '--'
   if (!showOverview.value && !showReports.value) return formatAttendanceDecisionInstant(value, locale.value) ?? '--'
-  const zone = resolvedAttendanceTimezone.value
+  const zone = overviewCompanyTimezone.value ?? resolvedAttendanceTimezone.value
   return zone ? formatAttendanceDecisionInstant(value, locale.value, zone) ?? '--' : '--'
+}
+
+// A request saved in another attendance zone (`metadata.timezoneContextV1.timezone`) states it on a
+// labeled secondary line; hidden when that zone has the company offset at the requested times.
+function requestZoneSecondaryLine(item: AttendanceRequest): string | null {
+  const company = overviewCompanyTimezone.value
+  const context = item.metadata?.timezoneContextV1
+  const zone = context && typeof context === 'object' && !Array.isArray(context)
+    ? (context as Record<string, unknown>).timezone : null
+  if (!company || typeof zone !== 'string') return null
+  return zoneSecondaryRangeLine(item.requested_in_at, item.requested_out_at, locale.value, zone, company, isZh.value)
 }
 
 function requestDecisionCommentLabel(item: AttendanceRequest): string {
@@ -18983,12 +19032,12 @@ async function openResultEditModal(item: AttendanceAnomaly): Promise<void> {
     const message = attendanceResultEditAdminCapability.value === 'forbidden'
       ? tr('Admin permission required.', '需要管理员权限。')
       : tr('Unable to verify admin permission.', '无法确认管理员权限。')
-    setStatus(appendStatusContext(message, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(message, anomaliesStatusContext.value), 'error')
     return
   }
   const disabledReason = attendanceResultEditDisabledReason(item)
   if (disabledReason) {
-    setStatus(appendStatusContext(disabledReason, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(disabledReason, anomaliesStatusContext.value), 'error')
     return
   }
   attendanceResultEditModal.open = true
@@ -19076,7 +19125,7 @@ async function submitResultEditModal(): Promise<void> {
     const statusLine = result.id
       ? tr(`Result edit ${result.id}: ${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}.`, `结果更正 ${result.id}：${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}。`)
       : tr(`Result edit applied: ${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}.`, `结果更正已应用：${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}。`)
-    setStatus(appendStatusContext(`${statusLine} ${notifyLine}`, anomaliesTimezoneContextHint.value))
+    setStatus(appendStatusContext(`${statusLine} ${notifyLine}`, anomaliesStatusContext.value))
     await Promise.all([loadAnomalies(), loadRecords(), loadSummary()])
     if (showAdmin.value && adminActiveSectionId.value === ATTENDANCE_ADMIN_SECTION_IDS.notificationDeliveries) {
       void loadAttendanceNotificationDeliveries()
@@ -19161,7 +19210,7 @@ async function probeBatchAnomalyCapability(): Promise<void> {
     const message = attendanceResultEditAdminCapability.value === 'forbidden'
       ? tr('Admin permission required.', '需要管理员权限。')
       : tr('Unable to verify admin permission.', '无法确认管理员权限。')
-    setStatus(appendStatusContext(message, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(message, anomaliesStatusContext.value), 'error')
   }
 }
 
@@ -19171,16 +19220,16 @@ async function openBatchAnomalyModal(): Promise<void> {
     const message = attendanceResultEditAdminCapability.value === 'forbidden'
       ? tr('Admin permission required.', '需要管理员权限。')
       : tr('Unable to verify admin permission.', '无法确认管理员权限。')
-    setStatus(appendStatusContext(message, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(message, anomaliesStatusContext.value), 'error')
     return
   }
   const rows = anomalies.value.filter(item => batchAnomalySelectedRecordIds.has(item.recordId) && isBatchAnomalyRowSelectable(item))
   if (rows.length === 0) {
-    setStatus(appendStatusContext(tr('Select at least one eligible anomaly row.', '请至少选择一行可更正的异常。'), anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(tr('Select at least one eligible anomaly row.', '请至少选择一行可更正的异常。'), anomaliesStatusContext.value), 'error')
     return
   }
   if (!canRunBatchAnomalyResolution(rows.length)) {
-    setStatus(appendStatusContext(tr(`Select at most ${BATCH_ANOMALY_MAX_ROWS} rows.`, `最多选择 ${BATCH_ANOMALY_MAX_ROWS} 行。`), anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(tr(`Select at most ${BATCH_ANOMALY_MAX_ROWS} rows.`, `最多选择 ${BATCH_ANOMALY_MAX_ROWS} 行。`), anomaliesStatusContext.value), 'error')
     return
   }
   batchAnomalyModal.open = true
@@ -19273,7 +19322,7 @@ async function submitBatchAnomalyModal(): Promise<void> {
     const okCount = values.filter(r => r.state === 'ok').length
     const errCount = values.filter(r => r.state === 'error').length
     const line = tr(`Batch resolve: ${okCount} applied, ${errCount} failed.`, `批量处理：${okCount} 成功，${errCount} 失败。`)
-    setStatus(appendStatusContext(line, anomaliesTimezoneContextHint.value), errCount > 0 ? 'error' : undefined)
+    setStatus(appendStatusContext(line, anomaliesStatusContext.value), errCount > 0 ? 'error' : undefined)
     // loadRecords/loadSummary do NOT clear batch state; the anomaly list refreshes on close.
     await Promise.all([loadRecords(), loadSummary()])
   } finally {
@@ -24168,14 +24217,14 @@ async function setAnomalyFilter(filter: AttendanceAnomalyFilter): Promise<void> 
           `Anomalies loaded (${anomalyFilterLabel(filter)}: ${anomalies.value.length}).`,
           `异常已加载（${anomalyFilterLabel(filter)}：${anomalies.value.length} 条）。`,
         ),
-        anomaliesTimezoneContextHint.value,
+        anomaliesStatusContext.value,
       ),
     )
   } catch (error: any) {
     setStatusFromErrorWithContext(
       error,
       tr('Failed to load anomalies', '加载异常失败'),
-      anomaliesTimezoneContextHint.value,
+      anomaliesStatusContext.value,
       'refresh',
     )
   }
@@ -24397,14 +24446,14 @@ async function reloadAnomaliesWithStatus() {
           `Anomalies loaded (${anomalyFilterLabel()}: ${anomalies.value.length}).`,
           `异常已加载（${anomalyFilterLabel()}：${anomalies.value.length} 条）。`,
         ),
-        anomaliesTimezoneContextHint.value,
+        anomaliesStatusContext.value,
       ),
     )
   } catch (error: any) {
     setStatusFromErrorWithContext(
       error,
       tr('Failed to load anomalies', '加载异常失败'),
-      anomaliesTimezoneContextHint.value,
+      anomaliesStatusContext.value,
       'refresh',
     )
   }
@@ -24469,7 +24518,7 @@ async function shiftMonth(delta: number) {
   setStatus(
     appendStatusContext(
       tr(`Calendar updated: ${calendarLabel.value}.`, `日历已切换：${calendarLabel.value}。`),
-      calendarTimezoneContextHint.value,
+      calendarStatusContext.value,
     ),
   )
 }
@@ -26796,6 +26845,8 @@ interface AttendanceSelfRulesData {
   resolvedForDate?: string
   resolvedAt?: string
   attendanceTimeContext?: unknown
+  /** The organization's additional display zones; absent when none are set. Never a rule input. */
+  displayTimezones?: unknown
   assignment?: {
     attendanceGroups?: AttendanceSelfRulesGroupSummary[]
     scheduleGroups?: AttendanceSelfRulesGroupSummary[]
@@ -26841,6 +26892,61 @@ const annualBalanceSubjectLabel = computed(() => formatAnnualBalanceSubject(
 
 const selfRulesSnapshot = ref<AttendanceSelfRulesData | null>(null)
 const currentTimeContext = computed(() => parseAttendanceCurrentTimeContext(selfRulesSnapshot.value?.attendanceTimeContext))
+// Company-zone display (owner ruling 2026-12-17): on the overview the company zone is the viewer's
+// rules/me zone when its source is `system_default` (always, while the multi-timezone switch is
+// OFF). Any other source keeps today's attendance-zone behaviour; no extra request is sent. It also
+// follows the attendance zone's own gating (hidden tab, stale session, expired context): when that
+// zone is unavailable, so is the company zone.
+const overviewCompanyTimezone = computed(() => showOverview.value && resolvedAttendanceTimezone.value
+  ? companyZoneFromCurrentContext(currentTimeContext.value) : null)
+// For the sentences only: a default rule still saved as UTC is a zone nobody chose, so no sentence
+// calls it the company zone. The times keep using it.
+const overviewNamedCompanyTimezone = computed(() =>
+  isAttendanceDefaultRulePlaceholderTimezone(overviewCompanyTimezone.value) ? null : overviewCompanyTimezone.value)
+// Above the recent-requests list, whose times are all in this zone. The summary, calendar and
+// anomaly cards list no clock time, so they say which zone their days are counted in instead.
+const overviewCompanyZoneHint = computed(() => {
+  const zone = overviewNamedCompanyTimezone.value
+  return zone ? companyZonePageHint(zone, heroClockNow.value ?? new Date(), isZh.value) : null
+})
+const overviewCompanyZoneCountHint = computed(() =>
+  companyZoneCountHint(overviewNamedCompanyTimezone.value, heroClockNow.value ?? new Date(), isZh.value))
+// The zones the organization chose to show besides the company zone, from the same rules/me body.
+// The previous array is kept while the list is the same, so the resample every minute does not
+// format every request again.
+const displayTimezones = computed<string[]>((previous) => {
+  const next = displayTimezonesFromRulesMe(selfRulesSnapshot.value)
+  return previous && previous.join('\n') === next.join('\n') ? previous : next
+})
+// The other-zones lines need a zone the company chose: with a default rule still saved as UTC
+// there is none, as on the approval pages, so no line and no zone list for the device line.
+const shownDisplayTimezones = computed(() => overviewNamedCompanyTimezone.value ? displayTimezones.value : [])
+// The viewer's device time as a secondary line under the hero clock, only when its offset differs
+// and none of those zones already shows the same wall time.
+const heroLocalTime = computed(() =>
+  deviceLocalLine(heroClockNow.value, overviewCompanyTimezone.value, readDeviceTimezone(), isZh.value, shownDisplayTimezones.value) ?? '')
+// The other-zones line shows minutes, so it follows the minute, not the ticking second.
+const heroClockMinute = computed(() => {
+  const now = heroClockNow.value?.getTime() ?? Number.NaN
+  return Number.isFinite(now) ? Math.floor(now / 60_000) : null
+})
+const heroOtherZones = computed(() => heroClockMinute.value === null ? null
+  : otherZoneItems([new Date(heroClockMinute.value * 60_000)], shownDisplayTimezones.value, overviewNamedCompanyTimezone.value, isZh.value, 'clock'))
+// Per request id, its requested times in those zones. A map instead of a call in the template,
+// because the template renders again with every tick of the clock. The Org ID filter can list requests
+// of another organization of this user; the zones are not that organization's choice, so no line there.
+const displayTimezonesOrgId = computed(() => selfRulesSnapshot.value?.orgId)
+const requestOtherZones = computed(() => {
+  const lines = new Map<string, AttendanceOtherZoneItem[]>()
+  const company = overviewNamedCompanyTimezone.value
+  if (!company || shownDisplayTimezones.value.length === 0) return lines
+  for (const item of requests.value) {
+    if (item.org_id && item.org_id !== displayTimezonesOrgId.value) continue
+    const items = otherZoneItems([item.requested_in_at, item.requested_out_at], shownDisplayTimezones.value, company, isZh.value, 'request')
+    if (items) lines.set(item.id, items)
+  }
+  return lines
+})
 const lastAlignedRuleZone = ref<string | null>(null)
 let selfRulesRoundVersion = 0
 const selfRulesData = computed(() => {
@@ -32880,6 +32986,11 @@ defineExpose({
 .attendance__request-meta {
   display: flex;
   gap: 12px;
+  font-size: 12px;
+  color: #666;
+}
+
+.attendance__request-other-zones {
   font-size: 12px;
   color: #666;
 }
