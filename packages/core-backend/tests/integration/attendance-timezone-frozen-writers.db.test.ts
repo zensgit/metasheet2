@@ -46,14 +46,18 @@ const originalActivate = plugin.activate
 
 const live = createOnlinePunchDbFixture({ retainHistoryInIsolatedDatabase: true })
 const FROZEN_CONFLICT = 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'
+// The answer for a row on a frozen day whose text is not the day itself. The text is cut after 40 characters.
+const TEXT_REFUSED = 'IMPORT_WORK_DATE_FORMAT_UNSUPPORTED'
+const textRefusal = (row: number, text: string) => `Data row ${row}: the work date "${text}" cannot be used, because the timezone of this day is frozen. Write it as YYYY-MM-DD, for example 2026-07-08. `
+  + `第 ${row} 行数据：这一天的时区已经冻结，不能使用工作日期“${text}”。请写成“年-月-日”，例如 2026-07-08。`
 
 // Every case owns its own past work date, later than the previous case's, so no case
 // touches another case's day, and the punch seam clock is only set within the current
 // case's days. The result edit window (180 days by default) is measured against the real
 // clock. With the first day 176 days ago and six-day gaps, at most 29 cases fit (the health check
 // punches on day+2, which must not reach today). Case days use zones without DST; C28, C35 to
-// C43 and C29 run first, on fixed days: around the clock changes of November 2025 and March 2026, and in April and
-// May 2026.
+// C46 and C29 run first, on fixed days: around the clock changes of November 2025 and March 2026, and from April to
+// June 2026.
 const today = new Date().toISOString().slice(0, 10)
 const shift = (date: string, days: number) => new Date(Date.parse(date + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10)
 const at = (date: string, time: string) => `${date}T${time}:00.000Z`
@@ -81,6 +85,15 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     return { status: response.status, json, raw }
   }
   const codeOf = (response: { json: any }) => response.json?.error?.code ?? null
+  // Everything an import can leave behind in the organization.
+  const effects = async () => (await live.pool.query(`SELECT
+      (SELECT count(*)::int FROM attendance_records WHERE org_id=$1) AS records,
+      (SELECT count(*)::int FROM attendance_import_batches WHERE org_id=$1) AS batches,
+      (SELECT count(*)::int FROM attendance_import_items WHERE org_id=$1) AS items,
+      (SELECT count(*)::int FROM attendance_import_jobs WHERE org_id=$1) AS jobs,
+      (SELECT count(*)::int FROM attendance_groups WHERE org_id=$1) AS groups,
+      (SELECT count(*)::int FROM attendance_group_members WHERE org_id=$1) AS members,
+      (SELECT count(*)::int FROM attendance_events WHERE org_id=$1) AS events`, [live.orgId])).rows[0]
 
   async function employeeUser() {
     const employee = await live.user(false)
@@ -247,7 +260,7 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
       context.services.queue = importQueue
       return originalActivate.call(this, context)
     }
-    // C28, C35 to C39 and C29 run first, on days from 2025-11-01 to 2026-05-10; every later case's days follow them.
+    // C28, C35 to C46 and C29 run first, on days from 2025-11-01 to 2026-06-17; every later case's days follow them.
     punchClock.setOnlinePunchInstantForTests('2025-10-30T20:00:00.000Z')
     admin = await live.start()
     await live.pool.query("UPDATE users SET activation_status='activated' WHERE id=$1", [admin.userId])
@@ -539,15 +552,6 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     // The scope check and the import each read the row's instant in the company's zone. The zone is changed between
     // the two: the row was checked as the 24th (Asia/Shanghai) and would be written to the 23rd (UTC).
     const [checked, written] = ['2026-04-28', '2026-04-27']
-    // Everything an import can leave behind in the organization.
-    const effects = async () => (await live.pool.query(`SELECT
-        (SELECT count(*)::int FROM attendance_records WHERE org_id=$1) AS records,
-        (SELECT count(*)::int FROM attendance_import_batches WHERE org_id=$1) AS batches,
-        (SELECT count(*)::int FROM attendance_import_items WHERE org_id=$1) AS items,
-        (SELECT count(*)::int FROM attendance_import_jobs WHERE org_id=$1) AS jobs,
-        (SELECT count(*)::int FROM attendance_groups WHERE org_id=$1) AS groups,
-        (SELECT count(*)::int FROM attendance_group_members WHERE org_id=$1) AS members,
-        (SELECT count(*)::int FROM attendance_events WHERE org_id=$1) AS events`, [live.orgId])).rows[0]
     const importAs = async (path: string, token: string, userId: string, withSkippedRow: boolean, change?: () => Promise<void>) => {
       const prepared = await call('/api/attendance/import/prepare', token, { orgId: live.orgId })
       expect(prepared.status, prepared.raw).toBe(200)
@@ -659,9 +663,9 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employees[0], day, 'UTC', 'Asia/Shanghai')
   })
 
-  caseIt('C40 a row that names its frozen day with a zone suffix is not refused for a punch of that day', async () => {
+  caseIt('C40 a row that names its frozen day with a zone suffix is refused, whatever day its punch belongs to', async () => {
     // The company stays in Asia/Tokyo. The day's 09:00-18:00 shift was saved without a timezone (UTC); read in the
-    // frozen Asia/Tokyo it contains 03:00Z. The importer keeps this spelling as the row's text and writes the day.
+    // frozen Asia/Tokyo it contains 03:00Z. The importer keeps this spelling as the row's text.
     const [employee, open] = [await employeeUser(), await employeeUser()]
     const day = '2026-05-14'
     await assignZonelessShift(employee.userId, shift(day, -1), day)
@@ -669,20 +673,21 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await mustSaveDefault('Asia/Tokyo', at(shift(day, -1), '20:00'))
     expect((await punch(employee.token, 'check_in', at(day, '00:00'))).status).toBe(200)
     expect((await punch(employee.token, 'check_out', at(day, '09:00'))).status).toBe(200)
-    const stored = async () => (await live.pool.query(`SELECT work_date::text AS day, timezone, first_in_at, last_out_at FROM attendance_records
-      WHERE org_id=$1 AND user_id=$2`, [live.orgId, employee.userId])).rows
-      .map(row => [row.day, row.timezone, new Date(row.first_in_at).toISOString(), new Date(row.last_out_at).toISOString()])
-    expect(await stored()).toEqual([[day, 'Asia/Tokyo', at(day, '00:00'), at(day, '09:00')]])
-    const committed = await commitBody({
-      rows: [{ userId: employee.userId, workDate: `${day} 00:00:00+08`, fields: { firstInAt: at(day, '03:00'), lastOutAt: at(day, '08:00') } }],
-    })
-    expect(committed.status, committed.raw).toBe(200)
-    expect(await stored()).toEqual([[day, 'Asia/Tokyo', at(day, '03:00'), at(day, '08:00')]])
-    // A punch of the day before still does not belong to the row: that day is not frozen, its shift is 09:00Z-18:00Z.
-    const previous = await commitBody({ rows: [{ userId: employee.userId, workDate: `${day} 00:00:00+08`, fields: { firstInAt: at(shift(day, -1), '10:00') } }] })
+    const before = await fullRows(employee.userId)
+    expect(before.records.map(row => [row.timezone, new Date(row.first_in_at).toISOString(), new Date(row.last_out_at).toISOString()]))
+      .toEqual([['Asia/Tokyo', at(day, '00:00'), at(day, '09:00')]])
+    for (const fields of [{ firstInAt: at(day, '03:00'), lastOutAt: at(day, '08:00') }, { firstInAt: at(shift(day, -1), '10:00') }]) {
+      const refused = await commitBody({ rows: [{ userId: employee.userId, workDate: `${day} 00:00:00+08`, fields }] })
+      expect([refused.status, refused.json.error], refused.raw).toEqual([422, { code: TEXT_REFUSED, message: textRefusal(1, `${day} 00:00:00+08`) }])
+      expect(await fullRows(employee.userId)).toEqual(before)
+    }
+    // With the plain day the same rows are imported and refused as rows of this and of the day before, whose shift
+    // is 09:00Z-18:00Z because that day is not frozen.
+    const plain = await commitBody({ rows: [{ userId: employee.userId, workDate: day, fields: { firstInAt: at(day, '03:00'), lastOutAt: at(day, '08:00') } }] })
+    expect(plain.status, plain.raw).toBe(200)
+    const previous = await commitBody({ rows: [{ userId: employee.userId, workDate: day, fields: { firstInAt: at(shift(day, -1), '10:00') } }] })
     expect([previous.status, codeOf(previous)], previous.raw).toEqual([422, 'WORK_DATE_ATTRIBUTION_MISMATCH'])
-    expect(await stored()).toEqual([[day, 'Asia/Tokyo', at(day, '03:00'), at(day, '08:00')]])
-    // On a day that is not frozen the text is compared, as before: 10:00Z lies in the shift in UTC.
+    // On a day that is not frozen the text is compared, as on main: 10:00Z lies in the shift in UTC.
     const unfrozen = await commitBody({ rows: [{ userId: open.userId, workDate: `${day} 00:00:00+08`, fields: { firstInAt: at(day, '10:00') } }] })
     expect([unfrozen.status, codeOf(unfrozen)], unfrozen.raw).toEqual([422, 'WORK_DATE_ATTRIBUTION_MISMATCH'])
     // An unknown zone in a shift mapping does not matter to a row without punches.
@@ -809,6 +814,145 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     // A scoped importer is not shown what another user committed, as in the first lookup.
     expect(await duplicate(admin.token, importer.token)).toEqual([409, FROZEN_CONFLICT, false, null])
     expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+  })
+
+  caseIt('C44 a zone suffix on a frozen day is refused in every lane and shown as invalid by the preview, and nothing is written', async () => {
+    // The company, the shift and the frozen day are all in UTC. Before the refusal the first of these rows stored a
+    // completed day of 480 minutes as a day off with 0 minutes: the clock 18:00 was lost with the suffix.
+    const day = '2026-06-03'
+    const suffixed = `${day} 00:00:00+08`
+    const [worked, free, other] = [await employeeUser(), await employeeUser(), await employeeUser()]
+    await assignZonelessShift(worked.userId, day, day)
+    await freezeDay(worked, day, { in: '09:00', out: '17:00' })
+    await freezeDay(free, day, { in: '09:00', out: '17:00' })
+    const stored = async (userId: string) => (await live.pool.query(`SELECT timezone, first_in_at, last_out_at, work_minutes, is_workday
+      FROM attendance_records WHERE org_id=$1 AND user_id=$2`, [live.orgId, userId])).rows
+      .map(row => [row.timezone, new Date(row.first_in_at).toISOString(), new Date(row.last_out_at).toISOString(), row.work_minutes, row.is_workday])
+    for (const employee of [worked, free]) expect(await stored(employee.userId)).toEqual([['UTC', at(day, '09:00'), at(day, '17:00'), 480, true]])
+    const state = async () => ({ effects: await effects(), worked: await fullRows(worked.userId), free: await fullRows(free.userId), other: await fullRows(other.userId) })
+    const before = await state()
+
+    type Row = { userId: string, workDate: string, fields: Record<string, unknown> }
+    const send = async (path: string, token: string, rows: Row[], extra: Record<string, unknown> = {}) => {
+      const prepared = await call('/api/attendance/import/prepare', token, { orgId: live.orgId })
+      expect(prepared.status, prepared.raw).toBe(200)
+      return call('/api/attendance/import' + path, token, {
+        orgId: live.orgId, mode: 'override', idempotencyKey: 'frozen-writers-text-' + randomUUID(), commitToken: prepared.json.data.commitToken, rows, ...extra,
+      })
+    }
+    // The refused row is the second one; the first one, on a day that is not frozen, is not written either.
+    const first: Row = { userId: other.userId, workDate: day, fields: { firstInAt: at(day, '09:00'), lastOutAt: at(day, '18:00') } }
+    const refusal = (response: Awaited<ReturnType<typeof call>>) => [response.status, response.json?.error ?? response.json?.data]
+    const asExpected = (text: string) => [422, { code: TEXT_REFUSED, message: textRefusal(2, text) }]
+    const groupSync = { autoCreate: true, autoAssignMembers: true }
+    for (const path of ['/commit', '/commit-async', '']) {
+      for (const [what, userId, fields] of [
+        ['shift, absolute in, clock out', worked.userId, { firstInAt: at(day, '10:00'), lastOutAt: '18:00' }],
+        ['shift, minutes only', worked.userId, { workMinutes: 480 }],
+        ['no shift, absolute punches', free.userId, { firstInAt: at(day, '10:00'), lastOutAt: at(day, '17:00') }],
+        ['no shift, minutes only', free.userId, { workMinutes: 480 }],
+      ] as Array<[string, string, Record<string, unknown>]>) {
+        const response = await send(path, admin.token, [first, { userId, workDate: suffixed, fields: { ...fields, attendanceGroup: 'refused ' + randomUUID() } }], { groupSync })
+        expect(refusal(response), `${path} ${what}: ${response.raw}`).toEqual(asExpected(suffixed))
+        expect(await state(), `${path} ${what}`).toEqual(before)
+      }
+    }
+    // The message shows the first 40 characters of the text.
+    const long = `${day} 00:00:00.${'0'.repeat(40)}+08`
+    const cut = await send('/commit', admin.token, [first, { userId: free.userId, workDate: long, fields: { workMinutes: 480 } }])
+    expect(refusal(cut), cut.raw).toEqual(asExpected(long.slice(0, 40)))
+    // The preview shows the row as invalid, with the sentence of the commit.
+    const previewed = await call('/api/attendance/import/preview', admin.token, {
+      orgId: live.orgId, mode: 'override', rows: [first, { userId: worked.userId, workDate: suffixed, fields: { firstInAt: at(day, '10:00'), lastOutAt: '18:00' } }],
+    })
+    expect(previewed.status, previewed.raw).toBe(200)
+    expect(previewed.json.data.stats).toMatchObject({ rowCount: 2, invalid: 1, duplicates: 0 })
+    expect(previewed.json.data.items.map((item: Record<string, unknown>) => [item.userId, item.workDate, item.status, item.warnings])).toEqual([
+      [other.userId, day, 'normal', []], [worked.userId, suffixed, 'invalid', [textRefusal(2, suffixed)]],
+    ])
+    expect(await state()).toEqual(before)
+
+    // An importer whose scope does not cover the employee learns nothing about the day.
+    const { importer, employee: covered } = await scopedImporter({ from: day, to: day })
+    const scopedRow = (userId: string) => [{ userId, workDate: suffixed, fields: { workMinutes: 480 } }]
+    for (const path of ['/commit', '', '/preview']) {
+      const outside = await send(path, importer.token, scopedRow(worked.userId))
+      expect([outside.status, codeOf(outside)], `${path} ${outside.raw}`).toEqual([403, 'SCHEDULER_SCOPE_FORBIDDEN'])
+    }
+    await freezeDay(covered, day)
+    const inside = await send('/commit', importer.token, scopedRow(covered.userId))
+    expect(refusal(inside), inside.raw).toEqual([422, { code: TEXT_REFUSED, message: textRefusal(1, suffixed) }])
+    expect(await fullRows(worked.userId)).toEqual(before.worked)
+
+    // What the importer reads as the plain day is imported as before.
+    for (const [minute, text] of [day, `${day} 00:00:00`, '2026/6/3', '20260603', `${day}T08:00:00Z`].entries()) {
+      const committed = await send('/commit', admin.token, [{ userId: worked.userId, workDate: text, fields: { firstInAt: at(day, `10:0${minute}`), lastOutAt: '18:00' } }])
+      expect(committed.status, `${text}: ${committed.raw}`).toBe(200)
+      expect(await stored(worked.userId), text).toEqual([['UTC', at(day, `10:0${minute}`), at(day, '18:00'), 480 - minute, true]])
+    }
+    // An uploaded file and an entries list with the suffix: those readers cut the text to the day before this check.
+    const uploaded = await fetch(`${live.getBaseUrl()}/api/attendance/import/upload?orgId=${live.orgId}&filename=suffix.csv`, {
+      method: 'POST', headers: { 'Content-Type': 'text/csv', Authorization: `Bearer ${admin.token}` },
+      body: `workDate,userId,firstInAt,lastOutAt\n${suffixed},${worked.userId},${at(day, '10:10')},18:00\n`,
+    })
+    const upload = await uploaded.json() as { data?: { fileId?: string } }
+    expect(uploaded.status, JSON.stringify(upload)).toBe(201)
+    const entries = [['firstInAt', at(day, '10:20')], ['lastOutAt', '18:00']].map(([column, value]) => ({ userId: worked.userId, workDate: suffixed, column, value }))
+    for (const [minute, body] of [[10, { userId: worked.userId, csvFileId: upload.data?.fileId }], [20, { entries }]] as const) {
+      const committed = await commitBody(body)
+      expect(committed.status, committed.raw).toBe(200)
+      expect(await stored(worked.userId)).toEqual([['UTC', at(day, `10:${minute}`), at(day, '18:00'), 480 - minute, true]])
+    }
+    await expectHealthy(worked, day, 'UTC', 'UTC')
+  })
+
+  caseIt('C45 a zone suffix is refused before the shifts of two frozen days are compared', async () => {
+    // Asia/Tokyo throughout. The night shift 23:00-06:00 of the day before and its two hours after the end contain
+    // 07:30 of the day, and so does the day's own shift 07:00-14:00, which wins for the plain day.
+    const employee = await employeeUser()
+    const day = '2026-06-10'
+    const before = shift(day, -1)
+    await mustSaveDefault('Asia/Tokyo', at(shift(before, -1), '20:00'))
+    await assignZonelessShift(employee.userId, before, before, { start: '23:00', end: '06:00' })
+    await assignZonelessShift(employee.userId, day, day, { start: '07:00', end: '14:00' })
+    for (const [eventType, instant] of [['check_in', at(before, '14:05')], ['check_out', at(before, '20:50')], ['check_in', at(before, '22:05')], ['check_out', at(day, '04:50')]] as const) {
+      const punched = await punch(employee.token, eventType, instant)
+      expect(punched.status, punched.raw).toBe(200)
+    }
+    const untouched = await fullRows(employee.userId)
+    expect(untouched.companions.map(row => row.timezone)).toEqual(['Asia/Tokyo', 'Asia/Tokyo'])
+    const importAs = (workDate: string) => commitBody({ rows: [{ userId: employee.userId, workDate, fields: { firstInAt: at(before, '22:30') } }] })
+    const refused = await importAs(`${day} 00:00:00+08`)
+    expect([refused.status, refused.json.error], refused.raw).toEqual([422, { code: TEXT_REFUSED, message: textRefusal(1, `${day} 00:00:00+08`) }])
+    expect(await fullRows(employee.userId)).toEqual(untouched)
+    const plain = await importAs(day)
+    expect(plain.status, plain.raw).toBe(200)
+  })
+
+  caseIt('C46 a shift mapping that already names the frozen zone by another name stays as written in the import plan', async () => {
+    const employee = await employeeUser()
+    const day = '2026-06-16'
+    const zone = 'America/New_York'
+    await mustSaveDefault(zone, at(shift(day, -1), '23:30'))
+    expect((await punch(employee.token, 'check_in', at(day, '13:05'))).status).toBe(200)
+    expect((await punch(employee.token, 'check_out', at(day, '21:50'))).status).toBe(200)
+    const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
+    const started = await call('/api/attendance/import/commit-async', admin.token, {
+      orgId: live.orgId, mode: 'override', idempotencyKey: 'frozen-writers-alias-' + randomUUID(), commitToken: prepared.json.data.commitToken,
+      ruleSetId: await mappingRuleSet({ timezone: 'US/Eastern' }), rows: [{ userId: employee.userId, workDate: day, fields: { firstInAt: '09:00', lastOutAt: '18:00' } }],
+    })
+    expect(started.status, started.raw).toBe(200)
+    // The zone of the rule in the stored plan is the mapping's; the record keeps the zone of its companion.
+    const plan = (await live.pool.query('SELECT chunk FROM attendance_import_legacy_execution_plan_chunks WHERE job_id=$1', [started.json.data.job.id])).rows
+    const zones = JSON.stringify(plan).match(/(?:US\/Eastern|America\/New_York)/g) ?? []
+    expect([...new Set(zones)].sort()).toEqual([zone, 'US/Eastern'])
+    const stored = async () => (await live.pool.query(`SELECT timezone, first_in_at, last_out_at, work_minutes FROM attendance_records
+      WHERE org_id=$1 AND user_id=$2`, [live.orgId, employee.userId])).rows
+      .map(row => [row.timezone, new Date(row.first_in_at).toISOString(), new Date(row.last_out_at).toISOString(), row.work_minutes])
+    const imported = [[zone, at(day, '13:00'), at(day, '22:00'), 540]]
+    for (let i = 0; i < 240 && JSON.stringify(await stored()) !== JSON.stringify(imported); i += 1) await new Promise(resolve => setTimeout(resolve, 250))
+    expect(await stored()).toEqual(imported)
+    await mustSaveDefault('UTC', at(shift(day, 1), '23:30'))
   })
 
   caseIt('C1 result edit after a default-rule zone change keeps the frozen zone', async () => {
@@ -1301,15 +1445,19 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
   })
 
-  caseIt('C21 an import past the prefetch limits pins and imports a frozen day written with a zone suffix', async () => {
+  caseIt('C21 an import past the prefetch limits pins a frozen day, and refuses it when it is written with a zone suffix', async () => {
     const employee = await employeeUser()
     const day = caseDay()
     await freezeDay(employee, day)
     await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
     // A row more than 366 days away exceeds the default prefetch span, so each row reads its own frozen
-    // day. The import plan writes 'day 00:00:00+08' to that day, so the row finds the day's frozen zone.
+    // day. The import plan would write 'day 00:00:00+08' to that day, so the row finds the day's frozen zone.
     const far = shift(day, -400)
-    const committed = await importRowDates(employee.userId, [[far, far], [day + ' 00:00:00+08', day], [shift(day, 1), shift(day, 1)]])
+    const before = await fullRows(employee.userId)
+    const refused = await importRowDates(employee.userId, [[far, far], [day + ' 00:00:00+08', day], [shift(day, 1), shift(day, 1)]])
+    expect([refused.status, refused.json.error], refused.raw).toEqual([422, { code: TEXT_REFUSED, message: textRefusal(2, day + ' 00:00:00+08') }])
+    expect(await fullRows(employee.userId)).toEqual(before)
+    const committed = await importRowDates(employee.userId, [[far, far], [day, day], [shift(day, 1), shift(day, 1)]])
     expect(committed.status, committed.raw).toBe(200)
     const { records, companions } = await rows(employee.userId)
     expect(records.map(row => [row.work_date, row.timezone]))
@@ -1336,7 +1484,7 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
   async function assignZonelessShift(userId: string, from: string, to: string, times = { start: '09:00', end: '18:00' }) {
     const created = await call('/api/attendance/shifts', admin.token, {
       orgId: live.orgId, name: 'frozen writer zoneless shift ' + randomUUID(), start_time: times.start, end_time: times.end,
-      is_overnight: false, late_grace_minutes: 0, early_grace_minutes: 0, rounding_minutes: 0, working_days: [0, 1, 2, 3, 4, 5, 6],
+      is_overnight: times.end < times.start, late_grace_minutes: 0, early_grace_minutes: 0, rounding_minutes: 0, working_days: [0, 1, 2, 3, 4, 5, 6],
     })
     expect(created.status, created.raw).toBe(201)
     const shiftId = String(created.json.data.id)
@@ -1412,18 +1560,23 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, day, 'Asia/Tokyo', 'Asia/Shanghai')
   })
 
-  caseIt('C23 inside the prefetch limits an import pins and imports a frozen day written with a zone suffix', async () => {
+  caseIt('C23 inside the prefetch limits an import pins a frozen day, and refuses it when it is written with a zone suffix', async () => {
     const employee = await employeeUser()
     const day = caseDay()
     await freezeDay(employee, day)
     await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
-    // One user and two days: one query reads the frozen zones of the whole import. The import plan writes
+    // One user and two days: one query reads the frozen zones of the whole import. The import plan would write
     // 'day 00:00:00+08' to that day, so the row finds the day's frozen zone. The other row is two days later: it
     // must not be what reads the frozen day, as its day before.
-    const committed = await importRowDates(employee.userId, [[day + ' 00:00:00+08', day], [shift(day, 2), shift(day, 2)]])
+    const before = await fullRows(employee.userId)
+    const refused = await importRowDates(employee.userId, [[day + ' 00:00:00+08', day], [shift(day, 2), shift(day, 2)]])
+    expect([refused.status, refused.json.error], refused.raw).toEqual([422, { code: TEXT_REFUSED, message: textRefusal(1, day + ' 00:00:00+08') }])
+    expect(await fullRows(employee.userId)).toEqual(before)
+    // A day that is not frozen takes the suffix as on main, also when the day before it is frozen.
+    const committed = await importRowDates(employee.userId, [[day, day], [shift(day, 1) + ' 00:00:00+08', shift(day, 1)], [shift(day, 2), shift(day, 2)]])
     expect(committed.status, committed.raw).toBe(200)
     const { records, companions } = await rows(employee.userId)
-    expect(records.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC'], [shift(day, 2), 'Asia/Shanghai']])
+    expect(records.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC'], [shift(day, 1), 'Asia/Shanghai'], [shift(day, 2), 'Asia/Shanghai']])
     expect(companions.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC']])
     // The row was imported (08:50Z), not refused: a refused row leaves the frozen day's punches (09:00Z).
     expect((await live.pool.query(`SELECT first_in_at FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`,

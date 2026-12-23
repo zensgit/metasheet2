@@ -13607,8 +13607,10 @@ function isSameTimezone(left, right) {
 }
 
 // On a frozen day a mapping that names the company's zone of today, its default rule's, gives the frozen zone.
+// One that already names the frozen zone, by any of its names, stays as written.
 function pinFrozenMappingZone(shiftOverride, companyTimezone, frozenTimezone) {
-  if (!frozenTimezone || !isSameTimezone(shiftOverride?.timezone, companyTimezone)) return shiftOverride
+  if (!frozenTimezone || !isSameTimezone(shiftOverride?.timezone, companyTimezone)
+    || isSameTimezone(shiftOverride.timezone, frozenTimezone)) return shiftOverride
   return { ...shiftOverride, timezone: frozenTimezone }
 }
 
@@ -16511,6 +16513,14 @@ function frozenDayTimezones(frozenTimezones, userId, workDate) {
   return zones
 }
 
+// A row on a frozen day whose text is not the day itself, for example with a zone suffix, is refused: clocks and
+// weekdays are calculated from that text. In both languages, because the web page shows the sentence as it is.
+function importWorkDateFormatMessage(rowNumber, workDate) {
+  const text = String(workDate).slice(0, 40)
+  return `Data row ${rowNumber}: the work date "${text}" cannot be used, because the timezone of this day is frozen. Write it as YYYY-MM-DD, for example 2026-07-08. `
+    + `第 ${rowNumber} 行数据：这一天的时区已经冻结，不能使用工作日期“${text}”。请写成“年-月-日”，例如 2026-07-08。`
+}
+
 async function resolveImportRowWorkDateAttribution(options) {
   const {
     db,
@@ -16547,8 +16557,7 @@ async function resolveImportRowWorkDateAttribution(options) {
     )
   }
   if (resolution.kind === 'resolved') {
-    // On a frozen day the row's text can name the day with a time or a zone suffix: compare the day.
-    if (String(resolution.workDate) !== String(frozenDayZones ? normalizeDateOnly(workDate) ?? workDate : workDate)) {
+    if (String(resolution.workDate) !== String(workDate)) {
       throw new HttpError(
         422,
         'WORK_DATE_ATTRIBUTION_MISMATCH',
@@ -30721,6 +30730,9 @@ module.exports = {
 	            ? scopeFrozenTimezones
 	            : await readFrozenTimezones(trx, { orgId, days: [{ userId: rowUserId, workDate: rowDay }] })
 	          const frozenTimezone = frozenTimezones.get(`${rowUserId}:${rowDay}`)
+	          if (frozenTimezone && rowDay !== workDate) {
+	            throw new HttpError(422, 'IMPORT_WORK_DATE_FORMAT_UNSUPPORTED', importWorkDateFormatMessage(sourceOrdinal + 1, workDate))
+	          }
 	          const context = frozenTimezone
 	            ? { ...resolvedContext, rule: { ...resolvedContext.rule, timezone: frozenTimezone } }
 	            : resolvedContext
@@ -44493,7 +44505,7 @@ module.exports = {
             userMapSourceFields: parsed.data.userMapSourceFields,
           }
           const previewUserIndex = scopedAccess.userIdentifierIndex
-          for (const row of rows) {
+          for (const [rowIndex, row] of rows.entries()) {
             const shouldRender = previewLimit == null || preview.length < previewLimit
             const workDate = row.workDate
             const rowUserRef = resolveImportRowUserReference(row, {
@@ -44634,6 +44646,15 @@ module.exports = {
             const frozenDay = normalizeDateOnly(workDate) ?? workDate
             const frozenTimezone = (await readFrozenTimezones(db, { orgId, days: [{ userId: rowUserId, workDate: frozenDay }] }))
               .get(`${rowUserId}:${frozenDay}`)
+            if (frozenTimezone && frozenDay !== workDate) {
+              previewStats.invalid += 1
+              preview.push({
+                userId: rowUserId, workDate, firstInAt: null, lastOutAt: null, workMinutes: 0, lateMinutes: 0, earlyLeaveMinutes: 0,
+                leaveMinutes: 0, overtimeMinutes: 0, status: 'invalid', isWorkday: undefined,
+                warnings: [importWorkDateFormatMessage(rowIndex + 1, workDate)], appliedPolicies: [], userGroups: [],
+              })
+              continue
+            }
             const context = frozenTimezone
               ? { ...resolvedContext, rule: { ...resolvedContext.rule, timezone: frozenTimezone } }
               : resolvedContext
