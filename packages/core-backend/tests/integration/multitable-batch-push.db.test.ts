@@ -455,6 +455,141 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
     })
   })
 
+  it('keeps refusing a batch when a hidden record is restored while its recycle bin values are read', async () => {
+    await withRecords(['A', 'Hidden'], async ids => {
+      const plan = await preview([projectField], ids)
+      const pool = poolManager.get(); const original = pool.query.bind(pool)
+      const recycle = async () => {
+        await original(`INSERT INTO meta_records_trash(record_id,sheet_id,base_id,data,original_version,created_by,deleted_by)
+          SELECT id,sheet_id,sheet_id,data,version,created_by,created_by FROM meta_records WHERE id=$1`, [ids[1]])
+        await original('DELETE FROM meta_records WHERE id=$1', [ids[1]])
+      }
+      // The recycle bin puts the record back one version higher and drops its own row.
+      const restore = async () => {
+        await original(`INSERT INTO meta_records(id,sheet_id,version,data,created_by)
+          SELECT record_id,sheet_id,original_version+1,data,created_by FROM meta_records_trash WHERE record_id=$1`, [ids[1]])
+        await original('DELETE FROM meta_records_trash WHERE record_id=$1', [ids[1]])
+      }
+      const liveRead = /^SELECT id,version,data FROM meta_records\b/; const binRead = /^\s*SELECT\b.*\bFROM meta_records_trash\b/is
+      // Sends the group of the hidden record. Each step runs right after the next read of that kind by the request.
+      async function sendDuring(...steps: Array<[RegExp, () => Promise<void>]>) {
+        const spy = vi.spyOn(pool, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+          const result = await original(sql, params)
+          if (steps[0]?.[0].test(sql)) await steps.shift()![1]()
+          return result
+        }) as typeof pool.query)
+        try {
+          const result = await send(plan.id, plan.groups[1].id)
+          expect(steps, 'every step ran').toEqual([])
+          return [result.status, result.body.error?.code]
+        } finally { spy.mockRestore() }
+      }
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true,conditional_read_rules=$2::jsonb WHERE id=$1',
+        [sheet, JSON.stringify([{ id: 'hide', fieldId: projectField, operator: 'eq', value: 'Hidden', effect: 'deny_read' }])])
+      try {
+        await recycle()
+        expect(await sendDuring()).toEqual([403, 'FORBIDDEN'])
+        // An administrator restores the record between two reads. It was hidden all the time, so it is not reported as deleted.
+        expect(await sendDuring([binRead, restore])).toEqual([403, 'FORBIDDEN'])
+        await recycle()
+        // Restored and deleted again, around the reads: a recycle bin row the rules were not evaluated on does not count.
+        expect(await sendDuring([binRead, restore], [binRead, recycle])).toEqual([403, 'FORBIDDEN'])
+        expect(await sendDuring([liveRead, restore], [binRead, recycle])).toEqual([403, 'FORBIDDEN'])
+        expect((await storedGroup(plan.groups[1].id)).request).toBeNull()
+      } finally {
+        await q("UPDATE meta_sheets SET row_level_read_permissions_enabled=false,conditional_read_rules='[]'::jsonb WHERE id=$1", [sheet])
+        await q('DELETE FROM meta_records_trash WHERE sheet_id=$1', [sheet])
+      }
+    })
+  })
+
+  it('releases the form of a send with a revision when a record has another version and the same values', async () => {
+    await withRecords(['A', 'A', 'A'], async ids => {
+      const stored = async (groupId: string) => (await storedGroup(groupId)).request
+      const corrected = { templateId, formData: { request_details: 'Corrected after the review' } }
+
+      // Deleted and restored unchanged: one version higher, the same values, so the same revision.
+      const plan = await preview([], [ids[0]])
+      const group = plan.groups[0]
+      await q('DELETE FROM meta_records WHERE id=$1', [ids[0]])
+      await insertRecord(ids[0], 'A', 2)
+      const shown = (await getPlan(plan.id)).body.data.groups[0]
+      expect([shown.revision, shown.records[0].changed]).toEqual([group.revision, true])
+      const refused = await send(plan.id, group.id, { ...body(), revision: group.revision })
+      expect([refused.status, refused.body.error?.code], JSON.stringify(refused.body)).toEqual([409, 'BATCH_SOURCE_CHANGED'])
+      expect(await stored(group.id)).toBeNull()
+      const reloaded = await refreshGroup(plan.id, group.id)
+      expect(reloaded.status, JSON.stringify(reloaded.body)).toBe(200)
+      const accepted = await send(plan.id, group.id, { ...corrected, revision: reloaded.body.data.groups[0].revision })
+      expect(accepted.status, JSON.stringify(accepted.body)).toBe(200)
+      expect(await stored(group.id)).toMatchObject(corrected)
+
+      // The version changes after the first check: the locked rows are compared again and the form is not kept.
+      const late = await preview([], [ids[1]])
+      const original = ApprovalProductService.prototype.createApproval
+      const spy = vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async function (...args) {
+        await q('UPDATE meta_records SET version=version+1 WHERE id=$1', [ids[1]])
+        return original.apply(this, args)
+      })
+      try {
+        const locked = await send(late.id, late.groups[0].id, { ...body(), revision: late.groups[0].revision })
+        expect([locked.status, locked.body.error?.code], JSON.stringify(locked.body)).toEqual([409, 'BATCH_SOURCE_CHANGED'])
+        expect(spy).toHaveBeenCalledTimes(1)
+      } finally { spy.mockRestore() }
+      expect(await storedGroup(late.groups[0].id)).toMatchObject({ request: null, instance_id: null })
+
+      // A page from before revisions sends none. Its form stays for the retry after a reload, as before.
+      const legacy = await preview([], [ids[2]])
+      await q('UPDATE meta_records SET version=version+1 WHERE id=$1', [ids[2]])
+      const old = await send(legacy.id, legacy.groups[0].id)
+      expect([old.status, old.body.error?.code]).toEqual([409, 'BATCH_SOURCE_CHANGED'])
+      expect(await stored(legacy.groups[0].id)).toMatchObject(body())
+      expect((await refreshGroup(legacy.id, legacy.groups[0].id)).status).toBe(200)
+      expect((await send(legacy.id, legacy.groups[0].id, {})).status).toBe(200)
+    })
+  })
+
+  it('sends a retry without content only with the request its sender had read', async () => {
+    await withRecords(['A'], async ids => {
+      const plan = await preview([], ids)
+      const group = plan.groups[0]
+      const instances = async () => (await q("SELECT count(*)::int AS total FROM approval_instances WHERE metadata->>'multitableBatchGroupId'=$1", [group.id])).rows[0].total
+      const failing = vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockRejectedValueOnce(new Error('Synthetic failure'))
+      try { expect((await send(plan.id, group.id, { ...body(), revision: group.revision })).status).toBe(500) } finally { failing.mockRestore() }
+      const prepared = (await storedGroup(group.id)).request
+      expect(prepared.formData).toEqual(body().formData)
+
+      // After the retry has read the prepared request, another send puts its own form in its place
+      // (the prepared one was released as stale, and the other form was saved).
+      const other = { ...prepared, formData: { request_details: 'Another form' } }
+      const pool = poolManager.get(); const original = pool.query.bind(pool)
+      let reads = 0
+      const spy = vi.spyOn(pool, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+        if (/FROM multitable_batch_push_groups g\b/.test(sql) && ++reads === 2) await original('UPDATE multitable_batch_push_groups SET request=$2::jsonb WHERE id=$1', [group.id, JSON.stringify(other)])
+        return original(sql, params)
+      }) as typeof pool.query)
+      try {
+        const retried = await send(plan.id, group.id, { revision: group.revision })
+        expect(reads).toBeGreaterThanOrEqual(2)
+        expect([retried.status, retried.body.error?.code], JSON.stringify(retried.body)).toEqual([409, 'BATCH_REQUEST_CHANGED'])
+      } finally { spy.mockRestore() }
+      expect(await storedGroup(group.id)).toMatchObject({ request: other, instance_id: null })
+      expect(await instances()).toBe(0)
+
+      // A retry that reads the other form sends that one. Its lost answer is learned by every exact retry.
+      const sent = await send(plan.id, group.id, { revision: group.revision })
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200)
+      const instance = sent.body.data.groups[0].instanceId
+      expect(instance).toBeTruthy()
+      expect((await q('SELECT form_snapshot FROM approval_instances WHERE id=$1', [instance])).rows[0].form_snapshot).toMatchObject(other.formData)
+      for (const payload of [{}, { revision: group.revision }, other]) {
+        const again = await send(plan.id, group.id, payload)
+        expect([again.status, again.body.data?.groups[0].instanceId], JSON.stringify(again.body)).toEqual([200, instance])
+      }
+      expect(await instances()).toBe(1)
+    })
+  })
+
   it('rechecks current submit permission and refuses another actor’s saved plan', async () => {
     const plan = await preview()
     expect((await request(app).get(`${root}/batch-pushes/${plan.id}`).set('x-test-user', stranger)).status).toBe(404)

@@ -77,9 +77,14 @@ export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited
   // it is deleted. The rule is evaluated on its recycle-bin values instead. With no values left there, a sheet
   // that has rules cannot show the record was readable: refused as well.
   if (deleted.length && respectDeny && !access.isAdminRole) {
-    const kept = new Set(((await query('SELECT record_id FROM meta_records_trash WHERE sheet_id=$1 AND record_id=ANY($2::text[])', [sheetId, deleted])).rows as Array<{ record_id: string }>).map(row => row.record_id))
+    // A restore can come between these reads. So a record only counts as readable through a recycle-bin row
+    // that is there before and after the rules are evaluated: such a row is never changed, and the rules saw it.
+    const trashed = async () => (await query('SELECT id::text AS id, record_id FROM meta_records_trash WHERE sheet_id=$1 AND record_id=ANY($2::text[])', [sheetId, deleted])).rows as Array<{ id: string; record_id: string }>
+    const before = new Set((await trashed()).map(row => row.id))
     const ruled = (await query("SELECT 1 FROM meta_sheets WHERE id=$1 AND jsonb_array_length(COALESCE(conditional_read_rules,'[]'::jsonb))>0", [sheetId])).rows.length > 0
-    if ((ruled && deleted.some(recordId => !kept.has(recordId))) || (await loadRuleDeniedTrashRecordIds(query, sheetId, deleted)).size) denied()
+    const hidden = await loadRuleDeniedTrashRecordIds(query, sheetId, deleted)
+    const kept = new Set((await trashed()).filter(row => before.has(row.id)).map(row => row.record_id))
+    if (hidden.size || (ruled && deleted.some(recordId => !kept.has(recordId)))) denied()
   }
   return {
     access, fields: fields.filter(field => allowed.has(field.id)),
@@ -691,8 +696,13 @@ export function createMultitableBatchPushRoutes(): Router {
       const parsed = sendSchema.safeParse(content)
       const request = !Object.keys(content).length ? undefined : parsed.success ? parsed.data as BatchRequest : null
       if (request === null) throw new BatchPushError(400, 'VALIDATION_ERROR', '请检查发起内容')
+      // A record that was deleted and restored keeps its values and gets another version. The revision names the
+      // saved versions, so the live ones are compared here as well. A send without a revision is left to the
+      // version check under the lock, which keeps its form for the retry after a reload.
       const checkRevision = (records: BatchGroup['records'], source: Awaited<ReturnType<typeof loadBatchSources>>) => {
-        if (revision !== undefined && revision !== batchGroupRevision(records, source.rows)) throw new BatchStaleError(409, 'BATCH_SOURCE_CHANGED', '记录已变化，请重新读取本组并确认后重试')
+        if (revision === undefined) return
+        const live = new Map(source.rows.map(row => [row.id, row.version]))
+        if (revision !== batchGroupRevision(records, source.rows) || records.some(record => live.get(record.id) !== record.version)) throw new BatchStaleError(409, 'BATCH_SOURCE_CHANGED', '记录已变化，请重新读取本组并确认后重试')
       }
       // Refuse before the request is saved, so a stale page cannot fix the content of this group.
       if (!group.instance_id) {

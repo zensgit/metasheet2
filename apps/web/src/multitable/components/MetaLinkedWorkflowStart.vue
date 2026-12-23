@@ -193,7 +193,9 @@ async function submit(body: BatchPushForm) {
       // The server may have committed before a response was lost. Read the same group, never create a second one.
       result = await props.client.getBatchPush(planId)
       const group = result.groups.find(item => item.id === groupId)
-      if (!group?.instanceId) throw group && group.revision !== revision ? changed() : error
+      // These two refusals already say, in the user's language, that the records changed or that one was deleted.
+      const named = ['BATCH_SOURCE_CHANGED', 'BATCH_RECORD_DELETED'].includes((error as { code?: string } | null)?.code ?? '')
+      if (!group?.instanceId) throw !named && group && group.revision !== revision ? changed() : error
     }
     if (own !== generation || result.id !== planId || result.sheetId !== props.sheetId) throw changed()
     const id = result.groups.find(item => item.id === groupId)?.instanceId

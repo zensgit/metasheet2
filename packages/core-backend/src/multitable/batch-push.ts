@@ -115,20 +115,26 @@ export async function submitBatchGroup(query: BatchQuery, group: BatchGroup, req
 }): Promise<BatchGroup> {
   // True when this call saved the request. False when an earlier attempt had already saved the same one.
   let savedHere = false
+  // The request this caller was checked for: the content it just saved, or for a retry without content the
+  // one it read. Never one that another send saved in between: that one was reviewed for other contents.
+  let authorized = group.request
   if (request) {
     const pinned = await query(`UPDATE multitable_batch_push_groups g SET request=$2::jsonb, updated_at=now()
       FROM (SELECT id, request FROM multitable_batch_push_groups WHERE id=$1 FOR UPDATE) prior
       WHERE g.id=prior.id AND (g.request IS NULL OR g.request=$2::jsonb
         OR (g.instance_id IS NULL AND NOT (g.request ? 'definitionId')))
-      RETURNING prior.request IS DISTINCT FROM g.request AS saved_here`, [group.id, JSON.stringify(request)])
+      RETURNING prior.request IS DISTINCT FROM g.request AS saved_here, g.request`, [group.id, JSON.stringify(request)])
     if (!pinned.rows.length) throw new BatchPushError(409, 'BATCH_REQUEST_CHANGED', '此组的流程和填写内容已固定，请重试原请求')
-    savedHere = (pinned.rows[0] as { saved_here: boolean }).saved_here
+    const saved = pinned.rows[0] as { saved_here: boolean; request: BatchRequest }
+    savedHere = saved.saved_here
+    authorized = saved.request
   }
   const load = async () => (await readBatchGroups(query, group.push_id)).find(item => item.id === group.id)!
   let current = await load()
   if (current.instance_id) return current
-  if (!current.request) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程并填写发起内容')
-  const capturedRequest = current.request
+  if (!current.request || !authorized) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程并填写发起内容')
+  // Compared with the saved request under the group lock below.
+  const capturedRequest = authorized
   try {
     await deps.createApproval(capturedRequest, {
       multitableBatchGroupId: group.id,
