@@ -68,3 +68,17 @@ C collation and ctype, UTF8, public schema CREATE revoked from PUBLIC), the way
 `ORG_REGISTRY_CATALOG_ADDITIONS` in `src/admin/authorization-operation-fence.ts`: absent is accepted (an image that
 runs before the migration), present must match in full. It is partitioned apart from the MO-A1a addition, so each
 must match its own digest.
+
+## MO-A1a case-fold repair (`directory-sources-case-fold-addition.json`)
+
+Migration `zzzz20261223090000_org_directory_sources_case_fold` (attack round 4) keys a connection to its source by the
+case-folded enterprise: it adds two generated columns to `directory_integrations` (`source_provider` = lower(provider),
+`source_tenant_key` = lower(corp_id)), re-creates `di_source_fk` and `di_source_live_fk` on them, replaces the bodies
+of `public.mo_di_triple_change`, `public.mo_dsr_pin_source` and `public.mo_dsr_source_fixed` (a run's connection is
+fixed with its pin), and re-creates the `dsr_pin_source` trigger to fire on `UPDATE OF status` as well as on INSERT
+(attack round 5: a run promoted to running by UPDATE is claimed too). `dsr_source_live_fk` is dropped and re-created
+with the same definition; the other six triggers and four functions are unchanged. The file holds the resulting addition rows (seven
+columns, three foreign keys, seven triggers, seven functions), read the same way as above on PostgreSQL 14.24. Its digest
+is the second member of `DIRECTORY_SOURCES_CATALOG_ADDITIONS`; the fence accepts either shape, so an image of either side of
+the repair runs against a database on either side, and rejects a half-applied one.
+

@@ -122,7 +122,7 @@ function fixture() {
   const writer = vi.fn(() => { throw new Error('Unexpected write') })
   const notify = vi.fn(async () => { throw new Error('Unexpected notification') })
   const set = vi.fn()
-  const router = stockPreparationRowHandoffsRouter({ context, writer, notify, config: () => config, writeError: () => null })
+  const router = stockPreparationRowHandoffsRouter({ context, withhold: async () => undefined, writer, notify, config: () => config, writeError: () => null })
   function request(body: unknown = { recordIds: ['first', 'second'] }) {
     return new Promise<{ status: number; body: unknown }>((resolve, reject) => {
       const req = { method: 'POST', url: '/sheets/sheet/stock-prep-fill-progress', body } as Request

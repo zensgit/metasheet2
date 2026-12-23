@@ -1522,7 +1522,7 @@ export interface paths {
         };
         /**
          * Read the authenticated employee's attendance rules and current timezone
-         * @description The employee and organization come from the authenticated session. asOf selects schedule rules; attendanceTimeContext is resolved independently for one captured server instant, which also supplies resolvedAt. A missing or conflicting timezone source fails explicitly.
+         * @description The employee and organization come from the authenticated session. asOf selects schedule rules; attendanceTimeContext is resolved independently for one captured server instant, which also supplies resolvedAt. A missing or conflicting timezone source fails explicitly. displayTimezones is the organization's display-only list and never affects the other fields.
          */
         get: {
             parameters: {
@@ -1552,6 +1552,8 @@ export interface paths {
                                 /** Format: date */
                                 resolvedForDate: string;
                                 attendanceTimeContext: components["schemas"]["AttendanceCurrentTimeContext"];
+                                /** @description Additional city timezones the organization shows beside company time, in display order. Absent when the list is empty or could not be read in time. */
+                                displayTimezones?: string[];
                                 assignment?: Record<string, never>;
                                 runtimeRule?: Record<string, never>;
                                 configuredGroupRule?: Record<string, never> | null;
@@ -4471,6 +4473,163 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/display-timezones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the organization's additional display timezones
+         * @description Requires attendance:admin, an active membership and a database grant in the authenticated organization. The list is display only. Calculation, rules, punches and approvals use only the company timezone.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The saved list, or an empty list at version zero */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["AttendanceDisplayTimezones"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description FORBIDDEN without attendance:admin, without a session organization or with an inactive membership. ATTENDANCE_TIMEZONE_FORBIDDEN without a database grant, or when the membership ends during the request. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Organization selector mismatch */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description DB_NOT_READY before the migration has run. ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE for any other failure. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        /**
+         * Save the organization's additional display timezones
+         * @description Replaces the whole list. An empty list shows only the company timezone. Organization and administrator come from the authenticated session; the same permission rules as for reading apply. A save changes no rule, timezone policy or attendance record. An error never repeats the submitted timezones.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AttendanceDisplayTimezonesWrite"];
+                };
+            };
+            responses: {
+                /** @description Saved at the returned version */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["AttendanceDisplayTimezones"];
+                        };
+                    };
+                };
+                /** @description ATTENDANCE_TIMEZONE_INVALID_INPUT for a missing, unknown or wrongly typed field. ATTENDANCE_DISPLAY_TIMEZONES_TOO_MANY for more than three entries. ATTENDANCE_DISPLAY_TIMEZONES_INVALID_ZONE for an entry that is not a city timezone. ATTENDANCE_DISPLAY_TIMEZONES_DUPLICATE for the same timezone twice. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description FORBIDDEN without attendance:admin, without a session organization or with an inactive membership. ATTENDANCE_TIMEZONE_FORBIDDEN without a database grant, or when the membership ends during the request. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Organization selector mismatch */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description ATTENDANCE_TIMEZONE_CONFIG_CHANGED. expectedVersion is no longer the saved version. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description ATTENDANCE_DISPLAY_TIMEZONES_COMPANY_ZONE. An entry is the saved company timezone. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description DB_NOT_READY before the migration has run. ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE for any other failure. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -22957,6 +23116,18 @@ export interface components {
         AttendanceTimezonePolicyWrite: {
             enabled: boolean;
             /** @description Current policy revision. Zero only for an absent disabled policy. */
+            expectedVersion: number;
+        };
+        AttendanceDisplayTimezones: {
+            /** @description City timezones in display order. Empty when the organization shows only its company timezone. */
+            timezones: string[];
+            /** @description Zero only while nothing was ever saved. Clearing the list is a save and raises the version. */
+            version: number;
+        };
+        AttendanceDisplayTimezonesWrite: {
+            /** @description IANA city timezones in display order, for example Europe/London, stored as sent. UTC, GMT, Etc ids, fixed offsets and the saved company timezone are refused, and so is the same timezone twice. */
+            timezones: string[];
+            /** @description The version last read. Zero when nothing was ever saved. */
             expectedVersion: number;
         };
         AttendanceEmployeeTimezoneOverrideCreate: {

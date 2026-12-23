@@ -97,6 +97,36 @@ components:
           type: integer
           minimum: 0
           description: Current policy revision. Zero only for an absent disabled policy.
+    AttendanceDisplayTimezones:
+      type: object
+      additionalProperties: false
+      required: [timezones, version]
+      properties:
+        timezones:
+          type: array
+          maxItems: 3
+          items: { type: string }
+          description: City timezones in display order. Empty when the organization shows only its company timezone.
+        version:
+          type: integer
+          minimum: 0
+          description: Zero only while nothing was ever saved. Clearing the list is a save and raises the version.
+    AttendanceDisplayTimezonesWrite:
+      type: object
+      additionalProperties: false
+      required: [timezones, expectedVersion]
+      properties:
+        timezones:
+          type: array
+          maxItems: 3
+          items: { type: string }
+          description: >-
+            IANA city timezones in display order, for example Europe/London, stored as sent.
+            UTC, GMT, Etc ids, fixed offsets and the saved company timezone are refused, and so is the same timezone twice.
+        expectedVersion:
+          type: integer
+          minimum: 0
+          description: The version last read. Zero when nothing was ever saved.
     AttendanceEmployeeTimezoneOverrideCreate:
       type: object
       additionalProperties: false

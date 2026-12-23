@@ -2182,7 +2182,7 @@ test('staging learning checks the rendered deploy and soak candidates before rep
     const body = extractRunnerFunctions([action])
     const retain = body.indexOf('python3 "$HERE/staging-learning-compose.py" preserve "$' + file + '"')
     const verify = action === 'action_deploy' ? 'verify-deploy' : 'verify'
-    const guard = body.indexOf('-f "$' + file + '" config --format json | python3 "$HERE/staging-learning-compose.py" ' + verify + ')')
+    const guard = body.indexOf('-f "$' + file + '" config --format json 2>/dev/null | python3 "$HERE/staging-learning-compose.py" ' + verify + ')')
     assert.ok(retain >= 0 && retain < guard && guard < body.indexOf('mv -f "'), action)
     const validation = body.slice(body.lastIndexOf('  if ! (cd ', guard), body.indexOf('\n  fi', guard) + 5)
     const blocked = runPipefailBash(`
@@ -2191,11 +2191,14 @@ IMAGE_OWNER=synthetic DEPLOY_SHA=synthetic override_tmp=deploy soak_override_tmp
 docker() { echo '{}'; }
 rm() { :; }
 fail() { exit 23; }
-python3() { cat >/dev/null; return 1; }
+python3() { cat >/dev/null; echo "can't open file '/home/synthetic/helper.py'" >&2; echo 'Staging learning configuration could not be preserved (check main:1 > verify:2)' >&2; return 1; }
+${extractRunnerFunctions(['learning_refusal_only'])}
 ${validation}
 echo REPLACE_REACHED`)
     assert.equal(blocked.status, 23, action)
     assert.doesNotMatch(blocked.stdout, /REPLACE_REACHED/)
+    // Only the helper's own line reaches the log, never a path.
+    assert.equal(blocked.stderr, 'Staging learning configuration could not be preserved (check main:1 > verify:2)\n', action)
   }
 })
 
