@@ -299,7 +299,7 @@ function ConvertFrom-Pm2List {
   # An unreadable list says nothing about whether the app exists. Callers must
   # stop on this error and never delete or recreate the definition because of it.
   $failure = 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 list parse failed'
-  $unchanged = 'the existing PM2 definition was not changed by this check'
+  $unchanged = "the existing PM2 definition was not changed by this check. Inspect 'pm2 jlist --silent' under the same account; its output can contain credentials"
   if (!$Json.StartsWith('[')) { throw "$failure (not a JSON list); $unchanged" }
   $parsed = $null
   try {
@@ -308,7 +308,10 @@ function ConvertFrom-Pm2List {
   } catch {
     # PowerShell rejects names that differ only in case, but PM2 keeps every
     # spelling it has seen (SYSTEMDRIVE beside SystemDrive). Windows treats them
-    # as one variable: merge identical strings, never choose between values.
+    # as one variable, so identical strings are merged.
+    # Git Bash also uppercases PATH, TEMP and TMP and can change their values.
+    # For those three keep the spelling that sorts first: Node on Windows passes
+    # exactly that one to the app. Never choose between values of other settings.
     # PM2 7 also puts its own username field beside Windows USERNAME.
     # Other apps are dropped here so that their settings cannot block this one.
     $normalize = @'
@@ -316,6 +319,7 @@ try {
   const text = Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8')
   const target = process.argv[1].toLowerCase()
   const apps = JSON.parse(text).filter(app => String(app?.name).toLowerCase() === target)
+  const system = new Set(['PATH', 'TEMP', 'TMP'])
   const conflicts = new Set()
   for (const app of apps) {
     const env = app.pm2_env
@@ -323,10 +327,15 @@ try {
     for (const view of [env, env?.env]) {
       if (!view) continue
       const seen = new Map()
-      for (const name of Object.keys(view)) {
+      for (const name of Object.keys(view).sort()) {
         const key = name.toUpperCase()
-        if (!seen.has(key)) seen.set(key, name)
-        else if (typeof view[name] === 'string' && view[name] === view[seen.get(key)]) delete view[name]
+        if (!seen.has(key)) {
+          seen.set(key, name)
+          continue
+        }
+        const kept = view[seen.get(key)]
+        const strings = typeof kept === 'string' && typeof view[name] === 'string'
+        if (strings && (view[name] === kept || system.has(key))) delete view[name]
         else conflicts.add(key)
       }
     }
@@ -351,7 +360,11 @@ try {
       $exitCode = -1
     }
     # Names only: the values can be credentials.
-    if ($exitCode -eq 3) { throw "$failure (different values under names that differ only in case: $text); $unchanged" }
+    if ($exitCode -eq 3) {
+      throw ("PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 settings conflict (names that differ only in case cannot be merged: $text); " +
+        'the existing PM2 definition was not changed by this check. To recover, make sure app.env holds every setting the app needs, ' +
+        "then in PowerShell, not Git Bash, run 'pm2 delete $AppName' and start it again with attendance-onprem-start-pm2.ps1")
+    }
     if ($exitCode -ne 0) { throw "$failure; $unchanged" }
   }
   return $parsed

@@ -467,10 +467,10 @@ test(`${shellLabel}: retired sensitive keys absent from synthetic app.env force 
 })
 
 // PowerShell wraps long errors at the console width and can add colour codes.
-function assertListParseFailure(run, detail = '') {
+function assertListRefused(run, reason) {
   assertFailedWithoutReady(run)
   const plain = run.output.replace(/\x1b\[[0-9;]*m/g, '').replace(/[\s|]+/g, '')
-  assert.ok(plain.includes(`PACKAGE_PM2_CONFIG_UNVERIFIED:PM2listparsefailed${detail}`), run.output)
+  assert.ok(plain.includes(`PACKAGE_PM2_CONFIG_UNVERIFIED:${reason}`), run.output)
   assert.deepEqual(run.invocations.map((entry) => entry.args), [['jlist', '--silent']])
 }
 
@@ -479,7 +479,7 @@ test(`${shellLabel}: an unreadable jlist reports a parse failure and never repla
   for (const stdout of ['[{ this is not json', '{"name":"metasheet-backend"}', '']) {
     fs.rmSync(fixture.logPath, { force: true })
     writeFakeConfig(fixture, { jlist: nativeOk(stdout) })
-    assertListParseFailure(runStartPm2(fixture))
+    assertListRefused(runStartPm2(fixture), 'PM2listparsefailed')
   }
 })
 
@@ -497,15 +497,49 @@ function caseVariantFixture(t, top, nested) {
   return fixture
 }
 
-test(`${shellLabel}: SYSTEMDRIVE and SystemDrive with the same value are merged and the app restarts in place`, { timeout: TEST_TIMEOUT_MS * 3 }, (t) => {
-  const same = { SYSTEMDRIVE: 'C:', SystemDrive: 'C:', username: 'pm2-user', USERNAME: 'windows-user' }
-  const fixture = caseVariantFixture(t, same, { SystemDrive: 'C:', SYSTEMDRIVE: 'C:', Path: 'p', PATH: 'p' })
+function assertRestartsInPlace(fixture) {
   const expected = [['jlist', 'restart', 'save'], ['jlist'], ['jlist', 'restart', 'jlist', 'save']]
   for (const [index, args] of startupModes.entries()) {
     fs.rmSync(fixture.logPath, { force: true })
     const run = runStartPm2(fixture, args)
     assert.equal(run.status, 0, run.output)
     assert.deepEqual(run.verbs, expected[index])
+  }
+}
+
+test(`${shellLabel}: SYSTEMDRIVE and SystemDrive with the same value are merged and the app restarts in place`, { timeout: TEST_TIMEOUT_MS * 3 }, (t) => {
+  const same = { SYSTEMDRIVE: 'C:', SystemDrive: 'C:', username: 'pm2-user', USERNAME: 'windows-user' }
+  const fixture = caseVariantFixture(t, same, { SystemDrive: 'C:', SYSTEMDRIVE: 'C:', Path: 'p', PATH: 'p' })
+  assertRestartsInPlace(fixture)
+})
+
+test(`${shellLabel}: PATH, TEMP and TMP left by Git Bash with other values do not block the app`, { timeout: TEST_TIMEOUT_MS * 3 }, (t) => {
+  const mixed = { Path: 'windows', PATH: 'git-bash', Temp: 'a', TEMP: 'b', Tmp: 'a', TMP: 'b' }
+  assertRestartsInPlace(caseVariantFixture(t, mixed, mixed))
+})
+
+test(`${shellLabel}: the PATH kept from case variants is the one Node passes to the app`, { timeout: TEST_TIMEOUT_MS * 2 }, (t) => {
+  const fixture = createFixture(t)
+  const listPath = path.join(fixture.root, 'list.json')
+  const probePath = path.join(fixture.root, 'probe.ps1')
+  writeUtf8(probePath, `param($Script, $List)
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
+$function = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'ConvertFrom-Pm2List' }, $true)
+. ([scriptblock]::Create($function.Extent.Text))
+$app = ConvertFrom-Pm2List -Json ([IO.File]::ReadAllText($List)) -AppName 'metasheet-backend'
+Write-Output "kept=$($app.pm2_env.PATH),$($app.pm2_env.env.PATH)"
+`)
+  const shell = requireSelectedShell()
+  const env = { ...process.env }
+  if (isWindowsPowershell(shell)) delete env.PSModulePath
+  for (const variants of [{ Path: 'windows', PATH: 'git-bash' }, { PATH: 'git-bash', Path: 'windows' }]) {
+    // The same rule, observed from Node itself rather than restated here.
+    const child = spawnSync(process.execPath, ['-p', 'process.env.PATH'], { env: { SystemRoot: process.env.SystemRoot, ...variants }, encoding: 'utf8' })
+    assert.equal(child.status, 0, child.stderr)
+    writeUtf8(listPath, JSON.stringify([{ name: 'metasheet-backend', pm2_env: { ...variants, env: variants } }]))
+    const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', probePath, startScriptPath, listPath], { env, encoding: 'utf8', timeout: TEST_TIMEOUT_MS, windowsHide: true })
+    assert.equal(result.status, 0, combinedOutput(result))
+    assert.equal(result.stdout.trim(), `kept=${child.stdout.trim()},${child.stdout.trim()}`)
   }
 })
 
@@ -516,7 +550,8 @@ test(`${shellLabel}: SYSTEMDRIVE and SystemDrive with different values stop befo
     for (const args of startupModes) {
       fs.rmSync(fixture.logPath, { force: true })
       const run = runStartPm2(fixture, args)
-      assertListParseFailure(run, '(differentvaluesundernamesthatdifferonlyincase:SYSTEMDRIVE)')
+      assertListRefused(run, 'PM2settingsconflict(namesthatdifferonlyincasecannotbemerged:SYSTEMDRIVE)')
+      assert.ok(run.output.replace(/\x1b\[[0-9;]*m/g, '').replace(/[\s|]+/g, '').includes("run'pm2deletemetasheet-backend'"), run.output)
       assert.doesNotMatch(run.output, /synthetic-(first|second)/)
     }
   }
