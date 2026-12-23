@@ -5095,11 +5095,11 @@ function testConnectionErrorResult(error) {
 }
 
 function resolveTestedStatus(system, result) {
-  if (!result || result.ok !== true) return 'error'
-  // A connection test must not silently enable an intentionally inactive
-  // external system. It only clears a previous error status after success.
+  // A connection test never enables an intentionally inactive external system, whatever its outcome:
+  // `error` is a readable status. The failure itself is still recorded in `lastError`.
   if (system && system.status === 'inactive') return 'inactive'
-  return 'active'
+  // Otherwise it only clears a previous error status after success.
+  return result && result.ok === true ? 'active' : 'error'
 }
 
 function resolveTestError(result) {
@@ -5132,7 +5132,15 @@ async function persistExternalSystemTestResult(externalSystems, req, system, res
   // lands. The loaded system carries the scope it was actually matched under; write exactly there.
   // A registry that does not report a scope (test doubles) keeps the request scope as before.
   if (system.workspaceId !== undefined) update.workspaceId = system.workspaceId ?? null
-  return externalSystems.upsertExternalSystem(update)
+  // Somebody may have disabled (or enabled) the system while the test ran. Their decision stands; the test then
+  // only records its own outcome.
+  try {
+    return await externalSystems.upsertExternalSystem({ ...update, expectedStatus: system.status })
+  } catch (error) {
+    if (!error || error.code !== 'EXTERNAL_SYSTEM_CHANGED_MEANWHILE') throw error
+    const { status: _staleStatus, ...outcome } = update
+    return externalSystems.upsertExternalSystem(outcome)
+  }
 }
 
 // A system somebody disabled is not read, approved config or not. `error` is NOT refused: it only
