@@ -34,6 +34,13 @@ import {
   type CallConnectionBinding,
   type CallConnectionConfig,
 } from './automation-call-connection'
+import {
+  parsePersistedTransformRecordsConfig,
+  TRANSFORM_RECORDS_ACTION_TYPE,
+  transformRows,
+  transformSourceColumns,
+  type TransformRecordFn,
+} from './automation-transform-records'
 import { checkRunIntegrationJobRuleSheet } from './automation-run-integration-job-rule-sheet'
 import type { ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
 
@@ -68,6 +75,8 @@ class Stop extends Error {
 
 /** The handles of what this execution's steps published. Keyed by the store, so they go when it goes. */
 const handles = new WeakMap<RuleRunValueStore, Map<string, RunValueRef>>()
+/** The tenant each running execution reads for: a transform has no binding of its own to take it from. */
+const runningTenants = new Map<string, string>()
 
 /**
  * Run a rule's actions with a store for its named outputs. A rule without one, or whose stored configs no longer
@@ -81,17 +90,23 @@ export async function withCallConnectionOutputs<T>(
   const configs = steps.map((step) => (step.type === CALL_CONNECTION_ACTION_TYPE ? parsePersistedCallConnectionConfig(step.config) : undefined))
   const tenants = new Set(configs.flatMap((config) => (config ? [config.binding.tenantId] : [])))
   const [tenantId] = tenants
-  if (tenants.size !== 1 || configs.includes(null) || !configs.some((config) => config && usesStepOutputs(config))) return run()
+  const transforms = steps.map((step) => (step.type === TRANSFORM_RECORDS_ACTION_TYPE ? parsePersistedTransformRecordsConfig(step.config) : undefined))
+  if (tenants.size !== 1 || configs.includes(null) || transforms.includes(null) || !configs.some((config) => config && usesStepOutputs(config))) return run()
   let plan
   try {
-    plan = deriveCallConnectionPlan(steps.map((step, index) => ({ type: step.type, config: configs[index] ?? step.config })))
+    plan = deriveCallConnectionPlan(steps.map((step, index) => ({ type: step.type, config: configs[index] ?? transforms[index] ?? step.config })))
   } catch (error) {
     if (!isRunValueStoreError(error)) throw error
     return run()
   }
   return runWithStepOutputs({ runId: executionId, tenantId }, plan, async (store) => {
     handles.set(store, new Map())
-    return run()
+    runningTenants.set(executionId, tenantId)
+    try {
+      return await run()
+    } finally {
+      runningTenants.delete(executionId)
+    }
   })
 }
 
@@ -239,6 +254,50 @@ async function readAndPublish(
   return publish(config, rows, store, published)
 }
 
+export interface TransformRunInput {
+  config: unknown
+  executionId: string
+  stepPath: string | undefined
+}
+
+/**
+ * Convert the rows an earlier step published in this execution. No database and no port. `failed` names rows and
+ * target columns for a person looking at a preview; it is not part of the logged output.
+ */
+export async function runTransformRecordsStep(
+  input: TransformRunInput,
+  loadTransformRecord: () => Promise<TransformRecordFn>,
+): Promise<{ output: StepOutput; failed?: { rows: number[]; fields: string[] } }> {
+  const startedAt = performance.now()
+  const settle = (reason: StepOutputReason, counts: StepOutput['counts'] = { rows: 0, columns: 0, bytes: 0 }): StepOutput => buildStepOutput({
+    outcome: STEP_OUTPUT_REASON_OUTCOME[reason], reason, counts, capReached: false, complete: reason === 'ok', durationMs: Math.round(performance.now() - startedAt),
+  })
+  if (!isCallConnectionActionEnabled() || !isAutomationStepOutputsEnabled()) return { output: settle('action_disabled') }
+  const config = parsePersistedTransformRecordsConfig(input.config)
+  const scope = { runId: input.executionId, tenantId: runningTenants.get(input.executionId) ?? '' }
+  const store = scope.tenantId ? stepOutputsForExecution(scope) : undefined
+  const published = store && handles.get(store)
+  if (!config || !store || !published || input.stepPath === undefined || !/^\d+$/.test(input.stepPath)) return { output: settle('config_invalid') }
+  let rows
+  try {
+    rows = store.resolveRows(published.get(config.source.fromStep), config.source, Number(input.stepPath), scope)
+  } catch (error) {
+    if (isRunValueStoreError(error)) return { output: settle('input_unresolved') }
+    throw error
+  }
+  const [first] = rows
+  // The save gate checked this against the source step; a rule stored another way must not read a hole as "empty".
+  if (first && transformSourceColumns(config).some(({ column }) => !Object.prototype.hasOwnProperty.call(first, column))) return { output: settle('config_invalid') }
+  try {
+    const result = transformRows(rows, config, await loadTransformRecord())
+    if (result.ok === false) return { output: settle('transform_failed'), failed: { rows: result.failedRows, fields: result.failedFields } }
+    return { output: settle('ok', publish(config, result.rows, store, published)) }
+  } catch (error) {
+    // The engine's own text quotes the values; only the closed reason leaves.
+    return { output: settle(error instanceof Stop ? error.reason : 'transform_failed') }
+  }
+}
+
 /** The business key as text or number, or `input_unresolved`; nothing has been sent yet. */
 function resolveInputs(
   config: CallConnectionConfig,
@@ -261,7 +320,7 @@ function resolveInputs(
 }
 
 function publish(
-  config: CallConnectionConfig,
+  config: Pick<CallConnectionConfig, 'stepKey' | 'output'>,
   rows: ReadonlyArray<Record<string, unknown>>,
   store: RuleRunValueStore | undefined,
   published: Map<string, RunValueRef> | undefined,

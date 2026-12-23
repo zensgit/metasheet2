@@ -291,6 +291,46 @@ describe('the reference graph', () => {
   })
 })
 
+describe('a transform behind a read', () => {
+  const items = call('cfg_list', { stepKey: 'items' })
+  const shape = (extra: Record<string, unknown> = {}, mapping: Record<string, unknown> = {}): Action => ({
+    type: 'transform_records',
+    config: {
+      stepKey: 'shaped', source: { fromStep: 'items' },
+      mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'itemCode', targetField: 'code', ...mapping }] }, ...extra,
+    },
+  })
+
+  it('is stored with its columns, and a later call can use them', async () => {
+    const h = makeService()
+    const rule = await h.create(body([items, shape({ output: { columns: ['forged'] } }), call('cfg_keyed', { inputs: { key: '{{steps.shaped.output.first.code}}' } })]))
+    expect((h.rules.get(rule.id)!.actions as Action[])[1]).toEqual({ type: 'transform_records', config: { ...shape().config, output: { columns: ['code'] } } })
+  })
+
+  it.each([
+    ['a column the source does not have', [items, shape({}, { sourceField: 'price' })], 'fieldMappings[0].sourceField names a column the source step does not have'],
+    ['such a column inside concat', [items, shape({}, { transform: [{ fn: 'concat', args: { fields: ['price'] } }] })], 'transform[0].args.fields names a column'],
+    ['a source that comes later', [call('cfg_list'), shape(), items], 'earlier step'],
+    ['a source that does not exist', [items, shape({ source: { fromStep: 'other' } })], 'does not exist'],
+    ['itself as source', [items, shape({ source: { fromStep: 'shaped' } })], 'its own output'],
+    ['the first place in the rule', [shape(), items], 'transform_records cannot be the first action'],
+    ['no read in the rule', [notify(), shape()], 'needs an earlier call_connection'],
+    ['a malformed config', [items, shape({ url: 'x' })], 'actions[1].config.url is not an accepted key'],
+    ['a branch', [items, { type: 'condition_branch', config: { branches: [{ key: 'a', conditions: { conjunction: 'AND', conditions: [{ fieldId: 'f', operator: 'equals', value: 'x' }] }, actions: [shape()] }] } }], 'transform_records must be a top-level action'],
+  ])('refuses %s', async (_label, actions, needle) => {
+    const h = makeService()
+    expect(await refusal(h, h.create(body(actions as Action[], { executionMode: 'workflow_job_v1' })))).toContain(needle)
+  })
+
+  it('needs both switches', async () => {
+    vi.stubEnv(OUTPUTS_FLAG, 'false')
+    const h = makeService()
+    expect(await refusal(h, h.create(body([call(), shape()])))).toMatch(/^STEP_OUTPUTS_DISABLED: /)
+    vi.stubEnv(CALL_FLAG, 'false')
+    expect(await refusal(h, h.create(body([call(), shape()])))).toMatch(/^CALL_CONNECTION_DISABLED: /)
+  })
+})
+
 describe('where the action may stand', () => {
   const branch = (actions: Action[]): Action => ({
     type: 'condition_branch',
@@ -455,7 +495,7 @@ describe('whose authority', () => {
 
   it('only a call_connection step can carry a stepKey', async () => {
     const h = makeService()
-    expect(await refusal(h, h.create(body([call('cfg_list', { stepKey: 'a' }), notify({ stepKey: 'a' })])))).toContain('only a call_connection step can carry a stepKey')
+    expect(await refusal(h, h.create(body([call('cfg_list', { stepKey: 'a' }), notify({ stepKey: 'a' })])))).toContain('only a call_connection or transform_records step can carry a stepKey')
   })
 
   it('a workspace id may hold spaces and non-ASCII letters, not control characters', async () => {
