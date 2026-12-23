@@ -772,6 +772,9 @@ export function adminDirectoryRouter(): Router {
     if (!command) return
     try {
       const result = await discardDirectorySource({ sourceId: command.sourceId, expectedRevision: command.expectedRevision, actorId: command.adminUserId })
+      // After the commit only: each deleted connection's schedule job is removed by its own id (a refused or rolled-back
+      // discard deletes nothing and keeps every job).
+      for (const integrationId of result.connectionIds) await refreshDirectoryIntegrationSchedule(integrationId)
       await auditSourceCommand(command.adminUserId, 'discard', command.sourceId, { connectionsDeleted: result.connectionsDeleted, runsDeleted: result.runsDeleted })
       jsonOk(res, result)
     } catch (error) {
@@ -806,21 +809,23 @@ export function adminDirectoryRouter(): Router {
 
     // MO-A1b: with the switch variable exactly 'true' a platform administrator may name the organization; the registry
     // decides whether it may hold a connection. Off, the connection is created in `default` as before, and naming another
-    // organization is refused rather than ignored.
+    // organization is refused rather than ignored. The id is used exactly as sent — never trimmed, folded or shortened:
+    // the registry tells historical ids apart by their exact value (two ids may differ only by white space or case), so
+    // any rewrite could land the connection in another organization. The registry lookup is exact; an id it does not
+    // hold is refused before any write.
     const requestedOrgId = (req.body as Record<string, unknown> | undefined)?.orgId
     let orgId: string | undefined
     if (requestedOrgId !== undefined && requestedOrgId !== null) {
-      const trimmed = typeof requestedOrgId === 'string' ? requestedOrgId.trim() : ''
-      if (!trimmed || trimmed.length > 128) {
-        jsonError(res, 400, 'DIRECTORY_ORG_ID_INVALID', 'orgId must be a non-empty organization id')
+      if (typeof requestedOrgId !== 'string' || requestedOrgId.length === 0) {
+        jsonError(res, 400, 'DIRECTORY_ORG_ID_INVALID', 'orgId must be a non-empty string')
         return
       }
-      if (trimmed !== 'default') {
+      if (requestedOrgId !== 'default') {
         if (!isDirectorySourceCommandsEnabled()) {
           jsonError(res, 409, MULTI_ORG_DISABLED_CODE, MULTI_ORG_DISABLED_MESSAGE)
           return
         }
-        orgId = trimmed
+        orgId = requestedOrgId
       }
     }
 

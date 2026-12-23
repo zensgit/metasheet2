@@ -69,6 +69,7 @@ const EMPTY_KEY: RefusalSpec = { status: 422, code: 'DIRECTORY_SOURCE_EMPTY_KEY'
 const ORG_CLOSED: RefusalSpec = { status: 409, code: 'ORG_CLOSED', message: 'The organization is closed.' }
 const ORG_NOT_FOUND: RefusalSpec = { status: 404, code: 'ORG_NOT_FOUND', message: 'The organization is not in the registry.' }
 const LATCHED: RefusalSpec = { status: 409, code: 'DIRECTORY_SOURCES_LATCHED', message: 'Directory sources cannot return to shadow mode once multi-organization data exists.' }
+const ISOLATION_DEPENDS: RefusalSpec = { status: 409, code: 'DIRECTORY_SOURCES_ISOLATION_DEPENDS', message: 'Directory sources cannot return to shadow mode while isolation is enforced.' }
 const RULE_MISSING: RefusalSpec = { status: 503, code: 'DIRECTORY_SOURCES_RULE_MISSING', message: 'The directory source switch is missing from the database; nothing was changed.' }
 
 const CHANGED: RefusalSpec = { status: 409, code: 'DIRECTORY_SOURCE_CHANGED', message: 'The directory source changed; reload before retrying.' }
@@ -101,6 +102,8 @@ export const DIRECTORY_SOURCE_REFUSALS: Readonly<Record<string, RefusalSpec>> = 
   org_closed: ORG_CLOSED,
   org_not_registered: ORG_NOT_FOUND,
   oir_latched: LATCHED,
+  // MO-A2a: while `isolation` is enforcing the rules it stands on cannot be relaxed (not latched: it lifts with isolation).
+  oir_isolation_depends: ISOLATION_DEPENDS,
   oir_missing: RULE_MISSING,
 })
 
@@ -298,12 +301,12 @@ export async function unbindDirectorySource(input: DirectorySourceCommandInput):
     })
   } catch (error) {
     throw await refusalAfterRollback(error, input.sourceId, input.expectedRevision, async (constraint, source) => {
-      if (constraint === 'di_source_live_fk') return refuse(CONNECTION_LIVE, undefined, constraint)
-      if (constraint === 'dsr_source_live_fk') {
-        const run = await runningRunOf(pool, source).catch(() => null)
-        return refuse(SYNC_RUNNING, run ?? undefined, constraint)
-      }
-      return null
+      // Either foreign key may be the one the database checks first when a live connection and a running run both hold the
+      // source; the answer must not depend on that order, so a running run is looked for in both cases and wins.
+      if (constraint !== 'di_source_live_fk' && constraint !== 'dsr_source_live_fk') return null
+      const run = await runningRunOf(pool, source).catch(() => null)
+      if (run) return refuse(SYNC_RUNNING, run, constraint)
+      return constraint === 'di_source_live_fk' ? refuse(CONNECTION_LIVE, undefined, constraint) : refuse(SYNC_RUNNING, undefined, constraint)
     })
   }
 }
@@ -349,7 +352,9 @@ export const DISCARD_DELETED_WITH_CONNECTION = Object.freeze(['public.directory_
 
 export interface DirectorySourceReference {
   table: string
-  constraint: string
+  /** The table's foreign keys that matched, by name. */
+  constraints: string[]
+  /** Rows of the table that reference a connection or run of the source, each counted once. */
   count: number
 }
 
@@ -405,21 +410,17 @@ export async function foreignKeysReferencingRuns(reader: Queryable): Promise<For
 const keyName = (fk: ForeignKey): string => `${fk.schema}.${fk.table}.${fk.constraint}`
 const joinOn = (fk: ForeignKey): string => fk.columns.map((column, i) => `c.${ident(column)} = p.${ident(fk.referenced[i])}`).join(' AND ')
 
-/** Rows of `fk`'s table that reference one of the connections `ids`. */
-async function countReferencingConnections(reader: Queryable, fk: ForeignKey, ids: string[]): Promise<number> {
+/**
+ * Rows of one table that reference one of the connections `ids` or one of their runs through any of its foreign keys,
+ * each row counted once however many keys it matches.
+ */
+async function countReferencingRows(reader: Queryable, table: { schema: string; table: string }, toConnections: ForeignKey[], toRuns: ForeignKey[], ids: string[]): Promise<number> {
+  const matches = [
+    ...toConnections.map((fk) => `EXISTS (SELECT 1 FROM public.directory_integrations p WHERE p.id = ANY($1::uuid[]) AND ${joinOn(fk)})`),
+    ...toRuns.map((fk) => `EXISTS (SELECT 1 FROM public.directory_sync_runs p WHERE p.integration_id = ANY($1::uuid[]) AND ${joinOn(fk)})`),
+  ]
   const result = await reader.query(
-    `SELECT count(*) AS n FROM ${ident(fk.schema)}.${ident(fk.table)} c
-      WHERE EXISTS (SELECT 1 FROM public.directory_integrations p WHERE p.id = ANY($1::uuid[]) AND ${joinOn(fk)})`,
-    [ids],
-  )
-  return Number(result.rows[0]?.n ?? 0)
-}
-
-/** Rows of `fk`'s table that reference a sync run of one of the connections `ids`. */
-async function countReferencingRuns(reader: Queryable, fk: ForeignKey, ids: string[]): Promise<number> {
-  const result = await reader.query(
-    `SELECT count(*) AS n FROM ${ident(fk.schema)}.${ident(fk.table)} c
-      WHERE EXISTS (SELECT 1 FROM public.directory_sync_runs p WHERE p.integration_id = ANY($1::uuid[]) AND ${joinOn(fk)})`,
+    `SELECT count(*) AS n FROM ${ident(table.schema)}.${ident(table.table)} c WHERE ${matches.join(' OR ')}`,
     [ids],
   )
   return Number(result.rows[0]?.n ?? 0)
@@ -429,6 +430,8 @@ export interface DirectorySourceDiscardResult {
   sourceId: string
   connectionsDeleted: number
   runsDeleted: number
+  /** The deleted connections, so the caller can remove their schedule jobs after the commit. */
+  connectionIds: string[]
 }
 
 /**
@@ -471,14 +474,22 @@ export async function discardDirectorySource(input: DirectorySourceCommandInput)
 
       const references: DirectorySourceReference[] = []
       if (ids.length > 0) {
-        for (const fk of await foreignKeysReferencingConnections(client)) {
-          if (DISCARD_DELETED_WITH_CONNECTION.includes(keyName(fk))) continue
-          const count = await countReferencingConnections(client, fk, ids)
-          if (count > 0) references.push({ table: `${fk.schema}.${fk.table}`, constraint: fk.constraint, count })
+        const byTable = new Map<string, { schema: string; table: string; toConnections: ForeignKey[]; toRuns: ForeignKey[] }>()
+        const entry = (fk: ForeignKey) => {
+          const key = `${fk.schema}.${fk.table}`
+          let found = byTable.get(key)
+          if (!found) byTable.set(key, found = { schema: fk.schema, table: fk.table, toConnections: [], toRuns: [] })
+          return found
         }
-        for (const fk of await foreignKeysReferencingRuns(client)) {
-          const count = await countReferencingRuns(client, fk, ids)
-          if (count > 0) references.push({ table: `${fk.schema}.${fk.table}`, constraint: fk.constraint, count })
+        for (const fk of await foreignKeysReferencingConnections(client)) {
+          if (!DISCARD_DELETED_WITH_CONNECTION.includes(keyName(fk))) entry(fk).toConnections.push(fk)
+        }
+        for (const fk of await foreignKeysReferencingRuns(client)) entry(fk).toRuns.push(fk)
+        for (const [key, table] of [...byTable.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+          const count = await countReferencingRows(client, table, table.toConnections, table.toRuns, ids)
+          if (count > 0) {
+            references.push({ table: key, constraints: [...table.toConnections, ...table.toRuns].map((fk) => fk.constraint).sort(), count })
+          }
         }
       }
       if (references.length > 0) throw refuse(REFERENCED, { references })
@@ -488,7 +499,12 @@ export async function discardDirectorySource(input: DirectorySourceCommandInput)
       // Deleting the last connection reclaims a bound source that never synced (`di_source_reclaim`); an unbound one
       // stays until this statement.
       await client.query(`DELETE FROM org_directory_sources WHERE id = $1`, [input.sourceId])
-      return { sourceId: input.sourceId, connectionsDeleted: connectionsDeleted.rows.length, runsDeleted: runsDeleted.rows.length }
+      return {
+        sourceId: input.sourceId,
+        connectionsDeleted: connectionsDeleted.rows.length,
+        runsDeleted: runsDeleted.rows.length,
+        connectionIds: connectionsDeleted.rows.map((row) => String(row.id)).sort(),
+      }
     })
   } catch (error) {
     throw await refusalAfterRollback(error, input.sourceId, input.expectedRevision, async () => null)

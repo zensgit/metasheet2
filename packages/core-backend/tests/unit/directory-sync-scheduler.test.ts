@@ -38,11 +38,14 @@ vi.mock('../../src/directory/directory-sync', async (importOriginal) => ({
   // class again, for the same factory-trap reason.
   DirectorySyncFrozenByTransferError: (await importOriginal<typeof import('../../src/directory/directory-sync')>())
     .DirectorySyncFrozenByTransferError,
+  // MO-A1b: a deleted connection's job stops itself — the REAL class, same factory-trap reason.
+  DirectoryNotFoundError: (await importOriginal<typeof import('../../src/directory/directory-sync')>())
+    .DirectoryNotFoundError,
   syncDirectoryIntegration: directoryMocks.syncDirectoryIntegration,
   reclaimStaleDirectorySyncRuns: directoryMocks.reclaimStaleDirectorySyncRuns,
 }))
 
-import { DirectorySyncFrozenByTransferError, DirectorySyncInProgressError } from '../../src/directory/directory-sync'
+import { DirectoryNotFoundError, DirectorySyncFrozenByTransferError, DirectorySyncInProgressError } from '../../src/directory/directory-sync'
 import { directorySourceRefusalOf } from '../../src/directory/org-directory-sources'
 import {
   refreshDirectoryIntegrationSchedule,
@@ -247,6 +250,37 @@ describe('directory-sync-scheduler', () => {
     await expect(scheduleHandler()).rejects.toThrow('DingTalk 500')
     // §7.1 digest is a POST-run check: neither failure path (lease conflict skip, nor a
     // real sync error) should reach it.
+    expect(alertDeliveryMocks.deliverDirectoryInactiveLinkedAlert).not.toHaveBeenCalled()
+  })
+
+  // MO-A1b: a discarded connection is deleted with its row; the replica that removed it unschedules by id, and any other
+  // replica's job stops itself at its next tick instead of failing against a row that no longer exists.
+  it('unschedules the job of a connection that no longer exists, by its id, and only when the row is really gone', async () => {
+    const scheduler = createSchedulerMock()
+    scheduler.getJob.mockResolvedValue(null)
+    pgMocks.query.mockResolvedValueOnce({
+      rows: [{ id: 'dir-gone', name: 'DingTalk CN', status: 'active', sync_enabled: true, schedule_cron: '*/5 * * * *' }],
+    })
+    await startDirectorySyncScheduler({ scheduler: scheduler as never })
+    const scheduleHandler = scheduler.schedule.mock.calls[0][2] as () => Promise<void>
+
+    // The row still exists: a not-found from deeper inside the sync is a real failure, the job stays.
+    pgMocks.query.mockResolvedValue({ rows: [{ id: 'dir-gone', name: 'DingTalk CN', status: 'active', sync_enabled: true, schedule_cron: '*/5 * * * *' }] })
+    directoryMocks.syncDirectoryIntegration.mockRejectedValueOnce(new DirectoryNotFoundError('Directory integration not found'))
+    await expect(scheduleHandler()).rejects.toThrow('Directory integration not found')
+    expect(scheduler.unschedule).not.toHaveBeenCalled()
+
+    // The row is gone: the tick stops its own job and does not fail.
+    pgMocks.query.mockResolvedValue({ rows: [] })
+    directoryMocks.syncDirectoryIntegration.mockRejectedValueOnce(new DirectoryNotFoundError('Directory integration not found'))
+    await expect(scheduleHandler()).resolves.toBeUndefined()
+    expect(scheduler.unschedule).toHaveBeenCalledWith('directory-sync:dir-gone')
+
+    // refresh by id after the row is gone (what the discard route calls after its commit) finds the job by that id.
+    scheduler.unschedule.mockClear()
+    scheduler.getJob.mockResolvedValue({ options: {} })
+    await refreshDirectoryIntegrationSchedule('dir-gone')
+    expect(scheduler.unschedule).toHaveBeenCalledWith('directory-sync:dir-gone')
     expect(alertDeliveryMocks.deliverDirectoryInactiveLinkedAlert).not.toHaveBeenCalled()
   })
 

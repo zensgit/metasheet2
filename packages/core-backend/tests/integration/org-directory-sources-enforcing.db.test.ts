@@ -48,6 +48,8 @@ const scratchName = `ms2_odse_${randomUUID().replace(/-/g, '').slice(0, 12)}`
 const uid = () => randomUUID().slice(0, 8)
 const SWITCH_ENV = 'MULTI_ORG_DIRECTORY_SOURCES_ENABLED'
 const ADMIN = { id: 'mo-a1b-platform-admin', role: 'admin' }
+// No legacy admin claim in any of its four shapes, and not an RBAC administrator of the scratch database.
+const ORG_USER = { id: 'mo-a1b-org-user', role: 'user', roles: ['org_admin'], permissions: ['directory:admin'] }
 const BASE = '/api/admin/directory'
 
 type Row = Record<string, unknown>
@@ -61,7 +63,8 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
   let pool: Pool
   let url: string
   let sources: SourcesModule | null = null
-  const priorEnv = { databaseUrl: process.env.DATABASE_URL, switchValue: process.env[SWITCH_ENV] }
+  const priorEnv = { databaseUrl: process.env.DATABASE_URL, switchValue: process.env[SWITCH_ENV], rbacBypass: process.env.RBAC_BYPASS }
+  let sessionUser: Record<string, unknown> = ADMIN
 
   const q = async (sql: string, params?: unknown[]): Promise<Row[]> => (await pool.query(sql, params)).rows
   const fq: FixtureQuery = (sql, params) => pool.query(sql, params)
@@ -126,11 +129,14 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
     // Every service module below binds its pool to DATABASE_URL when it is first imported.
     process.env.DATABASE_URL = url
     process.env[SWITCH_ENV] = 'true'
+    // tests/setup.integration.ts turns the RBAC bypass on for every integration file; this suite checks the platform
+    // administrator gate itself, so it runs with the bypass off (set before any route module loads, restored after).
+    process.env.RBAC_BYPASS = 'false'
     const { adminDirectoryRouter } = await import('../../src/routes/admin-directory')
     sources = await import('../../src/directory/org-directory-sources').catch(() => null)
     const app = express()
     app.use(express.json())
-    app.use((req, _res, next) => { (req as unknown as { user: unknown }).user = ADMIN; next() })
+    app.use((req, _res, next) => { (req as unknown as { user: unknown }).user = sessionUser; next() })
     app.use(BASE, adminDirectoryRouter())
     pinned.setApp(app)
   }, 300_000)
@@ -139,6 +145,8 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
     process.env.DATABASE_URL = priorEnv.databaseUrl
     if (priorEnv.switchValue === undefined) delete process.env[SWITCH_ENV]
     else process.env[SWITCH_ENV] = priorEnv.switchValue
+    if (priorEnv.rbacBypass === undefined) delete process.env.RBAC_BYPASS
+    else process.env.RBAC_BYPASS = priorEnv.rbacBypass
     try {
       const { poolManager } = await import('../../src/integration/db/connection-pool')
       await poolManager.close()
@@ -149,6 +157,27 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
       await admin.end()
     }
   }, 60_000)
+
+  describe('the platform administrator gate, with the RBAC bypass off', () => {
+    it('an organization-level user is refused every command and a per-organization create with 403, and nothing changes', async () => {
+      expect(process.env.RBAC_BYPASS).toBe('false')
+      const seeded = await seedDirectorySource(fq, `o-${uid()}`, `corp-${uid()}`, { status: 'inactive' })
+      const revision = await ruleRevision()
+      sessionUser = ORG_USER
+      try {
+        for (const answer of [await unbind(seeded.sourceId, seeded.revision), await rebind(seeded.sourceId, seeded.revision),
+          await discard(seeded.sourceId, seeded.revision), await enforce('enforcing'), await create(`corp-${uid()}`, { orgId: seeded.orgId })]) {
+          expect(answer.status).toBe(403)
+          expect(codeOf(answer)).toBe('FORBIDDEN')
+        }
+      } finally {
+        sessionUser = ADMIN
+      }
+      expect(await source(seeded.sourceId)).toMatchObject({ state: 'bound', revision: String(seeded.revision) })
+      expect(await ruleRevision()).toBe(revision)
+      expect(await q('SELECT count(*) AS n FROM directory_integrations WHERE org_id = $1', [seeded.orgId])).toEqual([{ n: '1' }])
+    })
+  })
 
   describe('the switch variable (C.0)', () => {
     it('off or not exactly "true": the four commands answer 409 MULTI_ORG_DISABLED and change nothing', async () => {
@@ -305,6 +334,16 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
       expect(codeOf(running)).toBe('DIRECTORY_SYNC_RUNNING')
       expect(running.body.error?.details).toEqual({ runId: run.id, startedAt: (run.started_at as Date).toISOString() })
       await q(`UPDATE directory_sync_runs SET status = 'failed' WHERE id = $1`, [run.id])
+      // Both at once — a live connection and a running run: the running run is reported, whichever key the database
+      // checked first.
+      await q(`UPDATE directory_integrations SET status = 'active' WHERE id = $1`, [seeded.integrationId])
+      const [run2] = await q(`INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'running') RETURNING id, started_at`, [seeded.integrationId])
+      const both = await unbind(seeded.sourceId, seeded.revision)
+      expect(both.status).toBe(409)
+      expect(codeOf(both)).toBe('DIRECTORY_SYNC_RUNNING')
+      expect(both.body.error?.details).toEqual({ runId: run2.id, startedAt: (run2.started_at as Date).toISOString() })
+      await q(`UPDATE directory_sync_runs SET status = 'failed' WHERE id = $1`, [run2.id])
+      await retireConnectionsForTest(fq, seeded.sourceId)
       const ok = await unbind(seeded.sourceId, seeded.revision)
       expect(ok.status).toBe(200)
       expect(ok.body.data).toMatchObject({ changed: true, source: { state: 'unbound', slot: null, revision: seeded.revision + 1 } })
@@ -485,7 +524,31 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
       } finally {
         process.env[SWITCH_ENV] = 'true'
       }
-      for (const orgId of ['', '   ', 42, 'x'.repeat(129)]) expect(codeOf(await create(`corp-${uid()}`, { orgId }))).toBe('DIRECTORY_ORG_ID_INVALID')
+      for (const orgId of ['', 42, true, {}, ['x']]) expect(codeOf(await create(`corp-${uid()}`, { orgId }))).toBe('DIRECTORY_ORG_ID_INVALID')
+      // A string the registry does not hold, white space included, is looked up as it is and refused, never rewritten.
+      const blank = await create(`corp-${uid()}`, { orgId: '   ' })
+      expect(codeOf(blank)).toBe('ORG_NOT_FOUND')
+    })
+
+    it('uses the organization id exactly as sent: two registered ids that differ only by leading white space stay apart, and a long historical id is accepted', async () => {
+      const plain = `review-a-${uid()}`
+      const spaced = `\u00a0${plain}`
+      for (const org of [plain, spaced]) await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'backfill', 'test')`, [org])
+      const plainBefore = await q('SELECT count(*) AS n FROM directory_integrations WHERE org_id = $1', [plain])
+      const corp = `corp-${uid()}`
+      const answer = await create(corp, { orgId: spaced })
+      expect(answer.status).toBe(200)
+      expect((answer.body.data as { integration: { orgId: string } }).integration.orgId).toBe(spaced)
+      expect(await q('SELECT org_id FROM directory_integrations WHERE corp_id = $1', [corp])).toEqual([{ org_id: spaced }])
+      expect(await q('SELECT org_id FROM org_directory_sources WHERE lower(tenant_key) = lower($1)', [corp])).toEqual([{ org_id: spaced }])
+      expect(await q('SELECT count(*) AS n FROM directory_integrations WHERE org_id = $1', [plain])).toEqual(plainBefore)
+      expect(await q('SELECT count(*) AS n FROM org_directory_sources WHERE org_id = $1', [plain])).toEqual([{ n: '0' }])
+      // A historical id longer than any limit the route used to apply (it is in the registry, so it is usable).
+      const long = `o-${'l'.repeat(140)}-${uid()}`
+      await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'backfill', 'test')`, [long])
+      const longAnswer = await create(`corp-${uid()}`, { orgId: long })
+      expect(longAnswer.status).toBe(200)
+      expect((longAnswer.body.data as { integration: { orgId: string } }).integration.orgId).toBe(long)
     })
 
     it('enforcing: two organizations take one enterprise through the route, the second is told DIRECTORY_CORP_BOUND_ELSEWHERE', async () => {
@@ -514,12 +577,16 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
       await account(seeded.integrationId, seeded.tenantKey)
       const [failedRun] = await q(`INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'failed') RETURNING id`, [seeded.integrationId])
       await q(`INSERT INTO directory_sync_alerts (integration_id, run_id, level, code, message) VALUES ($1, $2, 'error', 'test', 'synthetic')`, [seeded.integrationId, failedRun.id])
-        .catch(() => undefined)
       const answer = await discard(seeded.sourceId, seeded.revision)
       expect(answer.status).toBe(409)
       expect(codeOf(answer)).toBe('DIRECTORY_SOURCE_REFERENCED')
-      const references = answer.body.error?.details?.references as Array<{ table: string; constraint: string; count: number }>
-      expect(references).toContainEqual({ table: 'public.directory_accounts', constraint: 'directory_accounts_integration_id_fkey', count: 2 })
+      const references = answer.body.error?.details?.references as Array<{ table: string; constraints: string[]; count: number }>
+      expect(references).toContainEqual({ table: 'public.directory_accounts', constraints: ['directory_accounts_integration_id_fkey'], count: 2 })
+      // One alert row references both the connection and the run: one table entry, counted once.
+      expect(references.filter((reference) => reference.table === 'public.directory_sync_alerts')).toEqual([
+        { table: 'public.directory_sync_alerts', constraints: ['directory_sync_alerts_integration_id_fkey', 'directory_sync_alerts_run_id_fkey'], count: 1 },
+      ])
+      expect(new Set(references.map((reference) => reference.table)).size).toBe(references.length)
       expect(references.every((reference) => reference.count > 0)).toBe(true)
       expect(references.some((reference) => reference.table === 'public.directory_sync_runs')).toBe(false)
       expect(await source(seeded.sourceId)).toBeTruthy()
@@ -539,7 +606,7 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
       await q(`UPDATE directory_sync_runs SET status = 'failed' WHERE id = $1`, [run.id])
       const done = await discard(seeded.sourceId, seeded.revision)
       expect(done.status).toBe(200)
-      expect(done.body.data).toEqual({ sourceId: seeded.sourceId, connectionsDeleted: 2, runsDeleted: 1 })
+      expect(done.body.data).toEqual({ sourceId: seeded.sourceId, connectionsDeleted: 2, runsDeleted: 1, connectionIds: [seeded.integrationId, twin.integrationId].sort() })
       expect(await q('SELECT 1 FROM directory_integrations WHERE org_id = $1', [org])).toEqual([])
       expect(await q('SELECT 1 FROM org_directory_sources WHERE org_id = $1', [org])).toEqual([])
     })
@@ -608,6 +675,69 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
         expect(await runsOf(seeded.integrationId)).toBe(0)
       } finally {
         await holder.end()
+      }
+    })
+  })
+
+  describe('discard removes the schedule jobs of the deleted connections (real scheduler module, in-process jobs)', () => {
+    it('after a committed discard the jobs are gone; a refused discard keeps them', async () => {
+      const { startDirectorySyncScheduler, stopDirectorySyncScheduler } = await import('../../src/directory/directory-sync-scheduler')
+      const jobs = new Map<string, { options?: Row }>()
+      const fake = {
+        schedule: async (name: string, _cron: string, _handler: unknown, options?: Row) => { jobs.set(name, { options }) },
+        reschedule: async () => undefined,
+        unschedule: async (name: string) => { jobs.delete(name) },
+        getJob: async (name: string) => jobs.get(name) ?? null,
+        destroy: () => { jobs.clear() },
+      }
+      await startDirectorySyncScheduler({ scheduler: fake as never })
+      try {
+        const org = await registerOrg(`o-${uid()}`)
+        const kept = await create(`corp-${uid()}`, { orgId: org, syncEnabled: true, scheduleCron: '0 3 * * *' })
+        expect(kept.status).toBe(200)
+        const keptId = (kept.body.data as { integration: { id: string } }).integration.id
+        expect(jobs.has(`directory-sync:${keptId}`)).toBe(true)
+        const [keptSource] = await q('SELECT id, revision FROM org_directory_sources WHERE org_id = $1', [org])
+        // Refused (an account refers to the connection): the transaction rolls back and the job stays.
+        await account(keptId, String((await q('SELECT corp_id FROM directory_integrations WHERE id = $1', [keptId]))[0].corp_id))
+        expect(codeOf(await discard(String(keptSource.id), Number(keptSource.revision)))).toBe('DIRECTORY_SOURCE_REFERENCED')
+        expect(jobs.has(`directory-sync:${keptId}`)).toBe(true)
+        await q('DELETE FROM directory_accounts WHERE integration_id = $1', [keptId])
+        // Committed: the connection and its job are gone.
+        const done = await discard(String(keptSource.id), Number(keptSource.revision))
+        expect(done.status).toBe(200)
+        expect(done.body.data?.connectionIds).toEqual([keptId])
+        expect(jobs.has(`directory-sync:${keptId}`)).toBe(false)
+      } finally {
+        await stopDirectorySyncScheduler()
+      }
+    })
+  })
+
+  describe('relaxing while isolation is enforced (MO-A2a oir_isolation_depends)', () => {
+    it('answers 409 DIRECTORY_SOURCES_ISOLATION_DEPENDS and leaves the switch and its revision as they were', async () => {
+      expect((await enforce('enforcing')).status).toBe(200)
+      // Isolation is put to enforcing with the table's triggers bypassed (its own guards need a closed registry and a
+      // clean evidence ledger, which this file does not build); the dependency trigger on the switch row is what is tested.
+      const setIsolation = async (mode: string) => {
+        const c = await client()
+        try {
+          await c.query(`SET session_replication_role = replica`)
+          await c.query(`UPDATE org_isolation_rules SET mode = $1, changed_by = 'test' WHERE rule = 'isolation'`, [mode])
+        } finally {
+          await c.end()
+        }
+      }
+      await setIsolation('enforcing')
+      try {
+        const revision = await ruleRevision()
+        const refused = await enforce('shadow')
+        expect(refused.status).toBe(409)
+        expect(codeOf(refused)).toBe('DIRECTORY_SOURCES_ISOLATION_DEPENDS')
+        expect(await directorySourcesMode(fq)).toBe('enforcing')
+        expect(await ruleRevision()).toBe(revision)
+      } finally {
+        await setIsolation('shadow')
       }
     })
   })

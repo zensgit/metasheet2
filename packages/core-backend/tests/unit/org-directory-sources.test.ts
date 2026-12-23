@@ -42,6 +42,7 @@ describe('MO-A1b refusal codes', () => {
       ['23505', 'ods_one_slot', 409, 'DIRECTORY_PROVIDER_SLOT_TAKEN'],
       ['23514', 'ods_triple_immutable', 409, 'DIRECTORY_SOURCE_TRIPLE_IMMUTABLE'],
       ['23514', 'oir_latched', 409, 'DIRECTORY_SOURCES_LATCHED'],
+      ['23514', 'oir_isolation_depends', 409, 'DIRECTORY_SOURCES_ISOLATION_DEPENDS'],
       ['23514', 'oir_missing', 503, 'DIRECTORY_SOURCES_RULE_MISSING'],
     ]
     for (const [code, constraint, status, expected] of cases) {
