@@ -1431,6 +1431,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isStepOnErrorEnabled',
   },
   {
+    key: 'INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "iPaaS step 7 (b) — a condition_branch condition may name an earlier read or convert step's row count or the column of its only row, so what an external system answers decides which branch's actions run (packages/core-backend/src/multitable/automation-step-condition-values.ts#matchBranch). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 STEP_CONDITIONS_DISABLED) and when the branch is decided, live and in a preview (OFF: the step fails and none of its actions run). A value that is not there fails the step too, before any condition is judged. A preview runs no branch action. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED and AUTOMATION_STEP_OUTPUTS_ENABLED it opens nothing.",
+    source: 'packages/core-backend/src/multitable/automation-step-condition-values.ts#isStepConditionsEnabled',
+  },
+  {
     key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED',
     type: 'boolean',
     activationValue: 'true',

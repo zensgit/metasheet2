@@ -7,12 +7,14 @@
  * returned here, and therefore logged, is a closed outcome, a reason and counts.
  */
 import type { StepOutput, StepOutputReason, RuleRunValueStore, RunValueErrorReasonMap } from './automation-step-outputs'
+import { StepConditionError } from './automation-step-condition-values'
 import {
   buildStepOutput,
   measureStepOutput,
   requireBusinessKey,
   runWithStepOutputs,
   STEP_OUTPUT_REASON_OUTCOME,
+  parseStepOutputReference,
   stepOutputsForExecution,
 } from './automation-step-outputs'
 import type { RunValueRef } from './automation-run-values'
@@ -367,6 +369,20 @@ function resolveInputs(
     return { ...page, key: requireBusinessKey(value) }
   } catch (error) {
     if (isRunValueStoreError(error)) throw new Stop('input_unresolved')
+    throw error
+  }
+}
+
+/** What a branch condition of the step at `position` names. */
+export function resolveStepCondition(executionId: string, position: number, reference: string): unknown {
+  const tenantId = running.get(executionId)?.tenantId
+  const scope = { runId: executionId, tenantId: tenantId ?? '' }
+  const store = tenantId ? stepOutputsForExecution(scope) : undefined
+  if (!store || !isAutomationStepOutputsEnabled()) throw new StepConditionError('input_unresolved')
+  try {
+    return store.resolveScalar(handles.get(store)?.get(parseStepOutputReference(reference).stepKey), reference, position, scope)
+  } catch (error) {
+    if (isRunValueStoreError(error)) throw new StepConditionError('input_unresolved')
     throw error
   }
 }

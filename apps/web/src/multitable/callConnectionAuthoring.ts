@@ -102,7 +102,7 @@ export type CallConnectionParseCode =
   | 'key_plain'
   | 'page_index'
 
-export type CallConnectionPlacementCode = 'nested' | 'transform_first' | 'pair' | 'max' | 'suspending' | 'foreign_steps' | 'foreign_row'
+export type CallConnectionPlacementCode = 'nested' | 'transform_first' | 'pair' | 'max' | 'suspending' | 'foreign_steps' | 'step_condition' | 'foreign_row'
 export type CallConnectionTriggerCode = 'too_often' | 'trigger_type' | 'timezone' | 'cron'
 export type CallConnectionConditionsCode = 'conditions'
 
@@ -328,8 +328,13 @@ export function checkCallConnectionPlacement(
   if ([...steps, ...nested].some((action) => SUSPENDING_TYPES.has(String(action.type)))) {
     return { code: 'suspending', message: 'call_connection cannot share a rule with start_approval or wait_for_callback' }
   }
-  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && usesStepOutput(step.config))) {
-    return { code: 'foreign_steps', message: 'only call_connection inputs can use a steps.* value; remove it from the other actions of the rule' }
+  const conditions: string[] = []
+  const rest = steps.filter((step) => step.type !== CALL_CONNECTION_ACTION_TYPE).map((step) => withoutStepConditions(step, conditions))
+  if (conditions.some((fieldId) => !stepConditionField(fieldId))) {
+    return { code: 'step_condition', message: 'a condition_branch condition names a step the wrong way: use steps.<name>.output.count or steps.<name>.output.first.<column>' }
+  }
+  if (rest.some(usesStepOutput)) {
+    return { code: 'foreign_steps', message: 'only call_connection inputs and condition_branch conditions can use a steps.* value; remove it from the other actions of the rule' }
   }
   if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && holdsText(step.config, (text) => ROW_TEMPLATE.test(text)))) {
     return { code: 'foreign_row', message: 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule' }
@@ -339,6 +344,31 @@ export function checkCallConnectionPlacement(
 
 export function validateCallConnectionPlacement(shape: CallConnectionRuleShape): string | null {
   return checkCallConnectionPlacement(shape)?.message ?? null
+}
+
+// Mirror of automation-step-condition-values.ts: a branch condition may name what an earlier read or convert step
+// produced, in its `fieldId`. The count is a number; a column has no declared type and is compared as text.
+const STEP_CONDITION = /^steps\.([A-Za-z][A-Za-z0-9_]{0,31})\.output\.(?:(count)|first\.([A-Za-z_][A-Za-z0-9_]{0,63}))$/
+/** `column` null: the number of rows. */
+export function stepConditionField(fieldId: string): { id: string; name: string; type: string; stepKey: string; column: string | null } | null {
+  const match = STEP_CONDITION.exec(fieldId)
+  if (!match || RESERVED_NAMES.has(match[1]) || RESERVED_NAMES.has(match[3])) return null
+  const column = match[3] ?? null
+  return { id: fieldId, name: fieldId, type: column === null ? 'number' : 'string', stepKey: match[1], column }
+}
+export const namesAStep = (fieldId: unknown): fieldId is string => typeof fieldId === 'string' && /^\s*steps\s*\./.test(fieldId)
+
+/** The config without the conditions that name a step, which go to `found`. */
+function withoutStepConditions(step: { type: string; config?: unknown }, found: string[] = []): unknown {
+  if (step.type !== 'condition_branch' || !isRecord(step.config) || !Array.isArray(step.config.branches)) return step.config
+  const visit = (node: unknown): unknown => {
+    if (!isRecord(node)) return node
+    if (Array.isArray(node.conditions)) return { ...node, conditions: node.conditions.map(visit) }
+    if (!namesAStep(node.fieldId)) return node
+    found.push(node.fieldId)
+    return { ...node, fieldId: '' }
+  }
+  return { ...step.config, branches: step.config.branches.map((branch) => (isRecord(branch) ? { ...branch, conditions: visit(branch.conditions) } : branch)) }
 }
 
 export function usesStepOutput(value: unknown): boolean {

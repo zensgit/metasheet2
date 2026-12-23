@@ -220,6 +220,9 @@ export type AutomationLabelKey =
   | 'callConnection.continueOnError'
   | 'callConnection.continueOnErrorNote'
   | 'callConnection.continueOnErrorOff'
+  | 'conditionBranch.stepRowCount'
+  | 'conditionBranch.stepOff'
+  | 'conditionBranch.stepMissing'
   | 'reshape.disabledCall'
   | 'reshape.disabledStepOutputs'
   | 'reshape.fromLabel'
@@ -814,6 +817,9 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.continueOnError',
   'callConnection.continueOnErrorNote',
   'callConnection.continueOnErrorOff',
+  'conditionBranch.stepRowCount',
+  'conditionBranch.stepOff',
+  'conditionBranch.stepMissing',
   'reshape.disabledCall',
   'reshape.disabledStepOutputs',
   'reshape.fromLabel',
@@ -1426,6 +1432,9 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.continueOnError': { en: 'If this step fails, keep reading', zh: '这一步失败后，继续后面的读取' },
   'callConnection.continueOnErrorNote': { en: 'Only the reads and conversions after it still run. Nothing is written or sent after a failure, and the run counts as failed. Steps that use this step\'s result fail too.', zh: '只继续后面的读取和转换。失败之后不会再写入或发送，这次运行仍算失败；用到这一步结果的步骤也会失败。' },
   'callConnection.continueOnErrorOff': { en: 'Turned off on this deployment. Clear the box to save the rule.', zh: '本部署没有开启。取消勾选才能保存规则。' },
+  'conditionBranch.stepRowCount': { en: 'number of rows', zh: '行数' },
+  'conditionBranch.stepOff': { en: "Conditions on a step's result are turned off on this deployment. Choose another field to save the rule.", zh: '本部署没有开启「按步骤结果判断」。换一个字段才能保存规则。' },
+  'conditionBranch.stepMissing': { en: 'This step, or its column, is not among the steps before this branch.', zh: '这个分支前面没有这一步，或者这一步没有这一列。' },
   'reshape.disabledCall': { en: 'This deployment has not enabled reading an external connection. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这一步会原样显示，但不能保存。' },
   'reshape.disabledStepOutputs': { en: 'Step results are off on this deployment. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开步骤结果。这一步会原样显示，但不能保存。' },
   'reshape.fromLabel': { en: 'Which step the rows come from', zh: '数据来自哪一步' },
@@ -2304,8 +2313,10 @@ export function callConnectionBlockText(code: string, index: number | null, isZh
         : 'Read an external connection cannot share a rule with start approval or wait for callback.'
     case 'foreign_steps':
       return step + (zh
-        ? '只有「读取外部连接」的编号能用前面步骤的结果。请从其他动作里去掉这种引用。'
-        : 'only the number on Read an external connection can use an earlier step. Remove that from the other actions.')
+        ? '只有「读取外部连接」的编号和分支的条件能用前面步骤的结果。请从其他动作里去掉这种引用。'
+        : 'only the number on Read an external connection and the conditions of a branch can use an earlier step. Remove that from the other actions.')
+    case 'step_condition':
+      return zh ? '有分支条件引用的步骤结果写法不对，请重新选择。' : 'A branch condition names a step result the wrong way. Choose it again.'
     case 'key_required':
       return step + (zh ? '单条读取必须填写编号。' : 'a single-record read must have a number.')
     case 'key_unused':

@@ -67,6 +67,14 @@ async function offered(writeBack: object = OFFER) {
   await previewed()
 }
 
+it('says which way a branch would go', async () => {
+  answer = () => json(200, { ok: true, preview: { ...OK, branches: [{ index: 1, key: 'some' }, { index: 2, key: null }] } })
+  await previewed()
+  expect([...root.querySelectorAll('[data-steps-preview-branch]')].map((line) => line.textContent)).toEqual([
+    '第 2 步：会走分支「some」。预览不执行分支里的动作。', '第 3 步：没有分支符合条件。',
+  ])
+})
+
 describe('writing the result back', () => {
   it('shows the field by name with both values, and sends only the row, its version and the digest', async () => {
     await offered()

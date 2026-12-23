@@ -40,6 +40,7 @@
       <ol class="meta-steps-preview__steps">
         <li v-for="step in result.steps" :key="step.index" data-steps-preview-step="true">{{ callConnectionStepText(step.output, isZh) }}</li>
       </ol>
+      <p v-for="branch in result.branches" :key="branch.index" data-steps-preview-branch="true">{{ branchText(branch) }}</p>
       <p v-if="stoppedText" class="meta-steps-preview__error" role="alert" data-steps-preview-stopped="true">{{ stoppedText }}</p>
       <p v-if="result.failed" data-steps-preview-failed="true">{{ failedText(result.failed) }}</p>
       <template v-if="result.rows && result.columns">
@@ -123,6 +124,10 @@ const LABELS = {
   notSaved: ['结果只显示在这里，关闭后就没有了。', 'The result is shown here only and is gone when you close this.'],
 } as const
 const t = (key: keyof typeof LABELS) => LABELS[key][isZh.value ? 0 : 1]
+const branchText = ({ index, key }: { index: number; key: string | null }) => {
+  if (key === null) return isZh.value ? `第 ${index + 1} 步：没有分支符合条件。` : `Step ${index + 1}: no branch applies.`
+  return isZh.value ? `第 ${index + 1} 步：会走分支「${key}」。预览不执行分支里的动作。` : `Step ${index + 1}: would take branch "${key}". A preview does not run its actions.`
+}
 
 const ERRORS: Record<string, readonly [string, string]> = {
   STEPS_PREVIEW_DENIED: ['只有规则的创建者、并且有权使用这个连接，才能预览。', 'Only the person who created the rule, with access to the connection, can preview it.'],

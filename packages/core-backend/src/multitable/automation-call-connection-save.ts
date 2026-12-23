@@ -37,6 +37,7 @@ import {
 import { checkRunIntegrationJobRuleSheet, type RunIntegrationJobRuleSheetVerdict } from './automation-run-integration-job-rule-sheet'
 import { YIDA_SHEET_SOURCE_FIELD_TYPES as PICKED_ROW_FIELD_TYPES } from '../integration/yida-sheet-source'
 import type { ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
+import { isStepConditionsEnabled, stepConditionIds } from './automation-step-condition-values'
 import { isRunValueStoreError, type RunValueStoreErrorCode } from './automation-run-values'
 
 export type CallConnectionRefusalCode =
@@ -49,11 +50,12 @@ export type CallConnectionRefusalCode =
   | 'ROW_INPUT_PREVIEW_ONLY'
   | 'ROW_WRITEBACK_DISABLED'
   | 'STEP_ON_ERROR_DISABLED'
+  | 'STEP_CONDITIONS_DISABLED'
 
 export type CallConnectionRefusal = Readonly<{ code: CallConnectionRefusalCode; message: string }>
 
 /** A switch that is off is a 403; every other refusal of a save is a 400. */
-export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED', 'ROW_WRITEBACK_DISABLED', 'STEP_ON_ERROR_DISABLED'])
+export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED', 'ROW_WRITEBACK_DISABLED', 'STEP_ON_ERROR_DISABLED', 'STEP_CONDITIONS_DISABLED'])
 
 export interface CallConnectionReadDeps {
   readAuthority(principal: CallConnectionBinding): Promise<IntegrationRunPrincipalResolution>
@@ -81,6 +83,10 @@ const ROW_WRITEBACK_DISABLED: CallConnectionRefusal = Object.freeze({
 const STEP_ON_ERROR_DISABLED: CallConnectionRefusal = Object.freeze({
   code: 'STEP_ON_ERROR_DISABLED',
   message: "continuing after a failed step is disabled on this deployment (INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED is not 'true'): remove onError",
+})
+const STEP_CONDITIONS_DISABLED: CallConnectionRefusal = Object.freeze({
+  code: 'STEP_CONDITIONS_DISABLED',
+  message: "conditions on a step's result are disabled on this deployment (INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED is not 'true'): remove every steps.* condition",
 })
 const USER_UNAUTHORIZED: CallConnectionRefusal = Object.freeze({
   code: 'CALL_CONNECTION_USER_UNAUTHORIZED',
@@ -239,6 +245,7 @@ export async function gateCallConnectionSave(
 
   const continues = [...requests.values()].some(({ request }) => request.onError === 'continue') || [...transforms.values()].some(({ config }) => config.onError === 'continue')
   if (continues && !isStepOnErrorEnabled()) return { refusal: STEP_ON_ERROR_DISABLED }
+  if (steps.some((step) => stepConditionIds(step).length > 0) && !isStepConditionsEnabled()) return { refusal: STEP_CONDITIONS_DISABLED }
 
   const binding = await deps.resolveBinding()
   const sheet = await checkRunIntegrationJobRuleSheet(deps.query, { sheetId: input.sheetId, tenantId: binding.tenantId })

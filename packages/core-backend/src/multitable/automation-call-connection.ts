@@ -20,6 +20,7 @@ import {
   type StepOutputReason,
   type StepOutputRuleStep,
 } from './automation-step-outputs'
+import { stepConditionField, stepConditionIds, stepConditionReferences, withoutStepConditions } from './automation-step-condition-values'
 
 export const CALL_CONNECTION_ACTION_TYPE = 'call_connection'
 /** The two types that share this file's rules: a transform only ever stands behind a read. */
@@ -340,8 +341,10 @@ export function validateCallConnectionPlacement(shape: CallConnectionRuleShape):
   if ([...steps, ...nested].some((action) => SUSPENDING_TYPES.has(String(action.type)))) {
     return 'call_connection cannot share a rule with start_approval or wait_for_callback'
   }
-  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && usesStepOutput(step.config))) {
-    return 'only call_connection inputs can use a steps.* value; remove it from the other actions of the rule'
+  const malformed = steps.flatMap(stepConditionIds).find((id) => stepConditionField(id) === null)
+  if (malformed !== undefined) return 'a condition_branch condition names a step the wrong way: use steps.<name>.output.count or steps.<name>.output.first.<column>'
+  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && usesStepOutput(withoutStepConditions(step)))) {
+    return 'only call_connection inputs and condition_branch conditions can use a steps.* value; remove it from the other actions of the rule'
   }
   if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && holdsText(step.config, (text) => ROW_TEMPLATE.test(text)))) {
     return 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule'
@@ -416,7 +419,12 @@ export function deriveCallConnectionPlan(steps: ReadonlyArray<{ type: string; co
       if (step.type !== CALL_CONNECTION_ACTION_TYPE) {
         // Only a producing step may be named; the plan refuses a stepKey on any other.
         const named = isRecord(step.config) && step.config.stepKey !== undefined
-        return { type: step.type, ...(named ? { stepKey: (step.config as { stepKey: string }).stepKey } : {}) }
+        const scalarRefs = stepConditionReferences(step)
+        return {
+          type: step.type,
+          ...(named ? { stepKey: (step.config as { stepKey: string }).stepKey } : {}),
+          ...(scalarRefs.length > 0 ? { scalarRefs } : {}),
+        }
       }
       const { stepKey, output, inputs } = step.config as CallConnectionConfig
       return {

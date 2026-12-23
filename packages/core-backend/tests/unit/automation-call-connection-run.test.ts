@@ -339,6 +339,98 @@ describe('a rule', () => {
     })
   })
 
+  describe('with a branch that asks what a step read', () => {
+    const CONDITIONS = 'INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED'
+    const COUNT = 'steps.list.output.count'
+    const CODE = 'steps.list.output.first.code'
+    const when = (key: string, fieldId: string, operator: string, value?: unknown) => ({ key, conditions: { conjunction: 'AND', conditions: [{ fieldId, operator, ...(value !== undefined ? { value } : {}) }] }, actions: [click] })
+    const branch = (branches: unknown[], defaultBranch: unknown = { key: 'otherwise', actions: [click] }) => ({ type: 'condition_branch', config: { branches, defaultBranch } })
+    const decide = async (actions: unknown[]) => {
+      const done: string[] = []
+      const lifecycle = {
+        onStart: async () => {},
+        onSettled: async (_index: number, _action: unknown, result: { status: string }, meta?: { stepKey?: string }) => { done.push(`${meta?.stepKey ?? 'top'} ${result.status}`) },
+        onSkipped: async () => {},
+      }
+      const rule = { id: 'atr_1', sheetId: SHEET, createdBy: CREATOR, name: 'r', enabled: true, executionMode: 'workflow_job_v1', trigger: { type: 'schedule.cron', config: {} }, actions } as unknown as AutomationRule
+      const execution = await executor().execute(rule, { _triggeredBy: 'schedule' }, (() => lifecycle) as never)
+      const step = execution.steps.find(({ actionType }) => actionType === 'condition_branch')!
+      return { execution, step, inBranch: done.filter((line) => line.includes('.branch.')), key: (step.output as { selectedBranchKey?: string } | undefined)?.selectedBranchKey, error: step.error }
+    }
+    beforeEach(() => { vi.stubEnv(CONDITIONS, 'true') })
+
+    it.each([
+      ['two rows', [...ONE, ...ONE], when('many', COUNT, 'greater_than', 1), 'many'],
+      ['two rows, against text', [...ONE, ...ONE], when('two', COUNT, 'equals', '2'), 'two'],
+      ['one row', ONE, when('many', COUNT, 'greater_than', 1), 'otherwise'],
+      ['no row', [], when('none', COUNT, 'equals', 0), 'none'],
+      ['the only row\'s text', ONE, when('a', CODE, 'equals', 'A-1'), 'a'],
+      ['a number, compared as text', [{ code: 7, qty: 1 }], when('seven', CODE, 'equals', '7'), 'seven'],
+      ['an empty cell of the only row', [{ code: null, qty: 1 }], when('blank', CODE, 'is_empty'), 'blank'],
+    ])('goes the way %s says', async (_name, rows, asked, key) => {
+      readAnswer = () => answer(rows as Row[])
+      const result = await decide([list(), branch([asked])])
+      expect(result.step.output).toEqual({ selectedBranchKey: key, matched: key !== 'otherwise' })
+      expect(result.inBranch).toEqual([`1.branch.${key}.0 success`])
+    })
+
+    it.each([
+      ['the read failed', () => refused('source_error'), 'is_empty', COUNT],
+      ['there is no row', () => answer([]), 'is_empty', CODE],
+      ['there are two rows', () => answer([...ONE, ...ONE]), 'equals', CODE],
+    ])('decides nothing when %s', async (_name, next, operator, fieldId) => {
+      readAnswer = next
+      const result = await decide([list(), branch([when('x', fieldId, operator, 'A-1')])])
+      expect(result.inBranch).toEqual([])
+      expect(result.execution.status).toBe('failed')
+      if (result.step.status !== 'skipped') expect(result.error).toBe('not_started(input_unresolved)')
+    })
+
+    it('needs every value, also that of a branch it would not have come to', async () => {
+      readAnswer = () => answer([...ONE, ...ONE])
+      const result = await decide([list(), branch([when('many', COUNT, 'greater_than', 1), when('a', CODE, 'equals', 'A-1')])])
+      expect([result.error, result.inBranch]).toEqual(['not_started(input_unresolved)', []])
+    })
+
+    it('finds one inside a nested group', async () => {
+      readAnswer = () => answer([])
+      const nested = { key: 'x', actions: [click], conditions: { conjunction: 'OR', conditions: [{ conjunction: 'AND', conditions: [{ fieldId: CODE, operator: 'is_empty' }] }] } }
+      expect((await decide([list(), branch([nested])])).error).toBe('not_started(input_unresolved)')
+    })
+
+    it.each(['steps.gone.output.count', 'steps.list.output.first.price', 'steps.list.count', ' steps.list.output.count'])('a stored %j that skipped the save gate decides nothing', async (fieldId) => {
+      const result = await decide([list(), branch([when('x', fieldId, 'is_empty')])])
+      expect([result.execution.status, result.inBranch]).toEqual(['failed', []])
+      expect(reads, 'the plan is refused before anything is sent').toHaveLength(0)
+    })
+
+    it('nor does one in a rule that reads nothing', async () => {
+      for (const fieldId of [COUNT, 'steps.list.count']) {
+        const result = await decide([branch([when('x', fieldId, 'is_empty')])])
+        expect([result.error, result.inBranch], fieldId).toEqual(['not_started(input_unresolved)', []])
+      }
+    })
+
+    it.each(['', 'TRUE', '1'])('fails while its switch is %j', async (value) => {
+      vi.stubEnv(CONDITIONS, value)
+      const result = await decide([list(), branch([when('x', COUNT, 'greater_than', 0)])])
+      expect([result.error, result.inBranch]).toEqual(['skipped(action_disabled)', []])
+    })
+
+    it('records which way it went, and no value', async () => {
+      readAnswer = () => answer([{ code: 'SENTINEL-1', qty: 7 }])
+      const { execution, step } = await decide([list(), branch([when('a', CODE, 'is_not_empty')])])
+      expect(step.output).toEqual({ selectedBranchKey: 'a', matched: true })
+      expect(JSON.stringify(execution)).not.toContain('SENTINEL')
+    })
+
+    it('a branch that asks about no step decides as before, whatever the switch says', async () => {
+      vi.stubEnv(CONDITIONS, '')
+      expect((await decide([list(), branch([when('x', 'fld_1', 'is_empty')])])).key).toBe('x')
+      expect((await decide([list(), branch([when('x', 'fld_1', 'equals', 'v')])])).key).toBe('otherwise')
+    })
+  })
+
   it('every refusal stops what follows, switch off included', async () => {
     vi.stubEnv(CALL_FLAG, 'false')
     expect((await fire([action(stamped()), click])).steps).toEqual(['failed skipped(action_disabled)', 'skipped'])

@@ -1647,6 +1647,7 @@
                           <span class="meta-rule-editor__field-option-name">{{ f.name }}</span>
                           <span class="meta-rule-editor__field-type-hint" data-field-type-hint="">{{ fieldTypeLabel(conditionFieldDisplayType(f), isZh) }}</span>
                         </el-option>
+                        <el-option v-for="option in stepConditionOptions(idx, cond.fieldId)" :key="option.id" :value="option.id" :data-value="option.id" :label="option.label" />
                       </el-select>
                       <el-select :model-value="cond.operator" class="meta-rule-editor__select meta-rule-editor__select--sm" :disabled="!cond.fieldId" :placeholder="automationLabel('condition.selectFieldFirst', isZh)" data-condition-operator="" @change="onConditionOperatorChange(cond, $event as ConditionOperator)">
                         <el-option v-for="op in conditionOperatorOptionsForRow(cond)" :key="op.value" :value="op.value" :data-value="op.value" :label="conditionOperatorLabelForRow(cond, op.value)" />
@@ -1665,10 +1666,10 @@
                     <!-- #4b (review of #6107): a row whose field is not on the sheet any more. The backend refuses it
                          on EVERY save of the rule (even a rename), so the row says why and the save is blocked. -->
                     <div
-                      v-if="isBranchConditionFieldMissing(cond)"
+                      v-if="branchConditionProblem(cond, idx)"
                       class="meta-rule-editor__hint meta-rule-editor__hint--error"
                       :data-branch-condition-field-missing="cIdx"
-                    >{{ automationLabel('condition.fieldMissing', isZh) }}</div>
+                    >{{ automationLabel(branchConditionProblem(cond, idx)!, isZh) }}</div>
                   </template>
                   <el-button size="small" class="meta-rule-editor__btn" data-action="add-branch-condition" @click="addBranchCondition(branch)">{{ automationLabel('condition.addCondition', isZh) }}</el-button>
                   <div v-for="(bAct, aIdx) in branch.actions" :key="aIdx" class="meta-rule-editor__branch-action" :data-branch-action-index="aIdx">
@@ -2148,6 +2149,8 @@ import {
   rewriteCallConnectionStepKey,
   rowReferenceColumn,
   usesStepOutputs,
+  namesAStep,
+  stepConditionField,
   type CallConnectionDraft,
   type CallConnectionDraftStep,
   type CallConnectionRowColumn,
@@ -2372,6 +2375,7 @@ const stepOutputsEnabled = computed(() => featureFlags.hasFeature('automationSte
 // Off: the server refuses to leave such a rule enabled, so it is saved switched off and previewed.
 const rowWriteBackEnabled = computed(() => featureFlags.hasFeature('integrationAutomationRowWriteBack'))
 const stepOnErrorEnabled = computed(() => featureFlags.hasFeature('integrationAutomationStepOnError'))
+const stepConditionsEnabled = computed(() => featureFlags.hasFeature('integrationAutomationStepConditions'))
 /** What a preview of this rule ends with: the columns of its last read or convert step. */
 const lastResultColumns = computed<string[]>(() => {
   const last = [...draft.value.actions].reverse().find(({ type }) => type === CALL_CONNECTION_ACTION_TYPE || type === TRANSFORM_RECORDS_ACTION_TYPE)
@@ -3389,7 +3393,7 @@ function optionsFromOperators(operators: readonly ConditionOperator[]): Conditio
 }
 
 function conditionOperatorsForField(fieldId: string): ConditionOperatorOption[] {
-  const fieldType = props.fields.find((field) => field.id === fieldId)?.type
+  const fieldType = (props.fields.find((field) => field.id === fieldId) ?? stepConditionField(fieldId))?.type
   if (!fieldType) return optionsFromOperators(EMPTY_VALUE_OPERATOR_OPTIONS)
 
   switch (fieldType) {
@@ -3428,7 +3432,7 @@ function firstOperatorForField(fieldId: string): ConditionOperator {
 }
 
 function conditionField(condition: AutomationCondition): AutomationRuleEditorField | undefined {
-  return props.fields.find((field) => field.id === condition.fieldId)
+  return props.fields.find((field) => field.id === condition.fieldId) ?? stepConditionField(condition.fieldId) ?? undefined
 }
 
 // 客户反馈 2026-09-24 #4b: the value control (ConditionValueInput.vue) and the saved value shape per field
@@ -3883,6 +3887,29 @@ function isBranchConditionFieldMissing(condition: AutomationCondition): boolean 
   return conditionField(condition) === undefined
 }
 
+/** What a branch of the step at `index` can ask about the steps before it, and what `current` already asks. */
+function stepConditionOptions(index: number, current: string): Array<{ id: string; label: string }> {
+  const ids = stepConditionsEnabled.value
+    ? producerStepsBefore(index).flatMap(({ stepKey, columns }) => [`steps.${stepKey}.output.count`, ...columns.map((column) => `steps.${stepKey}.output.first.${column}`)])
+    : []
+  if (namesAStep(current) && !ids.includes(current)) ids.push(current)
+  return ids.map((id) => {
+    const field = stepConditionField(id)
+    if (!field) return { id, label: id }
+    return { id, label: `${field.stepKey} · ${field.column ?? automationLabel('conditionBranch.stepRowCount', isZh.value)}` }
+  })
+}
+
+function branchConditionProblem(condition: AutomationCondition, index: number): 'condition.fieldMissing' | 'conditionBranch.stepOff' | 'conditionBranch.stepMissing' | null {
+  if (!namesAStep(condition.fieldId)) return isBranchConditionFieldMissing(condition) ? 'condition.fieldMissing' : null
+  if (!stepConditionsEnabled.value) return 'conditionBranch.stepOff'
+  const field = stepConditionField(condition.fieldId)
+  const step = producerStepsBefore(index).find(({ stepKey }) => stepKey === field?.stepKey)
+  // A step whose columns are not loaded yet says nothing about them; the save asks the server.
+  const known = step && field && (field.column === null || step.columns.length === 0 || step.columns.includes(field.column))
+  return known ? null : 'conditionBranch.stepMissing'
+}
+
 // 客户反馈 2026-09-24 #4b: a condition_branch condition row must be complete (field + operator + a value in its
 // field type's shape) exactly like a rule-level row — the branch rows used to save whatever the text box held
 // (and a blank row reached the backend as a 400). A row on a field the sheet no longer has is incomplete too
@@ -3892,7 +3919,7 @@ const firstIncompleteBranchConditionAnchor = computed<string | undefined>(() => 
     if (action.type !== 'condition_branch' || action.config.branchUnsupportedReason) continue
     for (const [branchIndex, branch] of (action.config.branches ?? []).entries()) {
       for (const [conditionIndex, condition] of branch.conditions.entries()) {
-        if (isBranchConditionFieldMissing(condition) || !isConditionLeafComplete(condition)) {
+        if (branchConditionProblem(condition, actionIndex) || !isConditionLeafComplete(condition)) {
           return `[data-action-index="${actionIndex}"] [data-branch-index="${branchIndex}"] [data-branch-condition-index="${conditionIndex}"]`
         }
       }
@@ -4869,6 +4896,11 @@ function onProducerRename(index: number, payload: { from: string; to: string }):
     }
     if (action.type === TRANSFORM_RECORDS_ACTION_TYPE && action.config.trFromStep === payload.from) {
       action.config.trFromStep = payload.to
+    }
+    for (const branch of action.type === 'condition_branch' ? action.config.branches ?? [] : []) {
+      for (const condition of branch.conditions) {
+        if (stepConditionField(condition.fieldId)?.stepKey === payload.from) condition.fieldId = condition.fieldId.replace(`steps.${payload.from}.`, `steps.${payload.to}.`)
+      }
     }
   })
 }
