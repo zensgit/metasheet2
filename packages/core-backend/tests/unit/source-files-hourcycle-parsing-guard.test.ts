@@ -189,6 +189,12 @@ const KNOWN_SITES: KnownSite[] = [
     lineText: "new Intl.DateTimeFormat('en-US', { timeZone: value.trim() }).format(new Date(0))",
     kind: 'display',
   },
+  {
+    // resolvedOptions-only canonicalization of an IANA id; no date is formatted, no hour is consumed.
+    file: 'plugins/plugin-attendance/lib/attendance-timezone-policy-routes.cjs',
+    lineText: "return new Intl.DateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone",
+    kind: 'display',
+  },
   // ---------------------------------------------------------------------------------
   // PARSING sites — output reaches formatToParts() with numeric consumption, or a
   // format() string is split/Number-parsed. Every entry MUST carry explicit
@@ -787,8 +793,9 @@ describe('repo guard: h24-midnight hourCycle/hour12 parsing hazard (issue #4922)
     // 38 = 37 + the daily scheduler's hour-free year/month/day key.
     // 41 = 38 + the quiet-hours parsing formatter (hourCycle 'h23') + the YiDa issue-confirm write-back (slice Y9a):
     // one zone-validity probe and one hour-free date key.
-    // 42 = 41 + the attendance import's zone-name comparison (resolvedOptions only).
-    expect(KNOWN_SITES.length).toBe(42)
+    // 42 = 41 + the resolvedOptions-only canonicalization of the additional display timezones.
+    // 43 = 42 + the attendance import's zone-name comparison (resolvedOptions only).
+    expect(KNOWN_SITES.length).toBe(43)
   })
 
   it('KNOWN_SITES covers exactly the real Intl.DateTimeFormat sites in the domain (set equality via coverageDiff — a new site reds this until classified)', () => {

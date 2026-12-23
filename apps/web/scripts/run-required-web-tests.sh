@@ -1718,6 +1718,22 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
 # substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Company-zone display (2026-12-17): TWO tokens added, each a new spec that no CI entry ran before.
+# `attendanceCompanyZoneDisplay.spec.ts` checks the company-zone helpers (system_default source only, offset-based
+# "differs", device-local line, page hints, DST, no UTC/GMT letters); it goes between
+# `attendanceCapabilityUnavailable` and `attendanceCurrentTimeContext`. `useAttendanceCompanyTimezone.spec.ts`
+# checks the rules/me read (omitted override headers, organization match, ON-mode stored rule only, stale answers);
+# it goes between `useAttendanceAdminUsers` and `useAttendanceRequestTimezone`. Both are full file names at their
+# case-insensitive positions, each matches exactly one file under apps/web/tests, and a substring check in BOTH
+# directions over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Additional display timezones (2026-12-22): ONE token added, a new spec that no CI entry ran before.
+# `attendanceDisplayTimezonesPanel.spec.ts` checks the settings block (reads once when its section is first shown,
+# accepts only a list of at most three with a version, row checks, exact PUT body, one message per refusal, unknown
+# results never called saved, session change); it goes between `attendanceDefaultRuleTimezonePrefill.spec.ts` and
+# `attendanceEmployeeLeaveRequestCard`. It is a full file name at its case-insensitive position, matches exactly one
+# file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The
+# manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1847,12 +1863,14 @@ exec npx vitest run \
   attendanceAudienceChipField.spec.ts \
   attendanceBusinessTripRequestCard \
   attendanceCapabilityUnavailable \
+  attendanceCompanyZoneDisplay.spec.ts \
   attendanceCurrentTimeContext \
   attendanceDayTimeContext \
   attendanceDefaultRulePreflight.spec.ts \
   attendanceDefaultRulePreflightNotice.spec.ts \
   attendanceDefaultRulePreflightSave.spec.ts \
   attendanceDefaultRuleTimezonePrefill.spec.ts \
+  attendanceDisplayTimezonesPanel.spec.ts \
   attendanceEmployeeLeaveRequestCard \
   attendanceEmployeeMakeupRequestCard \
   attendanceEmployeeQuickActionIcons \
@@ -1895,6 +1913,7 @@ exec npx vitest run \
   automation-save-block-reasons \
   automation-target-sheet-options \
   AutomationExecutionsView \
+  batchFillProgress.spec.ts \
   builtinCatalogPresentation \
   cancelRoundEntryApproverList \
   cancelRoundEntryAttendancePanel \
@@ -1911,6 +1930,7 @@ exec npx vitest run \
   data-sources-api-preview \
   data-sources-ui \
   dataSourcesLoadFailedReseal \
+  deferredSummary.spec.ts \
   dingtalk-auth-callback \
   dingtalk-internal-view-link-warnings \
   dingtalk-public-form-link-warnings \
@@ -1921,6 +1941,7 @@ exec npx vitest run \
   directoryManagementView \
   directoryMemberComparison \
   employeeCardOAuthFlow \
+  executionHistory.spec.ts \
   featureFlagsApprovalMobile \
   ForcePasswordChangeView.spec.ts \
   formViewValidation \
@@ -1935,6 +1956,9 @@ exec npx vitest run \
   localePreference.spec.ts \
   LoginView.spec.ts \
   managementRouteGuardFailClosed.spec.ts \
+  materialChangeRules.spec.ts \
+  materialDisposition.spec.ts \
+  materialRulesHistoryContract.spec.ts \
   meta-ai-bulk-labels \
   meta-api-error-labels \
   meta-api-token-labels \
@@ -2192,12 +2216,16 @@ exec npx vitest run \
   permissionExceptionSources.spec.ts \
   permissionManagementView \
   personal-view-client \
+  planHoldLinks.spec.ts \
   platform-shell-nav.spec.ts \
+  proposalDisposition.spec.ts \
   public-multitable-form \
+  quantityTrial.spec.ts \
   quickApproval \
   realtime-clients-reconnect.spec.ts \
   realtime-reconnect.spec.ts \
   recordReportPresentation.spec.ts \
+  refreshQueueDeferredFilter.spec.ts \
   requesterPreviewFields \
   roleDelegationView \
   roleManagementSave \
@@ -2217,6 +2245,7 @@ exec npx vitest run \
   shell-topbar-groups.spec.ts \
   shellOrgChipState.spec.ts \
   shellRecentOpens.spec.ts \
+  snapshotDiffGroups.spec.ts \
   statusTag \
   stock-prep-flow-context.spec.ts \
   StockPreparationCodeHelp \
@@ -2224,9 +2253,14 @@ exec npx vitest run \
   StockPreparationDashboardView \
   StockPreparationDataSourceRegistry \
   StockPreparationDiffSummaryExport \
+  StockPreparationDispositionPanel.spec.ts \
   StockPreparationExceptionQueueView \
+  StockPreparationExecutionConfirmation.spec.ts \
+  StockPreparationExecutionCounts.spec.ts \
   StockPreparationGettingStarted \
   StockPreparationHandoff \
+  StockPreparationHomePending.spec.ts \
+  StockPreparationHomePullNavigation.spec.ts \
   StockPreparationHomeQueryLabels \
   StockPreparationInstallRun \
   StockPreparationInstallView \
@@ -2242,7 +2276,9 @@ exec npx vitest run \
   StockPreparationOpsPanel \
   StockPreparationPosturePlainLanguage \
   StockPreparationPrepLineView \
+  StockPreparationPrivatePlanFlow.spec.ts \
   StockPreparationProjectArchive \
+  StockPreparationProjectBatches.spec.ts \
   StockPreparationProjectBoard \
   StockPreparationProjectDelete \
   StockPreparationProjectOverview \
@@ -2253,11 +2289,14 @@ exec npx vitest run \
   StockPreparationProjectWorkspaceView \
   StockPreparationPullBatchLines \
   StockPreparationPullBatchSettingsPanel \
+  StockPreparationQuantityTrial.spec.ts \
   StockPreparationRail \
+  StockPreparationReductionHistory.spec.ts \
   StockPreparationRefreshChangePlan \
   StockPreparationRefreshQueue \
   StockPreparationRefreshRecovery \
   StockPreparationRefreshState \
+  StockPreparationReviewOriginContract.spec.ts \
   StockPreparationRouteFailedPlain \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
@@ -2272,7 +2311,19 @@ exec npx vitest run \
   StockPreparationYidaPreview \
   StockPreparationYidaPushHistory \
   StockPreparationYidaTargets \
+  stockPrepDecisionSession.spec.ts \
+  StockPrepExecutionCheck.spec.ts \
+  stockPrepFollowup.spec.ts \
+  stockPrepHandoffLink.spec.ts \
+  stockPrepHandoffProgress.spec.ts \
+  StockPrepHandoffSession.spec.ts \
+  StockPrepLightFill.spec.ts \
   stockPrepPermissionMatrix \
+  stockPrepPrivateReads.spec.ts \
+  StockPrepRowHandoffIsolation.spec.ts \
+  StockPrepRowHandoffNotification.spec.ts \
+  StockPrepRowHandoffProgressView.spec.ts \
+  stockPrepSnapshotSession.spec.ts \
   tasks-api-m3.spec.ts \
   tasks-api-m4.spec.ts \
   tasks-api.spec.ts \
@@ -2281,6 +2332,8 @@ exec npx vitest run \
   tasks-context.spec.ts \
   tasks-counts-realtime.spec.ts \
   tasks-create-assignees.spec.ts \
+  tasks-date-composite.spec.ts \
+  tasks-date-picker.spec.ts \
   tasks-detail-m3.spec.ts \
   tasks-detail-m4.spec.ts \
   tasks-detail-people-access.spec.ts \
@@ -2340,6 +2393,7 @@ exec npx vitest run \
   useAttendanceAdminConfig \
   useAttendanceAdminProvisioning \
   useAttendanceAdminUsers \
+  useAttendanceCompanyTimezone.spec.ts \
   useAttendanceRequestTimezone \
   useAutoSumTotal \
   useDingTalkPersonRecipientStatus \

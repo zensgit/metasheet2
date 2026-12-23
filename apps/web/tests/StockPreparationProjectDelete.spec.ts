@@ -16,7 +16,11 @@ vi.mock('../src/composables/useAuth', () => ({
   }),
 }))
 vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale: ref('zh-CN') }) }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: mock.query }), useRouter: () => ({ push: vi.fn(), replace: mock.replace }) }))
+vi.mock('vue-router', async (original) => ({
+  ...await original<typeof import('vue-router')>(),
+  useRoute: () => ({ query: mock.query }),
+  useRouter: () => ({ push: vi.fn(), replace: mock.replace }),
+}))
 
 import StockPreparationProjectBoardView from '../src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'
 import StockPreparationProjectDelete from '../src/components/integration/stockPreparation/StockPreparationProjectDelete.vue'

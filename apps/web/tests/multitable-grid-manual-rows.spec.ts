@@ -536,93 +536,62 @@ function placeOf(button: HTMLButtonElement) {
   return { ...where, tag: button.tagName, type: button.type, cls: button.className, rowCls: tr?.className ?? null }
 }
 
-describe('E — the in-place 「新增人工补充行」 entries (MetaGridTable)', () => {
-  it('E-01 flat (zh): the inline row after the last row and the footer entry (left of the pager, outside the scroll area) read 「+ 新增人工补充行」; no generic entry', async () => {
-    useLocale().setLocale('zh-CN')
-    const { root } = await mountEntryGrid({ canCreate: false, manualRowCreate: true })
-    const inline = inlineManual(root)!
-    expect(entryText(inline)).toBe('+ 新增人工补充行')
-    const tr = inline.closest('tr')!
-    expect(tr.parentElement!.tagName).toBe('TBODY')
-    expect(tr.parentElement!.lastElementChild).toBe(tr)
-    const footer = footerManual(root)!
-    expect(entryText(footer)).toBe('+ 新增人工补充行')
-    expect(footer.closest('.meta-grid__pagination')).not.toBeNull()
-    expect(footer.closest('.meta-grid__table-wrap')).toBeNull()
-    expect(footer.parentElement!.firstElementChild).toBe(footer)
-    expect(footerGeneric(root)).toBeNull()
-    const addButtons = Array.from(root.querySelectorAll<HTMLButtonElement>('.meta-grid__add-row-btn, .meta-grid__footer-add-btn'))
-    expect(addButtons.map((button) => entryText(button))).toEqual(['+ 新增人工补充行', '+ 新增人工补充行'])
-  })
-
-  it('E-02 grouped by 名称 (zh): the inline entry sits after the LAST group — 「(无值)」 here, as on the last page in the field report', async () => {
-    useLocale().setLocale('zh-CN')
-    const { root } = await mountEntryGrid({ canCreate: false, manualRowCreate: true, groupFields: [FIELDS[0]] })
-    const headers = root.querySelectorAll('[data-test="group-header"]')
-    expect(headers).toHaveLength(3)
-    expect(entryText(headers[2])).toContain('(无值)')
-    const tr = inlineManual(root)!.closest('tr')!
-    expect(tr.parentElement!.lastElementChild).toBe(tr)
-    expect(tr.previousElementSibling!.classList.contains('meta-grid__row')).toBe(true)
-    expect(tr.previousElementSibling!.textContent).toContain('note-of-the-blank-row')
-    expect(entryText(inlineManual(root))).toBe('+ 新增人工补充行')
-    expect(entryText(footerManual(root))).toBe('+ 新增人工补充行')
-  })
+describe('E — the footer 「新增人工补充行」 entry (MetaGridTable)', () => {
+  const addButtons = (root: HTMLElement) => Array.from(root.querySelectorAll<HTMLButtonElement>('.meta-grid__footer-add-btn'))
 
   it.each([
     ['flat', {}],
     ['grouped', { groupFields: [FIELDS[0]] }],
-  ])('E-03 %s: the same place, element and classes as 「+ 新建记录」 on an ordinary sheet; enabled and in the tab order', async (_label, extra) => {
-    const generic = await mountEntryGrid({ canCreate: true, ...extra })
-    const expected = [placeOf(generic.root.querySelector<HTMLButtonElement>('.meta-grid__add-row-btn')!), placeOf(footerGeneric(generic.root)!)]
-    unmountEntryGrid()
-    const manual = await mountEntryGrid({ canCreate: false, manualRowCreate: true, ...extra })
-    const entries = [inlineManual(manual.root)!, footerManual(manual.root)!]
-    expect(entries.map(placeOf)).toEqual(expected)
-    for (const button of entries) {
-      expect(button.disabled).toBe(false)
-      expect(button.tabIndex).toBe(0)
-      button.focus()
-      expect(document.activeElement).toBe(button)
-    }
+    ['empty', { rows: [] }],
+  ])('E-01 %s (zh): the footer holds the only entry, outside the scroll area; no row is added after the last one', async (_label, extra) => {
+    useLocale().setLocale('zh-CN')
+    const { root } = await mountEntryGrid({ canCreate: false, manualRowCreate: true, ...extra })
+    const footer = footerManual(root)!
+    expect(addButtons(root)).toEqual([footer])
+    expect(entryText(footer)).toBe('+ 新增人工补充行')
+    expect(footer.closest('.meta-grid__pagination')).not.toBeNull()
+    expect(footer.closest('.meta-grid__table-wrap')).toBeNull()
+    expect(footer.parentElement!.firstElementChild).toBe(footer)
+    expect(inlineManual(root)).toBeNull()
+    expect(root.querySelector('.meta-grid__table-wrap .meta-grid__add-row-btn')).toBeNull()
   })
 
-  it('E-04 clicking either entry emits create-manual-row only — never create-record', async () => {
+  it('E-03 the same place, element and classes as 「+ 新建记录」 on an ordinary sheet; enabled and in the tab order', async () => {
+    const generic = await mountEntryGrid({ canCreate: true })
+    const expected = placeOf(footerGeneric(generic.root)!)
+    unmountEntryGrid()
+    const manual = await mountEntryGrid({ canCreate: false, manualRowCreate: true })
+    const button = footerManual(manual.root)!
+    expect(placeOf(button)).toEqual(expected)
+    expect(button.disabled).toBe(false)
+    expect(button.tabIndex).toBe(0)
+    button.focus()
+    expect(document.activeElement).toBe(button)
+  })
+
+  it('E-04 emits create-manual-row only, never create-record', async () => {
     const grid = await mountEntryGrid({ canCreate: false, manualRowCreate: true })
-    inlineManual(grid.root)!.click()
     footerManual(grid.root)!.click()
-    expect(grid.onCreateManualRow).toHaveBeenCalledTimes(2)
+    expect(grid.onCreateManualRow).toHaveBeenCalledTimes(1)
     expect(grid.onCreateRecord).not.toHaveBeenCalled()
   })
 
-  it('E-05 an ordinary sheet (no manualRowCreate) is unchanged: 「+ 新建记录」 in both places, each emits create-record; no manual entry', async () => {
+  it('E-05 an ordinary sheet has the generic entry only', async () => {
     useLocale().setLocale('zh-CN')
     const grid = await mountEntryGrid({ canCreate: true })
-    expect(inlineManual(grid.root)).toBeNull()
     expect(footerManual(grid.root)).toBeNull()
-    const inline = grid.root.querySelector<HTMLButtonElement>('.meta-grid__add-row-btn')!
-    expect(entryText(inline)).toBe('+ 新建记录')
+    expect(addButtons(grid.root)).toHaveLength(1)
     expect(entryText(footerGeneric(grid.root))).toBe('+ 新建记录')
-    inline.click()
     footerGeneric(grid.root)!.click()
-    expect(grid.onCreateRecord).toHaveBeenCalledTimes(2)
+    expect(grid.onCreateRecord).toHaveBeenCalledTimes(1)
     expect(grid.onCreateManualRow).not.toHaveBeenCalled()
   })
 
-  it('E-06 never both: with canCreate on, manualRowCreate adds nothing; with both off (any other state, a reader) there is no entry at all', async () => {
+  it('E-06 never both: canCreate wins; with both off (any other state, a reader) there is no entry', async () => {
     const both = await mountEntryGrid({ canCreate: true, manualRowCreate: true })
-    expect(inlineManual(both.root)).toBeNull()
-    expect(footerManual(both.root)).toBeNull()
-    expect(both.root.querySelectorAll('.meta-grid__add-row-btn')).toHaveLength(1)
+    expect(addButtons(both.root)).toEqual([footerGeneric(both.root)])
     unmountEntryGrid()
     const none = await mountEntryGrid({ canCreate: false, manualRowCreate: false })
-    expect(none.root.querySelector('.meta-grid__add-row-btn')).toBeNull()
-    expect(none.root.querySelector('.meta-grid__footer-add-btn')).toBeNull()
-  })
-
-  it('E-07 an empty sheet keeps its empty state (no inline row, no footer entry), as the generic entries do', async () => {
-    const grid = await mountEntryGrid({ canCreate: false, manualRowCreate: true, rows: [] })
-    expect(inlineManual(grid.root)).toBeNull()
-    expect(footerManual(grid.root)).toBeNull()
+    expect(addButtons(none.root)).toHaveLength(0)
   })
 })

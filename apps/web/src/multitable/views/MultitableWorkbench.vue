@@ -52,7 +52,7 @@
       </button>
       <button v-if="canCreateBasesAndSheets" class="mt-workbench__mgr-btn" data-action="open-template-library" @click="openTemplateLibrary"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('toolbar.templates', isZh) }}</button>
       <button v-if="caps.canManageFields.value && workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="save-sheet-as-template" @click="openSaveSheetAsTemplate"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('saveTpl.open', isZh) }}</button>
-      <button v-if="!assistantFollowUpActive" class="mt-workbench__mgr-btn" :class="{ 'mt-workbench__mgr-btn--active': showDashboardView }" :aria-pressed="showDashboardView" @click="showDashboardView = !showDashboardView" data-action="toggle-dashboard"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.dashboard" /></el-icon> {{ wb('toolbar.dashboard', isZh) }}</button>
+      <button v-if="!assistantFollowUpActive" class="mt-workbench__mgr-btn" :class="{ 'mt-workbench__mgr-btn--active': showDashboardView }" :aria-pressed="showDashboardView" @click="toggleDashboard" data-action="toggle-dashboard"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.dashboard" /></el-icon> {{ wb('toolbar.dashboard', isZh) }}</button>
       <button v-if="activeViewType === 'form'" class="mt-workbench__mgr-btn" @click="showFormShareManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.shareForm" /></el-icon> {{ wb('toolbar.shareForm', isZh) }}</button>
       <button class="mt-workbench__mgr-btn" @click="openApiTokenManager(null)"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.apiWebhooks" /></el-icon> {{ wb('toolbar.apiWebhooks', isZh) }}</button>
       <button v-if="activeBaseId" class="mt-workbench__mgr-btn" data-action="open-trash" @click="showTrash = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.trash" /></el-icon> {{ wb('toolbar.trash', isZh) }}</button>
@@ -323,9 +323,7 @@
       :search-text="searchText" :total-rows="grid.page.value.total" :row-density="rowDensity"
       :can-reset-to-shared="canResetToShared"
       :manual-row-create="manualRowsCreateAvailable" @add-manual-row="openManualRowDialog"
-      :manual-sibling-shortcut="manualShortcutsAvailable"
-      :manual-child-shortcut="manualShortcutsAvailable && !!manualRowComponentFieldIds"
-      @copy-manual-sibling="onManualSiblingCopy" @add-manual-child="onAddManualChild"
+      :create-in-footer="activeViewType === 'grid' && !showDashboardView && !(viewLoadError && grid.rows.value.length === 0)"
       @apply-sort-filter="grid.applySortFilter" @add-record="onAddRecord" @undo="grid.undo" @redo="grid.redo"
       @set-group-fields="onSetGroupFields" @export-csv="onExportCsv" @export-xlsx="onExportXlsx" @import="onOpenImportModal" @update:search-text="onSearchTextUpdate"
       @print="onPrint" @set-row-density="onSetRowDensity" @auto-fit-columns="onAutoFitColumns"
@@ -336,9 +334,21 @@
           v-if="workbench.activeSheetId.value && !showDashboardView && !recordViewDenied && canOpenYidaTargets"
           class="meta-toolbar__view-action"
           :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
-          :sheet-id="workbench.activeSheetId.value" :fields="yidaVisibleFields" :views="visibleWorkbenchViews"
+          :sheet-id="workbench.activeSheetId.value" :fields="visiblePageFields" :views="visibleWorkbenchViews"
           :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels"
         />
+        <div
+          v-if="workbench.activeSheetId.value && !showDashboardView && !recordViewDenied && !capabilitiesStale && canSubmitApproval"
+          class="meta-toolbar__view-action mt-workbench__batch-push"
+        >
+          <MetaBatchPush
+            :link-revision="workflowLinkRevision"
+            :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+            :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :sheet-fields="workbench.fields.value" :selected-ids="handoffSelection" :client="workbench.client"
+          >
+            <MetaLinkedWorkflowStart :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" />
+          </MetaBatchPush>
+        </div>
       </template>
     </MetaToolbar>
     <div class="mt-workbench__content">
@@ -387,6 +397,9 @@
           </div>
           <MtButton size="sm" data-testid="workbench-viewer-filter-clear" @click="onClearViewerFilter">{{ bomRelationsLabel('banner.clear', isZh) }}</MtButton>
         </div>
+        <p v-if="handoffLinkNotice" class="mt-workbench__conflict" role="status" data-testid="handoff-link-notice">
+          {{ handoffLinkNotice }}
+        </p>
         <template v-if="workbench.activeSheetId.value && !showDashboardView && !assistantFollowUpActive && !recordViewDenied && !capabilitiesStale">
           <MetaWorkflowLinks
             v-if="canConfigureWorkflowLinks && showWorkflowLinks"
@@ -397,20 +410,13 @@
             @saved="showWorkflowLinks = false; workflowLinkRevision++; showSuccess(isZh ? '已保存关联流程。' : 'Workflow links saved.')"
           />
           <StockPrepRowHandoffs
-            v-if="canReadRowHandoffs || linkedHandoffId"
-            :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+            v-if="canShowRowHandoffs"
+            ref="handoffPanel"
+            :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value])"
             :sheet-id="workbench.activeSheetId.value" :initial-batch-id="linkedHandoffId" :client="workbench.client"
-            :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh"
+            :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh" :fill-page="stockPrepFillPage"
             @open-record="openRecord" @changed="grid.loadViewData(grid.page.value.offset)"
           />
-          <MetaBatchPush
-            v-if="canSubmitApproval"
-            :link-revision="workflowLinkRevision"
-            :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
-            :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :selected-ids="handoffSelection" :client="workbench.client"
-          >
-            <MetaLinkedWorkflowStart :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" />
-          </MetaBatchPush>
         </template>
         <div
           v-if="viewLoadError && !showDashboardView && activeViewType !== 'form'"
@@ -573,7 +579,7 @@
           :key="rowsOwnerGeneration"
           ref="gridTableRef"
           :capture-realtime-owner="captureRealtimeOwner"
-          :rows="grid.rows.value" :visible-fields="scopedGridFields" :sort-rules="grid.sortRules.value"
+          :rows="grid.rows.value" :visible-fields="scopedGridFields" :sort-rules="appliedSortRules"
           :loading="grid.loading.value" :current-page="grid.currentPage.value" :total-pages="grid.totalPages.value"
           :start-index="pageStartIndex" :selected-record-id="selectedRecordId" :can-edit="effectiveRowActions.canEdit"
           :can-delete="gridAllowsAnyDelete" :can-bulk-edit="effectiveRowActions.canEdit" :can-bulk-restore="effectiveRowActions.canEdit" :can-create="canCreateRecordByHand" :frozen-left-column-ids="activeFrozenLeftColumnIds" :frozen-top-row-count="activeFrozenTopRowCount" :aggregation-config="activeAggregationConfig" :aggregates="aggregateValues" :aggregate-too-large="aggregateTooLarge" :aggregate-groups="aggregateGroups" :field-read-only-ids="readOnlyFieldIds" :column-widths="activeColumnWidths" :collapsed-group-keys="activeCollapsedGroupKeys"
@@ -581,7 +587,11 @@
           :manual-row-record-ids="manualRowRecordIdsInGrid" :manual-row-field-ids="manualRowEditableFieldIds"
           :manual-row-create="manualRowsCreateAvailable"
           :context-menu-enabled="!capabilitiesStale && !recordViewDenied && !manualRowDialog.visible"
-          :can-copy-selected-record="gridCopyRoute !== null && !manualRowDialog.visible"
+          :can-copy-as-new-row="gridCopyRoute !== null && !manualRowDialog.visible"
+          :can-copy-manual-sibling="manualShortcutsAvailable && gridCopyRoute === 'manual' && !manualRowDialog.visible"
+          :can-add-manual-child="manualShortcutsAvailable && !!manualRowComponentFieldIds && gridCopyRoute === 'manual' && !manualRowDialog.visible"
+          :manual-row-menu-applicability="manualRowMenuApplicability"
+          :paste-row-count="pasteRowCount"
           :can-prefill-manual-row="manualRowPrefillAvailable"
           :manual-row-filter-available="manualRowsFilterAvailable"
           :effective-demand-dates="effectiveDemandDates"
@@ -590,7 +600,7 @@
           :commit-range="grid.patchRange"
           :range-context-key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, manualRowsOnly])"
           :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
-          :enable-multi-select="gridAllowsAnyDelete || effectiveRowActions.canEdit"
+          :enable-multi-select="gridAllowsAnyDelete || effectiveRowActions.canEdit || rowCopyRoute !== null"
           :group-fields="grid.groupFields.value"
           :search-text="searchText" :row-density="rowDensity"
           :can-load-more="gridCanLoadMore" :infinite-scroll="gridUsesInfiniteScroll"
@@ -618,7 +628,13 @@
           @create-manual-row="openManualRowDialog"
           @toggle-manual-row-filter="onToggleManualRowsFilter"
           @duplicate-record="onDuplicateRecord"
-          @copy-selected-record="onCopySelectedRecord"
+          @copy-as-new-row="onCopyAsNewRow"
+          @copy-as-new-rows="onCopyAsNewRows"
+          @copy-rows="onCopyRows"
+          @paste-rows="onPasteRows"
+          @copy-manual-sibling="onManualSiblingCopy"
+          @add-manual-child="onAddManualChild"
+          @delete-rows="onDeleteMenuRows"
           @prefill-manual-row="onPrefillManualRow"
           @set-frozen="onSetFrozen"
           @set-frozen-rows="onSetFrozenRows"
@@ -689,7 +705,7 @@
         :open-comments="showComments"
         @comments-visible="onCommentsVisible"
         @close="onCloseDrawer" @delete="onDeleteRecord" @duplicate="onDuplicateRecord(selectedRecordId)" @patch="onDrawerPatch"
-        @manual-copy="onManualCopyRecord(selectedRecordId)"
+        @manual-copy="onInspectorManualCopy"
         @bom-relations="onBomRelations"
         @edit-manual-parent="openManualParentDialog"
         @copy-link="onCopyRecordLink"
@@ -1016,6 +1032,7 @@
 
 <script setup lang="ts">
 import { copyText } from '../../utils/clipboard'
+import { isWriteRefused } from '../../utils/networkErrors'
 import { ref, shallowRef, reactive, computed, inject, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { RouterLink, useRouter, isNavigationFailure, NavigationFailureType, routeLocationKey } from 'vue-router'
 import { AppRouteNames } from '../../router/types'
@@ -1046,12 +1063,20 @@ import {
   recordsFailedToImport as fmtRecordsFailedToImport,
   duplicateRowsSkipped as fmtDuplicateRowsSkipped,
   recordsDeleted as fmtRecordsDeleted,
+  pasteRowsConfirm as fmtPasteRowsConfirm,
+  pasteRowsLimit as fmtPasteRowsLimit,
+  rowsPasted as fmtRowsPasted,
+  rowsPastedElsewhere as fmtRowsPastedElsewhere,
+  rowsPastePartial as fmtRowsPastePartial,
+  deleteRowsConfirm as fmtDeleteRowsConfirm,
   recordNotFound as fmtRecordNotFound,
   sheetDeleteConfirm as fmtSheetDeleteConfirm,
   sheetDeleteErrorMessage as fmtSheetDeleteErrorMessage,
   fieldDeleteErrorMessage as fmtFieldDeleteErrorMessage,
   saveTplSource as fmtSaveTplSource,
   saveTplBatchFields as fmtSaveTplBatchFields,
+  limitedSheetAccessMessage,
+  type LimitedSheetAction,
 } from '../utils/workbench-labels'
 import {
   batchBindingFieldIds,
@@ -1158,6 +1183,9 @@ import MetaToolbar from '../components/MetaToolbar.vue'
 import MetaGridTable from '../components/MetaGridTable.vue'
 import StockPreparationYidaTargets from '../../components/integration/stockPreparation/StockPreparationYidaTargets.vue'
 import StockPrepRowHandoffs from '../components/StockPrepRowHandoffs.vue'
+import type { StockPrepFillPage } from '../stockPrepLightFill'
+import { readStockPrepBrowserScope } from '../../utils/stockPrepBrowserScope'
+import { stockPrepHandoffLink } from '../stockPrepHandoffLink'
 import MetaExportDialog, { type ExportConfirmPayload } from '../components/MetaExportDialog.vue'
 import MetaCopySheetDialog from '../components/MetaCopySheetDialog.vue'
 import { copySheetLabel, copySheetSuccessToast } from '../utils/meta-copy-sheet-labels'
@@ -1455,6 +1483,9 @@ const grid = useMultitableGrid({
   // mismatch, network) — the reload after it shows the view's stored rules again, so the edit would otherwise just
   // vanish. Shown with the toast the other grid write failures use; values-free copy (no rules, no server prose).
   onSortFilterWriteFailed: () => showError(wb('toast.sortFilterSaveFailed', isZh.value)),
+  // An undo or redo that was not applied (someone else saved the cell since, the server refused it, the session
+  // changed): undo and redo return nothing, so this toast is the only way the user learns of it.
+  onHistoryReplayFailed: (message) => showError(message),
   // 人工补充行 B3 (ADR §3.4, N12): the six fillable cells of a manual row write through PATCH …/manual-fields — edit,
   // undo, redo and the conflict retry alike (see `resolveManualCellWrite` below; gated on the /context block).
   resolveManualCellWrite: (recordId, fieldId) => resolveManualCellWrite(recordId, fieldId),
@@ -1552,7 +1583,10 @@ const canResetToShared = computed(() =>
 function refetchAfterReset(viewId: string) {
   return async () => {
     const sheetId = workbench.activeSheetId.value
+    // The toolbar still holds the personal rules: nothing made from them is saved until the shared ones are read.
+    if (workbench.activeViewId.value === viewId) grid.discardUnappliedSortFilterEdits()
     if (sheetId) await workbench.loadSheetMeta(sheetId, { viewId })
+    if (workbench.activeViewId.value !== viewId) return
     await grid.reloadCurrentPage()
   }
 }
@@ -2448,11 +2482,38 @@ const activeViewType = computed(() => {
   if (forcedMode) return forcedMode
   return workbench.activeView.value?.type ?? 'grid'
 })
+const handoffPanel = shallowRef<InstanceType<typeof StockPrepRowHandoffs> | null>(null)
+const handoffDraft = computed(() => handoffPanel.value?.hasDraft === true)
+const handoffSubmitting = computed(() => handoffPanel.value?.submitting === true)
+const handoffLink = computed(() => stockPrepHandoffLink(router?.currentRoute?.value))
 const linkedHandoffId = computed(() => {
-  const value = router?.currentRoute?.value?.query?.stockPrepHandoff
-  return typeof value === 'string' ? value : ''
+  const link = handoffLink.value
+  if (link.kind !== 'notification' || link.sheetId !== workbench.activeSheetId.value ||
+      link.viewId !== workbench.activeViewId.value) return ''
+  return link.batchId
 })
 const canReadRowHandoffs = computed(() => capabilitySource.value?.stockPreparationRowHandoffs === true)
+// A sheet can already be selected while the previous capabilities are still mounted.
+// Only the confirmed owner may even list handoffs. The server separately grants each detail.
+const canShowRowHandoffs = computed(() => workbench.capabilitiesSheetId?.value === workbench.activeSheetId.value &&
+  !!workbench.activeSheetId.value && workbench.capabilities.value?.canRead === true &&
+  grid.viewPermission.value?.canAccess !== false &&
+  workbench.viewPermissions.value[workbench.activeViewId.value]?.canAccess !== false &&
+  currentViewPermission.value?.canAccess !== false && (
+    canReadRowHandoffs.value || !!linkedHandoffId.value || handoffDraft.value || handoffSubmitting.value
+  ))
+const handoffLinkNotice = computed(() => {
+  const link = handoffLink.value
+  if (link.kind === 'absent' || !workbenchReady.value || workbench.loading.value) return ''
+  if (link.kind === 'invalid') return isZh.value
+    ? '交接链接格式不正确，请重新打开原通知。' : 'Invalid handoff link. Reopen the original notification.'
+  if (handoffDraft.value || handoffSubmitting.value || showDashboardView.value) return ''
+  if (!linkedHandoffId.value || !canShowRowHandoffs.value || recordViewDenied.value || assistantFollowUpActive.value) {
+    return isZh.value ? '未打开通知中的交接，请核对当前表、视图和访问权限。'
+      : 'Could not open the notified handoff. Check the table, view and your access.'
+  }
+  return ''
+})
 const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && caps.canExport.value
   && workbench.capabilities.value?.canRead === true && workbench.capabilities.value.canExport === true
   && !gridExportClosed.value && !capabilitiesStale.value
@@ -2550,53 +2611,24 @@ const assistantCanReadView = computed(() =>
   && !showDashboardView.value
   && !assistantFollowUpActive.value,
 )
-const limitedCapabilityLabels = computed(() => {
-  const labels: string[] = []
-  if (!caps.canCreateRecord.value) labels.push('record creation')
-  if (!caps.canEditRecord.value) labels.push('editing')
-  if (!caps.canDeleteRecord.value) labels.push('deletion')
-  if (!caps.canManageFields.value) labels.push('field changes')
-  if (!caps.canManageSheetAccess.value) labels.push('sheet access changes')
-  if (!caps.canManageViews.value) labels.push('view configuration')
-  return labels
+const limitedSheetActions = computed(() => {
+  const actions: LimitedSheetAction[] = []
+  if (!caps.canCreateRecord.value) actions.push('create')
+  if (!caps.canEditRecord.value) actions.push('edit')
+  if (!caps.canDeleteRecord.value) actions.push('delete')
+  if (!caps.canManageFields.value) actions.push('fields')
+  if (!caps.canManageSheetAccess.value) actions.push('access')
+  if (!caps.canManageViews.value) actions.push('views')
+  return actions
 })
 const capabilityOriginNotice = computed(() => {
   const origin = activeCapabilityOrigin.value
   if (!origin) return null
-
-  if (origin.source === 'admin') {
-    return {
-      source: origin.source,
-      title: 'Admin access',
-      message: 'This sheet is available through your administrator role.',
-    }
-  }
-
-  if (origin.source === 'global-rbac') {
-    return {
-      source: origin.source,
-      title: 'Workspace role access',
-      message: 'This sheet follows your workspace multitable permissions.',
-    }
-  }
-
-  if (origin.source === 'sheet-grant') {
-    return {
-      source: origin.source,
-      title: wb('access.sharedTitle', isZh.value),
-      message: wb('access.sharedMessage', isZh.value),
-    }
-  }
-
-  const limitedActions = limitedCapabilityLabels.value
-  const scopeMessage = limitedActions.length > 0
-    ? `${formatListWithAnd(limitedActions)} ${limitedActions.length === 1 ? 'is' : 'are'} limited on this sheet.`
-    : 'Some actions are intentionally limited on this sheet.'
-  return {
-    source: origin.source,
-    title: 'Restricted sheet access',
-    message: `This sheet narrows your workspace permissions. ${scopeMessage}`,
-  }
+  const notice = (title: string, message: string) => ({ source: origin.source, title, message })
+  if (origin.source === 'admin') return notice(wb('access.adminTitle', isZh.value), wb('access.adminMessage', isZh.value))
+  if (origin.source === 'global-rbac') return notice(wb('access.roleTitle', isZh.value), wb('access.roleMessage', isZh.value))
+  if (origin.source === 'sheet-grant') return notice(wb('access.sharedTitle', isZh.value), wb('access.sharedMessage', isZh.value))
+  return notice(wb('access.limitedTitle', isZh.value), limitedSheetAccessMessage(limitedSheetActions.value, isZh.value))
 })
 const visibleWorkbenchViews = computed(() =>
   workbench.views.value.filter((view) => effectiveViewPermissions.value[view.id]?.canAccess !== false),
@@ -2830,13 +2862,16 @@ const visibleCommentPresenceRecordIds = computed(() => {
   }
   return nextIds
 })
+// The sort and filter the rows on screen were read with; the toolbar's own may be staged, not applied.
+const appliedSortRules = computed(() => grid.appliedSortRules?.value ?? grid.sortRules.value)
 const structuralRealtimeFieldIds = computed(() => {
+  // The toolbar's rules as well: an 应用 whose rows are still on their way is not among the applied ones yet.
   const next = new Set<string>()
-  for (const rule of grid.sortRules.value) {
+  for (const rule of [...appliedSortRules.value, ...grid.sortRules.value]) {
     if (rule.fieldId) next.add(rule.fieldId)
   }
-  for (const rule of grid.filterRules.value) {
-    if (rule.fieldId) next.add(rule.fieldId)
+  for (const fieldId of [...grid.appliedFilter?.value?.fieldIds ?? [], ...grid.filterRules.value.map(rule => rule.fieldId)]) {
+    if (fieldId) next.add(fieldId)
   }
   for (const fieldId of grid.groupFieldIds.value) next.add(fieldId)
   return [...next]
@@ -2923,8 +2958,11 @@ const conflictMessage = computed(() => {
 })
 const prefilledManualRowSaving = computed(() => !!manualRowDialog.value.preview && manualRowDialog.value.submitting)
 const rejectedManualRowDraft = computed(() => !!manualRowDialog.value.preview && manualRowDialog.value.error !== null)
-const workbenchBusy = computed(() => formSubmitting.value || importSubmitting.value || prefilledManualRowSaving.value)
+const workbenchBusy = computed(() => (
+  formSubmitting.value || importSubmitting.value || prefilledManualRowSaving.value || handoffSubmitting.value
+))
 const hasUnsavedWorkbenchDrafts = computed(() => (
+  handoffDraft.value ||
   formDirty.value ||
   fieldManagerDirty.value ||
   viewManagerDirty.value ||
@@ -2996,13 +3034,6 @@ function pushUniqueIds(target: string[], ids: string[]) {
   for (const id of ids) {
     if (!target.includes(id)) target.push(id)
   }
-}
-
-function formatListWithAnd(items: string[]): string {
-  if (items.length === 0) return ''
-  if (items.length === 1) return items[0]
-  if (items.length === 2) return `${items[0]} and ${items[1]}`
-  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`
 }
 
 function resetCommentInteractionState() {
@@ -3741,7 +3772,8 @@ async function onMentionPopoverSelect(payload: { rowId: string; fieldId: string 
 }
 
 function onToggleSort(fieldId: string) {
-  const ex = grid.sortRules.value.find((r) => r.fieldId === fieldId)
+  // The next step from the arrow the header shows.
+  const ex = appliedSortRules.value.find((r) => r.fieldId === fieldId)
   if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
   else if (ex.direction === 'asc') grid.addSortRule({ fieldId, direction: 'desc' })
   else grid.removeSortRule(fieldId)
@@ -3883,10 +3915,22 @@ async function onHierarchyReparentRecord(payload: {
 async function onAddRecord() {
   if (!ensureCanCreateRecord()) return
   const generation = rowsOwnerGeneration.value
+  const identity = grid.captureWriteIdentity()
+  const navigation = rowsNavigation
+  const selectedAtCreate = selectedRecordId.value
+  const sheetId = workbench.activeSheetId.value
+  const sheetName = workbench.sheets.value.find(sheet => sheet.id === sheetId)?.name ?? sheetId
   const newRecordId = await grid.createRecord()
-  if (generation !== rowsOwnerGeneration.value) return
+  if (generation !== rowsOwnerGeneration.value) {
+    // The record exists but the page could not be read again: say so, or the user adds another one.
+    if (newRecordId && grid.isWriteIdentityCurrent(identity)) showSuccess(fmtRowsPasted(1, isZh.value))
+    return
+  }
   if (newRecordId) {
-    await resolveDeepLink(newRecordId)
+    // A user who has moved on keeps what is open there, and is told that the row was added.
+    const isCurrentOpen = () => navigation === rowsNavigation && selectedRecordId.value === selectedAtCreate
+    if (isCurrentOpen()) await resolveDeepLink(newRecordId, { isCurrentOpen })
+    else showSuccess((sheetId === workbench.activeSheetId.value ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)) + fmtRowsPasted(1, isZh.value))
     return
   }
   if (grid.error.value) showError(grid.error.value)
@@ -3901,6 +3945,7 @@ async function onDeleteRecord() {
   if (!selectedRecordId.value) return
   if (!ensureCanDeleteRecord(selectedRecordId.value)) return
   const deletingId = selectedRecordId.value
+  const seenVersion = drawerRecordById(deletingId)?.version
   // ADR §12.7 ①: deleting a manual row other manual rows name as their parent asks first.
   const manualIds = manualRowIdsForDependentsCheck([deletingId])
   if (manualIds.length > 0 && !(await confirmManualRowDependents(manualIds))) return
@@ -3909,16 +3954,23 @@ async function onDeleteRecord() {
     return
   }
   if (selectedRecordId.value !== deletingId) return
-  const deleted = await grid.deleteRecord(deletingId)
+  const deleted = await grid.deleteRecord(deletingId, seenVersion)
   if (!grid.isWriteIdentityCurrent(writeIdentity)) return
   if (deleted) {
-    selectedRecordId.value = null
-    showComments.value = false
-    commentDraft.value = ''
+    // Another record opened meanwhile stays, with its comment draft.
+    if (selectedRecordId.value === deletingId) {
+      selectedRecordId.value = null
+      showComments.value = false
+      commentDraft.value = ''
+    }
     showSuccess(wb('toast.recordDeleted', isZh.value))
     return
   }
   if (grid.error.value) showError(grid.error.value)
+  // Left at the version just refused, the record would be refused on every further try.
+  // A page the user has asked for meanwhile is not replaced.
+  if (pageRowFor(deletingId)) { if (!grid.loading.value) await grid.reloadCurrentPage() }
+  else if (deepLinkedRecord.value?.id === deletingId) await refreshSelectedCopy(deletingId)
 }
 
 // Customer feedback 2026-10-27: /context sends `recordDuplicateBlocked` on a sheet whose rows the stock-preparation
@@ -3940,18 +3992,27 @@ async function onDuplicateRecord(recordId?: string | null) {
     return
   }
   if (!ensureCanCreateRecord()) return
+  const operation = beginRowViewOperation(sourceId)
+  if (!operation) return
   if (!window.confirm(wb('confirm.duplicateRecord', isZh.value))) return
+  const navigation = rowsNavigation
+  const selectedAtCopy = selectedRecordId.value
+  const sheetName = workbench.sheets.value.find(sheet => sheet.id === operation.sheetId)?.name ?? operation.sheetId ?? ''
   rowCopyPending.value = true
   try {
     const generation = rowsOwnerGeneration.value
     const newRecordId = await grid.duplicateRecord(sourceId)
     if (generation !== rowsOwnerGeneration.value) return
+    // As after a paste: a user who has moved on is told which sheet got the row, and keeps the record open there.
+    const before = operation.sheetId === (workbench.activeSheetId.value || undefined) ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)
     if (newRecordId) {
-      showSuccess(wb('toast.recordDuplicated', isZh.value))
-      await selectRecord(newRecordId)
+      showSuccess(before + wb('toast.recordDuplicated', isZh.value))
+      await resolveDeepLink(newRecordId, {
+        isCurrentOpen: () => navigation === rowsNavigation && operation.isCurrent() && selectedRecordId.value === selectedAtCopy,
+      })
       return
     }
-    if (grid.error.value) showError(grid.error.value)
+    if (grid.error.value) showError(before + grid.error.value)
   } finally {
     rowCopyPending.value = false
   }
@@ -3973,16 +4034,189 @@ const manualRowsCreateAvailable = computed(() => (
   caps.canCreateRecord.value && !capabilitiesStale.value && manualRowsCreateEnabled(manualRowsBlock.value)
 ))
 
-const gridCopyRoute = computed(() => {
-  if (rowCopyPending.value || capabilitiesStale.value || recordViewDenied.value) return null
+const rowCopyRoute = computed(() => {
+  if (capabilitiesStale.value || recordViewDenied.value) return null
   if (manualRowsCreateAvailable.value) return 'manual'
   return canCreateRecordByHand.value && !recordDuplicateBlocked.value ? 'duplicate' : null
 })
+// While a copy is running no second one is offered; the checkbox column (rowCopyRoute) stays.
+const gridCopyRoute = computed(() => rowCopyPending.value ? null : rowCopyRoute.value)
 
-function onCopySelectedRecord(recordId: string) {
-  if (recordId !== selectedRecordId.value || manualRowDialog.value.visible) return
-  if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId)
+function onCopyAsNewRow(recordId: string) {
+  if (manualRowDialog.value.visible) return
+  if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId, copiedForNewRow(recordId))
   if (gridCopyRoute.value === 'duplicate') return onDuplicateRecord(recordId)
+}
+
+// ── Row clipboard: 「复制此行」 / 「粘贴为新行」 ────────────────────────────────────────────────────────────────────
+// Holds record ids, not values: a paste asks the server to copy each source row through the same routes as
+// 「复制为新行」, so field permissions, the PLM lock and the manual-row whitelist stay the server's decision, and it
+// needs no system clipboard read (absent on a plain-HTTP deployment). It belongs to one sheet and one session; it
+// survives a view switch. The source rows are read when pasted.
+const PASTE_ROWS_LIMIT = 100
+type CopiedRows = {
+  sheetId: string; identity: ReturnType<typeof grid.captureWriteIdentity>; recordIds: string[]
+  /** 备料: each row's parent as it stood when copied; the server refuses the copy if it has changed or cannot come along. */
+  parents: Map<string, CopiedParent>
+}
+const rowClipboard = shallowRef<CopiedRows | null>(null)
+watch(rowsOwnerGeneration, () => { rowClipboard.value = null })
+const pasteRowCount = computed(() => (
+  rowClipboard.value && rowClipboard.value.sheetId === workbench.activeSheetId.value ? rowClipboard.value.recordIds.length : 0
+))
+
+type CopiedParent = { expectedVersion: number; expectedParent?: ManualRowDestination | null }
+/**
+ * What this user sees of the row's parent now. The version tells the server whether the row changed since; the parent
+ * (null: both cells are empty) is named where the page shows it, so that a changed row whose parent is still the same
+ * can be copied.
+ */
+function copiedParentOf(recordId: string): CopiedParent | undefined {
+  const version = drawerRecordById(recordId)?.version
+  if (version === undefined) return undefined
+  const { sibling } = manualRowMenuApplicability(recordId)
+  if (sibling.applicable) return { expectedVersion: version, expectedParent: sibling.parent }
+  const ids = manualRowParentFieldIds.value
+  const row = pageRowFor(recordId)
+  const none = manualShortcutsAvailable.value && ids && row
+    && [ids.code, ids.name].every(id => effectiveFieldPermissions.value[id]?.visible !== false && !String(row.data[id] ?? '').trim())
+  return none ? { expectedVersion: version, expectedParent: null } : { expectedVersion: version }
+}
+
+/**
+ * For 「复制为新行」 and paste. A parent without a 图号 is not named: a restored row keeps its name but no longer its link,
+ * and the server refuses a named parent it cannot link. An unchanged row still brings a parent it is linked to.
+ */
+function copiedForNewRow(recordId: string): CopiedParent | undefined {
+  const copied = copiedParentOf(recordId)
+  return copied?.expectedParent?.code.trim() === '' ? { expectedVersion: copied.expectedVersion } : copied
+}
+
+// Any move to another sheet or view ends a running paste, also when the user has come back since.
+let rowsNavigation = 0
+watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value], () => { rowsNavigation++ }, { flush: 'sync' })
+// The record open in the drawer belongs to the sheet left: shown on, it could still be deleted from the next one.
+watch(() => workbench.activeSheetId.value, (_sheetId, previous) => {
+  if (!previous) return
+  selectedRecordId.value = null
+  clearDeepLinkedRecordState()
+  showComments.value = false
+  resetCommentInteractionState()
+}, { flush: 'sync' })
+
+function takeRows(recordIds: string[]): CopiedRows | null {
+  const sheetId = workbench.activeSheetId.value
+  if (!sheetId || !recordIds.length) return null
+  const parents = new Map(recordIds.flatMap((id) => {
+    const parent = copiedForNewRow(id)
+    return parent ? [[id, parent] as const] : []
+  }))
+  return { sheetId, identity: grid.captureWriteIdentity(), recordIds: [...recordIds], parents }
+}
+
+function onCopyRows(recordIds: string[]) {
+  rowClipboard.value = takeRows(recordIds)
+}
+
+/** 「复制为新行（N 行）」 on the checked rows: copy and paste in one step. Rows waiting from an earlier copy stay. */
+async function onCopyAsNewRows(recordIds: string[]) {
+  const rows = takeRows(recordIds)
+  if (rows) await addCopiedRows(rows, true)
+}
+
+async function onPasteRows(source: 'menu' | 'keyboard') {
+  const clip = rowClipboard.value
+  // Copying a row and then choosing 「粘贴为新行（1 行）」 is explicit already. Several rows, or a shortcut, ask first.
+  if (clip) await addCopiedRows(clip, clip.recordIds.length > 1 || source === 'keyboard')
+}
+
+async function addCopiedRows(clip: CopiedRows, ask: boolean) {
+  const route = gridCopyRoute.value
+  if (clip.sheetId !== workbench.activeSheetId.value || !route || manualRowDialog.value.visible) return
+  if (!grid.isWriteIdentityCurrent(clip.identity)) {
+    rowClipboard.value = null
+    return showError(metaCoreLabel('grid.errorSessionChanged', isZh.value))
+  }
+  if (clip.recordIds.length > PASTE_ROWS_LIMIT) return showError(fmtPasteRowsLimit(PASTE_ROWS_LIMIT, isZh.value))
+  const operation = beginRowViewOperation(clip.recordIds[0])
+  if (!operation) return
+  const navigation = rowsNavigation
+  const isCurrent = () => navigation === rowsNavigation && operation.isCurrent()
+  const isSameUser = () => workbenchAlive && grid.isWriteIdentityCurrent(clip.identity)
+  const assertSession = () => {
+    if (!grid.isWriteIdentityCurrent(clip.identity)) throw new Error(metaCoreLabel('grid.errorSessionChanged', isZh.value))
+  }
+  if (ask && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, route === 'manual', isZh.value))) return
+  rowCopyPending.value = true
+  // Read now: after a move to another base its sheets replace this list.
+  const sheetName = workbench.sheets.value.find(sheet => sheet.id === clip.sheetId)?.name ?? clip.sheetId
+  const params = { sheetId: clip.sheetId }
+  const failed: string[] = []
+  const created: string[] = []
+  let done = 0
+  let unknown = 0
+  let reason: string | null = null
+  let rest = [...clip.recordIds]
+  try {
+    // In order, one at a time, so the new rows keep the copied order.
+    while (rest.length && isCurrent()) {
+      const [id, ...later] = rest
+      rest = later
+      try {
+        const { record } = route === 'manual'
+          ? await workbench.client.copyAsManualRow(id, { ...params, ...clip.parents.get(id) }, assertSession)
+          : await workbench.client.duplicateRecord(id, params, assertSession)
+        done++
+        if (record?.id) created.push(record.id)
+      } catch (error: any) {
+        // Such a row must be copied again, so that is said before the reason of any other row.
+        if (error?.code === 'STALE_MANUAL_ROW_PARENT') reason = manualRowLabel('parent.changed', isZh.value)
+        else reason ??= error?.message ?? wb('toast.pasteRowsFailed', isZh.value)
+        // The server refused this row (gone, no permission, invalid): the others are still worth adding.
+        if (isWriteRefused(error)) failed.push(id)
+        else {
+          // No clear answer: the row may have been added. It is not offered again, and the rest waits for the user.
+          unknown = 1
+          break
+        }
+      }
+    }
+  } finally {
+    rowCopyPending.value = false
+  }
+  if (!isSameUser()) return
+  // Only rows known not to be added wait for 「粘贴为新行」, so pasting again adds none twice. The one-step command never
+  // puts rows there: the system clipboard would hold the text of others.
+  const left = [...failed, ...rest]
+  if (rowClipboard.value === clip) {
+    if (left.length) rowClipboard.value = { ...clip, recordIds: left }
+    else if (unknown) rowClipboard.value = null
+  }
+  const report = left.length || unknown ? fmtRowsPastePartial(done, left.length, unknown, reason, isZh.value) : null
+  // The user may be on another sheet by now: name the one that received the rows.
+  const before = clip.sheetId === workbench.activeSheetId.value ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)
+  // Said before the refresh, which can wait on a slow page: a user who sees no result may paste again.
+  if (report) showError(before + report)
+  else showSuccess(before + fmtRowsPasted(done, isZh.value))
+  if (done || unknown) await refreshAfterPaste(operation.isCurrent)
+  if (report || !isSameUser()) return
+  if (created.length === 1 && isCurrent()) await resolveDeepLink(created[0], { isCurrentOpen: isCurrent })
+}
+
+/** Also after leaving and coming back: the page shown may have been read before the rows were added. */
+async function refreshAfterPaste(isCurrent: () => boolean) {
+  // A page the user has just asked for arrives first; reading the old one now would replace it.
+  if (grid.loading.value) {
+    await new Promise<void>((resolve) => {
+      const stop = watch(grid.loading, (loading) => { if (!loading) { stop(); resolve() } }, { flush: 'sync' })
+    })
+  }
+  if (isCurrent()) await grid.loadViewData(grid.page.value.offset)
+}
+
+async function onDeleteMenuRows(recordIds: string[], selected = recordIds.length) {
+  if (!recordIds.length || !window.confirm(fmtDeleteRowsConfirm(recordIds.length, isZh.value, selected))) return
+  await onBulkDelete(recordIds)
 }
 // Editing the six fillable cells of a manual row: allowed / disabled, or an archived project / the deployment switch.
 const manualRowsEditGate = computed(() => (
@@ -4025,13 +4259,14 @@ const inspectorFieldPermissions = computed<Record<string, MetaFieldPermission>>(
   return lifted
 })
 
+const viewHiddenFieldIds = computed(() => new Set([...(grid.hiddenFieldIds.value ?? []), ...(workbench.activeView.value?.hiddenFieldIds ?? [])]))
 // 新增人工补充行 (ADR §8 B3.3): the dialog's columns = the block's dialog / required ids ∩ the actor's field permissions;
 // a column the current VIEW hides is still offered (the host folds view-hidden ids into `visible`, utils/manual-rows.ts).
 const manualRowDialogPlan = computed(() => resolveManualRowDialogPlan(
   manualRowsBlock.value,
   grid.fields.value.length > 0 ? grid.fields.value : workbench.fields.value,
   effectiveFieldPermissions.value,
-  new Set([...(grid.hiddenFieldIds.value ?? []), ...(workbench.activeView.value?.hiddenFieldIds ?? [])]),
+  viewHiddenFieldIds.value,
 ))
 type ManualRowPreview = {
   isCurrent: () => boolean
@@ -4039,6 +4274,8 @@ type ManualRowPreview = {
   values?: Record<string, unknown>
 }
 const manualRowDialog = ref<{
+  /** Who opened it: a draft is never saved as the next user. */
+  identity?: ReturnType<typeof grid.captureWriteIdentity>
   visible: boolean
   submitting: boolean
   error: string | null
@@ -4065,7 +4302,9 @@ function manualRowsUnavailableToast(): void {
 function openManualRowDialog(): void {
   if (prefilledManualRowSaving.value) return
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  manualRowDialog.value = { visible: true, submitting: false, error: null, fieldErrors: {} }
+  const identity = beginRowEdit()
+  if (!identity) return
+  manualRowDialog.value = { identity, visible: true, submitting: false, error: null, fieldErrors: {} }
 }
 
 function resetManualRowDialog(): void {
@@ -4078,15 +4317,16 @@ function closeManualRowDialog(): void {
 }
 
 async function onPrefillManualRow(recordId: string): Promise<void> {
-  if (recordId !== selectedRecordId.value || !manualRowPrefillAvailable.value) return
+  if (!manualRowPrefillAvailable.value) return
   const operation = beginRowViewOperation(recordId)
   if (!operation?.sheetId) return
   const isCurrent = () => operation.isCurrent() && manualRowsCreateAvailable.value && !recordViewDenied.value
   const isActive = () => manualRowDialog.value.preview?.isCurrent === isCurrent && isCurrent()
+  const selectionAtOpen = selectedRecordId.value
   manualRowDialog.value = {
-    visible: true, submitting: false, error: null, fieldErrors: {},
+    identity: grid.captureWriteIdentity(), visible: true, submitting: false, error: null, fieldErrors: {},
     preview: { status: 'loading', isCurrent },
-    canRestorePrefillFocus: () => isCurrent() && selectedRecordId.value === recordId,
+    canRestorePrefillFocus: () => isCurrent() && selectedRecordId.value === selectionAtOpen,
   }
   try {
     const { data } = await workbench.client.getManualRowCopyPreview(operation.sheetId, recordId)
@@ -4105,16 +4345,21 @@ async function onPrefillManualRow(recordId: string): Promise<void> {
 }
 
 async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?: MetaManualParentRef): Promise<void> {
+  if (!manualRowDialog.value.visible || manualRowDialog.value.submitting) return
+  if (!grid.isWriteIdentityCurrent(manualRowDialog.value.identity ?? null)) {
+    resetManualRowDialog()
+    return showError(metaCoreLabel('grid.errorSessionChanged', isZh.value))
+  }
   const sheetId = workbench.activeSheetId.value
   if (!sheetId || !manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  if (!manualRowDialog.value.visible || manualRowDialog.value.submitting) return
   const preview = manualRowDialog.value.preview
   if (preview && (preview.status === 'loading' || !preview.isCurrent())) return
   const isActive = () => !preview || (manualRowDialog.value.preview?.isCurrent === preview.isCurrent && preview.isCurrent())
   const parent = manualRowDialog.value.parent
   if (parent) {
-    const current = selectedManualDestination(manualRowComponentFieldIds.value)
-    if (!current || parent.sheetId !== sheetId || parent.recordId !== selectedRecordId.value
+    // The dialog names its parent row by id. Re-read that row: a selection moved meanwhile changes nothing.
+    const current = manualDestinationOf(parent.recordId, manualRowComponentFieldIds.value)
+    if (!current || parent.sheetId !== sheetId
       || current.code !== parent.destination.code || current.name !== parent.destination.name) {
       manualRowDialog.value.error = manualRowLabel('parent.selectComponent', isZh.value)
       return
@@ -4127,12 +4372,15 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     record = result.record
   } catch (error: any) {
     if (!isActive()) return
+    // No clear refusal: the row may have been added, and saving again would add it twice.
+    const uncertain = !isWriteRefused(error)
     manualRowDialog.value = {
       ...manualRowDialog.value,
       submitting: false,
-      error: error?.message ?? manualRowLabel('dialog.failed', isZh.value),
+      error: `${uncertain ? `${manualRowLabel('dialog.unconfirmed', isZh.value)} ` : ''}${error?.message ?? manualRowLabel('dialog.failed', isZh.value)}`,
       fieldErrors: error?.fieldErrors && typeof error.fieldErrors === 'object' ? { ...error.fieldErrors } : {},
     }
+    if (uncertain) void grid.loadViewData(grid.page.value.offset)
     return
   }
   if (!isActive()) return
@@ -4160,7 +4408,11 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
 // row's own key, 项目号 and 有效. Asks first — like 复制, it adds a row to this sheet.
-async function onManualCopyRecord(recordId?: string | null, expectedParent?: ManualRowDestination): Promise<void> {
+async function onInspectorManualCopy(): Promise<void> {
+  await onManualCopyRecord(selectedRecordId.value, selectedRecordId.value ? copiedForNewRow(selectedRecordId.value) : undefined)
+}
+
+async function onManualCopyRecord(recordId?: string | null, copied?: CopiedParent): Promise<void> {
   const sourceId = recordId ?? selectedRecordId.value
   if (!sourceId) return
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
@@ -4168,12 +4420,12 @@ async function onManualCopyRecord(recordId?: string | null, expectedParent?: Man
   const operation = beginRowViewOperation(sourceId)
   if (!operation) return
   const question = manualRowLabel('confirm.copy', isZh.value)
-  if (!window.confirm(expectedParent ? `${manualRowDestinationText(expectedParent, isZh.value)}\n${question}` : question)) return
+  if (!window.confirm(copied?.expectedParent ? `${manualRowDestinationText(copied.expectedParent, isZh.value)}\n${question}` : question)) return
   rowCopyPending.value = true
   try {
     const { record } = await workbench.client.copyAsManualRow(sourceId, {
       sheetId: operation.sheetId,
-      ...(expectedParent ? { expectedParent } : {}),
+      ...copied,
     })
     if (!operation.isCurrent()) return
     showSuccess(manualRowLabel('toast.copied', isZh.value))
@@ -4182,8 +4434,9 @@ async function onManualCopyRecord(recordId?: string | null, expectedParent?: Man
   } catch (error: any) {
     if (!operation.isCurrent()) return
     showError(error?.code === 'STALE_MANUAL_ROW_PARENT'
-      ? manualRowLabel('parent.selectChild', isZh.value)
-      : error?.message ?? manualRowLabel('toast.copyFailed', isZh.value))
+      // Only a sibling copy names a parent without a 图号. Refreshing does not bring a lost link back.
+      ? manualRowLabel(copied?.expectedParent?.code.trim() === '' ? 'parent.unlinked' : 'parent.changed', isZh.value)
+      : `${isWriteRefused(error) ? '' : `${metaCoreLabel('grid.copyUnconfirmed', isZh.value)} `}${error?.message ?? manualRowLabel('toast.copyFailed', isZh.value)}`)
   } finally {
     rowCopyPending.value = false
   }
@@ -4193,8 +4446,8 @@ async function onManualCopyRecord(recordId?: string | null, expectedParent?: Man
 //
 // /context names the pair (`parentFieldIds`) only where a manual-row route accepts it AND this actor may write both
 // columns (rule P7); absent ⇒ no picker in the 新增 dialog and no 「修改父组件」 in the drawer. The pair is never a grid
-// cell editor (it is not in `editableFieldIds`; resolveManualRowEditableFieldIds drops it besides), and there is no grid
-// context menu (customer feedback 2026-10-27). 复制为新行 needs nothing here: the server carries the pair (OQ-P1).
+// cell editor (it is not in `editableFieldIds`; resolveManualRowEditableFieldIds drops it besides). The grid's row
+// menu offers 「复制为同级人工行」 / 「在此组件下新增子件」 under the same condition. A row that cannot take one stays in the menu, disabled, with the reason. 复制为新行 needs nothing here: the server carries the pair (OQ-P1).
 const manualRowParentFieldIds = computed(() => (capabilitiesStale.value ? null : manualRowsBlock.value?.parentFieldIds ?? null))
 // The row's own 图号 column (`componentCodeFieldId`): the manual-rows block names it beside the pair, and only to an
 // actor who may READ it. The client-side self-parent check (P5) compares with this column; without it the check is
@@ -4202,19 +4455,20 @@ const manualRowParentFieldIds = computed(() => (capabilitiesStale.value ? null :
 // the drawer offers no 「修改父组件」 — PATCH …/manual-fields would refuse that actor's change of the pair (403).
 const manualRowCodeFieldId = computed(() =>
   (manualRowParentFieldIds.value ? manualRowsBlock.value?.componentCodeFieldId ?? null : null))
-const manualShortcutRow = computed(() => selectedRecordId.value ? pageRowFor(selectedRecordId.value) : null)
 const manualShortcutsAvailable = computed(() => manualRowsCreateAvailable.value && activeViewType.value === 'grid'
-  && !!manualShortcutRow.value && !!manualRowParentFieldIds.value)
+  && !!manualRowParentFieldIds.value)
 const manualRowComponentFieldIds = computed(() => {
   const code = manualRowCodeFieldId.value
   const name = manualRowsBlock.value?.componentNameFieldId
   return code && name ? { code, name } : null
 })
 
-function selectedManualDestination(ids: MetaManualRowParentFieldIds | null): ManualRowDestination | null {
-  const row = manualShortcutRow.value
+/** Read from the row the menu was opened on, never from the selection: the two can be different rows. */
+function manualDestinationOf(recordId: string, ids: MetaManualRowParentFieldIds | null): ManualRowDestination | null {
+  const row = pageRowFor(recordId)
   if (!manualShortcutsAvailable.value || !row || !ids) return null
-  if (effectiveFieldPermissions.value[ids.name]?.visible === false || effectiveFieldPermissions.value[ids.code]?.visible === false) return null
+  // A column hidden by the view only is still in the row and still the user's to read (as in `manualRowDialogPlan`).
+  if ([ids.name, ids.code].some((id) => effectiveFieldPermissions.value[id]?.visible === false && !viewHiddenFieldIds.value.has(id))) return null
   const existing = manualRowDestination(row.data, ids)
   if (existing) {
     if (ids === manualRowComponentFieldIds.value && isManualRowRecord(row.id) && manualRowsBlock.value?.stableParentOptions && existing.name?.trim()) {
@@ -4229,24 +4483,44 @@ function selectedManualDestination(ids: MetaManualRowParentFieldIds | null): Man
   return { code: '', name }
 }
 
-function onAddManualChild(): void {
-  if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  const destination = selectedManualDestination(manualRowComponentFieldIds.value)
-  const recordId = selectedRecordId.value
+type ManualSiblingDecision =
+  | { applicable: true; rowId: string; parent: ManualRowDestination }
+  | { applicable: false; reason: string }
+type ManualChildDecision =
+  | { applicable: true; sheetId: string; destination: ManualRowDestination }
+  | { applicable: false; reason: string }
+
+/** Whether this row can take the two manual commands, and why not. The menu and the click handlers both call it. */
+function manualRowMenuApplicability(recordId: string): { sibling: ManualSiblingDecision; child: ManualChildDecision } {
+  const row = pageRowFor(recordId)
+  const parent = manualDestinationOf(recordId, manualRowParentFieldIds.value)
+  let sibling: ManualSiblingDecision
+  if (!row || !parent || (manualRowCodeFieldId.value && isManualRowSelfParent(parent.code, row.data[manualRowCodeFieldId.value]))) {
+    sibling = { applicable: false, reason: manualRowLabel('reason.menuSibling', isZh.value) }
+  } else {
+    sibling = { applicable: true, rowId: row.id, parent }
+  }
+  const destination = manualDestinationOf(recordId, manualRowComponentFieldIds.value)
   const sheetId = workbench.activeSheetId.value
-  if (!destination || !recordId || !sheetId) return showError(manualRowLabel('parent.selectComponent', isZh.value))
-  openManualRowDialog()
-  manualRowDialog.value.parent = { sheetId, recordId, destination }
+  const child: ManualChildDecision = !destination || !sheetId
+    ? { applicable: false, reason: manualRowLabel('reason.menuChild', isZh.value) }
+    : { applicable: true, sheetId, destination }
+  return { sibling, child }
 }
 
-async function onManualSiblingCopy(): Promise<void> {
+function onAddManualChild(recordId: string): void {
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  const row = manualShortcutRow.value
-  const parent = selectedManualDestination(manualRowParentFieldIds.value)
-  if (!row || !parent || (manualRowCodeFieldId.value && isManualRowSelfParent(parent.code, row.data[manualRowCodeFieldId.value]))) {
-    return showError(manualRowLabel('parent.selectChild', isZh.value))
-  }
-  await onManualCopyRecord(row.id, parent)
+  const decision = manualRowMenuApplicability(recordId).child
+  if (!decision.applicable) return showError(manualRowLabel('parent.selectComponent', isZh.value))
+  openManualRowDialog()
+  manualRowDialog.value.parent = { sheetId: decision.sheetId, recordId, destination: decision.destination }
+}
+
+async function onManualSiblingCopy(recordId: string): Promise<void> {
+  if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
+  const decision = manualRowMenuApplicability(recordId).sibling
+  if (!decision.applicable) return showError(manualRowLabel('parent.selectChild', isZh.value))
+  await onManualCopyRecord(decision.rowId, copiedParentOf(decision.rowId))
 }
 
 // The 图号 change warning (ADR §12.7 ①) protects OTHER rows, so it is asked of anyone who edits a manual row's 图号 —
@@ -4837,11 +5111,12 @@ async function commitDrawerPatch(record: MetaRecord, fieldId: string, value: unk
   // — the round-1 shape (a shared "last failure" ref read after `await`) let the first settled call
   // toast the second's message and lose its own alert when both rejections landed in one flush.
   // The grid sends a record's writes one at a time, each with the version the one before returned (`patchCell`), for
-  // a record on the page; a copy keeps the version given, and takes a save only once it is accepted.
+  // a record on the page; a copy keeps the version given, and takes a save only once it is accepted. For a record
+  // that is not on the page, the copy's value is what the save is undone to (the grid has no row to read it from).
   const write = grid.patchCell(record.id, fieldId, value, record.version, {
     writeIdentity,
     onCommitted: (version: number) => { committed.version = version },
-    ...(sentOnCopy ? { chainVersion: false } : {}),
+    ...(sentOnCopy ? { chainVersion: false, previousValue: record.data[fieldId] } : {}),
   })
   trackDrawerSave(record.id, write)
   // The composable's local row-action refusal sets its error before the call returns (an older write of the record
@@ -5284,6 +5559,7 @@ async function onCreateView(input: {
   sortInfo?: Record<string, unknown>
   groupInfo?: Record<string, unknown>
 }) {
+  if (!canLeaveHandoff()) return
   try {
     const res = await workbench.client.createView({
       sheetId: input.sheetId,
@@ -5507,6 +5783,16 @@ watch(
   },
   { immediate: true },
 )
+// A newly applied filter (or someone else's, once read) changes the totals too. Entering a view already loads them
+// (above); its first read does so again only if the filter is not the one the view had when last seen.
+const seenFilterKeys = new Map<string, string>()
+watch(() => grid.appliedFilter?.value?.key ?? null, (key) => {
+  if (key === null) return
+  const viewId = workbench.activeViewId.value
+  const seen = seenFilterKeys.get(viewId)
+  seenFilterKeys.set(viewId, key)
+  if (seen !== undefined && seen !== key) void loadAggregates()
+})
 
 // A5: full-column scale stats. Fetch min/max/count over the WHOLE filtered + permission-masked column for
 // every auto-range numeric data-bar/color-scale field, so the gradient/bar denominator is correct across
@@ -5545,18 +5831,12 @@ async function loadScaleStats() {
 // persistSortFilter, so the loading true→false edge fires AFTER the filter is persisted and the grid
 // filter refs agree with it. View-switch / search / pagination / scale-rule edits all flow through here.
 //
-// CRUCIAL: the draft filter refs are part of the dedup KEY (so the post-apply fetch isn't deduped against a
-// pre-apply one) but are NOT watch SOURCES. A draft edit (e.g. onSetConjunction mutates filterConjunction
-// with no apply) must NOT trigger a fetch — the server still has the OLD persisted filter, and worse, firing
-// would advance lastScaleStatsKey to the draft key and then SUPPRESS the real post-apply fetch (stale stats).
-// So the handler runs only on idle-safe triggers, and computes/compares the full key (reading the filter
-// refs) INSIDE the handler — draft edits can neither trigger nor advance lastScaleStatsKey.
+// The key holds the filter the rows were READ with (grid.appliedFilter), never the toolbar's: a staged edit is not on
+// the server yet, so keying on it would file the old filter's bounds under the new one and skip the fetch after 应用.
 const scaleStatsKey = () => JSON.stringify([
   workbench.activeSheetId.value,
   workbench.activeViewId.value,
-  grid.filterConjunction.value,
-  grid.filterRules.value,
-  grid.filterGroups.value,
+  grid.appliedFilter?.value?.key ?? null,
   searchText.value,
   grid.viewerFilterParam?.value ?? null,
   manualRowsOnly.value,
@@ -5581,8 +5861,8 @@ watch(
       lastScaleStatsKey = ''
     }
     // Pure decision (unit-tested in multitable-cf-scale): skip while loading, skip on unchanged key,
-    // otherwise fetch + adopt the new key. The key reads the live (possibly-draft) filter refs, but this
-    // handler only runs on idle-safe triggers, so a draft edit can neither fetch nor advance lastScaleStatsKey.
+    // otherwise fetch + adopt the new key. The key holds the applied filter, so a staged edit can
+    // neither fetch nor advance lastScaleStatsKey.
     const decision = decideScaleStatsRefetch({ loading: grid.loading.value, key: scaleStatsKey(), lastKey: lastScaleStatsKey })
     if (!decision.fetch) return
     lastScaleStatsKey = decision.key
@@ -5651,6 +5931,7 @@ async function onDeleteView(viewId: string) {
   // viewId` AFTER the reload never matches — the exit (and the fallback selectView) silently never
   // ran. Capture whether the deleted view was active BEFORE the reload.
   const wasActive = workbench.activeViewId.value === viewId
+  if (wasActive && !canLeaveHandoff()) return
   try {
     await workbench.client.deleteView(viewId)
     await workbench.loadSheetMeta(workbench.activeSheetId.value)
@@ -5885,6 +6166,11 @@ function exitDashboard() {
   showDashboardView.value = false
 }
 
+function toggleDashboard() {
+  if (!showDashboardView.value && !canLeaveHandoff()) return
+  showDashboardView.value = !showDashboardView.value
+}
+
 let baseSelection = 0
 
 async function onSelectBase(baseId: string) {
@@ -6073,8 +6359,19 @@ function onCancelCommentEdit() {
   commentDraft.value = ''
 }
 
+function canLeaveHandoff() {
+  if (handoffSubmitting.value) {
+    showError(isZh.value ? '交接正在提交，请等待结果后再切换。' : 'Wait for the handoff submission before switching.')
+    return false
+  }
+  return !handoffDraft.value || window.confirm(isZh.value
+    ? '当前交接尚未提交。切换后将丢弃本次编辑，是否继续？'
+    : 'This handoff is not submitted. Switch and discard your changes?')
+}
+
 function confirmDiscardContextChanges() {
   if (prefilledManualRowSaving.value) return false
+  if (handoffSubmitting.value) return canLeaveHandoff()
   if (!hasUnsavedWorkbenchDrafts.value) return true
   return window.confirm(wb('confirm.discardContextChanges', isZh.value))
 }
@@ -6093,6 +6390,7 @@ function confirmDiscardCommentEdit() {
 
 function discardWorkbenchDraftsForExternalContextChange() {
   if (rejectedManualRowDraft.value) closeManualRowDialog()
+  handoffPanel.value?.discardDraft()
   formDirty.value = false
   fieldManagerDirty.value = false
   viewManagerDirty.value = false
@@ -6903,11 +7201,81 @@ const exportInitialFormat = ref<'csv' | 'xlsx'>('xlsx')
 const exportSelectedRecordIds = ref<Set<string>>(new Set())
 const handoffSelection = ref<string[]>([])
 watch([workbench.activeSheetId, workbench.activeViewId, gridPageSizeUserId, canConfigureWorkflowLinks], () => { showWorkflowLinks.value = false })
-// YiDa has its own read/export selection. Use only loaded, displayed records and fresh
-// visible labels, never the off-page title cache used by the grid's batch restore.
-const yidaVisibleFields = computed(() => filterPropertyVisibleFields(scopedGridFields.value)
+// Use only loaded, displayed records and fresh visible labels for both projections.
+// The off-page title cache used by batch restore can outlive the current permission scope.
+const visiblePageFields = computed(() => filterPropertyVisibleFields(scopedGridFields.value)
   .filter(field => workbench.fieldPermissions.value[field.id]?.visible !== false
     && grid.fieldPermissions.value[field.id]?.visible !== false))
+// A dashboard round trip remounts the handoff panel but can reuse the original grid.
+// Verify the grid's row owner as well as workspace hints that are independent of login.
+const fillWorkspace = readStockPrepBrowserScope()
+const stockPrepFillPage = computed<StockPrepFillPage | null>(() => {
+  if (!canReadRowHandoffs.value || !canShowRowHandoffs.value || activeViewType.value !== 'grid'
+    || !grid.rowsMatchQuery?.value || grid.loading.value || grid.error.value || viewLoadError.value
+    || workbench.loading.value || workbench.error.value || capabilitiesStale.value
+    || fillWorkspace === null || readStockPrepBrowserScope() !== fillWorkspace
+    || !grid.isWriteIdentityCurrent(grid.captureWriteIdentity())) return null
+  const displayed: readonly Pick<MetaRecord, 'id' | 'version'>[] | undefined = gridTableRef.value?.displayedRecords
+  if (!displayed?.length) return null
+  const selection = new Set(handoffSelection.value)
+  const visible = selection.size ? displayed.filter(row => selection.has(row.id)) : displayed
+  if (!visible.length || (selection.size && selection.size !== visible.length)) return null
+  if (visible.length > 200) return { selected: !!selection.size, overLimit: true, rows: [], fields: [] }
+  const fields = visiblePageFields.value
+  const primary = resolvePrimaryField(fields)
+  // The template's first visible field is often the same project number on every line.
+  // Never fetch an off-page label or read a hidden code to disambiguate two occurrences.
+  const visibleIds = new Set(fields.map(field => field.id))
+  const materialFields = [
+    manualRowDependentsCodeFieldId.value,
+    manualRowsBlock.value?.componentNameFieldId ?? bomRelationsBlock.value?.componentNameFieldId,
+  ].filter((id): id is string => !!id && visibleIds.has(id))
+  const { componentSpecFieldId, totalQuantityFieldId } = bomRelationsBlock.value ?? {}
+  const specField = componentSpecFieldId && visibleIds.has(componentSpecFieldId) ? componentSpecFieldId : undefined
+  const quantityField = totalQuantityFieldId && visibleIds.has(totalQuantityFieldId) ? totalQuantityFieldId : undefined
+  const current = new Map(grid.rows.value.map(row => [row.id, row]))
+  const rows = []
+  const materialRows = new Set<string>()
+  const counts = new Map<string, number>()
+  for (const { id, version } of visible) {
+    const record = current.get(id)
+    if (!record || version !== record.version) return null
+    const readText = (field: string) => {
+      const value = record.data[field]
+      return typeof value === 'string' ? value.trim() : ''
+    }
+    const material = materialFields.map(readText).filter(Boolean).join(' · ')
+    if (material) materialRows.add(id)
+    const label = material || (primary ? readText(primary.id) : '')
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+    rows.push({ id, version, label })
+  }
+  const duplicateCaptions = new Map<string, boolean>()
+  const enrichedCounts = new Map<string, number>()
+  for (const row of rows) {
+    if (!row.label || counts.get(row.label) !== 1) {
+      const record = materialRows.has(row.id) ? current.get(row.id) : undefined
+      const spec = specField ? record?.data[specField] : undefined
+      const quantity = quantityField ? record?.data[quantityField] : undefined
+      const details = [
+        typeof spec === 'string' && spec.trim() ? (isZh.value ? `规格 ${spec.trim()}` : `Spec ${spec.trim()}`) : '',
+        typeof quantity === 'number' && Number.isFinite(quantity) && quantity >= 0
+          ? (isZh.value ? `数量 ${quantity}` : `Quantity ${quantity}`) : '',
+      ].filter(Boolean)
+      duplicateCaptions.set(row.id, details.length > 0)
+      if (details.length) row.label = [row.label, ...details].join(' · ')
+    }
+    enrichedCounts.set(row.label, (enrichedCounts.get(row.label) ?? 0) + 1)
+  }
+  const positions = new Map(displayed.map((row, i) => [row.id, i + 1]))
+  for (const row of rows) {
+    const hasDetails = duplicateCaptions.get(row.id)
+    if (hasDetails === undefined || (hasDetails && enrichedCounts.get(row.label) === 1)) continue
+    const pos = positions.get(row.id)
+    row.label = [row.label, isZh.value ? `本页第 ${pos} 行` : `Row ${pos}`].filter(Boolean).join(' · ')
+  }
+  return { selected: !!selection.size, rows, fields: fields.map(({ id, name }) => ({ id, name })) }
+})
 const yidaAvailableRows = computed(() => {
   const viewId = workbench.activeViewId.value
   if (!canOpenYidaTargets.value || !grid.rowsMatchQuery.value || workbench.loading.value || workbench.error.value
@@ -6915,7 +7283,7 @@ const yidaAvailableRows = computed(() => {
     || (viewId && workbench.viewPermissions.value[viewId]?.canAccess === false)) return []
   const displayed: readonly Pick<MetaRecord, 'id' | 'version'>[] | undefined = gridTableRef.value?.displayedRecords
   if (!displayed?.length) return []
-  const primary = resolvePrimaryField(yidaVisibleFields.value)
+  const primary = resolvePrimaryField(visiblePageFields.value)
   const records = new Map(grid.rows.value.map(row => [row.id, row]))
   // Replacing the page or committing a non-title edit must also invalidate a preview.
   return displayed.flatMap(({ id, version }) => {
@@ -7220,8 +7588,8 @@ async function applyCommentDeepLink(recordId: string, options?: {
 // now survives close, per `onCloseDrawer` above, so it can no longer be the sole hash trigger).
 watch([selectedRecordId, inspectorOpen], ([rid, open]) => {
   try {
-    if (rid && open) window.history.replaceState(null, '', `#recordId=${encodeURIComponent(rid)}`)
-    else if (window.location.hash.includes('recordId=')) window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    if (rid && open) window.history.replaceState(window.history.state, '', `#recordId=${encodeURIComponent(rid)}`)
+    else if (window.location.hash.includes('recordId=')) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
   } catch { /* */ }
 })
 
@@ -7362,6 +7730,7 @@ async function onBulkDelete(recordIds: string[]) {
   const writeIdentity = beginRowEdit()
   if (!writeIdentity) return
   if (recordIds.some((recordId) => !ensureCanDeleteRecord(recordId))) return
+  const seenVersions = recordIds.map((recordId) => drawerRecordById(recordId)?.version)
   // ADR §12.7 ①: one question for the whole selection, with the manual rows' dependents summed.
   const manualIds = manualRowIdsForDependentsCheck(recordIds)
   if (manualIds.length > 0 && !(await confirmManualRowDependents(manualIds))) return
@@ -7369,7 +7738,7 @@ async function onBulkDelete(recordIds: string[]) {
     showError(metaCoreLabel('grid.errorSessionChanged', isZh.value))
     return
   }
-  const results = await Promise.all(recordIds.map((rid) => grid.deleteRecord(rid)))
+  const results = await Promise.all(recordIds.map((rid, i) => grid.deleteRecord(rid, seenVersions[i])))
   if (!grid.isWriteIdentityCurrent(writeIdentity)) return
   const deletedIds = recordIds.filter((_, i) => results[i])
   const failedIds = recordIds.filter((_, i) => !results[i])
@@ -7561,13 +7930,15 @@ async function resolveDeepLink(recordId: string, options?: {
     if (!isCurrentRefresh) await selectRecord(recordId, selectOpts)
     return
   }
-  // Fetch from server
+  // Fetch from server. A user who moves to another sheet meanwhile has left the record.
+  const sheetId = workbench.activeSheetId.value
   try {
     if (isCurrentRefresh?.() === false) return
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
+    if (sheetId && sheetId !== workbench.activeSheetId.value) return
     if (isCurrentOpen?.() === false || isCurrentEvidence?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
@@ -7603,7 +7974,8 @@ async function resolveDeepLink(recordId: string, options?: {
     const selected = selectRecord(recordId, { ...selectOpts, discardConfirmed: true })
     void restoreDrawerFocus?.()
     await selected
-  } catch {
+  } catch (error) {
+    if (sheetId && sheetId !== workbench.activeSheetId.value) return
     if (isCurrentOpen?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
@@ -7611,7 +7983,11 @@ async function resolveDeepLink(recordId: string, options?: {
       if (isCurrentEvidence()) showError(isZh.value ? '当前无法访问来源记录。' : 'The source record is unavailable.')
       return
     }
-    showError(fmtRecordNotFound(recordId, isZh.value))
+    // A read that failed says nothing about the record: it may just have been added.
+    const failure = error as { status?: number; message?: string } | null
+    // Status 0: no answer at all.
+    const unread = failure?.status === 0 || (failure?.status ?? 0) > 404
+    showError(unread && failure?.message ? failure.message : fmtRecordNotFound(recordId, isZh.value))
   }
 }
 
@@ -8020,10 +8396,19 @@ watch(
 )
 
 watch(
-  () => [props.baseId ?? '', props.sheetId ?? '', props.viewId ?? ''] as const,
-  async ([baseId, sheetId, viewId], [prevBaseId, prevSheetId, prevViewId]) => {
+  () => [props.baseId ?? '', props.sheetId ?? '', props.viewId ?? '',
+    handoffLink.value.kind === 'notification' ? handoffLink.value.batchId : ''] as const,
+  async ([baseId, sheetId, viewId, batchId], [prevBaseId, prevSheetId, prevViewId, prevBatchId]) => {
     if (!workbenchReady.value) return
-    if (baseId === prevBaseId && sheetId === prevSheetId && viewId === prevViewId) return
+    if (baseId === prevBaseId && sheetId === prevSheetId && viewId === prevViewId) {
+      if (!batchId || batchId === prevBatchId) return
+      // Query-only navigation can arrive while the dashboard covers the grid, or after
+      // the sidebar switched tables without changing the URL. Never follow an old query
+      // just because the active table changed.
+      if (linkedHandoffId.value) { exitDashboard(); return }
+      const link = handoffLink.value
+      if (link.kind !== 'notification' || link.sheetId !== sheetId || link.viewId !== viewId) return
+    }
     await requestExternalContextSync({ baseId, sheetId, viewId })
   },
 )
@@ -8225,6 +8610,8 @@ defineExpose({
    against — inert for every other child, which all stay in normal flow. */
 .mt-workbench__content { display: flex; flex: 1; min-height: 0; position: relative; }
 .mt-workbench__main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.mt-workbench__batch-push { display: inline-flex; align-items: center; }
+.mt-workbench__batch-push :deep(.batch-push-bar) { padding: 0; gap: 2px; align-items: center; }
 .mt-workbench__viewer-filter {
   margin: 8px 16px 0;
   padding: 8px 12px;

@@ -24,6 +24,7 @@ const CHANGE_TYPES = Object.freeze({
   // are exactly the changes a reviewer must see by name.
   MATERIAL_CHANGED: 'material_changed',
   COMPONENT_CODE_CHANGED: 'component_code_changed',
+  SPEC_CHANGED: 'spec_changed', // Read-only annotation with no effect on sync holds.
   SOURCE_FINGERPRINT_CHANGED: 'source_fingerprint_changed',
   INVALID_QTY: 'invalid_qty',
   MISSING_CHILD_BOM: 'missing_child_bom',
@@ -360,8 +361,46 @@ function normalizeInput(input = {}) {
   }
 }
 
+function storedTextChanged(left, right) {
+  const before = optionalString(left)
+  const after = optionalString(right)
+  return before !== null && after !== null && before !== after
+}
+
+// The sync run freezes byChangeType in resultShape for exact replay. Both read views annotate
+// only the planner's matched pairs, after makeDiff has fixed the original held/ready verdict.
+function makeReviewDiff(input, compareSpecs) {
+  const diff = makeDiff(input)
+  // Keep legacy clients on their original row and rollup counts. Only the negotiated
+  // read projection distinguishes case-sensitive units (mg vs Mg) missed by sync.
+  if (compareSpecs && !input.ambiguousMove) {
+    const { previousLine, currentLine } = input
+    if (!diff.changeTypes.includes(CHANGE_TYPES.UNIT_CHANGED) && storedTextChanged(previousLine.designUnit, currentLine.designUnit)) {
+      diff.changeTypes.push(CHANGE_TYPES.UNIT_CHANGED)
+    }
+    // A path can also match a replacement component. Compare specs only for the same known drawing.
+    if (optionalString(previousLine.childDrawingNo) && sameText(previousLine.childDrawingNo, currentLine.childDrawingNo)
+      && storedTextChanged(previousLine.spec, currentLine.spec)) {
+      diff.changeTypes.push(CHANGE_TYPES.SPEC_CHANGED)
+    }
+    if (diff.diffType === DIFF_TYPES.UNCHANGED && diff.changeTypes.length) {
+      diff.diffType = DIFF_TYPES.CHANGED
+      diff.reason = 'matched_path_changed'
+    }
+  }
+  // A rollup alone still cannot promote an unchanged pair. Include it alongside other changes.
+  if (diff.diffType !== DIFF_TYPES.CHANGED || diff.changeTypes.includes(CHANGE_TYPES.QUANTITY_CHANGED)) return diff
+  const previousTotal = numberOrNull(input.previousLine.totalQuantity)
+  const currentTotal = numberOrNull(input.currentLine.totalQuantity)
+  if (previousTotal !== null && currentTotal !== null && previousTotal !== currentTotal) {
+    diff.changeTypes.unshift(CHANGE_TYPES.QUANTITY_CHANGED)
+  }
+  return diff
+}
+
 function addMatchedByPathDiffs({
   diffs,
+  makeMatchedDiff,
   previousByPath,
   currentByPath,
   consumedPrevious,
@@ -375,7 +414,7 @@ function addMatchedByPathDiffs({
     consumedPrevious.add(previousLine)
     consumedCurrent.add(currentLine)
     const changeTypes = compareMatchedRows(previousLine, currentLine)
-    diffs.push(makeDiff({
+    diffs.push(makeMatchedDiff({
       previousSnapshotBatchId,
       currentSnapshotBatchId,
       key: `path|${key}`,
@@ -391,6 +430,8 @@ function addMatchedByPathDiffs({
 
 function addMovedIdentityDiffs({
   diffs,
+  makeMatchedDiff,
+  ambiguousMoveKeys,
   unmatchedPrevious,
   unmatchedCurrent,
   consumedPrevious,
@@ -409,11 +450,12 @@ function addMovedIdentityDiffs({
     consumedCurrent.add(currentLine)
     const changeTypes = compareMatchedRows(previousLine, currentLine)
     if (!changeTypes.includes(CHANGE_TYPES.PATH_CHANGED)) changeTypes.push(CHANGE_TYPES.PATH_CHANGED)
-    diffs.push(makeDiff({
+    diffs.push(makeMatchedDiff({
       previousSnapshotBatchId,
       currentSnapshotBatchId,
       key: `identity|${key}`,
       diffType: DIFF_TYPES.CHANGED,
+      ambiguousMove: ambiguousMoveKeys?.has(key),
       previousLine,
       currentLine,
       changeTypes,
@@ -466,6 +508,15 @@ function addAddedRemovedDiffs({
 }
 
 function planBomSnapshotDiff(input = {}) {
+  return buildSnapshotDiff(input)
+}
+
+function planBomSnapshotDiffForReview(input = {}, { compareSpecs = true } = {}) {
+  return buildSnapshotDiff(input, { forReview: true, compareSpecs })
+}
+
+function buildSnapshotDiff(input, { forReview = false, compareSpecs = false } = {}) {
+  const makeMatchedDiff = forReview ? pair => makeReviewDiff(pair, compareSpecs) : makeDiff
   const normalized = normalizeInput(input)
   const previousPathGroups = groupBy(normalized.previousLines, snapshotPathKey)
   const currentPathGroups = groupBy(normalized.currentLines, snapshotPathKey)
@@ -515,8 +566,15 @@ function planBomSnapshotDiff(input = {}) {
   for (const row of previousPathGroups.missing) consumedPrevious.add(row)
   for (const row of currentPathGroups.missing) consumedCurrent.add(row)
 
+  // A duplicate or missing path can make another occurrence of the same identity look like a
+  // unique move. Keep the planner's original move and hold, but skip the extra read annotations.
+  const ambiguousMoveKeys = compareSpecs
+    ? new Set([...consumedPrevious, ...consumedCurrent].map(identityKey))
+    : undefined
+
   addMatchedByPathDiffs({
     diffs,
+    makeMatchedDiff,
     previousByPath: previousSingles,
     currentByPath: currentSingles,
     consumedPrevious,
@@ -527,6 +585,8 @@ function planBomSnapshotDiff(input = {}) {
 
   addMovedIdentityDiffs({
     diffs,
+    makeMatchedDiff,
+    ambiguousMoveKeys,
     unmatchedPrevious: normalized.previousLines.filter((row) => !consumedPrevious.has(row)),
     unmatchedCurrent: normalized.currentLines.filter((row) => !consumedCurrent.has(row)),
     consumedPrevious,
@@ -568,12 +628,12 @@ function summarizeSnapshotDiffForEvidence(plan = {}) {
 module.exports = {
   DIFF_TYPES,
   CHANGE_TYPES,
-  // The single held/ready policy source (currently: EVERY change type blocks). Exported so the diff
-  // read surface / generation / FE consume THIS array instead of forking the policy.
+  // The single held/ready policy for the sync plan. Read-only annotations never recompute it.
   BLOCKING_CHANGE_TYPES,
   REVIEW_STATUSES,
   StockPreparationSnapshotDiffError,
   planBomSnapshotDiff,
+  planBomSnapshotDiffForReview,
   summarizeSnapshotDiffForEvidence,
   __internals: {
     compareMatchedRows,

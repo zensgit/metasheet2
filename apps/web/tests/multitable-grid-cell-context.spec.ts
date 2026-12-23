@@ -6,6 +6,7 @@ import type { MetaField, MetaRecord } from '../src/multitable/types'
 
 const title: MetaField = { id: 'title', name: 'Title', type: 'string' }
 const note: MetaField = { id: 'note', name: 'Note', type: 'string' }
+let dateNow: { mockRestore: () => void } | undefined
 const readText = vi.fn(async () => 'pasted')
 const writeText = vi.fn(async (_text: string) => undefined)
 let originalClipboard: PropertyDescriptor | undefined
@@ -29,6 +30,8 @@ afterEach(() => {
   if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
   else Reflect.deleteProperty(navigator, 'clipboard')
   vi.unstubAllEnvs()
+  dateNow?.mockRestore()
+  dateNow = undefined
   useLocale().setLocale('en')
 })
 
@@ -43,24 +46,27 @@ async function mountGrid(overrides: Partial<InstanceType<typeof MetaGridTable>['
     { id: 'r1', version: 3, data: { title: 'Alpha', note: 'first' } },
     { id: 'r2', version: 8, data: { title: 'Beta', note: 'second' } },
   ]
-  const state = reactive({ rows, visibleFields: [title, note], selectedRecordId: 'r1', rangeContextKey: 'sheet:view' })
+  const state = reactive({
+    key: 0, loading: false, rows, visibleFields: [title, note], selectedRecordId: 'r1',
+    rangeContextKey: 'sheet:view', fieldReadOnlyIds: [] as string[],
+  })
   const patch = vi.fn()
   const create = vi.fn()
   const selectionChange = vi.fn()
   app = createApp({
     render: () => h(MetaGridTable, {
-      contextMenuEnabled: true, canEdit: true, canComment: true, canCopySelectedRecord: true,
-      sortRules: [], loading: false, currentPage: 1, totalPages: 1, startIndex: 0, searchText: '',
+      contextMenuEnabled: true, canEdit: true, canComment: true, canCopyAsNewRow: true,
+      sortRules: [], currentPage: 1, totalPages: 1, startIndex: 0, searchText: '',
       ...state, ...overrides,
       onSelectRecord: (id: string) => { state.selectedRecordId = id },
       onPatchCell: patch, onSelectionChange: selectionChange,
-      onCreateRecord: create, onCopySelectedRecord: create, onDuplicateRecord: create, onPrefillManualRow: create,
+      onCreateRecord: create, onCopyAsNewRow: create, onPasteRows: create, onDuplicateRecord: create, onPrefillManualRow: create,
     }),
   })
   app.mount(container)
   await settle()
   const grid = container.querySelector<HTMLElement>('.meta-grid')!
-  const cell = (row: number, col: number) => grid.querySelectorAll('.meta-grid__row')[row]
+  const cell = (row: number, col: number) => container.querySelectorAll('.meta-grid__row')[row]
     .querySelectorAll<HTMLElement>('.meta-grid__cell')[col]
   return { grid, cell, state, patch, create, selectionChange }
 }
@@ -303,6 +309,377 @@ describe('MetaGridTable cell context menu', () => {
     ]])
   })
 
+  describe.each([false, true])('new copy after a canceled paste (range enabled: %s)', enabled => {
+    function deferCopy() {
+      let finish!: () => void
+      writeText.mockReturnValueOnce(new Promise<undefined>(done => { finish = () => done(undefined) }))
+      return finish
+    }
+
+    async function cancelPaste() {
+      vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', String(enabled))
+      const commitRange = vi.fn(async () => undefined)
+      const fixture = await mountGrid({ commitRange })
+      const { grid, cell, state } = fixture
+      const select = async (row: number) => {
+        if (enabled) await selectRange(cell(row, 0), cell(row, 1))
+        else { cell(row, 0).click(); await settle() }
+      }
+      const selectCell = async (row: number, col: number) => {
+        if (enabled) await selectRange(cell(row, col), cell(row, col))
+        else { cell(row, col).click(); await settle() }
+      }
+      const requestPaste = async () => {
+        readText.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'))
+        await select(0)
+        await openMenu(cell(0, 0))
+        action(enabled ? 'Paste into range' : 'Paste')!.click()
+        await settle()
+        expect(grid.textContent).toMatch(/Ctrl\+V|⌘V/)
+      }
+      await requestPaste()
+      state.rows.reverse()
+      await settle()
+      const remountGrid = async () => {
+        state.key = 1
+        await settle()
+        expect(grid.isConnected).toBe(false)
+        state.key = 0
+        await settle()
+        const nextGrid = container.querySelector<HTMLElement>('.meta-grid')!
+        expect(nextGrid).not.toBe(grid)
+        nextGrid.focus()
+        return nextGrid
+      }
+      return { ...fixture, commitRange, select, selectCell, requestPaste, remountGrid }
+    }
+
+    it.each(['keyboard', 'menu', 'delayed arrow', 'delayed pointer'])('pastes the new %s copy into the new target on the first attempt', async method => {
+      const { grid, cell, patch, commitRange, select } = await cancelPaste()
+      await select(1)
+      const finish = method.startsWith('delayed') ? deferCopy() : null
+      if (method === 'menu') {
+        await openMenu(cell(1, 0))
+        action(enabled ? 'Copy range' : 'Copy cell')!.click()
+      } else {
+        grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: !finish, metaKey: !!finish, bubbles: true }))
+      }
+      await settle()
+      expect(writeText.mock.calls).toEqual([[enabled ? 'Alpha\tfirst' : 'Alpha']])
+      // The same coordinates now belong to r2. An explicit new selection must count.
+      if (method === 'delayed arrow') grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+      else await select(0)
+      finish?.()
+      await settle()
+      nativePaste(grid, writeText.mock.calls[0][0])
+      await settle()
+      expect(patch.mock.calls).toEqual(enabled ? [] : [['r2', 'title', 'Alpha', 8]])
+      expect(commitRange.mock.calls).toEqual(enabled ? [[[
+        { recordId: 'r2', fieldId: 'title', value: 'Alpha', expectedVersion: 8 },
+        { recordId: 'r2', fieldId: 'note', value: 'first', expectedVersion: 8 },
+      ]]] : [])
+    })
+
+    it('accepts a keyboard destination selected while the new copy is still completing', async () => {
+      const { grid, cell, patch, commitRange, select } = await cancelPaste()
+      await select(1)
+      const finish = deferCopy()
+      // Right-click a single cell outside the selection, without moving the focused cell.
+      await openMenu(cell(0, 1))
+      action('Copy cell')!.click()
+      await settle()
+      expect(writeText).toHaveBeenCalledWith('second')
+      grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+      finish()
+      await settle()
+      nativePaste(grid, 'second')
+      await settle()
+      expect(patch.mock.calls).toEqual(enabled ? [] : [['r2', 'title', 'second', 8]])
+      expect(commitRange.mock.calls).toEqual(enabled
+        ? [[[{ recordId: 'r2', fieldId: 'title', value: 'second', expectedVersion: 8 }]]] : [])
+    })
+
+    it.each([
+      'old write rejected', 'old write overwrote clipboard', 'latest write pending', 'both complete in order',
+      'remounted: old write rejected', 'remounted: old write overwrote clipboard',
+      'remounted: third copy failed after old write overwrote clipboard',
+    ])(
+      'only pastes the latest keyboard copy with overlapping writes (%s)', async outcome => {
+        const { grid: originalGrid, cell, state, patch, commitRange, selectCell, remountGrid } = await cancelPaste()
+        let grid = originalGrid
+        const remount = outcome.startsWith('remounted:')
+        const denied = outcome.endsWith('old write rejected')
+        const overwritten = outcome.endsWith('old write overwrote clipboard')
+        const thirdFailed = outcome.includes('third copy failed')
+        const copy = () => grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }))
+        let clipboard = ''
+        const writes: { finish: () => void; deny: () => void }[] = []
+        writeText.mockImplementation(text => new Promise<undefined>((resolve, reject) => {
+          writes.push({
+            finish: () => { clipboard = text; resolve(undefined) },
+            deny: () => reject(new DOMException('Denied', 'NotAllowedError')),
+          })
+        }))
+        const original = Object.getOwnPropertyDescriptor(document, 'execCommand')
+        const fallback = vi.fn(() => {
+          clipboard = (document.activeElement as HTMLTextAreaElement).value
+          return true
+        })
+        Object.defineProperty(document, 'execCommand', { value: fallback, configurable: true })
+        try {
+          await selectCell(1, 0)
+          copy()
+          if (remount) grid = await remountGrid()
+          await selectCell(1, 1)
+          copy()
+          expect(writeText.mock.calls).toEqual([['Alpha'], ['first']])
+          await selectCell(0, 0)
+          if (denied || overwritten) {
+            writes[1].finish()
+            await settle()
+            if (thirdFailed) {
+              copy()
+              expect(writeText).toHaveBeenLastCalledWith('Beta')
+            }
+            if (denied) writes[0].deny()
+            else writes[0].finish()
+          } else {
+            writes[0].finish()
+            await settle()
+            if (outcome === 'both complete in order') writes[1].finish()
+          }
+          await settle()
+          expect(fallback).not.toHaveBeenCalled()
+          expect(writeText).toHaveBeenCalledTimes(thirdFailed ? 3 : 2)
+          if (thirdFailed) {
+            fallback.mockReturnValueOnce(false)
+            writes[2].deny()
+            await settle()
+            expect(fallback).toHaveBeenCalledOnce()
+            grid.focus()
+          }
+          const stale = outcome === 'latest write pending' || overwritten
+          expect(clipboard).toBe(stale ? 'Alpha' : 'first')
+          nativePaste(grid, clipboard)
+          if (outcome === 'latest write pending') writes[1].finish()
+          await settle()
+          if (stale) {
+            expect(patch).not.toHaveBeenCalled()
+            expect(commitRange).not.toHaveBeenCalled()
+            if (!overwritten) return
+            expect(grid.textContent).toMatch(/copy again/i)
+            if (remount && !thirdFailed) {
+              // A menu copy does not choose a new destination. The old coordinates have changed owners.
+              state.rows.reverse()
+              await settle()
+              await openMenu(cell(0, 1))
+              action('Copy cell')!.click()
+              writes[2].finish()
+              await settle()
+              nativePaste(grid, clipboard)
+              await settle()
+              expect(patch).not.toHaveBeenCalled()
+              expect(commitRange).not.toHaveBeenCalled()
+              state.rows.reverse()
+              await settle()
+            }
+            await selectCell(1, 1)
+            copy()
+            expect(writeText).toHaveBeenLastCalledWith('first')
+            writes[writes.length - 1].finish()
+            await settle()
+            await selectCell(0, 0)
+            nativePaste(grid, clipboard)
+            await settle()
+          }
+          expect(patch.mock.calls).toEqual(enabled ? [] : [['r2', 'title', 'first', 8]])
+          expect(commitRange.mock.calls).toEqual(enabled
+            ? [[[{ recordId: 'r2', fieldId: 'title', value: 'first', expectedVersion: 8 }]]] : [])
+        } finally {
+          if (original) Object.defineProperty(document, 'execCommand', original)
+          else Reflect.deleteProperty(document, 'execCommand')
+        }
+      },
+    )
+
+    it.each([
+      ['before', 'direct'], ['before', 'ArrowUp'], ['before', 'reselect'],
+      ['after', 'direct'], ['after', 'ArrowUp'], ['after', 'reselect'], ['after', 'copy again'],
+      ...(enabled ? [['after', 'Shift+ArrowDown']] : []),
+    ])('requires a new destination if loading starts %s the recovery copy finishes (%s)', async (when, gesture) => {
+      const { cell, state, patch, commitRange, selectCell, remountGrid } = await cancelPaste()
+      const copySource = async (col: number) => {
+        await openMenu(cell(1, col))
+        action('Copy cell')!.click()
+        await settle()
+      }
+      const finishOld = deferCopy()
+      await copySource(0)
+      const grid = await remountGrid()
+      await copySource(1)
+      await selectCell(0, 0)
+      finishOld()
+      await settle()
+      nativePaste(grid, 'Alpha')
+      await settle()
+      expect(grid.textContent).toMatch(/copy again/i)
+      expect(patch).not.toHaveBeenCalled()
+      expect(commitRange).not.toHaveBeenCalled()
+
+      const finishRecovery = deferCopy()
+      await copySource(1)
+      expect(writeText.mock.calls).toEqual([['Alpha'], ['first'], ['first']])
+      if (when === 'after') { finishRecovery(); await settle() }
+      await selectCell(0, 0)
+      // Loading replaces the row at the old coordinates, even though the grid itself survives.
+      state.loading = true
+      await settle()
+      state.rows = [...state.rows].reverse()
+      await settle()
+      state.loading = false
+      await settle()
+      // A real destination selected after loading must survive even a late copy completion.
+      if (gesture === 'reselect') await selectCell(1, 0)
+      if (when === 'before') { finishRecovery(); await settle() }
+      if (gesture !== 'reselect') {
+        if (gesture === 'copy again') {
+          await openMenu(cell(0, 1))
+          action('Copy cell')!.click()
+          await settle()
+          expect(writeText).toHaveBeenCalledTimes(4)
+        }
+        expect(document.activeElement).toBe(grid)
+        if (gesture.includes('Arrow')) grid.dispatchEvent(new KeyboardEvent('keydown', {
+          key: gesture.replace('Shift+', ''), shiftKey: gesture.startsWith('Shift+'), bubbles: true,
+        }))
+        nativePaste(grid, 'first')
+        await settle()
+        expect(patch).not.toHaveBeenCalled()
+        expect(commitRange).not.toHaveBeenCalled()
+        expect(grid.textContent).toMatch(/select.*again/i)
+        await selectCell(1, 0)
+      }
+      nativePaste(grid, 'first')
+      await settle()
+      expect(patch.mock.calls).toEqual(enabled ? [] : [['r2', 'title', 'first', 8]])
+      expect(commitRange.mock.calls).toEqual(enabled
+        ? [[[{ recordId: 'r2', fieldId: 'title', value: 'first', expectedVersion: 8 }]]] : [])
+    })
+
+    it.each(['no copy', 'failed copy', 'no selection', 'another reorder', 'view change', 'newer paste'])(
+      'keeps the old shortcut from writing after %s', async scenario => {
+        const { grid, cell, state, patch, commitRange, select, requestPaste } = await cancelPaste()
+        if (scenario === 'failed copy') writeText.mockRejectedValueOnce(new Error('Denied'))
+        const finish = scenario === 'newer paste' ? deferCopy() : null
+        if (scenario !== 'no copy') {
+          await openMenu(cell(1, 0))
+          action('Copy cell')!.click()
+          await settle()
+          expect(writeText).toHaveBeenCalledWith('Alpha')
+        }
+        if (finish) {
+          await requestPaste()
+          state.rows.reverse()
+          await settle()
+          finish()
+          await settle()
+        }
+        if (scenario !== 'no selection') await select(0)
+        if (scenario === 'another reorder') {
+          state.rows.reverse()
+          await settle()
+        }
+        if (scenario === 'view change') {
+          state.rangeContextKey = 'sheet:other'
+          await settle()
+        }
+        nativePaste(grid, 'must not write')
+        await settle()
+        expect(patch).not.toHaveBeenCalled()
+        expect(commitRange).not.toHaveBeenCalled()
+        expect(grid.textContent).toMatch(/select.*again/i)
+      },
+    )
+  })
+
+  describe.each(['reorder', 'version', 'permissions'])('invalidated range after a second %s change', change => {
+    it.each(['ArrowUp', 'ArrowLeft', 'Shift+ArrowLeft'])('does not reselect a stale coordinate on a boundary %s', async key => {
+      vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
+      const commitRange = vi.fn(async () => undefined)
+      const { grid, cell, state, patch } = await mountGrid({ commitRange })
+      readText.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'))
+      await selectRange(cell(0, 0), cell(0, 1))
+      grid.querySelector<HTMLButtonElement>('[data-test="range-paste"]')!.click()
+      await settle()
+      expect(grid.textContent).toMatch(/Ctrl\+V|⌘V/)
+      state.rows.reverse()
+      await settle()
+      await selectRange(cell(1, 1), cell(1, 1))
+      grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }))
+      await settle()
+      expect(writeText.mock.calls).toEqual([['first']])
+      await selectRange(cell(0, 0), cell(0, 0))
+      if (change === 'reorder') state.rows.reverse()
+      if (change === 'version') state.rows[0].version++
+      if (change === 'permissions') state.fieldReadOnlyIds.push('note')
+      await settle()
+      expect(grid.querySelector('.meta-grid__cell--range')).toBeNull()
+      grid.dispatchEvent(new KeyboardEvent('keydown', {
+        key: key.replace('Shift+', ''), shiftKey: key.startsWith('Shift+'), bubbles: true, cancelable: true,
+      }))
+      await settle()
+      nativePaste(grid, 'first')
+      await settle()
+      expect(commitRange).not.toHaveBeenCalled()
+      expect(patch).not.toHaveBeenCalled()
+      expect(grid.textContent).toMatch(/select.*again/i)
+    })
+  })
+
+  it.each(['part\tA', 'line one\nline two'])('round-trips a keyboard copy of a single cell containing %j', async text => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'false')
+    const { grid, cell, state, patch } = await mountGrid()
+    state.rows[0].data.note = text
+    await settle()
+    grid.focus()
+    cell(0, 1).click()
+    grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }))
+    await settle()
+    expect(writeText).toHaveBeenCalledOnce()
+    cell(1, 1).click()
+    nativePaste(grid, writeText.mock.calls[0][0])
+    await settle()
+    expect(patch.mock.calls).toEqual([['r2', 'note', text, 8]])
+  })
+
+  it('does not reuse a previous successful copy if a later range copy is too large to serialize', async () => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
+    const commitRange = vi.fn(async () => undefined)
+    const { grid, cell, state, patch } = await mountGrid({ commitRange })
+    readText.mockRejectedValueOnce(new Error('Denied'))
+    await selectRange(cell(0, 0), cell(0, 1))
+    grid.querySelector<HTMLButtonElement>('[data-test="range-paste"]')!.click()
+    await settle()
+    await selectRange(cell(1, 0), cell(1, 1))
+    const copy = grid.querySelector<HTMLButtonElement>('[data-test="range-copy"]')!
+    copy.click()
+    await settle()
+    expect(writeText.mock.calls).toEqual([['Beta\tsecond']])
+    state.visibleFields = Array.from({ length: 501 }, (_, i) => ({ ...title, id: 'field-' + i }))
+    await settle()
+    await selectRange(cell(0, 0), cell(1, 500))
+    copy.click()
+    await settle()
+    expect(grid.querySelector('[data-test="range-status"]')?.textContent).toMatch(/1,000/)
+    expect(writeText).toHaveBeenCalledOnce()
+    await selectRange(cell(0, 0), cell(0, 1))
+    nativePaste(grid, 'Beta\tsecond')
+    await settle()
+    expect(commitRange).not.toHaveBeenCalled()
+    expect(patch).not.toHaveBeenCalled()
+    expect(grid.textContent).toMatch(/select.*again/i)
+  })
+
   it.each(['click', 'arrow', 'shift-arrow', 'outside'])('discards a range read if focus moves by %s', async gesture => {
     vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
     const commitRange = vi.fn(async () => undefined)
@@ -530,7 +907,9 @@ describe('MetaGridTable cell context menu', () => {
     expect(commitRange).not.toHaveBeenCalled()
   })
 
-  it.each(['ContextMenu', 'F10'])('opens from the focused cell with %s and returns focus on Escape', async key => {
+  it.each([['ContextMenu', false], ['F10', false], ['F10', true]])('opens from the focused cell with %s and returns focus on Escape (within one millisecond: %s)', async (key, sameMoment) => {
+    // Vue drops a listener attached in the millisecond of an event that a listener further in has already seen.
+    if (sameMoment) dateNow = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
     const { grid, cell, patch } = await mountGrid()
     grid.focus()
     cell(1, 1).click()

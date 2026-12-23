@@ -1053,6 +1053,9 @@ const connectionDraft = reactive<ConnectionDraft>({
   dataSourceObject: '',
 })
 const connectionDraftMode = ref<'new' | 'edit' | 'copy'>('new')
+// The status the edit form was filled with; null for a connection that does not exist yet. A save names the
+// status only when the user changed it here, so an older form cannot undo somebody else's 停用 / 启用.
+const connectionDraftLoadedStatus = ref<WorkbenchExternalSystem['status'] | null>(null)
 const savingConnectionDraft = ref(false)
 const deletingConnectionId = ref('')
 
@@ -2319,6 +2322,7 @@ function resetConnectionDraft(): void {
   connectionDraft.kind = adapters.value.find((adapter) => !adapter.advanced)?.kind || ''
   connectionDraft.role = 'source'
   connectionDraft.status = 'active'
+  connectionDraftLoadedStatus.value = null
   connectionDraft.configText = '{}'
   connectionDraft.capabilitiesText = '{}'
   connectionDraft.connectionId = ''
@@ -2403,6 +2407,7 @@ function editConnection(system: WorkbenchExternalSystem): void {
   connectionDraft.kind = system.kind
   connectionDraft.role = system.role
   connectionDraft.status = system.status
+  connectionDraftLoadedStatus.value = system.status
   connectionDraft.configText = stringifyConnectionDraftJson(system.config)
   connectionDraft.capabilitiesText = stringifyConnectionDraftJson(system.capabilities)
   connectionDraft.connectionId = (system.connectionId || bridgeConfigString(system.config, 'dataSourceId')).trim()
@@ -2419,6 +2424,7 @@ function copyConnection(system: WorkbenchExternalSystem): void {
   connectionDraft.kind = system.kind
   connectionDraft.role = system.role
   connectionDraft.status = 'inactive'
+  connectionDraftLoadedStatus.value = null
   connectionDraft.configText = stringifyConnectionDraftJson(system.config)
   connectionDraft.capabilitiesText = stringifyConnectionDraftJson(system.capabilities)
   connectionDraft.connectionId = (system.connectionId || bridgeConfigString(system.config, 'dataSourceId')).trim()
@@ -2540,7 +2546,7 @@ async function saveConnectionDraft(): Promise<void> {
       name: connectionDraft.name.trim(),
       kind: connectionDraft.kind,
       role: connectionDraft.role,
-      status: connectionDraft.status,
+      ...(connectionDraft.status !== connectionDraftLoadedStatus.value ? { status: connectionDraft.status } : {}),
       ...(isDataSourceBridgeKind.value ? { connectionId: connectionDraft.connectionId.trim() } : {}),
       config: isDataSourceBridgeKind.value
         ? buildDataSourceBridgeConfig()
@@ -2553,6 +2559,7 @@ async function saveConnectionDraft(): Promise<void> {
     connectionDraft.kind = system.kind
     connectionDraft.role = system.role
     connectionDraft.status = system.status
+    connectionDraftLoadedStatus.value = system.status
     connectionDraftMode.value = 'edit'
     normalizeSystemSelections()
     setStatus(`连接已保存：${system.name}`, 'success')

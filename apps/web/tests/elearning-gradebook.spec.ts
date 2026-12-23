@@ -798,7 +798,7 @@ describe('private grade table', () => {
     expect(column(1)).toEqual(['7', '—'])
     expect(column(2)).toEqual(['通过', '待阅卷'])
     expect(grid().querySelectorAll('.meta-grid__cell:not(.meta-grid__cell--readonly)')).toHaveLength(0)
-    expect(grid().querySelector('a, .meta-grid__add-row, .meta-grid__comment-action, [contenteditable]')).toBeNull()
+    expect(grid().querySelector('a, .meta-grid__footer-add-btn, .meta-grid__comment-action, [contenteditable]')).toBeNull()
     gradeFetch.mockResolvedValueOnce(json({ items: [pending] }))
     button('private-back').click()
     await flush()

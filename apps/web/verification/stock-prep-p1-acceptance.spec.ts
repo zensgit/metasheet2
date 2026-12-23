@@ -165,9 +165,15 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       const saved = () => peer.evaluate(project => Object.keys(localStorage).some(key =>
         key.startsWith('metasheet.stockPrep.operatorHomeMemory.v2:') && (localStorage.getItem(key) ?? '').includes(project)), SYN_PROJECT_A)
       await expect.poll(saved).toBe(true)
+      // Mount the administrator's workspace in its original session. Changing the token after
+      // mount is an account switch and must close the old project when focus returns.
+      await page.addInitScript(harness => {
+        if (location.pathname === harness) localStorage.setItem('auth_token', 'synthetic-browser-session')
+      }, STOCK_PREP_HARNESS)
       await page.goto(`${STOCK_PREP_HARNESS}?actor=platform&scenario=ready&tab=project-board&projectNo=${SYN_PROJECT_A}`)
       await expect(page.getByTestId('stock-prep-tabs')).toBeVisible()
-      await page.evaluate(() => { localStorage.setItem('auth_token', 'synthetic-browser-session'); window.dispatchEvent(new Event('focus')) })
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      await expect(page.getByTestId('stock-prep-session-expired')).toHaveCount(0)
       await page.getByTestId('stock-prep-project-delete-open').click()
       await expect(page.getByTestId('stock-prep-project-delete-code')).toHaveText(code)
       await expect(page.getByTestId('stock-prep-project-delete-confirm')).toBeDisabled()

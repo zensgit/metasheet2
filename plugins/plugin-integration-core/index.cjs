@@ -126,6 +126,7 @@ let stopYidaReconciliationRuntime = null
 // R-69 1b-ii: the unbind of the IntegrationRunPort registered with the host (null when the host did not offer
 // the capability — only plugin-integration-core receives it — or before activate).
 let unbindIntegrationRunPort = null
+let unbindConnectionCallPort = null
 
 function buildCapabilityStatus() {
   return {
@@ -322,10 +323,34 @@ module.exports = {
       logger,
       security: context.services && context.services.security,
     })
-    const db = createDb({
+    const structuredDb = createDb({
       database: context.api && context.api.database,
       logger,
     })
+    const selectedDispatchHost = context.services?.stockPreparationSelectedDispatchHost
+    const db = typeof selectedDispatchHost?.bindStructuredDatabase === 'function'
+      ? selectedDispatchHost.bindStructuredDatabase(structuredDb)
+      : structuredDb
+    const { records, provisioning } = context.api?.multitable ?? {}
+    const selectedSource = context.config?.stockPrepApplySandbox?.captureSelectedDispatchPreviews === true
+      && process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED === 'true'
+      && typeof selectedDispatchHost?.runArchiveWithin === 'function' && records && provisioning
+      ? require('./lib/stock-preparation-selected-runtime-source.cjs').createSelectedRuntimeSource({
+          db, recordsApi: records, provisioning, permission: 'admin',
+          runArchiveWithin: selectedDispatchHost.runArchiveWithin,
+          readScopes: selectedDispatchHost.readScopes,
+        })
+      : null
+    const originalArchive = selectedSource
+      ? require('./lib/stock-preparation-selected-original-archive.cjs').createSelectedOriginalArchive({
+          recordsApi: records, provisioning, permission: 'admin',
+        })
+      : null
+    const selectedRuntime = selectedSource
+      ? require('./lib/stock-preparation-selected-runtime-dispatch.cjs').createSelectedRuntimeDispatch({
+          db, host: selectedDispatchHost, currentArchive: selectedSource, originalArchive, provisioning,
+        })
+      : null
     const sqlServerQueryExecutor = createK3WiseSqlServerReadOnlyExecutor({ logger })
     const dataSourceFacade = (context.api && context.api.dataSources) || undefined
     const sealedSnapshotFacade = context.services
@@ -625,6 +650,22 @@ module.exports = {
         stockPreparationProjectWriteLock,
         stockPreparationContinuationStore,
         stockPreparationRefreshGovernance,
+        stockPreparationSelectedDispatch: selectedSource ? {
+          ...selectedRuntime,
+          capture: selectedSource.capture,
+          sandboxOnly: true,
+          originalArchive: {
+            transaction: callback => db.transaction(callback),
+            runArchiveWithin: selectedDispatchHost.runArchiveWithin,
+            readProjectWithin: selectedDispatchHost.readProjectWithin,
+          },
+        } : null,
+        stockPreparationSelectedDispatchHistory: typeof selectedDispatchHost?.readBatchHistory === 'function'
+          ? { transaction: callback => db.transaction(callback), readWithin: selectedDispatchHost.readBatchHistory,
+              listWithin: selectedDispatchHost.listProjectBatches,
+              readReductionsWithin: selectedDispatchHost.readReductionHistory,
+              findReductionWithin: selectedDispatchHost.findReductionWithin }
+          : null,
         stockPreparationGovernedSheetProbe,
         stockPreparationPullBatchStore,
         stockPreparationComponentRulingStore,
@@ -657,6 +698,16 @@ module.exports = {
     if (integrationRun && typeof integrationRun.register === 'function' && integrationRoutes.governedEntries) {
       const { createIntegrationRunPort } = require('./lib/integration-run-port.cjs')
       unbindIntegrationRunPort = integrationRun.register(createIntegrationRunPort({
+        governedEntries: integrationRoutes.governedEntries,
+      }))
+    }
+
+    // iPaaS S1-b: ConnectionCallPort (plugin → host), over the same governed entries. Default OFF: the service
+    // reads INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED before every call.
+    const connectionCall = context.services && context.services.connectionCall
+    if (connectionCall && typeof connectionCall.register === 'function' && integrationRoutes.governedEntries) {
+      const { createConnectionCallPort } = require('./lib/connection-call-service.cjs')
+      unbindConnectionCallPort = connectionCall.register(createConnectionCallPort({
         governedEntries: integrationRoutes.governedEntries,
       }))
     }
@@ -766,6 +817,11 @@ module.exports = {
       const unbind = unbindIntegrationRunPort
       unbindIntegrationRunPort = null
       try { unbind() } catch { /* the host's owner-scoped cleanup is the backstop */ }
+    }
+    if (unbindConnectionCallPort) {
+      const unbind = unbindConnectionCallPort
+      unbindConnectionCallPort = null
+      try { unbind() } catch { /* as above */ }
     }
     // Latch the private runtimes before the legacy read drain's first await. A stopped
     // owner request retains actual pending work, so observe its rejection now

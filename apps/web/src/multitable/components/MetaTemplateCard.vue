@@ -6,7 +6,7 @@
   >
     <div class="meta-template-card__top">
       <span class="meta-template-card__icon" :style="{ background: template.color || '#2563eb' }">
-        {{ template.icon || template.name.slice(0, 1).toUpperCase() }}
+        {{ baseIconText(template.icon, template.name) }}
       </span>
       <span class="meta-template-card__category">{{ categoryDisplay }}</span>
       <!-- 自定义模板角标:内置模板(常量表里的 8 张)不带 custom,所以永远不显示。 -->
@@ -65,6 +65,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { MetaTemplate } from '../types'
+import { baseIconText } from '../utils/base-icon'
 import { categoryLabel } from '../utils/category-labels'
 import { useLocale } from '../../composables/useLocale'
 import {

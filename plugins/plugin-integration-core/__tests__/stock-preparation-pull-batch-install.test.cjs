@@ -784,7 +784,8 @@ test('IN-20 (M-BI-12) every patch names exactly the band\'s physical ids — nev
   for (const keys of seen) assert.ok(keys.every((key) => key === P_PB || key === P_FPB), JSON.stringify(keys))
   const half = createWorld({ records: c09() })
   const preview = await dryRun(half)
-  half.host.get('rec_03').data[P_FPB] = '第2批（推定，2026-10-20）'
+  // The server's calendar day for P2 can be the previous date west of UTC.
+  half.host.get('rec_03').data[P_FPB] = '第2批（推定，' + PB.pullBatchLabelDay(Date.parse(P2)) + '）'
   const keys = []
   half.state.patchFault = (recordId, changes) => { if (recordId === 'rec_03') keys.push(Object.keys(changes)); return null }
   await install(half, { planDigest: preview.planDigest, count: 2 })

@@ -29,6 +29,7 @@ export function clampStockPreparationErrorDetailToken(value: unknown): string | 
 export interface StockPreparationConfirmApiErrorDetail {
   reason?: unknown
   status?: unknown
+  partial?: unknown
 }
 
 export class StockPreparationConfirmApiError extends Error {
@@ -42,6 +43,8 @@ export class StockPreparationConfirmApiError extends Error {
   reason: string | null
   /** PR-7: the clamped `details.status` token (a refresh status on an export refusal), null otherwise. */
   refreshStatus: string | null
+  /** Absence is unknown. Only an explicit refusal can establish that nothing was written. */
+  partial: boolean | null
 
   constructor(status: number, code: string, field: string | null, detail: StockPreparationConfirmApiErrorDetail = {}) {
     super(`stock-preparation confirm request failed (${code}${field ? `/${field}` : ''})`)
@@ -51,6 +54,7 @@ export class StockPreparationConfirmApiError extends Error {
     this.field = field
     this.reason = clampStockPreparationErrorDetailToken(detail.reason)
     this.refreshStatus = clampStockPreparationErrorDetailToken(detail.status)
+    this.partial = typeof detail.partial === 'boolean' ? detail.partial : null
   }
 }
 
@@ -58,7 +62,9 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
 }
 
-export async function parseStockPreparationConfirmResponse<T>(response: Response): Promise<T> {
+export async function parseStockPreparationConfirmResponse<T>(
+  response: Response, options?: { requireReceipt: true },
+): Promise<T> {
   let payload: IntegrationApiEnvelope<T> | null = null
   try {
     payload = await response.json() as IntegrationApiEnvelope<T>
@@ -74,7 +80,13 @@ export async function parseStockPreparationConfirmResponse<T>(response: Response
     const field = typeof details.field === 'string' && ERROR_FIELD_PATTERN.test(details.field)
       ? details.field
       : null
-    throw new StockPreparationConfirmApiError(response.status, code, field, { reason: details.reason, status: details.status })
+    throw new StockPreparationConfirmApiError(response.status, code, field, {
+      reason: details.reason, status: details.status,
+      partial: payload?.ok === false && !('data' in payload) ? details.partial : undefined,
+    })
+  }
+  if (options?.requireReceipt && (payload?.ok !== true || !('data' in payload) || Object.keys(payload).length !== 2)) {
+    throw new StockPreparationConfirmApiError(response.status, 'STOCK_PREPARATION_RECEIPT_INVALID', null)
   }
   return payload?.data as T
 }

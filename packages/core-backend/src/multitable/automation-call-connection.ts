@@ -1,0 +1,330 @@
+/**
+ * iPaaS S3-a1 — `call_connection`: the config vocabulary and the rules a save applies (ADR
+ * adr-ipaas-steps-s1-s4-20261116 §4.1, §4.4, §5). One step reads an external system through ONE approved
+ * configured read. Pure: no database, no port. automation-call-connection-save.ts adds those two.
+ *
+ * What the client may choose is the approved read, its business key / page and the step's name. Everything
+ * else in the stored config is written by the server from `describeRead`, and a client's value is dropped.
+ */
+import type { ConnectionCallDescription } from '../core/connection-call-port'
+import { isValidIanaTimeZone } from './automation-timezone'
+import { parseCronExpression } from './automation-scheduler'
+import {
+  deriveStepOutputPlan,
+  isUsableBusinessKey,
+  parseStepOutputReference,
+  type StepOutputPlan,
+  type StepOutputRuleStep,
+} from './automation-step-outputs'
+
+export const CALL_CONNECTION_ACTION_TYPE = 'call_connection'
+
+export function isCallConnectionActionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED === 'true'
+}
+
+export function isAutomationStepOutputsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.AUTOMATION_STEP_OUTPUTS_ENABLED === 'true'
+}
+
+/** Registered, read by nothing: a write operation is refused at save whatever any switch says (ADR §7.8). */
+export const CALL_CONNECTION_FLAGS_NOT_READ = Object.freeze([
+  'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED',
+] as const)
+
+export const CALL_CONNECTION_MAX_STEPS = 8
+/** Two consecutive fires of a rule that reads an external system are at least this far apart. */
+export const CALL_CONNECTION_MIN_INTERVAL_MINUTES = 15
+const DAY_MINUTES = 24 * 60
+
+const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding'])
+const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'workspaceId', 'contentKey'])
+const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
+const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
+const CONFIG_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
+/** Any identifier the stores accept: a workspace or tenant id may hold spaces or non-ASCII letters. */
+// eslint-disable-next-line no-control-regex -- control characters are what this refuses
+const ID = /^(?!\s)[^\u0000-\u001f\u007f]{1,255}(?<!\s)$/
+const MAX_PAGE_INDEX = 10
+/** Both spellings an existing action would silently render as blank: a template, and a bare path expression. */
+const STEP_TEMPLATE = /\{\{\s*steps\s*\./
+const BARE_STEP_PATH = /^\s*steps\.\w+\./
+/** A step that suspends resumes without the values this run read (ADR §5.4). */
+const SUSPENDING_TYPES: ReadonlySet<string> = new Set(['start_approval', 'wait_for_callback'])
+
+export interface CallConnectionBinding {
+  principalId: string
+  tenantId: string
+}
+
+export interface CallConnectionConfig {
+  stepKey?: string
+  operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null; contentKey: string }
+  inputs: { key?: string; pageIndex?: number }
+  rowSource: 'raw_containers' | 'adapter_records'
+  connection: { systemId: string }
+  output: { columns: string[] }
+  binding: CallConnectionBinding
+}
+
+/** What the client chose, before the server's half is known. */
+export type CallConnectionRequest = Pick<CallConnectionConfig, 'stepKey' | 'inputs'> & {
+  operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null }
+}
+
+export interface CallConnectionRuleShape {
+  actionType: string
+  actionConfig: Record<string, unknown> | null | undefined
+  actions: ReadonlyArray<{ type: string; config?: unknown }> | null | undefined
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function unknownKey(value: Record<string, unknown>, allowed: ReadonlySet<string>): string | undefined {
+  return Object.keys(value).find((key) => !allowed.has(key))
+}
+
+/** Returns the client's half of the config, or the refusal the save answers. */
+export function parseCallConnectionRequest(config: unknown, path: string): { request: CallConnectionRequest } | { error: string } {
+  const refuse = (text: string) => ({ error: `${path}${text}` })
+  if (!isRecord(config)) return refuse(' must be an object')
+  const extra = unknownKey(config, CONFIG_KEYS)
+  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, operation, inputs)`)
+  if (config.stepKey !== undefined && (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey))) {
+    return refuse('.stepKey must start with a letter and use at most 32 letters, digits or underscores')
+  }
+
+  const { operation } = config
+  if (!isRecord(operation)) return refuse('.operation is required')
+  const extraOperation = unknownKey(operation, OPERATION_KEYS)
+  if (extraOperation !== undefined) return refuse(`.operation.${extraOperation} is not an accepted key`)
+  if (operation.kind === 'write_target_config') return refuse('.operation.kind write_target_config is not available: a connection step only reads')
+  if (operation.kind !== 'read_source_config') return refuse('.operation.kind must be read_source_config')
+  if (typeof operation.configId !== 'string' || !CONFIG_ID.test(operation.configId)) return refuse('.operation.configId is required')
+  const workspaceId = operation.workspaceId ?? null
+  if (workspaceId !== null && (typeof workspaceId !== 'string' || !ID.test(workspaceId))) return refuse('.operation.workspaceId must be an identifier')
+
+  const inputs = config.inputs ?? {}
+  if (!isRecord(inputs)) return refuse('.inputs must be an object')
+  const extraInput = unknownKey(inputs, INPUT_KEYS)
+  if (extraInput !== undefined) return refuse(`.inputs.${extraInput} is not an accepted key (accepted: key, pageIndex)`)
+  const { key, pageIndex } = inputs
+  if (key !== undefined) {
+    if (typeof key !== 'string') return refuse('.inputs.key must be text')
+    if (/\{\{|\}\}/.test(key)) {
+      if (!isStepReference(key)) return refuse('.inputs.key must be exactly one {{steps.<name>.output.first.<column>}} or {{steps.<name>.output.count}} reference, or plain text')
+    } else if (!isUsableBusinessKey(key)) {
+      return refuse('.inputs.key must be 1 to 128 characters without control characters')
+    }
+  }
+  if (pageIndex !== undefined && (!Number.isInteger(pageIndex) || (pageIndex as number) < 1 || (pageIndex as number) > MAX_PAGE_INDEX)) {
+    return refuse(`.inputs.pageIndex must be an integer from 1 to ${MAX_PAGE_INDEX}`)
+  }
+  return {
+    request: {
+      ...(config.stepKey !== undefined ? { stepKey: config.stepKey as string } : {}),
+      operation: { kind: 'read_source_config', configId: operation.configId, workspaceId: workspaceId as string | null },
+      inputs: {
+        ...(key !== undefined ? { key: key as string } : {}),
+        ...(pageIndex !== undefined ? { pageIndex: pageIndex as number } : {}),
+      },
+    },
+  }
+}
+
+/** Does this step name its output, or use another step's? */
+export function usesStepOutputs(request: Pick<CallConnectionRequest, 'stepKey' | 'inputs'>): boolean {
+  return request.stepKey !== undefined || (request.inputs.key?.includes('{{') ?? false)
+}
+
+export function isStepReference(value: string): boolean {
+  try {
+    parseStepOutputReference(value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The stored config: the client's half plus what `describeRead` and the rule's creator say. */
+export function stampCallConnectionConfig(
+  request: CallConnectionRequest,
+  described: Extract<ConnectionCallDescription, { ok: true }>,
+  binding: CallConnectionBinding,
+  path: string,
+): { config: CallConnectionConfig } | { error: string } {
+  const needsKey = described.requiredNamedInputs.includes('key')
+  if (needsKey && request.inputs.key === undefined) return { error: `${path}.inputs.key is required by this operation` }
+  if (!needsKey && request.inputs.key !== undefined) return { error: `${path}.inputs.key is not used by this operation` }
+  return {
+    config: {
+      ...(request.stepKey !== undefined ? { stepKey: request.stepKey } : {}),
+      operation: {
+        kind: 'read_source_config',
+        configId: request.operation.configId,
+        workspaceId: described.workspaceId,
+        contentKey: described.contentKey,
+      },
+      inputs: { ...request.inputs },
+      rowSource: described.rowSource,
+      connection: { systemId: described.systemId },
+      output: { columns: [...described.columns] },
+      binding: { principalId: binding.principalId, tenantId: binding.tenantId },
+    },
+  }
+}
+
+/** Re-parse of a STORED config: null on any drift, and the caller fails closed. */
+export function parsePersistedCallConnectionConfig(config: unknown): CallConnectionConfig | null {
+  const parsed = parseCallConnectionRequest(config, 'config')
+  if ('error' in parsed || !isRecord(config)) return null
+  const { operation, rowSource, connection, output, binding } = config
+  if (
+    !isRecord(operation) || typeof operation.contentKey !== 'string' || !ID.test(operation.contentKey)
+    || (rowSource !== 'raw_containers' && rowSource !== 'adapter_records')
+    || !isRecord(connection) || typeof connection.systemId !== 'string' || !ID.test(connection.systemId)
+    || !isRecord(output) || !Array.isArray(output.columns) || output.columns.length === 0
+    || !output.columns.every((column) => typeof column === 'string')
+    || !isRecord(binding)
+    || typeof binding.principalId !== 'string' || !ID.test(binding.principalId)
+    || typeof binding.tenantId !== 'string' || !ID.test(binding.tenantId)
+  ) return null
+  return {
+    ...parsed.request,
+    operation: { ...parsed.request.operation, contentKey: operation.contentKey },
+    rowSource,
+    connection: { systemId: connection.systemId },
+    output: { columns: [...output.columns] as string[] },
+    binding: { principalId: binding.principalId, tenantId: binding.tenantId },
+  }
+}
+
+/** The steps the executor runs: `actions`, or the legacy pair when there are none. */
+export function topLevelSteps(shape: CallConnectionRuleShape): Array<{ type: string; config: unknown }> {
+  const list = shape.actions ?? []
+  return list.length > 0
+    ? list.map((action) => ({ type: action?.type, config: action?.config }))
+    : [{ type: shape.actionType, config: shape.actionConfig ?? {} }]
+}
+
+/** Every action inside a branch list of `config`, at any depth, by position. */
+function branchActions(config: unknown): Array<Record<string, unknown>> {
+  const found: Array<Record<string, unknown>> = []
+  const pending: unknown[] = [config]
+  const visited = new Set<unknown>()
+  while (pending.length > 0) {
+    const current = pending.pop()
+    if (!isRecord(current) || visited.has(current)) continue
+    visited.add(current)
+    const holders = [...(Array.isArray(current.branches) ? current.branches : []), current.defaultBranch]
+    for (const holder of holders) {
+      if (!isRecord(holder) || !Array.isArray(holder.actions)) continue
+      for (const action of holder.actions) {
+        if (!isRecord(action)) continue
+        found.push(action)
+        pending.push(action.config)
+      }
+    }
+  }
+  return found
+}
+
+/** Does the rule carry the action anywhere: the pair, the list, or a branch of either? */
+export function ruleCarriesCallConnection(shape: CallConnectionRuleShape): boolean {
+  if (shape.actionType === CALL_CONNECTION_ACTION_TYPE) return true
+  const configs = [shape.actionConfig, ...(shape.actions ?? []).map((action) => action?.config)]
+  return (shape.actions ?? []).some((action) => action?.type === CALL_CONNECTION_ACTION_TYPE)
+    || configs.some((config) => branchActions(config).some((action) => action.type === CALL_CONNECTION_ACTION_TYPE))
+}
+
+/** Where the action may stand, and what may stand beside it. */
+export function validateCallConnectionPlacement(shape: CallConnectionRuleShape): string | null {
+  const steps = topLevelSteps(shape)
+  const nested = [shape.actionConfig, ...steps.map((step) => step.config)].flatMap(branchActions)
+  if (nested.some((action) => action.type === CALL_CONNECTION_ACTION_TYPE)) {
+    return 'call_connection must be a top-level action (not inside a condition_branch / parallel_branch)'
+  }
+  // The executor runs the list and ignores the pair, so a pair that says something else would hide the rule's kind.
+  if ((shape.actionType === CALL_CONNECTION_ACTION_TYPE) !== (steps[0]?.type === CALL_CONNECTION_ACTION_TYPE)) {
+    return 'actionType call_connection must match the first action of the rule'
+  }
+  if (steps.filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE).length > CALL_CONNECTION_MAX_STEPS) {
+    return `a rule can have at most ${CALL_CONNECTION_MAX_STEPS} call_connection actions`
+  }
+  if ([...steps, ...nested].some((action) => SUSPENDING_TYPES.has(String(action.type)))) {
+    return 'call_connection cannot share a rule with start_approval or wait_for_callback'
+  }
+  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && usesStepOutput(step.config))) {
+    return 'only call_connection inputs can use a steps.* value; remove it from the other actions of the rule'
+  }
+  return null
+}
+
+export function usesStepOutput(value: unknown): boolean {
+  const pending: unknown[] = [value]
+  const visited = new Set<unknown>()
+  while (pending.length > 0) {
+    const current = pending.pop()
+    if (typeof current === 'string') {
+      if (STEP_TEMPLATE.test(current) || BARE_STEP_PATH.test(current)) return true
+    } else if (typeof current === 'object' && current !== null && !visited.has(current)) {
+      visited.add(current)
+      pending.push(...Object.values(current))
+    }
+  }
+  return false
+}
+
+/** Smallest wall-clock gap between two fires, over the expression's minutes × hours, midnight included. */
+function smallestCronGapMinutes(expression: string): number | null {
+  const parsed = parseCronExpression(expression)
+  if (!parsed) return null
+  const fires = [...parsed.hour].flatMap((hour) => [...parsed.minute].map((minute) => hour * 60 + minute)).sort((a, b) => a - b)
+  return Math.min(...fires.map((fire, index) => (index + 1 < fires.length ? fires[index + 1] : fires[0] + DAY_MINUTES) - fire))
+}
+
+/** `triggerConfig` is the config as it will be stored. */
+export function validateCallConnectionTrigger(triggerType: string, triggerConfig: Record<string, unknown> | null | undefined): string | null {
+  const config = triggerConfig ?? {}
+  const tooOften = `call_connection rules must run at least ${CALL_CONNECTION_MIN_INTERVAL_MINUTES} minutes apart`
+  if (triggerType === 'schedule.interval') {
+    const { intervalMs } = config
+    return typeof intervalMs === 'number' && intervalMs >= CALL_CONNECTION_MIN_INTERVAL_MINUTES * 60_000 ? null : tooOften
+  }
+  if (triggerType !== 'schedule.cron') return 'call_connection is only allowed on a schedule.cron or schedule.interval trigger'
+  const timezone = typeof config.timezone === 'string' ? config.timezone.trim() : ''
+  if (!timezone || !isValidIanaTimeZone(timezone)) return 'call_connection rules on schedule.cron need a valid IANA triggerConfig.timezone'
+  const expression = typeof config.expression === 'string' ? config.expression : typeof config.cron === 'string' ? config.cron : ''
+  const gap = smallestCronGapMinutes(expression)
+  if (gap === null) return 'call_connection rules need a valid five-field cron expression'
+  return gap >= CALL_CONNECTION_MIN_INTERVAL_MINUTES ? null : tooOften
+}
+
+/** A schedule fires with an empty record, so a condition could only ever skip the rule. */
+export function validateCallConnectionConditions(conditions: unknown): string | null {
+  if (!conditions) return null
+  if (isRecord(conditions) && Array.isArray(conditions.conditions) && conditions.conditions.length === 0) return null
+  return 'call_connection rules cannot carry conditions (a schedule trigger has no record)'
+}
+
+/** The rule's reference graph over STAMPED configs. Throws RunValueStoreError; its code is the whole message. */
+export function deriveCallConnectionPlan(steps: ReadonlyArray<{ type: string; config: unknown }>): StepOutputPlan {
+  return deriveStepOutputPlan({
+    steps: steps.map((step): StepOutputRuleStep => {
+      if (step.type !== CALL_CONNECTION_ACTION_TYPE) {
+        // Only a producing step may be named; the plan refuses a stepKey on any other.
+        const named = isRecord(step.config) && step.config.stepKey !== undefined
+        return { type: step.type, ...(named ? { stepKey: (step.config as { stepKey: string }).stepKey } : {}) }
+      }
+      const { stepKey, output, inputs } = step.config as CallConnectionConfig
+      return {
+        type: step.type,
+        ...(stepKey !== undefined ? { stepKey } : {}),
+        output: { columns: output.columns },
+        ...(typeof inputs.key === 'string' && inputs.key.includes('{{') ? { scalarRefs: [inputs.key] } : {}),
+      }
+    }),
+  })
+}
