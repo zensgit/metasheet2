@@ -353,6 +353,7 @@ import StockPreparationRail from './StockPreparationRail.vue'
 import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import { useAuth } from '../../../composables/useAuth'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
+import { prefersStockPrepHome } from '../../../utils/siteHome'
 import {
   STOCK_PREP_RAIL_GROUPS,
   canOpenStockPrepHelp,
@@ -813,15 +814,11 @@ const deepLinkedProjectBoard = computed<boolean>(() => (
   && visibleViews.value.some((view) => view.key === 'project-board')
 ))
 
-/**
- * THE LANDING TAB. It used to be "the first VISIBLE one", which was the same thing for everybody
- * because there was only one tab an operator could see. 项目备料页 makes the two audiences differ:
- * an operator lands on the board they came for, a platform admin keeps today's landing (确认队列),
- * because moving an admin's landing is a change nobody asked for.
- *
- * Computed rather than captured at setup so it survives permissions arriving after the first render,
- * and folded through `visibleViews` so it can never name a tab this principal cannot see.
- */
+// Only override the role-based landing. Explicit tabs, projects and reviews keep their own routes.
+const defaultToProjectList = computed(() => prefersStockPrepHome()
+  && !deepLinkedProjectBoard.value && !selectedProjectId.value && !stockReviewKey.value
+  && visibleViews.value.some(view => view.key === 'home'))
+
 const landingKey = computed<StockPreparationViewKey>(() => {
   const visible = visibleViews.value
   if (visible.length === 0) return views[0].key
@@ -841,6 +838,7 @@ const landingKey = computed<StockPreparationViewKey>(() => {
   // watcher with a number in their URL still lands on the queue, because 项目备料 is not theirs.
   //
   if (deepLinkedProjectBoard.value) return 'project-board'
+  if (defaultToProjectList.value) return 'home'
   // D2=A. The whole decision is one call into workbenchAccess.ts, which is what lets the ruling be
   // asserted against the predicate and against the DOM without either restating the other.
   const preferred = stockPrepLandingKey(principal, deploymentReady.value)
@@ -897,7 +895,7 @@ async function readDeploymentPosture(): Promise<void> {
   // is never consulted — and the tab it opens (项目备料页) reads nothing from the preflight. Placed
   // AFTER the `activeKey` short-circuit and read as a value (never at setup time) because
   // `deepLinkedProjectBoard` is declared further up as a computed over `selectedProjectNo`.
-  if (deepLinkedProjectBoard.value) return
+  if (deepLinkedProjectBoard.value || defaultToProjectList.value) return
   const principal = auth.getAccessSnapshot()
   // Only the tier whose landing depends on it pays for it. An operator's landing (今天要处理) and a
   // queue watcher's (确认队列) are decided from permissions alone, so they issue nothing.

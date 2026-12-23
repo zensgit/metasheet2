@@ -784,6 +784,56 @@ describe('StockPreparationWorkspace shell', () => {
     // asserted directly against the predicate in the D2 block further down this file.
     const panel = adminRoot.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
     expect(panel.getAttribute('data-active')).toBe('getting-started')
+    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/preflight'))).toBe(true)
+  })
+
+  describe('site default for /stock-prep', () => {
+    let meta: HTMLMetaElement
+
+    beforeEach(() => {
+      meta = document.createElement('meta')
+      meta.name = 'metasheet-default-home'
+      meta.content = 'stock-prep'
+      document.head.appendChild(meta)
+      resetStockPreparationOperatorHomeDirectoryThrottle()
+      answerQueueReads()
+    })
+
+    afterEach(() => {
+      meta.remove()
+      resetStockPreparationOperatorHomeDirectoryThrottle()
+    })
+
+    it.each([
+      { actor: 'platform admin', permissions: ['integration:admin'] },
+      { actor: 'workbench admin', permissions: ['stock-prep:admin'] },
+      { actor: 'operator', permissions: ['stock-prep:read', 'stock-prep:operate'] },
+    ])('opens the project list for the $actor without deployment preflight', async ({ permissions }) => {
+      h.permissions = permissions
+      const root = await mountShell()
+      expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
+      expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+      expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/operator/projects'))).toBe(true)
+      expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/preflight'))).toBe(false)
+    })
+
+    it.each([
+      { query: { tab: 'confirmation-queue' }, panel: 'confirmation-queue' },
+      { query: { projectNo: 'SYN-OPEN' }, panel: 'project-board' },
+    ])('preserves an explicit $panel deep link for an admin', async ({ query, panel }) => {
+      h.route.query = query
+      const root = await mountShell()
+      expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe(panel)
+      expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
+    })
+
+    it('keeps a read-only queue watcher out of the project directory', async () => {
+      h.permissions = ['stock-prep:read']
+      const root = await mountShell()
+      expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('confirmation-queue')
+      expect(root.querySelector('[data-testid="stock-prep-tab-home"]')).toBeNull()
+      expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/operator/projects'))).toBe(false)
+    })
   })
 
   it('opens the install tab and badges it as a manifest read plus an idempotent ensure', async () => {
