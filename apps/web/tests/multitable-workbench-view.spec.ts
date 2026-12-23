@@ -2315,6 +2315,25 @@ describe('MultitableWorkbench view wiring', () => {
     expect(banner?.getAttribute('data-capability-origin-source')).toBe('sheet-scope')
     expect(banner?.textContent).toContain('Restricted sheet access')
     expect(banner?.textContent).toContain('record creation, editing, deletion, field changes, and sheet access changes are limited on this sheet')
+
+    useLocale().setLocale('zh-CN')
+    await nextTick()
+    expect(banner?.querySelector('strong')?.textContent).toBe('此数据表的权限受限')
+    expect(banner?.querySelector('span')?.textContent).toBe('此数据表限制了您的工作区权限，不能使用：新增记录、编辑、删除、修改字段、修改数据表权限。')
+  })
+
+  it.each([
+    ['admin', '管理员权限', '您以管理员身份访问此数据表。'],
+    ['global-rbac', '工作区角色权限', '您在此数据表的权限由工作区角色决定。'],
+  ] as const)('shows the %s access notice in Chinese', async (source, title, message) => {
+    workbenchMock.capabilityOrigin.value = { source, hasSheetAssignments: false }
+    useLocale().setLocale('zh-CN')
+    mountWorkbench()
+    await flushUi()
+
+    const banner = container!.querySelector('[data-capability-origin-banner="true"]')
+    expect(banner?.querySelector('strong')?.textContent).toBe(title)
+    expect(banner?.querySelector('span')?.textContent).toBe(message)
   })
 
   it.each(['createRecord', 'duplicateRecord'] as const)('ignores a stale row response from %s when another owner has an error', async (action) => {

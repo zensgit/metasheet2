@@ -657,6 +657,8 @@ function globalHistoryFlagsInSource() {
   // registered names with NO read point yet (their own test below pins that); the family scan sees the names
   // where automation-run-integration-job.ts declares them, so the registration is deliberate, not phantom.
   const integrationAutomationRun = grepFlagTokens('INTEGRATION_AUTOMATION_RUN_[A-Z_0-9]+_ENABLED')
+  // iPaaS S1-b (ADR §7.8): read in the plugin's lib, which the default scan does not cover.
+  const integrationAutomationCall = grepPluginFlagTokens('INTEGRATION_AUTOMATION_CALL_[A-Z_0-9]+_ENABLED')
   // The leave cancel-round launch flag (AGENTS.md: every new env flag; reviewer finding F3, 2026-10-08) is
   // read by the attendance PLUGIN, not under packages/core-backend/src. Only this one family is scanned
   // there: the plugin's older env flags go through its lenient parseBoolean and are NOT registered here.
@@ -671,7 +673,7 @@ function globalHistoryFlagsInSource() {
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()),
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]),
   ]
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun, ...integrationAutomationCall])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {
@@ -1827,6 +1829,31 @@ test('INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED: exact true, danger high, predic
 // R-69 1c: Bridge 2's switch is READ now, at exactly the three points the ADR names (§7): the action layer before
 // it emits, core on receipt (publish + dispatch), and the plugin before it publishes.
 const RUN_EVENTS_MODULE = 'packages/core-backend/src/core/integration-run-events.ts'
+test('INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: exact true, danger high, plugin read points registered, .env.example OFF', async () => {
+  const { createRequire } = await import('node:module')
+  const key = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.ok(spec, `${key} must be registered in the manifest`)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.match(spec.purpose, /Default OFF/)
+  assert.equal(spec.source, 'plugins/plugin-integration-core/lib/connection-call-admission.cjs#isCallConnectionEnabled')
+  assert.deepEqual(grepPluginFlagTokens('INTEGRATION_AUTOMATION_CALL_[A-Z_0-9]+_ENABLED'), [key], 'no unregistered member of the family')
+  assert.ok(globalHistoryFlagsInSource().includes(key), 'the completeness scan covers the plugin read point')
+  const { isCallConnectionEnabled } = createRequire(import.meta.url)('../../plugins/plugin-integration-core/lib/connection-call-admission.cjs')
+  for (const value of ['true', undefined, '', 'false', '1', 'TRUE', ' true', 'true ', 'yes']) {
+    assert.equal(isCallConnectionEnabled({ [key]: value }), value === 'true', `reader: ${JSON.stringify(value)}`)
+    assert.equal(isActivated(spec, value), value === 'true', `manifest: ${JSON.stringify(value)}`)
+  }
+  const service = readRepoSource('plugins/plugin-integration-core/lib/connection-call-service.cjs')
+  assert.match(service, /if \(!isCallConnectionEnabled\(env\)\) return settle\('action_disabled'\)/)
+  assert.match(readRepoSource('.env.example'), /\n# INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED=false\n/)
+})
+
 const PLUGIN_RUN_EVENTS_MODULE = 'plugins/plugin-integration-core/lib/integration-run-events.cjs'
 test('INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED: exact true, danger medium, predicate source, the three read points (action layer, core receipt, plugin publish), .env.example OFF', () => {
   const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED
