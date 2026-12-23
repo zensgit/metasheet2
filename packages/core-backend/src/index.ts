@@ -135,7 +135,8 @@ import {
 } from './multitable/records'
 import { resolveSheetCapabilitiesForUser } from './multitable/sheet-capabilities'
 import { SheetNotLiveError, assertSheetLive, loadSheetLiveness } from './multitable/sheet-liveness'
-import { isRecordReadDeniedForUser, loadRowLevelReadDenyEnabled } from './multitable/permission-service'
+import { isRecordReadDeniedForUser, loadRowLevelReadDenyEnabled, type QueryFn } from './multitable/permission-service'
+import { createPluginSheetReadAuthority } from './multitable/plugin-sheet-read-authority'
 import {
   assertPluginOwnsObject,
   assertPluginOwnsSheet,
@@ -3948,6 +3949,11 @@ export class MetaSheetServer {
         // those). Never throws: the plugin's run result is never changed by its summary.
         integrationRunEvents: manifest.name === 'plugin-integration-core'
           ? { publish: (summary: unknown, route: unknown) => publishIntegrationRunFinished(summary, route, 'plugin') }
+          : undefined,
+        // The plugin records API has no user; this answers whether a user may read a whole sheet, for
+        // plugin-integration-core ONLY.
+        multitableSheetReadAuthority: manifest.name === 'plugin-integration-core'
+          ? createPluginSheetReadAuthority((sql, params) => poolManager.get().query(sql, params) as ReturnType<QueryFn>)
           : undefined,
         security: this.pluginRuntimeSecurityService,
       } as unknown as import('./types/plugin').PluginServices,

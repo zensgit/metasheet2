@@ -3615,7 +3615,7 @@ function normalizeC6WriteApplyBody(body = {}) {
 // is deliberately loaded config-only.
 const ADAPTER_BACKED_C6_TARGET_KINDS = new Set([K3_WISE_C6_WRITE_TARGET_KIND])
 
-function resolveC6WritePlanInputs({ targetSystem, pipeline, context, adapterRegistry, ownerPrincipal, readSourceConfigs, getExternalSystem, instanceDigestOf, governedSheetProbe }) {
+function resolveC6WritePlanInputs({ targetSystem, pipeline, context, adapterRegistry, ownerPrincipal, readSourceConfigs, getExternalSystem, instanceDigestOf, governedSheetProbe, operatorId }) {
   // K3WriteDecision (owner, 20260805): the K3 connector rides the same C6 dry-run->apply
   // lifecycle via its own profile + adapter-backed write source. `enforcedMaxRows` pins the
   // plan-level source read to the profile's frozen cap — a caller-supplied maxRows is
@@ -3730,7 +3730,7 @@ function resolveC6WritePlanInputs({ targetSystem, pipeline, context, adapterRegi
       planTargetSystem: { ...targetSystem, config: flatConfig },
       // Batch-refresh step 4 PR-6: the governed-sheet probe (server-held, from index.cjs services) — the
       // write-source refuses a governed stock-prep sheet in `test()` (before the mint / before any row).
-      dataSourceWrites: createMetaSheetMultitableWriteSource({ system: targetSystem, context, governedSheetProbe }),
+      dataSourceWrites: createMetaSheetMultitableWriteSource({ system: targetSystem, context, governedSheetProbe, operatorId, targetObject: pipeline.targetObject }),
       targetWriteProfile: MULTITABLE_WRITE_PROFILE,
     }
   }
@@ -9246,6 +9246,7 @@ function requireStockPreparationAudit() {
         pipelineId,
         triggeredBy,
         runAs: 'user',
+        operatorId: requestPrincipal(req),
       })
       // W-2: hand the runner's own fence the run this route already claimed under, so the two guards
       // share ONE operation. Attached only when ARMED — a dormant deployment passes the runner the
@@ -9277,6 +9278,7 @@ function requireStockPreparationAudit() {
       triggeredBy,
       dryRun: true,
       runAs: 'user',
+      operatorId: requestPrincipal(req),
     })
     // W-2: same shared-run marker as the live route above; armed-only, for the same reason.
     if (b2aTrialRegistry) pipelineDryRunInput[B2A_AUTHORIZED_RUN_ID] = pipelineDryRunB2aRunId
@@ -9378,11 +9380,12 @@ function requireStockPreparationAudit() {
           {
             system,
             createAdapter: (adapterSystem) => {
-              if (!trackAdapter) return adapterRegistry.createAdapter(adapterSystem, { principal: requestPrincipal(req) })
+              if (!trackAdapter) return adapterRegistry.createAdapter(adapterSystem, { principal: requestPrincipal(req), operatorId: requestPrincipal(req) })
               let adapter
               try {
                 adapter = adapterRegistry.createAdapter(adapterSystem, {
                   principal: requestPrincipal(req),
+                  operatorId: requestPrincipal(req),
                   ...(b2aAuthorization ? { b2aAuthorization } : {}),
                 })
               } catch {
@@ -9768,7 +9771,7 @@ function requireStockPreparationAudit() {
       try {
         const evidence = await executeReadSourceProbe(probe, {
           system,
-          createAdapter: (adapterSystem) => adapterRegistry.createAdapter(adapterSystem, { principal: requestPrincipal(req) }),
+          createAdapter: (adapterSystem) => adapterRegistry.createAdapter(adapterSystem, { principal: requestPrincipal(req), operatorId: requestPrincipal(req) }),
         })
         return sendOk(res, evidence)
       } catch (error) {
@@ -10030,7 +10033,7 @@ function requireStockPreparationAudit() {
       try {
         const { evidence, data } = await executeReadSourceComposition(composition.config, body || {}, {
           stepConfigsById,
-          createAdapter: (adapterSystem) => adapterRegistry.createAdapter(adapterSystem, { principal: requestPrincipal(req) }),
+          createAdapter: (adapterSystem) => adapterRegistry.createAdapter(adapterSystem, { principal: requestPrincipal(req), operatorId: requestPrincipal(req) }),
         })
         return sendOk(res, { evidence, data })
       } catch (error) {
@@ -10340,8 +10343,9 @@ function requireStockPreparationAudit() {
       const sourceAdapter = adapterRegistry.createAdapter(sourceSystem, {
         role: 'source',
         principal: ownerPrincipal,
+        operatorId: requestPrincipal(req),
       })
-      const c6 = resolveC6WritePlanInputs({ targetSystem, pipeline, context, adapterRegistry, ownerPrincipal, readSourceConfigs, governedSheetProbe: stockPreparationGovernedSheetProbe,
+      const c6 = resolveC6WritePlanInputs({ targetSystem, pipeline, context, adapterRegistry, ownerPrincipal, readSourceConfigs, governedSheetProbe: stockPreparationGovernedSheetProbe, operatorId: requestPrincipal(req),
         getExternalSystem: (input) => externalSystems.getExternalSystem(input),
         instanceDigestOf: typeof externalSystems.getExternalSystemInstanceDigest === 'function'
           ? (input) => externalSystems.getExternalSystemInstanceDigest(input)
@@ -10472,6 +10476,7 @@ function requireStockPreparationAudit() {
       const sourceAdapter = adapterRegistry.createAdapter(sourceSystem, {
         role: 'source',
         principal: ownerPrincipal,
+        operatorId: requestPrincipal(req),
       })
       const runLogger = getOptionalRunLogger()
       let run = null
@@ -10491,7 +10496,7 @@ function requireStockPreparationAudit() {
       try {
         // SAME resolution as dry-run (server-side, by target kind) so the apply recompute
         // reproduces the dry-run revision; the multitable write-source writes own sheets only.
-        const c6 = resolveC6WritePlanInputs({ targetSystem, pipeline, context, adapterRegistry, ownerPrincipal, readSourceConfigs, governedSheetProbe: stockPreparationGovernedSheetProbe,
+        const c6 = resolveC6WritePlanInputs({ targetSystem, pipeline, context, adapterRegistry, ownerPrincipal, readSourceConfigs, governedSheetProbe: stockPreparationGovernedSheetProbe, operatorId: requestPrincipal(req),
         getExternalSystem: (input) => externalSystems.getExternalSystem(input),
         instanceDigestOf: typeof externalSystems.getExternalSystemInstanceDigest === 'function'
           ? (input) => externalSystems.getExternalSystemInstanceDigest(input)
@@ -11976,7 +11981,7 @@ function requireStockPreparationAudit() {
       // The REQUESTER's identity, as before: this route borrows nobody's. Whether a non-owner may
       // read through the binding owner is an open owner decision and is not taken here.
       const system = await loadSystem(scopedAdapterInput(req, { id: externalSystemId, tenantId }))
-      const adapter = adapterRegistry.createAdapter(system, { principal: requestPrincipal(req) })
+      const adapter = adapterRegistry.createAdapter(system, { principal: requestPrincipal(req), operatorId: requestPrincipal(req) })
       if (!adapter || typeof adapter.read !== 'function') {
         throw new HttpRouteError(422, 'SOURCE_PREFLIGHT_KIND_UNSUPPORTED', 'this data source kind cannot be read', {
           externalSystemId,
@@ -17474,7 +17479,7 @@ function requireStockPreparationAudit() {
             if (!system || system.kind !== 'metasheet:staging') {
               throw new HttpRouteError(400, 'INVALID_TEMPLATE_PREVIEW', `referenceMappingSources must reference a metasheet:staging system (systemId ${source.systemId} is ${(system && system.kind) || 'unknown'})`, { field: 'referenceMappingSources' })
             }
-            adapter = adapterRegistry.createAdapter(system)
+            adapter = adapterRegistry.createAdapter(system, { operatorId: requestPrincipal(req) })
             adapterBySystem.set(source.systemId, adapter)
           }
           const template = K3_REFERENCE_MAPPING_TEMPLATES.find((t) => t.domain === source.domain)

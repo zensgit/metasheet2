@@ -29,6 +29,7 @@ const {
   isStockPreparationNamespaceObjectId,
   refuseIfGoverned,
 } = require('../stock-preparation-governed-sheet-probe.cjs')
+const { authorizeSheetRead } = require('../multitable-sheet-read-authority.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('../stock-preparation-templates.cjs')
 const {
   MACHINE_COLUMN_WRITE_CODES,
@@ -876,7 +877,10 @@ function mapRecordFieldsToLogical(data, physicalToLogical) {
 // context.api.dataSourceWrites facade), backed by context.api.multitable.records over our
 // own plugin sheets. Field names are mapped logical<->physical so the planner's value-diff
 // classifier (logical) and the record store (physical) agree.
-function createMetaSheetMultitableWriteSource({ system, context, governedSheetProbe } = {}) {
+//
+// The plan compares source rows with stored rows, so building it reads the target sheet: `operatorId` is the user who
+// asked for it and `targetObject` the one object the plan writes.
+function createMetaSheetMultitableWriteSource({ system, context, governedSheetProbe, operatorId, targetObject } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const objects = normalizeObjects(normalizedSystem.config)
   const fieldMapCache = new Map()
@@ -951,6 +955,8 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
             await machineKeys.forObject(objectConfig, await fieldMapForObject(objectConfig), objectConfig.keyFields)
           }
         }
+        // Only the pipeline's own target: its rows are the ones the plan looks up.
+        await authorizeSheetRead({ context, operatorId, sheetId: getObjectConfig(objects, targetObject).sheetId })
       }
       return {
         success: ready,
