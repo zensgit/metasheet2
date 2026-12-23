@@ -45,6 +45,9 @@
           :key="system.id"
           :system="system"
           :operations="operationsBySystemId[system.id] || []"
+          :flow-callable="flowCallable(system.kind)"
+          :operations-status="approvedConfigsState"
+          :write-block-reason="writeBlockReason(system)"
           :testing="testingId === system.id"
           :acting="actingId === system.id"
           :test-message="testMessages[system.id] || ''"
@@ -53,6 +56,7 @@
           @disable="setSystemStatus(system, 'inactive')"
           @enable="setSystemStatus(system, 'active')"
           @delete="deleteSystem(system)"
+          @rename="(name: string) => onRename(system, name)"
         />
       </div>
 
@@ -76,11 +80,19 @@ import IntegrationConnectorCard from '../components/integration/IntegrationConne
 import IntegrationConnectorWizard from '../components/integration/IntegrationConnectorWizard.vue'
 import { useLocale } from '../composables/useLocale'
 import {
+  CONNECTOR_NAME_CONFLICT_CODE,
+  CONNECTOR_NAME_CONFLICT_COPY,
+} from '../services/integration/connectorWizard'
+import {
   deleteWorkbenchExternalSystem,
+  externalSystemScopeWriteBlock,
   fetchIntegrationHubOverview,
   getDefaultIntegrationScope,
+  integrationApiErrorCode,
+  listIntegrationAdapters,
   testExternalSystemConnection,
   upsertWorkbenchExternalSystem,
+  type IntegrationAdapterMetadata,
   type IntegrationHubSystem,
   type IntegrationScope,
 } from '../services/integration/workbench'
@@ -101,9 +113,13 @@ function bi(zh: string, en: string): string {
   return locale.value === 'zh-CN' ? zh : en
 }
 
+type ApprovedConfigsState = 'loading' | 'ready' | 'failed'
+
 const scope = ref<IntegrationScope>(getDefaultIntegrationScope())
 const systems = ref<IntegrationHubSystem[]>([])
 const approvedConfigs = ref<ReadSourceConfigRow[]>([])
+const approvedConfigsState = ref<ApprovedConfigsState>('loading')
+const adapters = ref<IntegrationAdapterMetadata[] | null>(null)
 const loading = ref(false)
 const loadError = ref('')
 const wizardOpen = ref(false)
@@ -168,20 +184,49 @@ async function refresh(): Promise<void> {
     systems.value = []
     loadError.value = bi('无法加载已连接的系统。', 'Could not load connected systems.')
     approvedConfigs.value = []
+    approvedConfigsState.value = 'failed'
+    adapters.value = null
     loading.value = false
     return
   }
 
+  approvedConfigsState.value = 'loading'
   try {
     const rows = await listReadSourceConfigs(currentScope, { status: 'approved' })
     if (ticket !== requestId) return
     approvedConfigs.value = rows.filter((row) => row.status === 'approved')
+    approvedConfigsState.value = 'ready'
   } catch {
     if (ticket !== requestId) return
     approvedConfigs.value = []
+    approvedConfigsState.value = 'failed'
+  }
+
+  try {
+    const listed = await listIntegrationAdapters()
+    if (ticket !== requestId) return
+    adapters.value = Array.isArray(listed) ? listed : null
+  } catch {
+    if (ticket !== requestId) return
+    adapters.value = null
   } finally {
     if (ticket === requestId) loading.value = false
   }
+}
+
+function flowCallable(kind: string): boolean {
+  const listed = adapters.value
+  if (!listed) return false
+  return listed.some((item) => item.kind === kind && item.automationCallable === true)
+}
+
+function systemWorkspace(system: IntegrationHubSystem): string | null {
+  const value = system.technical?.workspaceId
+  return typeof value === 'string' ? value : null
+}
+
+function writeBlockReason(system: IntegrationHubSystem): string {
+  return externalSystemScopeWriteBlock({ workspaceId: systemWorkspace(system) }, scope.value)
 }
 
 function connectorRole(system: IntegrationHubSystem): 'source' | 'target' | 'bidirectional' {
@@ -200,7 +245,47 @@ function isInUseDeleteError(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && 'status' in error && (error as { status?: number }).status === 409)
 }
 
+function approvedReadLabel(row: ReadSourceConfigRow): string {
+  const named = row as ReadSourceConfigRow & { name?: unknown }
+  if (typeof named.name === 'string' && named.name.trim()) return named.name.trim()
+  if (typeof row.object === 'string' && row.object.trim()) return row.object.trim()
+  return bi('未命名读取', 'Unnamed read')
+}
+
+function disableConfirmCopy(system: IntegrationHubSystem): { zh: string; en: string } {
+  const name = connectorName(system)
+  if (approvedConfigsState.value !== 'ready') {
+    return {
+      zh: `停用「${name}」？没能查到使用情况。停用后，已批准的读取会被拒绝。`,
+      en: `Disable "${name}"? Could not check what is using it. Approved reads will be rejected after you disable it.`,
+    }
+  }
+  const labels = (operationsBySystemId.value[system.id] ?? []).map(approvedReadLabel)
+  const shown = labels.slice(0, 5)
+  const rest = labels.length - shown.length
+  const moreZh = rest > 0 ? `，等 ${rest} 条` : ''
+  const moreEn = rest > 0 ? `, and ${rest} more` : ''
+  const usageZh = labels.length === 0
+    ? '当前没有已批准的读取在用它。'
+    : `正在使用它的已批准读取：${shown.join('、')}${moreZh}。`
+  const usageEn = labels.length === 0
+    ? 'No approved reads use it right now.'
+    : `Approved reads using it: ${shown.join(', ')}${moreEn}.`
+  return {
+    zh: `停用「${name}」？${usageZh}停用后，经它的读取会被拒绝。`,
+    en: `Disable "${name}"? ${usageEn} Reads through it will be rejected after you disable it.`,
+  }
+}
+
+function confirmDisable(system: IntegrationHubSystem): boolean {
+  if (typeof window === 'undefined' || typeof window.confirm !== 'function') return true
+  const copy = disableConfirmCopy(system)
+  return window.confirm(bi(copy.zh, copy.en))
+}
+
 async function setSystemStatus(system: IntegrationHubSystem, status: 'active' | 'inactive'): Promise<void> {
+  if (writeBlockReason(system)) return
+  if (status === 'inactive' && !confirmDisable(system)) return
   actingId.value = system.id
   actionMessages.value = { ...actionMessages.value, [system.id]: '' }
   try {
@@ -233,7 +318,41 @@ function confirmDelete(system: IntegrationHubSystem): boolean {
   ))
 }
 
+async function renameSystem(system: IntegrationHubSystem, name: string): Promise<void> {
+  const next = name.trim()
+  if (!next) return
+  if (writeBlockReason(system)) return
+  actingId.value = system.id
+  actionMessages.value = { ...actionMessages.value, [system.id]: '' }
+  try {
+    await upsertWorkbenchExternalSystem({
+      tenantId: scope.value.tenantId,
+      workspaceId: scope.value.workspaceId,
+      id: system.id,
+      name: next,
+      kind: system.kind,
+      role: connectorRole(system),
+      // No status: this page's copy may be older than somebody else's decision to disable the connection.
+    })
+    await refresh()
+  } catch (error) {
+    actionMessages.value = {
+      ...actionMessages.value,
+      [system.id]: integrationApiErrorCode(error) === CONNECTOR_NAME_CONFLICT_CODE
+        ? bi(CONNECTOR_NAME_CONFLICT_COPY.zh, CONNECTOR_NAME_CONFLICT_COPY.en)
+        : bi('改名失败。', 'Could not rename this connection.'),
+    }
+  } finally {
+    actingId.value = null
+  }
+}
+
+function onRename(system: IntegrationHubSystem, name: string): void {
+  void renameSystem(system, name)
+}
+
 async function deleteSystem(system: IntegrationHubSystem): Promise<void> {
+  if (writeBlockReason(system)) return
   if (!confirmDelete(system)) return
   actingId.value = system.id
   actionMessages.value = { ...actionMessages.value, [system.id]: '' }

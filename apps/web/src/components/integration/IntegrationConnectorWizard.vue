@@ -129,6 +129,11 @@
           'Objects and paths are added later in implementer settings.',
         ) }}
       </p>
+      <p class="connector-wizard__note" data-testid="connector-wizard-http-flow">
+        {{ httpFlowCallable
+          ? bi('可在流程中使用', 'Can be used in a flow')
+          : bi('暂不可在流程中使用', 'Cannot be used in a flow yet') }}
+      </p>
       <form class="connector-wizard__form" @submit.prevent="onHttpSubmit">
         <label class="connector-wizard__field">
           <span>{{ bi('名称', 'Name') }}</span>
@@ -177,74 +182,16 @@
       </form>
     </section>
 
-    <section v-else-if="activeKind === 'k3'" class="connector-wizard__panel">
-      <p class="connector-wizard__lead">
-        {{ bi('填写 K3 WISE 连接信息。高级路径请到完整预设页配置。', 'Enter K3 WISE connection details. Advanced paths stay on the full preset page.') }}
-      </p>
+    <section v-else-if="activeKind === 'k3'" class="connector-wizard__panel" data-testid="connector-wizard-k3">
       <p>
-        <a class="connector-wizard__link" :href="K3_FULL_PRESET_HREF" data-testid="connector-wizard-k3-preset-link">
-          {{ bi('打开完整 K3 预设', 'Open full K3 preset') }}
-        </a>
+        {{ bi(
+          'K3 请到专门页面配置。这里不能填写、保存或测试 K3 连接。',
+          'Set up K3 on its own page. This wizard cannot fill in, save, or test a K3 connection.',
+        ) }}
       </p>
-      <form class="connector-wizard__form" @submit.prevent="onK3Submit">
-        <label class="connector-wizard__field">
-          <span>{{ bi('名称', 'Name') }}</span>
-          <input v-model.trim="k3Form.webApiName" data-testid="connector-wizard-k3-name" autocomplete="off" />
-        </label>
-        <label class="connector-wizard__field">
-          <span>{{ bi('版本', 'Version') }}</span>
-          <input v-model.trim="k3Form.version" data-testid="connector-wizard-k3-version" autocomplete="off" />
-        </label>
-        <label class="connector-wizard__field">
-          <span>{{ bi('环境', 'Environment') }}</span>
-          <select v-model="k3Form.environment" data-testid="connector-wizard-k3-environment">
-            <option value="test">test</option>
-            <option value="uat">uat</option>
-            <option value="staging">staging</option>
-            <option value="production">production</option>
-            <option value="other">other</option>
-          </select>
-        </label>
-        <label class="connector-wizard__field">
-          <span>Base URL</span>
-          <input v-model.trim="k3Form.baseUrl" data-testid="connector-wizard-k3-base-url" autocomplete="off" />
-        </label>
-        <label class="connector-wizard__field">
-          <span>{{ bi('认证方式', 'Auth mode') }}</span>
-          <select v-model="k3Form.authMode" data-testid="connector-wizard-k3-auth-mode">
-            <option value="authority-code">{{ bi('授权码', 'Authority code') }}</option>
-            <option value="login">{{ bi('账套登录', 'Login') }}</option>
-          </select>
-        </label>
-        <label v-if="k3Form.authMode === 'authority-code'" class="connector-wizard__field">
-          <span>{{ bi('授权码', 'Authority code') }}</span>
-          <input v-model="k3Form.authorityCode" type="password" data-testid="connector-wizard-k3-authority-code" autocomplete="off" />
-        </label>
-        <template v-else>
-          <label class="connector-wizard__field">
-            <span>Acct ID</span>
-            <input v-model.trim="k3Form.acctId" data-testid="connector-wizard-k3-acct-id" autocomplete="off" />
-          </label>
-          <label class="connector-wizard__field">
-            <span>{{ bi('用户名', 'Username') }}</span>
-            <input v-model.trim="k3Form.username" data-testid="connector-wizard-k3-username" autocomplete="off" />
-          </label>
-          <label class="connector-wizard__field">
-            <span>{{ bi('密码', 'Password') }}</span>
-            <input v-model="k3Form.password" type="password" data-testid="connector-wizard-k3-password" autocomplete="new-password" />
-          </label>
-        </template>
-        <div class="connector-wizard__actions">
-          <button
-            type="submit"
-            class="connector-wizard__button connector-wizard__button--primary"
-            data-testid="connector-wizard-k3-submit"
-            :disabled="busy || connected"
-          >
-            {{ k3SubmitLabel }}
-          </button>
-        </div>
-      </form>
+      <a class="connector-wizard__link" :href="K3_FULL_PRESET_HREF" data-testid="connector-wizard-k3-preset-link">
+        {{ bi('打开 K3 页面', 'Open the K3 page') }}
+      </a>
     </section>
 
     <section v-else-if="activeKind === 'plm'" class="connector-wizard__panel" data-testid="connector-wizard-plm">
@@ -278,17 +225,18 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import {
   ConnectorConnectError,
+  CONNECTOR_NAME_CONFLICT_CODE,
+  CONNECTOR_NAME_CONFLICT_COPY,
   createSqlDataSourceAfterDraftTest,
+  HTTP_SYSTEM_KIND,
   K3_FULL_PRESET_HREF,
   loadSqlConnectorObjects,
   PLM_SETUP_HREF,
   saveHttpConnector,
-  saveK3Connector,
   saveSqlConnectorSystem,
+  sqlConnectorNameTaken,
   testSavedConnectorSystem,
-  testSavedK3Connector,
   validateHttpConnectorFields,
-  validateK3ConnectorFields,
   validateSqlConnectorFields,
   YIDA_SETUP_HREF,
   type ConnectorSchemaObject,
@@ -296,12 +244,10 @@ import {
   type ConnectorWizardKind,
   type HttpAuthMode,
   type HttpConnectorFields,
-  type K3ConnectorFields,
   type SqlConnectorFields,
   type SqlConnectorType,
 } from '../../services/integration/connectorWizard'
-import type { IntegrationExternalSystem } from '../../services/integration/k3WiseSetup'
-import type { K3WiseWebApiAuthMode } from '../../services/integration/k3WiseSetup'
+import { listIntegrationAdapters } from '../../services/integration/workbench'
 
 const props = defineProps<{
   open: boolean
@@ -336,7 +282,7 @@ const schemaFailed = ref(false)
 const sqlDataSourceId = ref('')
 const sqlSavedSystemId = ref('')
 const httpSavedSystemId = ref('')
-const k3SavedSystem = ref<IntegrationExternalSystem | null>(null)
+const httpFlowCallable = ref(false)
 const sqlObject = ref('')
 const sqlObjects = ref<ConnectorSchemaObject[]>([])
 
@@ -360,18 +306,6 @@ const httpForm = reactive<HttpConnectorFields>({
   password: '',
 })
 
-const k3Form = reactive<K3ConnectorFields>({
-  webApiName: 'K3 WISE WebAPI',
-  version: '',
-  environment: 'test',
-  baseUrl: '',
-  authMode: 'authority-code' as K3WiseWebApiAuthMode,
-  authorityCode: '',
-  acctId: '',
-  username: '',
-  password: '',
-})
-
 const sqlSubmitLabel = computed(() => {
   if (busy.value) return bi('处理中…', 'Working…')
   if (!sqlDataSourceId.value) return bi('测试并创建', 'Test and create')
@@ -385,12 +319,6 @@ const httpSubmitLabel = computed(() => {
   return bi('连接', 'Connect')
 })
 
-const k3SubmitLabel = computed(() => {
-  if (busy.value) return bi('处理中…', 'Working…')
-  if (k3SavedSystem.value) return bi('再测连接', 'Test again')
-  return bi('连接', 'Connect')
-})
-
 function resetState(): void {
   activeKind.value = props.initialKind ?? null
   busy.value = false
@@ -400,7 +328,7 @@ function resetState(): void {
   sqlDataSourceId.value = ''
   sqlSavedSystemId.value = ''
   httpSavedSystemId.value = ''
-  k3SavedSystem.value = null
+  httpFlowCallable.value = false
   sqlObject.value = ''
   sqlObjects.value = []
   Object.assign(sqlForm, {
@@ -421,18 +349,27 @@ function resetState(): void {
     username: '',
     password: '',
   })
-  Object.assign(k3Form, {
-    webApiName: 'K3 WISE WebAPI',
-    version: '',
-    environment: 'test',
-    baseUrl: '',
-    authMode: 'authority-code',
-    authorityCode: '',
-    acctId: '',
-    username: '',
-    password: '',
-  })
+  if (activeKind.value === 'http') void refreshHttpFlowCallable()
 }
+
+let httpFlowTicket = 0
+
+async function refreshHttpFlowCallable(): Promise<void> {
+  const ticket = ++httpFlowTicket
+  httpFlowCallable.value = false
+  try {
+    const adapters = await listIntegrationAdapters()
+    if (ticket !== httpFlowTicket) return
+    httpFlowCallable.value = adapters.some((item) => item.kind === HTTP_SYSTEM_KIND && item.automationCallable === true)
+  } catch {
+    if (ticket !== httpFlowTicket) return
+    httpFlowCallable.value = false
+  }
+}
+
+watch(activeKind, (kind) => {
+  if (kind === 'http') void refreshHttpFlowCallable()
+})
 
 watch(
   () => [props.open, props.initialKind] as const,
@@ -455,6 +392,14 @@ function failIssue(issue: ConnectorWizardIssue | undefined): boolean {
 
 function connectError(error: unknown): ConnectorConnectError | null {
   return error instanceof ConnectorConnectError ? error : null
+}
+
+function isNameConflict(error: unknown): boolean {
+  return connectError(error)?.code === CONNECTOR_NAME_CONFLICT_CODE
+}
+
+function failNameConflict(): void {
+  fail(CONNECTOR_NAME_CONFLICT_COPY.zh, CONNECTOR_NAME_CONFLICT_COPY.en)
 }
 
 async function retrySqlSchema(): Promise<void> {
@@ -481,14 +426,22 @@ async function onSqlPrimary(): Promise<void> {
     if (failIssue(validateSqlConnectorFields(sqlForm)[0])) return
     busy.value = true
     try {
+      if (await sqlConnectorNameTaken(sqlForm.name)) {
+        failNameConflict()
+        return
+      }
       const created = await createSqlDataSourceAfterDraftTest({ ...sqlForm })
       sqlDataSourceId.value = created.dataSourceId
       sqlForm.password = ''
       await retrySqlSchema()
     } catch (error) {
-      const stage = connectError(error)?.stage
-      if (stage === 'create') fail('连接测试已通过，但创建数据源失败。', 'The connection test passed, but creating the data source failed.')
-      else fail('连接测试未通过，尚未保存。', 'The connection test did not pass. Nothing was saved.')
+      if (isNameConflict(error)) {
+        failNameConflict()
+      } else {
+        const stage = connectError(error)?.stage
+        if (stage === 'create') fail('连接测试已通过，但创建数据源失败。', 'The connection test passed, but creating the data source failed.')
+        else fail('连接测试未通过，尚未保存。', 'The connection test did not pass. Nothing was saved.')
+      }
     } finally {
       busy.value = false
     }
@@ -527,7 +480,9 @@ async function onSqlPrimary(): Promise<void> {
     connected.value = true
     emit('saved')
   } catch (error) {
-    if (connectError(error)?.stage === 'test' || sqlSavedSystemId.value) {
+    if (isNameConflict(error)) {
+      failNameConflict()
+    } else if (connectError(error)?.stage === 'test' || sqlSavedSystemId.value) {
       fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
       emit('persisted')
     } else {
@@ -555,37 +510,13 @@ async function onHttpSubmit(): Promise<void> {
     connected.value = true
     emit('saved')
   } catch (error) {
-    if (connectError(error)?.stage === 'test' || httpSavedSystemId.value) {
+    if (isNameConflict(error)) {
+      failNameConflict()
+    } else if (connectError(error)?.stage === 'test' || httpSavedSystemId.value) {
       fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
       emit('persisted')
     } else {
       fail('HTTP 连接保存失败，尚未保存。', 'Saving the HTTP connection failed. Nothing was saved.')
-    }
-  } finally {
-    busy.value = false
-  }
-}
-
-async function onK3Submit(): Promise<void> {
-  errorMessage.value = ''
-  if (!k3SavedSystem.value && failIssue(validateK3ConnectorFields(k3Form)[0])) return
-  busy.value = true
-  try {
-    if (!k3SavedSystem.value) {
-      k3SavedSystem.value = await saveK3Connector({ ...k3Form })
-      k3Form.authorityCode = ''
-      k3Form.password = ''
-      emit('persisted')
-    }
-    await testSavedK3Connector(k3SavedSystem.value, { ...k3Form })
-    connected.value = true
-    emit('saved')
-  } catch (error) {
-    if (connectError(error)?.stage === 'test' || k3SavedSystem.value) {
-      fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
-      emit('persisted')
-    } else {
-      fail('K3 WISE 连接保存失败，尚未保存。', 'Saving the K3 WISE connection failed. Nothing was saved.')
     }
   } finally {
     busy.value = false

@@ -8,17 +8,10 @@ import {
 import { buildCreatePayload, type CreateFormState } from '../../data-sources/buildPayload'
 import type { DataSourceSchemaInfo, DataSourceType } from '../../data-sources/types'
 import {
-  buildK3WiseSetupPayloads,
-  createDefaultK3WiseSetupForm,
-  testIntegrationSystem,
-  upsertIntegrationSystem,
-  validateK3WiseSetupForm,
-  type IntegrationExternalSystem,
-  type K3WiseSetupForm,
-  type K3WiseWebApiAuthMode,
-} from './k3WiseSetup'
-import {
+  externalSystemScopeWriteBlock,
   getDefaultIntegrationScope,
+  integrationApiErrorCode,
+  listWorkbenchExternalSystems,
   testExternalSystemConnection,
   upsertWorkbenchExternalSystem,
   type IntegrationScope,
@@ -37,10 +30,17 @@ export type HttpAuthMode = (typeof HTTP_AUTH_MODES)[number]
 export const CONNECTOR_DATA_SOURCE_ID_PATTERN = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
 export const SQL_READONLY_SYSTEM_KIND = 'data-source:sql-readonly'
 export const HTTP_SYSTEM_KIND = 'http'
-export const K3_WEBAPI_SYSTEM_KIND = 'erp:k3-wise-webapi'
 export const PLM_SETUP_HREF = '/plm'
 export const YIDA_SETUP_HREF = '/stock-prep'
 export const K3_FULL_PRESET_HREF = '/integrations/k3-wise'
+
+/** Server code for a same-scope name clash. The insert writes nothing. */
+export const CONNECTOR_NAME_CONFLICT_CODE = 'EXTERNAL_SYSTEM_NAME_CONFLICT'
+
+export const CONNECTOR_NAME_CONFLICT_COPY = {
+  zh: '已有同名连接，请换一个名称。',
+  en: 'A connection with this name already exists. Choose another name.',
+} as const
 
 export interface SqlConnectorFields {
   name: string
@@ -62,18 +62,6 @@ export interface HttpConnectorFields {
   password: string
 }
 
-export interface K3ConnectorFields {
-  webApiName: string
-  version: string
-  environment: K3WiseSetupForm['environment']
-  baseUrl: string
-  authMode: K3WiseWebApiAuthMode
-  authorityCode: string
-  acctId: string
-  username: string
-  password: string
-}
-
 export interface ConnectorSchemaObject {
   name: string
   kind: 'table' | 'view'
@@ -90,12 +78,14 @@ export type ConnectorConnectStage = 'draft-test' | 'create' | 'save' | 'test'
 export class ConnectorConnectError extends Error {
   readonly stage: ConnectorConnectStage
   readonly savedId?: string
+  readonly code?: string
 
-  constructor(stage: ConnectorConnectStage, savedId?: string) {
+  constructor(stage: ConnectorConnectStage, savedId?: string, code?: string) {
     super(stage)
     this.name = 'ConnectorConnectError'
     this.stage = stage
     this.savedId = savedId
+    this.code = code
   }
 }
 
@@ -200,31 +190,6 @@ export function validateHttpConnectorFields(fields: HttpConnectorFields): Connec
   return issues
 }
 
-const K3_ISSUE_COPY: Record<string, { zh: string; en: string }> = {
-  webApiName: { zh: '请填写名称。', en: 'Name is required.' },
-  version: { zh: '请填写版本。', en: 'Version is required.' },
-  baseUrl: { zh: '请填写 Base URL。', en: 'Base URL is required.' },
-  authorityCode: { zh: '请填写授权码。', en: 'Authority code is required.' },
-  acctId: { zh: '请填写账套。', en: 'Account ID is required.' },
-  username: { zh: '请填写用户名。', en: 'Username is required.' },
-  password: { zh: '请填写密码。', en: 'Password is required.' },
-}
-
-export function validateK3ConnectorFields(fields: K3ConnectorFields): ConnectorWizardIssue[] {
-  const form = buildK3WizardForm(fields)
-  return validateK3WiseSetupForm(form).map((item) => {
-    if (item.field === 'baseUrl' && item.message.includes('http or https')) {
-      return issue('baseUrl', 'Base URL 须为 http 或 https。', 'Base URL must use http or https.')
-    }
-    if (item.field === 'baseUrl' && item.message.includes('valid URL')) {
-      return issue('baseUrl', 'Base URL 不是有效地址。', 'Base URL is not a valid address.')
-    }
-    const copy = K3_ISSUE_COPY[item.field]
-    if (copy) return issue(item.field, copy.zh, copy.en)
-    return issue(item.field, '请检查 K3 连接信息。', 'Check the K3 connection details.')
-  })
-}
-
 export function buildSqlCreateFormState(fields: SqlConnectorFields, dataSourceId: string): CreateFormState {
   return {
     id: dataSourceId,
@@ -288,6 +253,7 @@ export function buildHttpConnectorUpsertPayload(fields: HttpConnectorFields, sco
     status: 'active'
     config: { baseUrl: string }
     credentials?: Record<string, string>
+    createOnly: true
   } = {
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
@@ -296,27 +262,54 @@ export function buildHttpConnectorUpsertPayload(fields: HttpConnectorFields, sco
     role: 'source',
     status: 'active',
     config: { baseUrl: trim(fields.baseUrl) },
+    createOnly: true,
   }
   const credentials = buildHttpConnectorCredentials(fields)
   if (credentials) payload.credentials = credentials
   return payload
 }
 
-export function buildK3WizardForm(fields: K3ConnectorFields): K3WiseSetupForm {
-  const form = createDefaultK3WiseSetupForm()
-  form.webApiName = trim(fields.webApiName) || form.webApiName
-  form.version = trim(fields.version)
-  form.environment = fields.environment
-  form.baseUrl = trim(fields.baseUrl)
-  form.webApiAuthMode = fields.authMode
-  form.authorityCode = fields.authMode === 'authority-code' ? fields.authorityCode : ''
-  form.acctId = fields.authMode === 'login' ? trim(fields.acctId) : ''
-  form.username = fields.authMode === 'login' ? trim(fields.username) : ''
-  form.password = fields.authMode === 'login' ? fields.password : ''
-  form.autoSubmit = false
-  form.autoAudit = false
-  form.sqlEnabled = false
-  return form
+/**
+ * Same-scope name clash after trimming. Comparison is exact, including case.
+ * A row the current scope cannot write (the list's tenant-wide fallback, or
+ * another workspace) is not the same scope, so it does not count.
+ */
+export function hasSameScopeConnectorName(
+  name: string,
+  systems: ReadonlyArray<Pick<WorkbenchExternalSystem, 'name' | 'workspaceId'>>,
+  scope: IntegrationScope,
+): boolean {
+  const wanted = trim(name)
+  if (!wanted) return false
+  return systems.some((system) => {
+    const existing = typeof system.name === 'string' ? system.name.trim() : ''
+    return existing === wanted && externalSystemScopeWriteBlock(system, scope) === ''
+  })
+}
+
+/**
+ * Look up the current scope's systems before a SQL data source is created.
+ * If the list cannot be read, return false and let the later insert's 409
+ * stop a real clash — do not block creation on a failed lookup.
+ */
+export async function sqlConnectorNameTaken(
+  name: string,
+  scope: IntegrationScope = getDefaultIntegrationScope(),
+): Promise<boolean> {
+  try {
+    const systems = await listWorkbenchExternalSystems(scope)
+    return hasSameScopeConnectorName(name, systems, scope)
+  } catch {
+    return false
+  }
+}
+
+function throwConnectorSaveError(error: unknown): never {
+  const code = integrationApiErrorCode(error)
+  if (code === CONNECTOR_NAME_CONFLICT_CODE) {
+    throw new ConnectorConnectError('save', undefined, code)
+  }
+  throw new ConnectorConnectError('save')
 }
 
 export async function createSqlDataSourceAfterDraftTest(fields: SqlConnectorFields): Promise<{ dataSourceId: string }> {
@@ -360,9 +353,10 @@ export async function saveSqlConnectorSystem(input: {
       status: 'active',
       connectionId: input.dataSourceId,
       config: { object: trim(input.object) },
+      createOnly: true,
     })
-  } catch {
-    throw new ConnectorConnectError('save')
+  } catch (error) {
+    throwConnectorSaveError(error)
   }
 }
 
@@ -396,8 +390,8 @@ export async function saveHttpConnector(
 ): Promise<WorkbenchExternalSystem> {
   try {
     return await upsertWorkbenchExternalSystem(buildHttpConnectorUpsertPayload(fields, scope))
-  } catch {
-    throw new ConnectorConnectError('save')
+  } catch (error) {
+    throwConnectorSaveError(error)
   }
 }
 
@@ -410,43 +404,4 @@ export async function connectHttpConnector(
   return system
 }
 
-export async function saveK3Connector(fields: K3ConnectorFields): Promise<IntegrationExternalSystem> {
-  const form = buildK3WizardForm(fields)
-  const issues = validateK3WiseSetupForm(form)
-  if (issues.length > 0) {
-    throw new ConnectorConnectError('save')
-  }
-  const payloads = buildK3WiseSetupPayloads(form)
-  const webApiConfig = payloads.webApi.config
-  if (webApiConfig && typeof webApiConfig === 'object' && !Array.isArray(webApiConfig)) {
-    const config = webApiConfig as Record<string, unknown>
-    config.autoSubmit = false
-    config.autoAudit = false
-  }
-  try {
-    return await upsertIntegrationSystem(payloads.webApi)
-  } catch {
-    throw new ConnectorConnectError('save')
-  }
-}
 
-export async function testSavedK3Connector(system: IntegrationExternalSystem, fields: K3ConnectorFields): Promise<void> {
-  const form = buildK3WizardForm(fields)
-  try {
-    const result = await testIntegrationSystem(system.id, {
-      tenantId: form.tenantId.trim() || 'default',
-      workspaceId: form.workspaceId.trim() || null,
-      skipHealth: !form.healthPath.trim(),
-    })
-    if (result.ok === false) throw new ConnectorConnectError('test', system.id)
-  } catch (error) {
-    if (error instanceof ConnectorConnectError) throw error
-    throw new ConnectorConnectError('test', system.id)
-  }
-}
-
-export async function connectK3Connector(fields: K3ConnectorFields): Promise<IntegrationExternalSystem> {
-  const system = await saveK3Connector(fields)
-  await testSavedK3Connector(system, fields)
-  return system
-}

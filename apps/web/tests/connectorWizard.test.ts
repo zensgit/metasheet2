@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest'
+import * as connectorWizard from '../src/services/integration/connectorWizard'
 import {
   buildConnectorDataSourceId,
   buildHttpConnectorCredentials,
   buildHttpConnectorUpsertPayload,
-  buildK3WizardForm,
   buildSqlCreatePayload,
   CONNECTOR_DATA_SOURCE_ID_PATTERN,
+  hasSameScopeConnectorName,
   isConnectorDataSourceId,
   listConnectorSchemaObjects,
   validateHttpConnectorFields,
-  validateK3ConnectorFields,
   validateSqlConnectorFields,
 } from '../src/services/integration/connectorWizard'
 
@@ -76,6 +76,8 @@ describe('HTTP credentials', () => {
     expect(payload.config).toEqual({ baseUrl: 'https://api.example.test' })
     expect(payload.kind).toBe('http')
     expect(payload.role).toBe('source')
+    expect(payload.createOnly).toBe(true)
+    expect(payload).not.toHaveProperty('id')
     expect(payload).not.toHaveProperty('credentials')
   })
 
@@ -92,25 +94,38 @@ describe('HTTP credentials', () => {
   })
 })
 
-describe('K3 wizard form', () => {
-  it('starts from defaults and keeps autoSubmit, autoAudit, and sqlEnabled false', () => {
-    const form = buildK3WizardForm({
-      webApiName: 'K3 Plant',
-      version: '15.1',
-      environment: 'test',
-      baseUrl: 'https://k3.example.test',
-      authMode: 'authority-code',
-      authorityCode: 'code-value',
-      acctId: '',
-      username: '',
-      password: '',
-    })
-    expect(form.webApiName).toBe('K3 Plant')
-    expect(form.tokenPath).toBe('/K3API/Token/Create')
-    expect(form.loginPath).toBe('/K3API/Login')
-    expect(form.autoSubmit).toBe(false)
-    expect(form.autoAudit).toBe(false)
-    expect(form.sqlEnabled).toBe(false)
+describe('K3 form helpers', () => {
+  it('no longer exports the wizard form, save, or test helpers', () => {
+    expect(connectorWizard).not.toHaveProperty('validateK3ConnectorFields')
+    expect(connectorWizard).not.toHaveProperty('buildK3WizardForm')
+    expect(connectorWizard).not.toHaveProperty('saveK3Connector')
+    expect(connectorWizard).not.toHaveProperty('testSavedK3Connector')
+    expect(connectorWizard).not.toHaveProperty('connectK3Connector')
+  })
+})
+
+describe('hasSameScopeConnectorName', () => {
+  const scope = { tenantId: 'default', workspaceId: null as string | null }
+
+  it('matches the trimmed name only inside the current scope', () => {
+    expect(hasSameScopeConnectorName('  Plant Orders  ', [
+      { name: 'Plant Orders', workspaceId: null },
+    ], scope)).toBe(true)
+    expect(hasSameScopeConnectorName('Plant Orders', [
+      { name: '  Plant Orders  ', workspaceId: null },
+    ], scope)).toBe(true)
+    expect(hasSameScopeConnectorName('Plant Orders', [
+      { name: 'Plant Orders', workspaceId: 'other-ws' },
+    ], scope)).toBe(false)
+    expect(hasSameScopeConnectorName('Plant Orders', [
+      { name: 'plant orders', workspaceId: null },
+    ], scope)).toBe(false)
+    expect(hasSameScopeConnectorName('Plant Orders', [
+      { name: 'Plant  Orders', workspaceId: null },
+    ], scope)).toBe(false)
+    expect(hasSameScopeConnectorName('Plant Orders', [
+      { name: 'Plant Orders', workspaceId: null },
+    ], { tenantId: 'default', workspaceId: 'ws-current' })).toBe(false)
   })
 })
 
@@ -161,34 +176,6 @@ describe('connector field validation', () => {
     expect(validateHttpConnectorFields(httpFields)).toEqual([])
   })
 
-  it('requires K3 version, http Base URL, and the credential for the chosen auth mode', () => {
-    const k3Fields = {
-      webApiName: 'K3 Plant',
-      version: '15.1',
-      environment: 'test' as const,
-      baseUrl: 'https://k3.example.test',
-      authMode: 'authority-code' as const,
-      authorityCode: 'code-value',
-      acctId: '',
-      username: '',
-      password: '',
-    }
-    expect(validateK3ConnectorFields({ ...k3Fields, version: '' }).map((item) => item.zh)).toEqual(['请填写版本。'])
-    expect(validateK3ConnectorFields({ ...k3Fields, baseUrl: 'k3.example.test' }).map((item) => item.zh))
-      .toEqual(['Base URL 不是有效地址。'])
-    expect(validateK3ConnectorFields({ ...k3Fields, baseUrl: 'ftp://k3.example.test' }).map((item) => item.zh))
-      .toEqual(['Base URL 须为 http 或 https。'])
-    expect(validateK3ConnectorFields({ ...k3Fields, authorityCode: '' }).map((item) => item.zh)).toEqual(['请填写授权码。'])
-    expect(validateK3ConnectorFields({
-      ...k3Fields,
-      authMode: 'login',
-      authorityCode: '',
-      acctId: '',
-      username: '',
-      password: '',
-    }).map((item) => item.zh)).toEqual(['请填写账套。', '请填写用户名。', '请填写密码。'])
-    expect(validateK3ConnectorFields(k3Fields)).toEqual([])
-  })
 })
 
 describe('schema object listing', () => {

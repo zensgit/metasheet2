@@ -18,6 +18,25 @@ function jsonResponse(body: unknown, status = 200): Response {
   })
 }
 
+function nameConflictResponse(): Response {
+  return new Response(JSON.stringify({
+    ok: false,
+    error: { code: 'EXTERNAL_SYSTEM_NAME_CONFLICT', message: 'duplicate name' },
+  }), {
+    status: 409,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+function fillSqlForm(name = 'Plant Orders'): void {
+  setInput('connector-wizard-sql-name', name)
+  setInput('connector-wizard-sql-type', 'postgres')
+  setInput('connector-wizard-sql-host', 'example.test')
+  setInput('connector-wizard-sql-database', 'erp')
+  setInput('connector-wizard-sql-username', 'reader')
+  setInput('connector-wizard-sql-password', 'test-secret')
+}
+
 async function flushUi(cycles = 8): Promise<void> {
   for (let i = 0; i < cycles; i += 1) {
     await Promise.resolve()
@@ -173,6 +192,8 @@ describe('IntegrationConnectorWizard', () => {
     expect(upserts[0].connectionId).toBe((createBodies[0] as { id: string }).id)
     expect(upserts[0].config).toEqual({ object: 'orders' })
     expect(upserts[0].role).toBe('source')
+    expect(upserts[0].createOnly).toBe(true)
+    expect(upserts[0]).not.toHaveProperty('id')
     expect(saved).toHaveBeenCalledTimes(1)
     expect(document.querySelector('[data-testid="connector-wizard-connected"]')?.textContent).toContain('已连接')
   })
@@ -239,6 +260,7 @@ describe('IntegrationConnectorWizard', () => {
     mountWizard({ open: true, initialKind: 'http' })
     await flushUi()
     expect(document.querySelector('[data-testid="connector-wizard-http-objects-note"]')?.textContent).toContain('对象和路径由实施人员在实施设置中补充')
+    expect(document.querySelector('[data-testid="connector-wizard-http-flow"]')?.textContent?.trim()).toBe('暂不可在流程中使用')
 
     setInput('connector-wizard-http-name', 'Vendor API')
     setInput('connector-wizard-http-base-url', 'https://api.example.test')
@@ -252,6 +274,8 @@ describe('IntegrationConnectorWizard', () => {
     expect(upserts[0].kind).toBe('http')
     expect(upserts[0].config).toEqual({ baseUrl: 'https://api.example.test' })
     expect(upserts[0].credentials).toEqual({ apiKey: 'key-value' })
+    expect(upserts[0].createOnly).toBe(true)
+    expect(upserts[0]).not.toHaveProperty('id')
     expect(saved).toHaveBeenCalledTimes(1)
   })
 
@@ -264,28 +288,28 @@ describe('IntegrationConnectorWizard', () => {
     ;(document.querySelector('[data-testid="connector-wizard-http-submit"]') as HTMLButtonElement).click()
     await flushUi()
     expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('Base URL 须为 http 或 https')
-    expect(apiFetchMock).not.toHaveBeenCalled()
+    expect(postedBodies('/api/integration/external-systems')).toHaveLength(0)
 
     setInput('connector-wizard-http-base-url', 'https://api.example.test')
     setInput('connector-wizard-http-api-key', '')
     ;(document.querySelector('[data-testid="connector-wizard-http-submit"]') as HTMLButtonElement).click()
     await flushUi()
     expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('请填写 API Key')
-    expect(apiFetchMock).not.toHaveBeenCalled()
+    expect(postedBodies('/api/integration/external-systems')).toHaveLength(0)
 
     setInput('connector-wizard-http-auth-mode', 'bearer')
     await flushUi()
     ;(document.querySelector('[data-testid="connector-wizard-http-submit"]') as HTMLButtonElement).click()
     await flushUi()
     expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('请填写 Bearer token')
-    expect(apiFetchMock).not.toHaveBeenCalled()
+    expect(postedBodies('/api/integration/external-systems')).toHaveLength(0)
 
     setInput('connector-wizard-http-auth-mode', 'basic')
     await flushUi()
     ;(document.querySelector('[data-testid="connector-wizard-http-submit"]') as HTMLButtonElement).click()
     await flushUi()
     expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('请填写用户名')
-    expect(apiFetchMock).not.toHaveBeenCalled()
+    expect(postedBodies('/api/integration/external-systems')).toHaveLength(0)
   })
 
   it('says the HTTP connection was saved when the later test fails, and can test again', async () => {
@@ -404,55 +428,18 @@ describe('IntegrationConnectorWizard', () => {
     expect(saved).toHaveBeenCalledTimes(1)
   })
 
-  it('saves K3 as erp:k3-wise-webapi and does not render Submit or Audit buttons', async () => {
-    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      const method = init?.method ?? 'GET'
-      if (url === '/api/integration/external-systems' && method === 'POST') {
-        const body = JSON.parse(String(init?.body)) as { name: string; kind: string; config?: { autoSubmit?: boolean; autoAudit?: boolean } }
-        return jsonResponse({
-          ok: true,
-          data: {
-            id: 'sys-k3-1',
-            tenantId: 'default',
-            workspaceId: null,
-            name: body.name,
-            kind: body.kind,
-            role: 'target',
-            status: 'active',
-            config: body.config ?? {},
-          },
-        })
-      }
-      if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
-        return jsonResponse({ ok: true, data: { ok: true } })
-      }
-      throw new Error(`unexpected apiFetch ${method} ${url}`)
-    })
-
+  it('explains K3 and links to the K3 page without a form', async () => {
     mountWizard({ open: true, initialKind: 'k3' })
     await flushUi()
-
-    const buttons = Array.from(document.querySelectorAll('button')).map((button) => button.textContent || '')
-    expect(buttons.some((label) => /submit|audit|提交|审核/i.test(label))).toBe(false)
-    expect(document.body.textContent).not.toMatch(/materialSubmitPath|autoSubmit|自动 Submit/)
+    const panel = document.querySelector('[data-testid="connector-wizard-k3"]')
+    expect(panel).not.toBeNull()
+    expect(panel?.querySelector('input, select, textarea, button')).toBeNull()
+    expect(document.querySelector('[data-testid="connector-wizard-k3-submit"]')).toBeNull()
     expect(document.querySelector('[data-testid="connector-wizard-k3-preset-link"]')?.getAttribute('href')).toBe('/integrations/k3-wise')
-
-    setInput('connector-wizard-k3-name', 'K3 Plant')
-    setInput('connector-wizard-k3-version', '15.1')
-    setInput('connector-wizard-k3-base-url', 'https://k3.example.test')
-    setInput('connector-wizard-k3-authority-code', 'authority-value')
-    ;(document.querySelector('[data-testid="connector-wizard-k3-submit"]') as HTMLButtonElement).click()
-    await flushUi(16)
-
-    const upserts = postedBodies('/api/integration/external-systems') as Array<{
-      kind: string
-      config: { autoSubmit: boolean; autoAudit: boolean }
-    }>
-    expect(upserts).toHaveLength(1)
-    expect(upserts[0].kind).toBe('erp:k3-wise-webapi')
-    expect(upserts[0].config.autoSubmit).toBe(false)
-    expect(upserts[0].config.autoAudit).toBe(false)
-    expect(saved).toHaveBeenCalledTimes(1)
+    expect(panel?.textContent).toContain('这里不能填写')
+    expect(panel?.textContent).not.toMatch(/授权码|autoSubmit|提交|审核/)
+    expect(postedBodies('/api/integration/external-systems')).toHaveLength(0)
+    expect(apiFetchMock).not.toHaveBeenCalled()
   })
 
   it('shows a values-free error when SQL create fails', async () => {
@@ -512,79 +499,208 @@ describe('IntegrationConnectorWizard', () => {
     expect(postedBodies('/api/data-sources')).toHaveLength(0)
   })
 
-  it('does not save K3 when the version is blank', async () => {
-    mountWizard({ open: true, initialKind: 'k3' })
-    await flushUi()
-    setInput('connector-wizard-k3-base-url', 'https://k3.example.test')
-    setInput('connector-wizard-k3-authority-code', 'authority-value')
-    ;(document.querySelector('[data-testid="connector-wizard-k3-submit"]') as HTMLButtonElement).click()
-    await flushUi()
-    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('请填写版本')
-    expect(apiFetchMock).not.toHaveBeenCalled()
-  })
-
-  it('does not save K3 when the Base URL is not http or https', async () => {
-    mountWizard({ open: true, initialKind: 'k3' })
-    await flushUi()
-    setInput('connector-wizard-k3-version', '15.1')
-    setInput('connector-wizard-k3-base-url', 'ftp://k3.example.test')
-    setInput('connector-wizard-k3-authority-code', 'authority-value')
-    ;(document.querySelector('[data-testid="connector-wizard-k3-submit"]') as HTMLButtonElement).click()
-    await flushUi()
-    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('Base URL 须为 http 或 https')
-    expect(apiFetchMock).not.toHaveBeenCalled()
-  })
-
-  it('says the K3 connection was saved when the later test fails, and can test again', async () => {
-    let testCalls = 0
+  it('shows the name-conflict sentence for a new HTTP connection and does not turn it into an edit', async () => {
     apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
-      if (url === '/api/integration/external-systems' && method === 'POST') {
-        const body = JSON.parse(String(init?.body)) as { name: string; kind: string; config?: Record<string, unknown> }
-        return jsonResponse({
-          ok: true,
-          data: {
-            id: 'sys-k3-1',
-            tenantId: 'default',
-            workspaceId: null,
-            name: body.name,
-            kind: body.kind,
-            role: 'target',
-            status: 'active',
-            config: body.config ?? {},
-          },
-        })
-      }
-      if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
-        testCalls += 1
-        if (testCalls === 1) {
-          return jsonResponse({ ok: true, data: { ok: false, code: 'FETCH_FAILED', message: 'dial tcp 10.0.0.8' } })
-        }
-        return jsonResponse({ ok: true, data: { ok: true } })
-      }
+      if (url === '/api/integration/external-systems' && method === 'POST') return nameConflictResponse()
+      if (String(url).includes('/test')) return jsonResponse({ ok: true, data: { ok: true } })
       throw new Error(`unexpected apiFetch ${method} ${url}`)
     })
-
-    mountWizard({ open: true, initialKind: 'k3' })
+    mountWizard({ open: true, initialKind: 'http' })
     await flushUi()
-    setInput('connector-wizard-k3-name', 'K3 Plant')
-    setInput('connector-wizard-k3-version', '15.1')
-    setInput('connector-wizard-k3-base-url', 'https://k3.example.test')
-    setInput('connector-wizard-k3-authority-code', 'authority-value')
-    ;(document.querySelector('[data-testid="connector-wizard-k3-submit"]') as HTMLButtonElement).click()
+    setInput('connector-wizard-http-name', 'Vendor API')
+    setInput('connector-wizard-http-base-url', 'https://api.example.test')
+    setInput('connector-wizard-http-api-key', 'test-secret')
+    ;(document.querySelector('[data-testid="connector-wizard-http-submit"]') as HTMLButtonElement).click()
     await flushUi(16)
 
     const error = document.querySelector('[data-testid="connector-wizard-error"]')
-    expect(error?.textContent).toContain('已保存，连接测试未通过')
-    expect(error?.textContent).not.toContain('10.0.0.8')
+    expect(error?.textContent?.trim()).toBe('已有同名连接，请换一个名称。')
+    expect(error?.textContent).not.toContain('duplicate name')
+    expect(document.querySelector('[data-testid="connector-wizard-connected"]')).toBeNull()
     expect(saved).not.toHaveBeenCalled()
-    expect(persisted).toHaveBeenCalledTimes(2)
-    expect(document.querySelector('[data-testid="connector-wizard-k3-submit"]')?.textContent).toContain('再测连接')
+    expect(persisted).not.toHaveBeenCalled()
+    expect((document.querySelector('[data-testid="connector-wizard-http-name"]') as HTMLInputElement).value).toBe('Vendor API')
+    expect(document.querySelector('[data-testid="connector-wizard-http-submit"]')?.textContent).toContain('连接')
+    expect(document.querySelector('[data-testid="connector-wizard-http-submit"]')?.textContent).not.toContain('再测')
 
-    ;(document.querySelector('[data-testid="connector-wizard-k3-submit"]') as HTMLButtonElement).click()
+    const upserts = postedBodies('/api/integration/external-systems') as Array<Record<string, unknown>>
+    expect(upserts).toHaveLength(1)
+    expect(upserts[0].createOnly).toBe(true)
+    expect(upserts[0].name).toBe('Vendor API')
+    expect(upserts[0]).not.toHaveProperty('id')
+  })
+
+  it('shows the English name-conflict sentence', async () => {
+    useLocale().setLocale('en')
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (url === '/api/integration/external-systems' && method === 'POST') return nameConflictResponse()
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+    mountWizard({ open: true, initialKind: 'http' })
+    await flushUi()
+    setInput('connector-wizard-http-name', 'Vendor API')
+    setInput('connector-wizard-http-base-url', 'https://api.example.test')
+    setInput('connector-wizard-http-api-key', 'test-secret')
+    ;(document.querySelector('[data-testid="connector-wizard-http-submit"]') as HTMLButtonElement).click()
     await flushUi(16)
-    expect(postedBodies('/api/integration/external-systems')).toHaveLength(1)
-    expect(testCalls).toBe(2)
-    expect(saved).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent?.trim())
+      .toBe('A connection with this name already exists. Choose another name.')
+  })
+
+  it('stops SQL before creating a data source when the same scope already has that name', async () => {
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (String(url).startsWith('/api/integration/external-systems') && method === 'GET') {
+        return jsonResponse({
+          ok: true,
+          data: [{
+            id: 'sys-existing',
+            tenantId: 'default',
+            workspaceId: null,
+            name: '  Plant Orders  ',
+            kind: 'http',
+            role: 'source',
+            status: 'active',
+          }],
+        })
+      }
+      if (url === '/api/data-sources/test' || url === '/api/data-sources') {
+        return jsonResponse({ ok: true, data: { success: true } })
+      }
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+    mountWizard({ open: true, initialKind: 'sql' })
+    await flushUi()
+    fillSqlForm('Plant Orders')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent?.trim()).toBe('已有同名连接，请换一个名称。')
+    expect(postedBodies('/api/data-sources')).toHaveLength(0)
+    expect(postedBodies('/api/data-sources/test')).toHaveLength(0)
+    expect(postedBodies('/api/integration/external-systems')).toHaveLength(0)
+    expect((document.querySelector('[data-testid="connector-wizard-sql-name"]') as HTMLInputElement).value).toBe('Plant Orders')
+    const listed = apiFetchMock.mock.calls.some(([url, init]) => (
+      String(url).startsWith('/api/integration/external-systems') && ((init as RequestInit | undefined)?.method ?? 'GET') === 'GET'
+    ))
+    expect(listed).toBe(true)
+  })
+
+  it('does not treat the same name in another workspace as a conflict', async () => {
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (String(url).startsWith('/api/integration/external-systems') && method === 'GET') {
+        return jsonResponse({
+          ok: true,
+          data: [{
+            id: 'sys-other',
+            tenantId: 'default',
+            workspaceId: 'other-ws',
+            name: 'Plant Orders',
+            kind: 'http',
+            role: 'source',
+            status: 'active',
+          }],
+        })
+      }
+      if (url === '/api/data-sources/test' && method === 'POST') return jsonResponse({ ok: true, data: { success: true } })
+      if (url === '/api/data-sources' && method === 'POST') return jsonResponse({ ok: true })
+      if (String(url).includes('/schema')) return jsonResponse({ ok: true, data: { tables: [{ name: 'orders' }], views: [] } })
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+    mountWizard({ open: true, initialKind: 'sql' })
+    await flushUi()
+    fillSqlForm('Plant Orders')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+    expect(postedBodies('/api/data-sources')).toHaveLength(1)
+    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent ?? '').not.toContain('已有同名连接')
+    expect(document.querySelector('[data-testid="connector-wizard-object"]')).not.toBeNull()
+  })
+
+  it('reuses the same data source id when registration fails after the data source exists', async () => {
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (String(url).startsWith('/api/integration/external-systems') && method === 'GET') {
+        return jsonResponse({ ok: true, data: [] })
+      }
+      if (url === '/api/data-sources/test' && method === 'POST') return jsonResponse({ ok: true, data: { success: true } })
+      if (url === '/api/data-sources' && method === 'POST') return jsonResponse({ ok: true })
+      if (String(url).includes('/schema')) return jsonResponse({ ok: true, data: { tables: [{ name: 'orders' }], views: [] } })
+      if (url === '/api/integration/external-systems' && method === 'POST') return nameConflictResponse()
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+    mountWizard({ open: true, initialKind: 'sql' })
+    await flushUi()
+    fillSqlForm('Plant Orders')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+    setInput('connector-wizard-object', 'orders')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    expect(postedBodies('/api/data-sources')).toHaveLength(1)
+    expect(postedBodies('/api/data-sources/test')).toHaveLength(1)
+    const createdId = (postedBodies('/api/data-sources')[0] as { id: string }).id
+    const upserts = postedBodies('/api/integration/external-systems') as Array<Record<string, unknown>>
+    expect(upserts).toHaveLength(2)
+    expect(upserts[0].connectionId).toBe(createdId)
+    expect(upserts[1].connectionId).toBe(createdId)
+    expect(upserts[0].createOnly).toBe(true)
+    expect(upserts[1].createOnly).toBe(true)
+    expect(upserts[0]).not.toHaveProperty('id')
+    expect(upserts[1]).not.toHaveProperty('id')
+    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent?.trim()).toBe('已有同名连接，请换一个名称。')
+    expect(saved).not.toHaveBeenCalled()
+    expect((document.querySelector('[data-testid="connector-wizard-sql-name"]') as HTMLInputElement).value).toBe('Plant Orders')
+  })
+
+  it('shows that HTTP can be used in a flow only when that metadata says so', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/integration/adapters') {
+        return jsonResponse({
+          ok: true,
+          data: [
+            { kind: 'data-source:sql-readonly', label: 'SQL', roles: ['source'], supports: ['read'], advanced: false, automationCallable: false },
+            { kind: 'http', label: 'HTTP', roles: ['source'], supports: ['read'], advanced: false, automationCallable: true },
+          ],
+        })
+      }
+      throw new Error(`unexpected apiFetch GET ${url}`)
+    })
+    mountWizard({ open: true, initialKind: 'http' })
+    await flushUi(12)
+    expect(document.querySelector('[data-testid="connector-wizard-http-flow"]')?.textContent?.trim()).toBe('可在流程中使用')
+  })
+
+  it('shows that HTTP cannot be used in a flow when the metadata field is missing or the list fails', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/integration/adapters') {
+        return jsonResponse({
+          ok: true,
+          data: [
+            { kind: 'http', label: 'HTTP', roles: ['source'], supports: ['read'], advanced: false },
+            { kind: 'data-source:sql-readonly', label: 'SQL', roles: ['source'], supports: ['read'], advanced: false, automationCallable: true },
+          ],
+        })
+      }
+      throw new Error(`unexpected apiFetch GET ${url}`)
+    })
+    mountWizard({ open: true, initialKind: 'http' })
+    await flushUi(12)
+    expect(document.querySelector('[data-testid="connector-wizard-http-flow"]')?.textContent?.trim()).toBe('暂不可在流程中使用')
+
+    app?.unmount()
+    apiFetchMock.mockImplementation(async () => new Response(JSON.stringify({
+      ok: false,
+      error: { code: 'ADAPTER_LIST_FAILED', message: 'nope' },
+    }), { status: 500, headers: { 'Content-Type': 'application/json' } }))
+    mountWizard({ open: true, initialKind: 'http' })
+    await flushUi(12)
+    expect(document.querySelector('[data-testid="connector-wizard-http-flow"]')?.textContent?.trim()).toBe('暂不可在流程中使用')
   })
 })

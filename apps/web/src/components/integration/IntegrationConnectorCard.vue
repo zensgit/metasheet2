@@ -6,19 +6,34 @@
     <header class="connector-card__head">
       <strong class="connector-card__name">{{ displayName }}</strong>
       <span class="connector-card__kind">{{ kindText }}</span>
-      <span class="connector-card__status">
+      <span
+        class="connector-card__status"
+        :data-testid="`connector-card-connection-${system.id}`"
+        :data-connection="connectionKey"
+      >
         <i
           class="connector-card__dot"
-          :data-status="statusKey"
+          :data-status="connectionKey"
           aria-hidden="true"
         ></i>
-        {{ statusText }}
+        {{ connectionText }}
       </span>
     </header>
 
-    <p class="connector-card__tested">{{ lastTestedText }}</p>
+    <p v-if="system.status === 'inactive'" class="connector-card__tested" :data-testid="`connector-card-disabled-${system.id}`">
+      {{ bi('已停用', 'Disabled') }}
+    </p>
+    <p v-if="testedAtText" class="connector-card__tested">{{ testedAtText }}</p>
     <p v-if="system.hasLastError" class="connector-card__tested-error">
       {{ bi('上次测试未通过', 'Last test did not pass') }}
+    </p>
+    <p class="connector-card__flow" :data-testid="`connector-card-flow-${system.id}`">
+      {{ flowCallable
+        ? bi('可在流程中使用', 'Can be used in a flow')
+        : bi('暂不可在流程中使用', 'Cannot be used in a flow yet') }}
+    </p>
+    <p class="connector-card__operations-state" :data-testid="`connector-card-ops-state-${system.id}`">
+      {{ operationsStateText }}
     </p>
 
     <p class="connector-card__consumers">
@@ -51,6 +66,16 @@
     <p v-else-if="isPlmKind" class="connector-card__configure">
       <router-link class="connector-card__link" to="/plm">{{ bi('去配置', 'Configure') }}</router-link>
     </p>
+    <p
+      v-if="isSqlKind"
+      class="connector-card__sql-note"
+      :data-testid="`connector-card-sql-note-${system.id}`"
+    >{{ bi('更换数据库请新建连接', 'To change the database, create a new connection.') }}</p>
+    <p
+      v-if="writeBlockReason"
+      class="connector-card__write-block"
+      :data-testid="`connector-card-write-block-${system.id}`"
+    >{{ writeBlockReason }}</p>
 
     <p
       v-if="actionMessage"
@@ -67,11 +92,31 @@
         @click="emit('test')"
       >{{ testing ? bi('测试中…', 'Testing…') : bi('测试连接', 'Test connection') }}</button>
       <button
+        type="button"
+        class="connector-card__button"
+        :data-testid="`connector-card-rename-${system.id}`"
+        :disabled="busy || writeBlocked"
+        @click="startRename"
+      >{{ bi('改名', 'Rename') }}</button>
+      <form v-if="renameOpen" class="connector-card__rename-form" @submit.prevent="submitRename">
+        <input
+          v-model="renameDraft"
+          :data-testid="`connector-card-rename-input-${system.id}`"
+          autocomplete="off"
+        />
+        <button
+          type="submit"
+          class="connector-card__button"
+          :data-testid="`connector-card-rename-save-${system.id}`"
+          :disabled="busy || writeBlocked"
+        >{{ bi('保存名称', 'Save name') }}</button>
+      </form>
+      <button
         v-if="system.status === 'inactive'"
         type="button"
         class="connector-card__button"
         :data-testid="`connector-card-enable-${system.id}`"
-        :disabled="busy"
+        :disabled="busy || writeBlocked"
         @click="emit('enable')"
       >{{ bi('启用', 'Enable') }}</button>
       <button
@@ -79,14 +124,14 @@
         type="button"
         class="connector-card__button"
         :data-testid="`connector-card-disable-${system.id}`"
-        :disabled="busy"
+        :disabled="busy || writeBlocked"
         @click="emit('disable')"
       >{{ bi('停用', 'Disable') }}</button>
       <button
         type="button"
         class="connector-card__button"
         :data-testid="`connector-card-delete-${system.id}`"
-        :disabled="busy"
+        :disabled="busy || writeBlocked"
         @click="emit('delete')"
       >{{ bi('删除', 'Delete') }}</button>
     </footer>
@@ -94,7 +139,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import type { ReadSourceConfigRow } from '../../services/integration/readSourceConfigs'
 import type {
@@ -106,6 +151,9 @@ import type {
 const props = defineProps<{
   system: IntegrationHubSystem
   operations: ReadSourceConfigRow[]
+  flowCallable: boolean
+  operationsStatus: 'loading' | 'ready' | 'failed'
+  writeBlockReason?: string
   testing?: boolean
   acting?: boolean
   testMessage?: string
@@ -117,9 +165,13 @@ const emit = defineEmits<{
   disable: []
   enable: []
   delete: []
+  rename: [name: string]
 }>()
 
 const busy = computed(() => Boolean(props.testing || props.acting))
+const writeBlocked = computed(() => Boolean(props.writeBlockReason))
+const renameOpen = ref(false)
+const renameDraft = ref('')
 
 const { locale } = useLocale()
 
@@ -139,17 +191,24 @@ const displayName = computed(() => {
 
 const kindText = computed(() => label(props.system.kindLabel))
 
-const statusKey = computed(() => {
-  const status = props.system.status
-  if (status === 'active' || status === 'inactive' || status === 'error') return status
-  return 'unknown'
+const connectionKey = computed(() => {
+  if (!props.system.lastTestedAt) return 'untested'
+  if (props.system.hasLastError || props.system.status === 'error') return 'failed'
+  return 'ok'
 })
 
-const statusText = computed(() => {
-  if (props.system.status === 'active') return bi('可用', 'Available')
-  if (props.system.status === 'inactive') return bi('已停用', 'Disabled')
-  if (props.system.status === 'error') return bi('异常', 'Error')
-  return bi('状态未知', 'Unknown')
+const connectionText = computed(() => {
+  if (connectionKey.value === 'untested') return bi('未测试', 'Not tested')
+  if (connectionKey.value === 'failed') return bi('连不上', 'Does not connect')
+  return bi('连得上', 'Connects')
+})
+
+const operationsStateText = computed(() => {
+  if (props.operationsStatus === 'loading') return bi('正在核对可用操作…', 'Checking usable operations…')
+  if (props.operationsStatus === 'failed') return bi('没能查到可用操作', 'Could not check usable operations')
+  const count = props.operations.length
+  if (count > 0) return bi(`有可用操作（${count}）`, `Usable operations (${count})`)
+  return bi('暂无可用操作', 'No usable operations')
 })
 
 function formatTimestamp(value: string): string {
@@ -158,15 +217,26 @@ function formatTimestamp(value: string): string {
   return parsed.toISOString().slice(0, 16).replace('T', ' ')
 }
 
-const lastTestedText = computed(() => {
-  if (props.system.lastTestedAt) {
-    return bi(
-      `上次测试 ${formatTimestamp(props.system.lastTestedAt)}`,
-      `Last tested ${formatTimestamp(props.system.lastTestedAt)}`,
-    )
-  }
-  return bi('尚未测试', 'Not tested yet')
+const testedAtText = computed(() => {
+  if (!props.system.lastTestedAt) return ''
+  return bi(
+    `上次测试 ${formatTimestamp(props.system.lastTestedAt)}`,
+    `Last tested ${formatTimestamp(props.system.lastTestedAt)}`,
+  )
 })
+
+function startRename(): void {
+  if (writeBlocked.value) return
+  renameDraft.value = typeof props.system.name === 'string' ? props.system.name.trim() : ''
+  renameOpen.value = true
+}
+
+function submitRename(): void {
+  if (writeBlocked.value) return
+  const next = renameDraft.value.trim()
+  if (!next) return
+  emit('rename', next)
+}
 
 function consumerText(consumer: IntegrationHubConsumer): string {
   const base = label(consumer.label)
@@ -245,15 +315,15 @@ function operationLabel(op: ReadSourceConfigRow): string {
   display: inline-block;
 }
 
-.connector-card__dot[data-status='active'] {
+.connector-card__dot[data-status='ok'] {
   background: var(--ms-color-success);
 }
 
-.connector-card__dot[data-status='inactive'] {
+.connector-card__dot[data-status='untested'] {
   background: var(--ms-color-info);
 }
 
-.connector-card__dot[data-status='error'] {
+.connector-card__dot[data-status='failed'] {
   background: var(--ms-color-danger);
 }
 
@@ -261,15 +331,34 @@ function operationLabel(op: ReadSourceConfigRow): string {
 .connector-card__consumers,
 .connector-card__configure,
 .connector-card__test-result,
-.connector-card__action-message {
+.connector-card__action-message,
+.connector-card__flow,
+.connector-card__operations-state,
+.connector-card__sql-note {
   margin: 0;
   color: var(--ms-text-2);
 }
 
 .connector-card__tested-error,
-.connector-card__fence {
+.connector-card__fence,
+.connector-card__write-block {
   margin: 0;
   color: var(--ms-color-danger);
+}
+
+.connector-card__rename-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ms-space-2);
+}
+
+.connector-card__rename-form input {
+  height: var(--ms-control-height);
+  padding: 0 var(--ms-space-2);
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-bg-card);
+  color: var(--ms-text-1);
 }
 
 .connector-card__label {
