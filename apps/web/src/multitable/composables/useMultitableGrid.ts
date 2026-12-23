@@ -872,9 +872,13 @@ export function useMultitableGrid(opts: {
   // Leaving personal mode (a reset, or a context refresh that finds no saved override) drops what was staged in it: it
   // was meant for this user only, and from here on 应用 writes to the shared view.
   watch(() => [opts.viewId.value, isPersonalConfig(opts.viewId.value)] as const, ([viewId, personal], [previousId, wasPersonal]) => {
-    if (viewId !== previousId || personal || !wasPersonal || !sortFilterDirty.value) return
-    sortFilterDirty.value = false
-    if (loadedSortFilter) showSortFilter(loadedSortFilter)
+    if (viewId !== previousId || personal || !wasPersonal) return
+    if (sortFilterDirty.value) {
+      sortFilterDirty.value = false
+      if (loadedSortFilter) showSortFilter(loadedSortFilter)
+    }
+    // Read under personal mode: nothing can be saved from it to the shared view, so read that one now.
+    if (sortFilterBaseline?.personal) void loadViewData(page.value.offset)
   }, { flush: 'sync' })
   // The stored sort/filter last read, to go back to.
   let loadedSortFilter: { sortInfo?: unknown; filterInfo?: unknown } | null = null
@@ -1347,9 +1351,16 @@ export function useMultitableGrid(opts: {
     const refused = refusedSortFilter?.viewId === loadedViewId ? refusedSortFilter : null
     refusedSortFilter = null
     const isStaged = (key: string, stored: string, rejected?: string) => key !== stored && key !== rejected
+    // An edit that names a column deleted since cannot be saved; it would have the server refuse the other facet too.
+    // (A stored rule can name a column this user does not see, so only a column new in the edit counts.)
+    const namesOnlyKnown = (staged: string[], stored: string[]) => !fields.value.length
+      || staged.every(id => stored.includes(id) || fields.value.some(field => field.id === id))
+    const storedNodes = parseFilterTree(view.filterInfo)?.nodes ?? []
     const stagedSort = before && isStaged(JSON.stringify(currentSortInfo()), before.sortKey, refused?.sortKey)
+      && namesOnlyKnown(sortRules.value.map(rule => rule.fieldId), parseSortRules(view.sortInfo).map(rule => rule.fieldId))
       ? sortRules.value : null
     const stagedFilter = before && isStaged(JSON.stringify(currentFilterInfo()), before.filterKey, refused?.filterKey)
+      && namesOnlyKnown([...filterRules.value, ...filterGroups.value].flatMap(filterNodeFieldIds), storedNodes.flatMap(filterNodeFieldIds))
       ? { rules: filterRules.value, groups: filterGroups.value, conjunction: filterConjunction.value, nested: nestedFilterNodes.value }
       : null
     // The loaded view is AUTHORITATIVE for sort + filter (客户反馈 2026-09-24 #5): a view whose sortInfo has no

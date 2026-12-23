@@ -2889,11 +2889,12 @@ const visibleCommentPresenceRecordIds = computed(() => {
 // The sort and filter the rows on screen were read with; the toolbar's own may be staged, not applied.
 const appliedSortRules = computed(() => grid.appliedSortRules?.value ?? grid.sortRules.value)
 const structuralRealtimeFieldIds = computed(() => {
+  // The toolbar's rules as well: an 应用 whose rows are still on their way is not among the applied ones yet.
   const next = new Set<string>()
-  for (const rule of appliedSortRules.value) {
+  for (const rule of [...appliedSortRules.value, ...grid.sortRules.value]) {
     if (rule.fieldId) next.add(rule.fieldId)
   }
-  for (const fieldId of grid.appliedFilter?.value?.fieldIds ?? grid.filterRules.value.map(rule => rule.fieldId)) {
+  for (const fieldId of [...grid.appliedFilter?.value?.fieldIds ?? [], ...grid.filterRules.value.map(rule => rule.fieldId)]) {
     if (fieldId) next.add(fieldId)
   }
   for (const fieldId of grid.groupFieldIds.value) next.add(fieldId)

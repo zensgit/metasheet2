@@ -939,6 +939,30 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     expect(Object.keys(server.updateView.mock.calls[0][1] as object)).toEqual(['sortInfo'])
   })
 
+  it('after leaving personal mode the shared rules are read, so the next header click is saved', async () => {
+    const server = makeServer()
+    const personal = ref(true)
+    const { container, grid } = mountHarness(server, 'view_new', () => personal.value)
+    await flush()
+    personal.value = false
+    await flush()
+    headerByName(container, '数量').click()
+    await flush()
+    expect(server.updateView.mock.calls).toEqual([['view_new', { sortInfo: { rules: [{ fieldId: 'fld_qty', desc: false }] } }]])
+    expect(grid().sortFilterDirty.value).toBe(false)
+  })
+
+  it('a staged filter on a column deleted since is dropped, and does not block the next sort', async () => {
+    const server = makeServer()
+    const { grid } = mountHarness(server, 'view_new')
+    await flush()
+    grid().addFilterRule({ fieldId: 'fld_gone', operator: 'isEmpty' })
+    await grid().loadViewData(0)
+    await flush()
+    expect(grid().filterRules.value).toEqual([])
+    expect(grid().sortFilterDirty.value).toBe(false)
+  })
+
   it('a personal write still waiting when the view goes back to shared is not sent to it', async () => {
     const server = makeServer()
     const personal = ref(true)
