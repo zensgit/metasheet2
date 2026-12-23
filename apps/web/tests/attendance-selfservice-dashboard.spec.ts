@@ -2641,6 +2641,13 @@ describe('Attendance self-service dashboard', () => {
         expect(heroLine()).toMatch(/^Other zones: London \d{2}:\d{2}$/)
         expect(plain(container!.querySelector('[data-attendance-hero-local-time]'))).toMatch(/^Local \d{2}:\d{2} \(Asia\/Seoul\)$/)
       })
+
+      it('a default rule still saved as UTC is no company zone: no line, and the device line stays', async () => {
+        deviceZone.value = 'Asia/Seoul'
+        await open([zoned('request-plain', null)], ['Asia/Tokyo'], 'UTC')
+        expect(container!.querySelectorAll('[data-attendance-other-zones]')).toHaveLength(0)
+        expect(plain(container!.querySelector('[data-attendance-hero-local-time]'))).toMatch(/^Local \d{2}:\d{2} \(Asia\/Seoul\)$/)
+      })
     })
   })
 

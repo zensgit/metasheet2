@@ -26918,28 +26918,31 @@ const displayTimezones = computed<string[]>((previous) => {
   const next = displayTimezonesFromRulesMe(selfRulesSnapshot.value)
   return previous && previous.join('\n') === next.join('\n') ? previous : next
 })
+// The other-zones lines need a zone the company chose: with a default rule still saved as UTC
+// there is none, as on the approval pages, so no line and no zone list for the device line.
+const shownDisplayTimezones = computed(() => overviewNamedCompanyTimezone.value ? displayTimezones.value : [])
 // The viewer's device time as a secondary line under the hero clock, only when its offset differs
 // and none of those zones already shows the same wall time.
 const heroLocalTime = computed(() =>
-  deviceLocalLine(heroClockNow.value, overviewCompanyTimezone.value, readDeviceTimezone(), isZh.value, displayTimezones.value) ?? '')
+  deviceLocalLine(heroClockNow.value, overviewCompanyTimezone.value, readDeviceTimezone(), isZh.value, shownDisplayTimezones.value) ?? '')
 // The other-zones line shows minutes, so it follows the minute, not the ticking second.
 const heroClockMinute = computed(() => {
   const now = heroClockNow.value?.getTime() ?? Number.NaN
   return Number.isFinite(now) ? Math.floor(now / 60_000) : null
 })
 const heroOtherZones = computed(() => heroClockMinute.value === null ? null
-  : otherZoneItems([new Date(heroClockMinute.value * 60_000)], displayTimezones.value, overviewCompanyTimezone.value, isZh.value, 'clock'))
+  : otherZoneItems([new Date(heroClockMinute.value * 60_000)], shownDisplayTimezones.value, overviewNamedCompanyTimezone.value, isZh.value, 'clock'))
 // Per request id, its requested times in those zones. A map instead of a call in the template,
 // because the template renders again with every tick of the clock. The Org ID filter can list requests
 // of another organization of this user; the zones are not that organization's choice, so no line there.
 const displayTimezonesOrgId = computed(() => selfRulesSnapshot.value?.orgId)
 const requestOtherZones = computed(() => {
   const lines = new Map<string, AttendanceOtherZoneItem[]>()
-  const company = overviewCompanyTimezone.value
-  if (!company || displayTimezones.value.length === 0) return lines
+  const company = overviewNamedCompanyTimezone.value
+  if (!company || shownDisplayTimezones.value.length === 0) return lines
   for (const item of requests.value) {
     if (item.org_id && item.org_id !== displayTimezonesOrgId.value) continue
-    const items = otherZoneItems([item.requested_in_at, item.requested_out_at], displayTimezones.value, company, isZh.value, 'request')
+    const items = otherZoneItems([item.requested_in_at, item.requested_out_at], shownDisplayTimezones.value, company, isZh.value, 'request')
     if (items) lines.set(item.id, items)
   }
   return lines
