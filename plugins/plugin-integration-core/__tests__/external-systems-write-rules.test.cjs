@@ -79,6 +79,12 @@ async function createOnlyNeverTouchesAnExistingRow() {
   db.failInsert = other
   await assert.rejects(registry.upsertExternalSystem(http({ createOnly: true, name: 'raced' })), (error) => error === other)
 
+  // A rename onto a taken name is the same answer.
+  const { updateRow } = db
+  db.updateRow = async () => { throw Object.assign(new Error('unique'), { code: '23505', constraint: 'uniq_integration_external_systems_scope_name' }) }
+  await assert.rejects(registry.upsertExternalSystem(http({ id: rows[0].id, name: 'taken' })), conflict('EXTERNAL_SYSTEM_NAME_CONFLICT'))
+  db.updateRow = updateRow
+
   for (const bad of [{ createOnly: 'true' }, { createOnly: 1 }, { createOnly: null }, { createOnly: true, id: 'sys_1' }]) {
     await assert.rejects(registry.upsertExternalSystem(http(bad)), ExternalSystemValidationError)
   }
