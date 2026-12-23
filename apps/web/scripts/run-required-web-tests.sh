@@ -1861,6 +1861,7 @@ exec npx vitest run \
   attendanceApprovalRoute \
   attendanceApprovalWorkspace \
   attendanceAudienceChipField.spec.ts \
+  attendanceAuditLogsSection.spec.ts \
   attendanceBusinessTripRequestCard \
   attendanceCapabilityUnavailable \
   attendanceCompanyZoneDisplay.spec.ts \

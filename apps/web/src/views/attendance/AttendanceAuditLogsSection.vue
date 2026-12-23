@@ -61,6 +61,9 @@
         <input id="attendance-audit-to" v-model="auditLogTo" type="datetime-local" />
       </label>
     </div>
+    <p v-if="auditFilterTimezoneHint" class="attendance__field-hint" data-audit-filter-timezone>
+      {{ auditFilterTimezoneHint }}
+    </p>
     <div class="attendance__admin-actions">
       <button class="attendance__btn" :disabled="auditLogLoading || auditLogPage <= 1" @click="loadAuditLogs(auditLogPage - 1)">
         {{ tr('Prev', '上一页') }}
@@ -158,7 +161,10 @@
 </template>
 
 <script setup lang="ts">
-import type { Ref } from 'vue'
+import { computed, type Ref } from 'vue'
+import { useLocale } from '../../composables/useLocale'
+import { readDeviceTimezone } from './attendanceCompanyZoneDisplay'
+import { formatTimezoneOptionLabel } from './attendanceTimezones'
 import type { AttendanceAdminAuditLogItem, AttendanceAdminAuditSummaryRow } from './useAttendanceAdminAuditLogs'
 
 type Translate = (en: string, zh: string) => string
@@ -203,6 +209,17 @@ const tr = props.tr
 const audit = props.audit
 const formatDateTime = props.formatDateTime
 const formatJson = props.formatJson
+const { isZh } = useLocale()
+const auditFilterTimezoneHint = computed(() => {
+  const timezone = readDeviceTimezone()
+  if (!timezone) return ''
+  const label = formatTimezoneOptionLabel(timezone, new Date(), isZh.value ? 'zh' : 'en')
+  if (!label) return ''
+  return tr(
+    `From and To are read in this device's timezone: ${label}.`,
+    `“开始”和“结束”按这台设备的时区计算：${label}。`,
+  )
+})
 
 const auditLogActionPrefix = audit.auditLogActionPrefix
 const auditLogErrorCode = audit.auditLogErrorCode

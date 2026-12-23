@@ -1,12 +1,17 @@
-// @vitest-environment node
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createApp, nextTick, type App } from 'vue'
+import { useLocale } from '../src/composables/useLocale'
 import { formatRecordRequestTime } from '../src/views/attendance/attendanceRecordRequestPrefill'
+import AttendanceRequestTimezoneFields from '../src/views/attendance/AttendanceRequestTimezoneFields.vue'
+import type { AttendanceTimezoneTarget } from '../src/views/attendance/attendanceTimezoneTarget'
+import { resolveAttendanceWallTime } from '../src/views/attendance/attendanceWallTime'
 
 // Execute the actual SFC caller in isolation. This verifies caller-side races,
 // not rendered UI or server authorization (covered by their own suites).
-const source = readFileSync(new URL('../src/views/AttendanceView.vue', import.meta.url), 'utf8')
+const source = readFileSync('src/views/AttendanceView.vue', 'utf8')
 const script = source.split('<script setup lang="ts">')[1].split('</script>')[0]
 const ast = ts.createSourceFile('AttendanceView.ts', script, ts.ScriptTarget.Latest, true)
 const prefill = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'applyRecordRequestPrefill')
@@ -84,5 +89,75 @@ describe('actual request target prefill caller', () => {
     expect(f.form.requestedOutAt).toBe('')
     expect(f.status).not.toHaveBeenCalled()
     expect(f.scroll).not.toHaveBeenCalled()
+  })
+})
+
+let requestApp: App | null = null
+let requestContainer: HTMLDivElement | null = null
+
+afterEach(() => {
+  requestApp?.unmount()
+  requestApp = null
+  requestContainer?.remove()
+  requestContainer = null
+  useLocale().setLocale('en')
+})
+
+function mountRequestFields(locale: string) {
+  useLocale().setLocale(locale)
+  const target: AttendanceTimezoneTarget = {
+    orgId: 'org-a', userId: 'user-a', workDate: '2026-11-01', timezone: 'America/New_York',
+    contextFingerprint: 'a'.repeat(64), frozen: false, referenceId: null, provenance: null,
+    window: { startAt: '2026-11-01T05:00:00.000Z', endAt: '2026-11-01T17:00:00.000Z' },
+    rule: {}, isWorkingDay: true,
+  }
+  const selections: Array<{ key: string; value: string }> = []
+  requestContainer = document.createElement('div')
+  document.body.appendChild(requestContainer)
+  requestApp = createApp(AttendanceRequestTimezoneFields, {
+    tr: (en: string, zh: string) => locale === 'zh-CN' ? zh : en,
+    target,
+    loading: false,
+    failed: false,
+    selected: { inAt: '', outAt: '' },
+    resolved: {
+      inAt: resolveAttendanceWallTime('2026-11-01T01:30', 'America/New_York'),
+      outAt: resolveAttendanceWallTime('2026-11-01T03:00', 'America/New_York'),
+    },
+    onSelect: (key: 'inAt' | 'outAt', value: string) => { selections.push({ key, value }) },
+  })
+  requestApp.mount(requestContainer)
+  return { root: requestContainer, selections }
+}
+
+describe('request repeated-time choices', () => {
+  it.each([
+    {
+      locale: 'en',
+      placeholder: 'Which of the two repeated times do you mean?',
+      labels: [
+        'First time (before the clocks go back, -04:00)',
+        'Second time (after the clocks go back, -05:00)',
+      ],
+    },
+    {
+      locale: 'zh-CN',
+      placeholder: '这个时间出现两次，你指的是哪一次？',
+      labels: ['第一次（拨回之前，-04:00）', '第二次（拨回之后，-05:00）'],
+    },
+  ])('labels and emits either New York repeated time in $locale', async ({ locale, placeholder, labels }) => {
+    const f = mountRequestFields(locale)
+    const select = f.root.querySelector<HTMLSelectElement>('.request-timezone__choice select')!
+    const options = Array.from(select.querySelectorAll('option'))
+    expect(options[0]?.textContent?.trim()).toBe(placeholder)
+    expect(options.slice(1).map(option => option.textContent?.trim())).toEqual(labels)
+    const instants = ['2026-11-01T05:30:00.000Z', '2026-11-01T06:30:00.000Z']
+    expect(options.slice(1).map(option => option.value)).toEqual(instants)
+    for (const instant of instants) {
+      select.value = instant
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      await nextTick()
+    }
+    expect(f.selections).toEqual(instants.map(value => ({ key: 'inAt', value })))
   })
 })

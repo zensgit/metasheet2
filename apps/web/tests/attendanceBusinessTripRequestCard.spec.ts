@@ -11,11 +11,11 @@ const operationId = '00000000-0000-4000-8000-000000000001'
 let app: App | null = null
 let container: HTMLDivElement | null = null
 const refresh = vi.fn(async () => {})
-function fixture() {
+function fixture(translate: (en: string, zh: string) => string = (_en, zh) => zh) {
   const guard = createAttendanceSessionGuard('org-a', () => 'principal-a')
   container = document.createElement('div')
   document.body.appendChild(container)
-  app = createApp(Card, { tr: (_en: string, zh: string) => zh, refreshRequests: refresh })
+  app = createApp(Card, { tr: translate, refreshRequests: refresh })
   app.provide(attendanceSessionGuardKey, guard)
   app.mount(container)
   const root = container
@@ -149,6 +149,38 @@ describe('business trip destination timezone form', () => {
     await vi.waitFor(() => { expect(send).toHaveBeenCalledOnce() })
     expect(body().startAt).toBe('2026-11-01T06:30:00.000Z')
     expect(body().endAt).toBe('2026-11-01T08:00:00.000Z')
+  })
+  it.each([
+    {
+      locale: 'en',
+      placeholder: 'Which of the two repeated times do you mean?',
+      labels: [
+        'First time (before the clocks go back, -04:00)',
+        'Second time (after the clocks go back, -05:00)',
+      ],
+    },
+    {
+      locale: 'zh-CN',
+      placeholder: '这个时间出现两次，你指的是哪一次？',
+      labels: ['第一次（拨回之前，-04:00）', '第二次（拨回之后，-05:00）'],
+    },
+  ])('labels and submits either New York repeated time in $locale', async ({ locale, placeholder, labels }) => {
+    useLocale().setLocale(locale)
+    send.mockRejectedValue(new Error('network'))
+    const f = fixture((en, zh) => locale === 'zh-CN' ? zh : en)
+    await f.fill('America/New_York', '2026-11-01T01:30', '2026-11-01T03:00')
+    const options = Array.from(f.root.querySelectorAll<HTMLOptionElement>('[data-trip-fold="startAt"] option'))
+    expect(options[0]?.textContent?.trim()).toBe(placeholder)
+    expect(options.slice(1).map(option => option.textContent?.trim())).toEqual(labels)
+    const instants = ['2026-11-01T05:30:00.000Z', '2026-11-01T06:30:00.000Z']
+    expect(options.slice(1).map(option => option.value)).toEqual(instants)
+    for (const [index, instant] of instants.entries()) {
+      await f.edit('[data-trip-fold="startAt"]', instant)
+      await f.submit()
+      await vi.waitFor(() => { expect(send).toHaveBeenCalledTimes(index + 1) })
+      const submitted = JSON.parse(String(send.mock.calls[index][1]?.body)) as { startAt: string }
+      expect(submitted.startAt).toBe(instant)
+    }
   })
   it('rejects nonexistent destination times without shifting them', async () => {
     const f = fixture()

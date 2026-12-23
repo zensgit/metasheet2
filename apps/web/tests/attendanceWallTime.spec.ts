@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { resolveAttendanceWallTime as resolve } from '../src/views/attendance/attendanceWallTime'
+import { formatAttendanceWallTimeChoiceLabel, resolveAttendanceWallTime as resolve } from '../src/views/attendance/attendanceWallTime'
 
 afterEach(() => { vi.unstubAllEnvs() })
 
@@ -76,5 +76,38 @@ describe('attendance wall time historical precision', () => {
   )
   it('does not repair a DST gap even when original precision is present', () => {
     expect(resolve('2026-03-08T02:30:20.456', 'America/New_York')).toEqual({ kind: 'gap', choices: [] })
+  })
+})
+
+describe('repeated attendance wall-time choice labels', () => {
+  it('distinguishes sorted choices in both languages and otherwise keeps plain offsets', () => {
+    const newYork = resolve('2026-11-01T01:30', 'America/New_York')
+    expect(newYork.choices.map(choice => choice.instant)).toEqual([
+      '2026-11-01T05:30:00.000Z', '2026-11-01T06:30:00.000Z',
+    ])
+    expect(newYork.choices.map(choice => formatAttendanceWallTimeChoiceLabel(newYork, choice, false))).toEqual([
+      'First time (before the clocks go back, -04:00)',
+      'Second time (after the clocks go back, -05:00)',
+    ])
+    expect(newYork.choices.map(choice => formatAttendanceWallTimeChoiceLabel(newYork, choice, true))).toEqual([
+      '第一次（拨回之前，-04:00）', '第二次（拨回之后，-05:00）',
+    ])
+
+    const lordHowe = resolve('2026-04-05T01:45', 'Australia/Lord_Howe')
+    expect(lordHowe.choices.map(choice => choice.instant)).toEqual([
+      '2026-04-04T14:45:00.000Z', '2026-04-04T15:15:00.000Z',
+    ])
+    expect(lordHowe.choices.map(choice => formatAttendanceWallTimeChoiceLabel(lordHowe, choice, false))).toEqual([
+      'First time (before the clocks go back, +11:00)',
+      'Second time (after the clocks go back, +10:30)',
+    ])
+    expect(lordHowe.choices.map(choice => formatAttendanceWallTimeChoiceLabel(lordHowe, choice, true))).toEqual([
+      '第一次（拨回之前，+11:00）', '第二次（拨回之后，+10:30）',
+    ])
+
+    const normal = resolve('2026-11-01T01:30', 'Asia/Tokyo')
+    expect(normal.kind).toBe('unique')
+    expect(formatAttendanceWallTimeChoiceLabel(normal, normal.choices[0], false)).toBe('+09:00')
+    expect(formatAttendanceWallTimeChoiceLabel(normal, normal.choices[0], true)).toBe('+09:00')
   })
 })

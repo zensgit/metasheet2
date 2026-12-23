@@ -14,9 +14,9 @@
       <label v-if="resolved[endpoint.key].kind === 'fold'" class="request-timezone__choice">
         <span>{{ tr(endpoint.en, endpoint.zh) }}</span>
         <select :value="selected[endpoint.key]" @change="select(endpoint.key, $event)">
-          <option value="">{{ tr('Confirm the repeated time offset', '确认重复时间的偏移') }}</option>
+          <option value="">{{ tr('Which of the two repeated times do you mean?', '这个时间出现两次，你指的是哪一次？') }}</option>
           <option v-for="choice in resolved[endpoint.key].choices" :key="choice.instant" :value="choice.instant">
-            {{ choice.offsetLabel }}
+            {{ formatAttendanceWallTimeChoiceLabel(resolved[endpoint.key], choice, isZh) }}
           </option>
         </select>
       </label>
@@ -31,7 +31,7 @@ import { useLocale } from '../../composables/useLocale'
 import { attendanceTimezoneSourcePhrase, formatAttendanceZoneLabel } from './attendanceDayTimeContext'
 import { attendanceTimezoneErrorMessage } from './attendanceTimezoneError'
 import type { AttendanceTimezoneTarget } from './attendanceTimezoneTarget'
-import type { AttendanceWallTimeResult } from './attendanceWallTime'
+import { formatAttendanceWallTimeChoiceLabel, type AttendanceWallTimeResult } from './attendanceWallTime'
 
 const props = defineProps<{
   tr: (en: string, zh: string) => string
