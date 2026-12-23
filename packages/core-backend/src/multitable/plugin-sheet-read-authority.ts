@@ -13,8 +13,9 @@ import { evaluateWebhookOwnerSheetAccess } from './webhook-delivery-authority'
  * restrictions is refused for everyone but administrators. `null` is the only refusal: it never says why, and a
  * check that fails is a refusal.
  *
- * `hiddenFieldIds` are the other columns of a readable sheet: the ones their definition hides from everyone. A stored key
- * in neither list is no column of the sheet (a restored row can carry one of a deleted column).
+ * `hiddenFieldIds` are the other columns of a readable sheet: the ones their definition hides from everyone and, with
+ * ATTENDANCE_SESSION_ORG_ENFORCE_V1 on, the ones the attendance organization fence withholds. A stored key in neither
+ * list is no column of the sheet (a restored row can carry one of a deleted column).
  */
 export function createPluginSheetReadAuthority(query: QueryFn): PluginSheetReadAuthority {
   return {
