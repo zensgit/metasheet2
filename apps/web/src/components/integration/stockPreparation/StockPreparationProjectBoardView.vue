@@ -176,32 +176,6 @@
       </button>
     </section>
 
-    <section v-if="openedProjectNo && canOpenRefreshQueue" class="sp-board__rules" data-testid="stock-prep-project-material-rules">
-      <div class="sp-board__rules-head">
-        <div>
-          <strong>{{ bi('物料变更规则', 'Material change rules') }}</strong>
-          <p v-if="projectTargetHomeGeneration === homeGeneration && projectTarget?.status === 'archived'">{{ bi('项目表已归档。', 'This project table is archived.') }}</p>
-          <p v-else-if="rulesSheetId">
-            {{ bi('未单独设置时可使用「标准设备」。保存的规则用于本表后续的变更确认。',
-              'Standard equipment is the default when no custom rules are set. Saved rules apply to future change confirmations for this table.') }}
-          </p>
-          <p v-else>
-            {{ bi('首次拉取可使用默认的「标准设备」。登记项目备料表后，可按项目调整规则。',
-              'The first pull can use the Standard equipment default. You can adjust the rules once the project table is registered.') }}
-          </p>
-        </div>
-        <button v-if="rulesSheetId" type="button" class="sp-board__rules-toggle"
-          data-testid="stock-prep-project-material-rules-toggle" :aria-expanded="rulesExpanded"
-          aria-controls="stock-prep-board-material-rules" @click="toggleProjectRules">
-          {{ rulesExpanded ? bi('收起规则', 'Hide rules') : bi('查看规则', 'View rules') }}
-        </button>
-      </div>
-      <div v-if="rulesSheetId" id="stock-prep-board-material-rules" v-show="rulesExpanded">
-        <MetaMaterialChangeRules v-if="rulesVisited" :sheet-id="rulesSheetId" :expected-project-no="openedProjectNo"
-          :scope="scope" :is-zh="locale === 'zh-CN'" inline />
-      </div>
-    </section>
-
     <section v-if="board" class="sp-board__actions" data-testid="stock-prep-project-board-actions">
       <!-- 从PLM拉取 lives ABOVE, outside `v-if="board"` — see the section that renders it. It is
            ONE instance either way: mounting a second copy here would give the operator two panels
@@ -232,26 +206,21 @@
           {{ bi('导出物料清单(Excel)', 'Export materials (Excel)') }}
         </button>
 
-        <!-- 宜搭 — the two preparation entries render only for the literal platform admin the server's
-             live gate admits (`canOpenStockPrepYidaEntries`). Opening either screen approves and sends
-             nothing; the 单行 CREATE entry inside the preview appears only once the server reported its
-             send switch ON. The disabled placeholder describes access, never the site's connection status. -->
         <template v-if="yidaEntriesVisible">
           <button
-            type="button"
-            class="sp-board__button sp-board__button--quiet"
-            data-testid="stock-prep-project-board-yida"
-            :title="bi('仅打开本地预演和准备界面；本入口不发送', 'Open local preview and preparation only; this entry does not send')"
-            @click="openYidaPreparation"
-          >
-            {{ bi('打开宜搭准备（不发送）', 'Open Yida preparation (no sending)') }}
-          </button>
-          <button
-            type="button"
-            class="sp-board__button sp-board__button--quiet"
-            data-testid="stock-prep-project-board-yida-preview-toggle"
-            @click="toggleYidaPreview"
-          >宜搭表单配置（不发送）</button>
+            type="button" class="sp-board__button sp-board__button--quiet"
+            data-testid="stock-prep-project-board-yida" :disabled="openingYida || busy"
+            :title="bi('在本项目备料表管理连接、配置字段和预览推送', 'Manage connections and preview pushes in the project sheet')"
+            @click="openYidaSettings"
+          >{{ openingYida ? bi('正在打开…', 'Opening…') : bi('宜搭推送与配置', 'Yida push and settings') }}</button>
+          <details class="sp-board__integration-tools" @toggle="closeCollapsedSetup">
+            <summary>{{ bi('接入工具', 'Setup tools') }}</summary>
+            <button
+              type="button" class="sp-board__button sp-board__button--quiet"
+              data-testid="stock-prep-project-board-yida-preview-toggle"
+              :aria-expanded="yidaPreviewOpen" @click="toggleYidaPreview"
+            >{{ bi('宜搭首次接入与维护', 'Yida first-time setup and maintenance') }}</button>
+          </details>
         </template>
         <button
           v-else
@@ -265,6 +234,9 @@
         </button>
       </div>
 
+      <p v-if="yidaEntryError && yidaEntriesVisible" role="alert" data-testid="stock-prep-project-yida-error">
+        {{ bi('无法打开本项目的宜搭配置。请核对项目表是否有效，以及是否有读取和导出权限。', 'Check that this project has an active sheet and you can read and export it.') }}
+      </p>
       <StockPreparationYidaPreviewPanel v-if="yidaPreviewOpen && yidaEntriesVisible" />
 
       <p v-if="handoffNotice" class="sp-board__notice" data-testid="stock-prep-project-board-handoff-notice" role="status">
@@ -941,7 +913,7 @@ import StockPreparationProjectBatches from './StockPreparationProjectBatches.vue
 // project's rows — because a transient per-project filter turned out to need changes across the
 // multitable view model and ACL layers, and promising a filter we did not build would be worse than
 // the honest sentence.
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -1079,7 +1051,7 @@ const emit = defineEmits<{
    * The shell owns routing; this view composes no route. `null` means "no handle — open the plain
    * multitable workbench", which is what the legacy tab's own button does. It is never "do nothing".
    */
-  (e: 'open-multitable', target: { sheetId: string; viewId: string } | null): void
+  (e: 'open-multitable', target: { sheetId: string; viewId: string; yidaSettings?: true } | null): void
   /** Mirrors the opened project into the shell's `?projectNo=` query. */
   (e: 'select-project-no', projectNo: string): void
   (e: 'batch-history-opened'): void
@@ -1091,8 +1063,6 @@ const emit = defineEmits<{
    */
   (e: 'refresh-changed', stanza: StockPrepRefreshStanza | null): void
 }>()
-
-const MetaMaterialChangeRules = defineAsyncComponent(() => import('../../../multitable/components/MetaMaterialChangeRules.vue'))
 
 const { locale } = useLocale()
 const auth = useAuth()
@@ -1169,9 +1139,18 @@ const directoryLoaded = ref(false)
  */
 const openedProjectNo = ref<string>((props.projectNo ?? '').trim())
 const yidaPreviewOpen = ref(false)
+const openingYida = ref(false)
+const yidaEntryError = ref(false)
+let yidaAttempt = 0
+function resetYidaEntry() {
+  yidaAttempt++
+  openingYida.value = false
+  yidaEntryError.value = false
+  yidaPreviewOpen.value = false
+}
 
 watch([openedProjectNo, () => props.projectNo, () => props.scope.tenantId, () => props.scope.workspaceId], () => {
-  yidaPreviewOpen.value = false
+  resetYidaEntry()
 }, { flush: 'sync' })
 
 function boardSessionSignature(): string {
@@ -1197,7 +1176,7 @@ function checkBoardSession(): boolean {
   const current = boardSessionSignature()
   if (current === boardSession) return current === 'invalid'
   boardSession = current
-  yidaPreviewOpen.value = false
+  resetYidaEntry()
   yidaEntriesVisible.value = canOpenStockPrepYidaEntries(auth.getAccessSnapshot())
   invalidateStockPreparationOperatorHomeDirectory(props.scope)
   resetHomeContext()
@@ -1211,9 +1190,35 @@ function toggleYidaPreview(): void {
   yidaPreviewOpen.value = !yidaPreviewOpen.value
 }
 
-function openYidaPreparation(): void {
-  if (checkBoardSession() || !yidaEntriesVisible.value) return
-  yidaPreviewOpen.value = true
+function closeCollapsedSetup(event: Event) {
+  if (!(event.target as HTMLDetailsElement).open) yidaPreviewOpen.value = false
+}
+
+async function openYidaSettings() {
+  if (checkBoardSession() || !yidaEntriesVisible.value || openingYida.value || busy.value) return
+  const project = openedProjectNo.value
+  const generation = homeGeneration.value
+  const providedApi = props.projectTargetApi
+  const target = projectBatchesSheetId.value
+  const attempt = ++yidaAttempt
+  const current = () => attempt === yidaAttempt && !checkBoardSession() && generation === homeGeneration.value
+    && providedApi === props.projectTargetApi && project === openedProjectNo.value && project === board.value?.projectNo
+    && (!target || target === projectBatchesSheetId.value) && canOpenStockPrepYidaEntries(auth.getAccessSnapshot())
+  openingYida.value = true
+  yidaEntryError.value = false
+  try {
+    const verified = await projectTargetClient().readVerifiedYidaSheet?.(project, target, current)
+    if (!current()) return
+    if (!verified || (projectBatchesSheetId.value && verified.sheetId !== projectBatchesSheetId.value)) {
+      yidaEntryError.value = true
+      return
+    }
+    emit('open-multitable', { sheetId: verified.sheetId, viewId: verified.viewId, yidaSettings: true })
+  } catch {
+    if (current()) yidaEntryError.value = true
+  } finally {
+    if (attempt === yidaAttempt) openingYida.value = false
+  }
 }
 
 const stopBoardSessionSwitch = onAuthSessionSwitch(checkBoardSession)
@@ -2592,28 +2597,6 @@ const blockLegacyFillTarget = computed(() =>
   || (boardBeforeTargetRecheck.value !== null && boardBeforeTargetRecheck.value === board.value))
 const projectTargetFillTarget = computed(() => projectTargetHomeGeneration.value === homeGeneration.value
   && targetRecheck.value !== 'checking' ? stockPrepProjectTargetFillTarget(projectTarget.value) : null)
-// The target read belongs to this board generation. The editor rechecks the project and registration on open.
-const rulesSheetId = computed(() => {
-  const target = projectTarget.value
-  if (!canOpenRefreshQueue.value || !openedProjectNo.value || projectTargetHomeGeneration.value !== homeGeneration.value
-    || (board.value?.projectNo !== openedProjectNo.value && !syncReport.value?.imported)
-    || (targetRecheck.value !== 'idle' && targetRecheck.value !== 'active')
-    || target?.status !== 'active' || !isStockPreparationDispatchLocatorHandle(target.sheetId)) return null
-  return target.sheetId
-})
-const rulesExpanded = ref(false)
-const rulesVisited = ref(false)
-watch([openedProjectNo, homeGeneration, rulesSheetId, targetRecheckRevision], () => {
-  rulesExpanded.value = false
-  rulesVisited.value = false
-}, { flush: 'sync' })
-function toggleProjectRules(): void {
-  if (checkBoardSession() || !rulesSheetId.value || !canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())) return
-  rulesExpanded.value = !rulesExpanded.value
-  // Keep this table's draft while collapsed. A different project, session or registration starts closed.
-  if (rulesExpanded.value) rulesVisited.value = true
-}
-
 const registeredTodoTarget = computed(() => {
   const state = projectTarget.value
   const projectNo = openedProjectNo.value
@@ -3265,19 +3248,6 @@ onMounted(async () => {
   color: var(--sp-accent, var(--ms-color-primary));
 }
 
-.sp-board__rules {
-  padding: 12px 16px; border: 1px solid var(--ms-border-light, #e3e9f1); border-radius: 8px;
-  background: var(--ms-bg-card, #fff); color: var(--ms-text-1, #19283d); min-width: 0;
-}
-.sp-board__rules-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }
-.sp-board__rules-head p { margin: 2px 0 0; font-size: 13px; line-height: 1.55; color: var(--ms-text-2, #596b82); }
-.sp-board__rules-toggle {
-  padding: 5px 12px; border: 1px solid var(--ms-border-light, #e3e9f1); border-radius: 6px;
-  color: var(--sp-accent, #245dce); background: var(--ms-bg-card, #fff); font: inherit; font-weight: 550; cursor: pointer;
-}
-.sp-board__rules-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-.sp-board__rules :deep(.mt-material-rules) { margin-top: 14px; }
-
 .sp-board__next-step {
   display: flex;
   flex-wrap: wrap;
@@ -3576,4 +3546,6 @@ onMounted(async () => {
   .sp-board__next-step-button { max-width: 100%; }
   .sp-board__posture { margin-left: 0; }
 }
+.sp-board__integration-tools summary { color: var(--ms-text-2); font-size: .875rem; cursor: pointer; }
+.sp-board__integration-tools[open] summary { margin-bottom: 6px; }
 </style>

@@ -322,22 +322,22 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // disclosure button moved OUT of `[data-testid="stock-prep-tabs"]` so it can never be read as one
     // of the tablist's own accessible children (R-05 in StockPreparationRail.spec.ts has the full
     // reasoning) — which means the seven legacy tabs it folds moved with it, into a NAV-level sibling
-    // of the tablist rather than a descendant of it. `rail.locator(...)` would now find only the 8
+    // of the tablist rather than a descendant of it. `rail.locator(...)` would now find only the 10
     // regular items. There is exactly one rail on this page, so scoping to it bought nothing this
     // count actually needed.
     // 15 -> 16 是 备料分批拉取第一期 step 4 PR-7 的 拉取待确认(R-62 ①),【工作】的最后一项,PULL 档 —— 平台管理员经梯子满足。
     // 16 -> 13:旧「仪表盘」/「备料行」/「异常队列」 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
-    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(13)
-    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'install', 'ops', 'help']) {
+    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(14)
+    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(page.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveAttribute('role', 'tab')
     }
-    // ...and the tablist witness element itself now owns ONLY the 8 non-folded items directly — the
+    // ...and the tablist witness element itself now owns ONLY the 10 non-folded items directly — the
     // seven legacy ones are outside it until 深度工具 is opened. `aria-owns` is what keeps that
     // ARIA-correct rather than merely convenient, and it is asserted (both states) by
     // StockPreparationRail.spec.ts's 「aria-controls / aria-expanded ... and aria-owns follows the
     // fold」 case.
-    // PR-7: 8 -> 9 (拉取待确认).
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
+    // 物料变更规则与拉取待确认同属 PULL 权限，常驻项增至 10。
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(10)
 
     // ---- 这条只有真浏览器能答:`hidden` 的全部效力来自 UA 的 `[hidden]{display:none}`,而面板自己
     //      的 `.sp-rail__advanced-panel{display:flex}` 是作者来源、还带 scope 属性,两项都赢它。仓库里
@@ -808,7 +808,7 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)
     }
     // 反面:部署与接入整组、深度工具整组都不属于这一层。
-    for (const hidden of ['getting-started', 'install', 'ops']) {
+    for (const hidden of ['getting-started', 'material-rules', 'install', 'ops']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${hidden}"]`)).toHaveCount(0)
     }
     await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)
@@ -848,9 +848,9 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'ops')
 
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
-    // PR-7: 8 -> 9 —— `stock-prep:admin` 经梯子满足 PULL,所以 拉取待确认 随码而来。
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
-    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'install', 'ops', 'help']) {
+    // 常驻项含物料变更规则 —— `stock-prep:admin` 经梯子满足 PULL,所以 拉取待确认 随码而来。
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(10)
+    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)
     }
     await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)

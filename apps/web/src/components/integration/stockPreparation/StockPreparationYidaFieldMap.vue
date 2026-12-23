@@ -53,12 +53,10 @@ v-if="!row.yidaRequired" type="button" class="ym__remove" :disabled="disabled"
             :aria-label="'移除与' + label(row) + '的对应'" :data-testid="'sp-target-remove-' + row.target" @click="remove(row)">×</button>
         </div>
         <p v-if="!row.fieldId && !choices(row).length" class="ym__warning">没有可用的{{ row.control === 'number' ? '数字' : '文本' }}列，请核对推送范围和列类型。</p>
-        <label v-if="row.fieldId && (row.control === 'select' || row.control === 'radio')" class="ym__options">
-          宜搭选项
-          <textarea
-v-model="row.optionsText" rows="2" :aria-label="label(row) + ' 可选值'"
-            placeholder="按宜搭表单中的文字填写，每行一个选项" :disabled="disabled" />
-        </label>
+        <StockPreparationYidaOptions
+          v-if="row.fieldId && isYidaChoice(row.control)"
+          :row="row" :disabled="disabled" :source-label="sourceLabel(row)" @change="Object.assign(row, $event)"
+        />
         <label v-if="primary && row.fieldId && (advanced || !row.source || conflicting(row))" class="ym__options">
           这一列表示
           <select
@@ -113,7 +111,8 @@ type="button" class="ym__preview" data-testid="sp-target-preview-example"
 import { computed, nextTick, ref, watch } from 'vue'
 import type { MetaField } from '../../../multitable/types'
 import { STOCK_PREP_YIDA_SOURCE_FIELDS } from '../../../services/integration/yidaSetupMapping'
-import { autoMatchYidaRows, inferYidaSource, sourceColumnType, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
+import StockPreparationYidaOptions from './StockPreparationYidaOptions.vue'
+import { autoMatchYidaRows, inferYidaSource, isYidaChoice, sourceColumnType, yidaChoiceIssue, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
 
 const props = defineProps<{
   fields: readonly MetaField[]
@@ -124,7 +123,7 @@ const props = defineProps<{
   unsupported: number
 }>()
 const rows = defineModel<YidaSheetMapping[]>({ required: true })
-const controls = { text: '文本', number: '数字', select: '下拉单选', radio: '单选' }
+const controls = { text: '文本', number: '数字', select: '下拉单选', radio: '单选', multiSelect: '下拉多选', checkbox: '多选' }
 const advanced = ref(false)
 const preview = ref(false)
 const adding = ref(false)
@@ -165,6 +164,9 @@ function fieldLabel(field: MetaField) {
   return props.fields.some(item => item.id !== field.id && item.name === field.name)
     ? field.name + ' · ' + field.id : field.name
 }
+function sourceLabel(row: YidaSheetMapping) {
+  return props.fields.find(field => field.id === row.fieldId)?.name || '来源列'
+}
 function numeric(row: YidaSheetMapping) { return row.control === 'number' }
 const textFields = computed(() => props.fields.filter(field => sourceColumnType(field) === 'string'))
 const numberFields = computed(() => props.fields.filter(field => sourceColumnType(field) === 'number'))
@@ -180,6 +182,7 @@ function conflicting(row: YidaSheetMapping) {
     || mapped.value.some(other => other !== row && other.source === row.source)
 }
 function setColumn(row: YidaSheetMapping, id: string) {
+  if (row.fieldId !== id) delete row.selection
   row.fieldId = id
   if (props.primary) row.source = inferYidaSource(row, props.fields)
   message.value = ''
@@ -224,7 +227,12 @@ const samples: Record<string, string> = {
 }
 function example(row: YidaSheetMapping) {
   if (!row.fieldId || !available(row)) return '—'
-  if (row.control === 'select' || row.control === 'radio') return row.optionsText.split(/\r?\n/).map(v => v.trim()).find(Boolean) ?? '待填选项'
+  if (isYidaChoice(row.control)) {
+    if (yidaChoiceIssue(row)) return '待核对选项'
+    if (row.selection?.mode === 'fixed') return row.selection.values.join('、')
+    if (row.selection?.mode === 'map') return '已配置 ' + row.selection.entries.length + ' 条对应'
+    return '按' + sourceLabel(row) + '原值匹配'
+  }
   const key = props.primary ? row.source : inferYidaSource(row, props.fields)
   return samples[key] ?? (numeric(row) ? '5' : '示例文本')
 }
@@ -257,7 +265,7 @@ function example(row: YidaSheetMapping) {
 .ym__mobile { display: none; }
 .ym__empty { padding: 16px; background: var(--ms-bg-page); text-align: center; }
 .ym__options { margin-top: 6px; font-size: 13px; }
-.ym__options textarea { min-width: 0; flex: 1; border: 1px solid var(--ms-border-light); color: inherit; background: inherit; padding: 6px 8px; border-radius: 6px; font: inherit; }
+.ym__example, .ym__preview-panel dd { overflow-wrap: anywhere; min-width: 0; }
 .ym__preview { justify-self: start; }
 .ym__preview-panel { border: 1px solid var(--ms-border-light); background: var(--ms-bg-page); border-radius: 8px; padding: 12px 14px; }
 .ym__preview-panel p, .ym dt { color: var(--ms-text-2); font-size: 13px; }

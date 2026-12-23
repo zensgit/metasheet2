@@ -2947,6 +2947,9 @@ describe('Material change dispositions within the governed plan', () => {
     it('keeps earlier batch priorities and manual instructions when the editable order plan changes', async () => {
       const state = fieldPlan([material(1, { sourceVersion: revision }), material(2, { totalQuantity: richFields.totalQuantity })])
       state.receiptRules = { version: 2, active: { preset: 'spare', name: '备件留档', overrides: {}, manual: { purchase_reply: 'reconfirm' } } }
+      state.rulesResponse = (method, body) => orderRules({
+        may: { set: true }, ...(method === 'POST' ? { written: true, version: 4, rules: body?.rules } : {}),
+      })
       const root = await mountView(state)
       const receipt = q(root, 'stock-prep-receipt-rules')!
       expect(receipt.textContent).toContain('备件留档')
@@ -2956,12 +2959,21 @@ describe('Material change dispositions within the governed plan', () => {
       await click(control(root, 'stock-prep-material-filter-log'))
       expect(table(root).tBodies[0].rows).toHaveLength(1)
       await click(control(root, 'stock-prep-material-filter-all'))
-      await press(root, '更多')
+      const settings = root.querySelector<HTMLDetailsElement>('details.sp-plan__order-rules')!
+      expect(settings.open).toBe(false)
+      settings.querySelector('summary')!.click()
+      expect(settings.open).toBe(true)
       await press(root, '非标设备')
-      await press(root, '采用此方案')
+      expect(state.requests.every(request => request.method === 'GET')).toBe(true)
+      await press(settings, '保存')
+      expect(settings.textContent).toContain('订单方案 v4')
       expect(q(table(root), 'stock-prep-material-suggestion')?.textContent).toContain('仅记录')
       expect(q(root, 'stock-prep-receipt-rules')?.textContent).toContain('备件留档')
-      expect(state.requests.every(request => request.method === 'GET')).toBe(true)
+      expect(state.requests.filter(request => request.method === 'POST')).toEqual([
+        expect.objectContaining({ body: expect.objectContaining({ expectedVersion: 3, rules: expect.objectContaining({
+          active: expect.objectContaining({ preset: 'custom' }),
+        }) }) }),
+      ])
     })
 
     it.each([null, { version: 4, active: { preset: 'std', name: '标准设备', overrides: {} } },

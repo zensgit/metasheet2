@@ -18,6 +18,7 @@
           <span v-if="entry">{{ label('项目', 'Project') }} {{ entry.binding.projectNo }}</span>
         </div>
         <button v-if="!inline" type="button" :disabled="saving" @click="close">{{ label('关闭', 'Close') }}</button>
+        <slot v-else name="actions" :saving="saving" />
       </header>
       <p v-if="loading" role="status">{{ label('正在核对本表的项目登记…', 'Checking the project registration…') }}</p>
       <StockPreparationOrderDisposition
@@ -115,7 +116,7 @@ async function resolve() {
     const { projectNo, targetId, sheetId, version, status } = initial
     const binding = { projectNo, targetId, sheetId, version, status }
     let firstRead = true
-    async function checkRegistration() {
+    const checkRegistration = async () => {
       try {
         const state = await readRegisteredOrder()
         if (!sameOrder(state, binding)) throw new Error('Sheet registration changed')
@@ -167,9 +168,12 @@ async function open() {
     else panel.value.setAttribute('open', '')
   }
 }
+function confirmRuleLeave(): boolean {
+  return !saving.value && (!drafts.dirty.value || window.confirm(label('放弃未保存的规则修改？', 'Discard unsaved rule changes?')))
+}
+defineExpose({ confirmRuleLeave })
 function close() {
-  if (props.inline || saving.value) return
-  if (drafts.dirty.value && !window.confirm(label('放弃未保存的规则修改？', 'Discard unsaved rule changes?'))) return
+  if (props.inline || !confirmRuleLeave()) return
   opened.value = false
   openedBinding = undefined
   reset()

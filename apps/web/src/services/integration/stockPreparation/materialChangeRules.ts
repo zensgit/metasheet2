@@ -1,12 +1,13 @@
 import type { IntegrationScope } from '../workbench'
 import { samePreferences } from './materialRuleOptions'
 import { parseStockPreparationConfirmResponse } from './confirmApi'
-import { defaultPlan, dispositionChangeTypes, parsePlan, presetIds, type DispositionPlan } from './materialDisposition'
+import { defaultPlan, dispositionChangeTypes, parsePlan, presetIds, type DispositionPlan, type PresetId } from './materialDisposition'
 import { postPrivateDecision, readPrivatePage } from './privateRead'
 
 export interface MaterialChangeRules {
   active: DispositionPlan
   saved: DispositionPlan[]
+  builtinOverrides?: Partial<Record<PresetId, DispositionPlan>>
 }
 
 export interface MaterialRulesState {
@@ -50,15 +51,37 @@ function invalid(): never {
   throw new Error('Invalid material change rules')
 }
 
+const englishPresetNames: Record<PresetId, string> = {
+  std: 'standard equipment', custom: 'custom equipment', spare: 'after-sales spares',
+}
+const reservedNames = new Map<string, PresetId>()
+for (const id of presetIds) {
+  reservedNames.set(defaultPlan(id).name.toLowerCase(), id)
+  reservedNames.set(englishPresetNames[id], id)
+}
+
 // The entire document is a single revision. Dropping an invalid copy would silently delete it
 // on the next save. Keep the same vocabulary and name restrictions as the server.
 export function parseMaterialChangeRules(input: unknown): MaterialChangeRules {
-  if (!record(input) || Object.keys(input).length !== 2 || !Array.isArray(input.saved) || input.saved.length > 20) return invalid()
+  if (!record(input) || !Object.prototype.hasOwnProperty.call(input, 'active') || !Object.prototype.hasOwnProperty.call(input, 'saved')
+    || Object.keys(input).some(key => !['active', 'saved', 'builtinOverrides'].includes(key))
+    || !Array.isArray(input.saved) || input.saved.length > 20) return invalid()
   const active = parsePlan(input.active)
   if (!active) return invalid()
-  const names = new Set([
-    ...presetIds.map(id => defaultPlan(id).name), 'standard equipment', 'custom equipment', 'after-sales spares',
-  ])
+  const names = new Set(reservedNames.keys())
+  const builtinOverrides: Partial<Record<PresetId, DispositionPlan>> = {}
+  if (Object.prototype.hasOwnProperty.call(input, 'builtinOverrides')) {
+    const slots = input.builtinOverrides
+    if (!record(slots) || ![Object.prototype, null].includes(Object.getPrototypeOf(slots))) return invalid()
+    for (const [id, entry] of Object.entries(slots)) {
+      const plan = parsePlan(entry)
+      if (!plan || plan.preset !== id) return invalid()
+      const name = plan.name.toLowerCase()
+      if (names.has(name) && reservedNames.get(name) !== id) return invalid()
+      names.add(name)
+      builtinOverrides[plan.preset] = plan
+    }
+  }
   const saved: DispositionPlan[] = []
   for (const entry of input.saved) {
     const plan = parsePlan(entry)
@@ -66,7 +89,7 @@ export function parseMaterialChangeRules(input: unknown): MaterialChangeRules {
     names.add(plan.name.toLowerCase())
     saved.push(plan)
   }
-  return { active, saved }
+  return Object.keys(builtinOverrides).length ? { active, saved, builtinOverrides } : { active, saved }
 }
 
 function state(data: unknown, projectNo: string): MaterialRulesState {
@@ -90,6 +113,11 @@ function samePlan(a: DispositionPlan, b: DispositionPlan) {
 export function sameRules(a: MaterialChangeRules, b: MaterialChangeRules) {
   return samePlan(a.active, b.active) && a.saved.length === b.saved.length
     && a.saved.every((plan, index) => samePlan(plan, b.saved[index]))
+    && presetIds.every(id => {
+      const left = a.builtinOverrides?.[id]
+      const right = b.builtinOverrides?.[id]
+      return left && right ? samePlan(left, right) : left === right
+    })
 }
 
 // This is a bounded list of earlier settings, never evidence of a decision on a batch.

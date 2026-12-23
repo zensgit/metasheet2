@@ -261,6 +261,99 @@ afterEach(() => {
 // PT-CLIENT
 // ---------------------------------------------------------------------------
 
+describe('opening the registered project preparation table from the project list', () => {
+  const target = { ...targetState({ rowCount: 0, activeRowCount: 0, todoViewId: null }), projectNo: PROJECT }
+  const fill = { id: FILL_VIEW, sheetId: SHEET, type: 'grid', config: { stockPreparation: { fillView: { logicalId: 'prep-fill' } } } }
+  const context = { sheet: { id: SHEET }, capabilities: { canRead: true }, views: [fill], viewPermissions: { [FILL_VIEW]: { canAccess: true } } }
+  const read = (binding: string | null, current = () => true) =>
+    createStockPreparationProjectTargetApi(SCOPE).readVerifiedSheet!(PROJECT, binding, current)
+
+  it('requires both an active registration and export permission for a project Yida entry', async () => {
+    const enter = createStockPreparationProjectTargetApi(SCOPE).readVerifiedYidaSheet!
+    h.apiFetch.mockResolvedValueOnce(ok({ ...target, status: 'archived' }))
+    expect(await enter(PROJECT, SHEET, () => true)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+    for (const canExport of [false, true]) {
+      h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok({ ...context, capabilities: { canRead: true, canExport } }))
+      expect(await enter(PROJECT, SHEET, () => true)).toEqual(canExport ? { sheetId: SHEET, viewId: FILL_VIEW } : null)
+    }
+  })
+
+  it.each([['active', SHEET], ['archived', SHEET], ['active', null]] as const)(
+    'opens the exact accessible %s grid with binding %s, zero rows and no to-do view', async (status, binding) => {
+      h.apiFetch.mockResolvedValueOnce(ok({ ...target, status })).mockResolvedValueOnce(ok(context))
+      expect(await read(binding)).toEqual({ sheetId: SHEET, viewId: FILL_VIEW })
+      expect(h.apiFetch.mock.calls.map(([path, init]) => [path, init.method ?? 'GET', init.cache, init.body])).toEqual([
+        [`/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`, 'GET', 'no-store', undefined],
+        [`/api/multitable/context?sheetId=${SHEET}&viewId=${FILL_VIEW}`, 'GET', 'no-store', undefined],
+      ])
+    },
+  )
+
+  it.each([
+    { projectNo: 'OTHER' }, { status: 'absent' }, { sheetId: 'other' }, { sheetId: null },
+    { viewId: null }, { viewId: '..' }, { viewId: SHEET }, { todoViewId: FILL_VIEW },
+  ])('stops before the context request for a mismatched registry entry %j', async patch => {
+    h.apiFetch.mockResolvedValueOnce(ok({ ...target, ...patch }))
+    expect(await read(SHEET)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { sheet: { id: 'other' } }, { capabilities: { canRead: false } }, { viewPermissions: {} },
+    { viewPermissions: { [FILL_VIEW]: { canAccess: 'true' } } }, { views: [] }, { views: [fill, fill] },
+    { views: [{ ...fill, sheetId: 'other' }] }, { views: [{ ...fill, type: 'form' }] },
+    { views: [{ ...fill, config: {} }] },
+    { views: [{ ...fill, config: { stockPreparation: { todoView: { logicalId: 'prep-todo' } } } }] },
+  ])('does not navigate using an unreadable or substituted grid %j', async patch => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok({ ...context, ...patch }))
+    expect(await read(null)).toBeNull()
+  })
+
+  it.each([1, 2])('abandons the result when the user switches projects during private read %i', async step => {
+    let current = true
+    let started!: () => void
+    let finished!: () => void
+    const reading = new Promise<void>(resolve => { started = resolve })
+    const pending = new Promise<void>(resolve => { finished = resolve })
+    if (step === 2) h.apiFetch.mockResolvedValueOnce(ok(target))
+    h.apiFetch.mockImplementationOnce(async () => {
+      started()
+      await pending
+      return ok(step === 1 ? target : context)
+    })
+    const opened = read(null, () => current)
+    await reading
+    current = false
+    finished()
+    expect(await opened).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(step)
+  })
+
+  it('drops an in-flight fill view after the operator switches accounts', async () => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockImplementationOnce(async () => {
+      notifyAuthPrincipalChange()
+      return ok(context)
+    })
+    expect(await read(SHEET)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses invalid locators before reading and handles missing, denied or unavailable targets', async () => {
+    const api = createStockPreparationProjectTargetApi(SCOPE)
+    expect(await api.readVerifiedSheet!('..', null, () => true)).toBeNull()
+    expect(await read('')).toBeNull()
+    expect(await read(null, () => false)).toBeNull()
+    expect(h.apiFetch).not.toHaveBeenCalled()
+    h.apiFetch.mockResolvedValueOnce(refused(404, 'NOT_FOUND')).mockResolvedValueOnce(ok(target))
+      .mockResolvedValueOnce(refused(403, 'FORBIDDEN')).mockRejectedValueOnce(new Error('offline'))
+    expect(await read(null)).toBeNull()
+    expect(await read(SHEET)).toBeNull()
+    expect(await read(null)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(4)
+  })
+})
+
 describe('PT-TODO — verify the registered project’s pending view for an operator', () => {
   const target = { ...targetState({ may: { create: false, archive: false, restore: false } }), projectNo: PROJECT }
   const todo = { id: TODO_VIEW, sheetId: SHEET, type: 'grid', config: { stockPreparation: { todoView: { logicalId: 'prep-todo' } } } }

@@ -337,10 +337,11 @@
     >
       <template #view-actions>
         <StockPreparationYidaTargets
-          v-if="workbench.activeSheetId.value && !showDashboardView && !recordViewDenied && canOpenYidaTargets"
+          v-if="showYidaTargets"
           class="meta-toolbar__view-action"
           :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
           :sheet-id="workbench.activeSheetId.value" :fields="visiblePageFields" :views="visibleWorkbenchViews"
+          :open-settings-on-entry="yidaSettingsRequested" @settings-entry="consumeYidaSettingsEntry"
           :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels"
         />
       </template>
@@ -2492,6 +2493,22 @@ const handoffLinkNotice = computed(() => {
   }
   return ''
 })
+// A project link is valid only for that exact sheet and grid. The existing
+// toolbar capability check and the owner's initialization check still apply.
+const yidaSettingsRequested = computed(() => {
+  const route = router?.currentRoute?.value
+  return route?.query?.stockPrepYida === 'settings'
+    && !!props.sheetId && !!props.viewId && route.params?.sheetId === props.sheetId && route.params?.viewId === props.viewId
+    && workbench.activeSheetId.value === props.sheetId && workbench.activeViewId.value === props.viewId
+})
+function consumeYidaSettingsEntry(opened: boolean) {
+  if (!yidaSettingsRequested.value) return
+  const { path, query, hash } = router.currentRoute.value
+  void router.replace({ path, query: { ...query, stockPrepYida: undefined }, hash })
+  if (!opened) showError(isZh.value
+    ? '暂时无法打开宜搭推送与配置，请在项目的「接入工具」核对首次接入和权限。'
+    : 'Yida settings unavailable. Check first-time setup and permissions in the project setup tools.')
+}
 const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && caps.canExport.value
   && workbench.capabilities.value?.canRead === true && workbench.capabilities.value.canExport === true
   && !gridExportClosed.value && !capabilitiesStale.value
@@ -2501,6 +2518,13 @@ const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && cap
 const recordViewDenied = computed(() =>
   viewLoadError.value?.kind === 'denied' && !showDashboardView.value && activeViewType.value !== 'form',
 )
+const showYidaTargets = computed(() => !!workbench.activeSheetId.value && !showDashboardView.value
+  && !recordViewDenied.value && canOpenYidaTargets.value)
+// A denied toolbar never mounts the dialog, so it cannot acknowledge the route itself.
+watch(() => yidaSettingsRequested.value && workbenchReady.value && !workbench.loading.value
+  && !grid.loading.value && !capabilitiesStale.value && !showYidaTargets.value, denied => {
+  if (denied) consumeYidaSettingsEntry(false)
+}, { flush: 'post' })
 const canConfigureWorkflowLinks = computed(() => workbench.activeSheetId.value && !capabilitiesStale.value
   && !showDashboardView.value && !assistantFollowUpActive.value && !recordViewDenied.value && caps.canManageAutomation.value)
 let inspectorDenialGeneration = 0

@@ -1,6 +1,6 @@
-import { validateYidaStaticConfig, type YidaProtocolCatalogEntry, type YidaProtocolConfig } from '../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
+import { validateYidaStaticConfig, type YidaSelection, type YidaProtocolCatalogEntry, type YidaProtocolConfig } from '../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { buildYidaSetupConfig, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField, yidaControlOf,
-  type YidaSetupMappingRow } from './yidaSetupMapping'
+  type YidaSetupControl, type YidaSetupMappingRow } from './yidaSetupMapping'
 import type { YidaFormFieldDefinition } from './yidaInitialization'
 import type { MetaField } from '../../multitable/types'
 
@@ -26,6 +26,40 @@ export interface YidaSheetMapping extends YidaSetupMappingRow {
   label: string
   fieldId: string
   requiredByForm: boolean
+  selection?: YidaSelection
+}
+
+export function isYidaChoice(control: YidaSetupControl): control is Exclude<YidaSetupControl, 'number' | 'text'> {
+  return control === 'select' || control === 'radio' || control === 'multiSelect' || control === 'checkbox'
+}
+export function yidaTargetOptions(text: string): string[] {
+  return text.split(/\r?\n/u).map(value => value.trim()).filter(Boolean)
+}
+export function yidaChoiceIssue(row: YidaSheetMapping): string {
+  const options = yidaTargetOptions(row.optionsText)
+  const valid = (value: string) => !!value && value.length <= 128 && value.trim() === value && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)
+  if (!options.length) return '请填写宜搭中已有的选项值，每行一个。'
+  if (options.length > 64 || options.some(value => !valid(value))) return '最多填写 64 个选项，每项限 128 个字符，不能含控制字符。'
+  if (new Set(options).size !== options.length) return '宜搭选项不能重复。'
+  const selection = row.selection
+  if (!selection) return ''
+  const multiple = row.control === 'multiSelect' || row.control === 'checkbox'
+  const check = (values: string[]) => {
+    if (!values.length || (!multiple && values.length !== 1)) return multiple ? '请至少选择一个宜搭选项。' : '请选择一个宜搭选项。'
+    return new Set(values).size === values.length && values.every(value => options.includes(value))
+      ? '' : '已选值重复或已从选项中移除，请重新选择。'
+  }
+  if (selection.mode === 'fixed') return check(selection.values)
+  if (!selection.entries.length || selection.entries.length > 64) return '请填写 1 至 64 条对应关系。'
+  const used = new Set<string>()
+  for (const { from, values } of selection.entries) {
+    if (!valid(from)) return '请填写备料表中的值，限 128 个字符，首尾不能带空格。'
+    if (used.has(from)) return '一个备料值只能对应一条规则。'
+    used.add(from)
+    const issue = check(values)
+    if (issue) return issue
+  }
+  return ''
 }
 export interface YidaTargetMapping {
   config: YidaTargetConfig
@@ -145,6 +179,8 @@ export function targetMappingRows(catalog: YidaTargetCatalog, fields: readonly M
     const fieldId = previous?.columns.find(col => col.source === saved?.source)?.fieldId ?? ''
     return { source, target, control, label: field.label || target, fieldId,
       optionsText: prior?.options?.join('\n') ?? '', requiredByForm: field.required === true,
+      ...(prior && 'selection' in prior && prior.selection
+        ? { selection: JSON.parse(JSON.stringify(prior.selection)) as YidaSelection } : {}),
       yidaRequired: field.required === true || prior?.required === true }
   })
   if (!previous) autoMatchYidaRows(rows, fields, primary)
@@ -166,11 +202,12 @@ export function buildTargetMapping(catalog: YidaTargetCatalog, rows: readonly Yi
   for (const row of rows) {
     if (!row.fieldId && row.yidaRequired) throw new Error(`请为必填项「${row.label}」选择来源列。`)
     const common = { id: row.target, required: row.yidaRequired }
-    if (row.control === 'select' || row.control === 'radio') {
-      const options = row.optionsText.split(/\r?\n/u).map(v => v.trim()).filter(Boolean)
-      if (!options.length && !row.fieldId) continue
-      if (!options.length || new Set(options).size !== options.length) throw new Error(`请逐行核对「${row.label}」的选项，不能重复或为空。`)
-      fieldCatalog.push({ ...common, control: row.control, options })
+    if (isYidaChoice(row.control)) {
+      if (!row.fieldId) continue
+      const issue = yidaChoiceIssue(row)
+      if (issue) throw new Error('「' + row.label + '」' + issue)
+      fieldCatalog.push({ ...common, control: row.control, options: yidaTargetOptions(row.optionsText),
+        ...(row.selection ? { selection: row.selection } : {}) })
     } else fieldCatalog.push({ ...common, control: row.control })
     if (!row.fieldId) continue
     const type = row.control === 'number' ? 'number' : 'string'
@@ -200,7 +237,9 @@ export function registrationRows(config: YidaTargetConfig, commandId: string): s
   const sample: Record<string, string | number> = { idempotencyKey: commandId }
   for (const entry of config.fieldMap) {
     const target = config.fieldCatalog.find(item => item.id === entry.target)
-    sample[entry.source] = entry.type === 'number' ? 1 : target?.options?.[0] ?? 'SAMPLE'
+    const rule = target && 'selection' in target ? target.selection : undefined
+    sample[entry.source] = entry.type === 'number' ? 1
+      : rule?.mode === 'map' ? rule.entries[0].from : target?.options?.[0] ?? 'SAMPLE'
   }
   return JSON.stringify([sample])
 }

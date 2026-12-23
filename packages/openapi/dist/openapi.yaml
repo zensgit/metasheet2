@@ -17194,6 +17194,41 @@ components:
             $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
           maxItems: 20
           description: Names must be unique and must not use reserved preset names.
+        builtinOverrides:
+          type: object
+          additionalProperties: false
+          description: >-
+            Order-specific replacements for individual built-in plans. An
+            omitted preset uses its default. Names must be unique across plans
+            and copies, and each reserved name belongs to its original preset.
+          properties:
+            std:
+              allOf:
+                - $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+                - type: object
+                  properties:
+                    preset:
+                      type: string
+                      enum:
+                        - std
+            custom:
+              allOf:
+                - $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+                - type: object
+                  properties:
+                    preset:
+                      type: string
+                      enum:
+                        - custom
+            spare:
+              allOf:
+                - $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+                - type: object
+                  properties:
+                    preset:
+                      type: string
+                      enum:
+                        - spare
     StockPrepMaterialChangeRulesWrite:
       type: object
       additionalProperties: false

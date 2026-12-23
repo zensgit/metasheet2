@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createYidaConnectionTestRuntime, type YidaConnectionTestRuntimeBinding } from '../../src/integration/yida-connection-test-runtime'
+import { createYidaConnectionTestRuntime, YIDA_CONNECTION_TEST_COOLDOWN_MS, YIDA_CONNECTION_TEST_SAVE_WINDOW_MS,
+  type YidaConnectionTestRuntimeBinding } from '../../src/integration/yida-connection-test-runtime'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
 import type { YidaSavedConnectionResolved } from '../../src/integration/yida-saved-connection-runtime'
@@ -44,7 +45,8 @@ function aclAnswer(text: string, params: unknown[] | undefined): Row[] {
 
 describe('connection test with a saved connection (mode saved)', () => {
   function fixture(options: { saved?: unknown; formFields?: unknown; connection?: YidaSavedConnectionResolved | null
-    seededInitialization?: boolean; resolvedError?: Error } = {}) {
+    seededInitialization?: boolean; resolvedError?: Error; initial?: Row; target?: Row | null; source?: Row
+    beforeCommit?: () => void } = {}) {
     let saved: unknown = Object.hasOwn(options, 'saved') ? options.saved : 'true'
     const queries: string[] = []
     const query: Queryable['query'] = vi.fn(async (text: string, params?: unknown[]) => {
@@ -53,12 +55,20 @@ describe('connection test with a saved connection (mode saved)', () => {
       if (text.includes('FROM integration_yida_initialization_anchor')) {
         rows = [{ slot: 1, command_id: commandId, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null }]
       } else if (text.includes('FROM integration_yida_initializations')) {
-        // A saved connection reads one more form of an already-sealed application: nothing is being sealed here.
-        rows = options.seededInitialization ? [{ slot: 1, command_id: commandId }] : []
-      } else if (text.includes('FROM integration_yida_approved_target')) rows = []
+        rows = options.seededInitialization ? [{ ...slot, command_id: commandId, ...options.initial }] : []
+      } else if (text.includes('FROM integration_yida_approved_target')) {
+        rows = options.seededInitialization && options.target !== null
+          ? [{ ...slot, evidence_version: 1, status: 'manually_confirmed', ...options.target }] : []
+      } else if (text.includes('FROM integration_yida_credential_materials')) {
+        rows = params?.[0] === slot.credential_ref ? [{ ...slot, generation: 1, status: 'current', ...options.source }] : []
+      }
       return { rows, rowCount: rows.length }
     })
-    const database: YidaInitializationDatabase = { async transaction<T>(work: (trx: Queryable) => Promise<T>) { return work({ query }) } }
+    const database: YidaInitializationDatabase = { async transaction<T>(work: (trx: Queryable) => Promise<T>) {
+      const result = await work({ query })
+      options.beforeCommit?.()
+      return result
+    } }
     const fetchCalls: Array<{ url: string; init: RequestInit | undefined }> = []
     const fetch = vi.fn(async (url: unknown, init?: RequestInit) => {
       fetchCalls.push({ url: String(url), init })
@@ -72,7 +82,7 @@ describe('connection test with a saved connection (mode saved)', () => {
         if (options.resolvedError) throw options.resolvedError
         return Object.hasOwn(options, 'connection') ? options.connection! : resolved()
       } })
-    return { runtime, queries, fetchCalls, set saved(value: unknown) { saved = value } }
+    return { runtime, queries, fetchCalls, fetch, set saved(value: unknown) { saved = value } }
   }
   async function active(options: Parameters<typeof fixture>[0] = {}) {
     const f = fixture(options)
@@ -82,6 +92,97 @@ describe('connection test with a saved connection (mode saved)', () => {
   const savedInput = (overrides: Row = {}) => ({ commandId, mode: 'saved' as const, connectionId,
     form: { appType: 'APP_SYNTHETIC01', formUuid: 'FORM-SYNTHETIC-02' }, ...overrides })
   const rejected = (promise: Promise<unknown>, code: string) => expect(promise).rejects.toMatchObject({ code: `YIDA_CONNECTION_TEST_${code}` })
+  const slot = { slot: 1, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null, credential_generation: 1,
+    target_ref: 'synthetic-target', operation_id: 'synthetic-operation', credential_ref: 'synthetic-seal' }
+  const addition = () => {
+    const { appKey, appSecret, systemToken, userId } = resolvedMaterial()
+    return { commandId, mode: 'candidate' as const, purpose: 'add-connection' as const,
+      material: { appKey, appSecret }, form: { ...savedInput().form, systemToken, userId } }
+  }
+  const proof = () => ({ commandId, operation: 'save' as const, appType: savedInput().form.appType, material: resolvedMaterial() })
+
+  it('authorizes only a new exact application connection after initialization, never a replacement or reinitialization', async () => {
+    const f = await active({ seededInitialization: true })
+    const input = addition()
+    const { purpose: _purpose, ...plain } = input
+    await rejected(f.runtime.test(actor, plain), 'CONFLICT')
+    expect(f.fetchCalls).toHaveLength(0)
+    const result = await f.runtime.test(actor, input)
+    expect(result).toMatchObject({ mode: 'candidate', outcome: 'ok', tokenRetained: false,
+      formRead: { outcome: 'ok' }, externalWriteAttempted: false, canSend: false })
+    expect(f.fetchCalls.map(call => call.url.split('?')[0])).toEqual([OAUTH, FORM_FIELDS])
+    expect(f.queries.some(sql => /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/u.test(sql))).toBe(false)
+    expect(f.runtime.hasVerifiedConnection(actor, proof())).toBe(true)
+    expect(f.runtime.hasVerifiedConnection(actor, { ...proof(), operation: 'replace' })).toBe(false)
+    expect(f.runtime.hasVerifiedConnection(actor, { ...proof(), commandId: connectionId })).toBe(false)
+    expect(f.runtime.hasVerifiedConnection({ ...actor, tenantId: 'other' }, proof())).toBe(false)
+    expect(f.runtime.hasVerifiedConnection({ ...actor, actorId: 'other' }, proof())).toBe(false)
+    expect(f.runtime.hasVerifiedConnection(actor, { ...proof(), appType: 'APP_OTHER' })).toBe(false)
+    for (const key of Object.keys(resolvedMaterial())) {
+      expect(f.runtime.hasVerifiedConnection(actor, { ...proof(), material: { ...resolvedMaterial(), [key]: 'different' } })).toBe(false)
+    }
+    const draft = { commandId, material: resolvedMaterial(), draft: { config: { target: savedInput().form,
+      fieldMap: [{ target: 'textField_proj02', type: 'string' }], fieldCatalog: [{ id: 'textField_proj02', control: 'text' }] } },
+      attestation: {} } as never
+    expect(f.runtime.hasVerifiedFormRead(actor, draft)).toBe(false)
+    expect(f.runtime.hasVerifiedFormRead(actor, draft, true)).toBe(true)
+    f.saved = 'false'
+    expect(f.runtime.hasVerifiedConnection(actor, proof())).toBe(false)
+    expect(f.runtime.hasVerifiedFormRead(actor, draft, true)).toBe(false)
+  })
+
+  it.each([
+    ['not initialized', { seededInitialization: false }, 'CONFLICT'],
+    ['missing approval', { target: null }, 'CONFLICT'],
+    ['wrong command', { initial: { command_id: connectionId } }, 'CONFLICT'],
+    ['wrong owner', { initial: { owner_id: 'other' } }, 'DENIED'],
+    ['wrong tenant', { target: { tenant_id: 'other' } }, 'DENIED'],
+    ['wrong workspace', { target: { workspace_id: 'other' } }, 'DENIED'],
+    ['different registration', { target: { target_ref: 'other' } }, 'CONFLICT'],
+    ['stale approval', { target: { evidence_version: 2 } }, 'CONFLICT'],
+    ['wrong generation', { target: { credential_generation: 2 } }, 'CONFLICT'],
+    ['inactive source', { source: { status: 'revoked' } }, 'CONFLICT'],
+    ['saved connections disabled', { saved: true }, 'DISABLED'],
+    ['form definitions disabled', { formFields: 'false' }, 'DISABLED'],
+  ] as const)('blocks add-connection before any probe for %s', async (_reason, options, code) => {
+    const f = await active({ seededInitialization: true, ...options })
+    await rejected(f.runtime.test(actor, addition()), code)
+    expect(f.fetchCalls).toHaveLength(0)
+    expect(f.runtime.hasVerifiedConnection(actor, proof())).toBe(false)
+  })
+
+  it('rejects malformed purposes, stale anchors and a saved switch turned off after authorization', async () => {
+    const f = await active({ seededInitialization: true, beforeCommit: () => { f.saved = 'false' } })
+    for (const invalid of [{ ...addition(), purpose: 'replace' }, { ...addition(), form: undefined },
+      { ...savedInput(), purpose: 'add-connection' }, { ...addition(), connectionId }]) {
+      await rejected(f.runtime.test(actor, invalid as never), 'INPUT')
+    }
+    expect(f.queries).toHaveLength(0)
+    await rejected(f.runtime.test({ ...actor, actorId: 'other' }, addition()), 'DENIED')
+    await rejected(f.runtime.test({ ...actor, tenantId: 'other' }, addition()), 'DENIED')
+    await rejected(f.runtime.test(actor, { ...addition(), commandId: connectionId }), 'CONFLICT')
+    await rejected(f.runtime.test(actor, addition()), 'DISABLED')
+    expect(f.fetchCalls).toHaveLength(0)
+  })
+
+  it('expires a new-connection proof and withdraws it before any admitted failed retest', async () => {
+    const clock = vi.spyOn(Date, 'now')
+    const now = Date.now()
+    try {
+      clock.mockReturnValue(now)
+      const f = await active({ seededInitialization: true })
+      await f.runtime.test(actor, addition())
+      expect(f.runtime.hasVerifiedConnection(actor, proof())).toBe(true)
+      clock.mockReturnValue(now + YIDA_CONNECTION_TEST_SAVE_WINDOW_MS + 1)
+      expect(f.runtime.hasVerifiedConnection(actor, proof())).toBe(false)
+      await f.runtime.test(actor, addition())
+      expect(f.runtime.hasVerifiedConnection(actor, proof())).toBe(true)
+      clock.mockReturnValue(now + YIDA_CONNECTION_TEST_SAVE_WINDOW_MS + YIDA_CONNECTION_TEST_COOLDOWN_MS + 2)
+      vi.mocked(f.fetch).mockResolvedValueOnce(new Response(null, { status: 403 }))
+      await f.runtime.test(actor, addition())
+      expect(f.runtime.hasVerifiedConnection(actor, proof())).toBe(false)
+    } finally { clock.mockRestore() }
+  })
 
   it.each([undefined, 'false', 'TRUE', true])('switch %j: mode saved is DISABLED before any transaction or fetch', async value => {
     const f = await active({ saved: value })

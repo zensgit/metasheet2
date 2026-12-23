@@ -40,7 +40,7 @@
       </section>
     </MtPopover>
     <Teleport to="body">
-      <div v-if="opened" v-show="visible" class="sp-yida-targets__overlay" @click.self="close">
+      <div v-if="opened" v-show="visible" class="sp-yida-targets__overlay" :class="{ 'sp-yida-targets__overlay--maximized': maximized }" @click.self="close">
         <section
           ref="dialog" class="sp-yida-targets__panel sp-yida-targets__controls" role="dialog" aria-modal="true" :aria-label="title"
           tabindex="-1" data-testid="sp-target-dialog" @keydown="keydown"
@@ -55,9 +55,12 @@
               v-if="panel !== 'settings'" type="button" :disabled="blocked"
               data-testid="sp-target-settings" @click="open('settings')"
             >推送与配置</button>
-            <button type="button" :disabled="blocked" data-testid="sp-target-close" @click="close">关闭</button>
+            <div class="sp-yida-targets__window-controls">
+              <button type="button" data-testid="sp-target-resize" @click="resize">{{ maximized ? '还原' : '最大化' }}</button>
+              <button type="button" :disabled="blocked" data-testid="sp-target-close" @click="close">关闭</button>
+            </div>
           </header>
-          <div class="sp-yida-targets__body">
+          <div ref="body" class="sp-yida-targets__body">
             <StockPreparationYidaTargetEditor
               v-if="editing" :state="state" :client="client" :session-client="sessionClient" :sheet-id="sheetId"
               :views="views" :fields="fields" :targets="targets" :existing="editing.target" :previous="editing.setting"
@@ -157,7 +160,9 @@ import StockPreparationYidaSourceRows from './StockPreparationYidaSourceRows.vue
 import StockPreparationYidaTargetEditor from './StockPreparationYidaTargetEditor.vue'
 import StockPreparationYidaTargetDelivery from './StockPreparationYidaTargetDelivery.vue'
 
+const emit = defineEmits<{ settingsEntry: [opened: boolean] }>()
 const props = defineProps<{
+  openSettingsOnEntry?: boolean
   sheetId: string
   fields: readonly MetaField[]
   views: readonly MetaView[]
@@ -166,6 +171,10 @@ const props = defineProps<{
   labels: Readonly<Record<string, string>>
 }>()
 const dialog = ref<HTMLElement>()
+const body = ref<HTMLElement>()
+const maximized = ref(false)
+let originalScroll = { top: 0, left: 0 }
+let expandedScroll = { top: 0, left: 0 }
 const pushButton = ref<InstanceType<typeof MtButton>>(), menu = ref<HTMLElement>()
 const delivery = ref<InstanceType<typeof StockPreparationYidaTargetDelivery>>()
 const menuOpen = ref(false)
@@ -231,14 +240,32 @@ function sessionClient() {
   initialization.assertCurrentSession()
   return initialization
 }
+// The board requests only the settings screen. Never preselect records or start a delivery.
+let entryHandled = false
+function honorSettingsEntry() {
+  if (entryHandled || !props.openSettingsOnEntry || signal.aborted || !state.value || !client.value) return
+  entryHandled = true
+  void open('settings')
+  emit('settingsEntry', true)
+}
+watch(() => props.openSettingsOnEntry, honorSettingsEntry)
 onMounted(async () => {
   try {
     initialization = createYidaInitializationClient({ onInvalidated: clear })
     const observed = await initialization.observe(signal)
-    if (signal.aborted || observed.status !== 'initialized' || !observed.multiTargetEnabled) { clear(); return }
+    if (signal.aborted) return
+    if (observed.status !== 'initialized' || !observed.multiTargetEnabled) {
+      if (props.openSettingsOnEntry) emit('settingsEntry', false)
+      clear()
+      return
+    }
     client.value = createYidaOwnerClient({ onInvalidated: clear })
     state.value = observed
-  } catch { clear() }
+    honorSettingsEntry()
+  } catch {
+    if (!signal.aborted && props.openSettingsOnEntry) emit('settingsEntry', false)
+    clear()
+  }
 })
 onBeforeUnmount(clear)
 async function toggleMenu(open: boolean) {
@@ -287,8 +314,27 @@ async function open(next: Panel) {
 function close() {
   if (blocked.value) return
   editing.value = null; visible.value = false; loaded.value = false; picked.value = []
+  maximized.value = false
   manualIds.value = null
   void nextTick(() => pushButton.value?.$el.focus())
+}
+async function resize() {
+  const element = body.value
+  if (!element) return
+  const scroll = { top: element.scrollTop, left: element.scrollLeft }
+  if (!maximized.value) {
+    originalScroll = scroll
+    maximized.value = true
+    await nextTick()
+    // A larger viewport can clamp either offset. Remember where it actually landed.
+    expandedScroll = { top: element.scrollTop, left: element.scrollLeft }
+    return
+  }
+  maximized.value = false
+  await nextTick()
+  // Keep any scrolling done while maximized. Otherwise return to the original position.
+  element.scrollTop = scroll.top === expandedScroll.top ? originalScroll.top : scroll.top
+  element.scrollLeft = scroll.left === expandedScroll.left ? originalScroll.left : scroll.left
 }
 function keydown(event: KeyboardEvent) {
   if (event.key === 'Escape') { event.stopPropagation(); close(); return }
@@ -363,6 +409,7 @@ async function toggle(setting: YidaTargetSetting) {
 .sp-yida-targets__header, .sp-yida-targets__tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .sp-yida-targets__header { padding: 14px 18px; border-bottom: 1px solid var(--ms-border-light, #d5dae1); justify-content: space-between; }
 .sp-yida-targets__header h3 { font-size: var(--ms-font-size-section-title); margin: 0 auto 0 0; }
+.sp-yida-targets__window-controls { display: flex; flex: none; gap: 6px; margin-inline-start: auto; }
 .sp-yida-targets__body { overflow: auto; overscroll-behavior: contain; padding: 16px 18px; }
 .sp-yida-targets__tools > strong:first-child, .sp-yida-targets__state { margin-right: auto; }
 .sp-yida-targets__tools label, .sp-yida-targets__state { display: inline-flex; align-items: center; gap: 6px; }
@@ -386,4 +433,7 @@ async function toggle(setting: YidaTargetSetting) {
   .sp-yida-targets__body, .sp-yida-targets__header { padding: 12px; }
   .sp-yida-targets__tools { gap: 8px; }
 }
+.sp-yida-targets__overlay--maximized { grid-template-rows: minmax(0, 1fr); padding: 0; }
+.sp-yida-targets__overlay--maximized .sp-yida-targets__panel { width: 100%; height: 100%; max-height: none; border-radius: 0; }
+.sp-yida-targets__overlay--maximized .sp-yida-targets__body { flex: 1; min-height: 0; }
 </style>

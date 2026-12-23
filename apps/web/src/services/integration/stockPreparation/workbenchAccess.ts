@@ -1062,7 +1062,7 @@ export function landsOnStockPrepProjectBoard(snapshot: StockPrepAccessSnapshot):
 export const STOCK_PREP_RAIL_GATE_ROUTE = 'route'
 /** The operator VALUE tier (`stock-prep:operate` ∧ `stock-prep:read`) — 今天要处理 / 项目备料. */
 export const STOCK_PREP_RAIL_GATE_OPERATOR_BOARD = 'operator-board'
-/** The workbench-scoped ceiling (`stock-prep:admin` and above) — the whole 【部署与接入】 group. */
+/** The workbench-scoped ceiling for deployment and membership administration. */
 export const STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN = 'workbench-admin'
 /** Platform admin — the legacy MVP tabs, folded into 深度工具 but NOT re-tiered. */
 export const STOCK_PREP_RAIL_GATE_PLATFORM_ADMIN = 'platform-admin'
@@ -1123,6 +1123,7 @@ export const STOCK_PREP_RAIL_GROUPS: readonly StockPrepRailGroup[] = Object.free
       Object.freeze({ key: 'getting-started', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
       Object.freeze({ key: 'install', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
       Object.freeze({ key: 'ops', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
+      Object.freeze({ key: 'material-rules', gate: STOCK_PREP_RAIL_GATE_PULL }),
       // 成员与权限 (S5b, R-39). Permission half only — the shell also requires the members read to
       // have answered (switch on, caller admitted), so with the switch off the item never renders.
       Object.freeze({ key: 'members', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
@@ -1167,7 +1168,7 @@ export function canOpenStockPrepProjectQuery(snapshot: StockPrepAccessSnapshot):
   return canOpenStockPrepProjectBoard(snapshot)
 }
 
-/** 开始使用 — the wizard. The whole 【部署与接入】 group rides `canOpenStockPrepInstallView`. */
+/** 开始使用 — the wizard. */
 export function canOpenStockPrepGettingStarted(snapshot: StockPrepAccessSnapshot): boolean {
   return canOpenStockPrepInstallView(snapshot)
 }
@@ -1182,8 +1183,7 @@ export function canOpenStockPrepOpsPanel(snapshot: StockPrepAccessSnapshot): boo
 }
 
 /**
- * 成员与权限 (S5b, R-39) — the PERMISSION half of the rail item: the workbench ceiling, like the rest
- * of 【部署与接入】. It is necessary, not sufficient: the shell renders the item only after
+ * 成员与权限 (S5b, R-39) — the PERMISSION half of the rail item. The shell renders it only after
  * GET …/members answered (the default-OFF switch on, and the host port admitting this caller as a
  * platform admin or the stock-prep delegated admin), so a switch-off deployment never shows it.
  */

@@ -180,8 +180,17 @@
            through the SAME `navigate-stage` the stepper and the wizard use — one nav surface. -->
       <StockPreparationProjectQueryView
         v-else-if="effectiveKey === 'project-query'"
+        ref="projectQuery"
         :scope="scope"
         @navigate-stage="handleNavigateStage"
+      />
+      <StockPreparationMaterialRulesView
+        v-else-if="effectiveKey === 'material-rules'"
+        ref="materialRules"
+        :scope="scope"
+        :project-no="selectedProjectNo"
+        :is-zh="locale === 'zh-CN'"
+        @select-project-no="handleProjectNoSelect"
       />
       <!-- 确认队列's two platform-admin controls (建账本 / 重新扫描) emit; the SHELL calls. They
            emitted into nothing until now, so pressing either did nothing and said nothing — the
@@ -343,6 +352,7 @@ import StockPreparationConfirmationQueueView from './StockPreparationConfirmatio
 import StockPreparationOccurrenceReview from './StockPreparationOccurrenceReview.vue'
 import StockPreparationProjectBoardView from './StockPreparationProjectBoardView.vue'
 import StockPreparationProjectQueryView from './StockPreparationProjectQueryView.vue'
+import StockPreparationMaterialRulesView from './StockPreparationMaterialRulesView.vue'
 import StockPreparationRefreshQueueView from './StockPreparationRefreshQueueView.vue'
 import StockPreparationInstallView from './StockPreparationInstallView.vue'
 import StockPreparationOpsPanel from './StockPreparationOpsPanel.vue'
@@ -385,6 +395,8 @@ const auth = useAuth()
 const scope = getDefaultIntegrationScope()
 const { expired, current: sessionCurrent, guardInteraction } = useStockPrepSessionGuard()
 const refreshQueue = ref<InstanceType<typeof StockPreparationRefreshQueueView>>()
+const projectQuery = ref<InstanceType<typeof StockPreparationProjectQueryView>>()
+const materialRules = ref<InstanceType<typeof StockPreparationMaterialRulesView>>()
 const helpButton = ref<HTMLButtonElement | null>(null)
 const helpDialog = ref<HTMLDialogElement | null>(null)
 const helpClose = ref<HTMLButtonElement | null>(null)
@@ -401,8 +413,9 @@ function closeHelp(): void {
   if (helpDialog.value?.open) helpDialog.value.close()
 }
 
-function mayLeaveQueue(): boolean {
-  return !sessionCurrent() || (refreshQueue.value?.confirmRuleLeave() ?? true)
+function mayLeaveRules(): boolean {
+  return !sessionCurrent() || ((refreshQueue.value?.confirmRuleLeave() ?? true)
+    && (materialRules.value?.confirmRuleLeave() ?? true))
 }
 
 // Same synchronous locale pattern as the rest of the integration surface (IntegrationHelpView /
@@ -426,6 +439,7 @@ type StockPreparationViewKey =
   | 'confirmation-queue'
   // 备料分批拉取第一期 step 4 PR-7 (R-62 ①): 拉取待确认.
   | 'refresh-queue'
+  | 'material-rules'
   | 'install'
   | 'project-workspace'
   | 'bom-snapshot-diff'
@@ -493,10 +507,10 @@ interface StockPreparationViewTab {
    */
   membersPage?: boolean
   /**
-   * 拉取待确认 (备料分批拉取第一期 step 4 PR-7, R-62 ①). Gated on the PULL tier exactly
+   * 拉取待确认 and 物料变更规则. Gated on the PULL tier exactly
    * (`canOpenStockPrepRefreshQueue` — the six routes' own gate; never `integration:write`).
    */
-  pullQueue?: boolean
+  pullOnly?: boolean
 }
 
 // Tab order follows the MVP business loop (design §"MVP Goal"). Descriptions are values-free — they
@@ -567,12 +581,22 @@ const views: StockPreparationViewTab[] = [
   // PR-9 (R-77 ①): the change plan (变更计划) and the review (变更复核) are sections of this page, not a new rail item.
   {
     key: 'refresh-queue',
-    pullQueue: true,
+    pullOnly: true,
     zh: '拉取待确认',
     en: 'Pull Holds',
     zhDesc: '分批拉取:整次挂起的拉取在这里逐项看清新旧对照和需求依据,由拉取人员确认沿用、确认内容变更计划、完成变更复核、暂不处理或结束沿用关系;处理完要重新试算。',
     enDesc: 'Batch refresh: a suspended pull lists each held item here with its old-versus-new comparison and demand evidence; the puller confirms a relationship, confirms the content change plan, completes the change review, keeps an item for now, or ends a relationship — then previews again.',
     endpoint: '/api/integration/stock-preparation/projects/:projectNo/refresh/holds',
+    confirmWrites: true,
+  },
+  {
+    key: 'material-rules',
+    pullOnly: true,
+    zh: '物料变更规则',
+    en: 'Material change rules',
+    zhDesc: '按项目调整物料变更的处理方式。保存的规则用于本表后续的变更确认。',
+    enDesc: 'Set how future material changes are reviewed for this project table.',
+    endpoint: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
     confirmWrites: true,
   },
   // §14 (docs/development/platform-overall-design/multitable-application-model-20260830.md):
@@ -734,8 +758,7 @@ const visibleViews = computed(() => {
     if (view.workbenchAdminOnly) return canOpenStockPrepInstallView(principal)
     // S5b: the permission half AND the server's answer — see `membersOutcome`.
     if (view.membersPage) return canOpenStockPrepMembersPage(principal) && membersPageAvailable.value
-    // PR-7: 拉取待确认 rides its OWN named predicate — the rail manifest's `pull` gate (F-09 pins the two equal).
-    if (view.pullQueue) return canOpenStockPrepRefreshQueue(principal)
+    if (view.pullOnly) return canOpenStockPrepRefreshQueue(principal)
     // 项目查询 rides its OWN named predicate rather than the board's, even though the two are one
     // expression today: the rail manifest gates it on its own token, and a shell that consulted a
     // different predicate than the manifest names is precisely the drift F-09 exists to catch.
@@ -992,14 +1015,15 @@ const activeView = computed(() => {
 // activeKey ref — otherwise a hidden legacy key would title the panel "Confirmation Queue" while
 // mounting the admin-only dashboard beneath it.
 const effectiveKey = computed<StockPreparationViewKey | null>(() => activeView.value?.key ?? null)
-const operatorPanel = computed(() => effectiveKey.value === 'home' || effectiveKey.value === 'project-board')
+const operatorPanel = computed(() => effectiveKey.value === 'home' || effectiveKey.value === 'project-board'
+  || effectiveKey.value === 'material-rules')
 
 // Shared project context (view 1 → view 2). The shell is the single owner of the selected
 // projectId: view 1 emits it (row action), view 2 receives it as a prop, and the `?projectId=`
 // route query seeds/mirrors it so a reload or shared link keeps the same project scope. The
 // projectId is an internal MetaSheet handle — kept in state/URL, never rendered (values-free).
 const route = useRoute()
-if (route.matched?.length && inject(matchedRouteKey, null)?.value) onBeforeRouteLeave(mayLeaveQueue)
+if (route.matched?.length && inject(matchedRouteKey, null)?.value) onBeforeRouteLeave(mayLeaveRules)
 const router = useRouter()
 const stockReviewKey = computed(() => typeof route.query?.bomReview === 'string' ? route.query.bomReview : '')
 
@@ -1041,6 +1065,7 @@ const PROJECT_QUERY_STATE_KEYS = ['q', 'status', 'source', 'sel'] as const
  */
 function hasStaleProjectQueryState(): boolean {
   if (effectiveKey.value === 'project-query') return false
+  if (route.query?.tab === 'material-rules' && effectiveKey.value !== 'material-rules') return true
   if (route.query?.tab === 'project-query') return true
   return PROJECT_QUERY_STATE_KEYS.some((key) => route.query?.[key] !== undefined)
 }
@@ -1054,6 +1079,8 @@ function hasStaleProjectQueryState(): boolean {
 function shellQueryBase(): LocationQueryRaw {
   const query: LocationQueryRaw = { ...route.query }
   delete query.bomReview
+  if (effectiveKey.value === 'material-rules') query.tab = 'material-rules'
+  else if (query.tab === 'material-rules') delete query.tab
   if (effectiveKey.value === 'project-query') return query
   for (const key of PROJECT_QUERY_STATE_KEYS) delete query[key]
   if (query.tab === 'project-query') delete query.tab
@@ -1081,7 +1108,7 @@ function dropStaleProjectQueryState(): void {
  * `replace.mock.calls[0]`), and a landing-time replace would insert a call ahead of every one of
  * them. Deep links in, no URL churn out — see the PR body's 「没做/偏离」.
  *
- * ONE PANEL IS THE EXCEPTION, AND THE ASYMMETRY IS ON PURPOSE. 项目查询 writes `tab=project-query`
+ * The shell keeps the rules tab with its project number. 项目查询 writes `tab=project-query`
  * itself, because its four filter keys are worthless in a URL that reopens on somebody else's
  * landing tab. It is the WRITER; the shell is the CLEANER (`hasStaleProjectQueryState` /
  * `shellQueryBase` above), so no unmount-time replace from the panel can race one of the shell's.
@@ -1112,6 +1139,7 @@ const selectedProjectId = ref<string | undefined>(projectIdFromQuery())
  */
 function projectNoFromQuery(): string {
   const raw = route.query?.projectNo
+  if (tabFromQuery() === 'material-rules' && Array.isArray(raw)) return ''
   const value = Array.isArray(raw) ? raw[0] : raw
   return typeof value === 'string' && value.length > 0 ? value : ''
 }
@@ -1133,7 +1161,7 @@ const headingNo = computed(() => {
   if (expired.value || landingPending.value || stockReviewKey.value) return ''
   if (!visibleViews.value.some(view => view.key === 'project-board')) return ''
   const tab = effectiveKey.value
-  return tab === 'project-board' || tab === 'refresh-queue' || tab === 'confirmation-queue'
+  return tab === 'project-board' || tab === 'refresh-queue' || tab === 'confirmation-queue' || tab === 'material-rules'
     ? selectedProjectNo.value.trim()
     : ''
 })
@@ -1162,7 +1190,17 @@ const confirmationQueueEl = ref<InstanceType<typeof StockPreparationConfirmation
 
 /** A rail click. The rail decides nothing — it names a key and this is what acts on it. */
 function handleRailSelect(key: string): void {
-  if (!sessionCurrent() || (key !== 'refresh-queue' && !mayLeaveQueue())) return
+  if (!sessionCurrent() || !visibleViewKeys.value.includes(key) || (key !== effectiveKey.value && !mayLeaveRules())) return
+  if (key === 'material-rules') {
+    const current = effectiveKey.value
+    if (current === key) return
+    // The query view has its own selection. Never reuse an older board number when it has none.
+    const no = current === 'project-query' ? projectQuery.value?.selection ?? ''
+      : current === 'home' || stockReviewKey.value ? '' : selectedProjectNo.value
+    activeKey.value = key
+    handleProjectNoSelect(no)
+    return
+  }
   if (stockReviewKey.value) void router.replace({ query: { ...shellQueryBase(), tab: key } })
   activeKey.value = key as StockPreparationViewKey
   // 今天要处理 MEANS 「没有项目打开」, so picking it clears the state bit that says otherwise.
@@ -1242,7 +1280,7 @@ function handleProjectSelect(projectId: string): void {
 // Apply the tab and number together so the destination never reads the previous project.
 function handleNavigateStage(viewKey: string, projectNo?: string): boolean {
   if (!sessionCurrent()) return false
-  if ((viewKey !== 'refresh-queue' || (projectNo?.trim() && projectNo.trim() !== selectedProjectNo.value)) && !mayLeaveQueue()) return false
+  if ((viewKey !== effectiveKey.value || (projectNo?.trim() && projectNo.trim() !== selectedProjectNo.value)) && !mayLeaveRules()) return false
   activeKey.value = viewKey as StockPreparationViewKey
   if (typeof projectNo === 'string' && projectNo.trim().length > 0) {
     // One replace, made by `handleProjectNoSelect` — whose query already comes from `shellQueryBase()`,
@@ -1366,13 +1404,14 @@ watch(effectiveKey, (key) => {
  * composed sync panel renders its own 「到多维表看数据」 off the run verdict, which knows nothing
  * about deep-link handles, so without this fallback that button was a silent no-op on this tab.
  */
-function handleOpenFillTarget(target: { sheetId: string; viewId: string } | null): void {
+function handleOpenFillTarget(target: { sheetId: string; viewId: string; yidaSettings?: true } | null): void {
   if (!sessionCurrent()) return
   if (!target || !target.sheetId || !target.viewId) {
     void router.push({ path: '/multitable' })
     return
   }
   void router.push({
+    ...(target.yidaSettings === true ? { query: { stockPrepYida: 'settings' } } : {}),
     path: `/multitable/${encodeURIComponent(target.sheetId)}/${encodeURIComponent(target.viewId)}`,
   })
 }

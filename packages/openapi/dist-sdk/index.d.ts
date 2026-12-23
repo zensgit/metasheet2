@@ -29125,6 +29125,21 @@ export interface components {
             active: components["schemas"]["StockPrepMaterialDispositionPlan"];
             /** @description Names must be unique and must not use reserved preset names. */
             saved: components["schemas"]["StockPrepMaterialDispositionPlan"][];
+            /** @description Order-specific replacements for individual built-in plans. An omitted preset uses its default. Names must be unique across plans and copies, and each reserved name belongs to its original preset. */
+            builtinOverrides?: {
+                std?: components["schemas"]["StockPrepMaterialDispositionPlan"] & {
+                    /** @enum {string} */
+                    preset?: "std";
+                };
+                custom?: components["schemas"]["StockPrepMaterialDispositionPlan"] & {
+                    /** @enum {string} */
+                    preset?: "custom";
+                };
+                spare?: components["schemas"]["StockPrepMaterialDispositionPlan"] & {
+                    /** @enum {string} */
+                    preset?: "spare";
+                };
+            };
         };
         StockPrepMaterialChangeRulesWrite: {
             expectedTargetId: string;

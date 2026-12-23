@@ -801,7 +801,10 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     // 15 -> 16 是 S5b(R-39)的 成员与权限,【部署与接入】的最后一项;它另外受服务端开关约束(见 SMW-SHELL)。
     // 16 -> 17 是 备料分批拉取第一期 step 4 PR-7(R-62 ①)的 拉取待确认,【工作】的最后一项,PULL 档(`pull` 闸)。
     // 17 -> 14:旧 仪表盘 / 异常队列 / 备料行 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
-    expect(keys.length).toBe(14)
+    // 物料变更规则 keeps the pull gate when moved from the board into 部署与接入.
+    expect(keys.length).toBe(15)
+    expect(STOCK_PREP_RAIL_GROUPS.find(group => group.group === 'deploy')?.items)
+      .toContainEqual({ key: 'material-rules', gate: 'pull' })
     expect(new Set(keys).size).toBe(keys.length)
     for (const key of keys) {
       expect(workspace, `${key} must be a view key in the shell`).toContain(`key: '${key}',`)

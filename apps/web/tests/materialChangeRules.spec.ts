@@ -53,6 +53,42 @@ function fail(status: number, code: string) {
 beforeEach(() => { fetch.mockReset() })
 
 describe('project material change rules validation', () => {
+  it('validates each named built-in slot and reserves its original names in both languages', () => {
+    const std = { ...defaultPlan('std'), name: 'Workshop' }
+    const custom = { ...defaultPlan('custom'), name: 'Assembly' }
+    const rules = { ...empty(), builtinOverrides: { std } }
+    for (const input of [
+      rules,
+      { ...rules, builtinOverrides: { std, custom, spare: defaultPlan('spare') } },
+      { ...rules, builtinOverrides: { std: { ...std, name: 'STANDARD EQUIPMENT' } } },
+    ]) {
+      expect(plugin.parseMaterialChangeRules(input)).toEqual(input)
+      expect(parseMaterialChangeRules(input)).toEqual(input)
+    }
+    for (const slots of [null, [], undefined, new Date(), { std: custom }, { extra: std },
+      { constructor: std }, { std: { ...std, revision: 1 } },
+      { std: { ...std, overrides: { removed: 'log' } } },
+      { std, custom: { ...custom, name: ' workshop ' } },
+      { std: { ...std, name: ' 非标设备 ' } }, { std: { ...std, name: 'CUSTOM EQUIPMENT' } },
+    ]) {
+      const input = { ...empty(), builtinOverrides: slots }
+      expect(plugin.parseMaterialChangeRules(input)).toBeNull()
+      expect(() => parseMaterialChangeRules(input)).toThrow()
+    }
+    for (const name of [' workshop ', '标准设备', 'STANDARD EQUIPMENT']) {
+      const conflict = { ...rules, saved: [{ ...std, name }] }
+      expect(plugin.parseMaterialChangeRules(conflict)).toBeNull()
+      expect(() => parseMaterialChangeRules(conflict)).toThrow()
+    }
+    const noSlots = { ...empty(), builtinOverrides: {} }
+    expect(plugin.parseMaterialChangeRules(noSlots)).toEqual(empty())
+    expect(parseMaterialChangeRules(noSlots)).toEqual(empty())
+    expect(sameRules(noSlots, empty())).toBe(true)
+    expect(sameRules(empty(), rules)).toBe(false)
+    expect(sameRules(rules, parseMaterialChangeRules(rules))).toBe(true)
+    expect(sameRules(rules, { ...rules, builtinOverrides: { std: { ...std, manual: { owner: 'reassign' } } } })).toBe(false)
+  })
+
   it.each(presetIds)('matches the real plugin for every field/level in active and saved %s plans', preset => {
     for (const type of dispositionChangeTypes) {
       for (const level of levels) {

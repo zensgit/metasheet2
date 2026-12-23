@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createApp, h as vnode, nextTick, ref, shallowReactive, type App as VueApp, type Component } from 'vue'
 
 // 任务首页 + 下一步条 + 状态徽标 (P0-2/P0-3/P0-6) — the claims 设计稿 §6.1's P0 acceptance list
 // requires this spec to pin:
@@ -769,6 +769,125 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
   })
 })
 
+describe('首页项目的表格入口和设置', () => {
+  const sheetId = 'sheet-synthetic-project'
+  const handle = { sheetId, viewId: 'view-synthetic-fill' }
+  const projectName = '合成项目'
+  function targetList(count = 3, unfilled = 0, status = 'active', sheet = sheetId) {
+    return { count: 1, limit: 200, items: [{ projectNo: PROJECT_NO, sheetId: sheet, status,
+      activeRowCount: count, rowCount: count, countsBounded: false, procurementOpenCount: unfilled,
+    }] }
+  }
+  const find = (root: HTMLElement, id: string) => root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+  async function click(root: HTMLElement, id: string) {
+    const button = find(root, id)
+    expect(button, id).toBeInstanceOf(HTMLButtonElement)
+    button!.click()
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await nextTick()
+  }
+  const primary = 'stock-prep-home-open-sheet'
+  const title = 'stock-prep-home-project-sheet'
+  const settings = 'stock-prep-operator-home-card-open'
+  const secondary = 'stock-prep-operator-home-card-action'
+  const unavailable = 'stock-prep-home-sheet-unavailable'
+
+  it.each([
+    { state: '待填写', count: 3, unfilled: 1, pending: 0, archived: false, action: null },
+    { state: '0 行', count: 0, unfilled: 0, pending: 0, archived: false, action: null },
+    { state: '待确认', count: 3, unfilled: 0, pending: 2, archived: false, action: '确认' },
+    { state: '可导出', count: 3, unfilled: 0, pending: 0, archived: false, action: '导出' },
+    { state: '已归档', count: 3, unfilled: 0, pending: 0, archived: true, action: null },
+  ])('$state 项目按项目名、项目号或主按钮进入普通表，另可打开设置', async ({ count, unfilled, pending, archived, action }) => {
+    const readVerifiedSheet = vi.fn().mockResolvedValue(handle)
+    const readVerifiedTodo = vi.fn()
+    const onOpenMultitable = vi.fn()
+    const onOpenProject = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true,
+      directory: directoryWith({ projectName, archived, pendingDecisionCount: pending, pulledRowCount: count }),
+      projectTargets: targetList(count, unfilled, archived ? 'archived' : 'active'),
+      targetApi: { readVerifiedSheet, readVerifiedTodo }, onOpenMultitable, onOpenProject,
+    })
+    try {
+      expect(find(root, primary)?.textContent?.trim()).toBe('打开表格')
+      expect(find(root, title)?.textContent).toContain(projectName)
+      expect(find(root, title)?.textContent).toContain(PROJECT_NO)
+      if (unfilled) expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('待填写')
+      if (count === 0) expect(find(root, 'stock-prep-operator-home-card-rows')?.textContent).toContain('0 行')
+      const settingsId = archived ? 'stock-prep-operator-home-archived-open' : settings
+      expect(find(root, settingsId)?.textContent?.trim()).toBe('此表设置')
+      if (action) expect(find(root, secondary)?.textContent).toContain(action)
+      else expect(find(root, secondary)).toBeNull()
+      expect(root.textContent).not.toContain('继续填写')
+      expect(readVerifiedSheet).not.toHaveBeenCalled()
+      await click(root, primary)
+      await click(root, title)
+      expect(readVerifiedSheet.mock.calls).toEqual([
+        [PROJECT_NO, sheetId, expect.any(Function)], [PROJECT_NO, sheetId, expect.any(Function)],
+      ])
+      expect(onOpenMultitable.mock.calls).toEqual([[handle], [handle]])
+      expect(onOpenProject).not.toHaveBeenCalled()
+      expect(readVerifiedTodo).not.toHaveBeenCalled()
+      await click(root, settingsId)
+      expect(onOpenProject.mock.calls).toEqual([[PROJECT_NO]])
+      expect(onOpenMultitable).toHaveBeenCalledTimes(2)
+    } finally { unmount() }
+  })
+
+  it.each(['missing', 'denied', 'network'] as const)('未获核验的表格留在首页提示 (%s)', async failure => {
+    const readVerifiedSheet = vi.fn()
+    if (failure === 'network') readVerifiedSheet.mockRejectedValue(new TypeError('synthetic network failure'))
+    else if (failure === 'denied') readVerifiedSheet.mockRejectedValue(Object.assign(new Error('synthetic forbidden'), { status: 403 }))
+    else readVerifiedSheet.mockResolvedValue(null)
+    const onOpenMultitable = vi.fn()
+    const onOpenProject = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, directory: directoryWith({}), directoryLoaded: true,
+      targetApi: { readVerifiedSheet }, onOpenMultitable, onOpenProject,
+    })
+    try {
+      expect(find(root, title)?.textContent?.trim()).toBe(PROJECT_NO)
+      await click(root, title)
+      expect(readVerifiedSheet).toHaveBeenCalledWith(PROJECT_NO, null, expect.any(Function))
+      expect(find(root, unavailable)?.textContent?.trim()).toBeTruthy()
+      expect(onOpenMultitable).not.toHaveBeenCalled()
+      expect(onOpenProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+
+  it.each(['workspace', 'sheet', 'account'])('切换 %s 后拒绝旧核验结果', async change => {
+    let finish!: (result: typeof handle) => void
+    const readVerifiedSheet = vi.fn((_no: string, _sheet: string | null, _current: () => boolean) =>
+      new Promise<typeof handle>(resolve => { finish = resolve }))
+    const onOpenMultitable = vi.fn()
+    const options = shallowReactive({ scope: { ...SCOPE }, projectTargets: targetList() })
+    const directory = directoryWith({ projectName })
+    const targetApi = { readVerifiedSheet }
+    const { root, unmount } = mountIsolated(() => vnode(StockPreparationOperatorHome as Component, {
+      ...options, directory, directoryLoaded: true, targetApi, onOpenMultitable,
+    }))
+    try {
+      await click(root, primary)
+      const current = readVerifiedSheet.mock.calls[0][2]
+      expect(current()).toBe(true)
+      if (change === 'workspace') options.scope = { ...SCOPE, workspaceId: 'another-workspace' }
+      if (change === 'sheet') options.projectTargets = targetList(3, 0, 'active', 'another-sheet')
+      if (change === 'account') localStorage.setItem('auth_token', 'synthetic-second-session')
+      await nextTick()
+      expect(current()).toBe(false)
+      finish(handle)
+      await Promise.resolve()
+      await nextTick()
+      expect(onOpenMultitable).not.toHaveBeenCalled()
+      expect(find(root, unavailable)).toBeNull()
+    } finally {
+      unmount()
+      if (change === 'account') localStorage.removeItem('auth_token')
+    }
+  })
+})
+
 describe('工作台首页拉取', () => {
   function mountSearch(props: Record<string, unknown> = {}) {
     const onPullProject = vi.fn()
@@ -848,13 +967,26 @@ describe('工作台首页拉取', () => {
     } finally { unmount() }
   })
 
-  it('allows operators without pull to open by number and never offers row pull', async () => {
-    const { unmount, rowPull, type, submit, onPullProject, onOpenProject } = mountSearch({ canPull: false })
+  it('lets a viewer verify even an unlisted project number; a missing table leaves the viewer on Home', async () => {
+    const listed = { sheetId: 'sheet-visible', viewId: 'fill-view' }
+    const unlisted = { sheetId: 'sheet-unlisted', viewId: 'fill-unlisted' }
+    const readVerifiedSheet = vi.fn().mockResolvedValueOnce(listed).mockResolvedValueOnce(unlisted).mockResolvedValueOnce(null)
+    const onOpenMultitable = vi.fn()
+    const { root, unmount, rowPull, type, submit, onPullProject, onOpenProject } = mountSearch({
+      canPull: false, targetApi: { readVerifiedSheet }, onOpenMultitable,
+    })
     try {
       expect(rowPull).toBeNull()
-      await type(PROJECT_NO)
-      submit.click()
-      expect(onOpenProject.mock.calls).toEqual([[PROJECT_NO]])
+      for (const project of [PROJECT_NO, 'SYN-UNLISTED', 'SYN-MISSING']) {
+        await type(project)
+        submit.click()
+        await new Promise<void>(resolve => setTimeout(resolve, 0))
+        await nextTick()
+        expect(readVerifiedSheet).toHaveBeenLastCalledWith(project, null, expect.any(Function))
+      }
+      expect(onOpenMultitable.mock.calls).toEqual([[listed], [unlisted]])
+      expect(root.querySelector('[role="alert"]')?.textContent).toContain('无法打开表格')
+      expect(onOpenProject).not.toHaveBeenCalled()
       expect(onPullProject).not.toHaveBeenCalled()
     } finally { unmount() }
   })
@@ -879,17 +1011,24 @@ describe('工作台列表底部', () => {
       const footer = root.querySelector('[data-testid="stock-prep-home-footer"]')!
       const count = footer.querySelector('[role="status"]')!
       expect(count.textContent).toBe('共 1 个项目')
-      const [sheets, help] = footer.querySelectorAll('details')
-      expect([...footer.querySelectorAll('summary')].map(node => node.textContent)).toEqual(['备料表与项目总览', '列表说明'])
-      expect(sheets.open || help.open).toBe(false)
+      const help = footer.querySelector('details')!
+      const toggle = footer.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-overview-toggle"]')!
+      const sheets = document.getElementById(toggle.getAttribute('aria-controls')!)!
+      expect(help.querySelector('summary')?.textContent).toBe('列表说明')
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
       const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
       search.value = 'no-matching-project'
       search.dispatchEvent(new Event('input', { bubbles: true }))
       await nextTick()
       expect(count.textContent).toContain('共 0 个项目')
       expect(count.textContent).toContain('已筛选')
-      sheets.querySelector('summary')!.click()
-      expect(sheets.open).toBe(true)
+      footer.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-overview-title"]')!.click()
+      await nextTick()
+      expect(footer.querySelector('[data-testid="stock-prep-home-overview-hint"]')?.textContent).toContain('尚未建立')
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      toggle.click()
+      await nextTick()
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
       expect(sheets.querySelector('[data-testid="stock-prep-project-target-list"]')).not.toBeNull()
       expect(sheets.querySelector('[data-testid="stock-prep-project-overview-ensure"]')).toBeNull()
       expect(sheets.querySelector('[data-testid="stock-prep-project-overview-refresh"]')).toBeNull()
@@ -903,7 +1042,7 @@ describe('工作台列表底部', () => {
       await nextTick()
       expect(count.textContent).toBe('共 1 个项目')
       expect(help.open).toBe(true)
-      expect(sheets.open).toBe(true)
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
     } finally {
       unmount()
     }
@@ -922,6 +1061,31 @@ describe('工作台列表底部', () => {
     } finally {
       unmount()
     }
+  })
+
+  it('opens only the stamped overview after a current access check; denial never opens the shared sheet', async () => {
+    const handle = { sheetId: 'overview-sheet', viewId: 'overview-active' }
+    const api = { probeOverviewReadable: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(true),
+      ensureOverview: vi.fn(), refreshOverview: vi.fn() }
+    const onOpenMultitable = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, directory: { ...emptyDirectory(), fillTarget: { sheetId: 'shared', viewId: 'fill' } },
+      projectTargets: { count: 0, items: [], overview: { status: 'ready', sheetId: handle.sheetId, activeViewId: handle.viewId } },
+      directoryLoaded: true, targetApi: api, canEnsureOverview: true, canRefreshOverview: true, onOpenMultitable,
+    })
+    try {
+      const title = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-overview-title"]')!
+      for (const allowed of [false, true]) {
+        title.click()
+        await new Promise<void>(resolve => setTimeout(resolve, 0))
+        expect(api.probeOverviewReadable).toHaveBeenLastCalledWith(handle)
+        expect(onOpenMultitable.mock.calls).toEqual(allowed ? [[handle]] : [])
+        expect(root.querySelector('[data-testid="stock-prep-home-overview-toggle"]')?.getAttribute('aria-expanded')).toBe('false')
+        if (!allowed) expect(root.querySelector('[data-testid="stock-prep-home-overview-hint"]')?.textContent).toContain('权限')
+      }
+      expect(api.ensureOverview).not.toHaveBeenCalled()
+      expect(api.refreshOverview).not.toHaveBeenCalled()
+    } finally { unmount() }
   })
 })
 
@@ -1577,7 +1741,7 @@ describe('预读失败静默 (G3) + 空态三值互不共享文案 (P0-2)', () =
     })
     try {
       expect(root.querySelector('[data-testid="stock-prep-operator-home-card"]')).not.toBeNull()
-      const action = root.querySelector('[data-testid="stock-prep-operator-home-card-action"]') as HTMLButtonElement
+      const action = root.querySelector('[data-testid="stock-prep-home-open-sheet"]') as HTMLButtonElement
       expect(action).not.toBeNull()
       expect(action.disabled).toBe(false)
     } finally {

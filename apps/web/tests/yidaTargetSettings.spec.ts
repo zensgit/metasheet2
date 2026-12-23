@@ -3,7 +3,7 @@ import { createYidaOwnerClient } from '../src/services/integration/yidaOwner'
 import { autoMatchYidaRows, buildTargetMapping, inferYidaSource, registrationRows, sourceColumnType,
   targetMappingRows } from '../src/services/integration/yidaTargetSettings'
 import { buildYidaStaticPlan, parseYidaStaticRows } from '../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
-import { catalog, connection, draft, fields, id, list, observation, ok, setting, submitted, token } from './fixtures/yidaTargetSettings'
+import { catalog, connection, draft, fields, id, list, observation, ok, preview, setting, submitted, token } from './fixtures/yidaTargetSettings'
 
 describe('#7251 sheet mappings', () => {
   const standard = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode', 'quantity']
@@ -120,6 +120,56 @@ describe('#7251 sheet mappings', () => {
     expect(() => buildTargetMapping(form, rows, sheet, false)).toThrow('不可用')
   })
 
+  it.each(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])('maps a project number to %s without replacing its business identity', componentName => {
+    const form = catalog(1)
+    Object.assign(form.fields[0], { label: '设备编号', componentName })
+    const rows = targetMappingRows(form, fields, true)
+    expect(rows[0].fieldId).toBe('')
+    rows[0].fieldId = fields[0].id
+    rows[0].source = inferYidaSource(rows[0], fields)
+    expect(rows[0].source).toBe('projectNo')
+    rows[0].optionsText = '设备甲\n设备乙'
+    const multi = ['MultiSelectField', 'CheckboxField'].includes(componentName)
+    const values = multi ? ['设备乙', '设备甲'] : ['设备乙']
+    rows[0].selection = { mode: 'map', entries: [{ from: 'SYN-01', values }] }
+    const data = buildTargetMapping(form, rows, fields, true)
+    const saved = setting(1, data)
+    const restored = targetMappingRows(form, fields, true, saved)
+    expect(restored[0].selection).toEqual(rows[0].selection)
+    if (restored[0].selection?.mode === 'map') restored[0].selection.entries[0].from = 'SYN-02'
+    expect(data.config.fieldCatalog[0].selection).toEqual(rows[0].selection)
+    const raw = { projectNo: 'SYN-01', componentCode: 'D', componentName: '零件', specification: 'S',
+      material: 'M', version: 'V1', quantity: 2, parentCode: 'P' }
+    const planned = buildYidaStaticPlan({ config: data.config, rows: [raw] }).rows[0]
+    expect(planned.payload?.component0).toEqual(multi ? values : values[0])
+    expect(planned.localBusinessKey).toContain('SYN-01')
+    const bad = buildYidaStaticPlan({ config: data.config, rows: [{ ...raw, projectNo: 'SYN-02' }] }).rows[0]
+    expect(bad.issues.map(issue => issue.code)).toContain('FIELD_OPTION_INVALID')
+    expect(bad.payload).toBeUndefined()
+  })
+
+  it('keeps the selected option rules specific to the sheet and validates before registration', () => {
+    const form = catalog(2)
+    form.fields[0].componentName = 'MultiSelectField'
+    const rows = targetMappingRows(form, fields, false)
+    rows[0].optionsText = '装配\n调试'
+    rows[0].selection = { mode: 'fixed', values: ['装配', '调试'] }
+    const fixed = buildTargetMapping(form, rows, fields, false)
+    expect(buildYidaStaticPlan({ config: fixed.config, rows: JSON.parse(registrationRows(fixed.config, id(1))) }).rows[0].payload?.component0).toEqual(['装配', '调试'])
+    rows[0].selection = { mode: 'map', entries: [{ from: 'F', values: ['调试'] }] }
+    const { config } = buildTargetMapping(form, rows, fields, false)
+    const sample = JSON.parse(registrationRows(config, id(1)))
+    expect(sample[0][rows[0].source]).toEqual('F')
+    expect(buildYidaStaticPlan({ config, rows: sample }).rows[0].payload?.component0).toEqual(['调试'])
+    rows[0].selection.entries.push({ from: 'F', values: ['装配'] })
+    expect(() => buildTargetMapping(form, rows, fields, false)).toThrow('一个备料值')
+    rows[0].selection.entries.pop()
+    rows[0].optionsText = '装配'
+    expect(() => buildTargetMapping(form, rows, fields, false)).toThrow('重新选择')
+    rows[0].fieldId = ''
+    expect(buildTargetMapping(form, rows, fields, false).config.fieldCatalog.some(f => f.id === rows[0].target)).toBe(false)
+  })
+
   it('keeps the seven legacy identity fields and requires quantity on A', () => {
     const result = setting(1)
     expect(result.config.businessKey).toEqual(['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode'])
@@ -167,6 +217,20 @@ describe('#7251 owner settings client', () => {
     client = createYidaOwnerClient()
   })
   afterEach(() => { client.dispose(); vi.unstubAllGlobals() })
+  it('displays the reviewed multi-choice payload, rejecting malformed option arrays', async () => {
+    const { operationId, rowKey } = preview(1)
+    const show = (value: unknown) => {
+      fetchSpy.mockResolvedValueOnce(ok({ ...preview(1), payload: { device: value } }))
+      return client.preview({ operationId, rowKey })
+    }
+    const review = await show(['A', 'B'])
+    expect(review.payload.device).toEqual(['A', 'B'])
+    expect(Object.isFrozen(review.payload.device)).toBe(true)
+    for (const value of [[], [''], ['A', 'A'], [' A'], ['A\nB'], [1], [{}], [['A']], ['A'.repeat(129)]]) {
+      await expect(show(value)).rejects.toThrow()
+    }
+  })
+
   it('requires both preview digests and an explicit target when binding approvals', () => {
     const command = { operationId: id(21), rowKey: id(31), confirmationId: id(67), acknowledgeOnce: true }
     const planDigest = 'a'.repeat(64), rowPayloadDigest = 'b'.repeat(64), targetRef = id(1)

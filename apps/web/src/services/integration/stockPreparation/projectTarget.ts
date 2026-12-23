@@ -52,7 +52,9 @@
 // VALUES-FREE: states, handles, counts and clamped codes. The business strings are the project
 // number the OPERATOR typed, which is sent in the path and checked against the pending-view target echo, and —
 // on the S3 fields routes only — the three project-level texts the operator reads and edits.
+import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { apiFetch } from '../../../utils/api'
+import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 import { isStockPreparationDispatchLocatorHandle } from './bomSnapshotDiff'
 import { readPrivatePage } from './privateRead'
 import { buildQueryString, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
@@ -646,6 +648,9 @@ export interface StockPreparationProjectTargetApi {
   get(projectNo: string, ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetState>
   /** Recheck the active project and the host's view access on an explicit operator click. */
   readVerifiedTodo?(projectNo: string, boundSheetId: string, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
+  /** Open the registered fill grid, including an empty or archived table. Historical entries have no bound sheet. */
+  readVerifiedSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
+  readVerifiedYidaSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
   create(projectNo: string, purpose?: 'pull'): Promise<StockPrepProjectTargetCreated>
   list(ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetList>
   sharedRecreation?(projectNo: string, deletionId?: string): Promise<SharedRecreationState>
@@ -694,7 +699,8 @@ const TARGET_BASE = '/api/integration/stock-preparation'
 
 // The registry derives a handle even if provisioning skipped the view. Require the
 // host's own permission and the specific provisioned grid, never a default view.
-function verifiedTodoContext(raw: unknown, sheetId: string, viewId: string): { sheetId: string; viewId: string } | null {
+type ProjectViewKind = 'fill' | 'todo' | 'yida'
+function verifiedProjectContext(raw: unknown, sheetId: string, viewId: string, kind: ProjectViewKind): { sheetId: string; viewId: string } | null {
   if (!isRecord(raw) || !isRecord(raw.sheet) || raw.sheet.id !== sheetId
     || !isRecord(raw.capabilities) || raw.capabilities.canRead !== true
     || !isRecord(raw.viewPermissions) || !Array.isArray(raw.views)) return null
@@ -704,25 +710,31 @@ function verifiedTodoContext(raw: unknown, sheetId: string, viewId: string): { s
   const view: unknown = matches[0]
   if (matches.length !== 1 || !isRecord(view) || view.sheetId !== sheetId || view.type !== 'grid'
     || !isRecord(view.config) || !isRecord(view.config.stockPreparation)) return null
-  const todo = view.config.stockPreparation.todoView
-  return isRecord(todo) && todo.logicalId === 'prep-todo' ? { sheetId, viewId } : null
+  if (kind === 'yida' && raw.capabilities.canExport !== true) return null
+  const viewKind = kind === 'yida' ? 'fill' : kind
+  const marker = view.config.stockPreparation[viewKind + 'View']
+  return isRecord(marker) && marker.logicalId === 'prep-' + viewKind ? { sheetId, viewId } : null
 }
 
 // The receipt and board use the same host proof. Receipt callers must be able
 // to distinguish lost access from a missing or incorrectly provisioned grid.
-export async function readVerifiedTodoContext(sheetId: string, viewId: string, current: () => boolean): Promise<boolean> {
+async function readVerifiedProjectContext(sheetId: string, viewId: string, current: () => boolean, kind: ProjectViewKind): Promise<boolean> {
   if (!current() || !isStockPreparationDispatchLocatorHandle(sheetId)
     || !isStockPreparationDispatchLocatorHandle(viewId) || sheetId === viewId) return false
   const path = `/api/multitable/context?sheetId=${encodeURIComponent(sheetId)}&viewId=${encodeURIComponent(viewId)}`
   try {
     await readPrivatePage(path, response => readEnvelope(response, 'GET /api/multitable/context',
-      raw => verifiedTodoContext(raw, sheetId, viewId)), 'Project view session changed', current)
+      raw => verifiedProjectContext(raw, sheetId, viewId, kind)), 'Project view session changed', current)
     return current()
   } catch (error) {
     const status = (error as { status?: unknown } | null)?.status
     if (status === 401 || status === 403) throw error
     return false
   }
+}
+
+export function readVerifiedTodoContext(sheetId: string, viewId: string, current: () => boolean): Promise<boolean> {
+  return readVerifiedProjectContext(sheetId, viewId, current, 'todo')
 }
 
 export function createStockPreparationProjectTargetApi(scope: IntegrationScope): StockPreparationProjectTargetApi {
@@ -738,6 +750,28 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
     'Project target session changed',
     () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId,
   )
+  async function readProjectView(kind: ProjectViewKind, projectNo: string, boundSheetId: string | null, current: () => boolean) {
+    const session = readAuthSessionSignature()
+    const browserScope = readStockPrepBrowserScope()
+    const live = () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId
+      && readAuthSessionSignature() === session && readStockPrepBrowserScope() === browserScope
+    if (!live() || typeof projectNo !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/.test(projectNo)
+      || ((kind === 'todo' || boundSheetId !== null) && !isStockPreparationDispatchLocatorHandle(boundSheetId))) return null
+    try {
+      const target = await readPrivateTarget(projectNo, live)
+      const { sheetId, viewId: fill, todoViewId: todo } = target
+      const openable = target.status === 'active' || (kind === 'fill' && target.status === 'archived')
+      if (!live() || !openable
+        || !isStockPreparationDispatchLocatorHandle(sheetId) || (boundSheetId !== null && sheetId !== boundSheetId)
+        || !isStockPreparationDispatchLocatorHandle(fill) || fill === sheetId || fill === todo) return null
+      const viewId = kind === 'todo' ? todo : fill
+      if (!viewId) return null
+      const verified = await readVerifiedProjectContext(sheetId, viewId, live, kind)
+      return verified && live() ? { sheetId, viewId } : null
+    } catch {
+      return null
+    }
+  }
   return {
     async sharedRecreation(projectNo, deletionId) {
       const tenant = scope.tenantId
@@ -764,21 +798,14 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
       if (ownerCurrent) return readPrivateTarget(projectNo, ownerCurrent)
       return readEnvelope(await apiFetch(targetUrl(projectNo)), targetRoute, clampStockPrepProjectTargetState)
     },
-    async readVerifiedTodo(projectNo, boundSheetId, current) {
-      const live = () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId
-      if (!live() || typeof projectNo !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/.test(projectNo)
-        || !isStockPreparationDispatchLocatorHandle(boundSheetId)) return null
-      try {
-        const target = await readPrivateTarget(projectNo, live)
-        const { sheetId, viewId: fill, todoViewId: viewId } = target
-        if (!live() || target.status !== 'active' || sheetId !== boundSheetId
-          || !isStockPreparationDispatchLocatorHandle(fill) || !isStockPreparationDispatchLocatorHandle(viewId)
-          || fill === viewId || fill === sheetId || viewId === sheetId) return null
-        const verified = await readVerifiedTodoContext(sheetId, viewId, live)
-        return verified && live() ? { sheetId, viewId } : null
-      } catch {
-        return null
-      }
+    readVerifiedTodo(projectNo, boundSheetId, current) {
+      return readProjectView('todo', projectNo, boundSheetId, current)
+    },
+    readVerifiedYidaSheet(projectNo, boundSheetId, current) {
+      return readProjectView('yida', projectNo, boundSheetId, current)
+    },
+    readVerifiedSheet(projectNo, boundSheetId, current) {
+      return readProjectView('fill', projectNo, boundSheetId, current)
     },
     async create(projectNo: string, purpose?: 'pull') {
       const route = 'POST …/projects/:projectNo/target'

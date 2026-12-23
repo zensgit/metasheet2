@@ -150,15 +150,15 @@ const ACTORS: RailActor[] = [
     permissions: ['stock-prep:read', 'stock-prep:admin'],
     roles: [],
     // PR-7 (R-62 ①): 拉取待确认 is PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
-    keys: ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'install', 'ops', 'help'],
+    keys: ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'help'],
   },
   {
-    // 拉取人员 (pull ∧ operate ∧ read, R-33) — 【工作】 in full INCLUDING 拉取待确认 (PR-7, R-62 ①: the pull code
-    // now re-tiers exactly this one rail item); nothing from 【部署与接入】.
+    // 拉取人员 (pull ∧ operate ∧ read) has all 【工作】 items and 物料变更规则
+    // within 【部署与接入】. Other deployment items are still admin only.
     name: '拉取人员 (read+operate+pull)',
     permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'],
     roles: [],
-    keys: ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'help'],
+    keys: ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'material-rules', 'help'],
   },
   {
     // 平台管理员 — everything, 深度工具's legacy tabs included.
@@ -167,7 +167,7 @@ const ACTORS: RailActor[] = [
     roles: ['admin'],
     keys: [
       'home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue',
-      'getting-started', 'install', 'ops',
+      'getting-started', 'install', 'ops', 'material-rules',
       ...LEGACY_MVP_VIEW_KEYS,
       'help',
     ],
@@ -181,7 +181,7 @@ const ACTORS: RailActor[] = [
     roles: [],
     keys: [
       'home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue',
-      'getting-started', 'install', 'ops',
+      'getting-started', 'install', 'ops', 'material-rules',
       ...LEGACY_MVP_VIEW_KEYS,
       'help',
     ],
@@ -845,7 +845,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     await flushUi()
     const tabs = [...root.querySelectorAll('[role="tab"]')] as HTMLElement[]
     // PR-7: 8 -> 9 常驻 (拉取待确认, 【工作】 last). 7 -> 4 折叠: 旧「仪表盘」/旧「备料行」/旧「异常队列」 retired (owner 2026-10-27).
-    expect(tabs.length, '9 常驻 + 4 折叠').toBe(13)
+    expect(tabs.length, '10 常驻（含物料变更规则）+ 4 折叠').toBe(14)
     for (const tab of tabs) {
       const refs = String(tab.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
       expect(refs.length, `${tab.dataset.testid} 必须借组标题 + 自己两个 id`).toBe(2)

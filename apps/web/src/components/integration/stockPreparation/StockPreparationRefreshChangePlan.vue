@@ -522,23 +522,26 @@
           v-else-if="foldedCount" type="button" class="sp-plan__link sp-plan__return"
           data-testid="stock-prep-fields-return" :disabled="busy || queueBusy" @click="showAllRecords"
         >{{ bi('展开全部字段并返回对照', 'Expand all fields and return to the comparison') }}</button>
-        <p v-if="receiptAware && rulesBinding?.status === 'active' && dispositionRows.length" class="sp-plan__note">
-          {{ bi('以下设置只影响后续批次。', 'The following settings apply to future batches only.') }}
-        </p>
-        <StockPreparationOrderDisposition
+        <component
+          :is="receiptAware ? 'details' : 'div'"
           v-if="api.materialRules && dispositionRows.length && rulesBinding?.status === 'active'"
-          :api="api.materialRules"
-          :binding="rulesBinding"
-          :settings-only="receiptAware"
-          :blocked="planBusy || queueBusy"
-          :rows="dispositionRows"
-          :level-filter="levelFilter"
-          :is-zh="locale === 'zh-CN'"
-          @update:level-filter="levelFilter = $event"
-          @preview="livePreview = $event"
-          @reread="emit('reread')"
-          @saving="setRulesSaving"
-        />
+          class="sp-plan__order-rules"
+        >
+          <summary v-if="receiptAware">{{ bi('查看或修改后续批次规则', 'Review rules for future batches') }}</summary>
+          <StockPreparationOrderDisposition
+            :api="api.materialRules"
+            :binding="rulesBinding"
+            :settings-only="receiptAware"
+            :blocked="planBusy || queueBusy"
+            :rows="dispositionRows"
+            :level-filter="levelFilter"
+            :is-zh="locale === 'zh-CN'"
+            @update:level-filter="levelFilter = $event"
+            @preview="livePreview = $event"
+            @reread="emit('reread')"
+            @saving="setRulesSaving"
+          />
+        </component>
         <p v-else-if="api.materialRules && dispositionRows.length && rulesBinding?.status === 'archived'" class="sp-plan__note" role="status">
           {{ bi('项目表已归档。请核对原始变化，处置建议和数量试算已停用。', 'The sheet is archived. Review the original changes. Suggestions and quantity trials are unavailable.') }}
         </p>

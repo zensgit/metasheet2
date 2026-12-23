@@ -1291,58 +1291,17 @@ describe('项目备料页 — the operator project board', () => {
   const rulesCard = '[data-testid="stock-prep-project-material-rules"]'
   const rulesToggle = '[data-testid="stock-prep-project-material-rules-toggle"]'
 
-  it('reads this project’s sheet rules only after opening, and keeps the editor when collapsed', async () => {
-    const fallback = h.apiFetch.getMockImplementation()!
-    const registration = { projectNo: PROJECT_NO, sheetId: SHEET_ID, targetId: 'syn-target', status: 'active', version: 2 }
-    const reads: string[] = []
-    h.apiFetch.mockImplementation(async (url: string, options?: RequestInit) => {
-      const path = url.split('?')[0]
-      if (path.endsWith('/project-targets')) {
-        reads.push('list')
-        return ok({ count: 1, limit: 200, items: [registration] })
-      }
-      if (path.endsWith('/material-change-rules')) {
-        expect(options?.method ?? 'GET').toBe('GET')
-        expect(path).toContain('/projects/' + PROJECT_NO + '/')
-        reads.push('rules')
-        return ok({ ...registration, may: { set: false }, rules: { active: { preset: 'std', name: '标准设备', overrides: {} }, saved: [] } })
-      }
-      return fallback(url, options)
-    })
-    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget) } })
-    const toggle = root.querySelector<HTMLButtonElement>(rulesToggle)!
-    const card = root.querySelector(rulesCard)!
-    expect(card.textContent).toContain('未单独设置时可使用「标准设备」')
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(reads).toEqual([])
-    toggle.click()
-    // Let Vue start the lazy editor import before waiting for its mocked data.
-    await nextTick()
-    await vi.dynamicImportSettled()
-    await vi.waitFor(() => expect(card.textContent).toContain('订单方案 v2'))
-    expect(reads).toEqual(['list', 'rules'])
-    expect(card.querySelector('[data-testid="stock-prep-project-material-change-rules-set"]')).toBeNull()
-    toggle.click()
-    await nextTick()
-    expect(root.querySelector<HTMLElement>('#stock-prep-board-material-rules')?.style.display).toBe('none')
-    toggle.click()
-    await nextTick()
-    expect(reads).toEqual(['list', 'rules'])
-  })
-
-  it.each(['absent', 'unavailable', 'archived', 'floor'])('does not read sheet rules or offer changes for %s', async reason => {
+  it.each(['active', 'absent', 'unavailable', 'archived', 'floor'])('keeps rule settings off the project board (%s)', async reason => {
     if (reason === 'floor') h.permissions = ['stock-prep:read', 'stock-prep:operate']
     const target = reason === 'unavailable' ? null : { ...todoTarget, status: reason === 'floor' ? 'active' : reason }
     const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(target) } })
     expect(root.querySelector(rulesToggle)).toBeNull()
-    const card = root.querySelector(rulesCard)
-    if (reason === 'floor') expect(card).toBeNull()
-    else if (reason === 'archived') expect(card?.textContent).toContain('项目表已归档')
-    else expect(card?.textContent).toContain('首次拉取可使用默认的「标准设备」')
+    expect(root.querySelector(rulesCard)).toBeNull()
+    expect(root.querySelector('[data-testid="material-rules-settings"]')).toBeNull()
     expect(h.apiFetch.mock.calls.some(([url]) => url.includes('material-change-rules'))).toBe(false)
   })
 
-  it('shows optional settings after the first pull registers the project table without reading any rules', async () => {
+  it('does not mount rule settings after the first pull registers the project table', async () => {
     let created = false
     const absent = { ...todoTarget, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
       may: { create: true, archive: false, restore: false } }
@@ -1352,7 +1311,7 @@ describe('项目备料页 — the operator project board', () => {
     }
     routeApi({ board: () => created ? ok(boardPayload()) : notFound('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') })
     const root = await mountBoard({ projectTargetApi: targetApi, syncApi: syncApiDouble() })
-    expect(root.querySelector(rulesCard)?.textContent).toContain('首次拉取可使用默认的「标准设备」')
+    expect(root.querySelector(rulesCard)).toBeNull()
     expect(root.querySelector(rulesToggle)).toBeNull()
     await runPullPanel(root)
     const press = async (id: string) => {
@@ -1363,32 +1322,8 @@ describe('项目备料页 — the operator project board', () => {
     }
     await press('stock-prep-project-sync-target-prompt-confirm')
     expect(targetApi.create).toHaveBeenCalledOnce()
-    expect(root.querySelector(rulesToggle)?.getAttribute('aria-expanded')).toBe('false')
+    expect(root.querySelector(rulesToggle)).toBeNull()
     expect(h.apiFetch.mock.calls.some(([url]) => url.includes('material-change-rules'))).toBe(false)
-  })
-
-  it('withdraws a rules read when the workspace changes, even for the same project number', async () => {
-    const fallback = h.apiFetch.getMockImplementation()!
-    let finish!: (value: Response) => void
-    h.apiFetch.mockImplementation((url: string, options?: RequestInit) => url.split('?')[0].endsWith('/project-targets')
-      ? new Promise<Response>(resolve => { finish = resolve }) : fallback(url, options))
-    const scope = ref(SCOPE)
-    const targetApi = { get: vi.fn().mockResolvedValue(todoTarget) }
-    app = createApp(() => createElement(StockPreparationProjectBoardView, {
-      scope: scope.value, projectNo: PROJECT_NO, projectTargetApi: targetApi,
-    }))
-    app.mount(container!)
-    await flush()
-    container!.querySelector<HTMLButtonElement>(rulesToggle)!.click()
-    await nextTick()
-    await vi.dynamicImportSettled()
-    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
-    scope.value = { ...SCOPE, workspaceId: 'another-workspace' }
-    await nextTick()
-    finish(ok({ count: 1, limit: 200, items: [{ sheetId: SHEET_ID, projectNo: PROJECT_NO, status: 'active' }] }))
-    await flush()
-    expect(container!.querySelector('[data-testid="material-rules-settings"]')).toBeNull()
-    expect(h.apiFetch.mock.calls.some(([url]) => url.includes('/material-change-rules'))).toBe(false)
   })
 
   it.each(['current', 'cancelled', 'archived', 'workspace changed', 'pull revoked'])(
@@ -2085,14 +2020,32 @@ describe('项目备料页 — the operator project board', () => {
     }
   })
 
-  it('B-04: the admin YiDa preparation entry opens only local preview and promises no single-row send', async () => {
+  it.each([true, false])('opens only a verified sheet with the Yida settings intent, granted %s', async granted => {
+    asYidaAdmin()
+    const open = vi.fn()
+    const readVerifiedYidaSheet = vi.fn().mockResolvedValue(granted ? { sheetId: 'syn-sheet', viewId: 'syn-grid' } : null)
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(null), readVerifiedYidaSheet }, onOpenMultitable: open })
+    const yida = root.querySelector('[data-testid="stock-prep-project-board-yida"]') as HTMLButtonElement
+    expect(yida.textContent?.trim()).toBe('宜搭推送与配置')
+    expect(root.textContent).not.toContain('宜搭表单配置（不发送）')
+    yida.click()
+    await flush()
+    expect(readVerifiedYidaSheet).toHaveBeenCalledWith(PROJECT_NO, null, expect.any(Function))
+    if (granted) expect(open).toHaveBeenCalledWith({ sheetId: 'syn-sheet', viewId: 'syn-grid', yidaSettings: true })
+    else {
+      expect(open).not.toHaveBeenCalled()
+      expect(root.querySelector('[data-testid="stock-prep-project-yida-error"]')).not.toBeNull()
+    }
+    expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
+  })
+
+  it('B-04: the explicit setup tool keeps first-time setup and local rehearsal available', async () => {
     asYidaAdmin()
     const root = await mountBoard()
-    const yida = root.querySelector('[data-testid="stock-prep-project-board-yida"]') as HTMLButtonElement
+    const yida = root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]') as HTMLButtonElement
     expect(yida).not.toBeNull()
     expect(yida.disabled).toBe(false)
-    expect(yida.textContent).toContain('打开宜搭准备（不发送）')
-    expect(yida.getAttribute('title')).toContain('仅打开本地预演和准备界面')
+    expect(yida.textContent).toContain('宜搭首次接入与维护')
     expect(root.textContent).not.toContain('单行确认')
     const callsBefore = h.apiFetch.mock.calls.length
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
@@ -2103,8 +2056,6 @@ describe('项目备料页 — the operator project board', () => {
       const panel = root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')
       expect(panel).not.toBeNull()
       expect(root.querySelector('[data-testid="stock-prep-yida-owner-send-panel"]')).toBeNull()
-      yida.click(); await flush()
-      expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBe(panel)
       // 四步配置 (T-13): the four steps render; the contract picker and the separate initialization entry are gone.
       // With no valid session token the panel makes no request at all, and the CREATE entry stays absent.
       expect(panel!.querySelector('[data-testid="sp-yida-steps"]')?.textContent).toContain('保存启用')
@@ -2595,8 +2546,8 @@ describe('项目备料页 — the operator project board', () => {
 
   /** The shell has no '?projectNo=' in these specs, so a board only appears once one is opened. */
   async function openProjectInShell(root: HTMLElement): Promise<void> {
-    const project = root.querySelector<HTMLButtonElement>(`[data-project-no="${PROJECT_NO}"] .sp-home__card-name`)!
-    expect(project.textContent).toContain(PROJECT_NAME)
+    const project = root.querySelector<HTMLButtonElement>(`[data-project-no="${PROJECT_NO}"] [data-testid="stock-prep-operator-home-card-open"]`)!
+    expect(project.textContent).toContain('此表设置')
     project.click()
     await flush()
   }
@@ -2778,7 +2729,12 @@ describe('项目备料页 — the operator project board', () => {
   it('P0-2: an operator can open from the single search but cannot start a pull', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     const syncApi = syncApiDouble()
-    const root = await mountBoard({ projectNo: '', syncApi })
+    const onOpenMultitable = vi.fn()
+    const target = { sheetId: 'sheet-synthetic', viewId: 'view-synthetic' }
+    const readVerifiedSheet = vi.fn().mockResolvedValue(target)
+    const root = await mountBoard({
+      projectNo: '', syncApi, onOpenMultitable, projectTargetApi: { readVerifiedSheet, list: vi.fn().mockResolvedValue(null) },
+    })
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
     const input = root.querySelector('[data-testid="stock-prep-operator-home-search"]') as HTMLInputElement
     const trigger = root.querySelector('[data-testid="stock-prep-home-quick-open"]') as HTMLButtonElement
@@ -2797,8 +2753,9 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
     trigger.click()
     await flush()
-    expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
-    expect(root.querySelector('[data-testid="stock-prep-project-board-status"]')).not.toBeNull()
+    expect(readVerifiedSheet).toHaveBeenCalledWith(PROJECT_NO, null, expect.any(Function))
+    expect(onOpenMultitable).toHaveBeenCalledWith(target)
+    expect(root.querySelector('[data-testid="stock-prep-project-board-status"]')).toBeNull()
     expect(syncApi.dryRun).not.toHaveBeenCalled()
     expect(syncApi.apply).not.toHaveBeenCalled()
   })

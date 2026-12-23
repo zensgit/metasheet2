@@ -26,7 +26,11 @@ const allowedLevels = new Map([
   ['duplicate_path_key', mandatory],
   ['missing_path_key', mandatory],
 ])
-const presetNames = ['标准设备', '非标设备', '售后备件', 'standard equipment', 'custom equipment', 'after-sales spares']
+const reservedNames = new Map([
+  ['标准设备', 'std'], ['standard equipment', 'std'],
+  ['非标设备', 'custom'], ['custom equipment', 'custom'],
+  ['售后备件', 'spare'], ['after-sales spares', 'spare'],
+])
 const MATERIAL_CHANGE_RULES_HISTORY_LIMIT = 10
 // These choices are operator suggestions in a versioned plan. Execution and review use their own contracts.
 const actionChoices = {
@@ -89,10 +93,24 @@ function parsePlan(input) {
 
 // Reject the entire document on unknown fields or a stale, unsafe copy, including on readback.
 function parseMaterialChangeRules(input) {
-  if (!exactKeys(input, ['active', 'saved']) || !Array.isArray(input.saved) || input.saved.length > 20) return null
+  if (!isRecord(input) || !Object.hasOwn(input, 'active') || !Object.hasOwn(input, 'saved')
+    || Object.keys(input).some(key => !['active', 'saved', 'builtinOverrides'].includes(key))
+    || !Array.isArray(input.saved) || input.saved.length > 20) return null
   const active = parsePlan(input.active)
   if (!active) return null
-  const names = new Set(presetNames)
+  const names = new Set(reservedNames.keys())
+  const builtinOverrides = {}
+  if (Object.hasOwn(input, 'builtinOverrides')) {
+    if (!isRecord(input.builtinOverrides)) return null
+    for (const [id, entry] of Object.entries(input.builtinOverrides)) {
+      const plan = parsePlan(entry)
+      if (!plan || plan.preset !== id) return null
+      const name = plan.name.toLowerCase()
+      if (names.has(name) && reservedNames.get(name) !== id) return null
+      names.add(name)
+      builtinOverrides[id] = plan
+    }
+  }
   const saved = []
   for (const copy of input.saved) {
     const plan = parsePlan(copy)
@@ -100,7 +118,7 @@ function parseMaterialChangeRules(input) {
     names.add(plan.name.toLowerCase())
     saved.push(plan)
   }
-  return { active, saved }
+  return Object.keys(builtinOverrides).length ? { active, saved, builtinOverrides } : { active, saved }
 }
 
 // A migrated project may have a shorter history. Any entries it does have must be the

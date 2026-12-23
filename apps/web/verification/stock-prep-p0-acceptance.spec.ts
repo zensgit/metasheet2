@@ -63,7 +63,7 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     await expect(empty).toContainText('这里还没有您的项目')
     // 反向断言:通用兜底文案一个字都不许出现在这一屏上。
     await expect(page.locator('[data-testid="stock-prep-panel"]')).not.toContainText('暂无数据')
-    // The same search stays usable when the directory is empty. No pull permission is needed to open.
+    // Empty directory: exact-number lookup verifies the sheet. A refusal must not pull or open settings.
     const search = page.getByTestId('stock-prep-operator-home-search')
     const open = page.getByTestId('stock-prep-home-quick-open')
     await expect(open).toHaveText('按项目号打开')
@@ -74,9 +74,13 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     await expect(page.getByTestId('stock-prep-project-board-input')).toHaveCount(0)
     await search.fill(SYN_PROJECT_A)
     await open.click()
-    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
-    await expect(page.getByRole('heading', { name: SYN_PROJECT_A })).toBeVisible()
-    expect(emptyLog.count('GET', `/projects/${SYN_PROJECT_A}/board`)).toBe(1)
+    await expect(page.getByTestId('stock-prep-home-pull-error')).toContainText('暂时无法打开表格')
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+    await expect(search).toHaveValue(SYN_PROJECT_A)
+    await expect(page.getByTestId('stock-prep-harness-multitable-destination')).toHaveCount(0)
+    expect(emptyLog.count('GET', `/projects/${SYN_PROJECT_A}/target`)).toBe(1)
+    expect(emptyLog.count('GET', `/projects/${SYN_PROJECT_A}/board`)).toBe(0)
+    expect(emptyLog.count('GET', '/context')).toBe(0)
     expect(emptyLog.count('POST', '/dry-run-jobs')).toBe(0)
     expectNoUnmockedRoutes(emptyLog)
   })
@@ -103,11 +107,13 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     const firstRead = log.urls('/confirmation-decisions').at(-1) ?? ''
     expect(firstRead, '第一次队列读带的是 A 的项目号').toContain(`projectNo=${SYN_PROJECT_A}`)
 
-    // 换一个号:回首页(清掉状态位)→ 用搜索框打开另一个项目 → 再进队列。
+    // 换一个号，回首页搜索另一项目，打开「此表设置」后再进队列。
     await clickStockPrepTab(page, 'home')
     await expect(page.locator('[data-testid="stock-prep-operator-home"]')).toBeVisible()
     await page.getByTestId('stock-prep-operator-home-search').fill(SYN_PROJECT_B)
-    await page.getByTestId('stock-prep-home-quick-open').click()
+    const settings = page.getByTestId('stock-prep-operator-home-card-open')
+    await expect(settings).toHaveText('此表设置')
+    await settings.click()
     expect(log.count('POST', '/dry-run-jobs')).toBe(0)
     await expect(page.locator('[data-testid="stock-prep-project-board-title"]')).toContainText(SYN_PROJECT_B)
 

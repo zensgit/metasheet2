@@ -181,6 +181,7 @@ const icons: Record<string, string> = {
   'getting-started': 'M4 6h16v13H4z M9 6V3h6v3 M8 11h8 M8 15h5',
   install: 'M3 12h5l3-8 4 16 2-8h4',
   ops: 'M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5 M12 7v5l3 2',
+  'material-rules': 'M3 6h4m4 0h10 M3 12h10m4 0h4 M3 18h4m4 0h10 M7 4h4v4H7z M13 10h4v4h-4z M7 16h4v4H7z',
   members: 'M14 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M3 20v-1a7 5 0 0 1 14 0v1 M17 5a4 4 0 0 1 0 7 M19 15q3 1 3 5',
   help: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
 }

@@ -57,6 +57,26 @@ describe('registered stock preparation contracts', () => {
     }
   })
 
+  it('allows an optional named replacement only in its matching built-in slot', () => {
+    type Rules = components['schemas']['StockPrepMaterialChangeRules']
+    type Slots = NonNullable<Rules['builtinOverrides']>
+    expectTypeOf<keyof Slots>().toEqualTypeOf<'std' | 'custom' | 'spare'>()
+    expectTypeOf<NonNullable<Slots['std']>['preset']>().toEqualTypeOf<'std'>()
+    expectTypeOf<NonNullable<Slots['custom']>['preset']>().toEqualTypeOf<'custom'>()
+    expectTypeOf<NonNullable<Slots['spare']>['preset']>().toEqualTypeOf<'spare'>()
+    const rules = spec.components.schemas.StockPrepMaterialChangeRules
+    expect(rules.required).toEqual(['active', 'saved'])
+    const slots = rules.properties.builtinOverrides
+    expect(slots.additionalProperties).toBe(false)
+    expect(Object.keys(slots.properties).sort()).toEqual(['custom', 'spare', 'std'])
+    for (const id of Object.keys(slots.properties)) {
+      expect(slots.properties[id].allOf).toEqual([
+        { $ref: '#/components/schemas/StockPrepMaterialDispositionPlan' },
+        { type: 'object', properties: { preset: { type: 'string', enum: [id] } } },
+      ])
+    }
+  })
+
   it('distinguishes the optional, nullable historical rules from the latest quantity review', () => {
     type Schemas = components['schemas']
     type Page = Schemas['StockPrepCurrentChangePlan']

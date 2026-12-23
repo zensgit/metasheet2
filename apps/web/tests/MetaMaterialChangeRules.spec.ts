@@ -20,6 +20,7 @@ let app: App
 let currentBinding: StockPrepMaterialRulesBinding
 let listing: { count: number; limit: number; items: StockPrepMaterialRulesBinding[] }
 let maySet: boolean
+let activeName: string
 let writes: Record<string, unknown>[]
 
 function mount(inline = true, expectedBinding?: StockPrepMaterialRulesBinding, expectedProjectNo?: string) {
@@ -43,6 +44,7 @@ beforeEach(() => {
   currentBinding = { ...registration }
   listing = { count: 1, limit: 200, items: [registration] }
   maySet = true
+  activeName = defaultPlan('std').name
   writes = []
   request.mockReset()
   request.mockImplementation(async (path, options) => {
@@ -60,7 +62,7 @@ beforeEach(() => {
       writes.push(body)
       return success({ ...registration, version: 5, rules: body.rules, may: { set: maySet }, written: true })
     }
-    return success({ ...currentBinding, may: { set: maySet }, rules: { active: defaultPlan('std'), saved: [] } })
+    return success({ ...currentBinding, may: { set: maySet }, rules: { active: { ...defaultPlan('std'), name: activeName }, saved: [] } })
   })
 })
 afterEach(() => {
@@ -70,9 +72,8 @@ afterEach(() => {
 
 async function choosePlan() {
   await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v4'))
-  await click('更多')
   await click('非标设备')
-  await click('采用此方案')
+  expect(host.querySelector('[data-testid="stock-prep-rule-name"]')?.getAttribute('value')).toBe('非标设备')
 }
 
 describe('material change rules in sheet settings', () => {
@@ -92,16 +93,45 @@ describe('material change rules in sheet settings', () => {
     await vi.waitFor(() => expect(host.querySelector('[data-testid="material-rules-open"]')).not.toBeNull())
     await click('物料变更规则')
     await vi.waitFor(() => expect(document.querySelector('dialog')?.textContent).toContain('订单方案 v4'))
-    await click('更多')
     await click('查看历史方案')
     await vi.waitFor(() => expect(document.querySelector('dialog')?.textContent).toContain('v3 ·'))
     await click('非标设备')
-    await click('采用此方案')
-    await click('保存到本订单')
+    await click('保存')
     await vi.waitFor(() => expect(document.querySelector('dialog')?.textContent).toContain('订单方案 v5'))
     expect(writes).toEqual([expect.objectContaining({ expectedVersion: 4, expectedTargetId: registration.targetId })])
     await click('关闭')
     expect(document.querySelector('dialog')).toBeNull()
+  })
+
+  it('keeps a previously renamed default when saving a new copy and rejects duplicate names locally', async () => {
+    activeName = '旧订单专用'
+    mount()
+    await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v4'))
+    const labels = () => Array.from(host.querySelectorAll('button')).map(el => el.textContent?.trim())
+    expect(labels()).toContain(activeName)
+    expect(labels()).not.toContain('标准设备')
+    const typeName = async (id: string, name: string) => {
+      const field = host.querySelector<HTMLInputElement>('[data-testid="' + id + '"]')!
+      field.value = name
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+    }
+    await typeName('stock-prep-rule-name', '草稿名')
+    await click('另存为')
+    await typeName('stock-prep-rule-copy-name', '  非标设备  ')
+    await click('确认另存为')
+    expect(host.textContent).toContain('方案名称已使用')
+    expect(writes).toHaveLength(0)
+    await typeName('stock-prep-rule-copy-name', '单独留档')
+    await click('确认另存为')
+    await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
+    const copied = { ...defaultPlan('std'), name: '单独留档' }
+    expect(writes).toEqual([expect.objectContaining({ expectedVersion: 4, rules: {
+      active: copied, saved: [copied], builtinOverrides: { std: { ...defaultPlan('std'), name: activeName } },
+    } })])
+    expect(labels()).toContain(activeName)
+    expect(labels()).toContain('单独留档')
+    expect(labels()).not.toContain('草稿名')
   })
 
   it('omits the toolbar entry on a table without access and ignores a late result for the last sheet', async () => {
@@ -146,7 +176,7 @@ describe('material change rules in sheet settings', () => {
     mount()
     await choosePlan()
     currentBinding = { ...registration, targetId: 'replacement-registration' }
-    await click('保存到本订单')
+    await click('保存')
     await vi.waitFor(() => expect(host.textContent).toContain('当前无法核实'))
     expect(host.textContent).not.toContain('订单方案 v4')
     expect(writes).toEqual([])

@@ -24,10 +24,10 @@
       </button>
     </header>
     <p
-v-if="searchHint || (pullError && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-error" role="alert"
+      v-if="searchHint || (pullError && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-error" role="alert"
       data-testid="stock-prep-home-pull-error">{{ searchHint || pullError }}</p>
     <p
-v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-banner" role="status"
+      v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-banner" role="status"
       data-testid="stock-prep-home-pull-status">
       {{ pullNotice || pullStatusLabel }}
     </p>
@@ -156,10 +156,14 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
           :data-posture="card.posture.key"
         >
           <header class="sp-home__card-head">
-            <div>
-              <button v-if="card.projectName" type="button" class="sp-home__card-name" @click="emit('open-project', card.projectNo)">{{ card.projectName }}</button>
+            <button
+              type="button" class="sp-home__project-link" data-testid="stock-prep-home-project-sheet"
+              :disabled="!!openingSheet || !!pullingProjectNo" @click="openSheet(card.projectNo)"
+              :aria-label="sheetLinkLabel(card)"
+            >
+              <span v-if="card.projectName" class="sp-home__card-name">{{ card.projectName }}</span>
               <span class="sp-home__card-no">{{ card.projectNo }}</span>
-            </div>
+            </button>
           </header>
           <div class="sp-home__status">
             <span
@@ -167,11 +171,20 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
               :class="`sp-home__badge--${needsFill(card) ? 'primary' : card.posture.tone}`"
               data-testid="stock-prep-operator-home-card-badge"
             >{{ badgeText(card) }}</span>
+            <button
+              v-if="offersPull(card)" type="button" class="sp-home__card-open sp-home__status-action"
+              data-testid="stock-prep-operator-home-pull-action" @click="openPull(card)"
+            >{{ pullLabel(card) }}</button>
+            <button
+              v-if="hasStatusAction(card)" type="button" class="sp-home__card-open sp-home__status-action"
+              data-testid="stock-prep-operator-home-card-action" :disabled="exportingProjectNo === card.projectNo"
+              @click="onCardAction(card)"
+            >{{ cardActionLabel(card) }}</button>
             <p v-if="card.postureFromMemory" class="sp-home__card-note">
               {{ bi('这台电脑上次打开时的状态', 'As last known on this computer') }}
             </p>
             <p v-else-if="card.posture.key === 'unknown'" class="sp-home__card-note">
-              {{ bi('打开项目查看进度', 'Open for current progress') }}
+              {{ bi('可在此表设置中核对进度', 'Check progress in sheet settings') }}
             </p>
             <p
               v-if="workNote(card)" class="sp-home__card-note"
@@ -188,19 +201,12 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
           <div class="sp-home__updated" :title="bi('最近一次 PLM 变更', 'Last change from PLM')">{{ updatedAt(card.projectNo) || '—' }}</div>
           <div class="sp-home__card-actions">
             <button
-              v-if="offersPull(card)" type="button" class="sp-home__card-action"
-              data-testid="stock-prep-operator-home-pull-action"
-              @click="openPull(card)"
-            >{{ pullLabel(card) }}</button>
-            <button
-              v-if="!offersPull(card) || hasLedger(card)"
-              type="button"
-              class="sp-home__card-action"
-              data-testid="stock-prep-operator-home-card-action"
-              :disabled="exportingProjectNo === card.projectNo || (needsFill(card) && !!openingTodo)"
-              @click="onCardAction(card)"
+              type="button" class="sp-home__card-action" data-testid="stock-prep-home-open-sheet"
+              :disabled="!!openingSheet || !!pullingProjectNo"
+              :aria-busy="openingSheet === card.projectNo"
+              @click="openSheet(card.projectNo)"
             >
-              {{ cardActionLabel(card) }}<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
+              {{ openSheetLabel(card) }}<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
             </button>
             <button
               v-if="canPull" type="button" class="sp-home__card-open sp-home__card-pull"
@@ -209,13 +215,12 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
               @click="requestPull(card.projectNo)"
             >{{ pullingProjectNo === card.projectNo ? pullButtonLabel : bi('拉取', 'Pull') }}</button>
             <button
-              v-if="showsOpenButton(card)"
               type="button"
               class="sp-home__card-open"
               data-testid="stock-prep-operator-home-card-open"
               @click="emit('open-project', card.projectNo)"
             >
-              {{ bi('打开', 'Open') }}
+              {{ bi('此表设置', 'Sheet settings') }}
             </button>
             <button
               v-if="offersDeferredLookup(card)" type="button" class="sp-home__card-open"
@@ -249,9 +254,10 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
               </div>
             </details>
           </div>
-          <p v-if="missingTodo === card.projectNo" class="sp-home__card-notice" role="status">
-            {{ bi('暂时无法核对待填写视图。请打开项目检查表格权限。', 'Cannot verify the pending view. Open the project to check access.') }}
-          </p>
+          <p
+            v-if="missingSheet === card.projectNo" class="sp-home__card-notice sp-home__card-notice--error"
+            data-testid="stock-prep-home-sheet-unavailable" role="alert"
+          >{{ sheetUnavailable }}</p>
           <p
             v-if="deferredLookup?.projectNo === card.projectNo && offersDeferredLookup(card)"
             class="sp-home__deferred-status" role="status" data-testid="stock-prep-operator-home-deferred-status"
@@ -293,7 +299,7 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
     </dialog>
 
     <!-- 「已归档（N）」 (S3, ADR §5 「首页」): archived projects leave the main list above and wait here,
-         collapsed, each with the 「已归档」 tag. Archiving changes no grant, so 「打开」 stays — the
+         collapsed, each with the 「已归档」 tag. Archiving changes no grant, so table access stays — the
          project's page says what an archived sheet can and cannot do. Absent when N = 0. -->
     <details
       v-if="archivedCards.length > 0"
@@ -312,20 +318,38 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
           data-testid="stock-prep-operator-home-archived-card"
           :data-project-no="card.projectNo"
         >
-          <span class="sp-home__card-no">{{ card.projectNo }}</span>
-          <span v-if="card.projectName" class="sp-home__card-name">{{ card.projectName }}</span>
+          <button
+            type="button" class="sp-home__project-link" data-testid="stock-prep-home-project-sheet"
+            :disabled="!!openingSheet || !!pullingProjectNo" @click="openSheet(card.projectNo)"
+            :aria-label="sheetLinkLabel(card)"
+          >
+            <span v-if="card.projectName" class="sp-home__card-name">{{ card.projectName }}</span>
+            <span class="sp-home__card-no">{{ card.projectNo }}</span>
+          </button>
           <span
             class="sp-home__badge sp-home__badge--neutral"
             data-testid="stock-prep-operator-home-archived-tag"
           >{{ bi(overviewPlain('archived_tag').zh, overviewPlain('archived_tag').en) }}</span>
+          <button
+            type="button" class="sp-home__card-action" data-testid="stock-prep-home-open-sheet"
+            :disabled="!!openingSheet || !!pullingProjectNo"
+            :aria-busy="openingSheet === card.projectNo"
+            @click="openSheet(card.projectNo)"
+          >
+            {{ openSheetLabel(card) }}<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
+          </button>
           <button
             type="button"
             class="sp-home__card-open"
             data-testid="stock-prep-operator-home-archived-open"
             @click="emit('open-project', card.projectNo)"
           >
-            {{ bi('打开', 'Open') }}
+            {{ bi('此表设置', 'Sheet settings') }}
           </button>
+          <p
+            v-if="missingSheet === card.projectNo" class="sp-home__card-notice sp-home__card-notice--error"
+            data-testid="stock-prep-home-sheet-unavailable" role="alert"
+          >{{ sheetUnavailable }}</p>
         </li>
       </ul>
     </details>
@@ -335,10 +359,22 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
         <span data-testid="stock-prep-home-project-total">{{ bi(`共 ${visibleCards.length} 个项目`, `${visibleCards.length} projects`) }}</span>
         <span v-if="searchTerm || pullOnly || activeFilter !== 'all'">{{ bi('已筛选', 'Filtered') }}</span>
       </div>
-      <details v-if="fillTarget || projectTargets" class="sp-home__tools" :open="overviewBusy || !!overviewNotice">
-        <summary>{{ bi('备料表与项目总览', 'Sheets and overview') }}</summary>
+      <div class="sp-home__tools" :class="{ 'sp-home__tools--expanded': toolsExpanded }">
+        <div class="sp-home__tools-heading">
+          <button type="button" class="sp-home__tools-title" data-testid="stock-prep-home-overview-title" @click="openFooterOverview">
+            {{ bi('备料表与项目总览', 'Sheets and overview') }}
+          </button>
+          <button
+            type="button" class="sp-home__tools-toggle" data-testid="stock-prep-home-overview-toggle"
+            :aria-label="toolsExpanded ? bi('收起备料表与项目总览选项', 'Collapse sheet and overview options') : bi('展开备料表与项目总览选项', 'Expand sheet and overview options')"
+            :aria-expanded="toolsExpanded" :aria-controls="overviewOptionsId" @click="toolsExpanded = !toolsExpanded">
+            <span aria-hidden="true"></span>
+          </button>
+        </div>
+        <p v-if="overviewLinkHint" role="status" data-testid="stock-prep-home-overview-hint">{{ overviewLinkHint }}</p>
         <!-- Keep the shared sheet and the registered project sheets distinct. -->
-        <div class="sp-home__destinations">
+        <div v-show="toolsExpanded" :id="overviewOptionsId" class="sp-home__destinations">
+          <p v-if="!fillTarget && !projectTargets">{{ bi('暂无可用的备料表或项目总览。', 'No sheets or overview are available.') }}</p>
           <p
             v-if="fillTarget"
             class="sp-home__fill"
@@ -397,7 +433,7 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
                 type="button"
                 class="sp-home__link"
                 data-testid="stock-prep-project-overview-open"
-                @click="emit('open-multitable', overviewOpenTarget)"
+                @click="openFooterOverview"
               >
                 {{ bi(overviewPlain('overview_open_action').zh, overviewPlain('overview_open_action').en) }}
               </button>
@@ -422,9 +458,10 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
             </p>
           </div>
         </div>
-      </details>
+      </div>
       <details class="sp-home__quick-open" data-testid="stock-prep-operator-home-quick-open">
         <summary>{{ bi('列表说明', 'About this list') }}</summary>
+        <p>{{ bi('点击项目名称、项目号或「打开表格」进入备料表。通过「此表设置」查看项目进度和配置。', 'Select a project name, number or Open table to view its sheet. Use Sheet settings for project progress and options.') }}</p>
         <h3 class="sp-home__quick-open-title">{{ canPull ? bi('拉一个新项目', 'Pull a new project in') : bi('打开一个项目', 'Open a project') }}</h3>
         <p class="sp-home__quick-open-hint" data-testid="stock-prep-operator-home-quick-open-hint">
           <template v-if="projectTargets">{{ bi(oneSheetPerProject.zhNext ?? '', oneSheetPerProject.enNext ?? '') }}</template>
@@ -472,7 +509,7 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
 // deferred count. The latter never loads a hold page, creates a receipt or changes the directory.
 //
 // One filled action for quick open. Per-project actions stay outlined.
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { useAuth } from '../../../composables/useAuth'
 import { useLocale } from '../../../composables/useLocale'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
@@ -578,6 +615,7 @@ const props = withDefaults(
     memory: () => [],
     canPull: true,
     pullingProjectNo: '',
+    pullPhase: undefined,
     pullError: '',
     pullNotice: '',
     canOpenRefreshQueue: false,
@@ -595,15 +633,7 @@ const emit = defineEmits<{
   (e: 'open-project-in-queue', projectNo: string): void
   (e: 'open-project-in-refresh', projectNo: string): void
   (e: 'pull-project', projectNo: string): void
-  /**
-   * 打开备料多维表. NO PAYLOAD, deliberately: the parent already holds the directory this page is
-   * rendered from and resolves the handle in ONE place (`openFillTarget`), shared with the board's
-   * own button. Sending the target back up would be a second copy of that decision.
-   *
-   * S3: 「打开项目总览」 is the one caller that DOES send a target — the overview sheet is not the
-   * fill sheet, and only this page holds its handles (from the registry list or the refresh it just
-   * ran). The parent routes a target as-is and falls back to `openFillTarget` without one.
-   */
+  /** Project and overview links send verified handles. Only the shared footer uses the default. */
   (e: 'open-multitable', target?: { sheetId: string; viewId: string }): void
   /** S3: the overview was refreshed — the parent re-reads the registry list (counts, handles). */
   (e: 'overview-refreshed', result: StockPrepProjectOverviewRefreshResult): void
@@ -824,15 +854,38 @@ const overviewHandles = computed(() => stockPrepProjectOverviewOpenTarget(refres
  * the host would refuse. Re-asked whenever the handles change; a stale answer is dropped.
  */
 const overviewReadable = ref(false)
+const overviewOptionsId = useId()
+const toolsExpanded = ref(false)
+const overviewLinkHint = ref('')
 let overviewProbeGeneration = 0
-watch(overviewHandles, async (handles) => {
+let overviewClick = 0
+watch(() => props.projectTargets, () => { refreshedOverview.value = null }, { flush: 'sync' })
+watch([overviewHandles, () => props.scope.tenantId, () => props.scope.workspaceId, () => props.targetApi], async ([handles]) => {
   overviewProbeGeneration += 1
   const generation = overviewProbeGeneration
   overviewReadable.value = false
+  overviewLinkHint.value = ''
   if (!handles) return
   const readable = await probeStockPreparationProjectOverviewReadable(targetApiOf(), handles)
   if (generation === overviewProbeGeneration) overviewReadable.value = readable
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
+async function openFooterOverview() {
+  if (!deferredSession.current()) return
+  const handles = overviewHandles.value
+  const click = ++overviewClick
+  const generation = overviewProbeGeneration
+  if (!handles) {
+    overviewLinkHint.value = overviewAbsent.value
+      ? bi('项目总览尚未建立，请联系拉取人员。', 'The overview has not been created. Contact a pull operator.')
+      : bi('项目总览不可用，请核对当前工作区和访问权限。', 'The overview is unavailable. Check the workspace and your access.')
+    return
+  }
+  overviewLinkHint.value = ''
+  const readable = await probeStockPreparationProjectOverviewReadable(targetApiOf(), handles)
+  if (click !== overviewClick || generation !== overviewProbeGeneration || !deferredSession.current()) return
+  if (readable) emit('open-multitable', handles)
+  else overviewLinkHint.value = bi('无法打开项目总览，请核对访问权限后重试。', 'Cannot open the overview. Check your access and try again.')
+}
 
 /** 「打开项目总览」's target: handles the host said this caller can read — never a half link, never a guess. */
 const overviewOpenTarget = computed(() => (overviewReadable.value ? overviewHandles.value : null))
@@ -846,6 +899,13 @@ const showOverviewAbsentHint = computed(() => overviewAbsent.value && !props.can
 
 const overviewBusy = ref(false)
 const overviewNotice = ref<StockPrepProjectOverviewRefreshOutcome | StockPrepProjectOverviewEnsureOutcome | null>(null)
+let overviewWorkspace = 0
+watch([() => props.scope.tenantId, () => props.scope.workspaceId, () => props.targetApi], () => {
+  overviewWorkspace++
+  refreshedOverview.value = null
+  overviewNotice.value = null
+  overviewBusy.value = false
+}, { flush: 'sync' })
 
 /**
  * 刷新项目总览 — a write-shaped click, so its answer is VISIBLE either way (G3): the one result line,
@@ -854,17 +914,19 @@ const overviewNotice = ref<StockPrepProjectOverviewRefreshOutcome | StockPrepPro
  */
 async function onRefreshOverview(): Promise<void> {
   if (overviewBusy.value || !props.canRefreshOverview) return
+  const workspace = overviewWorkspace
   overviewBusy.value = true
   overviewNotice.value = null
   try {
     const outcome = await refreshStockPreparationProjectOverview(targetApiOf())
+    if (workspace !== overviewWorkspace || !deferredSession.current()) return
     overviewNotice.value = outcome
     if (outcome.kind === 'done') {
       refreshedOverview.value = { sheetId: outcome.result.sheetId, activeViewId: outcome.result.activeViewId }
       emit('overview-refreshed', outcome.result)
     }
   } finally {
-    overviewBusy.value = false
+    if (workspace === overviewWorkspace) overviewBusy.value = false
   }
 }
 
@@ -874,17 +936,19 @@ async function onRefreshOverview(): Promise<void> {
  */
 async function onEnsureOverview(): Promise<void> {
   if (overviewBusy.value || !props.canEnsureOverview) return
+  const workspace = overviewWorkspace
   overviewBusy.value = true
   overviewNotice.value = null
   try {
     const outcome = await ensureStockPreparationProjectOverview(targetApiOf())
+    if (workspace !== overviewWorkspace || !deferredSession.current()) return
     overviewNotice.value = outcome
     if (outcome.kind === 'done') {
       refreshedOverview.value = { sheetId: outcome.result.sheetId, activeViewId: outcome.result.activeViewId }
       emit('overview-ensured', outcome.result)
     }
   } finally {
-    overviewBusy.value = false
+    if (workspace === overviewWorkspace) overviewBusy.value = false
   }
 }
 
@@ -950,7 +1014,7 @@ function submitSearch() {
   }
   const target = exact?.projectNo ?? value
   if (props.canPull) requestPull(target)
-  else emit('open-project', target)
+  else void openSheet(target, true)
 }
 const searchTerm = computed(() => keyword.value.trim().toLowerCase())
 const pullOnly = ref(false)
@@ -990,36 +1054,6 @@ function needsFill(card: StockPrepHomeCard): boolean {
   const row = targetRows.value.get(card.projectNo)
   return !!row?.sheetId && (activeCount(card.projectNo) ?? 0) > 0 &&
     ((row.procurementOpenCount ?? 0) > 0 || (row.warehouseOpenCount ?? 0) > 0)
-}
-
-const openingTodo = ref('')
-const missingTodo = ref('')
-let todoAttempt = 0
-watch([() => props.scope.tenantId, () => props.scope.workspaceId, () => props.directory, targetRows, () => props.targetApi], () => {
-  todoAttempt++
-  openingTodo.value = missingTodo.value = ''
-}, { flush: 'sync' })
-onBeforeUnmount(() => { todoAttempt++ })
-async function continueFill(card: StockPrepHomeCard) {
-  const no = card.projectNo
-  const sheet = targetRows.value.get(no)?.sheetId
-  const api = targetApiOf()
-  if (!sheet || !needsFill(card) || !deferredSession.current() || openingTodo.value) return
-  const attempt = ++todoAttempt
-  const current = () => attempt === todoAttempt && deferredSession.current() && needsFill(card)
-    && targetRows.value.get(no)?.sheetId === sheet
-  openingTodo.value = no
-  missingTodo.value = ''
-  try {
-    const checked = await api.readVerifiedTodo?.(no, sheet, current)
-    if (!current()) return
-    if (checked?.sheetId === sheet && checked.viewId) emit('open-multitable', checked)
-    else missingTodo.value = no
-  } catch {
-    if (current()) missingTodo.value = no
-  } finally {
-    if (attempt === todoAttempt) openingTodo.value = ''
-  }
 }
 
 type ListFilter = StockPrepHomeFilterKey | 'fill'
@@ -1067,6 +1101,60 @@ const visibleCards = computed(() => {
   return [...filteredProjects.value].sort((a, b) => a.posture.key === 'ready' && b.posture.key === 'ready'
     ? Number(needsFill(b)) - Number(needsFill(a)) : 0)
 })
+
+// An empty table has a view too. Resolve it only on demand and never guess a destination
+// from a remembered project, a row count or another project's sheet.
+const openingSheet = ref('')
+const missingSheet = ref('')
+const sheetUnavailable = computed(() => bi(
+  '暂时无法打开表格。请在「此表设置」中核对是否已建表及访问权限。',
+  'Cannot open this table. Check the sheet and your access in Sheet settings.',
+))
+function sheetLinkLabel(card: StockPrepHomeCard) {
+  const name = [card.projectName, card.projectNo].filter(Boolean).join(' ')
+  return bi('打开表格 ' + name, 'Open table ' + name)
+}
+function openSheetLabel(card: StockPrepHomeCard) {
+  return openingSheet.value === card.projectNo ? bi('正在打开…', 'Opening…') : bi('打开表格', 'Open table')
+}
+let sheetAttempt = 0
+watch([visibleCards, archivedCards, targetRows, () => props.targetApi, () => props.scope.tenantId,
+  () => props.scope.workspaceId, () => props.pullingProjectNo], () => {
+  sheetAttempt++
+  openingSheet.value = missingSheet.value = ''
+}, { flush: 'sync' })
+onBeforeUnmount(() => { sheetAttempt++ })
+
+async function openSheet(no: string, fromSearch = false) {
+  if (!no || openingSheet.value || props.pullingProjectNo || !deferredSession.current()) return
+  const attempt = ++sheetAttempt
+  const row = targetRows.value.get(no)
+  const sheet = row?.sheetId ?? null
+  const current = () => attempt === sheetAttempt && deferredSession.current()
+    && !props.pullingProjectNo && targetRows.value.get(no) === row
+  function unavailable() {
+    if (!current()) return
+    if (fromSearch) searchHint.value = sheetUnavailable.value
+    else missingSheet.value = no
+  }
+  searchHint.value = ''
+  missingSheet.value = ''
+  // A duplicate binding is ambiguous. A project missing from the list can still be
+  // verified via the exact project endpoint, including a browser-only recent item.
+  if (row === null || (row && (!sheet || row.status === 'absent'))) return unavailable()
+  openingSheet.value = no
+  try {
+    const checked = await targetApiOf().readVerifiedSheet?.(no, sheet, current)
+    if (!current()) return
+    if (checked?.sheetId && checked.viewId && (!sheet || checked.sheetId === sheet)) {
+      emit('open-multitable', checked)
+    } else unavailable()
+  } catch {
+    unavailable()
+  } finally {
+    if (attempt === sheetAttempt) openingSheet.value = ''
+  }
+}
 
 type DeferredLookup =
   | { projectNo: string; status: 'loading' | 'unavailable' }
@@ -1147,21 +1235,19 @@ function openPull(card: StockPrepHomeCard): void {
   if (offersPull(card)) emit('open-project-in-refresh', card.projectNo)
 }
 
-function cardActionLabel(card: StockPrepHomeCard): string {
-  if (needsFill(card)) return openingTodo.value === card.projectNo ? bi('正在核对…', 'Checking…') : bi('继续填写', 'Continue')
-  if (props.projectTargets && pendingWork.value.get(card.projectNo)?.kind === 'regular') return bi('去确认', 'Review')
-  if (canPreviewExport(card)) return bi('导出预览', 'Preview export')
-  const work = pendingWork.value.get(card.projectNo)
-  if (work) return work.ledger ? bi(`普通确认 ${work.ledger} 项`, `Regular confirmations (${work.ledger})`) : bi('打开这个项目', 'Open this project')
-  if (card.posture.key === 'blocked') return bi('看缺哪些件', 'See which parts are missing')
-  if (card.posture.key === 'ready') return bi('导出物料清单(Excel)', 'Export materials (Excel)')
-  return bi('打开这个项目', 'Open this project')
+function hasStatusAction(card: StockPrepHomeCard): boolean {
+  if (hasLedger(card)) return true
+  if (needsFill(card) || pendingWork.value.has(card.projectNo)) return false
+  return card.posture.key === 'blocked' || card.posture.key === 'ready'
 }
 
-/** True only where the card's own primary action goes somewhere OTHER than this project's workspace. */
-function showsOpenButton(card: StockPrepHomeCard): boolean {
-  if (props.projectTargets && card.projectName) return false
-  return offersPull(card) || hasLedger(card) || (!pendingWork.value.has(card.projectNo) && card.posture.key === 'ready')
+function cardActionLabel(card: StockPrepHomeCard): string {
+  const work = pendingWork.value.get(card.projectNo)
+  if (props.projectTargets && work?.kind === 'regular') return bi('去确认', 'Review')
+  if (work?.ledger) return bi('普通确认 ' + work.ledger + ' 项', 'Regular confirmations (' + work.ledger + ')')
+  if (canPreviewExport(card)) return bi('导出预览', 'Preview export')
+  if (card.posture.key === 'blocked') return bi('看缺哪些件', 'See which parts are missing')
+  return bi('导出物料清单(Excel)', 'Export materials (Excel)')
 }
 
 /**
@@ -1293,7 +1379,7 @@ function confirmPreviewExport() {
   void exportCard(card.projectNo)
 }
 function onCardAction(card: StockPrepHomeCard): void {
-  if (needsFill(card)) { void continueFill(card); return }
+  if (!hasStatusAction(card)) return
   if (canPreviewExport(card)) {
     exportPreview.value = card
     exportDialog.value?.showModal()
@@ -1513,7 +1599,7 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home .sp-home__filter:hover { color: var(--blue); }
 .sp-home .sp-home__filter--active { font-weight: 600; color: var(--blue); border-color: currentColor; }
 .sp-home__filter-empty { text-align: center; padding: 40px 16px; border-top: 1px solid var(--line); color: var(--sub); }
-.sp-home__cards { --columns: minmax(128px, 1.55fr) minmax(110px, 1fr) minmax(88px, .85fr) minmax(120px, 1fr) minmax(218px, 1.25fr); }
+.sp-home__cards { --columns: minmax(128px, 1.55fr) minmax(110px, 1fr) minmax(88px, .85fr) minmax(120px, 1fr) minmax(268px, 1.35fr); }
 .sp-home__columns, .sp-home__card {
   display: grid;
   grid-template-columns: var(--columns);
@@ -1532,9 +1618,9 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home__columns > :last-child { text-align: right; padding-right: 32px; }
 .sp-home__card:last-child { border-radius: 0 0 12px 12px; }
 .sp-home__card:is(:hover, :focus-within) { background: color-mix(in srgb, var(--blue) 3%, var(--paper)); }
-.sp-home__card > *, .sp-home__card-head > div { min-width: 0; }
+.sp-home__card > *, .sp-home__project-link { min-width: 0; }
 .sp-home .sp-home__card-name, .sp-home__card-no { display: block; font-size: 17px; font-weight: 650; }
-.sp-home .sp-home__card-name {
+.sp-home .sp-home__project-link {
   padding: 0;
   background: transparent;
   border: 0;
@@ -1543,7 +1629,10 @@ async function exportCard(projectNo: string): Promise<void> {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-.sp-home .sp-home__card-name:hover { color: var(--blue); }
+.sp-home .sp-home__project-link:enabled:hover :is(.sp-home__card-name, .sp-home__card-no) { color: var(--blue); }
+.sp-home .sp-home__status-action { margin-inline-start: 8px; vertical-align: middle; }
+.sp-home__status { overflow-wrap: anywhere; }
+.sp-home .sp-home__card-actions button { white-space: nowrap; }
 .sp-home__card-name + .sp-home__card-no, .sp-home__card-note, .sp-home__unavailable {
   font-size: 13px;
   color: var(--sub);
@@ -1565,6 +1654,15 @@ async function exportCard(projectNo: string): Promise<void> {
   margin-inline-end: auto;
 }
 .sp-home__footer details { min-width: 0; max-width: 100%; }
+.sp-home__tools { min-width: 0; max-width: 100%; }
+.sp-home__tools--expanded { flex-basis: 100%; }
+.sp-home__tools-heading { display: flex; align-items: center; }
+.sp-home__tools-heading button { border: 0; background: transparent; color: inherit; font: inherit; min-height: 36px; padding: 0; cursor: pointer; }
+.sp-home__tools-heading button:is(:hover, :focus-visible) { color: var(--blue); }
+.sp-home__tools-toggle { display: grid; place-items: center; min-width: 32px; }
+.sp-home__tools-toggle span { width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
+.sp-home__tools-toggle[aria-expanded="true"] span { transform: translateY(1px) rotate(225deg); }
+.sp-home__tools > p { margin: 3px 0; }
 .sp-home__footer details[open] { flex-basis: 100%; }
 .sp-home__footer summary {
   display: flex;
@@ -1671,7 +1769,8 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home__quick-open :is(h3, p) { font-size: 13px; margin-top: 5px; }
 .sp-home__archived-list { padding: 0; margin: 0; }
 .sp-home__archived-item { padding-block: 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.sp-home__archived-item button { margin-left: auto; }
+.sp-home__archived-item .sp-home__card-action { margin-left: auto; }
+.sp-home__archived-item .sp-home__card-notice { flex-basis: 100%; }
 
 @container projects (min-width: 1080px) {
   .sp-home__toolbar { margin-block: 6px 12px; gap: 18px; }
@@ -1682,7 +1781,7 @@ async function exportCard(projectNo: string): Promise<void> {
   .sp-home .sp-home__filter { padding-block: 22px 19px; }
   .sp-home__columns { padding-block: 15px; font-size: 17px; }
   .sp-home__card { padding-block: 26px; }
-  .sp-home .sp-home__card-name { font-size: 20px; }
+  .sp-home .sp-home__card-name, .sp-home__project-link .sp-home__card-no:only-child { font-size: 20px; }
   .sp-home__card-name + .sp-home__card-no { font-size: 15px; }
   .sp-home__badge, .sp-home .sp-home__card-action, .sp-home__quantity, .sp-home__updated, .sp-home__total { font-size: 17px; }
   .sp-home__badge { padding: 6px 13px; }
@@ -1692,7 +1791,8 @@ async function exportCard(projectNo: string): Promise<void> {
   .sp-home__filters { gap: 0 16px; }
   .sp-home__columns { display: none; }
   .sp-home__card { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 14px; }
-  .sp-home__status { max-width: 170px; text-align: right; }
+  .sp-home__status { max-width: 155px; text-align: right; }
+  .sp-home .sp-home__status-action { display: block; margin-inline-start: auto; }
   .sp-home__quantity, .sp-home__updated { font-size: 13px; color: var(--sub); }
   .sp-home__updated { text-align: right; }
   .sp-home__quantity::before { content: attr(data-label); }
@@ -1708,18 +1808,18 @@ async function exportCard(projectNo: string): Promise<void> {
   .sp-home__filterbar { padding-inline: 10px; }
   .sp-home__filters {
     min-width: 0;
-    flex-wrap: nowrap;
-    gap: 0 10px;
-    overflow-x: auto;
-    overscroll-behavior-inline: contain;
+    flex-wrap: wrap;
+    gap: 0 12px;
   }
-  .sp-home .sp-home__filter { padding-block: 11px; gap: 4px; font-size: 14px; }
+  .sp-home .sp-home__filter { padding-block: 10px; gap: 3px; font-size: 14px; }
+  .sp-home__filters:has(> :nth-child(5)) { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .sp-home__filters:has(> :nth-child(5)) .sp-home__filter { justify-content: center; }
   .sp-home .sp-home__filter:focus-visible { outline-offset: -2px; }
   .sp-home__filter span { box-sizing: border-box; min-width: 16px; padding: 0 3px; }
   .sp-home__card-head { gap: 8px; }
   .sp-home__badge { font-size: 13px; padding: 3px 8px; }
-  .sp-home__status { max-width: 116px; }
-  .sp-home__card-actions { gap: 6px 10px; }
+  .sp-home__status { max-width: 142px; }
+  .sp-home__card-actions { gap: 6px 14px; }
   .sp-home__footer { gap: 2px 14px; }
   .sp-home__footer, .sp-home__total { font-size: 13px; }
   .sp-home__card-actions :is(button, summary), .sp-home__footer summary { min-height: 36px; }
