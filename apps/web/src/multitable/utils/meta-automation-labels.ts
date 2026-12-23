@@ -87,6 +87,8 @@ export type AutomationLabelKey =
   | 'log.reason.emailTransportSimulated'
   | 'log.reason.emailTransportDisabled'
   | 'log.reason.emailNoRecipients'
+  // AOI-18: the run did nothing, a trigger or condition names a field the rule's recorded organization may not read.
+  | 'log.reason.conditionFieldUnavailable'
   | 'support.copyPacket'
   | 'support.downloadJson'
   | 'support.clipboardUnavailable'
@@ -602,6 +604,8 @@ export type AutomationLabelKey =
   | 'runs.resumeError.recordGone'
   // #5803: the rule's sheet is soft-deleted; nothing ran and the resume token was not consumed.
   | 'runs.resumeError.sheetDeleted'
+  // AOI-18: the same refusal for a resume and a re-run; nothing ran, and the token or the first-retry marker is unused.
+  | 'runs.resumeError.conditionFieldUnavailable'
   | 'runs.resumeError.executionGone'
   | 'runs.resumeError.suspensionCursorInvalid'
   | 'runs.resumeError.generic'
@@ -637,6 +641,7 @@ export type AutomationLabelKey =
   | 'runs.rerunError.sheetDeleted'
   // 客户反馈 2026-09-24 #3 final review F2: every step was skipped because the trigger record is gone.
   | 'runs.rerunError.targetRecordMissing'
+  | 'runs.rerunError.conditionFieldUnavailable'
   // R-69 I6d r7: an integration execution whose run-time gates no longer hold, or a re-running admin without the
   // authority in the rule's tenant (retryExecution refusals 12-15).
   | 'runs.rerunError.integrationRunEventDisabled'
@@ -694,6 +699,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'log.reason.emailTransportSimulated',
   'log.reason.emailTransportDisabled',
   'log.reason.emailNoRecipients',
+  'log.reason.conditionFieldUnavailable',
   'support.copyPacket',
   'support.downloadJson',
   'support.clipboardUnavailable',
@@ -1200,6 +1206,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'runs.resumeError.ruleMissingOrDisabled',
   'runs.resumeError.recordGone',
   'runs.resumeError.sheetDeleted',
+  'runs.resumeError.conditionFieldUnavailable',
   'runs.resumeError.executionGone',
   'runs.resumeError.suspensionCursorInvalid',
   'runs.resumeError.generic',
@@ -1227,6 +1234,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'runs.rerunError.ledgerEvidenceMissing',
   'runs.rerunError.sheetDeleted',
   'runs.rerunError.targetRecordMissing',
+  'runs.rerunError.conditionFieldUnavailable',
   'runs.rerunError.integrationRunEventDisabled',
   'runs.rerunError.integrationRunFinishedCreatorUnauthorized',
   'runs.rerunError.integrationRunFinishedRetryUnauthorized',
@@ -1309,6 +1317,11 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'log.reason.emailNoRecipients': {
     en: 'Email not sent: no email recipient to deliver to.',
     zh: '邮件未发送：没有可投递的邮件收件人。',
+  },
+  // AOI-18 (automation-mirror-values.ts CONDITION_FIELD_UNAVAILABLE_REASON): every step of the run has it.
+  'log.reason.conditionFieldUnavailable': {
+    en: 'Not run: a trigger or condition uses a field this rule may not read. If the field reads an attendance mirror, an administrator of an organization that may read that mirror has to save the rule again. If another organization changed the rule last, save it twice. If its sheet reads too many other sheets to check them all, saving again does not help.',
+    zh: '未执行：触发或条件用到了本规则不可读取的字段。若该字段来自考勤镜像，需由可读取该镜像的组织的管理员重新保存规则（若规则最后由其他组织修改，需保存两次）；若该表读取的其他表过多、无法全部核对，重新保存也无效。',
   },
   'support.copyPacket': { en: 'Copy redacted packet', zh: '复制脱敏包' },
   'support.downloadJson': { en: 'Download JSON', zh: '下载 JSON' },
@@ -1984,6 +1997,10 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'runs.resumeError.ruleMissingOrDisabled': { en: 'The rule is missing or disabled; cannot resume.', zh: '规则缺失或已停用，无法恢复。' },
   'runs.resumeError.recordGone': { en: 'The record no longer exists; cannot resume.', zh: '记录已不存在，无法恢复。' },
   'runs.resumeError.sheetDeleted': { en: "The rule's sheet has been deleted, so nothing was resumed. Restore the sheet and try again.", zh: '规则所在的表已被删除，未恢复执行。请先恢复该表后重试。' },
+  'runs.resumeError.conditionFieldUnavailable': {
+    en: 'Nothing was resumed: a trigger or condition uses a field this rule may not read. If the field reads an attendance mirror, an administrator of an organization that may read that mirror has to save the rule again first. If another organization changed the rule last, save it twice. If its sheet reads too many other sheets to check them all, saving again does not help.',
+    zh: '未恢复执行：触发或条件用到了本规则不可读取的字段。若该字段来自考勤镜像，需先由可读取该镜像的组织的管理员重新保存规则（若规则最后由其他组织修改，需保存两次）；若该表读取的其他表过多、无法全部核对，重新保存也无效。',
+  },
   'runs.resumeError.executionGone': { en: 'The suspended execution record no longer exists; cannot resume.', zh: '挂起的执行记录已不存在，无法恢复。' },
   'runs.resumeError.suspensionCursorInvalid': { en: 'The suspension resume cursor is invalid; cannot resume safely. Trigger the rule again.', zh: '挂起游标无效，无法安全恢复，请重新触发该规则。' },
   'runs.resumeError.generic': { en: 'Resume failed.', zh: '恢复失败。' },
@@ -2028,6 +2045,10 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'runs.rerunError.targetRecordMissing': {
     en: 'Every step was skipped because the trigger record no longer exists; re-running cannot change that.',
     zh: '触发记录已不存在，该执行的所有步骤均已跳过，重新执行也不会有任何变化。',
+  },
+  'runs.rerunError.conditionFieldUnavailable': {
+    en: 'Nothing was re-run: a trigger or condition uses a field this rule may not read. If the field reads an attendance mirror, an administrator of an organization that may read that mirror has to save the rule again first. If another organization changed the rule last, save it twice. If its sheet reads too many other sheets to check them all, saving again does not help.',
+    zh: '未重新执行：触发或条件用到了本规则不可读取的字段。若该字段来自考勤镜像，需先由可读取该镜像的组织的管理员重新保存规则（若规则最后由其他组织修改，需保存两次）；若该表读取的其他表过多、无法全部核对，重新保存也无效。',
   },
   'runs.rerunError.integrationRunEventDisabled': { en: 'Integration run-finished triggers are turned off on this deployment; nothing was re-run.', zh: '本部署未开启集成运行完成触发，未重新执行。' },
   'runs.rerunError.integrationRunFinishedCreatorUnauthorized': {
@@ -2129,6 +2150,9 @@ export function automationStatusLabel(status: AutomationStatus | UnknownAutomati
 /** The backend's values-free "trigger record is gone" code (automation-executor.ts TARGET_RECORD_MISSING_SKIP_REASON). */
 const TARGET_RECORD_MISSING_REASON = 'target_record_missing'
 
+/** The backend's reason of a run that did nothing (automation-mirror-values.ts CONDITION_FIELD_UNAVAILABLE_REASON). */
+const CONDITION_FIELD_UNAVAILABLE_REASON = 'condition_field_unavailable'
+
 /**
  * The backend's values-free send_email "nothing was sent" step output (automation-executor.ts legacy and
  * two-phase paths, tokens from notification-delivery-outcome.ts SEND_EMAIL_OUTCOME_REASONS): the step is
@@ -2162,6 +2186,8 @@ export interface AutomationStepOutputView {
  * Delivery-result truthfulness adds the send_email "nothing was sent" markers (see SEND_EMAIL_NOT_SENT_REASON_KEYS):
  *   { outcome: 'not_sent', reason: 'email_transport_simulated' | 'email_transport_disabled' | 'email_no_recipients',
  *     notificationStatus } → one sentence; those three keys are dropped, notificationId / recipientCount stay raw.
+ * AOI-18 adds the reason of a run that did nothing because of a field its rule's organization may not read:
+ *   { reason: 'condition_field_unavailable' }       → one sentence; the reason key is dropped.
  */
 export function automationStepOutputView(output: unknown, isZh: boolean): AutomationStepOutputView {
   if (!output || typeof output !== 'object' || Array.isArray(output)) return { reason: null, output }
@@ -2195,6 +2221,9 @@ export function automationStepOutputView(output: unknown, isZh: boolean): Automa
       key = 'log.reason.targetRecordMissing'
       strip = ['reason']
     }
+  } else if (record.reason === CONDITION_FIELD_UNAVAILABLE_REASON) {
+    key = 'log.reason.conditionFieldUnavailable'
+    strip = ['reason']
   } else if (record.backwriteSkipped === TARGET_RECORD_MISSING_REASON) {
     key = 'log.reason.backwriteTargetRecordMissing'
     strip = ['backwriteSkipped']

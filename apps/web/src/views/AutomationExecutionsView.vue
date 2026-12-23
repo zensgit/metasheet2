@@ -434,6 +434,10 @@ const RESUME_ERROR_LABELS: Record<string, AutomationLabelKey> = {
   // #5803: 409 from resumeExecution() when the rule's sheet is soft-deleted. The token is NOT claimed, so
   // the same resume works once the sheet is restored. Without this entry a zh session saw the raw English.
   SHEET_DELETED: 'runs.resumeError.sheetDeleted',
+  // AOI-18: 409 from resumeExecution() when a trigger or condition of the rule names a field that its recorded
+  // organization may not read. The token is NOT claimed, so the same resume works once an
+  // organization that may read the field is recorded on the rule.
+  CONDITION_FIELD_UNAVAILABLE: 'runs.resumeError.conditionFieldUnavailable',
   // 409 from resumeExecution() when the suspended execution record (read before the token claim) is gone.
   EXECUTION_GONE: 'runs.resumeError.executionGone',
   // 409 from resumeExecution() when the stored resume cursor is structurally invalid or does not match the
@@ -506,6 +510,8 @@ const RERUN_ERROR_LABELS: Record<string, AutomationLabelKey> = {
   SHEET_DELETED: 'runs.rerunError.sheetDeleted',
   // 客户反馈 2026-09-24 #3 final review F2: item 4 of the enumeration below (normally mirrored, never sent).
   TARGET_RECORD_MISSING_NOT_RETRYABLE: 'runs.rerunError.targetRecordMissing',
+  // AOI-18: item 20 of the enumeration below.
+  CONDITION_FIELD_UNAVAILABLE: 'runs.rerunError.conditionFieldUnavailable',
   // R-69 I6d r7 (R1 / R2): items 12-15 of the enumeration below — an integration execution whose run-time gates
   // no longer hold, or a re-running admin without the authority in the rule's tenant.
   INTEGRATION_RUN_EVENT_DISABLED: 'runs.rerunError.integrationRunEventDisabled',
@@ -607,6 +613,11 @@ function mapRerunError(err: unknown): string {
  *  19. 409 CALL_CONNECTION_RULE_NOT_RUNNABLE  the rule reads or converts inside a branch and a step option it uses
  *      is switched off, or its sheet no longer qualifies (deployment state, not on the run view).
  *      12-19: nothing runs or is recorded and the first-retry marker is not spent.
+ *  20. 409 CONDITION_FIELD_UNAVAILABLE   AOI-18, attendance session-organization check on — a trigger or condition of
+ *      the current rule names a field with values from an attendance mirror that the organization recorded on the rule
+ *      may not read, or one whose sources lie past the sheets the check loads (a live server read; the run view does not
+ *      hold it). Nothing runs or is recorded and the first-retry marker is not spent, so in the first case the same
+ *      re-run works once an organization that may read the field is recorded on the rule.
  *  (400 CONFIRM_SIDE_EFFECTS_REQUIRED is not a row property — this client always sends the flag;
  *   403 ADMIN_REQUIRED is mirrored by `isAdmin`, an approximation — see the B4 disclosure.)
  */
