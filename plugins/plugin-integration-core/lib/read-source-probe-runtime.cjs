@@ -186,11 +186,18 @@ function buildReadSourceProbeOverlayPreset(plan) {
   }
 }
 
-function buildReadSourceProbeRequest(plan, inputs) {
+// A bare table name means the one in the connection's configured schema, the same one the column picker shows;
+// the adapter would otherwise leave it to the database's own default schema.
+function sqlObjectName(plan, system) {
+  const schema = isPlainObject(system && system.config) && typeof system.config.schema === 'string' ? system.config.schema.trim() : ''
+  return schema && !plan.object.includes('.') ? `${schema}.${plan.object}` : plan.object
+}
+
+function buildReadSourceProbeRequest(plan, inputs, system) {
   if (isSqlTablePlan(plan)) {
     // Always bounded: without a limit the adapter falls back to its own 1000-row default. A declared key
     // column filters in BOTH modes — a caller who must supply a key never gets unfiltered rows back.
-    const request = { object: plan.object, limit: plan.rowCap }
+    const request = { object: sqlObjectName(plan, system), limit: plan.rowCap }
     if (plan.keyField) request.filters = { [plan.keyField]: inputs.key }
     return request
   }
@@ -286,6 +293,10 @@ function evaluateRecordPlane(plan, raced) {
     containers: { primary: { type: 'array', arrayLength: records.length } },
     containerLocated: true,
   }
+  // One key, one record. Several rows mean the key column is not a key; picking among them is not ours to do.
+  if (isSqlTablePlan(plan) && plan.mode === 'single_record' && records.length > 1) {
+    return { errorCode: 'READ_SOURCE_PROBE_SHAPE_MISMATCH', located }
+  }
   const rows = records.slice(0, plan.rowCap)
   // Fail-closed: a scalar inside the row plane is a shape mismatch, not a row.
   if (!rows.every(isPlainObject)) return { errorCode: 'READ_SOURCE_PROBE_SHAPE_MISMATCH', located }
@@ -315,7 +326,7 @@ async function executeReadSourceProbe(probe, { system, createAdapter, timeoutMs 
 
   const adapterSystem = applyReadSmokePresetOverlay(system, buildReadSourceProbeOverlayPreset(plan))
   const adapter = createAdapter(adapterSystem)
-  const request = buildReadSourceProbeRequest(plan, inputs)
+  const request = buildReadSourceProbeRequest(plan, inputs, system)
 
   const TIMEOUT = Symbol('read-source-probe-timeout')
   let timer
