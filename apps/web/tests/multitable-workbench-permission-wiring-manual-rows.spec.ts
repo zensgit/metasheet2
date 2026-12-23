@@ -1234,7 +1234,8 @@ describe('W-10 the drawer on a manual row', () => {
       unmount()
       await newManualRowOffThePage()
       await onPatch()(F.total, 6)
-      expect(gridMock.patchCell.mock.calls).toEqual([['rec_wb_new', F.total, 6, 1, COPY_SAVE]])
+      // With the value the copy held: the grid has no row to undo the save to.
+      expect(gridMock.patchCell.mock.calls).toEqual([['rec_wb_new', F.total, 6, 1, { ...COPY_SAVE, previousValue: 5 }]])
     })
 
     it('a new row opened off the page: ADR §3.4\'s two steps (规格, then 备注) both store', async () => {
