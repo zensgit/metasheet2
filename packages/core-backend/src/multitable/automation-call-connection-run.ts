@@ -75,8 +75,9 @@ class Stop extends Error {
 
 /** The handles of what this execution's steps published. Keyed by the store, so they go when it goes. */
 const handles = new WeakMap<RuleRunValueStore, Map<string, RunValueRef>>()
-/** The tenant each running execution reads for: a transform has no binding of its own to take it from. */
-const runningTenants = new Map<string, string>()
+/** Per running execution: the tenant it reads for (a transform has no binding to take it from) and each step's columns. */
+const running = new Map<string, Readonly<{ tenantId: string; columns: ReadonlyMap<string, readonly string[]> }>>()
+export const runningConnectionRunCount = (): number => running.size
 
 /**
  * Run a rule's actions with a store for its named outputs. A rule without one, or whose stored configs no longer
@@ -101,11 +102,11 @@ export async function withCallConnectionOutputs<T>(
   }
   return runWithStepOutputs({ runId: executionId, tenantId }, plan, async (store) => {
     handles.set(store, new Map())
-    runningTenants.set(executionId, tenantId)
+    running.set(executionId, { tenantId, columns: new Map(plan.producers.map(({ stepKey, columns }) => [stepKey, columns])) })
     try {
       return await run()
     } finally {
-      runningTenants.delete(executionId)
+      running.delete(executionId)
     }
   })
 }
@@ -274,10 +275,15 @@ export async function runTransformRecordsStep(
   })
   if (!isCallConnectionActionEnabled() || !isAutomationStepOutputsEnabled()) return { output: settle('action_disabled') }
   const config = parsePersistedTransformRecordsConfig(input.config)
-  const scope = { runId: input.executionId, tenantId: runningTenants.get(input.executionId) ?? '' }
+  const own = running.get(input.executionId)
+  const scope = { runId: input.executionId, tenantId: own?.tenantId ?? '' }
   const store = scope.tenantId ? stepOutputsForExecution(scope) : undefined
   const published = store && handles.get(store)
-  if (!config || !store || !published || input.stepPath === undefined || !/^\d+$/.test(input.stepPath)) return { output: settle('config_invalid') }
+  if (!config || !own || !store || !published || input.stepPath === undefined || !/^\d+$/.test(input.stepPath)) return { output: settle('config_invalid') }
+  // The save gate checked this too; a rule stored another way must not read a hole as "empty". Judged by the declared
+  // columns, not by a row: a read that found nothing has none.
+  const sourceColumns = own.columns.get(config.source.fromStep) ?? []
+  if (transformSourceColumns(config).some(({ column }) => !sourceColumns.includes(column))) return { output: settle('config_invalid') }
   let rows
   try {
     rows = store.resolveRows(published.get(config.source.fromStep), config.source, Number(input.stepPath), scope)
@@ -285,9 +291,6 @@ export async function runTransformRecordsStep(
     if (isRunValueStoreError(error)) return { output: settle('input_unresolved') }
     throw error
   }
-  const [first] = rows
-  // The save gate checked this against the source step; a rule stored another way must not read a hole as "empty".
-  if (first && transformSourceColumns(config).some(({ column }) => !Object.prototype.hasOwnProperty.call(first, column))) return { output: settle('config_invalid') }
   try {
     const result = transformRows(rows, config, await loadTransformRecord())
     if (result.ok === false) return { output: settle('transform_failed'), failed: { rows: result.failedRows, fields: result.failedFields } }

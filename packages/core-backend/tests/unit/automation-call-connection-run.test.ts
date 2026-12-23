@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionCallPort } from '../../src/core/connection-call-port'
-import { runCallConnectionStep, type CallConnectionRunDeps } from '../../src/multitable/automation-call-connection-run'
+import { runCallConnectionStep, runningConnectionRunCount, type CallConnectionRunDeps } from '../../src/multitable/automation-call-connection-run'
 import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
 import { activeStepOutputExecutionCount } from '../../src/multitable/automation-step-outputs'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
@@ -304,6 +304,9 @@ describe('a rule', () => {
     })
 
     it('an engine that throws or cannot be loaded is the same refusal', async () => {
+      // A row the real engine converts, so that only the replaced engine can fail it.
+      readAnswer = () => answer([{ code: '1', qty: 1 }])
+      expect((await fire([list(), number])).steps[1]).toBe('success')
       for (const loadTransformRecord of [async () => () => { throw new Error('SENTINEL') }, async () => { throw new Error('SENTINEL') }]) {
         const { execution, steps } = await fire([list(), number], 'live', { loadTransformRecord: loadTransformRecord as never })
         expect(steps[1]).toBe('failed failed(transform_failed)')
@@ -327,6 +330,19 @@ describe('a rule', () => {
       expect(steps).not.toEqual(['success', 'success'])
     })
 
+    it('a column the source lacks is refused also when the read found nothing', async () => {
+      readAnswer = () => answer([])
+      const { steps } = await fire([list(), shape([{ sourceField: 'price', targetField: 'p' }]), lookup('{{steps.shaped.output.count}}')])
+      expect(steps).toEqual(['success', 'failed not_started(config_invalid)', 'skipped'])
+      expect(reads).toHaveLength(1)
+    })
+
+    it('leaves nothing in memory, whether it worked or not', async () => {
+      await fire([list(), shape([{ sourceField: 'code', targetField: 'c' }])])
+      await fire([list(), number], 'live', { loadTransformRecord: (async () => { throw new Error('x') }) as never })
+      expect(runningConnectionRunCount()).toBe(0)
+    })
+
     it.each([CALL_FLAG, OUTPUTS_FLAG])('does not run once %s is off', async (flag) => {
       readAnswer = () => { vi.stubEnv(flag, 'false'); return answer(ONE) }
       expect((await fire([list(), shape([{ sourceField: 'code', targetField: 'c' }])])).steps).toEqual(['success', 'failed skipped(action_disabled)'])
@@ -334,7 +350,8 @@ describe('a rule', () => {
 
     it('a simulation names the target columns only', async () => {
       const { execution } = await fire([list(), number], 'simulate')
-      expect(execution.steps[1]).toMatchObject({ status: 'success', simulated: true, output: { dryRun: true, dispatched: false, plan: { targetFields: ['n'] } } })
+      expect(execution.steps[1]).toMatchObject({ status: 'success', simulated: true })
+      expect(execution.steps[1].output).toStrictEqual({ dryRun: true, dispatched: false, plan: { targetFields: ['n'] } })
       expect(reads).toHaveLength(0)
     })
   })
