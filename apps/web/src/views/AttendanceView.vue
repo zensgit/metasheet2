@@ -16,23 +16,19 @@
     </div>
     <template v-else>
       <!-- Overview already hosts the one switcher in its header. Reports and admin have none. -->
-      <div
+      <AttendanceSessionOrgRequired
         v-if="showAttendanceSessionOrgRequired"
         class="attendance__card"
-        data-testid="attendance-session-org-required"
-      >
-        <p role="status">{{ tr('Choose an organization to continue. This page needs to know which organization you are working in.', '请先选择组织再继续。本页面需要知道您在哪个组织下操作。') }}</p>
-        <AttendanceSessionOrgSwitcher
-          :tr="tr"
-          :orgs="sessionOrgIds"
-          :model-value="sessionOrgId ?? ''"
-          :loading="sessionOrgLoading"
-          :switching="sessionOrgSwitching"
-          :error-message="sessionOrgError"
-          :has-usable-claim="Boolean(sessionOrgId)"
-          @change="switchSessionOrg"
-        />
-      </div>
+        :tr="tr"
+        :orgs="sessionOrgIds"
+        :loaded="sessionOrgsLoaded"
+        :loading="sessionOrgLoading"
+        :switching="sessionOrgSwitching"
+        :current-org-id="sessionOrgId"
+        :error-message="sessionOrgError"
+        @change="switchSessionOrg"
+        @retry="loadSessionOrgs"
+      />
       <header class="attendance__header" v-if="showOverview || showReports" data-attendance-overview-header>
         <div class="attendance__header-copy">
           <h2 class="attendance__title">
@@ -10885,6 +10881,7 @@ import {
 import { useLocale } from '../composables/useLocale'
 import { useAuth } from '../composables/useAuth'
 import { useSessionOrg } from '../composables/useSessionOrg'
+import AttendanceSessionOrgRequired from './attendance/AttendanceSessionOrgRequired.vue'
 import AttendanceSessionOrgSwitcher from './attendance/AttendanceSessionOrgSwitcher.vue'
 import AttendanceLocaleTimeInput from './attendance/AttendanceLocaleTimeInput.vue'
 import AttendanceLocaleDateInput from './attendance/AttendanceLocaleDateInput.vue'
@@ -12868,8 +12865,15 @@ const payrollCycleGenerateResult = ref<{ created: number; skipped: number } | nu
 const importLoading = ref(false)
 const adminForbidden = ref(false)
 const attendanceGroupCatalogScope = ref<AttendanceGroupCatalogScope>('unknown')
+// adminForbidden follows the last answer, and a read that needs no organization (settings) can answer
+// last. While an organization is missing, one refused page read is enough to keep the workspace out.
+const adminReadRefused = ref(false)
+watch(adminForbidden, (forbidden) => {
+  if (forbidden) adminReadRefused.value = true
+}, { flush: 'sync' })
 const adminSurfaceBlocked = computed(() =>
-  adminForbidden.value && attendanceGroupCatalogScope.value !== 'managed',
+  (adminForbidden.value || (attendanceSessionGuard.sessionOrgRequired.value && adminReadRefused.value))
+  && attendanceGroupCatalogScope.value !== 'managed',
 )
 const attendanceGroupEmptyCopy = computed(() =>
   attendanceGroupEmptyListCopy(attendanceGroupCatalogScope.value, tr),
@@ -22587,6 +22591,9 @@ function classifyStatusError(
       : rawMessage
     meta.hint = tr('Minimum punch interval is enforced by policy. Retry after the interval.', '系统已启用最小打卡间隔，请稍后重试。')
     meta.action = 'refresh-overview'
+  } else if (code === 'SESSION_ORG_REQUIRED') {
+    // Another account or a reload does not help here. The switcher on the page does.
+    message = rawMessage
   } else if (status === 401 || code === 'UNAUTHORIZED' || code === 'INVALID_TOKEN' || code === 'TOKEN_EXPIRED') {
     message = tr('Session expired or token is invalid.', '登录已过期或令牌无效。')
     meta.hint = tr('Sign in again, then retry the action.', '请重新登录后再重试。')

@@ -70,22 +70,31 @@ function attendanceUrls(): string[] {
   return callUrls().filter(url => url.startsWith('/api/attendance/'))
 }
 
-type AttendanceReply = 'required' | 'forbidden' | 'child-only'
+type AttendanceReply = 'required' | 'forbidden' | 'child-only' | ((url: string) => Response | Promise<Response>)
 
-function installApi(attendance: AttendanceReply, switchOk = true): void {
+const ATTENDANCE_OK = { ok: true, data: { items: [], total: 0 } }
+// GET /api/attendance/report-sync-jobs needs a session organization and only the report fields section calls it.
+const CHILD_ONLY_PATH = '/api/attendance/report-sync-jobs'
+
+function installApi(
+  attendance: AttendanceReply,
+  switchOk = true,
+  sessionOrgs: () => Response | Promise<Response> = () => jsonResponse(200, ORGS),
+): void {
   vi.mocked(apiFetch).mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input.url
-    if (url === '/api/auth/session-orgs') return jsonResponse(200, ORGS)
+    if (url === '/api/auth/session-orgs') return sessionOrgs()
     if (url === '/api/auth/session-org') {
       const body = JSON.parse(String(init?.body || '{}')) as { orgId?: string }
       if (!switchOk) return jsonResponse(403, { success: false })
       return jsonResponse(200, { success: true, data: { currentOrgId: body.orgId, token: `switched-${body.orgId}` } })
     }
     if (url.startsWith('/api/attendance/')) {
+      if (typeof attendance === 'function') return attendance(url)
       if (attendance === 'child-only') {
-        return url === '/api/attendance/groups?pageSize=200'
+        return url.split('?')[0] === CHILD_ONLY_PATH
           ? jsonResponse(403, SESSION_ORG_REQUIRED)
-          : jsonResponse(200, { ok: true, data: { items: [], total: 0 } })
+          : jsonResponse(200, ATTENDANCE_OK)
       }
       if (attendance === 'forbidden') {
         return jsonResponse(403, { ok: false, error: { code: 'FORBIDDEN', message: 'forbidden' } })
@@ -186,6 +195,7 @@ describe('attendance session organization required', () => {
     const block = requiredBlock()
     expect(block).toBeTruthy()
     expect(block!.getAttribute('role')).toBeNull()
+    expect(block!.classList.contains('attendance__card')).toBe(true)
     expect(block!.querySelector('[role="status"]')?.textContent).toContain(
       'Choose an organization to continue. This page needs to know which organization you are working in.',
     )
@@ -198,16 +208,77 @@ describe('attendance session organization required', () => {
     expect(callUrls().filter(url => url === '/api/auth/session-orgs')).toHaveLength(1)
   })
 
-  it('localizes the refusal on the reports status line', async () => {
-    useLocale().setLocale('zh-CN')
+  it.each([
+    {
+      locale: 'zh-CN' as const,
+      block: '请先选择组织再继续。本页面需要知道您在哪个组织下操作。',
+      status: ['请先选择组织', '代码: SESSION_ORG_REQUIRED'],
+    },
+    {
+      locale: 'en' as const,
+      block: 'Choose an organization to continue. This page needs to know which organization you are working in.',
+      status: ['An authenticated session organization is required', 'Code: SESSION_ORG_REQUIRED'],
+    },
+  ])('names the refusal on the reports status line without permission advice ($locale)', async ({ locale, block, status }) => {
+    useLocale().setLocale(locale)
     installApi('required')
-    await mount('reports')
+    const root = await mount('reports')
     await flushUntil(() => Boolean(requiredBlock()?.querySelector('[role="status"]')))
-    await flushUntil(() => container!.querySelector('.attendance__status')?.textContent?.trim() === '请先选择组织')
-    expect(requiredBlock()!.querySelector('[role="status"]')?.textContent).toContain(
-      '请先选择组织再继续。本页面需要知道您在哪个组织下操作。',
-    )
-    expect(container!.querySelector('.attendance__status')?.textContent?.trim()).toBe('请先选择组织')
+    await flushUntil(() => Boolean(root.querySelector('.attendance__status-block')))
+    expect(requiredBlock()!.querySelector('[role="status"]')?.textContent).toContain(block)
+    // The whole line: no hint about another account and no reload button beside it.
+    const line = root.querySelector('.attendance__status-block')!
+    expect(Array.from(line.children).map(item => item.textContent?.trim())).toEqual(status)
+  })
+
+  it.each(['reports', 'admin'] as const)('tells a member of no organization what to do on %s', async (mode) => {
+    installApi('required', true, () => jsonResponse(200, { success: true, data: { orgs: [], currentOrgId: null } }))
+    await mount(mode)
+    await flushUntil(() => (requiredBlock()?.textContent || '').includes('belongs to no organization'))
+    await flushUi(12)
+    const sentence = () => requiredBlock()!.querySelector('[role="status"]')?.textContent?.trim()
+    expect(sentence()).toBe('Your account belongs to no organization. Ask an administrator to add you, then reload this page.')
+    expect(requiredBlock()!.querySelector('select')).toBeNull()
+    expect(requiredBlock()!.querySelector('button')).toBeNull()
+    useLocale().setLocale('zh-CN')
+    await flushUi()
+    expect(sentence()).toBe('您的账号不属于任何组织。请联系管理员将您加入组织，然后重新加载本页面。')
+  })
+
+  it('lets the user load the organization list again after it failed', async () => {
+    let fail = true
+    installApi('required', true, () => (fail
+      ? jsonResponse(503, { success: false, code: 'SESSION_ORGS_UNAVAILABLE' })
+      : jsonResponse(200, ORGS)))
+    await mount('admin')
+    await flushUntil(() => Boolean(requiredBlock()?.querySelector('[data-session-orgs-retry]')))
+    await flushUi(12)
+    expect(requiredBlock()!.querySelector('[role="alert"]')?.textContent).toContain('The organization list could not be loaded.')
+    expect(requiredBlock()!.textContent).not.toContain('No organization memberships.')
+    expect(callUrls().filter(url => url === '/api/auth/session-orgs')).toHaveLength(1)
+    const refused = attendanceUrls()
+    fail = false
+    requiredBlock()!.querySelector<HTMLButtonElement>('[data-session-orgs-retry]')!.click()
+    await flushUntil(() => Boolean(requiredBlock()?.querySelector('option[value="org-b"]')))
+    expect(requiredBlock()!.querySelector('option[value="org-b"]')).toBeTruthy()
+    expect(requiredBlock()!.querySelector('[data-session-orgs-retry]')).toBeNull()
+    expect(callUrls().filter(url => url === '/api/auth/session-orgs')).toHaveLength(2)
+    expect(attendanceUrls()).toEqual(refused)
+  })
+
+  it('waits for an organization list that is already on its way', async () => {
+    let answer!: (response: Response) => void
+    installApi('required', true, () => new Promise(resolve => { answer = resolve }))
+    await mount('reports')
+    await flushUntil(() => Boolean(requiredBlock()))
+    await flushUi(12)
+    expect(requiredBlock()!.textContent).toContain('Loading organizations…')
+    expect(requiredBlock()!.querySelector('select')!.disabled).toBe(true)
+    expect(callUrls().filter(url => url === '/api/auth/session-orgs')).toHaveLength(1)
+    answer(jsonResponse(200, ORGS))
+    await flushUntil(() => Boolean(requiredBlock()?.querySelector('option[value="org-b"]')))
+    expect(requiredBlock()!.querySelector('select')!.disabled).toBe(false)
+    expect(callUrls().filter(url => url === '/api/auth/session-orgs')).toHaveLength(1)
   })
 
   it('shows one switcher on admin and hides the permissions panel', async () => {
@@ -227,15 +298,57 @@ describe('attendance session organization required', () => {
     expect(orgIndex).toBeGreaterThan(urls.findIndex(url => url.startsWith('/api/attendance/')))
   })
 
+  it('keeps the admin workspace out when the settings answer arrives last', async () => {
+    // Reading the settings does not need an organization, so this one read succeeds among the refusals.
+    let answerSettings!: () => void
+    const settings = new Promise<Response>(resolve => {
+      answerSettings = () => resolve(jsonResponse(200, { ok: true, data: {} }))
+    })
+    installApi(url => (url.split('?')[0] === '/api/attendance/settings' ? settings : jsonResponse(403, SESSION_ORG_REQUIRED)))
+    const root = await mount('admin')
+    await flushUntil(() => Boolean(requiredBlock()?.querySelector('select')))
+    await flushUi(12)
+    expect(root.querySelector('[data-admin-home-context]')).toBeNull()
+    answerSettings()
+    await flushUi(24)
+    expect(requiredBlock()).toBeTruthy()
+    expect(root.querySelector('[data-admin-home-context]')).toBeNull()
+    expect(root.textContent).not.toContain('Admin permissions required to manage attendance settings.')
+  })
+
+  it('removes the block once a refused report read is answered', async () => {
+    let refuse = true
+    installApi(() => (refuse ? jsonResponse(403, SESSION_ORG_REQUIRED) : jsonResponse(200, ATTENDANCE_OK)))
+    const root = await mount('reports')
+    await flushUntil(() => Boolean(requiredBlock()?.querySelector('select')))
+    await flushUi(12)
+    // The same person can get an organization without the page going stale, for example by signing in again elsewhere.
+    refuse = false
+    root.querySelector<HTMLButtonElement>('.attendance__filters > button.attendance__btn')!.click()
+    await flushUntil(() => (root.textContent || '').includes('Reports refreshed'))
+    await flushUi(12)
+    expect(root.textContent).toContain('Reports refreshed')
+    expect(requiredBlock()).toBeNull()
+    const from = root.querySelector<HTMLInputElement>('#attendance-from-date')!
+    from.value = '2026-01-01'
+    from.dispatchEvent(new Event('input', { bubbles: true }))
+    from.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(root.querySelector('[data-reports-state="stale"]')?.textContent).toContain(
+      'Filters changed. Reload the report before exporting.',
+    )
+  })
+
   it('shows the block when only a child request is refused', async () => {
-    authState.orgId = 'org-page'
     installApi('child-only')
     const root = await mount('admin')
+    await flushUntil(() => Boolean(root.querySelector('[data-report-sync-job-load]')))
+    await flushUi(12)
+    expect(requiredBlock()).toBeNull()
+    root.querySelector<HTMLButtonElement>('[data-report-sync-job-load]')!.click()
     await flushUntil(() => Boolean(requiredBlock()))
     await flushUi(8)
-    const urls = callUrls()
-    expect(urls).toContain('/api/attendance/groups?pageSize=200')
-    expect(urls).toContain('/api/attendance/groups?orgId=org-page&pageSize=200')
+    expect(attendanceUrls().filter(url => url.split('?')[0] === CHILD_ONLY_PATH)).toHaveLength(1)
     // The page's own reads were answered: the workspace stays beside the block.
     expect(root.querySelector('[data-admin-home-context]')).not.toBeNull()
     expect(requiredBlock()).toBeTruthy()
@@ -292,6 +405,8 @@ describe('attendance session organization required', () => {
     })
     expect(attendanceUrls()).toEqual(before)
     expect(requiredBlock()).toBeTruthy()
+    // The list on screen is still good: only the reload in the banner is left to do.
+    expect(requiredBlock()!.querySelector('[data-session-orgs-retry]')).toBeNull()
   })
 
   it('keeps the block when the switch is refused', async () => {

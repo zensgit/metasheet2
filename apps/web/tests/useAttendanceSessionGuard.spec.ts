@@ -153,10 +153,10 @@ describe('attendance session guard', () => {
     expect(send).toHaveBeenCalledTimes(1)
   })
 
+  // Reading the body of a cloned Response takes more than a few microtasks. Without a real pause the
+  // "does not set" cases below would pass before the clone has been looked at.
   async function settle(): Promise<void> {
-    await Promise.resolve()
-    await Promise.resolve()
-    await Promise.resolve()
+    await new Promise(resolve => { setTimeout(resolve, 20) })
   }
 
   it.each([
@@ -185,6 +185,37 @@ describe('attendance session guard', () => {
     await guard.wrapFetch(vi.fn().mockResolvedValue(response))(path)
     await settle()
     expect(guard.sessionOrgRequired.value).toBe(false)
+  })
+
+  it('clears sessionOrgRequired only when a request that was refused is answered', async () => {
+    const guard = createAttendanceSessionGuard('org-a', () => 'actor:a:epoch1')
+    let refuse = true
+    const send = guard.wrapFetch(vi.fn(async (path: string) => (
+      refuse && !path.startsWith('/api/attendance/settings')
+        ? new Response('{"error":{"code":"SESSION_ORG_REQUIRED"}}', { status: 403 })
+        : new Response('{"ok":true}')
+    )))
+    await send('/api/attendance/records?from=2026-01-01')
+    await settle()
+    expect(guard.sessionOrgRequired.value).toBe(true)
+
+    // This read never needed an organization, so its answer says nothing about the refusal.
+    await send('/api/attendance/settings')
+    await settle()
+    expect(guard.sessionOrgRequired.value).toBe(true)
+
+    refuse = false
+    await send('/api/attendance/records', { method: 'POST' })
+    await settle()
+    expect(guard.sessionOrgRequired.value).toBe(true)
+
+    await send('/api/attendance/records?from=2026-02-01')
+    expect(guard.sessionOrgRequired.value).toBe(false)
+
+    refuse = true
+    await send('/api/attendance/records')
+    await settle()
+    expect(guard.sessionOrgRequired.value).toBe(true)
   })
 
   it('ignores a non-JSON refusal and still lets the caller read the body', async () => {

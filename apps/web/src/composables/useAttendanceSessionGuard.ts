@@ -13,6 +13,7 @@ export function createAttendanceSessionGuard(orgId: string, readIdentity = getAu
   // Set only after a live attendance read was refused for a missing session organization.
   // The page offers a switcher from this; it is not an authorization decision.
   const sessionOrgRequired = ref(false)
+  const sessionOrgRefusals = new Set<string>()
 
   function assertCurrent(): void {
     try {
@@ -59,8 +60,17 @@ export function createAttendanceSessionGuard(orgId: string, readIdentity = getAu
 
   // Look at a clone so the caller still owns the body. Never await this on the
   // caller's path: a slow or broken body must not delay the response they read.
-  function noteSessionOrgRequired(path: string, response: Response): void {
-    if (stale.value || !path.startsWith('/api/attendance/') || response.status !== 403) return
+  function noteSessionOrgRequired(path: string, method: string, response: Response): void {
+    if (stale.value || !path.startsWith('/api/attendance/')) return
+    const request = `${method.toUpperCase()} ${path.split('?')[0]}`
+    // The same person's session can gain an organization without going stale. Only an answer to a
+    // request that was refused shows that: some reads, such as settings, never need one.
+    if (response.ok && sessionOrgRefusals.has(request)) {
+      sessionOrgRefusals.clear()
+      sessionOrgRequired.value = false
+      return
+    }
+    if (response.status !== 403) return
     if (typeof response.clone !== 'function') return
     let copy: Response
     try {
@@ -69,7 +79,9 @@ export function createAttendanceSessionGuard(orgId: string, readIdentity = getAu
       return
     }
     void copy.json().then((body: unknown) => {
-      if (!stale.value && sessionOrgRequiredCode(body)) sessionOrgRequired.value = true
+      if (stale.value || !sessionOrgRequiredCode(body)) return
+      sessionOrgRefusals.add(request)
+      sessionOrgRequired.value = true
     }).catch(() => { /* A non-JSON body is not this refusal. */ })
   }
 
@@ -80,7 +92,7 @@ export function createAttendanceSessionGuard(orgId: string, readIdentity = getAu
       // A request already sent may have completed server-side. This check only
       // prevents its result being delivered into a different page session.
       assertCurrent()
-      noteSessionOrgRequired(path, response)
+      noteSessionOrgRequired(path, options?.method ?? 'GET', response)
       return guardResponse(response)
     }
   }
