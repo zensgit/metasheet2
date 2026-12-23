@@ -1257,11 +1257,12 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await freezeDay(employee, day)
     await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
     // One user and two days: one query reads the frozen zones of the whole import. The import plan writes
-    // 'day 00:00:00+08' to that day, so the row finds the day's frozen zone.
-    const committed = await importRowDates(employee.userId, [[day + ' 00:00:00+08', day], [shift(day, 1), shift(day, 1)]])
+    // 'day 00:00:00+08' to that day, so the row finds the day's frozen zone. The other row is two days later: it
+    // must not be what reads the frozen day, as its day before.
+    const committed = await importRowDates(employee.userId, [[day + ' 00:00:00+08', day], [shift(day, 2), shift(day, 2)]])
     expect(committed.status, committed.raw).toBe(200)
     const { records, companions } = await rows(employee.userId)
-    expect(records.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC'], [shift(day, 1), 'Asia/Shanghai']])
+    expect(records.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC'], [shift(day, 2), 'Asia/Shanghai']])
     expect(companions.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC']])
     // The row was imported (08:50Z), not refused: a refused row leaves the frozen day's punches (09:00Z).
     expect((await live.pool.query(`SELECT first_in_at FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`,
