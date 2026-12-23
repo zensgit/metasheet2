@@ -649,11 +649,12 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     const employees = [] as Array<Awaited<ReturnType<typeof employeeUser>>>
     for (const _ of [...spellings, 'same zone']) employees.push(await employeeUser())
     for (const employee of employees) await freezeDay(employee, day)
-    const job = (userId: string, workDate: string) => nullVersionJob({ rows: [{ userId, workDate, fields: { firstInAt: at(day, '08:50') } }] })
+    const job = (userId: string, ...workDates: string[]) => nullVersionJob({ rows: workDates.map(workDate => ({ userId, workDate, fields: { firstInAt: at(day, '08:50') } })) })
     const sameZone = employees[spellings.length]
-    // The refusal of a zone suffix belongs to the import plan: this job runs with the suffix as on main.
-    for (const workDate of [spellings[0], spellings[2]]) {
-      expect(await job(sameZone.userId, workDate), workDate).toMatchObject({ status: 'completed', w4_contract_version: null, thrown: null })
+    // The refusal of a zone suffix belongs to the import plan: this job runs with the suffix as on main, also when
+    // the row of the next day has made the import read the frozen zone.
+    for (const workDates of [[spellings[0]], [spellings[2]], [shift(day, 1), spellings[2]]]) {
+      expect(await job(sameZone.userId, ...workDates), workDates.join()).toMatchObject({ status: 'completed', w4_contract_version: null, thrown: null })
       expect((await recordOn(sameZone.userId, day)).record?.timezone).toBe('UTC')
     }
     await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
@@ -1572,6 +1573,10 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     expect([refused.status, refused.json.error], refused.raw).toEqual([422, { code: TEXT_REFUSED, message: textRefusal(1, day + ' 00:00:00+08') }])
     expect(await fullRows(employee.userId)).toEqual(before)
     // A day that is not frozen takes the suffix as on main, also when the day before it is frozen.
+    const previewed = await importPreview(employee.userId, [{ userId: employee.userId, workDate: shift(day, 1) + ' 00:00:00+08', fields: { firstInAt: at(shift(day, 1), '08:50') } }])
+    expect(previewed.status, previewed.raw).toBe(200)
+    expect(previewed.json.data.stats).toMatchObject({ rowCount: 1, invalid: 0 })
+    expect(previewed.json.data.items[0]).toMatchObject({ workDate: shift(day, 1) + ' 00:00:00+08', warnings: [] })
     const committed = await importRowDates(employee.userId, [[day, day], [shift(day, 1) + ' 00:00:00+08', shift(day, 1)], [shift(day, 2), shift(day, 2)]])
     expect(committed.status, committed.raw).toBe(200)
     const { records, companions } = await rows(employee.userId)
