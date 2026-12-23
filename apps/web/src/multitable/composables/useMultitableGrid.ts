@@ -1632,8 +1632,9 @@ export function useMultitableGrid(opts: {
     sortFilterDirty.value = true
   }
 
-  function removeSortRule(fieldId: string) {
-    sortRules.value = sortRules.value.filter((r) => r.fieldId !== fieldId)
+  /** `index`: the one rule to remove, for a view stored with the same column twice. */
+  function removeSortRule(fieldId: string, index?: number) {
+    sortRules.value = sortRules.value.filter((r, at) => r.fieldId !== fieldId || (index !== undefined && at !== index))
     sortFilterDirty.value = true
   }
 
@@ -2709,7 +2710,6 @@ export function useMultitableGrid(opts: {
   function setManualRowsOnly(enabled: boolean): Promise<void> {
     if (enabled === manualRowsOnly.value || !opts.sheetId.value) return Promise.resolve()
     resetManualRowsScope(enabled)
-    if (sortFilterDirty.value) discardUnappliedSortFilterEdits()
     return loadViewData(0)
   }
 
