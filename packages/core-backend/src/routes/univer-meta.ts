@@ -192,6 +192,7 @@ import {
   MANUAL_ROW_KEY_V1_PREFIX,
   carryManualRowPolicy,
   comparableManualRowCode,
+  isBlankManualRowParentValue,
   isClearingManualRowValue,
   isManualSupplementRow,
   stripManualRowPolicyKey,
@@ -22618,7 +22619,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       expectedParent: z.object({
         code: z.string().refine(value => value === '' || value.trim().length > 0),
         name: z.string().nullable(),
-      }).optional(),
+      }).nullable().optional(), // null: the user saw that this row carries no parent
+      // Sent for a parent without a 图号: two of them can share a name, so the pair alone does not tell them apart.
+      expectedVersion: z.number().int().nonnegative().optional(),
     }).safeParse(req.body ?? {})
     if (!parsed.success) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
@@ -22652,7 +22655,16 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // If the pair was masked, the same refusal applies regardless of its stored value.
       const expected = parsed.data.expectedParent
       const parent = sheet.derived.parent
-      if (expected && ((data[parent.code] ?? '') !== expected.code || data[parent.name] !== expected.name || (!expected.code && !sourceLink))) {
+      let stale = expected === null
+        ? [parent.code, parent.name].some(fieldId => !isBlankManualRowParentValue(data[fieldId]))
+        : !!expected && ((data[parent.code] ?? '') !== expected.code || data[parent.name] !== expected.name || (!expected.code && !sourceLink))
+      if (!stale && parsed.data.expectedVersion !== undefined) {
+        // Read AFTER the parent link: an unchanged version now means the link read above is the one the user saw. The
+        // create transaction checks that link once more.
+        const now = await query('SELECT version FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, sheetId])
+        stale = Number((now.rows[0] as { version?: unknown } | undefined)?.version) !== parsed.data.expectedVersion
+      }
+      if (stale) {
         return res.status(409).json({
           ok: false,
           error: { code: 'STALE_MANUAL_ROW_PARENT', message: '无法确认父组件归属，请刷新后重新选择源行。' },

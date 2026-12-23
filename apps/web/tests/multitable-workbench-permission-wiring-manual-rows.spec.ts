@@ -2217,7 +2217,7 @@ describe('manual sibling and child commands of the row menu', () => {
     workbenchMock.client.copyAsManualRow.mockRejectedValue(Object.assign(new Error('Parent changed'), { code: 'STALE_MANUAL_ROW_PARENT' }))
     void copySibling()
     await flushUi()
-    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectChild', true))
+    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.changed', true))
     expect(showSuccessSpy).not.toHaveBeenCalled()
   })
 
@@ -2383,9 +2383,10 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(confirm.mock.calls[0][0]).toContain('沿用各行的父组件')
     expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([
       [plm, { sheetId: 'sheet_wb', expectedParent: { code: 'A-1', name: 'Assembly A' } }, guard],
-      [other, { sheetId: 'sheet_wb' }, guard],
+      // Copied while it had none: said too, so that it is not added under a parent it gets before the paste.
+      [other, { sheetId: 'sheet_wb', expectedParent: null }, guard],
     ])
-    expect(showErrorSpy.mock.calls[0][0]).toContain(manualRowLabel('parent.selectChild', true))
+    expect(showErrorSpy.mock.calls[0][0]).toContain(manualRowLabel('parent.changed', true))
   })
 
   it('「复制为新行（N 行）」 asks once, adds the checked rows in order, and leaves rows copied earlier waiting', async () => {
@@ -2571,6 +2572,23 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)(id)
     expect(confirm.mock.calls[0][0]).toContain('Assembly A')
     expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([[id, { sheetId: 'sheet_wb', expectedParent: { code: 'A-1', name: 'Assembly A' } }]])
+  })
+
+  it('备料: of parents without a 图号 only the row version tells same-named ones apart, so it is sent as copied', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const pair = { code: 'parent_code', name: 'parent_name' }
+    const row = gridMock.rows.value.find((r: { id: string }) => r.id === 'rec_wb_manual')
+    Object.assign(row.data, { [pair.code]: null, [pair.name]: 'Assembly' })
+    await mount('grid', withBlock({ ...BLOCK, parentFieldIds: pair, componentCodeFieldId: F.code, componentNameFieldId: F.name,
+      allowUnnumberedParents: true, stableParentOptions: true }))
+    await copyRows([row.id])
+    const copied = row.version
+    row.version++
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([
+      [row.id, { sheetId: 'sheet_wb', expectedParent: { code: '', name: 'Assembly' }, expectedVersion: copied }, guard],
+    ])
   })
 
   it('shows the checkboxes to someone who may only copy, also while a copy runs', async () => {

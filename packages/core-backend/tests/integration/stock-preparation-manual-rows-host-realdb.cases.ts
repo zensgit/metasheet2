@@ -302,6 +302,29 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         expect.arrayContaining([[leftId, filled], [rightId, '']]))
     })
 
+    test('a copied row whose parent became another one of the same name is refused by its version', async () => {
+      actor = WRITER
+      const stack = await provision('copysamename', { lock: true })
+      await enableParentSetting(stack, true)
+      const name = '同名无图号父件'
+      const source = idFromCreate(await createBound(stack, name, { kind: 'new' }))
+      const elsewhere = idFromCreate(await createBound(stack, name, { kind: 'new' }))
+      const target = (await stableOptions(stack, name)).find(item => item.childRecordId === elsewhere)!.parentId!
+      const seen = { expectedParent: { code: '', name }, expectedVersion: Number((await row(source))!.version) }
+      const copy = () => http().post(`/api/multitable/records/${source}/manual-copy`).send(seen)
+      const childCount = async () => (await stableOptions(stack, name)).find(item => item.parentId === target)!.childCount
+      idFromCreate(await copy())
+      const moved = await edit(source, parent(stack, null, name), { parentRef: { kind: 'parent', id: target } })
+      expect(moved.status, JSON.stringify(moved.body)).toBe(200)
+      expect(await childCount()).toBe(2)
+      // The pair is the same text as before the move: only the version tells.
+      expect((await row(source))!.data[pair(stack).name]).toBe(name)
+      const refused = await copy()
+      expect(refused.status, JSON.stringify(refused.body)).toBe(409)
+      expect(refused.body.error.code).toBe('STALE_MANUAL_ROW_PARENT')
+      expect(await childCount()).toBe(2)
+    })
+
     test.each([['permission',403],['type',409]] as const)('R87 stable parent rechecks the field %s after waiting, before numbering any sibling', async (change, status) => {
       actor = WRITER
       const stack = await provision('parentwait' + change, { lock: true })

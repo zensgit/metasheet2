@@ -4045,7 +4045,7 @@ const gridCopyRoute = computed(() => rowCopyPending.value ? null : rowCopyRoute.
 
 function onCopyAsNewRow(recordId: string) {
   if (manualRowDialog.value.visible) return
-  if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId, carriedParentOf(recordId))
+  if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId, copiedParentOf(recordId))
   if (gridCopyRoute.value === 'duplicate') return onDuplicateRecord(recordId)
 }
 
@@ -4058,7 +4058,7 @@ const PASTE_ROWS_LIMIT = 100
 type CopiedRows = {
   sheetId: string; identity: ReturnType<typeof grid.captureWriteIdentity>; recordIds: string[]
   /** 备料: each row's parent as it stood when copied; the server refuses the copy if it has changed or cannot come along. */
-  parents: Map<string, ManualRowDestination>
+  parents: Map<string, CopiedParent>
 }
 const rowClipboard = shallowRef<CopiedRows | null>(null)
 watch(rowsOwnerGeneration, () => { rowClipboard.value = null })
@@ -4066,10 +4066,22 @@ const pasteRowCount = computed(() => (
   rowClipboard.value && rowClipboard.value.sheetId === workbench.activeSheetId.value ? rowClipboard.value.recordIds.length : 0
 ))
 
-/** The parent the server carries to a copy of this row. A row that is its own parent is copied without one. */
-function carriedParentOf(recordId: string): ManualRowDestination | undefined {
+type CopiedParent = { expectedParent: ManualRowDestination | null; expectedVersion?: number }
+/**
+ * The parent the server carries to a copy of this row, as shown now; null: none (also for a row that is its own
+ * parent). undefined: this user cannot see the pair, so nothing is claimed about it. Parents without a 图号 can share a
+ * name, so for those the row's version goes along: any change to the row since then has the copy refused.
+ */
+function copiedParentOf(recordId: string): CopiedParent | undefined {
   const { sibling } = manualRowMenuApplicability(recordId)
-  return sibling.applicable ? sibling.parent : undefined
+  if (sibling.applicable) {
+    const version = sibling.parent.code.trim() ? undefined : pageRowFor(recordId)?.version
+    return { expectedParent: sibling.parent, ...(version === undefined ? {} : { expectedVersion: version }) }
+  }
+  const ids = manualRowParentFieldIds.value
+  const known = manualShortcutsAvailable.value && ids && pageRowFor(recordId)
+    && [ids.code, ids.name].every(id => effectiveFieldPermissions.value[id]?.visible !== false)
+  return known ? { expectedParent: null } : undefined
 }
 
 // Any move to another sheet or view ends a running paste, also when the user has come back since.
@@ -4080,7 +4092,7 @@ function takeRows(recordIds: string[]): CopiedRows | null {
   const sheetId = workbench.activeSheetId.value
   if (!sheetId || !recordIds.length) return null
   const parents = new Map(recordIds.flatMap((id) => {
-    const parent = carriedParentOf(id)
+    const parent = copiedParentOf(id)
     return parent ? [[id, parent] as const] : []
   }))
   return { sheetId, identity: grid.captureWriteIdentity(), recordIds: [...recordIds], parents }
@@ -4118,7 +4130,7 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
   const assertSession = () => {
     if (!grid.isWriteIdentityCurrent(clip.identity)) throw new Error(metaCoreLabel('grid.errorSessionChanged', isZh.value))
   }
-  if (ask && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, clip.parents.size > 0, isZh.value))) return
+  if (ask && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, [...clip.parents.values()].some(({ expectedParent }) => expectedParent), isZh.value))) return
   rowCopyPending.value = true
   // Read now: after a move to another base its sheets replace this list.
   const sheetName = workbench.sheets.value.find(sheet => sheet.id === clip.sheetId)?.name ?? clip.sheetId
@@ -4135,15 +4147,14 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
       const [id, ...later] = rest
       rest = later
       try {
-        const expectedParent = clip.parents.get(id)
         const { record } = route === 'manual'
-          ? await workbench.client.copyAsManualRow(id, { ...params, ...(expectedParent ? { expectedParent } : {}) }, assertSession)
+          ? await workbench.client.copyAsManualRow(id, { ...params, ...clip.parents.get(id) }, assertSession)
           : await workbench.client.duplicateRecord(id, params, assertSession)
         done++
         if (record?.id) created.push(record.id)
       } catch (error: any) {
         reason ??= error?.code === 'STALE_MANUAL_ROW_PARENT'
-          ? manualRowLabel('parent.selectChild', isZh.value)
+          ? manualRowLabel('parent.changed', isZh.value)
           : error?.message ?? wb('toast.pasteRowsFailed', isZh.value)
         // The server refused this row (gone, no permission, invalid): the others are still worth adding.
         if (isWriteRefused(error)) failed.push(id)
@@ -4372,7 +4383,7 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
 // row's own key, 项目号 and 有效. Asks first — like 复制, it adds a row to this sheet.
-async function onManualCopyRecord(recordId?: string | null, expectedParent?: ManualRowDestination): Promise<void> {
+async function onManualCopyRecord(recordId?: string | null, copied?: CopiedParent): Promise<void> {
   const sourceId = recordId ?? selectedRecordId.value
   if (!sourceId) return
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
@@ -4380,12 +4391,12 @@ async function onManualCopyRecord(recordId?: string | null, expectedParent?: Man
   const operation = beginRowViewOperation(sourceId)
   if (!operation) return
   const question = manualRowLabel('confirm.copy', isZh.value)
-  if (!window.confirm(expectedParent ? `${manualRowDestinationText(expectedParent, isZh.value)}\n${question}` : question)) return
+  if (!window.confirm(copied?.expectedParent ? `${manualRowDestinationText(copied.expectedParent, isZh.value)}\n${question}` : question)) return
   rowCopyPending.value = true
   try {
     const { record } = await workbench.client.copyAsManualRow(sourceId, {
       sheetId: operation.sheetId,
-      ...(expectedParent ? { expectedParent } : {}),
+      ...copied,
     })
     if (!operation.isCurrent()) return
     showSuccess(manualRowLabel('toast.copied', isZh.value))
@@ -4394,7 +4405,7 @@ async function onManualCopyRecord(recordId?: string | null, expectedParent?: Man
   } catch (error: any) {
     if (!operation.isCurrent()) return
     showError(error?.code === 'STALE_MANUAL_ROW_PARENT'
-      ? manualRowLabel('parent.selectChild', isZh.value)
+      ? manualRowLabel('parent.changed', isZh.value)
       : `${isWriteRefused(error) ? '' : `${metaCoreLabel('grid.copyUnconfirmed', isZh.value)} `}${error?.message ?? manualRowLabel('toast.copyFailed', isZh.value)}`)
   } finally {
     rowCopyPending.value = false
@@ -4478,7 +4489,7 @@ async function onManualSiblingCopy(recordId: string): Promise<void> {
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
   const decision = manualRowMenuApplicability(recordId).sibling
   if (!decision.applicable) return showError(manualRowLabel('parent.selectChild', isZh.value))
-  await onManualCopyRecord(decision.rowId, decision.parent)
+  await onManualCopyRecord(decision.rowId, copiedParentOf(decision.rowId))
 }
 
 // The 图号 change warning (ADR §12.7 ①) protects OTHER rows, so it is asked of anyone who edits a manual row's 图号 —
