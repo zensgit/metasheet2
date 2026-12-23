@@ -536,7 +536,7 @@ describe('W-08 复制为新行', () => {
     await copy('rec_wb_plm')
     expect(confirmSpy).toHaveBeenCalledTimes(1)
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
-    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb' })
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb', expectedVersion: 5 })
     resolveCopy({ record: { id: 'rec_wb_copy', version: 1, data: {} } })
     await first
     await flushUi()
@@ -554,7 +554,7 @@ describe('W-08 复制为新行', () => {
     })
     workbenchMock.client.copyAsManualRow.mockReturnValueOnce(response)
     const copy = (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
-    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb' })
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb', expectedVersion: 5 })
 
     workbenchMock.activeSheetId.value = 'sheet_other'
     await flushUi()
@@ -602,7 +602,7 @@ describe('W-08 复制为新行', () => {
     await (captured.MetaRecordInspector!.onManualCopy as () => Promise<void>)()
     await flushUi(10)
     expect(confirmSpy).toHaveBeenCalledTimes(1)
-    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb' })
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb', expectedVersion: 5 })
     expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_wb_copy', expect.objectContaining({ sheetId: 'sheet_wb' }))
     expect((captured.MetaRecordInspector!.record as { id: string } | null)?.id).toBe('rec_wb_copy')
   })
@@ -2092,7 +2092,7 @@ describe('manual sibling and child commands of the row menu', () => {
     void copySibling()
     await flushUi(10)
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', {
-      sheetId: 'sheet_wb', expectedParent: { code: ' A-1 ', name: 'Assembly A' },
+      sheetId: 'sheet_wb', expectedVersion: 5, expectedParent: { code: ' A-1 ', name: 'Assembly A' },
     })
     expect(gridMock.loadViewData).toHaveBeenCalled()
     expect(captured.MetaRecordInspector!.record).toMatchObject({ id: record.id })
@@ -2201,7 +2201,7 @@ describe('manual sibling and child commands of the row menu', () => {
     await flushUi()
     expect(confirm.mock.calls[0][0]).toContain('将添加到： A-1 ')
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', {
-      sheetId: 'sheet_wb', expectedParent: { code: ' A-1 ', name: null },
+      sheetId: 'sheet_wb', expectedVersion: 5, expectedParent: { code: ' A-1 ', name: null },
     })
   })
 
@@ -2217,7 +2217,7 @@ describe('manual sibling and child commands of the row menu', () => {
     workbenchMock.client.copyAsManualRow.mockRejectedValue(Object.assign(new Error('Parent changed'), { code: 'STALE_MANUAL_ROW_PARENT' }))
     void copySibling()
     await flushUi()
-    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectChild', true))
+    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.changed', true))
     expect(showSuccessSpy).not.toHaveBeenCalled()
   })
 
@@ -2310,7 +2310,7 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     workbenchMock.client.getRecord.mockResolvedValue({ record, rowActions: MANUAL_ACTIONS })
     await pasteRows()
     expect(confirm).not.toHaveBeenCalled()
-    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([['rec_wb_plm', { sheetId: 'sheet_wb' }, guard]])
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([['rec_wb_plm', { sheetId: 'sheet_wb', expectedVersion: 5 }, guard]])
     expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_new' })
     expect(pasteCount()).toBe(1)
   })
@@ -2382,10 +2382,11 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     await pasteRows()
     expect(confirm.mock.calls[0][0]).toContain('沿用各行的父组件')
     expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([
-      [plm, { sheetId: 'sheet_wb', expectedParent: { code: 'A-1', name: 'Assembly A' } }, guard],
-      [other, { sheetId: 'sheet_wb' }, guard],
+      [plm, { sheetId: 'sheet_wb', expectedVersion: 5, expectedParent: { code: 'A-1', name: 'Assembly A' } }, guard],
+      // Copied while it had none: said too, so that it is not added under a parent it gets before the paste.
+      [other, { sheetId: 'sheet_wb', expectedVersion: 3, expectedParent: null }, guard],
     ])
-    expect(showErrorSpy.mock.calls[0][0]).toContain(manualRowLabel('parent.selectChild', true))
+    expect(showErrorSpy.mock.calls[0][0]).toContain(manualRowLabel('parent.changed', true))
   })
 
   it('「复制为新行（N 行）」 asks once, adds the checked rows in order, and leaves rows copied earlier waiting', async () => {
@@ -2472,6 +2473,56 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(showSuccessSpy.mock.calls.map(call => call[0])).toEqual(['已新增 1 行'])
   })
 
+  const pasteThenFinish = async (meanwhile: () => void) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a'])
+    let finish!: (value: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const running = pasteRows()
+    await flushUi()
+    meanwhile()
+    await flushUi()
+    gridMock.loadViewData.mockClear()
+    finish({ record: null })
+    await flushUi()
+    return { running }
+  }
+  const said = () => showSuccessSpy.mock.calls.map(call => call[0])
+
+  it('the rows are read again also while sort/filter edits are staged: a read does not save them', async () => {
+    try {
+      await (await pasteThenFinish(() => { gridMock.sortFilterDirty.value = true })).running
+      expect(gridMock.loadViewData).toHaveBeenCalledTimes(1)
+      expect(said()).toEqual(['已新增 1 行'])
+    } finally { gridMock.sortFilterDirty.value = false }
+  })
+
+  it('a page requested meanwhile arrives before the refresh, which then reads that page', async () => {
+    const page = gridMock.page.value
+    try {
+      const { running } = await pasteThenFinish(() => { gridMock.loading.value = true })
+      expect(gridMock.loadViewData).not.toHaveBeenCalled()
+      // The result does not wait for that page, however slow it is.
+      expect(said()).toEqual(['已新增 1 行'])
+      gridMock.page.value = { ...page, offset: 50 }
+      gridMock.loading.value = false
+      await running
+      expect(gridMock.loadViewData.mock.calls).toEqual([[50]])
+    } finally { gridMock.page.value = page; gridMock.loading.value = false }
+  })
+
+  it('a paste that ends on another sheet names the sheet that got the row', async () => {
+    let name = ''
+    await (await pasteThenFinish(() => {
+      name = workbenchMock.sheets.value.find((sheet: { id: string }) => sheet.id === 'sheet_wb').name
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      // Another base: its sheets replace the list.
+      workbenchMock.sheets.value = [{ id: 'sheet_other', name: 'Other' }]
+    })).running
+    expect(said()).toEqual([`「${name}」：已新增 1 行`])
+  })
+
   it.each([[0, true], [502, true], [404, false]])('「复制为新行」 of one row, status %s: warns that the row may exist: %s', async (status, warns) => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mount('grid', withBlock())
@@ -2512,7 +2563,34 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     const id = gridMock.rows.value[1].id
     await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)(id)
     expect(confirm.mock.calls[0][0]).toContain('Assembly A')
-    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([[id, { sheetId: 'sheet_wb', expectedParent: { code: 'A-1', name: 'Assembly A' } }]])
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([[id, { sheetId: 'sheet_wb', expectedVersion: 5, expectedParent: { code: 'A-1', name: 'Assembly A' } }]])
+  })
+
+  it('备料: the row version is sent as copied: parents can share both texts, so the pair does not tell them apart', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const pair = { code: 'parent_code', name: 'parent_name' }
+    const row = gridMock.rows.value.find((r: { id: string }) => r.id === 'rec_wb_manual')
+    Object.assign(row.data, { [pair.code]: null, [pair.name]: 'Assembly' })
+    await mount('grid', withBlock({ ...BLOCK, parentFieldIds: pair, componentCodeFieldId: F.code, componentNameFieldId: F.name,
+      allowUnnumberedParents: true, stableParentOptions: true }))
+    await copyRows([row.id])
+    const copied = row.version
+    row.version++
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([
+      [row.id, { sheetId: 'sheet_wb', expectedParent: { code: '', name: 'Assembly' }, expectedVersion: copied }, guard],
+    ])
+  })
+
+  it('a parent changed since is said first: that row must be copied again', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a', 'b'])
+    workbenchMock.client.copyAsManualRow.mockRejectedValueOnce(refusal(404, '源行已删除'))
+      .mockRejectedValueOnce(refusal(409, 'changed', 'STALE_MANUAL_ROW_PARENT'))
+    await pasteRows()
+    expect(showErrorSpy.mock.calls.at(-1)![0]).toContain(manualRowLabel('parent.changed', true))
   })
 
   it('shows the checkboxes to someone who may only copy, also while a copy runs', async () => {
