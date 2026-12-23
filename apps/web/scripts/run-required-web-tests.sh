@@ -1718,6 +1718,15 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
 # substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Company-zone display (2026-12-17): TWO tokens added, each a new spec that no CI entry ran before.
+# `attendanceCompanyZoneDisplay.spec.ts` checks the company-zone helpers (system_default source only, offset-based
+# "differs", device-local line, page hints, DST, no UTC/GMT letters); it goes between
+# `attendanceCapabilityUnavailable` and `attendanceCurrentTimeContext`. `useAttendanceCompanyTimezone.spec.ts`
+# checks the rules/me read (omitted override headers, organization match, ON-mode stored rule only, stale answers);
+# it goes between `useAttendanceAdminUsers` and `useAttendanceRequestTimezone`. Both are full file names at their
+# case-insensitive positions, each matches exactly one file under apps/web/tests, and a substring check in BOTH
+# directions over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1847,6 +1856,7 @@ exec npx vitest run \
   attendanceAudienceChipField.spec.ts \
   attendanceBusinessTripRequestCard \
   attendanceCapabilityUnavailable \
+  attendanceCompanyZoneDisplay.spec.ts \
   attendanceCurrentTimeContext \
   attendanceDayTimeContext \
   attendanceDefaultRulePreflight.spec.ts \
@@ -2375,6 +2385,7 @@ exec npx vitest run \
   useAttendanceAdminConfig \
   useAttendanceAdminProvisioning \
   useAttendanceAdminUsers \
+  useAttendanceCompanyTimezone.spec.ts \
   useAttendanceRequestTimezone \
   useAutoSumTotal \
   useDingTalkPersonRecipientStatus \
