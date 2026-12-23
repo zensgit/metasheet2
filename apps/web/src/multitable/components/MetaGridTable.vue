@@ -554,6 +554,9 @@ import { reactive } from 'vue'
 // Switching views remounts the grid, but an outstanding OS clipboard write can still finish.
 // Share only its ordering and trust state. Clipboard text and paste targets stay local.
 const gridClipboard = reactive({ sequence: 0, pending: false, uncertain: false })
+// What the last successful row copy put on the system clipboard, kept over a remount so that text is never pasted into
+// a cell. `waiting`: the rows the workbench holds are the rows of this text. Compared only, never shown.
+const rowsOnClipboard: { text: string | null; waiting: boolean } = { text: null, waiting: false }
 </script>
 
 <script setup lang="ts">
@@ -791,7 +794,7 @@ const emit = defineEmits<{
   (e: 'copy-rows', recordIds: string[]): void
   (e: 'paste-rows', source: 'menu' | 'keyboard'): void
   (e: 'copy-manual-sibling', recordId: string): void
-  (e: 'delete-rows', recordIds: string[]): void
+  (e: 'delete-rows', recordIds: string[], selected: number): void
   (e: 'add-manual-child', recordId: string): void
   (e: 'prefill-manual-row', recordId: string): void
   (e: 'reorder-field', fromFieldId: string, toFieldId: string): void
@@ -1478,19 +1481,21 @@ function groupedDataItemIndexForNavIndex(navIndex: number): number {
 
 // Flat list for keyboard nav (data rows only, respecting collapsed groups). Built from the same tree so
 // it matches groupRenderItems' navIndex ordering exactly.
-const displayRows = computed(() => {
+const displayRows = computed(() => orderedRows(false))
+
+function orderedRows(includeCollapsed: boolean): MetaRecord[] {
   if (!groupedRows.value) return filteredRows.value
   const result: MetaRecord[] = []
   const walk = (nodes: RowGroup[]) => {
     for (const node of nodes) {
-      if (collapsedGroups.value.has(node.path)) continue
+      if (!includeCollapsed && collapsedGroups.value.has(node.path)) continue
       if (node.children.length > 0) walk(node.children)
       else result.push(...node.rows)
     }
   }
   walk(groupedRows.value)
   return result
-})
+}
 
 // Footer row jump watchers (see onRowJumpSubmit). Declared after displayRows / effectiveGroupFields, which they read.
 // The requested page landed (or the load ended): focus the row if it is there now, otherwise drop the jump so a
@@ -1873,7 +1878,11 @@ const range = useGridRangeSelection({
   policyKey: () => JSON.stringify([props.canEdit, props.fieldReadOnlyIds, props.rowActionOverrides]),
   // Range copies do not require an inline editor; the planner checks field types and structural locks.
   copyValue: (row, field) => cellDisplayValue(row, field.id),
-  copyMatrix: matrix => { retireCopiedRows(); return copyGridText(matrix) },
+  copyMatrix: async matrix => {
+    const copied = await copyGridText(matrix)
+    if (copied) retireCopiedRows()
+    return copied
+  },
   canWrite: (recordId, field) => !isRowLocked(recordId) && resolveRowActions(recordId).canEdit
     && !props.fieldReadOnlyIds?.includes(field.id),
   commit: changes => props.commitRange!(changes),
@@ -1895,7 +1904,6 @@ const contextClipboardStatus = ref<MetaCoreLabelKey | null>(null)
 const cellPasteIntent = shallowRef<CellPasteIntent | null>(null)
 let recopy: { copied: boolean; target?: CellPasteTarget | (() => boolean) } | null = null
 let clipboardSequence = 0
-let copiedRowsText: string | null = null
 const NATIVE_CONTEXT_TARGET = 'input, textarea, button, a, select, [contenteditable]:not([contenteditable="false"])'
 // The row's own controls (checkbox, lock, expand, comments) have no useful browser menu: a right-click there means the row.
 const NATIVE_ROW_CONTEXT_TARGET = 'input:not([type="checkbox"]), textarea, a, select, [contenteditable]:not([contenteditable="false"])'
@@ -1907,7 +1915,8 @@ const contextAvailable = computed(() => !props.analysisOnly && !props.loading &&
 /** The rows a row command covers: every checked row when the menu row is one of them, else that row alone. */
 function contextRowIds(recordId: string): string[] {
   if (selectedIds.value.size < 2 || !selectedIds.value.has(recordId)) return [recordId]
-  return displayRows.value.filter(row => selectedIds.value.has(row.id)).map(row => row.id)
+  // Rows of a collapsed group stay ticked and count in the bar, so they are covered too.
+  return orderedRows(true).filter(row => selectedIds.value.has(row.id)).map(row => row.id)
 }
 
 function manualCommandItem(
@@ -1936,7 +1945,7 @@ function rowContextItems(recordId: string): MenuItem[] {
       clipboard.push({ id: 'paste-rows', label: pasteRowsLabel(props.pasteRowCount, isZh.value) })
     }
     const deletable = ids.filter(id => resolveRowActions(id).canDelete)
-    if (deletable.length) remove.push({ id: 'delete-rows', label: deleteRowsLabel(deletable.length, isZh.value) })
+    if (deletable.length) remove.push({ id: 'delete-rows', label: deleteRowsLabel(deletable.length, isZh.value, ids.length) })
   }
   if (single) {
     if (props.canCopyAsNewRow) create.push({ id: 'copy-as-new-row', label: manualRowLabel('entry.copy', isZh.value) })
@@ -2202,7 +2211,8 @@ function onContextSelect(item: MenuItem) {
   if (item.id === 'manual-sibling') emit('copy-manual-sibling', target.recordId)
   if (item.id === 'manual-child') emit('add-manual-child', target.recordId)
   if (item.id === 'delete-rows') {
-    emit('delete-rows', contextRowIds(target.recordId).filter(id => resolveRowActions(id).canDelete))
+    const ids = contextRowIds(target.recordId)
+    emit('delete-rows', ids.filter(id => resolveRowActions(id).canDelete), ids.length)
   }
   if (item.id === 'prefill') emit('prefill-manual-row', target.recordId)
 
@@ -2249,19 +2259,23 @@ function clipboardCellValue(row: MetaRecord, field: MetaField): unknown {
 /** Text of the last row copy. A value with no tab or line break is one plain cell and stays a cell paste. */
 function isCopiedRowsText(text: string): boolean {
   const plain = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\n$/, '')
-  return copiedRowsText !== null && /[\t\n]/.test(copiedRowsText) && plain(text) === plain(copiedRowsText)
+  const rows = rowsOnClipboard.text
+  return rows !== null && /[\t\n]/.test(rows) && plain(text) === plain(rows)
 }
 
 /** The rows go to the row clipboard by id and, as the visible columns' text, to the system clipboard. */
 async function copyContextRows(recordIds: string[]) {
-  const rows = recordIds.flatMap(id => displayRows.value.find(row => row.id === id) ?? [])
+  const rows = recordIds.flatMap(id => filteredRows.value.find(row => row.id === id) ?? [])
   if (!rows.length) return
   const matrix = rows.map(row => props.visibleFields.map(field => clipboardCellValue(row, field)))
   emit('copy-rows', rows.map(row => row.id))
   const sequence = ++clipboardSequence
   // Whole rows are never pasted back over cells, so the range limit (1000 cells: 25 rows of 40 columns) is not theirs.
-  const copied = await copyGridText(matrix, Infinity)
-  copiedRowsText = copied ? serializeClipboardMatrix(matrix, Infinity) : null
+  // With every column hidden there is no text to copy; the rows still wait.
+  rowsOnClipboard.waiting = false
+  const copied = props.visibleFields.length > 0 && await copyGridText(matrix, Infinity)
+  // After a failed copy the system clipboard may still hold the rows of an earlier one: keep recognizing that text.
+  if (copied) Object.assign(rowsOnClipboard, { text: serializeClipboardMatrix(matrix, Infinity), waiting: true })
   if (sequence !== clipboardSequence) return
   if (props.canCopyAsNewRow) contextClipboardStatus.value = copied ? 'grid.contextRowsCopied' : 'grid.contextRowsCopiedInApp'
   else contextClipboardStatus.value = copied ? 'grid.contextRowsCopiedText' : 'grid.contextClipboardError'
@@ -2269,14 +2283,14 @@ async function copyContextRows(recordIds: string[]) {
 
 /** A later cell or range copy is what the user means to paste next: the waiting rows go. */
 function retireCopiedRows() {
-  copiedRowsText = null
+  Object.assign(rowsOnClipboard, { text: null, waiting: false })
   if (props.pasteRowCount) emit('copy-rows', [])
 }
 
 async function copyContextCell(row: MetaRecord, field: MetaField) {
-  retireCopiedRows()
   const sequence = ++clipboardSequence
   const copied = await copyGridText([[clipboardCellValue(row, field)]])
+  if (copied) retireCopiedRows()
   if (sequence === clipboardSequence) contextClipboardStatus.value = copied ? 'grid.contextCopied' : 'grid.contextClipboardError'
 }
 
@@ -2722,7 +2736,8 @@ function onGridPaste(e: ClipboardEvent) {
   if (props.contextMenuEnabled && !cellPasteIntent.value && !range.enabled.value && !range.hasPendingPaste() && isCopiedRowsText(text)) {
     recopy = null
     cancelContextClipboard()
-    if (props.canCopyAsNewRow && props.pasteRowCount) emit('paste-rows', 'keyboard')
+    if (props.canCopyAsNewRow && props.pasteRowCount && rowsOnClipboard.waiting) emit('paste-rows', 'keyboard')
+    else if (props.canCopyAsNewRow && !rowsOnClipboard.waiting) contextClipboardStatus.value = 'grid.contextCopyUncertain'
     else contextClipboardStatus.value = 'grid.contextRowsNotPasted'
     return
   }

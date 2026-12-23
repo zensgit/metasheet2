@@ -256,10 +256,10 @@ describe('row commands act on the row under the pointer (owner 2026-12-22)', () 
     for (const index of [0, 1, 2]) dataRows(root)[index].querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
     await nextTick()
     await openRowMenu(rowHeader(dataRows(root)[0]))
-    await choose('Delete selected rows (2)')
+    await choose('Delete the deletable selected rows (2 of 3)')
     await openRowMenu(rowHeader(dataRows(root)[3]))
     await choose('Delete row')
-    expect(onDeleteRows.mock.calls).toEqual([[['r1', 'r3']], [['r4']]])
+    expect(onDeleteRows.mock.calls).toEqual([[['r1', 'r3'], 3], [['r4'], 1]])
   })
 })
 
@@ -430,7 +430,62 @@ describe('row clipboard', () => {
     const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, onCopyRows })
     await openRowMenu(cellOf(dataRows(root)[0]))
     await choose('Copy cell')
-    expect(onCopyRows.mock.calls).toEqual([[[]]])
+    await vi.waitFor(() => expect(onCopyRows.mock.calls).toEqual([[[]]]))
+  })
+
+  // The system clipboard still holds the rows, so Ctrl+V must not write them into the focused cell.
+  it.each(['a remount', 'a failed cell copy', 'a failed copy of other rows'])('still recognizes copied rows after %s', async (what) => {
+    stubClipboard()
+    const on = { onCopyRows: vi.fn(), onPasteRows: vi.fn(), onPatchCell: vi.fn() }
+    const props = { contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, ...on }
+    let root = mountGrid(props)
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    if (what === 'a remount') {
+      app!.unmount(); container!.remove()
+      root = mountGrid(props)
+    } else {
+      stubClipboard(false)
+      const rows = what.endsWith('rows')
+      await openRowMenu(rows ? rowHeader(dataRows(root)[1]) : cellOf(dataRows(root)[1]))
+      await choose(rows ? 'Copy row' : 'Copy cell')
+      await vi.waitFor(() => expect(root.textContent).toContain(rows ? 'Rows copied for this sheet' : 'Could not copy'))
+    }
+    root.querySelector<HTMLElement>('.meta-grid')!.focus()
+    cellOf(dataRows(root)[1]).click()
+    await nextTick()
+    pasteText(root, 'Alpha\tA')
+    expect(on.onPatchCell).not.toHaveBeenCalled()
+    // After a failed copy of OTHER rows the text is not that of the waiting rows: nothing is added either.
+    expect(on.onPasteRows).toHaveBeenCalledTimes(what.endsWith('rows') ? 0 : 1)
+    expect(on.onCopyRows.mock.calls).not.toContainEqual([[]])
+  })
+
+  it('covers ticked rows of a collapsed group', async () => {
+    const onCopyAsNewRows = vi.fn()
+    const collapsed = ref<string[]>([])
+    const root = mountGrid(() => ({
+      contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, groupField: KIND_FIELD, collapsedGroupKeys: collapsed.value, onCopyAsNewRows,
+    }))
+    root.querySelector<HTMLInputElement>('thead input[type="checkbox"]')!.click()
+    collapsed.value = [root.querySelectorAll<HTMLElement>('.meta-grid__group-header')[1].dataset.groupPath!]
+    await nextTick()
+    expect(dataRows(root)).toHaveLength(1)
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy as new rows (2)')
+    expect(onCopyAsNewRows.mock.calls).toEqual([[['r1', 'r2']]])
+  })
+
+  it('copies a row with every column hidden for this sheet only', async () => {
+    const writeText = stubClipboard()
+    const onCopyRows = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, visibleFields: [], onCopyRows })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied for this sheet'))
+    expect(onCopyRows.mock.calls).toEqual([[['r1']]])
+    expect(writeText).not.toHaveBeenCalled()
   })
 
   it('keeps the ticks when scrolling appends rows, and clears them on any other change of the rows', async () => {

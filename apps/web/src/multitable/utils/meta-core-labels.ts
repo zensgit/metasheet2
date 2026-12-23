@@ -405,7 +405,9 @@ export function copyAsNewRowsLabel(n: number, isZh: boolean): string {
 export function pasteRowsLabel(n: number, isZh: boolean): string {
   return isZh ? `粘贴为新行（${n} 行）` : `Paste as new rows (${n})`
 }
-export function deleteRowsLabel(n: number, isZh: boolean): string {
+/** `selected` above `n`: some ticked rows cannot be deleted, so 「此行」 could name a row that stays. */
+export function deleteRowsLabel(n: number, isZh: boolean, selected = n): string {
+  if (selected > n) return isZh ? `删除选中行里可删除的 ${n} 行` : `Delete the deletable selected rows (${n} of ${selected})`
   if (n > 1) return isZh ? `删除选中的 ${n} 行` : `Delete selected rows (${n})`
   return isZh ? '删除此行' : 'Delete row'
 }

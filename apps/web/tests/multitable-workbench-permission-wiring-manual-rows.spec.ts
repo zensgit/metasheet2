@@ -1974,6 +1974,19 @@ describe('W-11 the create entry (the real toolbar and grid, fed the workbench\'s
     expect(note()).toBeNull()
   })
 
+  it('a grid that could not load has no footer: the toolbar keeps the entry', async () => {
+    const saved = { rows: gridMock.rows.value, loadError: gridMock.loadError }
+    try {
+      gridMock.rows.value = []
+      gridMock.loadError = ref({ kind: 'failed', message: 'x' })
+      await mount('grid', { ...WRITER_CAPS })
+      expect(captured.MetaToolbar!['create-in-footer']).toBe(false)
+    } finally {
+      gridMock.rows.value = saved.rows
+      gridMock.loadError = saved.loadError
+    }
+  })
+
   it.each([
     ['ordinary', { ...WRITER_CAPS }, '+ 新建记录'],
     ['registered', withBlock(), '+ 新增人工补充行'],
@@ -2276,6 +2289,7 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
   const copyRows = async (ids: string[]) => { (captured.MetaGridTable!.onCopyRows as (ids: string[]) => void)(ids); await flushUi() }
   const pasteRows = async (source = 'menu') => { await (captured.MetaGridTable!.onPasteRows as (source: string) => Promise<void>)(source); await flushUi() }
   beforeEach(() => useLocale().setLocale('zh-CN'))
+  const guard = expect.any(Function)
 
   it('one row from the menu: no question, the manual-copy route, then the new row opens', async () => {
     const confirm = vi.spyOn(window, 'confirm')
@@ -2289,7 +2303,7 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     workbenchMock.client.getRecord.mockResolvedValue({ record, rowActions: MANUAL_ACTIONS })
     await pasteRows()
     expect(confirm).not.toHaveBeenCalled()
-    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([['rec_wb_plm', { sheetId: 'sheet_wb' }]])
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([['rec_wb_plm', { sheetId: 'sheet_wb' }, guard]])
     expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_new' })
     expect(pasteCount()).toBe(1)
   })
@@ -2299,7 +2313,7 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     workbenchMock.client.duplicateRecord = vi.fn().mockResolvedValue({ record: null })
     await copyRows(['rec_wb_plm'])
     await pasteRows()
-    expect(workbenchMock.client.duplicateRecord.mock.calls).toEqual([['rec_wb_plm', { sheetId: 'sheet_wb' }]])
+    expect(workbenchMock.client.duplicateRecord.mock.calls).toEqual([['rec_wb_plm', { sheetId: 'sheet_wb' }, guard]])
     expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
   })
 
@@ -2329,7 +2343,12 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(pasteCount()).toBe(1)
   })
 
-  it.each([['a dropped connection', new Error('网络中断')], ['a gateway error', refusal(502, '网关错误')]])('%s: stops, never offers the unconfirmed row again, keeps the rest', async (_label, error) => {
+  it.each([
+    ['a dropped connection', new Error('网络中断')],
+    ['no answer at all (status 0)', refusal(0, '无法连接', 'NETWORK_UNAVAILABLE')],
+    ['an answer a gateway rewrote', refusal(403, '网关改写', 'GATEWAY_INTERFERENCE')],
+    ['a gateway error', refusal(502, '网关错误')],
+  ])('%s: stops, never offers the unconfirmed row again, keeps the rest', async (_label, error) => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mount('grid', withBlock())
     await copyRows(['a', 'b', 'c'])
@@ -2342,7 +2361,7 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'b', 'c'])
   })
 
-  it('备料: sends the parent as copied, says it is kept, and reports a parent that changed since', async () => {
+  it('备料: sends the parent as copied, says it comes along, and reports a parent that changed since', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     const pair = { code: 'parent_code', name: 'parent_name' }
     Object.assign(gridMock.rows.value[1].data, { [pair.code]: 'A-1', [pair.name]: 'Assembly A' })
@@ -2354,10 +2373,10 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     workbenchMock.client.copyAsManualRow
       .mockRejectedValueOnce(refusal(409, 'changed', 'STALE_MANUAL_ROW_PARENT')).mockResolvedValueOnce({ record: null })
     await pasteRows()
-    expect(confirm.mock.calls[0][0]).toContain('保留各自原来的父组件')
+    expect(confirm.mock.calls[0][0]).toContain('沿用各行的父组件')
     expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([
-      [plm, { sheetId: 'sheet_wb', expectedParent: { code: 'A-1', name: 'Assembly A' } }],
-      [other, { sheetId: 'sheet_wb' }],
+      [plm, { sheetId: 'sheet_wb', expectedParent: { code: 'A-1', name: 'Assembly A' } }, guard],
+      [other, { sheetId: 'sheet_wb' }, guard],
     ])
     expect(showErrorSpy.mock.calls[0][0]).toContain(manualRowLabel('parent.selectChild', true))
   })
@@ -2378,8 +2397,9 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     workbenchMock.client.copyAsManualRow.mockReset().mockRejectedValueOnce(refusal(404, '源行已删除')).mockResolvedValue({ record: null })
     await run()
     expect(showErrorSpy).toHaveBeenCalledWith('已新增 1 行，1 行未新增。原因：源行已删除')
+    // The refused row is not put on the clipboard: the system clipboard still holds the text of 「earlier」.
     await pasteRows()
-    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'b', 'a'])
+    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'b', 'earlier'])
   })
 
   it('an empty copy (a cell was copied since) withdraws the waiting rows', async () => {
@@ -2408,6 +2428,74 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
   })
 
+  it('leaving the view mid-paste stops the rest, also when the user is back before the answer', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a', 'b'])
+    let finish!: (value: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const running = pasteRows()
+    await flushUi()
+    const view = workbenchMock.activeViewId.value
+    workbenchMock.activeViewId.value = 'view_other'
+    workbenchMock.activeViewId.value = view
+    finish({ record: null })
+    await running
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy).toHaveBeenCalledWith('已新增 1 行，1 行未新增。')
+    expect(pasteCount()).toBe(1)
+  })
+
+  it('a one-step copy that ends after the account changed leaves nothing behind for the next user', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    let fail!: (error: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    const running = (captured.MetaGridTable!.onCopyAsNewRows as (ids: string[]) => Promise<void>)(['a', 'b'])
+    await flushUi()
+    const assertSession = workbenchMock.client.copyAsManualRow.mock.calls[0][2] as () => void
+    expect(assertSession).not.toThrow()
+    const before = gridMock.isWriteIdentityCurrent
+    gridMock.isWriteIdentityCurrent = () => false
+    try {
+      expect(assertSession).toThrow()
+      fail(refusal(404, '旧账号的提示'))
+      await running
+      expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      expect(pasteCount()).toBe(0)
+    } finally {
+      gridMock.isWriteIdentityCurrent = before
+    }
+  })
+
+  it('「复制为新行」 of one row names its parent and has the server check it', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const pair = { code: 'parent_code', name: 'parent_name' }
+    Object.assign(gridMock.rows.value[1].data, { [pair.code]: 'A-1', [pair.name]: 'Assembly A' })
+    await mount('grid', withBlock({ ...BLOCK, parentFieldIds: pair, componentCodeFieldId: F.code, componentNameFieldId: F.name }))
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
+    const id = gridMock.rows.value[1].id
+    await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)(id)
+    expect(confirm.mock.calls[0][0]).toContain('Assembly A')
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([[id, { sheetId: 'sheet_wb', expectedParent: { code: 'A-1', name: 'Assembly A' } }]])
+  })
+
+  it('shows the checkboxes to someone who may only copy, also while a copy runs', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock(BLOCK, { canEditRecord: false, canDeleteRecord: false }))
+    expect(captured.MetaGridTable!['enable-multi-select']).toBe(true)
+    let finish!: (value: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await copyRows(['a'])
+    const running = pasteRows()
+    await flushUi()
+    expect(captured.MetaGridTable!['can-copy-as-new-row']).toBe(false)
+    expect(captured.MetaGridTable!['enable-multi-select']).toBe(true)
+    finish({ record: null })
+    await running
+  })
+
   it('refuses when adding rows is not allowed', async () => {
     await mount('grid', withBlock({ ...BLOCK, state: 'disabled' }))
     await copyRows(['rec_wb_plm'])
@@ -2422,6 +2510,8 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     const remove = captured.MetaGridTable!.onDeleteRows as (ids: string[]) => Promise<void>
     await remove(['rec_wb_manual'])
     expect(confirm).toHaveBeenCalledWith('确定删除 1 行吗？')
+    await (remove as (ids: string[], selected: number) => Promise<void>)(['rec_wb_manual'], 2)
+    expect(confirm).toHaveBeenLastCalledWith('选中的 2 行里有 1 行可以删除，其余保留。确定删除这 1 行吗？')
     expect(gridMock.deleteRecord).not.toHaveBeenCalled()
   })
 })

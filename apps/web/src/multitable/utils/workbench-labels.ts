@@ -607,7 +607,7 @@ export function duplicateRowsSkipped(n: number, isZh: boolean): string {
 
 // Row clipboard (右键「复制此行」/「粘贴为新行」).
 export function pasteRowsConfirm(n: number, keepsParents: boolean, isZh: boolean): string {
-  const parents = keepsParents ? (isZh ? '，并保留各自原来的父组件' : ', each under its original parent component') : ''
+  const parents = keepsParents ? (isZh ? '，并沿用各行的父组件' : ', each under the parent component of its source row') : ''
   return isZh ? `将在本表新增 ${n} 行，内容与复制的行相同${parents}。确定吗？` : `Add ${n} new row${n === 1 ? '' : 's'} to this sheet from the copied rows${parents}?`
 }
 export function pasteRowsLimit(limit: number, isZh: boolean): string {
@@ -623,7 +623,11 @@ export function rowsPastePartial(done: number, left: number, unknown: number, re
   const text = parts.filter(Boolean).join(isZh ? '，' : '; ') + (isZh ? '。' : '.')
   return reason ? `${text}${isZh ? '原因：' : ' Reason: '}${reason}` : text
 }
-export function deleteRowsConfirm(n: number, isZh: boolean): string {
+export function deleteRowsConfirm(n: number, isZh: boolean, selected = n): string {
+  if (selected > n) {
+    return isZh ? `选中的 ${selected} 行里有 ${n} 行可以删除，其余保留。确定删除这 ${n} 行吗？`
+      : `${n} of the ${selected} selected rows can be deleted; the others stay. Delete ${n === 1 ? 'it' : 'them'}?`
+  }
   return isZh ? `确定删除 ${n} 行吗？` : `Delete ${n} row${n === 1 ? '' : 's'}?`
 }
 

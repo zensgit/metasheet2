@@ -323,7 +323,7 @@
       :search-text="searchText" :total-rows="grid.page.value.total" :row-density="rowDensity"
       :can-reset-to-shared="canResetToShared"
       :manual-row-create="manualRowsCreateAvailable" @add-manual-row="openManualRowDialog"
-      :create-in-footer="activeViewType === 'grid' && !showDashboardView"
+      :create-in-footer="activeViewType === 'grid' && !showDashboardView && !(viewLoadError && grid.rows.value.length === 0)"
       @apply-sort-filter="grid.applySortFilter" @add-record="onAddRecord" @undo="grid.undo" @redo="grid.redo"
       @set-group-fields="onSetGroupFields" @export-csv="onExportCsv" @export-xlsx="onExportXlsx" @import="onOpenImportModal" @update:search-text="onSearchTextUpdate"
       @print="onPrint" @set-row-density="onSetRowDensity" @auto-fit-columns="onAutoFitColumns"
@@ -600,7 +600,7 @@
           :commit-range="grid.patchRange"
           :range-context-key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, manualRowsOnly])"
           :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
-          :enable-multi-select="gridAllowsAnyDelete || effectiveRowActions.canEdit"
+          :enable-multi-select="gridAllowsAnyDelete || effectiveRowActions.canEdit || rowCopyRoute !== null"
           :group-fields="grid.groupFields.value"
           :search-text="searchText" :row-density="rowDensity"
           :can-load-more="gridCanLoadMore" :infinite-scroll="gridUsesInfiniteScroll"
@@ -1032,6 +1032,7 @@
 
 <script setup lang="ts">
 import { copyText } from '../../utils/clipboard'
+import { isGatewayInterferenceError } from '../../utils/networkErrors'
 import { ref, shallowRef, reactive, computed, inject, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { RouterLink, useRouter, isNavigationFailure, NavigationFailureType, routeLocationKey } from 'vue-router'
 import { AppRouteNames } from '../../router/types'
@@ -4027,15 +4028,17 @@ const manualRowsCreateAvailable = computed(() => (
   caps.canCreateRecord.value && !capabilitiesStale.value && manualRowsCreateEnabled(manualRowsBlock.value)
 ))
 
-const gridCopyRoute = computed(() => {
-  if (rowCopyPending.value || capabilitiesStale.value || recordViewDenied.value) return null
+const rowCopyRoute = computed(() => {
+  if (capabilitiesStale.value || recordViewDenied.value) return null
   if (manualRowsCreateAvailable.value) return 'manual'
   return canCreateRecordByHand.value && !recordDuplicateBlocked.value ? 'duplicate' : null
 })
+// While a copy is running no second one is offered; the checkbox column (rowCopyRoute) stays.
+const gridCopyRoute = computed(() => rowCopyPending.value ? null : rowCopyRoute.value)
 
 function onCopyAsNewRow(recordId: string) {
   if (manualRowDialog.value.visible) return
-  if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId)
+  if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId, carriedParentOf(recordId))
   if (gridCopyRoute.value === 'duplicate') return onDuplicateRecord(recordId)
 }
 
@@ -4056,11 +4059,27 @@ const pasteRowCount = computed(() => (
   rowClipboard.value && rowClipboard.value.sheetId === workbench.activeSheetId.value ? rowClipboard.value.recordIds.length : 0
 ))
 
+/** The parent the server carries to a copy of this row. A row that is its own parent is copied without one. */
+function carriedParentOf(recordId: string): ManualRowDestination | undefined {
+  const { sibling } = manualRowMenuApplicability(recordId)
+  return sibling.applicable ? sibling.parent : undefined
+}
+
+// Any move to another sheet or view ends a running paste, also when the user has come back since.
+let rowsNavigation = 0
+watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value], () => { rowsNavigation++ }, { flush: 'sync' })
+
+/** Only an answer of this server says that a row was not added. No answer (status 0), or one a gateway rewrote, does not. */
+function isRowRefused(error: any): boolean {
+  return typeof error?.status === 'number' && error.status >= 400 && error.status < 500 && error.status !== 408
+    && !isGatewayInterferenceError(error)
+}
+
 function takeRows(recordIds: string[]): CopiedRows | null {
   const sheetId = workbench.activeSheetId.value
   if (!sheetId || !recordIds.length) return null
   const parents = new Map(recordIds.flatMap((id) => {
-    const parent = manualDestinationOf(id, manualRowParentFieldIds.value)
+    const parent = carriedParentOf(id)
     return parent ? [[id, parent] as const] : []
   }))
   return { sheetId, identity: grid.captureWriteIdentity(), recordIds: [...recordIds], parents }
@@ -4083,7 +4102,6 @@ async function onPasteRows(source: 'menu' | 'keyboard') {
 }
 
 async function addCopiedRows(clip: CopiedRows, ask: boolean) {
-  const waiting = rowClipboard.value
   const route = gridCopyRoute.value
   if (clip.sheetId !== workbench.activeSheetId.value || !route || manualRowDialog.value.visible) return
   if (!grid.isWriteIdentityCurrent(clip.identity)) {
@@ -4093,6 +4111,12 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
   if (clip.recordIds.length > PASTE_ROWS_LIMIT) return showError(fmtPasteRowsLimit(PASTE_ROWS_LIMIT, isZh.value))
   const operation = beginRowViewOperation(clip.recordIds[0])
   if (!operation) return
+  const navigation = rowsNavigation
+  const isCurrent = () => navigation === rowsNavigation && operation.isCurrent()
+  const isSameUser = () => workbenchAlive && grid.isWriteIdentityCurrent(clip.identity)
+  const assertSession = () => {
+    if (!grid.isWriteIdentityCurrent(clip.identity)) throw new Error(metaCoreLabel('grid.errorSessionChanged', isZh.value))
+  }
   if (ask && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, clip.parents.size > 0, isZh.value))) return
   rowCopyPending.value = true
   const params = { sheetId: clip.sheetId }
@@ -4104,14 +4128,14 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
   let rest = [...clip.recordIds]
   try {
     // In order, one at a time, so the new rows keep the copied order.
-    while (rest.length && operation.isCurrent()) {
+    while (rest.length && isCurrent()) {
       const [id, ...later] = rest
       rest = later
       try {
         const expectedParent = clip.parents.get(id)
         const { record } = route === 'manual'
-          ? await workbench.client.copyAsManualRow(id, { ...params, ...(expectedParent ? { expectedParent } : {}) })
-          : await workbench.client.duplicateRecord(id, params)
+          ? await workbench.client.copyAsManualRow(id, { ...params, ...(expectedParent ? { expectedParent } : {}) }, assertSession)
+          : await workbench.client.duplicateRecord(id, params, assertSession)
         done++
         if (record?.id) created.push(record.id)
       } catch (error: any) {
@@ -4119,7 +4143,7 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
           ? manualRowLabel('parent.selectChild', isZh.value)
           : error?.message ?? wb('toast.pasteRowsFailed', isZh.value)
         // The server refused this row (gone, no permission, invalid): the others are still worth adding.
-        if (typeof error?.status === 'number' && error.status < 500) failed.push(id)
+        if (isRowRefused(error)) failed.push(id)
         else {
           // No clear answer: the row may have been added. It is not offered again, and the rest waits for the user.
           unknown = 1
@@ -4130,20 +4154,24 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
   } finally {
     rowCopyPending.value = false
   }
-  // Only rows known not to be added wait for 「粘贴为新行」, so pasting again adds none twice.
+  if (!isSameUser()) return
+  // Only rows known not to be added wait for 「粘贴为新行」, so pasting again adds none twice. The one-step command never
+  // puts rows there: the system clipboard would hold the text of others.
   const left = [...failed, ...rest]
-  if (left.length && rowClipboard.value === waiting) rowClipboard.value = { ...clip, recordIds: left }
-  else if (unknown && rowClipboard.value === clip) rowClipboard.value = null
+  if (rowClipboard.value === clip) {
+    if (left.length) rowClipboard.value = { ...clip, recordIds: left }
+    else if (unknown) rowClipboard.value = null
+  }
   const report = left.length || unknown ? fmtRowsPastePartial(done, left.length, unknown, reason, isZh.value) : null
-  if (operation.isCurrent() && (done || unknown)) await grid.loadViewData(grid.page.value.offset)
+  if (isCurrent() && (done || unknown)) await grid.loadViewData(grid.page.value.offset)
   if (report) return showError(report)
-  if (!operation.isCurrent()) return
+  if (!isCurrent()) return
   showSuccess(fmtRowsPasted(done, isZh.value))
-  if (created.length === 1) await resolveDeepLink(created[0], { isCurrentOpen: operation.isCurrent })
+  if (created.length === 1) await resolveDeepLink(created[0], { isCurrentOpen: isCurrent })
 }
 
-async function onDeleteMenuRows(recordIds: string[]) {
-  if (!recordIds.length || !window.confirm(fmtDeleteRowsConfirm(recordIds.length, isZh.value))) return
+async function onDeleteMenuRows(recordIds: string[], selected = recordIds.length) {
+  if (!recordIds.length || !window.confirm(fmtDeleteRowsConfirm(recordIds.length, isZh.value, selected))) return
   await onBulkDelete(recordIds)
 }
 // Editing the six fillable cells of a manual row: allowed / disabled, or an archived project / the deployment switch.
