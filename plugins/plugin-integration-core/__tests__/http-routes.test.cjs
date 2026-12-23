@@ -3589,6 +3589,19 @@ async function testRunAndDeadLetterRoutes() {
     runAs: 'user',
   })
   assert.equal('allowInactive' in findCall(calls, 'replayDeadLetter')[1], false)
+  // The answer reports the letter without the stored source row, for an administrator too; the rest is unchanged.
+  const adminReplay = await invoke(routes, 'POST', '/api/integration/dead-letters/:id/replay', {
+    user: ADMIN_USER, params: { id: 'dl_1' }, query: { includePayload: 'true' }, body: { tenantId: 'tenant_1', workspaceId: 'workspace_1' },
+  })
+  assertOkResponse(adminReplay, 202)
+  for (const answer of [res, adminReplay]) {
+    assert.equal(answer.body.data.run.id, 'run_replay_1')
+    assert.equal(answer.body.data.deadLetter.id, 'dl_1')
+    assert.equal(answer.body.data.deadLetter.payloadRedacted, true)
+    assert.equal('sourcePayload' in answer.body.data.deadLetter, false, 'the answer carries no source row')
+    assert.equal('transformedPayload' in answer.body.data.deadLetter, false)
+    assert.equal(JSON.stringify(answer.body).includes('MAT-001'), false)
+  }
   assert.equal('sourceRecords' in findCall(calls, 'replayDeadLetter')[1], false)
   assert.equal('details' in findCall(calls, 'replayDeadLetter')[1], false)
 }

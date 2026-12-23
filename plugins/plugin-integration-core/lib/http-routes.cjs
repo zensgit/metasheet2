@@ -17791,7 +17791,8 @@ function requireStockPreparationAudit() {
         triggeredBy: 'api',
         runAs: 'user',
       })
-      return sendOk(res, await runner.replayDeadLetter(replayInput), 202)
+      const replayed = await runner.replayDeadLetter(replayInput)
+      return sendOk(res, { ...replayed, deadLetter: redactDeadLetter(replayed.deadLetter) }, 202)
     },
   }
 
