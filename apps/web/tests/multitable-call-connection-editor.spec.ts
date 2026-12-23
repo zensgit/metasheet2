@@ -749,6 +749,19 @@ describe('call_connection rule editor', () => {
     expect(used()).toBe('{{steps.lines.output.count}}')
   })
 
+  it('says what to do when the workspace has no approved read, and nothing when it has one', async () => {
+    flagState.integrationAutomationCallConnection = true
+    listReads.mockResolvedValue([])
+    listSystems.mockResolvedValue(SYSTEMS)
+    const none = mountEditor({ rule: rule() })
+    await flush()
+    expect(panel(none.container).querySelector('[data-field="callConnectionListEmpty"]')?.textContent).toContain('还没有已批准的数据库读取')
+    listReads.mockResolvedValue([ORDERS])
+    const some = mountEditor({ rule: rule() })
+    await flush()
+    expect(panel(some.container).querySelector('[data-field="callConnectionListEmpty"]')).toBeNull()
+  })
+
   it('a list chosen away from for a single record drops the page number', async () => {
     flagState.integrationAutomationCallConnection = true
     listReads.mockResolvedValue(READS)

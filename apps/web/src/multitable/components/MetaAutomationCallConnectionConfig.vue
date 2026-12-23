@@ -222,6 +222,9 @@ onMounted(() => {
     <div v-else-if="listState === 'ready' && unmatched > 0" class="ms-cc__note" role="status" data-field="callConnectionUnlisted">
       {{ callConnectionUnlistedText(unmatched, isZh) }}
     </div>
+    <div v-else-if="listState === 'ready' && listed.length === 0" class="ms-cc__note" role="status" data-field="callConnectionListEmpty">
+      {{ automationLabel('callConnection.listEmpty', isZh) }}
+    </div>
 
     <template v-if="showKey">
       <label class="ms-cc__label">{{ automationLabel('callConnection.keyLabel', isZh) }}</label>
