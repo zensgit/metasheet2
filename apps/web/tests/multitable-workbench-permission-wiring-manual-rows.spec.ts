@@ -698,6 +698,58 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
     expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
   })
 
+  it.each(['a copy', 'a new record', 'a delete'])('another record opened while %s is out stays open', async (write) => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.client.getRecord.mockResolvedValue({ record: clone })
+    let finish!: (value: never) => void
+    const sent = new Promise<never>(resolve => { finish = resolve })
+    let pending: Promise<void>
+    if (write === 'a copy') {
+      gridMock.duplicateRecord.mockReturnValueOnce(sent)
+      pending = (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    } else if (write === 'a new record') {
+      gridMock.createRecord.mockReturnValueOnce(sent)
+      pending = (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
+    } else {
+      await select('rec_wb_plm')
+      gridMock.deleteRecord.mockReturnValueOnce(sent)
+      pending = (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    }
+    await flushUi()
+    await select('rec_wb_manual')
+    finish((write === 'a delete' ? true : clone.id) as never)
+    await pending
+    await flushUi()
+    expect(shownId()).toBe('rec_wb_manual')
+    expect(showSuccessSpy.mock.calls.map(([text]) => text))
+      .toEqual([{ 'a copy': '已新增 1 条复制的记录', 'a new record': '已新增 1 行', 'a delete': '记录已删除' }[write]])
+  })
+
+  it('a move to another sheet closes the record of the sheet left, also one that is not on its page', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.client.getRecord.mockResolvedValue({ record: clone })
+    gridMock.duplicateRecord.mockResolvedValue(clone.id)
+    await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    await flushUi()
+    expect(shownId()).toBe(clone.id)
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    await flushUi()
+    expect(shownId()).toBeNull()
+    await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    expect(gridMock.deleteRecord).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [503, '服务暂时不可用', '服务暂时不可用'], [404, 'Not found', '未找到记录：rec_clone'],
+  ])('the new row cannot be read (%s): the message says why', async (status, message, shown) => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.duplicateRecord.mockResolvedValue(clone.id)
+    workbenchMock.client.getRecord.mockRejectedValue(Object.assign(new Error(message), { status }))
+    await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    await flushUi()
+    expect(showErrorSpy.mock.calls).toEqual([[shown]])
+  })
+
   it('a failure after moving to another sheet names the sheet it is about', async () => {
     await mount('grid', { ...WRITER_CAPS })
     gridMock.duplicateRecord.mockImplementationOnce(async () => {
@@ -1565,6 +1617,24 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
     expect(deletes()).toEqual([
       '/api/multitable/records/rec_wb_manual?expectedVersion=3',
       ...(source === 'bulk' ? ['/api/multitable/records/rec_wb_plm?expectedVersion=5'] : []),
+    ])
+  })
+
+  it('a refused delete of a row on the page renews it for the next try', async () => {
+    await onParentRow()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    workbenchMock.client.countManualRowParentDependents.mockResolvedValue({ count: 0 })
+    server.stored.get('rec_wb_manual')!.version = 4
+    const answer = server.fetchFn.getMockImplementation()!
+    server.fetchFn.mockImplementation((input, init) => (init?.method === 'DELETE' && String(input).endsWith('expectedVersion=3')
+      ? Promise.resolve(new Response(JSON.stringify({ ok: false, error: { code: 'VERSION_CONFLICT', message: 'Changed elsewhere' } }), { status: 409 }))
+      : answer(input, init)))
+    const remove = () => (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    await remove()
+    expect(showErrorSpy).toHaveBeenCalledWith('Changed elsewhere')
+    await remove()
+    expect(deletes()).toEqual([
+      '/api/multitable/records/rec_wb_manual?expectedVersion=3', '/api/multitable/records/rec_wb_manual?expectedVersion=4',
     ])
   })
 

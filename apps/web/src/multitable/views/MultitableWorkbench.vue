@@ -3913,6 +3913,8 @@ async function onAddRecord() {
   if (!ensureCanCreateRecord()) return
   const generation = rowsOwnerGeneration.value
   const identity = grid.captureWriteIdentity()
+  const navigation = rowsNavigation
+  const selectedAtCreate = selectedRecordId.value
   const newRecordId = await grid.createRecord()
   if (generation !== rowsOwnerGeneration.value) {
     // The record exists but the page could not be read again: say so, or the user adds another one.
@@ -3920,7 +3922,10 @@ async function onAddRecord() {
     return
   }
   if (newRecordId) {
-    await resolveDeepLink(newRecordId)
+    // A user who has moved on keeps what is open there, and is told that the row was added.
+    const isCurrentOpen = () => navigation === rowsNavigation && selectedRecordId.value === selectedAtCreate
+    if (isCurrentOpen()) await resolveDeepLink(newRecordId, { isCurrentOpen })
+    else showSuccess(fmtRowsPasted(1, isZh.value))
     return
   }
   if (grid.error.value) showError(grid.error.value)
@@ -3947,15 +3952,19 @@ async function onDeleteRecord() {
   const deleted = await grid.deleteRecord(deletingId, seenVersion)
   if (!grid.isWriteIdentityCurrent(writeIdentity)) return
   if (deleted) {
-    selectedRecordId.value = null
-    showComments.value = false
-    commentDraft.value = ''
+    // Another record opened meanwhile stays, with its comment draft.
+    if (selectedRecordId.value === deletingId) {
+      selectedRecordId.value = null
+      showComments.value = false
+      commentDraft.value = ''
+    }
     showSuccess(wb('toast.recordDeleted', isZh.value))
     return
   }
   if (grid.error.value) showError(grid.error.value)
-  // No page read renews the copy of a record off the page: left stale, it would be refused on every further try.
-  if (deepLinkedRecord.value?.id === deletingId && !pageRowFor(deletingId)) await refreshSelectedCopy(deletingId)
+  // Left at the version just refused, the record would be refused on every further try.
+  if (pageRowFor(deletingId)) await grid.reloadCurrentPage()
+  else if (deepLinkedRecord.value?.id === deletingId) await refreshSelectedCopy(deletingId)
 }
 
 // Customer feedback 2026-10-27: /context sends `recordDuplicateBlocked` on a sheet whose rows the stock-preparation
@@ -3981,6 +3990,7 @@ async function onDuplicateRecord(recordId?: string | null) {
   if (!operation) return
   if (!window.confirm(wb('confirm.duplicateRecord', isZh.value))) return
   const navigation = rowsNavigation
+  const selectedAtCopy = selectedRecordId.value
   const sheetName = workbench.sheets.value.find(sheet => sheet.id === operation.sheetId)?.name ?? operation.sheetId ?? ''
   rowCopyPending.value = true
   try {
@@ -3991,7 +4001,9 @@ async function onDuplicateRecord(recordId?: string | null) {
     const before = operation.sheetId === (workbench.activeSheetId.value || undefined) ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)
     if (newRecordId) {
       showSuccess(before + wb('toast.recordDuplicated', isZh.value))
-      await resolveDeepLink(newRecordId, { isCurrentOpen: () => navigation === rowsNavigation && operation.isCurrent() })
+      await resolveDeepLink(newRecordId, {
+        isCurrentOpen: () => navigation === rowsNavigation && operation.isCurrent() && selectedRecordId.value === selectedAtCopy,
+      })
       return
     }
     if (grid.error.value) showError(before + grid.error.value)
@@ -4077,6 +4089,12 @@ function copiedForNewRow(recordId: string): CopiedParent | undefined {
 // Any move to another sheet or view ends a running paste, also when the user has come back since.
 let rowsNavigation = 0
 watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value], () => { rowsNavigation++ }, { flush: 'sync' })
+// The record open in the drawer belongs to the sheet left: shown on, it could still be deleted from the next one.
+watch(() => workbench.activeSheetId.value, (_sheetId, previous) => {
+  if (!previous) return
+  selectedRecordId.value = null
+  clearDeepLinkedRecordState()
+}, { flush: 'sync' })
 
 function takeRows(recordIds: string[]): CopiedRows | null {
   const sheetId = workbench.activeSheetId.value
@@ -7945,7 +7963,7 @@ async function resolveDeepLink(recordId: string, options?: {
     const selected = selectRecord(recordId, { ...selectOpts, discardConfirmed: true })
     void restoreDrawerFocus?.()
     await selected
-  } catch {
+  } catch (error) {
     if (isCurrentOpen?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
@@ -7953,7 +7971,10 @@ async function resolveDeepLink(recordId: string, options?: {
       if (isCurrentEvidence()) showError(isZh.value ? '当前无法访问来源记录。' : 'The source record is unavailable.')
       return
     }
-    showError(fmtRecordNotFound(recordId, isZh.value))
+    // A read that failed says nothing about the record: it may just have been added.
+    const failure = error as { status?: number; message?: string } | null
+    const unread = error instanceof TypeError || (failure?.status ?? 0) > 404
+    showError(unread && failure?.message ? failure.message : fmtRecordNotFound(recordId, isZh.value))
   }
 }
 
