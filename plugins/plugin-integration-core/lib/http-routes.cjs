@@ -3730,7 +3730,10 @@ function resolveC6WritePlanInputs({ targetSystem, pipeline, context, adapterRegi
       planTargetSystem: { ...targetSystem, config: flatConfig },
       // Batch-refresh step 4 PR-6: the governed-sheet probe (server-held, from index.cjs services) — the
       // write-source refuses a governed stock-prep sheet in `test()` (before the mint / before any row).
-      dataSourceWrites: createMetaSheetMultitableWriteSource({ system: targetSystem, context, governedSheetProbe, operatorId, targetObject: pipeline.targetObject }),
+      dataSourceWrites: createMetaSheetMultitableWriteSource({
+        system: targetSystem, context, governedSheetProbe, operatorId,
+        targetObject: pipeline.targetObject, targetFields: [...flatConfig.keyFields, ...flatConfig.writableFields],
+      }),
       targetWriteProfile: MULTITABLE_WRITE_PROFILE,
     }
   }
