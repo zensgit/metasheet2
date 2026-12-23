@@ -10,6 +10,8 @@ import path from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearConnectionCallPortForTest, registerConnectionCallPort } from '../../src/core/connection-call-port'
 import { db } from '../../src/db/db'
+import { registry } from '../../src/metrics/metrics'
+import { CALL_CONNECTION_STEP_TIMEOUT_MS } from '../../src/multitable/automation-call-connection-run'
 import { down, up } from '../../src/db/migrations/zzzz20261223120000_add_call_connection_automation_action'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { EventBus } from '../../src/integration/events/event-bus'
@@ -105,8 +107,8 @@ describeIfDatabase('call_connection rules on real tables', () => {
     await q(`DELETE FROM users WHERE id = ANY($1)`, [[CREATOR, ADMIN_ELSEWHERE]])
   })
 
-  const create = (actions: Array<{ type: string; config: unknown }>) => service.createRule(SHEET, parseCreateRuleInput({
-    name: 'x', ...trigger, actions, actionType: actions[0].type, actionConfig: actions[0].config,
+  const create = (actions: Array<{ type: string; config: unknown }>, extra: Record<string, unknown> = {}) => service.createRule(SHEET, parseCreateRuleInput({
+    name: 'x', ...trigger, ...extra, actions, actionType: actions[0].type, actionConfig: actions[0].config,
   }, CREATOR))
   const patch = (id: string, body: Record<string, unknown>) => service.updateRule(id, SHEET, parseUpdateRuleInput(body)!, CREATOR)
   const stored = async (id: string) => (await q(`SELECT * FROM automation_rules WHERE id = $1`, [id])).rows[0] as Record<string, unknown>
@@ -210,12 +212,16 @@ describeIfDatabase('call_connection rules on real tables', () => {
       const rule = await create([
         { ...list, config: { ...list.config, stepKey: 'list' } },
         { ...lookup, config: { ...lookup.config, inputs: { key: '{{steps.list.output.first.code}}' } } },
-      ])
+      ], { executionMode: 'workflow_job_v1' })
+      const setTimer = globalThis.setTimeout
+      spies.push(vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => setTimer(run, ms === CALL_CONNECTION_STEP_TIMEOUT_MS ? 150 : ms, ...args)) as never) as never)
+      let answerLate = () => {}
       const outcomes: Array<[() => Promise<unknown>, string]> = [
         [async () => answer(`${SENTINEL}-second`), 'success'],
         [async () => { throw Object.assign(new Error(`${SENTINEL}-message`), { cause: `${SENTINEL}-cause` }) }, 'failed(source_error)'],
         [async () => ({ reason: 'source_error', errorClass: `${SENTINEL}-class`, detail: `${SENTINEL}-detail` }), 'failed(source_error)'],
-        [async () => ({ reason: 'timeout', data: { columns: ['code'], rows: [{ code: `${SENTINEL}-late` }] } }), 'failed(timeout)'],
+        // Really runs out of time; its answer comes after the step has ended.
+        [() => new Promise((resolve) => { answerLate = () => resolve(answer(`${SENTINEL}-late`)) }), 'failed(timeout)'],
       ]
       for (const [second, verdict] of outcomes) {
         read = async ({ inputs }) => {
@@ -227,12 +233,17 @@ describeIfDatabase('call_connection rules on real tables', () => {
         executions.push(execution.id)
         expect(verdicts(execution)).toEqual(['success', verdict])
       }
+      answerLate()
+      await new Promise((resolve) => setTimer(resolve, 20))
     } finally {
       for (const spy of spies) spy.mockRestore()
     }
     // The value did flow from one step to the next, so the searches below have something to miss.
     expect(keysAsked).toEqual([SENTINEL, SENTINEL, SENTINEL, SENTINEL])
     expect(logged.join('\n')).not.toContain(SENTINEL)
+    expect(await registry.metrics()).not.toContain(SENTINEL)
+    const { rows: jobs } = await q(`SELECT result FROM multitable_automation_jobs WHERE execution_id = ANY($1)`, [executions])
+    expect(jobs, 'one job row per step').toHaveLength(8)
 
     const { rows: stepRows } = await q(`SELECT steps FROM multitable_automation_executions WHERE id = ANY($1)`, [executions])
     expect(stepRows).toHaveLength(4)
