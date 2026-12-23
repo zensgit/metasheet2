@@ -68,6 +68,110 @@ async function tokenRgb(page: Page, token: string): Promise<string> {
 // ---------------------------------------------------------------------------
 
 test.describe('设计稿 §6.2 —— P1 验收', () => {
+  for (const entry of ['搜索框', '行尾'] as const) {
+    test(`从首页${entry}拉取项目，核对预览后只写入一次并打开对应项目`, async ({ page }, testInfo) => {
+      const log = await installStockPrepRoutes(page, 'ready')
+      const missing = 'SYN-MISSING-0001'
+      const projectNo = SYN_PROJECT_B
+      const calls: string[] = []
+      let requested = ''
+      if (entry === '搜索框') {
+        // B is known to the synthetic PLM and board, but not yet present in the operator directory.
+        await page.route('**/stock-preparation/operator/projects*', route => {
+          expect(route.request().method()).toBe('GET')
+          return route.fulfill({ json: { ok: true, data: {
+            tenantId: SYN_TENANT_ID, directoryReady: true, ledgerReady: true, projects: [],
+            pendingProjectCount: 0, projectCount: 0, pullTargetReady: true,
+          } } })
+        })
+      }
+      await page.route('**/table-actions/*/dry-run-jobs*', route => {
+        const req = route.request()
+        if (req.method() === 'POST') {
+          requested = req.postDataJSON().parameters.projectNo
+          expect([projectNo, missing]).toContain(requested)
+          calls.push('preview:' + requested)
+          return route.fulfill({ status: 202, json: { ok: true, data: { status: 'running' } } })
+        }
+        if (!requested) return route.fallback()
+        expect(new URL(req.url()).searchParams.get('projectNo')).toBe(requested)
+        const result = requested === missing ? { status: 'not_found', canApply: false, dryRunToken: null }
+          : { status: 'ready', canApply: true, dryRunToken: 'syn-home-plan', counts: { add: 3, manual_confirm: 0 } }
+        return route.fulfill({ json: { ok: true, data: { status: 'succeeded', result } } })
+      })
+      await page.route('**/table-actions/*/apply*', route => {
+        expect(route.request().postDataJSON()).toEqual({ parameters: { projectNo }, confirm: { dryRunToken: 'syn-home-plan' } })
+        calls.push('apply:' + projectNo)
+        return route.fulfill({ json: { ok: true, data: { status: 'succeeded', apply: { counts: { created: 3 } } } } })
+      })
+      const initialTab = entry === '搜索框' ? '&tab=home' : ''
+      await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&harnessBrowserHistory=true${initialTab}`)
+      const search = page.getByTestId('stock-prep-operator-home-search')
+      const submit = page.getByTestId('stock-prep-home-quick-open')
+      const cards = page.getByTestId('stock-prep-operator-home-card')
+      const error = page.getByTestId('stock-prep-home-pull-error')
+      await expect(search).toBeVisible()
+      await expect(page.getByTestId('stock-prep-project-board-input')).toHaveCount(0)
+      if (entry === '搜索框') {
+        await expect(page.getByTestId('stock-prep-operator-home-empty')).toBeVisible()
+        await submit.click()
+        await expect(search).toBeFocused()
+        await expect(error).toContainText('完整项目号')
+        expect(calls).toEqual([])
+        await search.fill(missing)
+        await submit.click()
+        await expect(error).toContainText('PLM 里没有找到这个项目号')
+        await expect(error).toHaveRole('alert')
+        await expect(search).toHaveValue(missing)
+        await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+        expect(page.url()).not.toContain('projectNo=')
+        expect(log.count('GET', '/board')).toBe(0)
+        expect(log.count('POST', '/mvp-persist')).toBe(0)
+        expect(calls).toEqual(['preview:' + missing])
+        await page.screenshot({ path: testInfo.outputPath('home-pull-not-found.png') })
+        await search.fill(projectNo)
+        await expect(error).toHaveCount(0)
+        await expect(cards).toHaveCount(0)
+      }
+      const rowAction = cards.filter({ hasText: projectNo }).getByTestId('stock-prep-home-pull-project')
+      const pull = entry === '搜索框' ? submit : rowAction
+      await expect(pull).toBeEnabled()
+      await pull.evaluate((button: HTMLButtonElement) => { button.click(); button.click() })
+      const preview = page.getByTestId('stock-prep-project-sync-target-prompt-preview')
+      await expect(preview).toContainText('3')
+      await expect(search).toHaveJSProperty('readOnly', true)
+      await expect(submit).toBeDisabled()
+      if (entry === '行尾') await expect(rowAction).toBeDisabled()
+      await expect(page.getByTestId('stock-prep-project-sync-project-no')).toHaveCount(0)
+      const previews = [...(entry === '搜索框' ? ['preview:' + missing] : []), 'preview:' + projectNo]
+      expect(calls).toEqual(previews)
+      expect(log.count('GET', '/board')).toBe(0)
+      expect(log.count('POST', '/mvp-persist')).toBe(0)
+      await page.getByTestId('stock-prep-project-sync-target-prompt-confirm').click()
+      await expect(page.getByTestId('stock-prep-project-board-title')).toContainText(projectNo)
+      await expect(page.getByTestId('stock-prep-project-sync-verdict')).toHaveAttribute('data-verdict', 'imported')
+      await expect(page.getByTestId('stock-prep-operator-home')).toHaveCount(0)
+      await expect(page).toHaveURL(new RegExp('projectNo=' + projectNo))
+      expect(calls).toEqual([...previews, 'apply:' + projectNo])
+      expect(log.count('POST', '/mvp-persist')).toBe(1)
+      // The harness reads location.search on boot and writes the real router location into the hash.
+      // Reopen its emitted query verbatim, including any stale tab, then reload without another pull.
+      const current = new URL(page.url())
+      const projectLink = new URL(current.hash.slice(1), current)
+      expect(projectLink.pathname).toBe('/stock-prep')
+      expect(projectLink.searchParams.get('projectNo')).toBe(projectNo)
+      expect(projectLink.searchParams.get('tab')).not.toBe('home')
+      await page.goto(STOCK_PREP_HARNESS + projectLink.search)
+      await expect(page.getByTestId('stock-prep-project-board-title')).toContainText(projectNo)
+      await page.reload()
+      await expect(page.getByTestId('stock-prep-project-board-title')).toContainText(projectNo)
+      await expect(page.getByTestId('stock-prep-operator-home')).toHaveCount(0)
+      expect(calls).toEqual([...previews, 'apply:' + projectNo])
+      expect(log.count('POST', '/mvp-persist')).toBe(1)
+      expectNoUnmockedRoutes(log)
+    })
+  }
+
   test('a puller reopens a deleted shared project from the home search and confirms a fresh PLM preview', async ({ page }) => {
     const projectNo = 'SYN-DELETED-0003'
     const deletionId = 'cee2e7f0-3ace-4ef6-8e8d-72bc29430155'
@@ -107,10 +211,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       await route.fulfill({ json: { ok: true, data: { status: 'succeeded', apply: { counts: { created: 3 } } } } })
     })
     await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&tab=home`)
-    await page.getByTestId('stock-prep-home-quick-open').click()
-    await page.getByTestId('stock-prep-project-board-input').fill(projectNo)
-    await page.getByTestId('stock-prep-project-board-open').click()
-    const pull = page.getByTestId('stock-prep-project-sync-run')
+    await page.getByTestId('stock-prep-operator-home-search').fill(projectNo)
+    const pull = page.getByTestId('stock-prep-home-quick-open')
     await pull.click()
     const reopen = page.getByTestId('stock-prep-shared-recreate')
     await expect(reopen).toBeVisible()
@@ -120,7 +222,10 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     await expect(preview).toContainText('2')
     expect(calls).toEqual(['refused', 'GET', 'POST', 'preview'])
     await page.getByTestId('stock-prep-project-sync-target-prompt-cancel').click()
-    await expect(page.getByTestId('stock-prep-project-recreated')).toBeVisible()
+    await expect(page.getByTestId('stock-prep-home-pull-status')).toHaveText('项目已恢复，已取消本次写入。')
+    await expect(page.getByTestId('stock-prep-operator-home-search')).toHaveValue(projectNo)
+    expect(recreated).toBe(true)
+    expect(calls).toEqual(['refused', 'GET', 'POST', 'preview'])
     await pull.click()
     await expect(preview).toContainText('3')
     expect(calls).toEqual(['refused', 'GET', 'POST', 'preview', 'GET', 'preview'])

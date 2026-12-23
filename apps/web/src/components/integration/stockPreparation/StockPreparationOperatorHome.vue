@@ -2,27 +2,35 @@
   <div class="sp-home" data-testid="stock-prep-operator-home">
     <header ref="toolbar" class="sp-home__toolbar">
       <h2 class="sp-home__heading">{{ bi('备料工作台', 'Stock preparation') }}</h2>
-      <label v-if="cards.length" class="sp-home__search">
+      <label class="sp-home__search">
         <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7" /><path d="m16 16 5 5" /></svg>
         <input
-          v-model="keyword" type="search" data-testid="stock-prep-operator-home-search"
-          :aria-label="bi('筛选项目', 'Filter projects')"
+          ref="searchInput" v-model="keyword" type="search" data-testid="stock-prep-operator-home-search"
+          :aria-label="bi('搜索项目号或名称', 'Project number or name')" :readonly="!!pullingProjectNo"
           :placeholder="bi('搜索项目号或名称', 'Project number or name')"
-          @keydown.esc="keyword = ''"
+          @keydown.esc="!pullingProjectNo && clearSearch()"
         >
       </label>
       <button
         class="sp-home__quick" type="button"
-        data-testid="stock-prep-home-quick-open" aria-controls="stock-prep-quick-open"
-        @click="emit('focus-quick-open')"
+        data-testid="stock-prep-home-quick-open" :disabled="!!pullingProjectNo"
+        @click="submitSearch"
       >
         <svg aria-hidden="true" viewBox="0 0 24 24">
           <path v-if="canPull" d="M12 4v16M4 12h16" />
           <path v-else d="M3 6h7l2 3h9v10H3zM3 11h18" />
         </svg>
-        {{ canPull ? bi('拉取项目', 'Pull project') : bi('按项目号打开', 'Open by number') }}
+        {{ pullingProjectNo ? bi('拉取中…', 'Pulling…') : canPull ? bi('拉取项目', 'Pull project') : bi('按项目号打开', 'Open by number') }}
       </button>
     </header>
+    <p
+v-if="searchHint || (pullError && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-error" role="alert"
+      data-testid="stock-prep-home-pull-error">{{ searchHint || pullError }}</p>
+    <p
+v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-banner" role="status"
+      data-testid="stock-prep-home-pull-status">
+      {{ pullNotice || bi(`正在拉取项目 ${pullingProjectNo}…`, `Pulling project ${pullingProjectNo}…`) }}
+    </p>
 
     <p
       v-if="!directorySettled"
@@ -57,8 +65,8 @@
       :hint="emptyStateText.hint"
     >
       <template v-if="emptyState !== 'nothing_today'" #action>
-        <button type="button" class="sp-home__link" @click="emit('focus-quick-open')">
-          {{ canPull ? bi('拉一个新项目', 'Pull a new project in') : bi('打开一个项目', 'Open a project') }}
+        <button type="button" class="sp-home__link" :disabled="!!pullingProjectNo" @click="searchInput?.focus()">
+          {{ bi('输入项目号', 'Enter a project number') }}
         </button>
       </template>
     </EmptyState>
@@ -133,7 +141,9 @@
           data-testid="stock-prep-operator-home-filter-empty"
           data-empty-state="filter_empty"
         >
-          {{ searchTerm || pullOnly
+          {{ searchTerm && !searchMatches.length && canPull
+            ? bi('没有匹配的项目。核对完整项目号后点击「＋ 拉取项目」，或清除筛选查看全部项目。', 'No matching project. Check the full number and click Pull project, or clear the filters to see all projects.')
+            : searchTerm || pullOnly
             ? bi('当前列表中没有匹配的项目。清除筛选后可以查看全部项目。', 'No matches in this list. Clear filters to see all projects.')
             : bi('这一类现在一个项目都没有。选择「全部」查看其他项目。', 'Nothing is in this group right now. Select All to see other projects.') }}
         </p>
@@ -192,6 +202,12 @@
             >
               {{ cardActionLabel(card) }}<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
             </button>
+            <button
+              v-if="canPull" type="button" class="sp-home__card-open sp-home__card-pull"
+              data-testid="stock-prep-home-pull-project" :disabled="!!pullingProjectNo"
+              :aria-label="bi(`拉取项目 ${card.projectNo}`, `Pull project ${card.projectNo}`)"
+              @click="requestPull(card.projectNo)"
+            >{{ pullingProjectNo === card.projectNo ? bi('拉取中…', 'Pulling…') : bi('拉取', 'Pull') }}</button>
             <button
               v-if="showsOpenButton(card)"
               type="button"
@@ -529,6 +545,9 @@ const props = withDefaults(
      * cannot. Defaults to `true` so a parent without a principal keeps today's words.
      */
     canPull?: boolean
+    pullingProjectNo?: string
+    pullError?: string
+    pullNotice?: string
     /** The PULL rail has a separate access predicate from running a project sync. */
     canOpenRefreshQueue?: boolean
     /**
@@ -557,6 +576,9 @@ const props = withDefaults(
     directoryLoaded: false,
     memory: () => [],
     canPull: true,
+    pullingProjectNo: '',
+    pullError: '',
+    pullNotice: '',
     canOpenRefreshQueue: false,
     projectTargets: null,
     canRefreshOverview: false,
@@ -571,8 +593,7 @@ const emit = defineEmits<{
   /** Open the project AND land directly in the confirmation queue, seeded with its number. */
   (e: 'open-project-in-queue', projectNo: string): void
   (e: 'open-project-in-refresh', projectNo: string): void
-  /** Put the cursor in the fallback input the parent renders into this component's own slot. */
-  (e: 'focus-quick-open'): void
+  (e: 'pull-project', projectNo: string): void
   /**
    * 打开备料多维表. NO PAYLOAD, deliberately: the parent already holds the directory this page is
    * rendered from and resolves the handle in ONE place (`openFillTarget`), shared with the board's
@@ -877,7 +898,51 @@ const overviewNoticeText = computed<StockPrepPlainEntry>(() => {
 const pullBanner = computed(() => resolveStockPrepPullBanner(props.directory))
 
 const toolbar = ref<HTMLElement>()
+const searchInput = ref<HTMLInputElement>()
 const keyword = ref('')
+const searchHint = ref('')
+const dismissedFeedback = ref(false)
+const pullFeedback = ref<HTMLElement>()
+async function focusPullFeedback() {
+  await nextTick()
+  const feedback = pullFeedback.value ?? searchInput.value
+  feedback?.focus({ preventScroll: true })
+  feedback?.scrollIntoView?.({ block: 'nearest' })
+}
+defineExpose({ focusPullFeedback })
+watch(keyword, () => {
+  searchHint.value = ''
+  dismissedFeedback.value = true
+})
+watch([() => props.pullError, () => props.pullNotice, () => props.pullingProjectNo], () => { dismissedFeedback.value = false })
+
+function requestPull(projectNo: string) {
+  if (!props.canPull || props.pullingProjectNo || !projectNo.trim()) return
+  searchHint.value = ''
+  dismissedFeedback.value = false
+  emit('pull-project', projectNo.trim())
+}
+
+function submitSearch() {
+  if (props.pullingProjectNo) return
+  const value = keyword.value.trim()
+  if (!value) {
+    searchHint.value = bi('请先在搜索框输入完整项目号。', 'Enter the full project number in the search box.')
+    searchInput.value?.focus()
+    return
+  }
+  const byNumber = searchMatches.value.find(card => card.projectNo === value)
+  const byName = searchMatches.value.filter(card => card.projectName === value)
+  const exact = byNumber ?? (byName.length === 1 ? byName[0] : undefined)
+  if (!exact && searchMatches.value.length) {
+    searchHint.value = bi('请填写完整项目号，或在下方选择对应项目操作。', 'Enter the full project number or use the action on the matching row.')
+    searchInput.value?.focus()
+    return
+  }
+  const target = exact?.projectNo ?? value
+  if (props.canPull) requestPull(target)
+  else emit('open-project', target)
+}
 const searchTerm = computed(() => keyword.value.trim().toLowerCase())
 const pullOnly = ref(false)
 const searchMatches = computed(() => cards.value.filter(card =>
@@ -1362,7 +1427,7 @@ async function exportCard(projectNo: string): Promise<void> {
   color: var(--sub);
 }
 .sp-home__search:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--wash); }
-.sp-home__search input {
+.sp-home .sp-home__search input[type="search"] {
   width: 100%;
   min-width: 0;
   height: 100%;
@@ -1387,6 +1452,9 @@ async function exportCard(projectNo: string): Promise<void> {
   font-size: 16px;
 }
 .sp-home__quick:hover { filter: brightness(.93); }
+.sp-home__pull-error { padding: 9px 13px; border-radius: 8px; background: color-mix(in srgb, #e36c37 9%, var(--paper)); color: light-dark(#9f361a, #ffb196); }
+.sp-home .sp-home__card-pull { font-weight: 600; }
+.sp-home .sp-home__quick:disabled, .sp-home .sp-home__card-pull:disabled { opacity: .65; cursor: wait; }
 .sp-home__loading, .sp-home__guidance, .sp-home__destinations, .sp-home__hidden-banner,
 .sp-home__removed-notice, .sp-home__pull-banner { color: var(--sub); font-size: 13px; }
 .sp-home__guidance, .sp-home__pull-banner, .sp-home__hidden-banner, .sp-home__removed-notice {
@@ -1436,7 +1504,7 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home .sp-home__filter:hover { color: var(--blue); }
 .sp-home .sp-home__filter--active { font-weight: 600; color: var(--blue); border-color: currentColor; }
 .sp-home__filter-empty { text-align: center; padding: 40px 16px; border-top: 1px solid var(--line); color: var(--sub); }
-.sp-home__cards { --columns: minmax(145px, 1.6fr) minmax(128px, 1fr) minmax(100px, 1fr) minmax(147px, 1fr) minmax(150px, .95fr); }
+.sp-home__cards { --columns: minmax(128px, 1.55fr) minmax(110px, 1fr) minmax(88px, .85fr) minmax(120px, 1fr) minmax(218px, 1.25fr); }
 .sp-home__columns, .sp-home__card {
   display: grid;
   grid-template-columns: var(--columns);
@@ -1601,7 +1669,7 @@ async function exportCard(projectNo: string): Promise<void> {
   .sp-home .sp-home__heading { font-size: 32px; }
   .sp-home__search, .sp-home .sp-home__quick { height: 56px; border-radius: 11px; }
   .sp-home .sp-home__quick { padding-inline: 23px; }
-  .sp-home__search input, .sp-home .sp-home__quick, .sp-home .sp-home__filter { font-size: 18px; }
+  .sp-home .sp-home__search input[type="search"], .sp-home .sp-home__quick, .sp-home .sp-home__filter { font-size: 18px; }
   .sp-home .sp-home__filter { padding-block: 22px 19px; }
   .sp-home__columns { padding-block: 15px; font-size: 17px; }
   .sp-home__card { padding-block: 26px; }

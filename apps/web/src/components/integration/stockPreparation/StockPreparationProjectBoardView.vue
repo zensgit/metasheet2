@@ -24,7 +24,7 @@
       >{{ bi('切换项目', 'Switch project') }}</button>
     </div>
 
-    <div v-show="quickOpen" id="stock-prep-quick-open" class="sp-board__search" @keydown.esc="closeQuickOpen">
+    <div v-if="!showHome" v-show="quickOpen" id="stock-prep-quick-open" class="sp-board__search" @keydown.esc="closeQuickOpen">
       <label class="sp-board__field">
         <span>{{ bi('项目号', 'Project number') }}</span>
         <input
@@ -86,12 +86,16 @@
          which renders exactly as it did before this pass. -->
     <StockPreparationOperatorHome
       v-if="showHome"
+      ref="homePanelEl"
       :key="homeGeneration"
       :scope="scope"
       :directory="directory"
       :directory-loaded="directoryLoaded"
       :memory="recentProjects"
       :can-pull="canRunPull"
+      :pulling-project-no="pullingProjectNo"
+      :pull-error="pullError"
+      :pull-notice="pullNotice"
       :can-open-refresh-queue="canOpenRefreshQueue"
       :project-targets="projectTargetList"
       :can-refresh-overview="canRefreshOverview"
@@ -100,7 +104,7 @@
       @open-project="onHomeOpenProject"
       @open-project-in-queue="onHomeOpenProjectInQueue"
       @open-project-in-refresh="onHomeOpenProjectInRefresh"
-      @focus-quick-open="focusProjectNoInput"
+      @pull-project="onHomePullProject"
       @open-multitable="onHomeOpenMultitable"
       @overview-refreshed="loadProjectTargetList"
       @overview-ensured="loadProjectTargetList"
@@ -593,13 +597,16 @@
       </div>
     </section>
 
-    <section v-if="openedProjectNo" v-show="!quietReadOnlyBoard" class="sp-board__pull" data-testid="stock-prep-project-board-pull">
+    <section v-if="openedProjectNo || pullingProjectNo" v-show="!quietReadOnlyBoard" class="sp-board__pull" data-testid="stock-prep-project-board-pull">
       <!-- H14: this page's step 1 is 从PLM拉取数据, and its empty state already sends people to a
            button by that name. `run-variant` makes the button actually carry it. See the panel. -->
       <StockPreparationProjectSyncPanel
         ref="syncPanelEl"
         :scope="scope"
-        :project-no="openedProjectNo"
+        :project-no="openedProjectNo || pullingProjectNo"
+        :home-pull="showHome"
+        :pending-shared-recreation="pendingSharedRecreations.get(openedProjectNo || pullingProjectNo)"
+        @shared-recreation-retry="rememberSharedRecreation"
         run-variant="pull"
         :run-emphasis="nextStep ? 'secondary' : 'primary'"
         :api="syncApi"
@@ -932,7 +939,7 @@ import StockPreparationProjectBatches from './StockPreparationProjectBatches.vue
 // project's rows — because a transient per-project filter turned out to need changes across the
 // multitable view model and ACL layers, and promising a filter we did not build would be worse than
 // the honest sentence.
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -1254,6 +1261,25 @@ const processingHistoryRevision = ref(0)
 const receivedArchiveRevision = ref(0)
 const syncBusy = ref(false)
 const syncPanelEl = ref<InstanceType<typeof StockPreparationProjectSyncPanel> | null>(null)
+const pullingProjectNo = ref('')
+const homePanelEl = ref<{ focusPullFeedback(): void } | null>(null)
+const pullError = ref('')
+const pullNotice = ref('')
+const pendingSharedRecreations = reactive(new Map<string, string>())
+let homePullRequest = 0
+
+function rememberSharedRecreation(project: string, deletionId: string | null): void {
+  if (checkBoardSession() || project !== (openedProjectNo.value || pullingProjectNo.value)) return
+  if (deletionId) pendingSharedRecreations.set(project, deletionId)
+  else pendingSharedRecreations.delete(project)
+}
+
+function clearHomePull(): void {
+  homePullRequest++
+  pullingProjectNo.value = ''
+  pullError.value = ''
+  pullNotice.value = ''
+}
 const projectBatchesEl = ref<InstanceType<typeof StockPreparationProjectBatches> | null>(null)
 
 // ---------------------------------------------------------------------------
@@ -2129,6 +2155,8 @@ function resetProjectDirectory(): void {
 }
 
 function resetHomeContext(): void {
+  pendingSharedRecreations.clear()
+  clearHomePull()
   quickOpen.value = false
   quickOpenTrigger = null
   resetProjectDirectory()
@@ -2193,6 +2221,55 @@ async function onHomeOpenProject(projectNo: string): Promise<void> {
   await openProjectByNo(projectNo)
 }
 
+async function onHomePullProject(value: string): Promise<void> {
+  if (disposed || checkBoardSession() || !showHome.value || pullingProjectNo.value) return
+  pullError.value = ''
+  pullNotice.value = ''
+  if (!canRunPull.value) {
+    pullError.value = bi('请联系有拉取权限的同事。', 'Contact a colleague with pull access.')
+    return
+  }
+  const project = typeof value === 'string' ? value.trim() : ''
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/.test(project)) {
+    pullError.value = bi('请输入完整、有效的项目号。', 'Enter a complete, valid project number.')
+    return
+  }
+  const request = ++homePullRequest
+  const current = () => !disposed && !checkBoardSession() && request === homePullRequest
+    && canRunPull.value && showHome.value && pullingProjectNo.value === project
+  pullingProjectNo.value = project
+  try {
+    await nextTick()
+    if (!current()) return
+    const result = await syncPanelEl.value?.runFromHome()
+    if (!current()) return
+    if (result) invalidateStockPreparationOperatorHomeDirectory(props.scope)
+    if (!result?.open) {
+      const message = result?.message || bi('未完成拉取，请重试。', 'Pull did not finish. Try again.')
+      if (result?.cancelled) pullNotice.value = message
+      else pullError.value = message
+      return
+    }
+    const session = boardSession
+    const generation = homeGeneration.value
+    const opening = onHomeOpenProject(project)
+    const boardLoad = loadGeneration
+    await opening
+    if (!disposed && !checkBoardSession() && boardSession === session && homeGeneration.value === generation
+      && loadGeneration === boardLoad && openedProjectNo.value === project && result.report) syncReport.value = result.report
+  } catch {
+    if (current()) pullError.value = bi('未完成拉取，请核对项目号和权限后重试。', 'Pull did not finish. Check the project number and access, then try again.')
+  } finally {
+    if (request === homePullRequest) {
+      pullingProjectNo.value = ''
+      await nextTick()
+      if (request === homePullRequest && (pullError.value || pullNotice.value)) homePanelEl.value?.focusPullFeedback?.()
+    }
+  }
+}
+
+watch([openedProjectNo, canRunPull], clearHomePull, { flush: 'sync' })
+
 /** Bind the project and regular queue in a single navigation, without a speculative board read. */
 function onHomeOpenProjectInQueue(projectNo: string): void {
   if (checkBoardSession() || !showHome.value || !directoryLoaded.value) return
@@ -2219,6 +2296,7 @@ async function reloadBoard(): Promise<void> {
 
 /** P0-3: the composed sync panel just finished a run (or forwarded the large-BOM channel's own). */
 function onSyncReportChanged(report: StockPreparationProjectSyncReport | null): void {
+  if (showHome.value) return
   syncReport.value = report
   // The received rows are an archive, but their processing history can change in place.
   if (report?.imported || report?.verdict === 'partial' || report?.steps.some(step =>

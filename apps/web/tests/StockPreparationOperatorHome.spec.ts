@@ -769,6 +769,82 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
   })
 })
 
+describe('工作台首页拉取', () => {
+  function mountSearch(props: Record<string, unknown> = {}) {
+    const onPullProject = vi.fn()
+    const onOpenProject = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, directory: directoryWith({ projectName: '合成示例' }), directoryLoaded: true, canPull: true,
+      onPullProject, onOpenProject, ...props,
+    })
+    const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+    const submit = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-quick-open"]')!
+    const rowPull = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-pull-project"]')
+    async function type(text: string) {
+      search.value = text
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+    }
+    return { root, unmount, onPullProject, onOpenProject, search, submit, rowPull, type }
+  }
+
+  it('rejects blank and partial input, then submits the trimmed number absent from the list', async () => {
+    const { root, unmount, onPullProject, onOpenProject, search, submit, type } = mountSearch()
+    try {
+      expect(root.querySelectorAll('input[type="search"]')).toHaveLength(1)
+      for (const partial of ['  ', 'P2026-', '合成']) {
+        await type(partial)
+        submit.click()
+        await nextTick()
+        expect(document.activeElement).toBe(search)
+        expect(root.querySelector('[data-testid="stock-prep-home-pull-error"]')?.textContent).toContain('完整项目号')
+        expect(onPullProject).not.toHaveBeenCalled()
+      }
+      await type('  SYN-NEW-001  ')
+      expect(root.querySelector('[data-testid="stock-prep-home-pull-error"]')).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-operator-home-card"]')).toBeNull()
+      submit.click()
+      expect(onPullProject.mock.calls).toEqual([['SYN-NEW-001']])
+      expect(onOpenProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+
+  it('pulls the row number directly and resolves an exact project name to its number', async () => {
+    const { unmount, rowPull, type, submit, onPullProject, onOpenProject } = mountSearch()
+    try {
+      expect(rowPull?.textContent?.trim()).toBe('拉取')
+      rowPull!.click()
+      await type('合成示例')
+      submit.click()
+      expect(onPullProject.mock.calls).toEqual([[PROJECT_NO], [PROJECT_NO]])
+      expect(onOpenProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+
+  it('prevents both attempts to start another pull while a pull is pending', () => {
+    const { unmount, rowPull, search, submit, onPullProject } = mountSearch({ pullingProjectNo: PROJECT_NO })
+    try {
+      expect(search.readOnly).toBe(true)
+      expect(rowPull?.disabled).toBe(true)
+      expect(submit.disabled).toBe(true)
+      rowPull!.dispatchEvent(new Event('click'))
+      submit.dispatchEvent(new Event('click'))
+      expect(onPullProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+
+  it('allows operators without pull to open by number and never offers row pull', async () => {
+    const { unmount, rowPull, type, submit, onPullProject, onOpenProject } = mountSearch({ canPull: false })
+    try {
+      expect(rowPull).toBeNull()
+      await type(PROJECT_NO)
+      submit.click()
+      expect(onOpenProject.mock.calls).toEqual([[PROJECT_NO]])
+      expect(onPullProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+})
+
 describe('工作台列表底部', () => {
   beforeEach(() => {
     h.locale = 'zh-CN'
@@ -1420,8 +1496,10 @@ describe('预读失败静默 (G3) + 空态三值互不共享文案 (P0-2)', () =
     expect(empty.textContent).toContain('由拉取人员拉取')
     expect(empty.textContent).not.toContain('自己拉')
     const link = empty.querySelector('.sp-home__link') as HTMLElement
-    expect(link, 'the fallback input is still offered — opening a project needs no pull').not.toBeNull()
-    expect(link.textContent).toContain('打开一个项目')
+    expect(link, 'the single search is still reachable — opening a project needs no pull').not.toBeNull()
+    expect(link.textContent).toContain('输入项目号')
+    link.click()
+    expect(document.activeElement).toBe(cannot.root.querySelector('[data-testid="stock-prep-operator-home-search"]'))
     expect(link.textContent).not.toContain('拉一个新项目')
     const heading = cannot.root.querySelector('.sp-home__quick-open-title') as HTMLElement
     expect(heading.textContent).toContain('打开一个项目')
@@ -1431,7 +1509,8 @@ describe('预读失败静默 (G3) + 空态三值互不共享文案 (P0-2)', () =
     const can = mountIsolated(StockPreparationOperatorHome, { directory: emptyDirectory(), directoryLoaded: true })
     const canEmpty = can.root.querySelector('[data-testid="stock-prep-operator-home-empty"]') as HTMLElement
     expect(canEmpty.textContent).toContain('自己拉')
-    expect((canEmpty.querySelector('.sp-home__link') as HTMLElement).textContent).toContain('拉一个新项目')
+    expect((canEmpty.querySelector('.sp-home__link') as HTMLElement).textContent).toContain('输入项目号')
+    expect(can.root.querySelector('[data-testid="stock-prep-home-quick-open"]')?.textContent).toContain('拉取项目')
     expect((can.root.querySelector('.sp-home__quick-open-title') as HTMLElement).textContent).toContain('拉一个新项目')
     can.unmount()
   })

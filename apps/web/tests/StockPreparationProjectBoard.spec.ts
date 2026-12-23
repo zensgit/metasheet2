@@ -766,8 +766,8 @@ describe('项目备料页 — 通知下一步 matches the confirmation queue (BN
     // Derived from the fixture constant, so no new project number is written here; not in the directory.
     const memoryOnly = `${PROJECT_NO}-M`
     recordStockPrepProjectVisit(memoryOnly, 'ready', SCOPE)
-    // No project open: the home page and the picker are on ONE screen, so the two can be compared.
-    const props = { scope: SCOPE, projectNo: '' }
+    // Only the in-project switcher has a separate number picker.
+    const props = { scope: SCOPE, projectNo: PROJECT_NO }
     app = createApp(StockPreparationProjectBoardView, props)
     app.mount(container!)
     await flush()
@@ -779,6 +779,8 @@ describe('项目备料页 — 通知下一步 matches the confirmation queue (BN
     const remembered = options.find((option) => option.value === memoryOnly)
     expect(remembered, 'the memory-only project is offered').toBeDefined()
     expect(remembered!.textContent).toBe('这台电脑最近开过的项目')
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-back-home"]')!.click()
+    await flush()
     expect(
       text(root, 'stock-prep-operator-home-quick-open'),
       'the home page describes that half of the list in the same words',
@@ -1643,16 +1645,12 @@ describe('项目备料页 — the operator project board', () => {
   })
 
   it('B-03: the shell routes the handle to /multitable/<sheetId>/<viewId> and composes NO filter', async () => {
+    routeApi({ directory: { tenantId: 'default' } })
     const root = mount(StockPreparationWorkspace)
     await flush()
     // The shell opens with nothing typed (no `?projectNo=`), so open the project the way an operator
     // would — that is also what proves the shell wires the board's events, not just its props.
-    const input = root.querySelector('[data-testid="stock-prep-project-board-input"]') as HTMLInputElement
-    input.value = PROJECT_NO
-    input.dispatchEvent(new Event('input'))
-    await nextTick()
-    ;(root.querySelector('[data-testid="stock-prep-project-board-open"]') as HTMLButtonElement).click()
-    await flush()
+    await openProjectInShell(root)
     const open = root.querySelector('[data-testid="stock-prep-project-board-open-multitable"]') as HTMLButtonElement
     expect(open, 'the operator lands on the board with a fill target').not.toBeNull()
     open.click()
@@ -2325,22 +2323,20 @@ describe('项目备料页 — the operator project board', () => {
   })
 
   it('B-04: opening a project mirrors the NUMBER into the query, never the internal handle', async () => {
+    routeApi({ directory: { tenantId: 'default' } })
     const root = mount(StockPreparationWorkspace)
     await flush()
-    const input = root.querySelector('[data-testid="stock-prep-project-board-input"]') as HTMLInputElement
-    input.value = PROJECT_NO
-    input.dispatchEvent(new Event('input'))
-    await nextTick()
-    ;(root.querySelector('[data-testid="stock-prep-project-board-open"]') as HTMLButtonElement).click()
-    await flush()
+    await openProjectInShell(root)
     expect(routerReplace).toHaveBeenCalled()
     const query = (routerReplace.mock.calls[0][0] as { query: Record<string, string> }).query
     expect(query.projectNo).toBe(PROJECT_NO)
     expect(JSON.stringify(query)).not.toContain('stockprep_project_a1')
   })
 
-  it('B-04: the search datalist carries the caller\'s own directory, by number AND name', async () => {
-    const root = await mountBoard({ projectNo: '' })
+  it('B-04: the project switcher carries the caller\'s own directory, by number AND name', async () => {
+    const root = await mountBoard()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-switch"]')!.click()
+    await nextTick()
     const options = root.querySelectorAll('[data-testid="stock-prep-project-board-datalist"] option')
     expect(options.length).toBe(1)
     expect((options[0] as HTMLOptionElement).value).toBe(PROJECT_NO)
@@ -2600,16 +2596,14 @@ describe('项目备料页 — the operator project board', () => {
 
   /** The shell has no '?projectNo=' in these specs, so a board only appears once one is opened. */
   async function openProjectInShell(root: HTMLElement): Promise<void> {
-    const input = root.querySelector('[data-testid="stock-prep-project-board-input"]') as HTMLInputElement
-    input.value = PROJECT_NO
-    input.dispatchEvent(new Event('input'))
-    await nextTick()
-    ;(root.querySelector('[data-testid="stock-prep-project-board-open"]') as HTMLButtonElement).click()
+    const project = root.querySelector<HTMLButtonElement>(`[data-project-no="${PROJECT_NO}"] .sp-home__card-name`)!
+    expect(project.textContent).toContain(PROJECT_NAME)
+    project.click()
     await flush()
   }
 
   it('B-11: the shell routes a null handle to the plain multitable workbench', async () => {
-    routeApi({ board: ok(boardPayload({ fillTarget: null })) })
+    routeApi({ board: ok(boardPayload({ fillTarget: null })), directory: { tenantId: 'default' } })
     const root = mount(StockPreparationWorkspace)
     await flush()
     await openProjectInShell(root)
@@ -2621,6 +2615,7 @@ describe('项目备料页 — the operator project board', () => {
   })
 
   it('B-11: a real handle still deep-links to the bound sheet and view', async () => {
+    routeApi({ directory: { tenantId: 'default' } })
     const root = mount(StockPreparationWorkspace)
     await flush()
     await openProjectInShell(root)
@@ -2744,9 +2739,9 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-board-status"]')).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-board-next-step"]')).toBeNull()
-    expect(root.querySelectorAll('input[list="stock-prep-board-directory-options"]')).toHaveLength(1)
-    const quickOpen = root.querySelector('#stock-prep-quick-open') as HTMLElement
-    expect(quickOpen.style.display).toBe('none')
+    expect(root.querySelectorAll('[data-testid="stock-prep-operator-home-search"]')).toHaveLength(1)
+    expect(root.querySelector('#stock-prep-quick-open')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-project-board-input"]')).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-home-quick-open"]')?.textContent).toContain('拉取项目')
     remount()
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
@@ -2781,16 +2776,19 @@ describe('项目备料页 — the operator project board', () => {
     expect(card.getAttribute('data-project-no')).toBe(PROJECT_NO)
   })
 
-  it('P0-2: opening a project from the fallback input switches to the workspace', async () => {
-    const root = await mountBoard({ projectNo: '' })
+  it('P0-2: an operator can open from the single search but cannot start a pull', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    const syncApi = syncApiDouble()
+    const root = await mountBoard({ projectNo: '', syncApi })
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
-    const input = root.querySelector('[data-testid="stock-prep-project-board-input"]') as HTMLInputElement
+    const input = root.querySelector('[data-testid="stock-prep-operator-home-search"]') as HTMLInputElement
     const trigger = root.querySelector('[data-testid="stock-prep-home-quick-open"]') as HTMLButtonElement
     trigger.focus()
     trigger.click()
     await flush()
     expect(document.activeElement).toBe(input)
-    expect((input.closest('#stock-prep-quick-open') as HTMLElement).style.display).not.toBe('none')
+    expect(root.querySelector('[data-testid="stock-prep-home-pull-project"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-home-pull-error"]')?.textContent).toContain('完整项目号')
     input.value = PROJECT_NO
     input.dispatchEvent(new Event('input'))
     await nextTick()
@@ -2798,11 +2796,64 @@ describe('项目备料页 — the operator project board', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))
     await flush()
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    trigger.click()
     await flush()
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-board-status"]')).not.toBeNull()
-    expect(document.activeElement).toBe(root.querySelector('[data-testid="stock-prep-project-board-title"]'))
+    expect(syncApi.dryRun).not.toHaveBeenCalled()
+    expect(syncApi.apply).not.toHaveBeenCalled()
+  })
+
+  it('pulls the row once, waits for write approval and opens the project only after a successful import', async () => {
+    const syncApi = syncApiDouble()
+    const onSelectProjectNo = vi.fn()
+    const root = await mountBoard({ projectNo: '', syncApi, onSelectProjectNo })
+    const pull = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-pull-project"]')!
+    pull.click()
+    pull.click()
+    await flush()
+    expect(syncApi.dryRun).toHaveBeenCalledTimes(1)
+    expect(syncApi.dryRun).toHaveBeenCalledWith(PROJECT_NO, expect.any(Object))
+    expect(syncApi.apply).not.toHaveBeenCalled()
+    expect(syncApi.archive).not.toHaveBeenCalled()
+    expect(onSelectProjectNo).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-project-no"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-target-prompt-preview"]')?.textContent).toContain('3')
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-target-prompt-confirm"]')!.click()
+    await flush()
+    expect(syncApi.apply).toHaveBeenCalledTimes(1)
+    expect(syncApi.apply).toHaveBeenCalledWith(PROJECT_NO, 'tok_abc')
+    expect(syncApi.archive).toHaveBeenCalledTimes(1)
+    expect(onSelectProjectNo.mock.calls).toEqual([[PROJECT_NO]])
+    expect(root.querySelector('[data-testid="stock-prep-project-board-title"]')?.textContent).toContain(PROJECT_NO)
+    expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
+  })
+
+  it('retains the typed number and the list on a refused preview, without loading a board or writing', async () => {
+    const dryRun = vi.fn().mockResolvedValue({ status: 'not_found', canApply: false, dryRunToken: null })
+    const syncApi = syncApiDouble({ dryRun })
+    const onSelectProjectNo = vi.fn()
+    const root = await mountBoard({ projectNo: '', syncApi, onSelectProjectNo })
+    const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+    const submit = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-quick-open"]')!
+    for (const value of ['无效 项目号', 'SYN-MISSING']) {
+      search.value = value
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      submit.click()
+      await flush()
+      expect(search.isConnected).toBe(true)
+      expect(search.value).toBe(value)
+      expect(submit.disabled).toBe(false)
+      const error = root.querySelector('[data-testid="stock-prep-home-pull-error"]')
+      expect(error?.getAttribute('role')).toBe('alert')
+      expect(error?.textContent).toContain(value === 'SYN-MISSING' ? 'PLM 里没有找到这个项目号' : '有效的项目号')
+    }
+    expect(dryRun.mock.calls.map(([number]) => number)).toEqual(['SYN-MISSING'])
+    expect(syncApi.apply).not.toHaveBeenCalled()
+    expect(syncApi.archive).not.toHaveBeenCalled()
+    expect(onSelectProjectNo).not.toHaveBeenCalled()
+    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/board'))).toBe(false)
   })
 
   it('switching projects can be cancelled by keyboard without reopening the board', async () => {
@@ -2863,6 +2914,7 @@ describe('项目备料页 — the operator project board', () => {
   })
 
   it('P0-2: through the shell, going back DROPS ?projectNo= instead of writing an empty one', async () => {
+    routeApi({ directory: { tenantId: 'default' } })
     const root = mount(StockPreparationWorkspace)
     await flush()
     await openProjectInShell(root)

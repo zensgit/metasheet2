@@ -1,6 +1,6 @@
 <template>
   <section class="sp-sync" data-testid="stock-prep-project-sync">
-    <header class="sp-sync__head">
+    <header v-if="!homePull" class="sp-sync__head">
       <h3 class="sp-sync__title">{{ bi('项目接入', 'Bring a project in') }}</h3>
       <p class="sp-sync__lede" data-testid="stock-prep-project-sync-lede">
         {{ bi(
@@ -12,7 +12,7 @@
 
     <!-- The one input on this panel. The project number is the OPERATOR'S OWN text and the only
          business string on the surface; everything else the panel shows is a count or a status. -->
-    <div class="sp-sync__form">
+    <div v-if="!homePull" class="sp-sync__form">
       <label class="sp-sync__field">
         <span class="sp-sync__label">{{ bi('项目号', 'Project number') }}</span>
         <input
@@ -136,6 +136,9 @@
          No 「撤销新建」 anywhere: declining after the create leaves the sheet (「还没拉过」). -->
     <div
       v-if="targetPrompt"
+      ref="confirmationEl"
+      tabindex="-1"
+      :aria-label="bi('确认项目拉取操作', 'Confirm project pull')"
       class="sp-sync__target-prompt"
       role="group"
       data-testid="stock-prep-project-sync-target-prompt"
@@ -807,6 +810,8 @@ const props = withDefaults(
      * project workspace tab included — exactly as it was.
      */
     runEmphasis?: 'primary' | 'secondary'
+    homePull?: boolean
+    pendingSharedRecreation?: string | null
     scope?: IntegrationScope
     /**
      * Bumped by the parent when a row's 刷新 is pressed. A COUNTER rather than a boolean so pressing
@@ -916,6 +921,7 @@ const emit = defineEmits<{
   /** "Open the multitable" — the parent owns routing; this panel composes no route. */
   (e: 'open-multitable'): void
   (e: 'open-project-batches'): void
+  (e: 'shared-recreation-retry', projectNo: string, deletionId: string | null): void
   /**
    * Fired after a run settles so the parent can re-read the project overview. P0-3: carries this
    * run's own report so the workspace's "下一步" bar (operatorNextStep.ts) can read
@@ -1235,11 +1241,17 @@ function resolveTargetApi(): StockPreparationProjectTargetApi | null {
 // current at that moment — another tab replacing the session notifies nobody.
 
 /** Ask, and wait for one of the prompt's two buttons. */
+const confirmationEl = ref<HTMLElement | null>(null)
 function askOperator(request: StockPrepProjectTargetConfirmRequest, ticket: StockPrepProjectSyncRunTicket): Promise<boolean> {
   if (!canRun.value || !runGuard.isCurrent(ticket)) return Promise.resolve(false)
   if (request.kind === 'recreate_shared') results.value = []
   return new Promise<boolean>((resolve) => {
     targetPrompt.value = { request, resolve, ticket }
+    if (props.homePull) void nextTick(() => {
+      if (targetPrompt.value?.resolve !== resolve || !runGuard.isCurrent(ticket)) return
+      confirmationEl.value?.focus()
+      confirmationEl.value?.scrollIntoView?.({ block: 'center' })
+    })
   })
 }
 
@@ -1397,14 +1409,14 @@ async function watchRunningDryRun(): Promise<void> {
   }
 }
 
-onMounted(() => { void watchRunningDryRun() })
+onMounted(() => { if (!props.homePull) void watchRunningDryRun() })
 onUnmounted(() => {
   dryRunWatchEpoch += 1
   dryRunAbort?.abort()
   dryRunAbort = null
 })
 
-function syncRunner(api: StockPreparationProjectSyncApi, target: string, ticket: StockPrepProjectSyncRunTicket) {
+function syncRunner(api: StockPreparationProjectSyncApi, target: string, ticket: StockPrepProjectSyncRunTicket, confirmHomeWrite = false) {
   dryRunWatchEpoch += 1
   return (hooks: Parameters<typeof runStockPreparationProjectSync>[3]) => runStockPreparationProjectSync(api, target, (step) => {
     // A step of a run the board has moved away from is not painted (see `runGuard` below); the run goes on.
@@ -1412,7 +1424,9 @@ function syncRunner(api: StockPreparationProjectSyncApi, target: string, ticket:
     // Render each step AS IT LANDS: a run that stops at the plan must still show the plan's counts.
     if (step.id === 'dry-run') dryRunProgress.value = null
     results.value = [...results.value, step]
-  }, { ...hooks, dryRun: dryRunOptions(() => runGuard.isCurrent(ticket)) })
+  }, { ...hooks, ...(confirmHomeWrite && !hooks?.confirmWrite ? {
+    confirmWrite: (planned, ctx) => askOperator({ kind: 'write', planned, pullBatch: ctx?.pullBatch }, ticket),
+  } : {}), dryRun: dryRunOptions(() => runGuard.isCurrent(ticket)) })
 }
 
 /** One way a run ends, whichever entry (run / repair) started it. */
@@ -1427,7 +1441,7 @@ function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPre
     largeBomChannel.value = {
       projectNo: submittedProjectNo.value,
       context: runContextKey.value,
-      confirmWrite: outcome.mode === 'shared_recreated' ? (planned) => askOperator({ kind: 'write', planned }, ticket) : undefined,
+      confirmWrite: outcome.mode === 'shared_recreated' || props.homePull ? (planned) => askOperator({ kind: 'write', planned }, ticket) : undefined,
     }
   }
   afterState.value = outcome.after
@@ -1513,10 +1527,14 @@ function onLargeBomSynced(): void {
   const channel = largeBomChannel.value
   if (channel?.confirmWrite && channel.context === runContextKey.value && sharedRetry.value?.projectNo === channel.projectNo) {
     sharedRetry.value = null
+    emit('shared-recreation-retry', channel.projectNo, null)
   }
   emit('synced', null)
 }
 watch([() => props.projectNo, () => props.scope.tenantId, () => props.scope.workspaceId], () => runGuard.invalidate(), { flush: 'sync' })
+watch(() => props.homePull, (home, wasHome) => {
+  if (wasHome && !home && busy.value) runGuard.invalidate()
+}, { flush: 'sync' })
 watch([projectNo, canRun, () => props.fillTarget?.sheetId, () => props.canOpenRefreshQueue, () => props.canOpenProjectBatches], () => {
   clearRestoredQuantityReview()
   clearRestoredTrialScope()
@@ -1608,7 +1626,7 @@ const afterRowsText = computed<string>(() => {
   return text ? `${bi(text.zh, text.en)}${bi('。', '.')}` : ''
 })
 
-async function onRun(): Promise<void> {
+async function onRun() {
   if (!canSubmit.value) return
   const target = projectNo.value.trim()
   submittedProjectNo.value = target
@@ -1625,13 +1643,17 @@ async function onRun(): Promise<void> {
       canPull: canRun.value,
       isCurrent: () => canRun.value && runGuard.isCurrent(ticket),
       sharedRetry: {
-        deletionId: sharedRetry.value?.projectNo === target ? sharedRetry.value.deletionId : null,
+        deletionId: sharedRetry.value?.projectNo === target ? sharedRetry.value.deletionId
+          : props.projectNo === target ? props.pendingSharedRecreation ?? null : null,
         remember: (deletionId) => {
-          if (runGuard.isCurrent(ticket)) sharedRetry.value = deletionId ? { projectNo: target, deletionId } : null
+          if (runGuard.isCurrent(ticket)) {
+            sharedRetry.value = deletionId ? { projectNo: target, deletionId } : null
+            emit('shared-recreation-retry', target, deletionId)
+          }
         },
       },
       confirm: (request) => askOperator(request, ticket),
-      runSync: syncRunner(api, target, ticket),
+      runSync: syncRunner(api, target, ticket, props.homePull),
     }, target)
   } finally {
     targetPrompt.value = null
@@ -1639,6 +1661,37 @@ async function onRun(): Promise<void> {
     busy.value = false
   }
   landPullOutcome(ticket, outcome, trialScope)
+  if (canRun.value && runGuard.isCurrent(ticket)) return outcome
+}
+
+async function runFromHome() {
+  if (!props.homePull || projectNo.value.trim() !== props.projectNo?.trim()) return
+  const outcome = await onRun()
+  if (!outcome) return
+  if (outcome.kind !== 'synced') {
+    return { open: false, cancelled: outcome.kind === 'cancelled', message: bi(targetNoticeText.value.zh, targetNoticeText.value.en) }
+  }
+  const { report } = outcome
+  const plan = report.steps.find(step => step.id === 'dry-run')
+  if (report.verdict === 'not_written') {
+    const message = outcome.mode === 'shared_recreated'
+      ? bi('项目已恢复，已取消本次写入。', 'The project was restored. This write was cancelled.')
+      : outcome.createdSheet ? bi('项目表已建立，已取消本次写入。', 'The project sheet was created. This write was cancelled.')
+        : bi('已取消本次写入。', 'This write was cancelled.')
+    return { open: false, cancelled: true, message }
+  }
+  if ((report.verdict === 'blocked' && !showsLargeBomPull.value) || report.verdict === 'not_run') {
+    const stopped = report.steps.find(step => step.status === 'fail') ?? plan
+    const reason = stopped ? reasonText(stopped) : bi('未完成拉取。', 'Pull did not finish.')
+    const message = outcome.createdSheet ? bi(`项目表已建立。${reason}`, `The project sheet was created. ${reason}`) : reason
+    return { open: false, cancelled: false, message }
+  }
+  if (report.verdict === 'partial' || report.verdict === 'interrupted' || report.verdict === 'write_counts_unavailable') {
+    return { open: false, cancelled: false,
+      message: bi('写入结果需要核对。请先打开这个项目检查已写入的记录，再决定是否重新拉取。',
+        'Check the records already written to this project before pulling again.') }
+  }
+  return { open: true, report }
 }
 
 /** 「修复项目表（重装客户包）」: the create route's replay heals the pack, then the four steps again. */
@@ -1851,7 +1904,7 @@ const suspendedHoldCount = computed<number | null>(() => {
  * without this the parent would need its own second copy of `onRun`'s logic to drive a resync, and
  * two copies is how the two eventually disagree about what "同步" does. PR-7: and the bar's 「核对」.
  */
-defineExpose({ run: onRun, runSettlementCheck })
+defineExpose({ run: onRun, runFromHome, runSettlementCheck })
 
 /** Every planned step, with its result once it has one. Steps not reached are still listed. */
 const stepRows = computed(() => STOCK_PREPARATION_PROJECT_SYNC_STEPS.map((descriptor) => {

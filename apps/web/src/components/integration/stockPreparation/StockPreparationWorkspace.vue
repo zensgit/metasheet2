@@ -1211,8 +1211,11 @@ function handleProjectNoSelect(projectNo: string): void {
   // on a page whose own reading of "is a project open" disagreed with the shell's.
   const query = shellQueryBase()
   if (changed) delete query.projectId
-  if (projectNo) query.projectNo = projectNo
-  else delete query.projectNo
+  if (projectNo) {
+    query.projectNo = projectNo
+    // A tab left over from the incoming link would override the newly opened project on reload.
+    if (effectiveKey.value === 'project-board' && query.tab !== 'project-board') delete query.tab
+  } else delete query.projectNo
   void router.replace({ query })
 }
 

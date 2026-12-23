@@ -150,7 +150,7 @@ test('桌面项目列表按名称与状态筛选、清空，再由行主操作�
   expectNoUnmockedRoutes(log)
 })
 
-test('390px 屏幕可浏览列表并用键盘打开项目号输入框及帮助', async ({ page }, testInfo) => {
+test('390px 屏幕可浏览列表并用键盘定位唯一搜索框及打开帮助', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const log = await openStockPrepHarness(page, { actor: 'operator', scenario: 'ready' })
   await expect(page.getByTestId(home + '-card').filter({ hasText: SYN_PROJECT_A })).toBeVisible()
@@ -163,7 +163,11 @@ test('390px 屏幕可浏览列表并用键盘打开项目号输入框及帮助',
   await expect(quick).toHaveAccessibleName(/\S/)
   await quick.focus()
   await page.keyboard.press('Enter')
-  await expect(page.getByTestId('stock-prep-project-board-input')).toBeFocused()
+  await expect(page.getByTestId(home + '-search')).toBeFocused()
+  await expect(page.getByTestId('stock-prep-project-board-input')).toHaveCount(0)
+  await expect(page.getByTestId('stock-prep-home-pull-project')).toHaveCount(0)
+  await expect(page.getByTestId('stock-prep-home-pull-error')).toContainText('完整项目号')
+  expect(log.count('POST', '/dry-run-jobs')).toBe(0)
 
   const help = page.getByTestId('stock-prep-workbench-help')
   await expect(help).toHaveAccessibleName(/\S/)

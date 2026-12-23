@@ -827,6 +827,25 @@ describe('StockPreparationWorkspace shell', () => {
       expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
     })
 
+    it('reloads the opened project even when the original workbench link explicitly named the list', async () => {
+      h.permissions = ['stock-prep:read', 'stock-prep:operate']
+      h.route.query = { tab: 'home', keep: 'context' }
+      const root = await mountShell()
+      const search = await waitForSelector(root, '[data-testid="stock-prep-operator-home-search"]') as HTMLInputElement
+      search.value = ' SYN-RELOAD '
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-quick-open"]')!.click()
+      await flushUi()
+      const nextRoute = h.router.replace.mock.calls.at(-1)?.[0]
+      expect(nextRoute).toEqual({ query: { projectNo: 'SYN-RELOAD', keep: 'context' } })
+      app?.unmount()
+      h.route.query = nextRoute.query
+      const refreshed = await mountShell()
+      expect(refreshed.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('project-board')
+      expect(refreshed.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
+    })
+
     it('keeps a read-only queue watcher out of the project directory', async () => {
       h.permissions = ['stock-prep:read']
       const root = await mountShell()
@@ -1492,20 +1511,26 @@ describe('StockPreparationWorkspace shell', () => {
 
   it('drops the snapshot handle when the operator opens a different project by number', async () => {
     mockStockPrepReads()
+    const read = h.apiFetch.getMockImplementation()!
+    h.apiFetch.mockImplementation((url: string) => url.includes('/operator/projects')
+      ? new Response(JSON.stringify({ ok: true, data: {
+        tenantId: 'default', directoryReady: true, ledgerReady: true, projectCount: 1, pendingProjectCount: 0,
+        projects: [{ projectNo: 'SYN-BETA', projectName: '合成项目乙', projectStatus: 'active', pendingDecisionCount: 0 }],
+      } }))
+      : read(url))
+    resetStockPreparationOperatorHomeDirectoryThrottle()
     h.route.query = { projectId: 'proj-alpha' }
     const root = await mountShell()
     root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-bom-snapshot-diff"]')!.click()
     await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
 
     root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-home"]')!.click()
-    const quickOpen = await waitForSelector(root, '[data-testid="stock-prep-home-quick-open"]') as HTMLButtonElement
-    quickOpen.click()
-    await nextTick()
-    const input = await waitForSelector(root, '[data-testid="stock-prep-project-board-input"]') as HTMLInputElement
+    const input = await waitForSelector(root, '[data-testid="stock-prep-operator-home-search"]') as HTMLInputElement
     input.value = 'SYN-BETA'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
-    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-open"]')!.click()
+    const project = await waitForSelector(root, '[data-project-no="SYN-BETA"] .sp-home__card-name') as HTMLButtonElement
+    project.click()
     await nextTick()
     expect.soft(h.router.replace).toHaveBeenCalledWith({ query: { projectNo: 'SYN-BETA' } })
 
