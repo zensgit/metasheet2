@@ -400,6 +400,7 @@ vi.mock('../src/multitable/components/MetaToolbar.vue', async (importOriginal) =
           'data-toolbar-export-pending': String(this.$props.exportPending),
         },
         [
+          this.$slots['view-actions']?.(),
           // The stub's xlsx button ignores any disabled state on purpose: it stands for a stale or scripted
           // emit, so the workbench's own re-check is what the closure tests exercise.
           h(

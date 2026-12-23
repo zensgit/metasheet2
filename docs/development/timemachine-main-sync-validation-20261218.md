@@ -319,3 +319,9 @@ node --test scripts/ops/plugin-tests-parallel-contract.test.mjs scripts/ops/phas
 UTC 2026-12-23 02 时段的三个 `schedule` 均在 `035cf50fa` 第一次运行失败。逐份读取 [回归校验](https://github.com/zensgit/metasheet2/actions/runs/51224139408)、[夜间校验](https://github.com/zensgit/metasheet2/actions/runs/51223872348)、[夜间采集](https://github.com/zensgit/metasheet2/actions/runs/51224809833) 的 `phase5.json`，每份均为 4 项通过、7 项 NA。
 
 三份工件的 `counters.cache_counter_evidence` 均显示两个通用命中和未命中计数器只有声明，三个 RBAC 计数器均为零。缓存分母为零，来源为 `none`，维持 80% 门槛并拒绝无样本。插件重载、快照创建和快照恢复的 p95、p99 缺样。工件不能绑定实际后端实例和两个采样点，不能据此区分缓存旁路、空实现、无请求或后端不一致。未预热、注入流量、修改调度或使用历史回执替代真实验收。
+
+## 主线行菜单合入复核（2026-12-22 美东）
+
+固定主线 `eeca792e7`（#7367）后，本地基础层合并为 `8e0a2167b`。上游 30 个变更文件均在前端，唯一重叠的 `MultitableWorkbench.vue` 完整保留两边的变更。独立复核确认相对主线只保留 `ownMentionLabel` 的属性判断兼容处理，恢复预览、执行入口和行复制的权限分流仍在。后端与工作流相对上一版组合没有变化。
+
+在五层合并树 `ac4a89a02c87e45796e98408d0c6174fe4e11f2b` 上，以 Node 20.20.2 和冻结依赖运行上游变更的 14 套前端测试及相邻 8 套粘贴、历史与恢复测试，22 套共 1145/1145，零跳过、零重试。前端类型检查及审批、备料验证配置均通过。此处只记录 Vitest 与类型检查，未运行新的浏览器剪贴板脚本。四层原增量逐层重放的树与本地三方合并树完全一致。

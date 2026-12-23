@@ -11,6 +11,8 @@ export type ManualRowLabelKey =
   | 'filter.onlyManual' | 'filter.showAll' | 'filter.empty' | 'filter.failed'
   // entries
   | 'entry.copySibling' | 'entry.addChild' | 'parent.selectChild' | 'parent.selectComponent'
+  // row-menu reasons: the command is offered, but this row cannot take it
+  | 'reason.menuSibling' | 'reason.menuChild'
   | 'entry.create' | 'entry.copy' | 'entry.copyTitle' | 'entry.prefill'
   // the row mark (OQ3: 网格里，人工补充行的行首显示「人工补充」)
   | 'tag.manual' | 'tag.manualTitle'
@@ -49,6 +51,14 @@ const MANUAL_ROW_LABELS: Record<ManualRowLabelKey, { en: string; zh: string }> =
   'entry.addChild': { en: 'Add a child to this component', zh: '在此组件下新增子件' },
   'parent.selectChild': { en: 'Please reselect a child row with an identifiable parent drawing number.', zh: '请重新选择能确认父组件图号的子件行。' },
   'parent.selectComponent': { en: 'Please reselect a component with a drawing number.', zh: '请重新选择有图号的组件行。' },
+  'reason.menuSibling': {
+    en: 'This row has no usable parent component.',
+    zh: '这一行没有可用的父组件。',
+  },
+  'reason.menuChild': {
+    en: 'This row has no drawing number or name, so it cannot be a parent.',
+    zh: '这一行缺少图号或名称，不能作为父组件。',
+  },
   'entry.create': { en: 'Add manual supplementary row', zh: '新增人工补充行' },
   'entry.copy': { en: 'Copy as new row', zh: '复制为新行' },
   'entry.prefill': { en: 'Prefill new row form', zh: '带入新增表单' },
