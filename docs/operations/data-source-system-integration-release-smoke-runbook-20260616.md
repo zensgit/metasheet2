@@ -375,7 +375,8 @@ Current #2720 checkpoint as of 2026-06-17:
   `jlist` exits non-zero or omits the app while `describe` still proves the app
   exists. If `jlist` succeeds but its list cannot be parsed, or holds conflicting
   settings, the helper stops with `PACKAGE_PM2_CONFIG_UNVERIFIED` and changes
-  nothing; follow the steps in that message.
+  nothing. The message gives recovery steps for conflicting settings; for an
+  unreadable list, inspect it under the same account before any deletion.
   Restart-only reuse is not a valid cleanup path when the retired keys are
   absent from `app.env`. Required values-free evidence:
   `appEnvFailureInjectionMarkersPresent=false`,

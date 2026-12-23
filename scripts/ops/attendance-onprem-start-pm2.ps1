@@ -314,19 +314,17 @@ function ConvertFrom-Pm2List {
   $unchanged = "the existing PM2 definition was not changed by this check. Inspect 'pm2 jlist --silent' under the same account; its output can contain credentials"
   if (!$Json.StartsWith('[')) { throw "$failure (not a JSON list); $unchanged" }
   $parsed = $null
-  try {
-    # Assign first: PowerShell 5.1 emits the whole array as one pipeline object.
-    $parsed = $Json | ConvertFrom-Json -ErrorAction Stop
-  } catch {
-    # PowerShell rejects names that differ only in case, but PM2 keeps every
-    # spelling it has seen (SYSTEMDRIVE beside SystemDrive). Windows treats them
-    # as one variable, so identical strings are merged.
-    # Git Bash also uppercases PATH, TEMP and TMP and can change their values.
-    # For those three keep the spelling that sorts first: Node on Windows passes
-    # exactly that one to the app. Never choose between values of other settings.
-    # PM2 7 also puts its own username field beside Windows USERNAME.
-    # Other apps are dropped here so that their settings cannot block this one.
-    $normalize = @'
+  # Node parses the list first, every time: PowerShell 7 accepts a truncated
+  # list, and a list that lost its end must never look like a missing app.
+  # PowerShell rejects names that differ only in case, but PM2 keeps every
+  # spelling it has seen (SYSTEMDRIVE beside SystemDrive). Windows treats them
+  # as one variable, so identical strings are merged.
+  # Git Bash also uppercases PATH, TEMP and TMP and can change their values.
+  # For those three keep the spelling that sorts first: Node on Windows passes
+  # exactly that one to the app. Never choose between values of other settings.
+  # PM2 7 also puts its own username field beside Windows USERNAME.
+  # Other apps are dropped here so that their settings cannot block this one.
+  $normalize = @'
 try {
   const text = Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8')
   const target = process.argv[1].toLowerCase()
@@ -359,27 +357,28 @@ try {
   process.exitCode = 2
 }
 '@
+  $exitCode = -1
+  # Under PowerShell 5.1 a Node warning on stderr would otherwise end the script.
+  $ErrorActionPreference = 'Continue'
+  try {
+    # Keep the jlist (including process settings) off the command line and logs.
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
+    $reply = $encoded | & node -e $normalize $AppName 2>$null
+    $exitCode = $LASTEXITCODE
+    $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($reply))
+    if ($exitCode -eq 0) { $parsed = $text | ConvertFrom-Json -ErrorAction Stop }
+  } catch {
+    # The original error can quote process settings. Report only the outcome.
     $exitCode = -1
-    try {
-      # Keep the jlist (including process settings) off the command line and logs.
-      $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
-      $reply = $encoded | & node -e $normalize $AppName 2>$null
-      $exitCode = $LASTEXITCODE
-      $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($reply))
-      if ($exitCode -eq 0) { $parsed = $text | ConvertFrom-Json -ErrorAction Stop }
-    } catch {
-      # The original error can quote process settings. Report only the outcome.
-      $exitCode = -1
-    }
-    # Names only: the values can be credentials.
-    if ($exitCode -eq 3) {
-      throw ("PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 settings conflict (names that differ only in case cannot be merged: $text); " +
-        'the existing PM2 definition was not changed by this check. To recover, make sure app.env holds every setting the app needs, ' +
-        "then in PowerShell, not Git Bash, run 'pm2 delete $AppName' (use node_modules\.bin\pm2.cmd under the install root if it exists) " +
-        'and start it again with attendance-onprem-start-pm2.ps1 and the same -RootDir and -EnvFile as this run')
-    }
-    if ($exitCode -ne 0) { throw "$failure; $unchanged" }
   }
+  # Names only: the values can be credentials.
+  if ($exitCode -eq 3) {
+    throw ("PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 settings conflict (names that differ only in case cannot be merged: $text); " +
+      'the existing PM2 definition was not changed by this check. To recover, make sure app.env holds every setting the app needs, ' +
+      "then in PowerShell, not Git Bash, under the same account, run 'pm2 delete $AppName' (use node_modules\.bin\pm2.cmd under the install root if it exists) " +
+      'and start it again with attendance-onprem-start-pm2.ps1 and the same -RootDir and -EnvFile as this run')
+  }
+  if ($exitCode -ne 0) { throw "$failure; $unchanged" }
   return $parsed
 }
 

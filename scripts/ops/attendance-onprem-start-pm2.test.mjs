@@ -474,15 +474,33 @@ function assertListRefused(run, reason) {
   assert.deepEqual(run.invocations.map((entry) => entry.args), [['jlist', '--silent']])
 }
 
-test(`${shellLabel}: an unreadable jlist reports a parse failure and never replaces the app`, { timeout: TEST_TIMEOUT_MS * 3 }, (t) => {
+test(`${shellLabel}: an unreadable jlist reports a parse failure and never replaces the app`, { timeout: TEST_TIMEOUT_MS * 5 }, (t) => {
   const fixture = createFixture(t)
-  for (const stdout of ['[{"name":"metasheet-backend","pm2_env":{"DATABASE_URL":"synthetic-secret"', '{"name":"synthetic-secret"}', '']) {
+  const lists = [
+    // PowerShell 7 alone reads both truncated lists as complete.
+    '[{"name":"metasheet-backend","pm2_env":{"DATABASE_URL":"synthetic-secret"',
+    '[{"name":"another-app","pm2_env":{"DATABASE_URL":"synthetic-secret"}}',
+    '[{"name":"metasheet-backend","pm2_env":{"DATABASE_URL":"synthetic-sec',
+    '{"name":"synthetic-secret"}',
+    '',
+  ]
+  for (const stdout of lists) {
     fs.rmSync(fixture.logPath, { force: true })
     writeFakeConfig(fixture, { jlist: nativeOk(stdout) })
     const run = runStartPm2(fixture)
     assertListRefused(run, 'PM2listparsefailed')
-    assert.doesNotMatch(run.output, /synthetic-secret/)
+    assert.doesNotMatch(run.output, /synthetic-sec/)
   }
+})
+
+test(`${shellLabel}: a Node warning on stderr does not make a valid PM2 list unreadable`, { timeout: TEST_TIMEOUT_MS }, (t) => {
+  const fixture = createFixture(t)
+  writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(matchingApp(fixture.root))) })
+  writeUtf8(path.join(fixture.root, 'noisy.cjs'), "process.stderr.write('synthetic node warning\\n')\n")
+  writeUtf8(path.join(fixture.root, 'app.env'), 'NODE_ENV=production\nNODE_OPTIONS=--require ./noisy.cjs\n')
+  const run = runStartPm2(fixture)
+  assertReady(run)
+  assert.deepEqual(run.verbs, ['jlist', 'restart', 'save'])
 })
 
 test(`${shellLabel}: a failed jlist with an app that describe reports still deletes it and starts it again`, { timeout: TEST_TIMEOUT_MS }, (t) => {
@@ -494,24 +512,6 @@ test(`${shellLabel}: a failed jlist with an app that describe reports still dele
   assertReady(run)
   assert.deepEqual(run.verbs, ['jlist', 'describe', 'delete', 'start', 'save'])
   assert.match(run.output, /deleting existing pm2 app definition to retire sensitive\/test-only env keys/)
-})
-
-test(`${shellLabel}: Chinese values in the PM2 list are readable on a code page 936 console`, { timeout: TEST_TIMEOUT_MS * 2 }, (t) => {
-  const fixture = createFixture(t)
-  const wrapper = path.join(fixture.root, 'console-936.ps1')
-  writeUtf8(wrapper, `param([string]$RootDir)
-[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(936)
-& '${startScriptPath.replaceAll("'", "''")}' -RootDir $RootDir
-if ([Console]::OutputEncoding.CodePage -ne 936) { throw 'the console encoding was not restored' }
-`)
-  // One and three characters break the JSON under 936; two only garble it.
-  for (const value of ['\u738b', '\u738b\u5c0f', '\u738b\u5c0f\u660e']) {
-    fs.rmSync(fixture.logPath, { force: true })
-    writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(matchingApp(fixture.root, { NOTE: value, LAST: '1' }))) })
-    const run = runStartPm2(fixture, [], wrapper)
-    assertReady(run)
-    assert.deepEqual(run.verbs, ['jlist', 'restart', 'save'])
-  }
 })
 
 const startupModes = [[], ['-VerifyUpgradeConfig'], ['-VerifyStartedConfig']]
@@ -528,11 +528,11 @@ function caseVariantFixture(t, top, nested) {
   return fixture
 }
 
-function assertRestartsInPlace(fixture) {
+function assertRestartsInPlace(fixture, scriptPath = startScriptPath) {
   const expected = [['jlist', 'restart', 'save'], ['jlist'], ['jlist', 'restart', 'jlist', 'save']]
   for (const [index, args] of startupModes.entries()) {
     fs.rmSync(fixture.logPath, { force: true })
-    const run = runStartPm2(fixture, args)
+    const run = runStartPm2(fixture, args, scriptPath)
     assert.equal(run.status, 0, run.output)
     assert.deepEqual(run.verbs, expected[index])
   }
@@ -542,6 +542,20 @@ test(`${shellLabel}: SYSTEMDRIVE and SystemDrive with the same value are merged 
   const same = { SYSTEMDRIVE: 'C:', SystemDrive: 'C:', username: 'pm2-user', USERNAME: 'windows-user' }
   const fixture = caseVariantFixture(t, same, { SystemDrive: 'C:', SYSTEMDRIVE: 'C:', Path: 'p', PATH: 'p' })
   assertRestartsInPlace(fixture)
+})
+
+test(`${shellLabel}: Chinese values in the PM2 list are readable on a code page 936 console`, { timeout: TEST_TIMEOUT_MS * 9 }, (t) => {
+  // One and three characters break the JSON under 936; two only garble it.
+  for (const NOTE of ['\u738b', '\u738b\u5c0f', '\u738b\u5c0f\u660e']) {
+    const fixture = caseVariantFixture(t, { NOTE, SYSTEMDRIVE: 'C:', SystemDrive: 'C:' }, { NOTE })
+    const wrapper = path.join(fixture.root, 'console-936.ps1')
+    writeUtf8(wrapper, `param([string]$RootDir, [switch]$VerifyUpgradeConfig, [switch]$VerifyStartedConfig)
+[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(936)
+& '${startScriptPath.replaceAll("'", "''")}' @PSBoundParameters
+if ([Console]::OutputEncoding.CodePage -ne 936) { throw 'the console encoding was not restored' }
+`)
+    assertRestartsInPlace(fixture, wrapper)
+  }
 })
 
 test(`${shellLabel}: PATH, TEMP and TMP left by Git Bash with other values do not block the app`, { timeout: TEST_TIMEOUT_MS * 3 }, (t) => {
@@ -582,7 +596,10 @@ test(`${shellLabel}: SYSTEMDRIVE and SystemDrive with different values stop befo
       fs.rmSync(fixture.logPath, { force: true })
       const run = runStartPm2(fixture, args)
       assertListRefused(run, 'PM2settingsconflict(namesthatdifferonlyincasecannotbemerged:SYSTEMDRIVE)')
-      assert.ok(run.output.replace(/\x1b\[[0-9;]*m/g, '').replace(/[\s|]+/g, '').includes("run'pm2deletemetasheet-backend'"), run.output)
+      const steps = run.output.replace(/\x1b\[[0-9;]*m/g, '').replace(/[\s|]+/g, '')
+      for (const step of ["underthesameaccount,run'pm2deletemetasheet-backend'", 'node_modules\\.bin\\pm2.cmd', 'thesame-RootDirand-EnvFile']) {
+        assert.ok(steps.includes(step), run.output)
+      }
       assert.doesNotMatch(run.output, /synthetic-(first|second)/)
     }
   }
