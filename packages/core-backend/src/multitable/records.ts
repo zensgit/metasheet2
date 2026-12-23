@@ -11,6 +11,7 @@ import {
   acquireAutoNumberSheetWriteLock,
   allocateAutoNumberValues,
 } from './auto-number-service'
+import { cellHasNull } from './cell-input'
 import { validateLongTextValue } from './field-codecs'
 import { fieldTypeRegistry } from './field-type-registry'
 import { loadFieldsForSheet, loadSheetRow } from './loaders'
@@ -399,12 +400,19 @@ async function buildNormalizedPatch(
         )
       }
       const ids = normalizeLinkIds(rawValue)
+      if (cellHasNull(field.type, ids)) {
+        throw new MultitableRecordValidationError(`Value contains a null character: ${fieldId}`)
+      }
       await validateLinkIds(query, fieldId, config, ids, fencePlanActive)
       patch[fieldId] = ids
       linkUpdates.set(fieldId, ids)
       continue
     }
-    patch[fieldId] = normalizeFieldValue(field, rawValue)
+    const normalized = normalizeFieldValue(field, rawValue)
+    if (cellHasNull(field.type, normalized)) {
+      throw new MultitableRecordValidationError(`Value contains a null character: ${fieldId}`)
+    }
+    patch[fieldId] = normalized
   }
 
   return { patch, linkUpdates }
