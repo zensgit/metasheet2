@@ -482,6 +482,155 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       for (const file of files) expect((await attachmentRow(file))?.deleted_at).toBeNull()
     })
 
+    /** The backends that wait for a lock the given backend holds. */
+    async function waitingOn(pid: number): Promise<number[]> {
+      const r = await q(
+        'SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))',
+        [pid],
+      )
+      return (r.rows as Array<{ pid: number }>).map((row) => Number(row.pid))
+    }
+
+    type Written = { status: number; recordId: string; body: unknown }
+    const written = (res: { status: number; body: unknown }, recordId?: string): Written => ({
+      status: res.status,
+      recordId: recordId ?? String((res.body as { data?: { record?: { id?: string } } }).data?.record?.id),
+      body: res.body,
+    })
+    type Target = { id: string; version: number }
+    // Every route that stores attachment ids in a record. `source` lists the ids already, `target` is another record.
+    const writers: Array<[string, (source: string, target: Target, ids: string[]) => Promise<Written>]> = [
+      ['POST /records/:id/duplicate', async (source) =>
+        written(await request(app).post(`/api/multitable/records/${source}/duplicate`).send({ sheetId: SHEET }))],
+      ['POST /records', async (_source, _target, ids) =>
+        written(await request(app).post('/api/multitable/records').send({ sheetId: SHEET, data: { [FLD_FILES]: ids } }))],
+      ['PATCH /records/:id', async (_source, target, ids) =>
+        written(await request(app).patch(`/api/multitable/records/${target.id}`).send({ sheetId: SHEET, data: { [FLD_FILES]: ids } }), target.id)],
+      ['POST /patch', async (_source, target, ids) =>
+        written(await request(app).post('/api/multitable/patch').send({
+          sheetId: SHEET,
+          changes: [{ recordId: target.id, fieldId: FLD_FILES, value: ids }],
+        }), target.id)],
+      ['form submit, new record', async (_source, _target, ids) =>
+        written(await request(app).post(`/api/multitable/views/${FORM_VIEW}/submit`).send({ data: { [FLD_FILES]: ids } }))],
+      ['form submit, existing record', async (_source, target, ids) =>
+        written(await request(app).post(`/api/multitable/views/${FORM_VIEW}/submit`).send({
+          recordId: target.id,
+          expectedVersion: target.version,
+          data: { [FLD_FILES]: ids },
+        }), target.id)],
+    ]
+
+    test.each(writers)('%s lists the file while it is removed from its record: the removal waits, and the file stays', async (_name, write) => {
+      asUser(MEMBER)
+      const source = await createRecord({ [FLD_NAME]: 'listed elsewhere meanwhile' })
+      const file = await uploadTo(source, 'wanted.txt')
+      const target = await submitForm({ data: { [FLD_NAME]: 'target' } })
+      // A draft of the writer, listed next to the file. The write binds it after its record row is written, so holding
+      // the draft's row keeps the write's transaction open there. Seeded ids sort after uploaded ones, and the write
+      // locks the ids in that order.
+      const draft = await seedDraft(MEMBER)
+      expect(file < draft).toBe(true)
+      await q(
+        'UPDATE meta_records SET data = data || jsonb_build_object($2::text, $3::jsonb) WHERE id = $1',
+        [source, FLD_FILES, JSON.stringify([file, draft])],
+      )
+
+      let writing: Promise<Written> | undefined
+      let removing: Promise<number> | undefined
+      await poolManager.get().transaction(async ({ query }) => {
+        const holder = Number(((await query('SELECT pg_backend_pid() AS pid')).rows[0] as { pid: number }).pid)
+        await query('SELECT id FROM multitable_attachments WHERE id = $1 FOR UPDATE', [draft])
+        writing = write(source, target, [file, draft])
+        const writer = await vi.waitFor(async () => {
+          const pids = await waitingOn(holder)
+          expect(pids).toHaveLength(1)
+          return pids[0]
+        }, { timeout: 10_000 })
+        // The write is open and its record row is not committed. The removal must not decide before it is.
+        let removed = false
+        removing = remove(file, source).then((res) => { removed = true; return res.status })
+        await vi.waitFor(async () => {
+          if (!removed) expect(await waitingOn(writer)).toHaveLength(1)
+        }, { timeout: 10_000 })
+      })
+
+      const result = await writing!
+      expect(result.status, JSON.stringify(result.body)).toBe(200)
+      expect(await removing!).toBe(200)
+      expect((await stored(source)).files).toEqual([draft])
+      expect((await stored(result.recordId)).files).toEqual([file, draft])
+      expect(await attachmentRow(file)).toMatchObject({ record_id: result.recordId, deleted_at: null })
+      expect(await onDisk(file)).toBe(true)
+    })
+
+    const writersOfAnExistingRecord = writers.filter(([name]) => !name.startsWith('POST /records') && !name.endsWith('new record'))
+
+    test.each(writersOfAnExistingRecord)('%s that checked the file before it was removed is refused, and lists nothing', async (_name, write) => {
+      asUser(MEMBER)
+      const source = await createRecord({ [FLD_NAME]: 'removed first' })
+      const file = await uploadTo(source, 'removed.txt')
+      await setFiles(source, [file])
+      const target = await submitForm({ data: { [FLD_NAME]: 'late target' } })
+
+      // The write has seen that the file exists, and waits for its record's row.
+      let writing: Promise<Written> | undefined
+      await poolManager.get().transaction(async ({ query }) => {
+        const holder = Number(((await query('SELECT pg_backend_pid() AS pid')).rows[0] as { pid: number }).pid)
+        await query('SELECT id FROM meta_records WHERE id = $1 FOR UPDATE', [target.id])
+        writing = write(source, target, [file])
+        await vi.waitFor(async () => expect(await waitingOn(holder)).toHaveLength(1), { timeout: 10_000 })
+        expect((await remove(file, source)).status).toBe(200)
+      })
+
+      const result = await writing!
+      expect(result.status, JSON.stringify(result.body)).toBe(400)
+      expect(JSON.stringify(result.body)).toContain(`Attachment(s) not found: ${file}`)
+      expect(await stored(target.id)).toEqual({ files: undefined, version: target.version })
+      expect((await attachmentRow(file))?.deleted_at).not.toBeNull()
+    })
+
+    test('a restore waits while a file its row lists is being removed', async () => {
+      asUser(MEMBER)
+      const record = await createRecord({ [FLD_NAME]: 'restored meanwhile' })
+      const file = await uploadTo(record, 'restored-meanwhile.txt')
+      await setFiles(record, [file])
+      expect((await request(app).delete(`/api/multitable/records/${record}`)).status).toBe(200)
+
+      let restoring: Promise<number> | undefined
+      await poolManager.get().transaction(async ({ query }) => {
+        const holder = Number(((await query('SELECT pg_backend_pid() AS pid')).rows[0] as { pid: number }).pid)
+        // What a removal holds while it looks for the records that list the file.
+        await query('SELECT id FROM multitable_attachments WHERE id = $1 FOR UPDATE', [file])
+        let restored = false
+        restoring = request(app).post(`/api/multitable/records/${record}/restore`).send({}).then((res) => {
+          restored = true
+          return res.status
+        })
+        await vi.waitFor(async () => {
+          if (!restored) expect(await waitingOn(holder)).toHaveLength(1)
+        }, { timeout: 10_000 })
+        expect(restored).toBe(false)
+      })
+
+      expect(await restoring!).toBe(200)
+      expect((await stored(record)).files).toEqual([file])
+      expect(await attachmentRow(file)).toMatchObject({ deleted_at: null })
+    })
+
+    test('a row whose file is gone already is restored all the same', async () => {
+      asUser(MEMBER)
+      const record = await createRecord({ [FLD_NAME]: 'file gone' })
+      const file = await uploadTo(record, 'gone.txt')
+      await setFiles(record, [file])
+      expect((await request(app).delete(`/api/multitable/records/${record}`)).status).toBe(200)
+      await q('UPDATE multitable_attachments SET deleted_at = now() WHERE id = $1', [file])
+
+      const restored = await request(app).post(`/api/multitable/records/${record}/restore`).send({})
+      expect(restored.status, JSON.stringify(restored.body)).toBe(200)
+      expect((await stored(record)).files).toEqual([file])
+    })
+
     test('the original row deleted: the draft sweep keeps the file while the copy lists it', async () => {
       const { original, copy, files: [file] } = await originalAndCopy()
       expect((await request(app).delete(`/api/multitable/records/${original}`)).status).toBe(200)

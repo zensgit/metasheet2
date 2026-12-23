@@ -154,6 +154,13 @@ export type RemoveAttachmentIfUnlistedInput = {
   deletableOwnerIds: Array<string | null>
 }
 
+export type HoldListedAttachmentsInput = {
+  query: AttachmentQueryFn
+  sheetId: string
+  /** The attachment ids the write stored, by field. */
+  attachmentIdsByField: Iterable<readonly [string, readonly string[]]>
+}
+
 export type DeleteAttachmentBinaryInput = {
   transaction?: AttachmentPurgeTransaction
   storage: Pick<StorageServiceImpl, 'delete' | 'deleteByKey'>
@@ -438,6 +445,56 @@ export async function bindOwnDraftAttachments(input: BindOwnDraftAttachmentsInpu
     [sheetId, draftIds, recordId, fieldId, actorId],
   )
   return (updated.rows as Array<{ id: unknown }>).map((row) => String(row.id))
+}
+
+/**
+ * Holds the attachments a write lists until the write commits, and returns the ones that are gone (deleted, or
+ * not of this sheet). Call it in the write's transaction after every record row is written, so the lock order
+ * stays record, then attachment.
+ *
+ * A removal deletes a file only when no record lists it, and cannot see a listing that is not committed yet.
+ * It takes the attachment row FOR UPDATE before it looks (removeAttachmentIfUnlisted, the draft sweep), so one
+ * of the two waits: the removal then finds the new listing, or this write finds the file gone and is refused.
+ * FOR KEY SHARE is the weakest lock that conflicts with that FOR UPDATE: writers do not wait for each other,
+ * nor does the bind of a draft. The ids are locked in a fixed order. No ids, no statement.
+ */
+export async function holdListedAttachments(input: HoldListedAttachmentsInput): Promise<string[]> {
+  const { query, sheetId } = input
+  const ids = new Set<string>()
+  for (const [, attachmentIds] of input.attachmentIdsByField) {
+    for (const attachmentId of attachmentIds) ids.add(attachmentId)
+  }
+  if (ids.size === 0) return []
+
+  const held = await query(
+    `SELECT id
+     FROM multitable_attachments
+     WHERE sheet_id = $1
+       AND id = ANY($2::text[])
+       AND deleted_at IS NULL
+     ORDER BY id
+     FOR KEY SHARE`,
+    [sheetId, Array.from(ids).sort()],
+  )
+  const found = new Set((held.rows as Array<{ id: unknown }>).map((row) => String(row.id)))
+  return Array.from(ids).filter((id) => !found.has(id))
+}
+
+/**
+ * holdListedAttachments for a write that validated its ids before its transaction: the field a missing id was
+ * written to and the message `ensureAttachmentIdsExist` gives, or null when every id is held.
+ */
+export async function holdListedAttachmentsOrError(
+  input: HoldListedAttachmentsInput,
+): Promise<{ fieldId: string; message: string } | null> {
+  const writes = Array.from(input.attachmentIdsByField)
+  const gone = new Set(await holdListedAttachments({ ...input, attachmentIdsByField: writes }))
+  if (gone.size === 0) return null
+  for (const [fieldId, attachmentIds] of writes) {
+    const missing = attachmentIds.filter((id) => gone.has(id))
+    if (missing.length > 0) return { fieldId, message: `Attachment(s) not found: ${missing.join(', ')}` }
+  }
+  return null
 }
 
 /**

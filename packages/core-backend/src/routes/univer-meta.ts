@@ -451,6 +451,7 @@ import {
   buildAttachmentSummaries as buildAttachmentSummariesShared,
   deleteAttachmentBinary as deleteAttachmentBinaryShared,
   ensureAttachmentIdsExist as ensureAttachmentIdsExistShared,
+  holdListedAttachmentsOrError,
   normalizeAttachmentIds as normalizeAttachmentIdsShared,
   readAttachmentBinary as readAttachmentBinaryShared,
   readAttachmentForDelete as readAttachmentForDeleteShared,
@@ -21401,6 +21402,14 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               await query('DELETE FROM meta_links WHERE field_id = $1 AND record_id = $2', [fieldId, recordId])
             }
           }
+          // The files listed are held until this write commits, and one removed since it was checked (before
+          // this transaction) is refused: see holdListedAttachments.
+          const goneAttachment = await holdListedAttachmentsOrError({
+            query, sheetId: view.sheetId, attachmentIdsByField: attachmentWrites,
+          })
+          if (goneAttachment) {
+            throw new RecordServicePatchFieldValidationError({ [goneAttachment.fieldId]: goneAttachment.message })
+          }
           for (const [fieldId, ids] of attachmentWrites.entries()) {
             await bindOwnDraftAttachments({
               query, sheetId: view.sheetId, recordId, fieldId, attachmentIds: ids, actorId: getRequestActorId(req),
@@ -21445,6 +21454,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               [buildId('lnk').slice(0, 50), fieldId, resultRecordId, foreignId],
             )
           }
+        }
+        // The files listed are held until this write commits: a removal from another record that lists one of them
+        // would not see this row yet and delete the file (holdListedAttachments). One removed since it was checked
+        // is refused.
+        const goneAttachment = await holdListedAttachmentsOrError({
+          query, sheetId: view.sheetId, attachmentIdsByField: attachmentWrites,
+        })
+        if (goneAttachment) {
+          throw new RecordServicePatchFieldValidationError({ [goneAttachment.fieldId]: goneAttachment.message })
         }
         // A create form uploads before the record exists, so its files are drafts (`record_id` NULL) until bound
         // here; unbound, the draft sweep deleted them after the retention time. Anonymous: createActorId is null,

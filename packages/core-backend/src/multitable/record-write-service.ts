@@ -50,7 +50,7 @@ import {
 import { ensureRecordNotLocked } from './record-lock'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
 import { isRetryableLiveLinkDatabaseConflict } from './live-link-projection-integrity'
-import { bindOwnDraftAttachments } from './attachment-service'
+import { bindOwnDraftAttachments, holdListedAttachmentsOrError } from './attachment-service'
 import {
   assertLinkWriterFencePlanMatchesFieldGuards,
   enterLinkWriterFencePlan,
@@ -951,6 +951,10 @@ export class RecordWriteService {
         if (fid && ids.length > 0) personRestrictByFieldId.set(fid, ids)
       }
 
+      // The attachment ids each record was given. They are locked after every record row: a removal locks its
+      // record first and the file second, and this write must not hold a file while it waits for a record.
+      const attachmentWritesByRecord: Array<{ recordId: string; attachmentWrites: Map<string, string[]> }> = []
+
       // bulkBatchId is computed above (hoisted, W3-5) — shared by every record this call writes.
       for (const [recordId, changes] of changesByRecord.entries()) {
         const expectedVersion = Array.from(
@@ -1026,7 +1030,7 @@ export class RecordWriteService {
         const patch: Record<string, unknown> = {}
         const unsetIds: string[] = []
         const linkUpdates = new Map<string, { ids: string[]; cfg: LinkFieldConfig }>()
-        // Attachment fields as stored; the writer's own draft uploads among them are bound after the UPDATE.
+        // Attachment fields as stored; the writer's own draft uploads among them are bound after the record loop.
         const attachmentWrites = new Map<string, string[]>()
         let applied = 0
 
@@ -1204,11 +1208,7 @@ export class RecordWriteService {
           revisionId,
         })
 
-        // The writer's own draft uploads (stored with no record) written into this record are bound to it, so the
-        // draft sweep does not delete them (bindOwnDraftAttachments).
-        for (const [fieldId, ids] of attachmentWrites.entries()) {
-          await bindOwnDraftAttachments({ query, sheetId, recordId, fieldId, attachmentIds: ids, actorId })
-        }
+        if (attachmentWrites.size > 0) attachmentWritesByRecord.push({ recordId, attachmentWrites })
 
         // Sync link table
         if (linkUpdates.size > 0) {
@@ -1281,6 +1281,23 @@ export class RecordWriteService {
         }
 
         updated.push({ recordId, version: nextVersion })
+      }
+
+      // The files listed are held until this write commits: a removal from another record that lists one of them
+      // would not see these rows yet and delete the file. One removed since validateChanges saw it, before this
+      // transaction, is refused (holdListedAttachments).
+      const goneAttachment = await holdListedAttachmentsOrError({
+        query,
+        sheetId,
+        attachmentIdsByField: attachmentWritesByRecord.flatMap(({ attachmentWrites }) => Array.from(attachmentWrites)),
+      })
+      if (goneAttachment) throw new RecordValidationError(goneAttachment.message)
+      // The writer's own draft uploads (stored with no record) written into a record are bound to it, so the
+      // draft sweep does not delete them (bindOwnDraftAttachments).
+      for (const { recordId, attachmentWrites } of attachmentWritesByRecord) {
+        for (const [fieldId, ids] of attachmentWrites.entries()) {
+          await bindOwnDraftAttachments({ query, sheetId, recordId, fieldId, attachmentIds: ids, actorId })
+        }
       }
 
       if (this.postCommitHooks.length && source !== 'yjs-bridge') {
