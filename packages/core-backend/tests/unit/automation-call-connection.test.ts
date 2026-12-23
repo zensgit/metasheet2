@@ -495,15 +495,16 @@ describe('whose authority', () => {
   })
 })
 
-describe('running it is not part of this slice', () => {
-  it('a fired rule fails at the step, runs nothing after it and never asks the port', async () => {
+describe('running it', () => {
+  it('a saved rule whose right to read cannot be checked fails at the step and runs nothing after it', async () => {
     const h = makeService()
     const rule = await h.create(body([call(), notify()]))
     port.described = []
+    authority.authorized.clear()
     const { toExecutorRule } = await import('../../src/multitable/automation-service')
     const execution = await h.service.executeRule(toExecutorRule((await h.service.getRule(rule.id))!), { _triggeredBy: 'schedule' })
     expect(execution.steps.map(({ actionType, status, error }) => [actionType, status, error])).toEqual([
-      ['call_connection', 'failed', 'not_started(port_inactive)'], ['record_click', 'skipped', undefined],
+      ['call_connection', 'failed', 'skipped(principal_unauthorized)'], ['record_click', 'skipped', undefined],
     ])
     expect(port).toMatchObject({ described: [], reads: 0 })
   })

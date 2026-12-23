@@ -1,0 +1,254 @@
+/**
+ * iPaaS S3-a2 — RUNNING a `call_connection` step (ADR adr-ipaas-steps-s1-s4-20261116 §4.5–§4.8, §5.3, §5.6).
+ *
+ * The one place in core that asks an external system for data, always through the ConnectionCallPort. Every gate
+ * is asked again on every trigger, because the switch, the sheet, the creator's rights and the approved read can
+ * all have changed since the rule was saved. The rows live only in the execution's in-memory store; what is
+ * returned here, and therefore logged, is a closed outcome, a reason and counts.
+ */
+import type { StepOutput, StepOutputReason, RuleRunValueStore, RunValueErrorReasonMap } from './automation-step-outputs'
+import {
+  buildStepOutput,
+  measureStepOutput,
+  requireBusinessKey,
+  runWithStepOutputs,
+  STEP_OUTPUT_REASON_OUTCOME,
+  stepOutputsForExecution,
+} from './automation-step-outputs'
+import type { RunValueRef } from './automation-run-values'
+import { isRunValueStoreError } from './automation-run-values'
+import {
+  sanitizeConnectionCallDescription,
+  sanitizeConnectionCallResult,
+  type ConnectionCallInputs,
+  type ConnectionCallPort,
+} from '../core/connection-call-port'
+import { buildIntegrationRunPrincipalContext, type IntegrationRunPrincipalResolution } from '../integration/automation-run-authority'
+import {
+  CALL_CONNECTION_ACTION_TYPE,
+  deriveCallConnectionPlan,
+  isAutomationStepOutputsEnabled,
+  isCallConnectionActionEnabled,
+  parsePersistedCallConnectionConfig,
+  usesStepOutputs,
+  type CallConnectionBinding,
+  type CallConnectionConfig,
+} from './automation-call-connection'
+import { anyAbortSignal } from './automation-job-lease'
+import { checkRunIntegrationJobRuleSheet } from './automation-run-integration-job-rule-sheet'
+import type { ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
+
+/** The configured read's own 5 s limit, plus 25 s for the checks and the connection around it. */
+export const CALL_CONNECTION_STEP_TIMEOUT_MS = 30_000
+
+export interface CallConnectionRunInput {
+  config: unknown
+  executionId: string
+  sheetId: string
+  ruleCreatedBy: string
+  /** The step's structural path; only a top-level step has a bare index. */
+  stepPath: string | undefined
+}
+
+export interface CallConnectionRunDeps {
+  port(): ConnectionCallPort | null | undefined
+  query: ManualRowsQueryFn
+  /** One committed transaction over the principal's live rows: its locks are gone before the port is called. */
+  readAuthority(binding: CallConnectionBinding): Promise<IntegrationRunPrincipalResolution>
+  shutdownSignal?: AbortSignal
+  /** Takes a port call that outlives its step, so that shutdown can wait for it. */
+  track(task: Promise<unknown>): void
+  timeoutMs?: number
+}
+
+class Stop extends Error {
+  constructor(readonly reason: StepOutputReason, readonly extra: Partial<Pick<StepOutput, 'errorClass' | 'capReached'>> = {}) {
+    super(reason)
+  }
+}
+
+/** The handles of what this execution's steps published. Keyed by the store, so they go when it goes. */
+const handles = new WeakMap<RuleRunValueStore, Map<string, RunValueRef>>()
+
+/**
+ * Run a rule's actions with a store for its named outputs. A rule without one, or whose stored configs no longer
+ * form a valid plan, runs without: its steps then refuse on their own, before anything is sent.
+ */
+export async function withCallConnectionOutputs<T>(
+  executionId: string,
+  steps: ReadonlyArray<{ type: string; config?: unknown }>,
+  run: () => Promise<T>,
+): Promise<T> {
+  const configs = steps.map((step) => (step.type === CALL_CONNECTION_ACTION_TYPE ? parsePersistedCallConnectionConfig(step.config) : undefined))
+  const tenants = new Set(configs.flatMap((config) => (config ? [config.binding.tenantId] : [])))
+  const [tenantId] = tenants
+  if (tenants.size !== 1 || configs.includes(null) || !configs.some((config) => config && usesStepOutputs(config))) return run()
+  let plan
+  try {
+    plan = deriveCallConnectionPlan(steps.map((step, index) => ({ type: step.type, config: configs[index] ?? step.config })))
+  } catch (error) {
+    if (!isRunValueStoreError(error)) throw error
+    return run()
+  }
+  return runWithStepOutputs({ runId: executionId, tenantId }, plan, async (store) => {
+    handles.set(store, new Map())
+    return run()
+  })
+}
+
+type PublicationErrorCode = 'RUN_VALUE_INPUT' | 'RUN_VALUE_OUTPUT_TOO_LARGE'
+const PUBLICATION_REASON: Pick<RunValueErrorReasonMap, PublicationErrorCode> = {
+  RUN_VALUE_INPUT: 'output_not_scalar',
+  RUN_VALUE_OUTPUT_TOO_LARGE: 'output_too_large',
+}
+
+function sameList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((entry, index) => entry === right[index])
+}
+
+function configIdOf(config: unknown): string {
+  const id = (config as { operation?: { configId?: unknown } } | null | undefined)?.operation?.configId
+  return typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id) ? id : 'invalid'
+}
+
+/** Never throws: every way to stop is a closed reason. */
+export async function runCallConnectionStep(input: CallConnectionRunInput, deps: CallConnectionRunDeps): Promise<StepOutput> {
+  const startedAt = Date.now()
+  const settle = (reason: StepOutputReason, extra: Partial<StepOutput> = {}): StepOutput => buildStepOutput({
+    outcome: STEP_OUTPUT_REASON_OUTCOME[reason],
+    reason,
+    operation: { kind: 'read_source_config', configId: configIdOf(input.config) },
+    counts: extra.counts ?? { rows: 0, columns: 0, bytes: 0 },
+    capReached: extra.capReached ?? false,
+    complete: reason === 'ok',
+    durationMs: Date.now() - startedAt,
+    ...(extra.errorClass !== undefined ? { errorClass: extra.errorClass } : {}),
+  })
+  try {
+    return settle('ok', { counts: await readAndPublish(input, deps) })
+  } catch (error) {
+    // Anything not refused by name below is a fault around the read; its text may hold values and is dropped.
+    return error instanceof Stop ? settle(error.reason, error.extra) : settle('source_error')
+  }
+}
+
+async function readAndPublish(input: CallConnectionRunInput, deps: CallConnectionRunDeps): Promise<StepOutput['counts']> {
+  if (!isCallConnectionActionEnabled()) throw new Stop('action_disabled')
+  const config = parsePersistedCallConnectionConfig(input.config)
+  const position = input.stepPath !== undefined && /^\d+$/.test(input.stepPath) ? Number(input.stepPath) : null
+  if (!config || position === null) throw new Stop('config_invalid')
+  if (usesStepOutputs(config) && !isAutomationStepOutputsEnabled()) throw new Stop('action_disabled')
+  if (config.binding.principalId !== input.ruleCreatedBy) throw new Stop('principal_unauthorized')
+
+  const sheet = await checkRunIntegrationJobRuleSheet(deps.query, { sheetId: input.sheetId, tenantId: config.binding.tenantId })
+  if (sheet.ok === false) throw new Stop(sheet.refusal === 'unreadable' ? 'authority_unavailable' : 'rule_sheet_unregistered')
+  const port = deps.port()
+  if (!port) throw new Stop('port_inactive')
+  const authority = await deps.readAuthority(config.binding)
+  if (authority.ok === false) throw new Stop(authority.reason)
+
+  const store = stepOutputsForExecution({ runId: input.executionId, tenantId: config.binding.tenantId })
+  const published = store && handles.get(store)
+  // A named output with nowhere to go would let the rule read and then lose the answer.
+  if (config.stepKey !== undefined && !published) throw new Stop('config_invalid')
+
+  const context = buildIntegrationRunPrincipalContext(authority.user, {})
+  const { pageIndex } = config.inputs
+  const timeout = new AbortController()
+  const timer = setTimeout(() => timeout.abort(), deps.timeoutMs ?? CALL_CONNECTION_STEP_TIMEOUT_MS)
+  const signal = anyAbortSignal([...(deps.shutdownSignal ? [deps.shutdownSignal] : []), timeout.signal])
+  const stopReason = (): StepOutputReason => (deps.shutdownSignal?.aborted ? 'shutdown' : 'timeout')
+  const throwIfStopped = () => { if (signal.aborted) throw new Stop(stopReason()) }
+  /** A port promise, given up on at the signal. Its late answer is dropped, and shutdown still waits for it. */
+  const untilStopped = async (start: () => Promise<unknown>): Promise<unknown> => {
+    throwIfStopped()
+    const task = Promise.resolve().then(start)
+    let onAbort = () => {}
+    const stopped = new Promise<never>((_resolve, reject) => {
+      onAbort = () => {
+        deps.track(task)
+        reject(new Stop(stopReason()))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      return await Promise.race([task, stopped])
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  try {
+    const described = sanitizeConnectionCallDescription(await untilStopped(() => port.describeRead({
+      context,
+      operation: { ...config.operation },
+      ...(pageIndex !== undefined ? { inputs: { pageIndex } } : {}),
+    })))
+    if (described.ok === false) throw new Stop(described.reason)
+    if (
+      described.contentKey !== config.operation.contentKey || described.workspaceId !== config.operation.workspaceId
+      || described.systemId !== config.connection.systemId || described.rowSource !== config.rowSource
+      || !sameList(described.columns, config.output.columns)
+    ) throw new Stop('operation_changed')
+
+    const inputs = resolveInputs(config, position, input.executionId, store, published)
+    const result = sanitizeConnectionCallResult(await untilStopped(() => port.callRead({
+      context,
+      operation: { ...config.operation },
+      inputs,
+      rowSource: config.rowSource,
+      signal,
+      checkpoint: async () => throwIfStopped(),
+      automation: { executionId: input.executionId, stepPath: input.stepPath as string, origin: 'schedule' },
+    })))
+    if (result.reason !== 'ok' || !result.data) {
+      throw new Stop(result.reason === 'ok' ? 'source_error' : result.reason, {
+        capReached: result.capReached,
+        ...(result.errorClass !== undefined ? { errorClass: result.errorClass } : {}),
+      })
+    }
+    const { columns, rows } = result.data
+    if (!sameList(columns, config.output.columns)) throw new Stop('source_error')
+    return publish(config, rows, store, published)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** The business key as text or number, or `input_unresolved`; nothing has been sent yet. */
+function resolveInputs(
+  config: CallConnectionConfig,
+  position: number,
+  executionId: string,
+  store: RuleRunValueStore | undefined,
+  published: ReadonlyMap<string, RunValueRef> | undefined,
+): ConnectionCallInputs {
+  const { key, pageIndex } = config.inputs
+  const page = pageIndex !== undefined ? { pageIndex } : {}
+  if (key === undefined || !key.includes('{{')) return { ...page, ...(key !== undefined ? { key } : {}) }
+  try {
+    const stepKey = /^\{\{\s*steps\.(\w+)\./.exec(key)?.[1] ?? ''
+    const value = store?.resolveScalar(published?.get(stepKey), key, position, { runId: executionId, tenantId: config.binding.tenantId })
+    return { ...page, key: requireBusinessKey(value) }
+  } catch (error) {
+    if (isRunValueStoreError(error)) throw new Stop('input_unresolved')
+    throw error
+  }
+}
+
+function publish(
+  config: CallConnectionConfig,
+  rows: ReadonlyArray<Record<string, unknown>>,
+  store: RuleRunValueStore | undefined,
+  published: Map<string, RunValueRef> | undefined,
+): StepOutput['counts'] {
+  try {
+    // Measured for an unnamed step too: the limits are on what a step reads, not on what a later one uses.
+    const bytes = measureStepOutput(rows, config.output.columns)
+    if (config.stepKey !== undefined && store && published) published.set(config.stepKey, store.publish(config.stepKey, rows))
+    return { rows: rows.length, columns: config.output.columns.length, bytes }
+  } catch (error) {
+    if (!isRunValueStoreError(error)) throw error
+    throw new Stop(PUBLICATION_REASON[error.code as PublicationErrorCode] ?? 'output_not_scalar')
+  }
+}

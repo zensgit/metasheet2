@@ -1,0 +1,270 @@
+/**
+ * iPaaS S3-a2 — running a `call_connection` step (ADR adr-ipaas-steps-s1-s4-20261116 §4.6–§4.8, §5.3, §5.6; guards
+ * G2, G7, G9, G12, G14). Synthetic: a fake port that counts every call, a fake registry row, no database.
+ */
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ConnectionCallPort } from '../../src/core/connection-call-port'
+import { runCallConnectionStep, type CallConnectionRunDeps } from '../../src/multitable/automation-call-connection-run'
+import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
+import { activeStepOutputExecutionCount } from '../../src/multitable/automation-step-outputs'
+import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
+
+const CALL_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED'
+const OUTPUTS_FLAG = 'AUTOMATION_STEP_OUTPUTS_ENABLED'
+const TENANT = 'tenant_1'
+const CREATOR = 'u_creator'
+const SHEET = 'sheet_1'
+type Config = Record<string, unknown>
+type Row = Record<string, unknown>
+
+const stamped = (extra: Config = {}): Config => ({
+  operation: { kind: 'read_source_config', configId: 'cfg_list', workspaceId: 'ws_1', contentKey: 'content-1' },
+  inputs: {},
+  rowSource: 'adapter_records',
+  connection: { systemId: 'sys_1' },
+  output: { columns: ['code', 'qty'] },
+  binding: { principalId: CREATOR, tenantId: TENANT },
+  ...extra,
+})
+const described = (extra: Row = {}): Row => ({
+  ok: true, systemId: 'sys_1', requiredKind: 'data-source:sql-readonly', workspaceId: 'ws_1', contentKey: 'content-1',
+  mode: 'list_page', rowSource: 'adapter_records', requiredNamedInputs: [], columns: ['code', 'qty'], ...extra,
+})
+const answer = (rows: Row[], extra: Row = {}): Row => ({
+  outcome: 'completed', reason: 'ok', capReached: false, complete: true, durationMs: 3, data: { columns: ['code', 'qty'], rows }, ...extra,
+})
+const refused = (reason: string, extra: Row = {}): Row => ({ reason, capReached: false, complete: false, durationMs: 1, ...extra })
+const ONE = [{ code: 'A-1', qty: 2 }]
+
+let reads: Array<Parameters<ConnectionCallPort['callRead']>[0]>
+let descriptions: number
+let describeAnswer: () => unknown
+let readAnswer: (input: Parameters<ConnectionCallPort['callRead']>[0]) => unknown
+let authority: Awaited<ReturnType<CallConnectionRunDeps['readAuthority']>>
+let registryRow: Row | null
+let registryBroken: boolean
+
+const port: ConnectionCallPort = {
+  describeRead: async () => { descriptions += 1; return describeAnswer() },
+  callRead: async (input) => { reads.push(input); return readAnswer(input) },
+}
+const query = async () => {
+  if (registryBroken) throw new Error('down')
+  return { rows: registryRow ? [registryRow] : [], rowCount: registryRow ? 1 : 0 }
+}
+const deps = (extra: Partial<CallConnectionRunDeps> = {}): CallConnectionRunDeps => ({
+  port: () => port, query: query as never, readAuthority: async () => authority, track: () => {}, ...extra,
+})
+const step = (config: Config = stamped(), extra: Partial<CallConnectionRunDeps> = {}, input: Row = {}) => runCallConnectionStep({
+  config, executionId: 'axe_1', sheetId: SHEET, ruleCreatedBy: CREATOR, stepPath: '0', ...input,
+}, deps(extra))
+
+beforeEach(() => {
+  for (const key of [CALL_FLAG, OUTPUTS_FLAG, STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]) vi.stubEnv(key, 'true')
+  reads = []
+  descriptions = 0
+  describeAnswer = () => described()
+  readAnswer = () => answer(ONE)
+  authority = { ok: true, user: { id: CREATOR, permissions: ['integration:read'], roles: [], role: 'user', tenantId: TENANT } }
+  registryRow = { sheet_id: SHEET, tenant_id: TENANT, project_no: 'P-1', status: 'active', object_id: 'obj_1' }
+  registryBroken = false
+})
+afterEach(() => { vi.unstubAllEnvs() })
+
+describe('one step', () => {
+  it('reads as the creator and reports counts only', async () => {
+    const output = await step()
+    expect(output).toEqual({
+      outcome: 'completed', reason: 'ok', operation: { kind: 'read_source_config', configId: 'cfg_list' },
+      counts: { rows: 1, columns: 2, bytes: JSON.stringify(ONE).length }, capReached: false, complete: true, durationMs: expect.any(Number),
+    })
+    expect(reads).toHaveLength(1)
+    expect(reads[0]).toMatchObject({
+      operation: stamped().operation, inputs: {}, rowSource: 'adapter_records',
+      automation: { executionId: 'axe_1', stepPath: '0', origin: 'schedule' },
+      context: { user: { id: CREATOR, tenantId: TENANT }, authenticatedTenantId: TENANT, query: {}, params: {}, body: {} },
+    })
+  })
+
+  const cases: Array<[string, string, () => { config?: Config; extra?: Partial<CallConnectionRunDeps>; input?: Row } | void]> = [
+    ['the switch is off', 'skipped(action_disabled)', () => { vi.stubEnv(CALL_FLAG, 'TRUE') }],
+    ['the step-output switch is off and the step names its output', 'skipped(action_disabled)', () => { vi.stubEnv(OUTPUTS_FLAG, ''); return { config: stamped({ stepKey: 'list' }) } }],
+    ['the stored config lost its stamp', 'not_started(config_invalid)', () => ({ config: stamped({ binding: undefined }) })],
+    ['the step sits in a branch', 'not_started(config_invalid)', () => ({ input: { stepPath: '0.branch.a.0' } })],
+    ['the step has no identity', 'not_started(config_invalid)', () => ({ input: { stepPath: undefined } })],
+    ['a named output has nowhere to go', 'not_started(config_invalid)', () => ({ config: stamped({ stepKey: 'list' }) })],
+    ['the binding names someone else than the creator', 'skipped(principal_unauthorized)', () => ({ input: { ruleCreatedBy: 'u_other' } })],
+    ['the sheet is no longer registered', 'skipped(rule_sheet_unregistered)', () => { registryRow = null }],
+    ['the sheet belongs to another tenant', 'skipped(rule_sheet_unregistered)', () => { registryRow = { ...registryRow, tenant_id: 'tenant_2' } }],
+    ['the registry cannot be read', 'not_started(authority_unavailable)', () => { registryBroken = true }],
+    ['no port is registered', 'not_started(port_inactive)', () => ({ extra: { port: () => undefined } })],
+    ['the creator lost the right', 'skipped(principal_unauthorized)', () => { authority = { ok: false, reason: 'principal_unauthorized' } }],
+    ['the rights cannot be read', 'not_started(authority_unavailable)', () => { authority = { ok: false, reason: 'authority_unavailable' } }],
+    ['the read was retired', 'skipped(operation_not_approved)', () => { describeAnswer = () => ({ ok: false, reason: 'operation_not_approved' }) }],
+    ['its content changed', 'skipped(operation_changed)', () => { describeAnswer = () => described({ contentKey: 'content-2' }) }],
+    ['its columns changed', 'skipped(operation_changed)', () => { describeAnswer = () => described({ columns: ['code'] }) }],
+    ['its connection changed', 'skipped(operation_changed)', () => { describeAnswer = () => described({ systemId: 'sys_2' }) }],
+    ['its workspace changed', 'skipped(operation_changed)', () => { describeAnswer = () => described({ workspaceId: null }) }],
+    ['its row source changed', 'skipped(operation_changed)', () => { describeAnswer = () => described({ rowSource: 'raw_containers' }) }],
+    ['a reference has no store', 'not_started(input_unresolved)', () => ({ config: stamped({ inputs: { key: '{{steps.a.output.count}}' } }) })],
+  ]
+  it.each(cases)('sends nothing when %s: %s', async (_name, expected, arrange) => {
+    const { config, extra, input } = arrange() ?? {}
+    const { outcome, reason, counts } = await step(config, extra, input)
+    expect(`${outcome}(${reason})`).toBe(expected)
+    expect(counts).toEqual({ rows: 0, columns: 0, bytes: 0 })
+    expect(reads).toHaveLength(0)
+  })
+
+  it.each([
+    ['the row limit was reached', 'row_cap_reached', () => answer(ONE, { capReached: true })],
+    ['the source has more', 'source_incomplete', () => answer(ONE, { complete: false })],
+    ['the source failed', 'source_error', () => refused('source_error', { errorClass: 'READ_SOURCE_PROBE_FAILED' })],
+    ['the answer is malformed', 'source_error', () => 'rows'],
+    ['the port throws', 'source_error', () => { throw new Error('SECRET-7') }],
+    ['other columns come back', 'source_error', () => answer([], { data: { columns: ['code'], rows: [{ code: 'A' }] } })],
+    ['a cell is not a scalar', 'output_not_scalar', () => answer([{ code: { a: 1 }, qty: 1 }])],
+    ['more than 100 rows come back', 'output_too_large', () => answer(Array.from({ length: 101 }, () => ONE[0]))],
+    ['more than 1 MiB comes back', 'output_too_large', () => answer([{ code: 'x'.repeat(1024 * 1024), qty: 1 }])],
+  ])('fails after sending when %s: %s', async (_name, reason, produce) => {
+    readAnswer = produce
+    const output = await step()
+    expect(output).toMatchObject({ outcome: 'failed', reason, complete: false, counts: { rows: 0 } })
+    expect(JSON.stringify(output)).not.toContain('SECRET')
+    expect(reads).toHaveLength(1)
+  })
+
+  it('gives up at its time limit, hands the running call over, and drops the late answer', async () => {
+    let release = (_value: unknown) => {}
+    readAnswer = () => new Promise((resolve) => { release = resolve })
+    const tracked: Array<Promise<unknown>> = []
+    const output = await step(undefined, { timeoutMs: 20, track: (task) => { tracked.push(task) } })
+    expect(output).toMatchObject({ outcome: 'failed', reason: 'timeout' })
+    expect(tracked).toHaveLength(1)
+    expect(reads[0].signal.aborted).toBe(true)
+    await expect(reads[0].checkpoint()).rejects.toThrow()
+    release(answer(ONE))
+    await tracked[0]
+  })
+
+  it('a shutdown stops it before and during the read', async () => {
+    const stopped = new AbortController()
+    readAnswer = () => { stopped.abort(); return new Promise(() => {}) }
+    expect(await step(undefined, { shutdownSignal: stopped.signal })).toMatchObject({ reason: 'shutdown' })
+    expect(reads).toHaveLength(1)
+    descriptions = 0
+    expect(await step(undefined, { shutdownSignal: stopped.signal })).toMatchObject({ reason: 'shutdown' })
+    expect([descriptions, reads.length]).toEqual([0, 1])
+  })
+})
+
+describe('a rule', () => {
+  const action = (config: Config) => ({ type: 'call_connection', config })
+  const click = { type: 'record_click', config: {} }
+  const list = (extra: Config = {}) => action(stamped({ stepKey: 'list', ...extra }))
+  const lookup = (key: string, extra: Config = {}) => action(stamped({ inputs: { key }, ...extra }))
+  const executor = (extra: Partial<AutomationDeps> = {}) => new AutomationExecutor({
+    eventBus: { emit: () => {}, publish: async () => {} } as never,
+    queryFn: query as never,
+    transaction: (async (work: (client: { query: typeof query }) => unknown) => work({ query })) as never,
+    connectionCallPort: () => port,
+    resolveIntegrationRunPrincipal: async () => authority,
+    ...extra,
+  } as AutomationDeps)
+  const fire = async (actions: unknown[], mode: 'live' | 'simulate' = 'live', extra: Partial<AutomationDeps> = {}) => {
+    const rule = { id: 'atr_1', sheetId: SHEET, createdBy: CREATOR, name: 'r', enabled: true, trigger: { type: 'schedule.cron', config: {} }, actions } as unknown as AutomationRule
+    const execution = await executor(extra).execute(rule, { _triggeredBy: 'schedule' }, undefined, undefined, mode)
+    return { execution, steps: execution.steps.map(({ status, error }) => (error ? `${status} ${error}` : status)) }
+  }
+
+  it('hands one step\'s value to the next, keeps it out of the record, and forgets it afterwards', async () => {
+    readAnswer = () => answer([{ code: 'SENTINEL-1', qty: 7 }])
+    const { execution, steps } = await fire([list(), lookup('{{steps.list.output.first.code}}'), lookup('{{steps.list.output.count}}'), click])
+    expect(steps).toEqual(['success', 'success', 'success', 'success'])
+    expect(reads.map(({ inputs }) => inputs.key)).toEqual([undefined, 'SENTINEL-1', 1])
+    expect(reads.map(({ automation }) => automation.stepPath)).toEqual(['0', '1', '2'])
+    expect(JSON.stringify(execution)).not.toContain('SENTINEL')
+    expect(activeStepOutputExecutionCount()).toBe(0)
+  })
+
+  it.each([
+    ['no row', '{{steps.list.output.first.code}}', []],
+    ['two rows', '{{steps.list.output.first.code}}', [...ONE, ...ONE]],
+    ['an empty cell', '{{steps.list.output.first.code}}', [{ code: null, qty: 1 }]],
+    ['a blank cell', '{{steps.list.output.first.code}}', [{ code: ' ', qty: 1 }]],
+  ])('does not look up with %s', async (_name, key, rows) => {
+    readAnswer = () => answer(rows as Row[])
+    expect((await fire([list(), lookup(key), click])).steps).toEqual(['success', 'failed not_started(input_unresolved)', 'skipped'])
+    expect(reads).toHaveLength(1)
+  })
+
+  it.each([
+    ['a later step', [lookup('{{steps.list.output.first.code}}'), list()], 'not_started(input_unresolved)'],
+    ['a step that does not exist', [lookup('{{steps.gone.output.count}}'), list()], 'not_started(input_unresolved)'],
+    ['itself', [list({ inputs: { key: '{{steps.list.output.count}}' } })], 'not_started(config_invalid)'],
+    ['a column it does not have', [lookup('{{steps.list.output.first.price}}'), list()], 'not_started(input_unresolved)'],
+  ])('a stored rule that skipped the save gate cannot use %s', async (_name, actions, error) => {
+    expect((await fire(actions)).steps[0]).toBe(`failed ${error}`)
+    expect(reads).toHaveLength(0)
+  })
+
+  it('an incomplete read publishes nothing and stops the rule', async () => {
+    readAnswer = () => answer(ONE, { capReached: true })
+    expect((await fire([list(), lookup('{{steps.list.output.count}}'), click])).steps).toEqual(['failed failed(row_cap_reached)', 'skipped', 'skipped'])
+    expect(reads).toHaveLength(1)
+  })
+
+  it('every refusal stops what follows, switch off included', async () => {
+    vi.stubEnv(CALL_FLAG, 'false')
+    expect((await fire([action(stamped()), click])).steps).toEqual(['failed skipped(action_disabled)', 'skipped'])
+    expect([descriptions, reads.length]).toEqual([0, 0])
+  })
+
+  it('without a transaction or a port nothing is asked', async () => {
+    expect((await fire([action(stamped())], 'live', { transaction: undefined })).steps).toEqual(['failed not_started(authority_unavailable)'])
+    expect((await fire([action(stamped())], 'live', { connectionCallPort: undefined })).steps).toEqual(['failed not_started(port_inactive)'])
+    expect(descriptions).toBe(0)
+  })
+
+  it('a simulation names the operation and the open references and never reaches the port', async () => {
+    const { execution } = await fire([list(), lookup('{{steps.list.output.count}}')], 'simulate')
+    expect(execution.steps[1]).toMatchObject({
+      status: 'success', simulated: true,
+      output: {
+        dryRun: true, dispatched: false,
+        plan: { operation: { kind: 'read_source_config', configId: 'cfg_list' }, inputs: ['key'], unresolvedReferences: ['{{steps.list.output.count}}'] },
+      },
+    })
+    expect([descriptions, reads.length]).toEqual([0, 0])
+  })
+
+  it('two executions at once do not see each other\'s values', async () => {
+    let turn = 0
+    readAnswer = ({ inputs }) => (inputs.key === undefined ? answer([{ code: `run-${turn += 1}`, qty: 1 }]) : answer(ONE))
+    const rule = [list(), lookup('{{steps.list.output.first.code}}')]
+    await Promise.all([fire(rule), fire(rule)])
+    const byRun = new Map<string, unknown[]>()
+    for (const { automation, inputs } of reads) byRun.set(automation.executionId, [...(byRun.get(automation.executionId) ?? []), inputs.key])
+    expect([...byRun.values()].map((keys) => keys[1]).sort()).toEqual(['run-1', 'run-2'])
+  })
+})
+
+describe('the only way out', () => {
+  const src = path.join(__dirname, '..', '..', 'src')
+  const files = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.ts'))
+  const OUTBOUND = /\bfetch\s*\(|\baxios\b|from '(node:)?(https?|net|tls|undici)'|\brequire\(/
+
+  it('core calls the port\'s read in one place', () => {
+    const callers = files.flatMap((file) => [...readFileSync(path.join(src, file), 'utf8').matchAll(/\.callRead\(/g)].map(() => file))
+    expect(callers).toEqual([path.join('multitable', 'automation-call-connection-run.ts')])
+  })
+
+  it('the action\'s modules send nothing themselves', () => {
+    for (const name of ['automation-call-connection.ts', 'automation-call-connection-save.ts', 'automation-call-connection-run.ts']) {
+      expect(readFileSync(path.join(src, 'multitable', name), 'utf8'), name).not.toMatch(OUTBOUND)
+    }
+    expect("await fetch('x')").toMatch(OUTBOUND)
+  })
+})

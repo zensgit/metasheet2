@@ -29,6 +29,8 @@ import {
   startJobLeaseHeartbeat,
   type JobLeaseHeartbeatOptions,
 } from './automation-job-lease'
+import { runCallConnectionStep, withCallConnectionOutputs } from './automation-call-connection-run'
+import type { ConnectionCallPort } from '../core/connection-call-port'
 import {
   isIntegrationAutomationRunActionEnabled,
   jobLeaseHolderId,
@@ -1588,6 +1590,26 @@ function simulatedStep(action: AutomationAction, context: ExecutionContext): Aut
   if (classAPlan) return classAPlan
   const genericClassBPlan = simulatedGenericClassBPlan(action, context)
   if (genericClassBPlan) return genericClassBPlan
+  if (action.type === 'call_connection') {
+    // The references the run would resolve are named, never given a sample value.
+    const { operation, inputs } = action.config as { operation?: { kind?: unknown; configId?: unknown }; inputs?: Record<string, unknown> }
+    const references = Object.values(inputs ?? {}).filter((value) => typeof value === 'string' && value.includes('{{'))
+    return {
+      actionType: action.type,
+      status: 'success',
+      simulated: true,
+      output: {
+        dryRun: true,
+        dispatched: false,
+        plan: {
+          operation: { kind: operation?.kind, configId: operation?.configId },
+          inputs: Object.keys(inputs ?? {}),
+          unresolvedReferences: references,
+        },
+      },
+      durationMs: 0,
+    }
+  }
   const startApprovalPlan = simulatedStartApprovalPlan(action, context)
   if (startApprovalPlan) return startApprovalPlan
   const writeApprovalFormValuesPlan = simulatedWriteApprovalFormValuesPlan(action, context)
@@ -1779,6 +1801,8 @@ export interface AutomationDeps {
    * the run_integration_job step fails closed as `port_inactive`.
    */
   integrationRunPort?: () => IntegrationRunPort | null
+  /** iPaaS S3-a2 — the plugin-registered ConnectionCallPort, late-bound the same way; absent ⇒ `port_inactive`. */
+  connectionCallPort?: () => ConnectionCallPort | undefined
   /** R-69 1b-ii — aborted by AutomationService.stopProducerAdmissions() BEFORE the scheduler is destroyed (I-4). */
   shutdownSignal?: AbortSignal
   /**
@@ -2143,7 +2167,10 @@ export class AutomationExecutor {
 
     // Execute actions in sequence
     try {
-      const { suspended } = await this.executeActions(rule.actions, context, execution.steps, jobLifecycle)
+      const runActions = () => this.executeActions(rule.actions, context, execution.steps, jobLifecycle)
+      const { suspended } = dispatchMode === 'simulate'
+        ? await runActions()
+        : await withCallConnectionOutputs(executionId, rule.actions, runActions)
       if (suspended) {
         // A6-2 (D2): paused waiting on an external callback. Leave status 'running' (the suspended
         // state lives out-of-band in the C1 job + suspension table) and do NOT stamp finishedAt —
@@ -3074,12 +3101,8 @@ export class AutomationExecutor {
           result = await this.executeRunIntegrationJob(action.config, context, identity)
           break
         case 'call_connection':
-          // iPaaS S3-a1: a rule can be saved; running it arrives with S3-a2. Until then the step fails, which stops
-          // the rule, and no port is asked for.
-          result = {
-            actionType: 'call_connection', status: 'failed', error: 'not_started(port_inactive)',
-            output: { outcome: 'not_started', reason: 'port_inactive' },
-          }
+          // iPaaS S3-a2 (default OFF): every outcome but `completed` fails the step, which stops the rule.
+          result = await this.executeCallConnection(action.config, context, identity)
           break
         default:
           result = {
@@ -4267,8 +4290,38 @@ export class AutomationExecutor {
     } catch (error) {
       // Values-free: the error's code or name only (never its message, never the binding), so the reason a
       // trigger stopped at not_started(authority_unavailable) is readable in the log without the ledger.
-      logger.warn('run_integration_job live-authority read failed; unit not_started(authority_unavailable)', { errorClass: integrationRunErrorClass(error) })
+      logger.warn('Automation live-authority read failed; not_started(authority_unavailable)', { errorClass: integrationRunErrorClass(error) })
       return { ok: false, reason: 'authority_unavailable' }
+    }
+  }
+
+  private async executeCallConnection(
+    config: Record<string, unknown>,
+    context: ExecutionContext,
+    identity: ClassAActionIdentity | undefined,
+  ): Promise<AutomationStepResult> {
+    const { transaction } = this.deps
+    const output = await runCallConnectionStep({
+      config,
+      executionId: context.executionId,
+      sheetId: context.sheetId,
+      ruleCreatedBy: context.ruleCreatedBy,
+      stepPath: identity?.structuralPath,
+    }, {
+      port: () => this.deps.connectionCallPort?.(),
+      query: this.deps.queryFn,
+      readAuthority: async (binding) => (transaction
+        ? this.resolveIntegrationRunPrincipal(binding, transaction)
+        : { ok: false, reason: 'authority_unavailable' }),
+      ...(this.deps.shutdownSignal ? { shutdownSignal: this.deps.shutdownSignal } : {}),
+      track: (task) => this.trackIntegrationJob(task),
+    })
+    const { outcome, reason } = output
+    return {
+      actionType: 'call_connection',
+      status: outcome === 'completed' ? 'success' : 'failed',
+      output: { ...output },
+      ...(outcome === 'completed' ? {} : { error: `${outcome}(${reason})` }),
     }
   }
 
