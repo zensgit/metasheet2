@@ -1314,6 +1314,9 @@ describe('项目备料页 — the operator project board', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(reads).toEqual([])
     toggle.click()
+    // Let Vue start the lazy editor import before waiting for its mocked data.
+    await nextTick()
+    await vi.dynamicImportSettled()
     await vi.waitFor(() => expect(card.textContent).toContain('订单方案 v2'))
     expect(reads).toEqual(['list', 'rules'])
     expect(card.querySelector('[data-testid="stock-prep-project-material-change-rules-set"]')).toBeNull()
@@ -1376,6 +1379,8 @@ describe('项目备料页 — the operator project board', () => {
     app.mount(container!)
     await flush()
     container!.querySelector<HTMLButtonElement>(rulesToggle)!.click()
+    await nextTick()
+    await vi.dynamicImportSettled()
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
     scope.value = { ...SCOPE, workspaceId: 'another-workspace' }
     await nextTick()
