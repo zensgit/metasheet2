@@ -415,7 +415,7 @@
               <span class="meta-rule-editor__action-num">{{ idx + 1 }}.</span>
               <el-select v-model="action.type" class="meta-rule-editor__select" @change="onDraftActionTypeChange(action)">
                 <el-option
-                  v-for="type in selectableActionTypes(action.type)"
+                  v-for="type in selectableActionTypes(action.type, draft.actions.length, idx)"
                   :key="type"
                   :value="type"
                   :data-value="type"
@@ -1547,9 +1547,24 @@
               :config="action.config"
               :read-only="!callConnectionEnabled"
               :step-outputs-on="stepOutputsEnabled"
-              :earlier-steps="callConnectionEarlierSteps(idx)"
+              :earlier-steps="producerStepsBefore(idx)"
               :is-zh="isZh"
-              @rename-step="onCallConnectionRename(idx, $event)"
+              :fields="fields"
+              :row-input-on="callConnectionEnabled && stepOutputsEnabled"
+              :is-first-read="idx === firstCallConnectionIndex"
+              @rename-step="onProducerRename(idx, $event)"
+              @rename-row-column="onRowColumnRename"
+            />
+
+            <MetaAutomationTransformRecordsConfig
+              v-if="action.type === 'transform_records'"
+              :config="action.config"
+              :read-only="!(callConnectionEnabled && stepOutputsEnabled)"
+              :is-zh="isZh"
+              :earlier-steps="producerStepsBefore(idx)"
+              :row-columns="pickedRowColumnsForReshape()"
+              :disabled-because="!callConnectionEnabled ? 'call' : !stepOutputsEnabled ? 'steps' : ''"
+              @rename-step="onProducerRename(idx, $event)"
             />
 
             <!-- lock_record config -->
@@ -2014,6 +2029,8 @@ import {
   automationActionTypeLabel,
   callConnectionBlockText,
   callConnectionSummaryText,
+  transformBlockText,
+  transformRecordsSummaryText,
   automationConditionOperatorLabel,
   automationCronPresetLabel,
   automationCronTimezoneHint,
@@ -2091,9 +2108,11 @@ import {
 import { automationTargetSheetOptions, type AutomationTargetSheetOption } from '../utils/automation-target-sheet-options'
 import { fieldTypeLabel } from '../utils/meta-core-labels'
 import MetaAutomationCallConnectionConfig from './MetaAutomationCallConnectionConfig.vue'
+import MetaAutomationTransformRecordsConfig from './MetaAutomationTransformRecordsConfig.vue'
 import {
   CALL_CONNECTION_ACTION_TYPE,
   CALL_CONNECTION_SUSPENDING_TYPES,
+  PICKED_ROW_FIELD_TYPES,
   buildCallConnectionConfig,
   callConnectionDraftFromConfig,
   callConnectionKeyUseMessage,
@@ -2105,10 +2124,30 @@ import {
   defaultCallConnectionDraft,
   isCallConnectionSelectable,
   isCallConnectionStepKey,
+  isUsableColumnName,
+  rewriteCallConnectionRowColumn,
   rewriteCallConnectionStepKey,
+  rowReferenceColumn,
   usesStepOutput,
+  usesStepOutputs,
   type CallConnectionDraft,
+  type CallConnectionDraftStep,
+  type CallConnectionRowColumn,
 } from '../callConnectionAuthoring'
+import {
+  TRANSFORM_RECORDS_ACTION_TYPE,
+  buildTransformRecordsConfig,
+  checkTransformColumns,
+  checkTransformRecordsConfig,
+  defaultTransformRecordsDraft,
+  isTransformRecordsSelectable,
+  isTransformStepKey,
+  transformDraftColumns,
+  transformRecordsDraftFromConfig,
+  transformWithRowError,
+  rewriteTransformRowColumn,
+  type TransformRecordsDraft,
+} from '../transformRecordsAuthoring'
 import {
   RUN_INTEGRATION_JOB_ACTION_TYPE,
   RUN_INTEGRATION_JOB_AUTHORABLE_APPLY_MODE,
@@ -2691,7 +2730,9 @@ function isUnsupportedSelectableActionType(type: AutomationActionType): boolean 
 function selectableActionTypes(
   currentType: AutomationActionType,
   actionCount: number = draft.value.actions.length,
+  actionIndex?: number,
 ): AutomationActionType[] {
+  const index = actionIndex ?? actionCount - 1
   const types: AutomationActionType[] = [...SUPPORTED_SELECTABLE_ACTION_TYPES]
   // FWB: newly selectable only when flag ON + approval.completed; a loaded FWB action always remains
   // in the option list so it is never silently dropped from the UI.
@@ -2718,6 +2759,16 @@ function selectableActionTypes(
     siblingTypes: callConnectionSiblingTypes(currentType),
   })) {
     if (!types.includes(CALL_CONNECTION_ACTION_TYPE)) types.push(CALL_CONNECTION_ACTION_TYPE)
+  }
+  // iPaaS S4-c: a new reshape step needs both switches and an earlier named read or reshape step.
+  // A row that already is one stays listed, so a loaded rule is never quietly dropped.
+  if (isTransformRecordsSelectable({
+    callOn: callConnectionEnabled.value,
+    stepOutputsOn: stepOutputsEnabled.value,
+    currentType,
+    earlierNamed: hasNamedProducerBefore(index),
+  })) {
+    if (!types.includes(TRANSFORM_RECORDS_ACTION_TYPE)) types.push(TRANSFORM_RECORDS_ACTION_TYPE)
   }
   if (draftCarriesCallConnection.value) {
     return types.filter((type) => type === currentType || !CALL_CONNECTION_SUSPENDING_TYPES.includes(type))
@@ -3644,6 +3695,9 @@ function draftConfigFromAction(type: AutomationActionType, config: Record<string
     // Client draft keys only. Server-stamped fields stay on originalConfig and are not sent back.
     return { ...callConnectionDraftFromConfig(config) }
   }
+  if (type === TRANSFORM_RECORDS_ACTION_TYPE) {
+    return { ...transformRecordsDraftFromConfig(config) }
+  }
   return { ...config }
 }
 
@@ -4426,6 +4480,10 @@ const actionSummaries = computed<string[]>(() =>
       const label = typeof action.config.ccObjectLabel === 'string' ? action.config.ccObjectLabel : ''
       return callConnectionSummaryText(label, isZh.value)
     }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+      const count = Array.isArray(action.config.trMappings) ? action.config.trMappings.length : 0
+      return transformRecordsSummaryText(count, isZh.value)
+    }
     return summarizeAutomationAction(buildActionSummarySnapshot(action), isZh.value)
   }),
 )
@@ -4505,6 +4563,7 @@ const FLOW_LIBRARY_CATALOG: readonly AutomationActionType[] = [
   FWB_ACTION_TYPE,
   RUN_INTEGRATION_JOB_ACTION_TYPE,
   CALL_CONNECTION_ACTION_TYPE,
+  TRANSFORM_RECORDS_ACTION_TYPE,
 ]
 
 function flowLibraryLockReasonFor(type: AutomationActionType): string {
@@ -4520,6 +4579,11 @@ function flowLibraryLockReasonFor(type: AutomationActionType): string {
       switchOn: callConnectionEnabled.value,
       triggerType: draft.value.triggerType,
       blockedBySuspending: draft.value.actions.some((action) => CALL_CONNECTION_SUSPENDING_TYPES.includes(action.type)),
+    },
+    transformRecords: {
+      callOn: callConnectionEnabled.value,
+      stepOutputsOn: stepOutputsEnabled.value,
+      hasEarlierNamed: hasNamedProducerBefore(draft.value.actions.length),
     },
   }, isZh.value)
 }
@@ -4708,27 +4772,64 @@ function callConnectionSiblingTypes(currentType: string): string[] {
   return types.filter((_, index) => index !== idx)
 }
 
-function callConnectionEarlierSteps(index: number): Array<{ stepKey: string; columns: string[] }> {
+function producerStepsBefore(index: number): Array<{ stepKey: string; columns: string[] }> {
   const steps: Array<{ stepKey: string; columns: string[] }> = []
   for (let i = 0; i < index; i += 1) {
     const action = draft.value.actions[i]
-    if (action.type !== CALL_CONNECTION_ACTION_TYPE) continue
-    const stepKey = action.config.ccStepKey
-    if (typeof stepKey !== 'string' || !isCallConnectionStepKey(stepKey)) continue
-    const columns = Array.isArray(action.config.ccColumns)
-      ? action.config.ccColumns.filter((column): column is string => typeof column === 'string')
-      : []
-    steps.push({ stepKey, columns })
+    if (action.type === CALL_CONNECTION_ACTION_TYPE) {
+      const stepKey = action.config.ccStepKey
+      if (typeof stepKey !== 'string' || !isCallConnectionStepKey(stepKey)) continue
+      const columns = Array.isArray(action.config.ccColumns)
+        ? action.config.ccColumns.filter((column): column is string => typeof column === 'string')
+        : []
+      steps.push({ stepKey, columns })
+      continue
+    }
+    if (action.type !== TRANSFORM_RECORDS_ACTION_TYPE) continue
+    const stepKey = action.config.trStepKey
+    if (typeof stepKey !== 'string' || !isTransformStepKey(stepKey)) continue
+    steps.push({ stepKey, columns: transformDraftColumns(action.config as { trMappings?: Array<{ targetField?: string }> }) })
   }
   return steps
 }
 
-function onCallConnectionRename(index: number, payload: { from: string; to: string }): void {
+function hasNamedProducerBefore(index: number): boolean {
+  return producerStepsBefore(index).length > 0
+}
+
+const firstCallConnectionIndex = computed(() => draft.value.actions.findIndex((action) => action.type === CALL_CONNECTION_ACTION_TYPE))
+
+function pickedRowColumnsForReshape(): Array<{ name: string; type: string }> {
+  const first = draft.value.actions.find((action) => action.type === CALL_CONNECTION_ACTION_TYPE)
+  const columns = Array.isArray(first?.config.ccRowColumns) ? first.config.ccRowColumns as CallConnectionRowColumn[] : []
+  return columns
+    .filter((column) => isUsableColumnName(column.name))
+    .map((column) => ({
+      name: column.name,
+      type: props.fields.find((field) => field.id === column.fieldId)?.type ?? '',
+    }))
+}
+
+function onProducerRename(index: number, payload: { from: string; to: string }): void {
   draft.value.actions.forEach((action, actionIndex) => {
-    if (actionIndex === index || action.type !== CALL_CONNECTION_ACTION_TYPE) return
-    const key = action.config.ccKey
-    if (typeof key !== 'string') return
-    action.config.ccKey = rewriteCallConnectionStepKey(key, payload.from, payload.to)
+    if (actionIndex <= index) return
+    if (action.type === CALL_CONNECTION_ACTION_TYPE && typeof action.config.ccKey === 'string') {
+      action.config.ccKey = rewriteCallConnectionStepKey(action.config.ccKey, payload.from, payload.to)
+    }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE && action.config.trFromStep === payload.from) {
+      action.config.trFromStep = payload.to
+    }
+  })
+}
+
+function onRowColumnRename(payload: { from: string; to: string }): void {
+  draft.value.actions.forEach((action) => {
+    if (action.type === CALL_CONNECTION_ACTION_TYPE && typeof action.config.ccKey === 'string') {
+      action.config.ccKey = rewriteCallConnectionRowColumn(action.config.ccKey, payload.from, payload.to)
+    }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+      rewriteTransformRowColumn(action.config as unknown as TransformRecordsDraft, payload.from, payload.to)
+    }
   })
 }
 
@@ -4760,6 +4861,72 @@ function callConnectionDraftOf(action: DraftAction): CallConnectionDraft {
   return action.config as unknown as CallConnectionDraft
 }
 
+function referenceStepsOf(actions: DraftAction[]): CallConnectionDraftStep[] {
+  return actions.map((action) => {
+    if (action.type === CALL_CONNECTION_ACTION_TYPE) {
+      const row = callConnectionDraftOf(action)
+      return {
+        type: action.type,
+        ...(row.ccStepKey !== '' ? { stepKey: row.ccStepKey } : {}),
+        ...(row.ccKey !== '' ? { key: row.ccKey } : {}),
+        columns: row.ccColumnsKnown ? row.ccColumns : null,
+      }
+    }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+      const stepKey = typeof action.config.trStepKey === 'string' ? action.config.trStepKey : ''
+      const fromStep = typeof action.config.trFromStep === 'string' ? action.config.trFromStep : ''
+      return {
+        type: action.type,
+        ...(stepKey !== '' ? { stepKey } : {}),
+        ...(fromStep !== '' ? { fromStep } : {}),
+        columns: transformDraftColumns(action.config as { trMappings?: Array<{ targetField?: string }> }),
+      }
+    }
+    const stepKey = action.config.stepKey
+    return {
+      type: action.type,
+      ...(typeof stepKey === 'string' && stepKey !== '' ? { stepKey } : {}),
+      columns: null,
+    }
+  })
+}
+
+function pushReferenceIssue(reasons: SaveBlockReason[], issue: ReturnType<typeof checkCallConnectionDraftReferences>): void {
+  if (!issue) return
+  const fromStep = issue.via === 'fromStep'
+  reasons.push({
+    key: fromStep ? `reshape:ref:${issue.code}:${issue.index}` : `callConnection:${issue.code}:${issue.index}`,
+    message: fromStep
+      ? transformBlockText(issue.code, issue.index, isZh.value, issue.name)
+      : callConnectionBlockText(issue.code, issue.index, isZh.value, issue.name),
+    anchor: `[data-action-index="${issue.index}"] [data-action-config="${fromStep ? 'transform_records' : 'call_connection'}"]`,
+  })
+}
+
+function reshapeSourceColumns(index: number, stepKey: string): { columns: readonly string[] } | 'unknown' | null {
+  for (let i = 0; i < index; i += 1) {
+    const action = draft.value.actions[i]
+    if (action.type === CALL_CONNECTION_ACTION_TYPE && action.config.ccStepKey === stepKey && isCallConnectionStepKey(stepKey)) {
+      if (action.config.ccColumnsKnown !== true) return 'unknown'
+      const columns = Array.isArray(action.config.ccColumns)
+        ? action.config.ccColumns.filter((column): column is string => typeof column === 'string')
+        : []
+      return { columns }
+    }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE && action.config.trStepKey === stepKey && isTransformStepKey(stepKey)) {
+      return { columns: transformDraftColumns(action.config as { trMappings?: Array<{ targetField?: string }> }) }
+    }
+  }
+  return null
+}
+
+function repeatedTargetName(config: Record<string, unknown>): string | undefined {
+  const mapping = isPlainRecord(config.mapping) ? config.mapping : null
+  const rows = mapping && Array.isArray(mapping.fieldMappings) ? mapping.fieldMappings as Array<{ targetField?: unknown }> : []
+  const names = rows.map((row) => (typeof row?.targetField === 'string' ? row.targetField : ''))
+  return names.find((name, nameIndex) => name !== '' && names.indexOf(name) !== nameIndex)
+}
+
 const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
   const actions = draft.value.actions
   const indexes = actions
@@ -4776,12 +4943,15 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
         anchor: idx >= 0 ? `[data-action-index="${idx}"]` : undefined,
       })
     }
+    if (actions.some((action) => action.type === TRANSFORM_RECORDS_ACTION_TYPE)) {
+      pushReferenceIssue(reasons, checkCallConnectionDraftReferences(referenceStepsOf(actions)))
+    }
     return reasons
   }
-  const push = (key: string, code: string, index: number | null) => {
+  const push = (key: string, code: string, index: number | null, detail?: string) => {
     reasons.push({
       key,
-      message: callConnectionBlockText(code, index, isZh.value),
+      message: callConnectionBlockText(code, index, isZh.value, detail),
       anchor: index === null ? anchorFor(indexes[0]) : anchorFor(index),
     })
   }
@@ -4797,7 +4967,7 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
     })),
   }
   const placement = checkCallConnectionPlacement(shape)
-  if (placement) push(`callConnection:placement:${placement.code}`, placement.code, indexes[0])
+  if (placement && placement.code !== 'transform_first') push(`callConnection:placement:${placement.code}`, placement.code, indexes[0])
   const built = indexes.map((idx) => ({ idx, config: buildCallConnectionConfig(actions[idx].config) }))
   let anyStepOutputs = false
   for (const entry of built) {
@@ -4811,12 +4981,40 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
             ? 'key_reference'
             : parsed.code === 'key_plain'
               ? 'key_plain'
-              : 'invalid'
+              : parsed.code === 'row_input'
+                ? 'row_input'
+                : 'invalid'
       push(`callConnection:${code}:${entry.idx}`, code, entry.idx)
       continue
     }
-    if (parsed.request.stepKey !== undefined || (parsed.request.inputs.key?.includes('{{') ?? false)) anyStepOutputs = true
+    if (usesStepOutputs(parsed.request)) anyStepOutputs = true
     const draftRow = callConnectionDraftOf(actions[entry.idx])
+    const rowColumns = Array.isArray(draftRow.ccRowColumns) ? draftRow.ccRowColumns : []
+    if (entry.idx === indexes[0]) {
+      const names = rowColumns.map((column) => column.name)
+      if (names.some((name, nameIndex) => name !== '' && names.indexOf(name) !== nameIndex)) {
+        push(`callConnection:row_duplicate:${entry.idx}`, 'row_duplicate', entry.idx)
+      }
+      const wrong = rowColumns.find((column) => {
+        if (!isUsableColumnName(column.name)) return false
+        const field = props.fields.find((item) => item.id === column.fieldId)
+        return !field || !PICKED_ROW_FIELD_TYPES.has(field.type)
+      })
+      if (wrong) push(`callConnection:row_field:${entry.idx}`, 'row_field', entry.idx, wrong.name)
+    } else if (rowColumns.length > 0 || isPlainRecord(draftRow.ccRowInput)) {
+      push(`callConnection:row_late:${entry.idx}`, 'row_late', entry.idx)
+    }
+    const keyColumn = typeof parsed.request.inputs.key === 'string' ? rowReferenceColumn(parsed.request.inputs.key) : null
+    if (keyColumn !== null) {
+      const firstColumns = Array.isArray(callConnectionDraftOf(actions[indexes[0]]).ccRowColumns)
+        ? callConnectionDraftOf(actions[indexes[0]]).ccRowColumns ?? []
+        : []
+      const declared = firstColumns.find((column) => column.name === keyColumn)
+      if (!declared) push(`callConnection:row_undeclared:${entry.idx}`, 'row_undeclared', entry.idx)
+      else if (props.fields.find((field) => field.id === declared.fieldId)?.type === 'boolean') {
+        push(`callConnection:row_checkbox:${entry.idx}`, 'row_checkbox', entry.idx)
+      }
+    }
     if (draftRow.ccNeedsKey !== null) {
       const keyUse = callConnectionKeyUseMessage(
         `actions[${entry.idx}].config`,
@@ -4830,22 +5028,10 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
     }
   }
   if (!stepOutputsEnabled.value && anyStepOutputs) push('callConnection:stepOutputs', 'step_outputs', null)
-  const referenceIssue = checkCallConnectionDraftReferences(actions.map((action) => {
-    if (action.type !== CALL_CONNECTION_ACTION_TYPE) {
-      const stepKey = action.config.stepKey
-      return { type: action.type, ...(typeof stepKey === 'string' && stepKey !== '' ? { stepKey } : {}), columns: null }
-    }
-    const row = callConnectionDraftOf(action)
-    return {
-      type: action.type,
-      ...(row.ccStepKey !== '' ? { stepKey: row.ccStepKey } : {}),
-      ...(row.ccKey !== '' ? { key: row.ccKey } : {}),
-      columns: row.ccColumnsKnown ? row.ccColumns : null,
-    }
-  }))
-  if (referenceIssue) {
-    push(`callConnection:${referenceIssue.code}:${referenceIssue.index}`, referenceIssue.code, referenceIssue.index)
+  if (props.rule?.enabled === true && built.some((entry) => isPlainRecord(entry.config.rowInput))) {
+    push('callConnection:preview_only', 'preview_only', null)
   }
+  pushReferenceIssue(reasons, checkCallConnectionDraftReferences(referenceStepsOf(actions)))
   const trigger = checkCallConnectionTrigger(draft.value.triggerType, callConnectionTriggerConfigForCheck())
   if (trigger) {
     const code = trigger.code === 'too_often'
@@ -4859,6 +5045,80 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
       : null,
   )
   if (conditions) push('callConnection:conditions', 'conditions', null)
+  return reasons
+})
+
+const transformRecordsSaveBlockReasons = computed<SaveBlockReason[]>(() => {
+  const actions = draft.value.actions
+  const indexes = actions
+    .map((action, idx) => (action.type === TRANSFORM_RECORDS_ACTION_TYPE ? idx : -1))
+    .filter((idx) => idx >= 0)
+  if (indexes.length === 0) return []
+  const reasons: SaveBlockReason[] = []
+  const anchorFor = (idx: number) => `[data-action-index="${idx}"] [data-action-config="transform_records"]`
+  if (!callConnectionEnabled.value || !stepOutputsEnabled.value) {
+    reasons.push({
+      key: 'reshape:disabled',
+      message: transformBlockText(callConnectionEnabled.value ? 'step_outputs' : 'switch_off', null, isZh.value),
+      anchor: anchorFor(indexes[0]),
+    })
+  }
+  if (!actions.some((action) => action.type === CALL_CONNECTION_ACTION_TYPE)) {
+    reasons.push({
+      key: 'reshape:needs_call',
+      message: transformBlockText('needs_call', null, isZh.value),
+      anchor: anchorFor(indexes[0]),
+    })
+  }
+  if (actions[0]?.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+    reasons.push({
+      key: 'reshape:transform_first',
+      message: transformBlockText('transform_first', null, isZh.value),
+      anchor: anchorFor(0),
+    })
+  }
+  const firstCall = actions.findIndex((action) => action.type === CALL_CONNECTION_ACTION_TYPE)
+  const firstBuilt = firstCall >= 0 ? buildCallConnectionConfig(actions[firstCall].config) : null
+  const rowInput = isPlainRecord(firstBuilt?.rowInput) ? firstBuilt.rowInput : null
+  const rowColumnNames = rowInput && isPlainRecord(rowInput.columns) ? Object.keys(rowInput.columns) : []
+  for (const idx of indexes) {
+    const built = buildTransformRecordsConfig(actions[idx].config)
+    const parsed = checkTransformRecordsConfig(built, `actions[${idx}].config`)
+    if (!('config' in parsed)) {
+      const code = parsed.code === 'duplicate_target' || parsed.code === 'target_field' || parsed.code === 'step_key'
+        ? parsed.code
+        : 'invalid'
+      reasons.push({
+        key: `reshape:${code}:${idx}`,
+        message: transformBlockText(code, idx, isZh.value, code === 'duplicate_target' ? repeatedTargetName(built) : undefined),
+        anchor: anchorFor(idx),
+      })
+      continue
+    }
+    const path = `actions[${idx}].config`
+    if (transformWithRowError(path, parsed.config.source.withRow === true, rowInput !== null)) {
+      reasons.push({
+        key: `reshape:with_row:${idx}`,
+        message: transformBlockText('with_row', idx, isZh.value),
+        anchor: anchorFor(idx),
+      })
+      continue
+    }
+    const source = reshapeSourceColumns(idx, parsed.config.source.fromStep)
+    if (source === null || source === 'unknown') continue
+    const columnIssue = checkTransformColumns(
+      path,
+      parsed.config,
+      source.columns,
+      parsed.config.source.withRow === true ? rowColumnNames : [],
+    )
+    if (!columnIssue) continue
+    reasons.push({
+      key: `reshape:${columnIssue.code}:${idx}`,
+      message: transformBlockText(columnIssue.code, idx, isZh.value, columnIssue.column),
+      anchor: anchorFor(idx),
+    })
+  }
   return reasons
 })
 
@@ -4895,7 +5155,7 @@ const saveBlockReasons = computed<SaveBlockReason[]>(() => {
     actions: saveBlockActionSnapshots.value,
     // #5742: client mirror of the backend select-option check on the approval-result writeback.
     startApprovalOutcomeValueBlocks: resultWritebackOutcomeBlocks.value,
-  }).concat(runIntegrationJobSaveBlockReasons.value).concat(callConnectionSaveBlockReasons.value).concat(integrationRunFinishedBlockReason.value
+  }).concat(runIntegrationJobSaveBlockReasons.value).concat(callConnectionSaveBlockReasons.value).concat(transformRecordsSaveBlockReasons.value).concat(integrationRunFinishedBlockReason.value
     ? [{ key: 'integrationRunFinished', message: integrationRunFinishedBlockReason.value, anchor: '[data-field="integrationRunFinishedBlockReason"]' }]
     : [])
 })
@@ -5811,6 +6071,8 @@ function defaultConfigForActionType(type: AutomationActionType): DraftActionConf
       return { ...defaultRunIntegrationJobDraft() }
     case 'call_connection':
       return { ...defaultCallConnectionDraft() }
+    case 'transform_records':
+      return { ...defaultTransformRecordsDraft() }
     default:
       return {}
   }
@@ -6593,6 +6855,10 @@ function buildPayload(): Partial<AutomationRule> {
     if (action.type === CALL_CONNECTION_ACTION_TYPE) {
       // Client half only. contentKey / rowSource / connection / output / binding are server-stamped.
       return { type: action.type, config: buildCallConnectionConfig(action.config) }
+    }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+      // Client half only. output is server-stamped and is never sent back.
+      return { type: action.type, config: buildTransformRecordsConfig(action.config) }
     }
     // Passthrough types (send_webhook, lock_record, wait_for_callback, send_dingtalk_approval_card,
     // record_click): there is NO rebuild, so nothing can be dropped — `draftConfigFromAction` returns

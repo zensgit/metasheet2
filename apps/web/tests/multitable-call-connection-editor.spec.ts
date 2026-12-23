@@ -494,14 +494,14 @@ describe('call_connection rule editor', () => {
     ;(row(moved.container, 0).querySelector('button[title="下移"]') as HTMLButtonElement).click()
     await flush()
     expect(epSelectValue(panel(moved.container, 0).querySelector('[data-field="callConnectionKeyRef"]'))).toBe(reference)
-    expect(blockText(moved.container, 'callConnection:forward:0')).toBe('动作 1：编号只能用更前面步骤的结果。')
+    expect(blockText(moved.container, 'callConnection:forward:0')).toBe('动作 1：编号只能用更前面步骤的结果（用到的步骤：orders）。')
 
     const removed = mountEditor({ rule: pair() })
     await flush()
     ;(row(removed.container, 0).querySelector('button[title="移除动作"]') as HTMLButtonElement).click()
     await flush()
     expect(epSelectValue(panel(removed.container, 0).querySelector('[data-field="callConnectionKeyRef"]'))).toBe(reference)
-    expect(blockText(removed.container, 'callConnection:ref_unknown:0')).toBe('动作 1：编号用到的步骤或列不存在。')
+    expect(blockText(removed.container, 'callConnection:ref_unknown:0')).toBe('动作 1：编号用到的步骤或列不存在（用到的步骤：orders）。')
   })
 
   it('req 7: conditions are refused with the server sentence, and the editor blocks the save', async () => {
@@ -739,7 +739,10 @@ describe('call_connection rule editor', () => {
     const saved = vi.fn()
     const rowInput = { columns: { item: 'fld_name' } }
     const { container } = mountEditor({
-      rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ rowInput, inputs: { key: '{{row.item}}' } }) }] }),
+      rule: rule({
+        enabled: false,
+        actions: [{ type: 'call_connection', config: storedCall({ rowInput, inputs: { key: '{{row.item}}' } }) }],
+      }),
       onSave: saved,
     })
     await flush()

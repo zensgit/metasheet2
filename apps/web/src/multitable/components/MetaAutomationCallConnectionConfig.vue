@@ -7,10 +7,15 @@ import {
   columnsOfListedRead,
   isCallConnectionStepKey,
   isStepReference,
+  isUsableColumnName,
   listedReadNeedsKey,
   partitionCallConnectionReads,
+  PICKED_ROW_FIELD_TYPES,
+  ROW_INPUT_MAX_COLUMNS,
+  rowReferenceColumn,
   type CallConnectionDraft,
   type CallConnectionReadRow,
+  type CallConnectionRowColumn,
 } from '../callConnectionAuthoring'
 import {
   automationLabel,
@@ -24,13 +29,21 @@ const props = defineProps<{
   stepOutputsOn: boolean
   earlierSteps: ReadonlyArray<{ stepKey: string; columns: readonly string[] }>
   isZh: boolean
+  fields: ReadonlyArray<{ id: string; name: string; type: string }>
+  /** Both switches on: the picked-row editor can be changed. */
+  rowInputOn: boolean
+  isFirstRead: boolean
 }>()
 
 const cfg = props.config as unknown as CallConnectionDraft
+if (!Array.isArray(cfg.ccRowColumns)) cfg.ccRowColumns = []
 
 const emit = defineEmits<{
   'rename-step': [payload: { from: string; to: string }]
+  'rename-row-column': [payload: { from: string; to: string }]
 }>()
+
+const appliedRowNames: string[] = cfg.ccRowColumns.map((row) => (isUsableColumnName(row.name) ? row.name : ''))
 
 type ListState = 'loading' | 'ready' | 'forbidden' | 'error'
 
@@ -40,9 +53,13 @@ const unmatched = ref(0)
 let loadTicket = 0
 
 const showStepName = computed(() => props.stepOutputsOn || cfg.ccStepKey !== '' || props.readOnly)
-const showReferenceMode = computed(() => props.stepOutputsOn || cfg.ccKeyMode === 'reference')
+const showReferenceMode = computed(() => props.stepOutputsOn || cfg.ccKeyMode === 'reference' || cfg.ccKeyMode === 'row')
 const showKey = computed(() => cfg.ccNeedsKey !== false)
 const controlsDisabled = computed(() => props.readOnly)
+const rowColumns = computed(() => (Array.isArray(cfg.ccRowColumns) ? cfg.ccRowColumns : []))
+const showRowSection = computed(() => props.isFirstRead || rowColumns.value.length > 0 || cfg.ccRowInput !== undefined)
+const rowControlsDisabled = computed(() => controlsDisabled.value || !props.rowInputOn || !props.isFirstRead)
+const showRowPreview = computed(() => props.isFirstRead && rowColumns.value.length > 0)
 
 const referenceChoices = computed(() => {
   const choices: Array<{ value: string; label: string }> = []
@@ -70,6 +87,61 @@ const referenceChoices = computed(() => {
 })
 
 const referenceModeDisabled = computed(() => controlsDisabled.value || (!props.stepOutputsOn && cfg.ccKeyMode !== 'reference') || referenceChoices.value.length === 0)
+const keyModeDisabled = computed(() => controlsDisabled.value || (cfg.ccKeyMode === 'row' && !props.rowInputOn))
+
+function fieldTypeOf(fieldId: string): string {
+  return props.fields.find((field) => field.id === fieldId)?.type ?? ''
+}
+
+const rowKeyChoices = computed(() => {
+  const choices: Array<{ value: string; label: string }> = []
+  for (const column of rowColumns.value) {
+    if (!isUsableColumnName(column.name)) continue
+    if (fieldTypeOf(column.fieldId) === 'boolean') continue
+    choices.push({ value: `{{row.${column.name}}}`, label: column.name })
+  }
+  const current = cfg.ccKey
+  const currentName = rowReferenceColumn(current)
+  if (currentName && !choices.some((choice) => choice.value === current)) {
+    choices.unshift({ value: current, label: currentName })
+  }
+  return choices
+})
+
+const showRowKeyMode = computed(() => rowKeyChoices.value.length > 0 || cfg.ccKeyMode === 'row')
+
+function rowFieldOptions(currentId: string): Array<{ id: string; label: string }> {
+  const options = props.fields
+    .filter((field) => PICKED_ROW_FIELD_TYPES.has(field.type))
+    .map((field) => ({ id: field.id, label: field.name }))
+  if (currentId && !options.some((option) => option.id === currentId)) {
+    options.unshift({ id: currentId, label: automationLabel('callConnection.rowFieldUnavailable', props.isZh) })
+  }
+  return options
+}
+
+function addRowColumn(): void {
+  if (!Array.isArray(cfg.ccRowColumns)) cfg.ccRowColumns = []
+  if (cfg.ccRowColumns.length >= ROW_INPUT_MAX_COLUMNS) return
+  cfg.ccRowColumns.push({ name: '', fieldId: '' })
+  appliedRowNames.push('')
+}
+
+function removeRowColumn(index: number): void {
+  cfg.ccRowColumns?.splice(index, 1)
+  appliedRowNames.splice(index, 1)
+}
+
+function onRowNameInput(index: number, value: string): void {
+  const row = cfg.ccRowColumns?.[index]
+  if (!row) return
+  row.name = value
+  if (!isUsableColumnName(value)) return
+  const from = appliedRowNames[index] ?? ''
+  appliedRowNames[index] = value
+  if (!isUsableColumnName(from) || from === value) return
+  emit('rename-row-column', { from, to: value })
+}
 
 const selectedOptionLabel = computed(() => {
   const row = listed.value.find((entry) => entry.id === cfg.ccConfigId)
@@ -135,15 +207,17 @@ function onReadChange(configId: string): void {
   if (row) applyListedRow(row)
 }
 
-function onKeyModeChange(mode: 'literal' | 'reference'): void {
+function onKeyModeChange(mode: 'literal' | 'reference' | 'row'): void {
   cfg.ccKeyMode = mode
   if (mode === 'literal') {
-    if (isStepReference(cfg.ccKey)) cfg.ccKey = ''
+    if (isStepReference(cfg.ccKey) || rowReferenceColumn(cfg.ccKey) !== null) cfg.ccKey = ''
     return
   }
-  if (!isStepReference(cfg.ccKey)) {
-    cfg.ccKey = referenceChoices.value[0]?.value ?? ''
+  if (mode === 'reference') {
+    if (!isStepReference(cfg.ccKey)) cfg.ccKey = referenceChoices.value[0]?.value ?? ''
+    return
   }
+  if (rowReferenceColumn(cfg.ccKey) === null) cfg.ccKey = rowKeyChoices.value[0]?.value ?? ''
 }
 
 function onStepKeyInput(value: string): void {
@@ -175,7 +249,7 @@ onMounted(() => {
       {{ automationLabel('callConnection.disabled', isZh) }}
     </div>
     <div
-      v-if="!stepOutputsOn && (cfg.ccStepKey !== '' || cfg.ccKeyMode === 'reference')"
+      v-if="!stepOutputsOn && (cfg.ccStepKey !== '' || cfg.ccKeyMode === 'reference' || cfg.ccKeyMode === 'row' || rowColumns.length > 0)"
       class="ms-cc__note"
       role="status"
       data-field="callConnectionStepOutputsOff"
@@ -225,7 +299,7 @@ onMounted(() => {
         v-if="showReferenceMode"
         :model-value="cfg.ccKeyMode"
         class="ms-cc__control"
-        :disabled="controlsDisabled"
+        :disabled="keyModeDisabled"
         data-field="callConnectionKeyMode"
         @update:model-value="onKeyModeChange"
       >
@@ -236,15 +310,37 @@ onMounted(() => {
           :disabled="referenceModeDisabled && cfg.ccKeyMode !== 'reference'"
           :label="automationLabel('callConnection.keyModeReference', isZh)"
         />
+        <el-option
+          v-if="showRowKeyMode"
+          value="row"
+          data-value="row"
+          :label="automationLabel('callConnection.keyModeRow', isZh)"
+        />
       </el-select>
       <el-input
-        v-if="cfg.ccKeyMode !== 'reference'"
+        v-if="cfg.ccKeyMode === 'literal'"
         :model-value="cfg.ccKey"
         class="ms-cc__control"
         :disabled="controlsDisabled"
         data-field="callConnectionKey"
         @update:model-value="cfg.ccKey = String($event ?? '')"
       />
+      <el-select
+        v-else-if="cfg.ccKeyMode === 'row'"
+        :model-value="cfg.ccKey"
+        class="ms-cc__control"
+        :disabled="rowControlsDisabled"
+        data-field="callConnectionKeyRow"
+        @update:model-value="cfg.ccKey = String($event ?? '')"
+      >
+        <el-option
+          v-for="choice in rowKeyChoices"
+          :key="choice.value"
+          :value="choice.value"
+          :data-value="choice.value"
+          :label="choice.label"
+        />
+      </el-select>
       <el-select
         v-else-if="stepOutputsOn || readOnly"
         :model-value="cfg.ccKey"
@@ -277,6 +373,54 @@ onMounted(() => {
         {{ automationLabel('callConnection.stepNameHint', isZh) }}
       </div>
     </template>
+
+    <section v-if="showRowSection" class="ms-cc__rows" data-field="callConnectionRowInput">
+      <div class="ms-cc__label">{{ automationLabel('callConnection.rowSection', isZh) }}</div>
+      <div v-if="showRowPreview" class="ms-cc__note" role="status" data-field="callConnectionRowPreviewOnly">
+        {{ automationLabel('callConnection.rowPreviewOnly', isZh) }}
+      </div>
+      <div v-if="!rowInputOn" class="ms-cc__note" role="status" data-field="callConnectionRowOff">
+        {{ automationLabel('callConnection.rowInputOff', isZh) }}
+      </div>
+      <div v-for="(column, index) in rowColumns" :key="index" class="ms-cc__row" :data-row-column="index">
+        <label class="ms-cc__label">{{ automationLabel('callConnection.rowName', isZh) }}</label>
+        <el-input
+          :model-value="column.name"
+          class="ms-cc__control"
+          :disabled="rowControlsDisabled"
+          data-field="callConnectionRowName"
+          @update:model-value="onRowNameInput(index, String($event ?? ''))"
+        />
+        <label class="ms-cc__label">{{ automationLabel('callConnection.rowField', isZh) }}</label>
+        <el-select
+          :model-value="column.fieldId"
+          class="ms-cc__control"
+          :disabled="rowControlsDisabled"
+          data-field="callConnectionRowField"
+          @update:model-value="(column as CallConnectionRowColumn).fieldId = String($event ?? '')"
+        >
+          <el-option
+            v-for="field in rowFieldOptions(column.fieldId)"
+            :key="field.id"
+            :value="field.id"
+            :data-value="field.id"
+            :label="field.label"
+          />
+        </el-select>
+        <button type="button" class="ms-cc__retry" data-field="callConnectionRowRemove" :disabled="rowControlsDisabled" @click="removeRowColumn(index)">
+          {{ automationLabel('callConnection.rowRemove', isZh) }}
+        </button>
+      </div>
+      <button
+        type="button"
+        class="ms-cc__retry"
+        data-field="callConnectionRowAdd"
+        :disabled="rowControlsDisabled || rowColumns.length >= ROW_INPUT_MAX_COLUMNS"
+        @click="addRowColumn"
+      >
+        {{ automationLabel('callConnection.rowAdd', isZh) }}
+      </button>
+    </section>
   </div>
 </template>
 
@@ -320,5 +464,21 @@ onMounted(() => {
   border-radius: 6px;
   padding: 2px 8px;
   cursor: pointer;
+}
+.ms-cc__retry:disabled {
+  color: var(--ms-text-3);
+  cursor: default;
+}
+.ms-cc__rows,
+.ms-cc__row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ms-cc__row {
+  background: var(--ms-bg-card);
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  padding: 8px;
 }
 </style>

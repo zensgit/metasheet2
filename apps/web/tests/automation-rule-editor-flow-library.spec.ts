@@ -50,7 +50,7 @@ const CATALOG: AutomationActionType[] = [
   'update_record', 'create_record', 'send_webhook', 'send_notification', 'start_approval', 'send_email',
   'send_dingtalk_group_message', 'send_dingtalk_person_message', 'send_dingtalk_approval_card', 'delete_record',
   'wait_for_callback', 'condition_branch', 'parallel_branch', 'lock_record',
-  'write_approval_form_values', 'run_integration_job', 'call_connection',
+  'write_approval_form_values', 'run_integration_job', 'call_connection', 'transform_records',
 ]
 
 const NOTIFY = { type: 'send_notification', config: { userIds: ['user_1'], message: 'hi' } }
@@ -151,6 +151,7 @@ describe('automationFlowLibrary (pure)', () => {
     fwb: { flagOn: false, triggerType: 'record.created', outcomes: ['approved'] },
     runIntegrationJob: { switchOn: false, triggerType: 'record.created', actionCount: 2 },
     callConnection: { switchOn: false, triggerType: 'record.created', blockedBySuspending: false },
+    transformRecords: { callOn: false, stepOutputsOn: false, hasEarlierNamed: false },
     ...over,
   })
 
@@ -284,6 +285,7 @@ describe('rule editor Flow mode: node library + 上线门 (integration assistant
       write_approval_form_values: 'approvalFwbWriteback',
       run_integration_job: 'integrationAutomationRunAction',
       call_connection: 'integrationAutomationCallConnection',
+      transform_records: 'integrationAutomationCallConnection',
     }],
     ['record.deleted: same-base update / delete / lock are blocked', () => ({ rule: savedRule({ triggerType: 'record.deleted' }) }), {
       update_record: automationLabel('actionConfig.deletedTriggerSelfMutation', false),
@@ -292,16 +294,19 @@ describe('rule editor Flow mode: node library + 上线门 (integration assistant
       write_approval_form_values: 'approvalFwbWriteback',
       run_integration_job: 'integrationAutomationRunAction',
       call_connection: 'integrationAutomationCallConnection',
+      transform_records: 'integrationAutomationCallConnection',
     }],
     ['FWB switch on but record.created', () => ({ rule: savedRule(), flags: ['approvalFwbWriteback'] }), {
       write_approval_form_values: 'approval.completed',
       run_integration_job: 'integrationAutomationRunAction',
       call_connection: 'integrationAutomationCallConnection',
+      transform_records: 'integrationAutomationCallConnection',
     }],
     ['run_integration_job switch on, but not schedule.cron', () => ({ rule: savedRule(), flags: ['integrationAutomationRunAction'] }), {
       write_approval_form_values: 'approvalFwbWriteback',
       run_integration_job: 'scheduled (cron)',
       call_connection: 'integrationAutomationCallConnection',
+      transform_records: 'integrationAutomationCallConnection',
     }],
     ['run_integration_job switch on + cron, but another step exists', () => ({
       rule: savedRule({ triggerType: 'schedule.cron', triggerConfig: CRON }),
@@ -310,6 +315,7 @@ describe('rule editor Flow mode: node library + 上线门 (integration assistant
       write_approval_form_values: 'approvalFwbWriteback',
       run_integration_job: 'only step',
       call_connection: 'integrationAutomationCallConnection',
+      transform_records: 'integrationAutomationCallConnection',
     }],
   ])('locks match the Form select of the appended row — %s', async (_name, setup, expectLocked) => {
     const { rule, flags: on = [] } = setup()
