@@ -1015,7 +1015,7 @@ function createExternalSystemRegistry({
         ...scopeWhere(normalized),
         id: existing.id,
         ...guard,
-      }).catch((error) => { throw translateConnectionFkViolation(error) })
+      }).catch((error) => { throw translateConnectionFkViolation(translateNameUniqueViolation(error)) })
       const row = Array.isArray(rows) ? rows[0] : rows?.rows?.[0]
       if (!row) {
         if (Object.keys(guard).length > 0 && await db.selectOne(TABLE, { ...scopeWhere(normalized), id: existing.id })) {
