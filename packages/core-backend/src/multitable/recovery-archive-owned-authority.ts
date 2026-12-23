@@ -170,7 +170,9 @@ export async function releaseRecoveryArchiveOwnedBlock(query: SealQuery, claim: 
 }
 export async function abandonRecoveryArchiveOwnedClaim(query: SealQuery, claim: RecoveryArchiveCommittedClaimSnapshot): Promise<void> {
   await prepareArchiveWriterBlockCleanupTransaction(query, claim.identity.sheetId)
-  await query('SELECT id FROM public.meta_sheets WHERE id=$1 FOR UPDATE', [claim.identity.sheetId])
+  // An OFF dispatch can already hold FOR SHARE and need our canonical fence to finish.
+  // On contention roll back, leaving the durable claim for explicit expiry cleanup.
+  await query('SELECT id FROM public.meta_sheets WHERE id=$1 FOR UPDATE NOWAIT', [claim.identity.sheetId])
   const owner = claim.generationOwner
   await query(`UPDATE public.meta_recovery_archives SET build_status='abandoned'
     WHERE generation_id=$1::uuid AND state='building' AND build_status='active' AND coverage_status='incomplete'

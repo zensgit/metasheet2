@@ -1,5 +1,6 @@
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { __resetResolvedDirectoryNamesForTests, resolvedUserNames } from '../src/approvals/directoryResolve'
 import { useLocale } from '../src/composables/useLocale'
 import type { MultitableApiClient } from '../src/multitable/api/client'
 import type { BatchPushPage, BatchPushPlan, BatchPushSummary } from '../src/multitable/api/batch-push'
@@ -275,5 +276,162 @@ describe('batch history pagination', () => {
     expect(historyIds()).toEqual(['other-batch'])
     expect(document.querySelector('[role="alert"]')).toBeNull()
     expect(client.listBatchPushPage.mock.calls).toEqual([['sheet', undefined], ['other-sheet', undefined]])
+  })
+})
+
+function personPlan(): BatchPushPlan {
+  const field = (id: string, name: string, type: string) => ({ id, name, type })
+  const record = (id: string, owner: string, city: string) => ({ id, label: id, data: { owner, city }, changed: false })
+  return {
+    id: 'plan', sheetId: 'sheet', groupFieldIds: [],
+    fields: [field('owner', 'Owner', 'person'), field('city', 'City', 'string')],
+    groups: [
+      { id: 'A', position: 0, values: [], records: [record('r1', 'user-wang', 'North'), record('r2', 'user-li', 'South')], instanceId: null, status: 'draft', errorCode: null, hasRequest: false },
+      { id: 'B', position: 1, values: [], records: [record('r3', 'user-wang', 'North')], instanceId: null, status: 'draft', errorCode: null, hasRequest: false },
+    ],
+  }
+}
+function maximizeButton() {
+  const button = document.querySelector<HTMLButtonElement>('[data-testid="batch-push-maximize"]')
+  if (!button) throw new Error('Missing maximize button')
+  return button
+}
+async function openDetails(groupId = 'A') {
+  document.querySelector(`[data-group-id="${groupId}"] summary`)!.click()
+  await flush()
+}
+function setValue(input: HTMLInputElement, value: string) {
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+function deferredPlan() {
+  let resolve!: (value: BatchPushPlan) => void
+  const promise = new Promise<BatchPushPlan>(finish => { resolve = finish })
+  return { promise, resolve }
+}
+describe('batch push record review', () => {
+  beforeEach(() => { useLocale().setLocale('en'); __resetResolvedDirectoryNamesForTests() })
+  afterEach(() => { app?.unmount(); document.body.innerHTML = ''; __resetResolvedDirectoryNamesForTests(); vi.restoreAllMocks() })
+
+  it('toggles maximize while busy and returns to the normal size the next time the dialog opens', async () => {
+    const { client } = setup()
+    const pending = deferredPlan()
+    client.previewBatchPush.mockReturnValueOnce(pending.promise)
+    await click('Push selected records (2)')
+    const maximize = maximizeButton()
+    expect(maximize.getAttribute('aria-pressed')).toBe('false')
+    expect(maximize.getAttribute('aria-label')).toBe('Maximize')
+    expect(maximize.disabled).toBe(false)
+    button('Preview batches').click()
+    await nextTick()
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('Processing')
+    expect(maximize.disabled).toBe(false)
+    expect(button('Close').disabled).toBe(true)
+    maximize.click(); await nextTick()
+    expect(maximize.getAttribute('aria-pressed')).toBe('true')
+    expect(maximize.getAttribute('aria-label')).toBe('Restore')
+    expect(document.querySelector('.batch-push')?.classList.contains('is-maximized')).toBe(true)
+    expect(document.querySelector('.batch-push-overlay')?.classList.contains('is-maximized')).toBe(true)
+    pending.resolve(plan()); await flush()
+    await openDetails()
+    const scroll = document.querySelector('.batch-push-scroll')
+    expect(scroll?.classList.contains('is-fill')).toBe(true)
+    maximize.click(); await nextTick()
+    expect(maximize.getAttribute('aria-pressed')).toBe('false')
+    expect(scroll?.classList.contains('is-fill')).toBe(false)
+    await click('Close')
+    await click('Push selected records (2)')
+    expect(maximizeButton().getAttribute('aria-pressed')).toBe('false')
+    expect(maximizeButton().getAttribute('aria-label')).toBe('Maximize')
+    expect(document.querySelector('.batch-push')?.classList.contains('is-maximized')).toBe(false)
+  })
+
+  it('keeps the column select in the tab cycle', async () => {
+    setup()
+    const rect = { width: 8, height: 8, top: 0, left: 0, bottom: 8, right: 8, x: 0, y: 0, toJSON() { return {} } }
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) {
+      const visible = this.tagName === 'SELECT' || this.getAttribute('data-testid') === 'batch-push-maximize'
+      if (!visible) return { length: 0, item: () => null } as unknown as DOMRectList
+      return { length: 1, 0: rect, item: () => rect } as unknown as DOMRectList
+    })
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const select = document.querySelector('select')!
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    select.focus()
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(maximizeButton())
+  })
+
+  it('clears the record search on Escape before it closes the dialog', async () => {
+    const { setSaved } = setup()
+    setSaved(personPlan())
+    resolvedUserNames['user-wang'] = '王芳'
+    resolvedUserNames['user-li'] = '李娜'
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, 'North'); await nextTick()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(input.value).toBe('')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('ignores Escape while an input method is composing', async () => {
+    const { setSaved } = setup()
+    setSaved(personPlan())
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, '王'); await nextTick()
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(input.value).toBe('王')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true }))
+    await nextTick()
+    expect(input.value).toBe('王')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(input.value).toBe('王')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+  })
+
+  it('searches the formatted person name and still submits the same groups and request', async () => {
+    const { client, setSaved } = setup()
+    setSaved(personPlan())
+    resolvedUserNames['user-wang'] = '王芳'
+    resolvedUserNames['user-li'] = '李娜'
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const group = document.querySelector('[data-group-id="A"]')!
+    expect(group.textContent).toContain('王芳')
+    expect(group.textContent).not.toContain('user-wang')
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, '王芳'); await nextTick()
+    expect(document.querySelector('[data-testid="batch-push-match-count"]')?.textContent).toContain('Matched 1 / 2')
+    expect(document.querySelector('[data-testid="batch-push-review-note"]')?.textContent).toContain('does not change what gets pushed')
+    expect(group.textContent).toContain('2 records')
+    expect((document.querySelector('[data-group-id="A"] input[type="checkbox"]') as HTMLInputElement).checked).toBe(true)
+    expect((document.querySelector('[data-group-id="B"] input[type="checkbox"]') as HTMLInputElement).checked).toBe(true)
+    expect(client.previewBatchPush).toHaveBeenCalledTimes(1)
+    expect(client.previewBatchPush).toHaveBeenCalledWith('sheet', expect.objectContaining({ recordIds: ['row-A', 'row-B'], groupFieldIds: [] }))
+    expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
+    await click('Choose workflow and push (2 groups)'); await click('Send form')
+    const request = { templateId: 'template', formData: { note: 'Shared' }, definitionId: 'published-definition' }
+    expect(client.sendBatchPushGroup.mock.calls.map(call => [call[1], call[2]])).toEqual([['A', request], ['B', request]])
+  })
+
+  it('uses the Chinese maximize label', async () => {
+    useLocale().setLocale('zh')
+    setup()
+    await click('下推选中记录 (2)')
+    expect(maximizeButton().getAttribute('aria-label')).toBe('最大化')
+    maximizeButton().click(); await nextTick()
+    expect(maximizeButton().getAttribute('aria-label')).toBe('还原')
+    expect(maximizeButton().getAttribute('aria-pressed')).toBe('true')
   })
 })

@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { Kysely, PostgresDialect, sql } from 'kysely'
-import { Pool } from 'pg'
+import { Pool, type PoolClient } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 import * as migration from '../../src/db/migrations/zzzz20261007120000_amend_recovery_archive_cleanup_anchor'
 import { bindRecoveryArchiveOwnedClaim, readRecoveryArchiveCommittedClaim } from '../../src/multitable/recovery-archive-owned-claim'
 import { bindRecoveryArchiveManualCommand } from '../../src/multitable/recovery-archive-manual-command'
+import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
 import { runRecoveryArchiveOwnedTransaction } from '../../src/multitable/recovery-archive-owned-authority'
 import type { SealQuery } from '../../src/multitable/recovery-archive-seals'
-import { prepareArchiveWriterBlockCleanupTransaction } from '../../src/multitable/recovery-archive-writer-block'
+import { ARCHIVE_WRITER_BLOCK_PREPARED_STATE_SQL, prepareArchiveWriterBlockCleanupTransaction } from '../../src/multitable/recovery-archive-writer-block'
 import { createRecoveryArchiveOwnedCleanup } from '../../src/routes/univer-meta'
 import { createOwnedComposerFixture, type OwnedComposerFixture } from '../utils/recovery-archive-owned-composer-fixture'
 
@@ -58,6 +59,43 @@ async function posture(generationId: string) {
     (SELECT count(*)::int FROM meta_recovery_archive_staging_objects WHERE generation_id=a.generation_id AND object_state NOT IN ('absent','deleted')) AS outstanding,
     (SELECT count(*)::int FROM meta_recovery_archive_staging_objects WHERE generation_id=a.generation_id AND terminal_receipt_sha256 IS NULL) AS missing_receipts
     FROM meta_recovery_archives a WHERE generation_id=$1::uuid`, [generationId])).rows[0]
+}
+async function builderState(generationId: string) {
+  return (await fixture.query(`SELECT to_jsonb(a) AS generation,
+    jsonb_build_object('state',s.recovery_writer_state,'kind',s.recovery_writer_owner_kind,
+      'id',s.recovery_writer_owner_id,'fence',s.recovery_writer_owner_fence::text,
+      'lease',s.recovery_writer_lease_until,'updated',s.recovery_writer_updated_at) AS block,
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.attachment_id,p.reference_class)
+      FROM meta_recovery_archive_attachment_refs p WHERE p.generation_id=a.generation_id) AS pins
+    FROM meta_recovery_archives a JOIN meta_sheets s ON s.id=a.sheet_id WHERE a.generation_id=$1::uuid`, [generationId])).rows[0]
+}
+async function holdSheetShare(client: PoolClient) {
+  const result = await client.query('SELECT id FROM public.meta_sheets WHERE id=$1 FOR SHARE', [fixture.sheetId])
+  expect(result.rows).toEqual([{ id: fixture.sheetId }])
+}
+function observeBuilderLockRefusal() {
+  const steps: string[] = []
+  fixture.control.query = async (sql, params, _client, execute) => {
+    const sheetLock = /FROM public\.meta_sheets\b[\s\S]*\bFOR UPDATE\b/.test(sql)
+      && params?.[0] === fixture.sheetId
+    try {
+      const result = await execute()
+      if (sql === ARCHIVE_WRITER_BLOCK_PREPARED_STATE_SQL && params?.[0] === canonicalSheetFenceKey(fixture.sheetId)
+        && result.rows[0]?.fence_held === true) steps.push('canonical fence held')
+      if (/FROM public\.meta_recovery_archive_keys\b[\s\S]*\bFOR UPDATE\b/.test(sql)
+        && result.rows.length === 1) steps.push('key locked')
+      if (sql === 'ROLLBACK') steps.push('rolled back')
+      return result
+    } catch (error) {
+      if (sheetLock) {
+        const mode = /\bNOWAIT\b/.test(sql) ? 'NOWAIT' : 'waiting'
+        const { code } = error as { code?: string }
+        steps.push(`sheet lock ${mode}: ${code}`)
+      }
+      throw error
+    }
+  }
+  return steps
 }
 function watchRelease(generationId: string) {
   const release: Array<{ xid: string; outstanding: number; missing_receipts: number }> = []
@@ -130,6 +168,74 @@ describeRealDb('native immutable cleanup-anchor handoff', () => {
     }
   }, 60000)
   afterAll(async () => { flags.forEach((name, i) => { if (saved[i] === undefined) delete process.env[name]; else process.env[name] = saved[i] }); await admin.end() })
+
+  test('handled attachment failure rolls back builder abandonment on a contended sheet row', async () => {
+    const blocker = await fixture.pool.connect()
+    let generationId = ''
+    let before: Awaited<ReturnType<typeof builderState>> | undefined
+    let steps: string[] = []
+    try {
+      await blocker.query('BEGIN')
+      fixture.control.external = async phase => {
+        if (phase !== 'attachment-read') return
+        const result = await blocker.query("SELECT generation_id::text FROM meta_recovery_archives WHERE sheet_id=$1 AND build_status='active'", [fixture.sheetId])
+        expect(result.rows).toHaveLength(1)
+        generationId = result.rows[0].generation_id
+        before = await builderState(generationId)
+        await holdSheetShare(blocker)
+        steps = observeBuilderLockRefusal()
+        throw new Error('SYNTHETIC_ATTACHMENT_READ_FAILURE')
+      }
+      const capture = bindRecoveryArchiveManualCommand(fixture.transaction, authorize, fixture.runtime, policy(),
+        fixture.readContentAddressed, { pool: fixture.nativePool, limits,
+          readContentAddressedBounded: fixture.readContentAddressedBounded })
+      await expect(capture.capture(fixture.identity)).rejects.toThrow('RECOVERY_ARCHIVE_OWNED_GENERATION_REFUSED')
+      expect(fixture.observations.filter(entry => entry.phase === 'attachment-read')).toEqual([
+        expect.objectContaining({ depth: 0, exactOwner: true }),
+      ])
+      expect(steps).toEqual(['canonical fence held', 'sheet lock NOWAIT: 55P03', 'rolled back'])
+      expect(before).toMatchObject({ generation: { build_status: 'active', owner_kind: 'archive_builder' },
+        block: { state: 'archiving', id: generationId }, pins: [expect.any(Object), expect.any(Object)] })
+      expect(await builderState(generationId)).toEqual(before)
+      expect(await fixture.historyCount()).toBe(fixture.initialHistory)
+    } finally {
+      fixture.control.external = undefined
+      fixture.control.query = undefined
+      try { await blocker.query('ROLLBACK') } finally { blocker.release() }
+    }
+    await expiry(generationId)
+    expect(await command()({ identity: scope(), generationId })).toEqual({ outcome: 'complete', confirmed: 2 })
+    expect(await posture(generationId)).toMatchObject({ owner_kind: 'archive_cleanup', owner_fence: '2', pins: 0,
+      outstanding: 0, missing_receipts: 0 })
+    expect((await builderState(generationId)).block).toMatchObject({ state: null, kind: null, id: null, lease: null, updated: null })
+  }, 30000)
+
+  test('actual expired builder cleanup rolls back on a contended sheet row and completes after release', async () => {
+    const generationId = await claim()
+    await expiry(generationId)
+    const before = await builderState(generationId)
+    expect(before).toMatchObject({ generation: { build_status: 'active', owner_kind: 'archive_builder' },
+      block: { state: 'archiving', id: generationId }, pins: [expect.any(Object), expect.any(Object)] })
+    const cleanup = command()
+    const blocker = await fixture.pool.connect()
+    try {
+      await blocker.query('BEGIN')
+      await holdSheetShare(blocker)
+      const steps = observeBuilderLockRefusal()
+      await expect(cleanup({ identity: scope(), generationId })).rejects.toThrow('RECOVERY_ARCHIVE_OWNED_CLEANUP_REFUSED')
+      await cleanup.drain()
+      expect(steps).toEqual(['canonical fence held', 'key locked', 'sheet lock NOWAIT: 55P03', 'rolled back'])
+      expect(await builderState(generationId)).toEqual(before)
+      expect(await fixture.historyCount()).toBe(fixture.initialHistory)
+    } finally {
+      fixture.control.query = undefined
+      try { await blocker.query('ROLLBACK') } finally { blocker.release() }
+    }
+    expect(await cleanup({ identity: scope(), generationId })).toEqual({ outcome: 'complete', confirmed: 2 })
+    expect(await posture(generationId)).toMatchObject({ owner_kind: 'archive_cleanup', owner_fence: '2', pins: 0,
+      outstanding: 0, missing_receipts: 0 })
+    expect((await builderState(generationId)).block).toMatchObject({ state: null, kind: null, id: null, lease: null, updated: null })
+  }, 30000)
 
   test('predecessor naturally fails at first cleanup COMMIT; amended canonical command completes without publishing its future anchor', async () => {
     await database().transaction().execute(migration.down)

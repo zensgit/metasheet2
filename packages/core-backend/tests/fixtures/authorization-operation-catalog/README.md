@@ -67,3 +67,18 @@ Replaying both rows over the original PG17 base reproduces the independently
 pinned C profile. The Windows replay uses the same two rows with the existing
 Chinese locale and 224 extension ownership flags. The resulting digest is a
 projection. The Windows PG17 workflow provides the native verification.
+
+## MO-A2a organization-registry addition (`org-registry-addition.json`)
+
+Migration `zzzz20261217100000_org_registry` (ADR v5 B.1) adds to the fenced `directory_integrations`: the foreign
+key `di_org_fk` to `orgs`, the registration trigger `di_org_register`, and the `public` trigger function
+`mo_org_autoregister` it calls (the same function registers memberships on the unfenced `user_orgs`). Every other
+function of the slice lives in schema `mo`, outside the profile.
+
+The file holds exactly those catalog rows in production section order (constraints, triggers, functions; the other
+sections are empty), read with the production queries on PostgreSQL 14.24 after the full migrations (no exclusions,
+C collation and ctype, UTF8, public schema CREATE revoked from PUBLIC), the way
+`scripts/ops/permission-authorization-operation-realdb.mjs` builds its databases. Its digest is
+`ORG_REGISTRY_CATALOG_ADDITIONS` in `src/admin/authorization-operation-fence.ts`: absent is accepted (an image that
+runs before the migration), present must match in full. It is partitioned apart from the MO-A1a addition, so each
+must match its own digest.
