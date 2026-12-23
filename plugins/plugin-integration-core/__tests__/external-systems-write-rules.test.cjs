@@ -175,6 +175,20 @@ async function aSaveNeverUndoesAnother() {
   await assert.rejects(h.registry.upsertExternalSystem({ ...minimal, id, status: 'active', expectedStatus: 'active' }),
     conflict('EXTERNAL_SYSTEM_CHANGED_MEANWHILE'))
   assert.equal(row.status, 'inactive')
+  await assert.rejects(h.registry.upsertExternalSystem({ ...minimal, id, status: 'error', expectedStatus: 'active' }),
+    conflict('EXTERNAL_SYSTEM_CHANGED_MEANWHILE'))
+
+  // An edit form opened while the last test had failed submits `error` with everything else.
+  await h.registry.upsertExternalSystem({ ...minimal, id, name: 'edited', status: 'error' })
+  assert.deepEqual([row.name, row.status], ['edited', 'inactive'], 'the save lands, the system stays disabled')
+  await h.registry.upsertExternalSystem({ ...minimal, id, status: 'active' })
+  assert.equal(row.status, 'active', 'enabling is still possible')
+  interleave(h, () => h.registry.upsertExternalSystem({ ...minimal, id, status: 'inactive' }))
+  await assert.rejects(h.registry.upsertExternalSystem({ ...minimal, id, status: 'error' }), conflict('EXTERNAL_SYSTEM_CHANGED_MEANWHILE'))
+  assert.equal(row.status, 'inactive', 'also when it is disabled while the save runs')
+  row.status = 'error'
+  await assert.rejects(h.registry.upsertExternalSystem({ ...minimal, id, status: 'error', expectedStatus: 'active' }),
+    conflict('EXTERNAL_SYSTEM_CHANGED_MEANWHILE'), 'the status a test started from is the one compared')
 
   // The one re-point of a migrated row is one, also when two arrive together.
   const m = harness()

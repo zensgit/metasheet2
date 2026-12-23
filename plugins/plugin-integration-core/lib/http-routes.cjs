@@ -14888,6 +14888,7 @@ function requireStockPreparationAudit() {
       const effectiveSourceProblem = effective
         ? sourceBindingRefusalReason(effectiveSystem, {
             requiredKind,
+            alreadyBound: true,
             dataSourceAccessible: dataSourceAccessibility
               ? dataSourceAccessibility.get(effective.externalSystemId)
               : undefined,
