@@ -681,6 +681,11 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     // On a day that is not frozen the text is compared, as before: 10:00Z lies in the shift in UTC.
     const unfrozen = await commitBody({ rows: [{ userId: open.userId, workDate: `${day} 00:00:00+08`, fields: { firstInAt: at(day, '10:00') } }] })
     expect([unfrozen.status, codeOf(unfrozen)], unfrozen.raw).toEqual([422, 'WORK_DATE_ATTRIBUTION_MISMATCH'])
+    // An unknown zone in a shift mapping does not matter to a row without punches.
+    const unknown = await commitBody({
+      mode: 'merge', ruleSetId: await mappingRuleSet({ timezone: 'Mars/Base' }), rows: [{ userId: employee.userId, workDate: day, fields: { workMinutes: 480 } }],
+    })
+    expect(unknown.status, unknown.raw).toBe(200)
     await expectHealthy(employee, day, 'Asia/Tokyo', 'Asia/Tokyo')
   })
 
