@@ -534,6 +534,8 @@ function messageForErrorCode(code: string): string {
     case 'NOT_FOUND':
     case 'RECOVERY_ARCHIVE_RESTORE_JOB_NOT_FOUND':
       return 'Recovery job not found.'
+    case 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY':
+      return 'The sheet is busy. Retry cancellation after pending writes finish.'
     case 'RECOVERY_ARCHIVE_CATALOG_NOT_FOUND':
     case 'RECOVERY_ARCHIVE_PREVIEW_NOT_FOUND':
       return 'Recovery point not found.'
