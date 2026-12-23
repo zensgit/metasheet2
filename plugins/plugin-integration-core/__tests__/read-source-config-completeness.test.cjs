@@ -198,6 +198,18 @@ async function testRealHttpAdapterCompleteness() {
   assert.equal(unfinished.page.nextCursor, null)
   assert.equal(unfinished.page.done, false)
 
+  // The stored object's half would say "done" for the first and hide the cursor of the second.
+  const noStoredDone = await runHttpRead(
+    { nextCursorPath: 'Data.Page.next' },
+    { Data: { Rows: [{ code: 'A-1' }], Page: { next: 'cursor-2' } }, System: { done: true } },
+  )
+  assert.equal(noStoredDone.page.done, false)
+  const noStoredCursor = await runHttpRead(
+    { donePath: 'Data.Page.done' },
+    { Data: { Rows: [{ code: 'A-1' }], Page: { done: false } }, nextCursor: 'top-cursor' },
+  )
+  assert.equal(noStoredCursor.page.nextCursor, 'top-cursor')
+
   const legacy = await runHttpRead(
     {},
     { Data: { Rows: [{ code: 'A-1' }] }, System: { next: 'system-cursor', done: true } },

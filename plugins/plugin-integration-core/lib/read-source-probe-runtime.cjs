@@ -163,8 +163,11 @@ function buildReadSourceProbeOverlayPreset(plan) {
     readPath: plan.readPath,
     readMethod: plan.readMethod,
   }
-  if (plan.nextCursorPath !== undefined) objectOverlay.nextCursorPath = plan.nextCursorPath
-  if (plan.donePath !== undefined) objectOverlay.donePath = plan.donePath
+  // One answer, from one place: half of it from the config and half from the stored object could call a page the last.
+  if (plan.nextCursorPath !== undefined || plan.donePath !== undefined) {
+    objectOverlay.nextCursorPath = plan.nextCursorPath ?? null
+    objectOverlay.donePath = plan.donePath ?? null
+  }
   if (plan.mode === 'list_page') {
     objectOverlay.readMode = 'list'
     objectOverlay.maxListLimit = plan.rowCap
