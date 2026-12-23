@@ -1548,6 +1548,7 @@
               :read-only="!callConnectionEnabled"
               :step-outputs-on="stepOutputsEnabled"
               :earlier-steps="callConnectionEarlierSteps(idx)"
+              :taken-names="callConnectionTakenNames(idx)"
               :is-zh="isZh"
               @rename-step="onCallConnectionRename(idx, $event)"
             />
@@ -2106,7 +2107,6 @@ import {
   isCallConnectionSelectable,
   isCallConnectionStepKey,
   rewriteCallConnectionStepKey,
-  usesStepOutput,
   type CallConnectionDraft,
 } from '../callConnectionAuthoring'
 import {
@@ -3218,7 +3218,14 @@ const savedRuleHasDingTalkActions = computed(() => ruleHasDingTalkActions(props.
 // so an already-saved rule with unsaved draft edits must not offer Test Run — it would silently
 // run the stale saved version (e.g. empty notification recipients) instead of what's on screen.
 // Reuses the B1-07 open-time snapshot as the dirty baseline (same one requestClose() uses).
-const isDraftDirty = computed(() => JSON.stringify(draft.value) !== draftSnapshot.value)
+const isDraftDirty = computed(() => draftFingerprint() !== draftSnapshot.value)
+/** The draft without what the connection panel only shows: its list arrives later and changes nothing the rule holds. */
+function draftFingerprint(): string {
+  return JSON.stringify({
+    ...draft.value,
+    actions: draft.value.actions.map((action) => (action.type === CALL_CONNECTION_ACTION_TYPE ? { ...action, config: buildCallConnectionConfig(action.config) } : action)),
+  })
+}
 const testRunBlockedBySavedRuleDirty = computed(() => !!props.rule?.id && isDraftDirty.value)
 function dingTalkTestRunConfirmMessage(): string {
   const separator = isZh.value ? '' : ' '
@@ -4000,7 +4007,7 @@ watch(
       draft.value = props.rule ? draftFromRule(props.rule) : props.seedRule ? draftFromTemplateSeed(props.seedRule) : emptyDraft()
       editorMode.value = 'form' // 1b: the layout is per open, never persisted
       cronPreset.value = cronPresetForDraft(draft.value)
-      draftSnapshot.value = JSON.stringify(draft.value) // B1-07: dirty baseline per open
+      draftSnapshot.value = draftFingerprint() // B1-07: dirty baseline per open
       resetDeleteRecordAcknowledgements()
       error.value = ''
       saving.value = false
@@ -4504,7 +4511,6 @@ const FLOW_LIBRARY_CATALOG: readonly AutomationActionType[] = [
   ...SUPPORTED_SELECTABLE_ACTION_TYPES,
   FWB_ACTION_TYPE,
   RUN_INTEGRATION_JOB_ACTION_TYPE,
-  CALL_CONNECTION_ACTION_TYPE,
 ]
 
 function flowLibraryLockReasonFor(type: AutomationActionType): string {
@@ -4525,12 +4531,14 @@ function flowLibraryLockReasonFor(type: AutomationActionType): string {
 }
 
 const flowLibraryGroups = computed(() => buildFlowLibrary({
-  catalog: FLOW_LIBRARY_CATALOG,
+  catalog: callConnectionEnabled.value ? [...FLOW_LIBRARY_CATALOG, CALL_CONNECTION_ACTION_TYPE] : FLOW_LIBRARY_CATALOG,
   isZh: isZh.value,
   lockReason: flowLibraryLockReasonFor,
 }))
 
-const flowLibraryComingSoonEntries = computed(() => flowLibraryComingSoon(isZh.value))
+const flowLibraryComingSoonEntries = computed(() => flowLibraryComingSoon(isZh.value)
+  // The real entry takes its place.
+  .filter(({ id }) => id !== 'connection_call' || !callConnectionEnabled.value))
 
 // 1c: 上线门 — read-only; only the switches this editor already reads, plus the rule's loaded enabled state.
 const flowGates = computed(() => buildFlowGates({
@@ -4723,6 +4731,13 @@ function callConnectionEarlierSteps(index: number): Array<{ stepKey: string; col
   return steps
 }
 
+function callConnectionTakenNames(index: number): string[] {
+  return draft.value.actions.flatMap(({ config }, position) => {
+    const name = config.ccStepKey ?? config.stepKey
+    return position !== index && typeof name === 'string' && name !== '' ? [name] : []
+  })
+}
+
 function onCallConnectionRename(index: number, payload: { from: string; to: string }): void {
   draft.value.actions.forEach((action, actionIndex) => {
     if (actionIndex === index || action.type !== CALL_CONNECTION_ACTION_TYPE) return
@@ -4767,17 +4782,8 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
     .filter((idx) => idx >= 0)
   const reasons: SaveBlockReason[] = []
   const anchorFor = (idx: number) => `[data-action-index="${idx}"] [data-action-config="call_connection"]`
-  if (indexes.length === 0) {
-    if (stepOutputsEnabled.value && actions.some((action) => usesStepOutput(action.config))) {
-      const idx = actions.findIndex((action) => usesStepOutput(action.config))
-      reasons.push({
-        key: 'callConnection:foreign_steps',
-        message: callConnectionBlockText('foreign_steps', idx >= 0 ? idx : null, isZh.value),
-        anchor: idx >= 0 ? `[data-action-index="${idx}"]` : undefined,
-      })
-    }
-    return reasons
-  }
+  // A rule without the action is left to the server: its drafts keep earlier text the save does not send.
+  if (indexes.length === 0) return reasons
   const push = (key: string, code: string, index: number | null) => {
     reasons.push({
       key,
@@ -4786,16 +4792,9 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
     })
   }
   if (!callConnectionEnabled.value) push('callConnection:switch', 'switch_off', null)
-  const shape = {
-    actionType: actions[0]?.type ?? '',
-    actionConfig: actions[0]?.type === CALL_CONNECTION_ACTION_TYPE
-      ? buildCallConnectionConfig(actions[0].config)
-      : actions[0]?.config,
-    actions: actions.map((action) => ({
-      type: action.type,
-      config: action.type === CALL_CONNECTION_ACTION_TYPE ? buildCallConnectionConfig(action.config) : action.config,
-    })),
-  }
+  // Judged on what the save would send, not on the draft.
+  const sent = buildPayload().actions ?? []
+  const shape = { actionType: sent[0]?.type ?? '', actionConfig: sent[0]?.config, actions: sent }
   const placement = checkCallConnectionPlacement(shape)
   if (placement) push(`callConnection:placement:${placement.code}`, placement.code, indexes[0])
   const built = indexes.map((idx) => ({ idx, config: buildCallConnectionConfig(actions[idx].config) }))

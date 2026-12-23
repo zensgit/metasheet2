@@ -22,6 +22,8 @@ const props = defineProps<{
   config: Record<string, unknown>
   readOnly: boolean
   stepOutputsOn: boolean
+  /** Names the other steps of the rule have now. */
+  takenNames: readonly string[]
   earlierSteps: ReadonlyArray<{ stepKey: string; columns: readonly string[] }>
   isZh: boolean
 }>()
@@ -132,7 +134,10 @@ async function load(): Promise<void> {
 function onReadChange(configId: string): void {
   cfg.ccConfigId = configId
   const row = listed.value.find((entry) => entry.id === configId)
-  if (row) applyListedRow(row)
+  if (!row) return
+  applyListedRow(row)
+  // Only a list has pages, and no control here shows the number.
+  if (row.mode !== 'list_page') delete cfg.ccPageIndex
 }
 
 function onKeyModeChange(mode: 'literal' | 'reference'): void {
@@ -148,7 +153,8 @@ function onKeyModeChange(mode: 'literal' | 'reference'): void {
 
 function onStepKeyInput(value: string): void {
   cfg.ccStepKey = value
-  if (!isCallConnectionStepKey(value)) return
+  // While the name typed so far is another step's, a reference to it is that step's: nothing follows yet.
+  if (!isCallConnectionStepKey(value) || props.takenNames.includes(value)) return
   const from = cfg.ccStepKeyApplied
   if (!isCallConnectionStepKey(from) || from === value) {
     cfg.ccStepKeyApplied = value
