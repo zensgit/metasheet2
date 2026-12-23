@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { createApp, h, nextTick, ref, type VNode } from 'vue'
 
 import RecoveryArchiveModal from '../src/multitable/components/RecoveryArchiveModal.vue'
 import { createGatewayInterferenceError } from '../src/utils/networkErrors'
 import ManualArchiveCapture from '../src/multitable/components/ManualArchiveCapture.vue'
-import type { RecoveryArchiveCaptureStatus } from '../src/multitable/api/client'
+import { MultitableApiClient, type RecoveryArchiveCaptureStatus } from '../src/multitable/api/client'
 import type {
   RecoveryArchiveCatalogPage,
   RecoveryArchiveExecuteResult,
@@ -44,7 +44,22 @@ const jobSnapshot = (state: RecoveryArchiveJobSnapshot['state'], completedCount 
   resumeDeadline: '2026-08-30T00:00:00.000Z', terminalAt: state === 'done' ? '2026-08-29T01:00:00.000Z' : null, rowVersion: '3',
 })
 
-const mounted: Array<{ unmount: () => void }> = []
+const mounted = new Set<() => void>()
+
+function mountHost(render: () => VNode) {
+  const app = createApp({ render })
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  app.mount(container)
+  const unmount = () => {
+    if (!mounted.delete(unmount)) return
+    app.unmount()
+    container.remove()
+  }
+  mounted.add(unmount)
+  return unmount
+}
+
 const flush = async () => {
   for (let index = 0; index < 4; index += 1) {
     await Promise.resolve()
@@ -52,26 +67,23 @@ const flush = async () => {
   }
 }
 const q = (selector: string) => document.body.querySelector(selector) as HTMLElement | null
-afterEach(() => { while (mounted.length) mounted.pop()!.unmount(); document.body.innerHTML = ''; sessionStorage.clear(); vi.restoreAllMocks(); vi.useRealTimers() })
+afterEach(() => {
+  for (const unmount of mounted) unmount()
+  document.body.innerHTML = ''
+  sessionStorage.clear()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
 
 function mountManual(over: Partial<InstanceType<typeof ManualArchiveCapture>['$props']> = {}) {
   const sheet = ref('sheet_1')
   const capture = vi.fn(async (_sheet: string, requestId: string): Promise<RecoveryArchiveCaptureStatus> => ({ requestId, generationId, state: 'recoverable' }))
   const read = vi.fn(async (_sheet: string, requestId: string): Promise<RecoveryArchiveCaptureStatus> => ({ requestId, generationId, state: 'pending' }))
   const completed = vi.fn()
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const app = createApp(defineComponent({ setup: () => () => h(ManualArchiveCapture, {
+  const unmount = mountHost(() => h(ManualArchiveCapture, {
     isZh: false, sheetName: 'Projects', capture, read, onCompleted: completed, ...over, sheetId: sheet.value,
-  }) }))
-  app.mount(container)
-  const handle = { unmount: () => app.unmount() }
-  mounted.push(handle)
-  return { capture, read, completed, sheet, unmount: () => {
-    mounted.splice(mounted.indexOf(handle), 1)
-    handle.unmount()
-    container.remove()
-  } }
+  }))
+  return { capture, read, completed, sheet, unmount }
 }
 
 async function confirmManual() {
@@ -230,30 +242,22 @@ function mount(over: Partial<Record<string, unknown>> = {}) {
   const onRefresh = vi.fn()
   const sheetId = ref('sheet_1')
   const visible = ref(true)
-  const Root = defineComponent({
-    setup: () => () => h(RecoveryArchiveModal, {
-      isZh: false,
-      fields: [{ id: 'fld_1', name: 'Name' }, { id: 'fld_2', name: 'Status' }],
-      selectedRecordIds: ['rec_1', 'rec_2'],
-      onExecuted, onRefresh, ...over,
-      visible: visible.value,
-      sheetId: sheetId.value,
-      listCatalog: effectiveListCatalog,
-      listJobs: effectiveListJobs,
-      previewArchive: effectivePreviewArchive,
-      executeArchive: effectiveExecuteArchive,
-      acceptJob: effectiveAcceptJob,
-      readJob: effectiveReadJob,
-      resumeJob: effectiveResumeJob,
-      cancelJob: effectiveCancelJob,
-    }),
-  })
-  const app = createApp(Root)
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  app.mount(container)
-  const mountedApp = { unmount: () => app.unmount() }
-  mounted.push(mountedApp)
+  const unmount = mountHost(() => h(RecoveryArchiveModal, {
+    isZh: false,
+    fields: [{ id: 'fld_1', name: 'Name' }, { id: 'fld_2', name: 'Status' }],
+    selectedRecordIds: ['rec_1', 'rec_2'],
+    onExecuted, onRefresh, ...over,
+    visible: visible.value,
+    sheetId: sheetId.value,
+    listCatalog: effectiveListCatalog,
+    listJobs: effectiveListJobs,
+    previewArchive: effectivePreviewArchive,
+    executeArchive: effectiveExecuteArchive,
+    acceptJob: effectiveAcceptJob,
+    readJob: effectiveReadJob,
+    resumeJob: effectiveResumeJob,
+    cancelJob: effectiveCancelJob,
+  }))
   return {
     listCatalog: effectiveListCatalog,
     listJobs: effectiveListJobs,
@@ -267,11 +271,7 @@ function mount(over: Partial<Record<string, unknown>> = {}) {
     onRefresh,
     sheetId,
     visible,
-    unmount: () => {
-      const index = mounted.indexOf(mountedApp)
-      if (index >= 0) mounted.splice(index, 1)
-      mountedApp.unmount()
-    },
+    unmount,
   }
 }
 
@@ -672,21 +672,25 @@ describe('RecoveryArchiveModal', () => {
     expect(props.executeArchive).not.toHaveBeenCalled()
   })
 
-  it('keeps a late async acceptance bound to its originating sheet', async () => {
-    let resolveAccept!: (snapshot: RecoveryArchiveJobSnapshot) => void
-    const acceptJob = vi.fn(() => new Promise<RecoveryArchiveJobSnapshot>((resolve) => { resolveAccept = resolve }))
-    const props = mount({ previewArchive: vi.fn(async () => asyncPreview()), acceptJob })
+  async function submitPreview() {
     await flush()
-    ;(q(`[data-test="archive-recovery-entry-${generationId}"]`) as HTMLButtonElement).click()
+    q(`[data-test="archive-recovery-entry-${generationId}"]`)!.click()
     await flush()
-    ;(q('[data-test="archive-recovery-request-preview"]') as HTMLButtonElement).click()
+    q('[data-test="archive-recovery-request-preview"]')!.click()
     await flush()
     const confirmation = q('[data-test="archive-recovery-confirm-input"]') as HTMLInputElement
     confirmation.checked = true
     confirmation.dispatchEvent(new Event('change'))
     await flush()
-    ;(q('[data-test="archive-recovery-execute"]') as HTMLButtonElement).click()
+    q('[data-test="archive-recovery-execute"]')!.click()
     await flush()
+  }
+
+  it('keeps a late async acceptance bound to its originating sheet', async () => {
+    let resolveAccept!: (snapshot: RecoveryArchiveJobSnapshot) => void
+    const acceptJob = vi.fn(() => new Promise<RecoveryArchiveJobSnapshot>((resolve) => { resolveAccept = resolve }))
+    const props = mount({ previewArchive: vi.fn(async () => asyncPreview()), acceptJob })
+    await submitPreview()
 
     props.sheetId.value = 'sheet_2'
     await flush()
@@ -700,6 +704,127 @@ describe('RecoveryArchiveModal', () => {
     await flush()
     expect(q('[data-test="archive-recovery-job"]')).toBeTruthy()
     expect(props.readJob).toHaveBeenCalledWith('sheet_1', '55555555-5555-4555-8555-555555555555')
+  })
+
+  it.each(['same', 'different'])('keeps the rediscovered job during cancellation when a late accept returns the %s job', async (identity) => {
+    vi.useFakeTimers()
+    const accepted = jobSnapshot('planned')
+    const active = {
+      ...jobSnapshot('applying', '2500'), rowVersion: '4',
+      jobId: identity === 'same' ? accepted.jobId : '66666666-6666-4666-8666-666666666666',
+    }
+    let resolveAccept!: (snapshot: RecoveryArchiveJobSnapshot) => void
+    let rejectCancel!: (error: unknown) => void
+    const acceptJob = vi.fn(() => new Promise<RecoveryArchiveJobSnapshot>((resolve) => { resolveAccept = resolve }))
+    const cancelJob = vi.fn(() => new Promise<RecoveryArchiveJobSnapshot>((_, reject) => { rejectCancel = reject }))
+    const readJob = vi.fn(async () => active)
+    const listJobs = vi.fn()
+      .mockResolvedValueOnce({ entries: [], nextCursor: null })
+      .mockResolvedValueOnce({ entries: [], nextCursor: null })
+      .mockResolvedValueOnce({ entries: [active], nextCursor: null })
+    const props = mount({ previewArchive: async () => asyncPreview(), acceptJob, listJobs, readJob, cancelJob })
+    await submitPreview()
+
+    props.sheetId.value = 'sheet_2'
+    await flush()
+    props.sheetId.value = 'sheet_1'
+    await flush()
+    q('[data-test="archive-recovery-job-cancel"]')!.click()
+    expect(cancelJob).toHaveBeenCalledWith('sheet_1', active.jobId)
+    resolveAccept(accepted)
+    await flush()
+    rejectCancel({ status: 409, code: 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY' })
+    await flush()
+    expect(q('[data-test="archive-recovery-job-counts"]')?.textContent).toBe('2500 / 6001')
+    expect(q('[data-test="archive-recovery-job-error"]')?.textContent).toContain('sheet is busy')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(readJob.mock.calls).toEqual([['sheet_1', active.jobId]])
+    expect(cancelJob).toHaveBeenCalledTimes(1)
+    readJob.mockResolvedValueOnce({ ...active, state: 'done', completedCount: '6001', terminalAt: '2026-08-29T01:00:00.000Z' })
+    listJobs.mockResolvedValueOnce({ entries: [accepted], nextCursor: null })
+    await vi.advanceTimersByTimeAsync(2_000)
+    await flush()
+    expect(listJobs).toHaveBeenCalledTimes(identity === 'different' ? 4 : 3)
+    expect(q('[data-test="archive-recovery-job-state"]')?.textContent).toBe(identity === 'different' ? 'Queued' : 'Completed')
+    expect(q('[data-test="archive-recovery-job-error"]')).toBeFalsy()
+    if (identity === 'different') {
+      readJob.mockResolvedValueOnce(accepted)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(readJob).toHaveBeenLastCalledWith('sheet_1', accepted.jobId)
+    }
+    expect(cancelJob).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])('rechecks after acceptance when returning too early to see the new job (previous terminal=%s)', async (hasPrevious) => {
+    vi.useFakeTimers()
+    const previous = { ...jobSnapshot('done', '6001'), jobId: '66666666-6666-4666-8666-666666666666' }
+    const latest = jobSnapshot('applying', '2500')
+    const olderPage = { entries: hasPrevious ? [previous] : [], nextCursor: null }
+    const listJobs = vi.fn()
+      .mockResolvedValueOnce(olderPage)
+      .mockResolvedValueOnce({ entries: [], nextCursor: null })
+      .mockResolvedValueOnce(olderPage)
+      .mockResolvedValueOnce({ entries: [latest], nextCursor: null })
+    let resolveAccept!: (snapshot: RecoveryArchiveJobSnapshot) => void
+    const acceptJob = vi.fn(() => new Promise<RecoveryArchiveJobSnapshot>((resolve) => { resolveAccept = resolve }))
+    const props = mount({ previewArchive: async () => asyncPreview(), listJobs, acceptJob })
+    await flush()
+    if (hasPrevious) q('[data-test="archive-recovery-new"]')!.click()
+    await submitPreview()
+    props.sheetId.value = 'sheet_2'
+    await flush()
+    props.sheetId.value = 'sheet_1'
+    await flush()
+    expect(listJobs).toHaveBeenCalledTimes(3)
+    resolveAccept(jobSnapshot('planned'))
+    await flush()
+    expect(listJobs).toHaveBeenCalledTimes(4)
+    expect(listJobs).toHaveBeenLastCalledWith('sheet_1', { limit: 1 })
+    expect(props.onExecuted).toHaveBeenCalledTimes(hasPrevious ? 1 : 0)
+    expect(q('[data-test="archive-recovery-job-counts"]')?.textContent).toBe('2500 / 6001')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(props.readJob).toHaveBeenCalledWith('sheet_1', latest.jobId)
+    expect(acceptJob).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['async', 'sync'])('blocks another %s submission only on the sheet with a pending acceptance', async (kind) => {
+    const previewArchive = vi.fn()
+      .mockResolvedValueOnce(asyncPreview())
+      .mockResolvedValueOnce(kind === 'async' ? asyncPreview() : syncPreview())
+    let resolveAccept!: (snapshot: RecoveryArchiveJobSnapshot) => void
+    const acceptJob = vi.fn(() => new Promise<RecoveryArchiveJobSnapshot>((resolve) => { resolveAccept = resolve }))
+    const props = mount({ previewArchive, acceptJob })
+    await submitPreview()
+    props.sheetId.value = 'sheet_2'
+    await flush()
+    props.sheetId.value = 'sheet_1'
+    await flush()
+    await submitPreview()
+    const submit = q('[data-test="archive-recovery-execute"]') as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    submit.dispatchEvent(new MouseEvent('click'))
+    await flush()
+    expect(acceptJob).toHaveBeenCalledTimes(1)
+    expect(props.executeArchive).not.toHaveBeenCalled()
+    props.listJobs.mockResolvedValueOnce({ entries: [jobSnapshot('applying', '2500')], nextCursor: null })
+    resolveAccept(jobSnapshot('planned'))
+    await flush()
+    expect(q('[data-test="archive-recovery-job-counts"]')?.textContent).toBe('2500 / 6001')
+  })
+
+  it('allows submission on another sheet while the first acceptance is pending', async () => {
+    let finish!: (snapshot: RecoveryArchiveJobSnapshot) => void
+    const acceptJob = vi.fn(() => new Promise<RecoveryArchiveJobSnapshot>((resolve) => { finish = resolve }))
+    const previewArchive = vi.fn().mockResolvedValueOnce(asyncPreview()).mockResolvedValueOnce(syncPreview())
+    const props = mount({ previewArchive, acceptJob })
+    await submitPreview()
+    props.sheetId.value = 'sheet_2'
+    await submitPreview()
+    expect(props.executeArchive).toHaveBeenCalledWith('sheet_2', expect.anything())
+    finish(jobSnapshot('planned'))
+    await flush()
+    expect(q('[data-test="archive-recovery-job"]')).toBeFalsy()
+    expect(q('[data-test="archive-recovery-result"]')).toBeTruthy()
   })
 
   it('does not apply a late synchronous result to a different sheet', async () => {
@@ -891,6 +1016,118 @@ describe('RecoveryArchiveModal', () => {
     await vi.advanceTimersByTimeAsync(2_000)
     await flush()
     expect(readJob).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [true, '这张表正忙，未能取消恢复作业。请稍后重试。'],
+    [false, 'The sheet is busy. Try cancelling the recovery job again shortly.'],
+  ] as const)('keeps a busy cancellation actionable while polling without resubmitting (Chinese=%s)', async (isZh, notice) => {
+    vi.useFakeTimers()
+    const job = jobSnapshot('applying', '2500')
+    const client = new MultitableApiClient({
+      fetchFn: vi.fn(async () => new Response(JSON.stringify({
+        ok: false, error: { code: 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY', message: 'PRIVATE_LOCK_DETAIL' },
+      }), { status: 409, headers: { 'Content-Type': 'application/json' } })),
+    })
+    const cancelJob = vi.fn()
+      .mockImplementationOnce((sheetId: string, jobId: string) => client.cancelRecoveryArchiveJob(sheetId, jobId))
+      .mockResolvedValueOnce(jobSnapshot('abandoned_partial', '3000'))
+    const readJob = vi.fn(async () => jobSnapshot('applying', '3000'))
+    const props = mount({ isZh, listJobs: async () => ({ entries: [job], nextCursor: null }), cancelJob, readJob })
+    await flush()
+    const cancel = () => q('[data-test="archive-recovery-job-cancel"]') as HTMLButtonElement
+    const error = () => q('[data-test="archive-recovery-job-error"]')?.textContent
+    cancel().click()
+    await vi.advanceTimersByTimeAsync(0)
+    await flush()
+
+    expect(error()).toBe(notice)
+    expect(document.body.textContent).not.toContain('PRIVATE_LOCK_DETAIL')
+    expect(document.body.textContent).not.toContain('RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY')
+    expect(cancel().disabled).toBe(false)
+    expect(props.onRefresh).not.toHaveBeenCalled()
+    expect(props.onExecuted).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    await flush()
+    expect(readJob).toHaveBeenCalledWith('sheet_1', job.jobId)
+    expect(q('[data-test="archive-recovery-job-counts"]')?.textContent).toBe('3000 / 6001')
+    expect(error()).toBe(notice)
+    expect(cancelJob).toHaveBeenCalledTimes(1)
+
+    cancel().click()
+    await flush()
+    expect(cancelJob).toHaveBeenCalledTimes(2)
+    expect(cancelJob).toHaveBeenLastCalledWith('sheet_1', job.jobId)
+    expect(cancel()).toBeFalsy()
+    expect(error()).toBeUndefined()
+    expect(props.onRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [409, 'RECOVERY_ARCHIVE_RESTORE_JOB_BLOCK_LOST', 'Recovery state changed. Refresh and try again.'],
+    [403, 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY', 'You do not have archive recovery permission.'],
+    [500, 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY', 'Archive recovery request failed.'],
+  ] as const)('keeps the original cancellation error for status %s and code %s', async (status, code, expected) => {
+    const listJobs = async () => ({ entries: [jobSnapshot('planned')], nextCursor: null })
+    mount({ listJobs, cancelJob: vi.fn().mockRejectedValue({ status, code }) })
+    await flush()
+    q('[data-test="archive-recovery-job-cancel"]')!.click()
+    await flush()
+    expect(q('[data-test="archive-recovery-job-error"]')?.textContent).toBe(expected)
+  })
+
+  it('never presents a cancellation retry for a conflict while discovering jobs', async () => {
+    mount({ listJobs: vi.fn().mockRejectedValue({ status: 409, code: 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY' }) })
+    await flush()
+    expect(q('[data-test="archive-recovery-discovery-error"]')?.textContent).toBe('Recovery state changed. Refresh and try again.')
+  })
+
+  it('ignores a stale poll after a busy cancellation and clears the notice when a fresh poll completes the job', async () => {
+    vi.useFakeTimers()
+    let finishOldRead!: (snapshot: RecoveryArchiveJobSnapshot) => void
+    const readJob = vi.fn()
+      .mockImplementationOnce(() => new Promise<RecoveryArchiveJobSnapshot>(resolve => { finishOldRead = resolve }))
+      .mockResolvedValueOnce(jobSnapshot('done', '6001'))
+    const cancelJob = vi.fn().mockRejectedValue({ status: 409, code: 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY' })
+    const props = mount({
+      listJobs: async () => ({ entries: [jobSnapshot('applying', '2500')], nextCursor: null }),
+      readJob, cancelJob,
+    })
+    await flush()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(readJob).toHaveBeenCalledTimes(1)
+    q('[data-test="archive-recovery-job-cancel"]')!.click()
+    await flush()
+    finishOldRead(jobSnapshot('done', '6001'))
+    await flush()
+    expect(q('[data-test="archive-recovery-job-counts"]')?.textContent).toBe('2500 / 6001')
+    expect(q('[data-test="archive-recovery-job-error"]')?.textContent).toContain('sheet is busy')
+    expect(props.onExecuted).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    await flush()
+    expect(q('[data-test="archive-recovery-job-error"]')).toBeFalsy()
+    expect(q('[data-test="archive-recovery-job-cancel"]')).toBeFalsy()
+    expect(props.onExecuted).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(readJob).toHaveBeenCalledTimes(2)
+    expect(cancelJob).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not carry a busy cancellation notice to another sheet', async () => {
+    const props = mount({
+      listJobs: async () => ({ entries: [jobSnapshot('planned')], nextCursor: null }),
+      cancelJob: vi.fn().mockRejectedValue({ status: 409, code: 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY' }),
+    })
+    await flush()
+    q('[data-test="archive-recovery-job-cancel"]')!.click()
+    await flush()
+    expect(q('[data-test="archive-recovery-job-error"]')).toBeTruthy()
+    props.sheetId.value = 'sheet_2'
+    await flush()
+    expect(q('[data-test="archive-recovery-job-cancel"]')).toBeTruthy()
+    expect(q('[data-test="archive-recovery-job-error"]')).toBeFalsy()
   })
 
   it('continues automatic polling after a transient cancel failure', async () => {
