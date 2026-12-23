@@ -2167,10 +2167,11 @@ export class AutomationExecutor {
 
     // Execute actions in sequence
     try {
-      const runActions = () => this.executeActions(rule.actions, context, execution.steps, jobLifecycle)
-      const { suspended } = dispatchMode === 'simulate'
-        ? await runActions()
-        : await withCallConnectionOutputs(executionId, rule.actions, runActions)
+      const { suspended } = await withCallConnectionOutputs(
+        executionId,
+        dispatchMode === 'simulate' ? [] : rule.actions,
+        () => this.executeActions(rule.actions, context, execution.steps, jobLifecycle),
+      )
       if (suspended) {
         // A6-2 (D2): paused waiting on an external callback. Leave status 'running' (the suspended
         // state lives out-of-band in the C1 job + suspension table) and do NOT stamp finishedAt —
