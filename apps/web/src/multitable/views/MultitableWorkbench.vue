@@ -3915,6 +3915,8 @@ async function onAddRecord() {
   const identity = grid.captureWriteIdentity()
   const navigation = rowsNavigation
   const selectedAtCreate = selectedRecordId.value
+  const sheetId = workbench.activeSheetId.value
+  const sheetName = workbench.sheets.value.find(sheet => sheet.id === sheetId)?.name ?? sheetId
   const newRecordId = await grid.createRecord()
   if (generation !== rowsOwnerGeneration.value) {
     // The record exists but the page could not be read again: say so, or the user adds another one.
@@ -3925,7 +3927,7 @@ async function onAddRecord() {
     // A user who has moved on keeps what is open there, and is told that the row was added.
     const isCurrentOpen = () => navigation === rowsNavigation && selectedRecordId.value === selectedAtCreate
     if (isCurrentOpen()) await resolveDeepLink(newRecordId, { isCurrentOpen })
-    else showSuccess(fmtRowsPasted(1, isZh.value))
+    else showSuccess((sheetId === workbench.activeSheetId.value ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)) + fmtRowsPasted(1, isZh.value))
     return
   }
   if (grid.error.value) showError(grid.error.value)
@@ -3963,7 +3965,8 @@ async function onDeleteRecord() {
   }
   if (grid.error.value) showError(grid.error.value)
   // Left at the version just refused, the record would be refused on every further try.
-  if (pageRowFor(deletingId)) await grid.reloadCurrentPage()
+  // A page the user has asked for meanwhile is not replaced.
+  if (pageRowFor(deletingId)) { if (!grid.loading.value) await grid.reloadCurrentPage() }
   else if (deepLinkedRecord.value?.id === deletingId) await refreshSelectedCopy(deletingId)
 }
 
@@ -4094,6 +4097,8 @@ watch(() => workbench.activeSheetId.value, (_sheetId, previous) => {
   if (!previous) return
   selectedRecordId.value = null
   clearDeepLinkedRecordState()
+  showComments.value = false
+  resetCommentInteractionState()
 }, { flush: 'sync' })
 
 function takeRows(recordIds: string[]): CopiedRows | null {
@@ -7921,13 +7926,15 @@ async function resolveDeepLink(recordId: string, options?: {
     if (!isCurrentRefresh) await selectRecord(recordId, selectOpts)
     return
   }
-  // Fetch from server
+  // Fetch from server. A user who moves to another sheet meanwhile has left the record.
+  const sheetId = workbench.activeSheetId.value
   try {
     if (isCurrentRefresh?.() === false) return
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
+    if (sheetId && sheetId !== workbench.activeSheetId.value) return
     if (isCurrentOpen?.() === false || isCurrentEvidence?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
@@ -7964,6 +7971,7 @@ async function resolveDeepLink(recordId: string, options?: {
     void restoreDrawerFocus?.()
     await selected
   } catch (error) {
+    if (sheetId && sheetId !== workbench.activeSheetId.value) return
     if (isCurrentOpen?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
@@ -7973,7 +7981,8 @@ async function resolveDeepLink(recordId: string, options?: {
     }
     // A read that failed says nothing about the record: it may just have been added.
     const failure = error as { status?: number; message?: string } | null
-    const unread = error instanceof TypeError || (failure?.status ?? 0) > 404
+    // Status 0: no answer at all.
+    const unread = failure?.status === 0 || (failure?.status ?? 0) > 404
     showError(unread && failure?.message ? failure.message : fmtRecordNotFound(recordId, isZh.value))
   }
 }
