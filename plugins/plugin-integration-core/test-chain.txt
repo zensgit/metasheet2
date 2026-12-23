@@ -45,6 +45,8 @@ node __tests__/pr1-canonical-legacy-read-equivalence.test.cjs
 node __tests__/adapter-contracts.test.cjs
 node __tests__/provenance-contracts.test.cjs
 node __tests__/connector-action-contracts.test.cjs
+node __tests__/connector-manifest-schema.test.cjs
+node __tests__/connector-manifests-conformance.test.cjs
 node __tests__/connector-template-derive.test.cjs
 node __tests__/reference-mapping-templates.test.cjs
 node __tests__/stock-preparation-templates.test.cjs

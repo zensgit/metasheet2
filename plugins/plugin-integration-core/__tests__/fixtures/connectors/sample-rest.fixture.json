@@ -1,0 +1,66 @@
+{
+  "operations": [
+    {
+      "id": "list_orders",
+      "input": {},
+      "request": {
+        "method": "GET",
+        "path": "/sample/orders",
+        "query": {}
+      },
+      "response": {
+        "data": {
+          "items": [
+            {
+              "order_no": "DEMO-001",
+              "customer_name": "Example One"
+            },
+            {
+              "order_no": "DEMO-002",
+              "customer_name": "Example Two"
+            }
+          ],
+          "nextCursor": null,
+          "done": true
+        }
+      },
+      "rows": [
+        {
+          "order_no": "DEMO-001",
+          "customer_name": "Example One"
+        },
+        {
+          "order_no": "DEMO-002",
+          "customer_name": "Example Two"
+        }
+      ]
+    },
+    {
+      "id": "get_order",
+      "input": {
+        "order_no": "DEMO-001"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/sample/orders/detail",
+        "query": {
+          "order_no": "DEMO-001"
+        }
+      },
+      "response": {
+        "data": {
+          "item": {
+            "order_no": "DEMO-001",
+            "customer_name": "Example One"
+          }
+        }
+      },
+      "rows": [
+        {
+          "order_no": "DEMO-001",
+          "customer_name": "Example One"
+        }
+      ]
+    }
+  ]
+}
