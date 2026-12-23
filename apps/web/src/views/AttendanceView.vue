@@ -15,6 +15,24 @@
       <p class="attendance__empty" v-else>{{ tr('Enable the attendance plugin to use this page.', '启用考勤插件后可使用此页面。') }}</p>
     </div>
     <template v-else>
+      <!-- Overview already hosts the one switcher in its header. Reports and admin have none. -->
+      <div
+        v-if="showAttendanceSessionOrgRequired"
+        class="attendance__card"
+        data-testid="attendance-session-org-required"
+      >
+        <p role="status">{{ tr('Choose an organization to continue. This page needs to know which organization you are working in.', '请先选择组织再继续。本页面需要知道您在哪个组织下操作。') }}</p>
+        <AttendanceSessionOrgSwitcher
+          :tr="tr"
+          :orgs="sessionOrgIds"
+          :model-value="sessionOrgId ?? ''"
+          :loading="sessionOrgLoading"
+          :switching="sessionOrgSwitching"
+          :error-message="sessionOrgError"
+          :has-usable-claim="Boolean(sessionOrgId)"
+          @change="switchSessionOrg"
+        />
+      </div>
       <header class="attendance__header" v-if="showOverview || showReports" data-attendance-overview-header>
         <div class="attendance__header-copy">
           <h2 class="attendance__title">
@@ -408,14 +426,14 @@
       -->
       <section v-if="showReports" class="attendance__reports-brief" data-reports-layout="table-first">
         <div
-          v-if="reportsUnavailable"
+          v-if="reportsUnavailable && !showAttendanceSessionOrgRequired"
           class="attendance__empty"
           data-reports-state="unavailable"
         >
           {{ tr('Report data is unavailable for the current filters.', '当前筛选条件下报表数据不可用。') }}
         </div>
         <p
-          v-else-if="reportsDataStale"
+          v-else-if="reportsDataStale && !showAttendanceSessionOrgRequired"
           class="attendance__field-hint attendance__field-hint--strong"
           data-reports-state="stale"
         >
@@ -1790,8 +1808,8 @@
               {{ statusActionBusy ? tr('Working...', '处理中...') : statusActionLabel }}
             </button>
           </div>
-          <div v-if="adminSurfaceBlocked" class="attendance__empty">{{ tr('Admin permissions required to manage attendance settings.', '需要管理员权限才能管理考勤设置。') }}</div>
-          <template v-else>
+          <div v-if="adminSurfaceBlocked && !showAttendanceSessionOrgRequired" class="attendance__empty">{{ tr('Admin permissions required to manage attendance settings.', '需要管理员权限才能管理考勤设置。') }}</div>
+          <template v-if="!adminSurfaceBlocked">
             <div
               v-show="adminTaskHomeOpen"
               class="attendance__admin-home-context"
@@ -15916,6 +15934,13 @@ const pluginErrorMessage = computed(() => pluginsError.value)
 const showAdmin = computed(() => props.mode === 'admin')
 const showOverview = computed(() => props.mode === 'overview')
 const showReports = computed(() => props.mode === 'reports')
+// The header switcher is the only one on overview. Elsewhere the guard's refusal is the cue to ask.
+const showAttendanceSessionOrgRequired = computed(() =>
+  attendanceSessionGuard.sessionOrgRequired.value && !showOverview.value,
+)
+watch(showAttendanceSessionOrgRequired, (shown) => {
+  if (shown && !sessionOrgsLoaded.value && !sessionOrgLoading.value) void loadSessionOrgs()
+})
 const overviewSectionElements = new Map<string, HTMLElement>()
 
 function isKnownOverviewSectionId(id: string | null | undefined): id is AttendanceOverviewSectionId {
@@ -22374,6 +22399,7 @@ function localizeRuntimeErrorMessage(rawMessage: string, fallbackMessage: string
 
   const mappings: Array<[RegExp, string]> = [
     [/^admin permissions required\b/i, '需要管理员权限'],
+    [/^an authenticated session organization is required\b/i, '请先选择组织'],
     [/^failed to load anomalies\b/i, '加载异常失败'],
     [/^failed to load requests\b/i, '加载申请失败'],
     [/^failed to load request report\b/i, '加载申请报表失败'],
