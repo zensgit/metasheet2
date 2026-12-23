@@ -1,5 +1,5 @@
 const crypto = require('crypto')
-const { parseImportAbsoluteDate, parseImportPunchInstant, readImportWallClock, isUnreadableImportTime, normalizeImportCalendarRows, iterateImportCalendarRows } = require('./lib/attendance-import-calendar.cjs')
+const { parseImportAbsoluteDate, parseImportPunchInstant, readImportWallClock, isUnreadableImportTime, parseZonedPreviewEvent, normalizeImportCalendarRows, iterateImportCalendarRows } = require('./lib/attendance-import-calendar.cjs')
 const {
   previousCalendarDates, createDailyCalendarScheduler,
   loadDailyCalendarDefaultRule, loadDailyCalendarOrgPlans,
@@ -7145,7 +7145,7 @@ function buildZonedDate(dateString, timeString, timeZone) {
 function parseImportedDateTime(value, workDate, timeZone) {
   if (!value) return null
   if (value instanceof Date) return value
-  const instant = parseImportPunchInstant(value)
+  const instant = parseImportPunchInstant(value, workDate)
   if (instant) return instant
   const wall = readImportWallClock(value, workDate)
   const date = wall?.date ?? workDate
@@ -7168,7 +7168,7 @@ function parseImportedPunchDateTime(value, workDate, rule, { isFirstIn, firstInA
 
   const parsed = parseImportedDateTime(value, workDate, timezone)
   if (!parsed || !isOvernight || !workStartTime || !workDate) return parsed
-  if (value instanceof Date || parseImportPunchInstant(value)) return parsed
+  if (value instanceof Date || parseImportPunchInstant(value, workDate)) return parsed
   const wall = readImportWallClock(value, workDate)
   if (!wall || wall.date) return parsed
   const clockTime = normalizeTimeString(wall.time)
@@ -43906,7 +43906,8 @@ module.exports = {
           const previewDates = createRulePreviewDateResolver(db, orgId, ruleOverride, attendanceSessionOrgEnforce)
           const buckets = new Map()
           for (const [index, event] of events.entries()) {
-            const occurred = parseImportedDateTime(event.occurredAt, event.workDate, ruleOverride.timezone)
+            const zoned = parseZonedPreviewEvent(event.occurredAt)
+            const occurred = zoned === undefined ? parseImportedDateTime(event.occurredAt, event.workDate, ruleOverride.timezone) : zoned
             if (!occurred) continue
             const userId = event.userId ?? 'unknown'
             const workDate = event.workDate ?? await previewDates.infer(userId, occurred, event.eventType)

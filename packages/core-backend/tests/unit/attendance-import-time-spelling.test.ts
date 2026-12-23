@@ -62,6 +62,9 @@ add('day', 'in', D, [
   ['3/4/26 9:05', `${D}T09:05:00`],
   ['1/0/00 9:05', `${D}T09:05:00`],
   ['1899-12-30 09:05', `${D}T09:05:00`],
+  ['0-Jan-00 9:05', `${D}T09:05:00`],
+  // Without the date of day zero this is midnight, not an empty cell.
+  ['0:00', `${D}T00:00:00`],
 ])
 // A year-last date is read only when it can be the row's own work date or the day after it.
 add('day', 'out', D, [
@@ -72,8 +75,48 @@ add('day', 'out', D, [
   ['03/09/2026 18:05', null],
   ['3/9/2026 18:05', null],
 ])
+// Other unambiguous dates in front of a one-digit hour.
+add('day', 'in', D, [
+  ['4-Mar-26 9:05', `${D}T09:05:00`],
+  ['4 March 2026 9:05', `${D}T09:05:00`],
+  ['Mar 4, 2026 9:05 AM', `${D}T09:05:00`],
+  ['2026/3/4, 9:05', `${D}T09:05:00`],
+  ['2026-03-04(周三)9:05', `${D}T09:05:00`],
+  ['2026/3/4 (Wed) 9:05', `${D}T09:05:00`],
+  ['2026.3.4 9:05', `${D}T09:05:00`],
+])
+add('day', 'out', D, [
+  ['5-Mar-26 0:31', `${NEXT}T00:31:00`],
+  ['2026.3.5 0:31', `${NEXT}T00:31:00`],
+  // The name of another day is ignored next to a two-digit time, as always.
+  ['Mar 9, 2026 18:05', `${D}T18:05:00`],
+])
+// A label before the time. Its number is not an hour, but in 次日1:09:05 and T9:05:30 the digit is one.
+add('day', 'in', D, [
+  ['上班:09:05', `${D}T09:05:00`],
+  ['签到：09:05', `${D}T09:05:00`],
+  ['in:09:05 out:18:05', `${D}T09:05:00`],
+  ['上班:09:05-18:05', `${D}T09:05:00`],
+  ['上班1:09:05', `${D}T09:05:00`],
+  ['上班1：09:05', `${D}T09:05:00`],
+  ['3/4:09:05', `${D}T09:05:00`],
+  ['次日1:09:05', `${D}T01:09:05`],
+  ['2026/3/4T9:05:30', `${D}T09:05:30`],
+  ['上午:09:05 下午:18:05', `${D}T09:05:00`],
+  ['09:05 下午:18:05', `${D}T09:05:00`],
+  ['2026/03/04 09:05-18:05', `${D}T09:05:00`],
+  ['2026-03-04 9:05 -18:00', `${D}T09:05:00`],
+  ['2026-03-04 9:05 -10:05', `${D}T09:05:00`],
+])
+add('day', 'out', D, [
+  ['下午:18:05', `${D}T18:05:00`],
+  ['下午:06:05', `${D}T18:05:00`],
+])
 // These import correctly without the new spellings and must keep their result.
 add('day', 'in', D, [
+  // An offset that does not follow a two-digit time as ISO writes it is ignored.
+  ['2026-03-04 09:05 -0800', `${D}T09:05:00`],
+  ['2026-03-04 09:05 UTC', `${D}T09:05:00`],
   ['09:05', `${D}T09:05:00`],
   ['09:05:30', `${D}T09:05:30`],
   ['2026-03-04 09:05', `${D}T09:05:00`],
@@ -111,6 +154,7 @@ add('night', 'out', D, [
   ['2026/3/6 5:55', '2026-03-06T05:55:00'],
   ['5:55:00(补卡)', `${NEXT}T05:55:00`],
   ['5:55 12:01', `${NEXT}T05:55:00`],
+  ['4-Mar-26 5:55', `${NEXT}T05:55:00`],
 ])
 
 // Digits, but no readable time.
@@ -118,10 +162,15 @@ const UNREADABLE = [
   '9:5', '905', '9点05', '9：05', '3天', '晚上 9:05', '次日5:55', '9:05Z', '0.378472', '2026-03-04', '2026/3/4',
   '48:00', '25:00 PM', '09:65', '09:05:60', '99:99', '13:05 AM', '00:05 PM', '上午13:05',
   '2026-02-30 09:05', '2026/2/30 9:05', '2026/13/4 9:05', '2026-02-30T09:05:00Z', '9999-99-99 99:99:99',
-  '03/09/2026 9:05', '3/9/26 09:05',
+  '03/09/2026 9:05', '3/9/26 09:05', 'Mar 9, 2026 9:05', 'Feb 30, 2026 9:05', '2026.2.30 09:05',
+  // One digit next to other text, also with a date. The names of zones are not read.
+  '上班:9:05', '2026-03-04 9:05(补卡)', '9:05 -0500', '2026-03-04 9:05 EST', '3/4/2026 9:05 AM CST', '2026-02-30 9:05 UTC',
 ]
-// No digits: there is no punch.
-const NO_PUNCH = ['-', '--', '未打卡', '缺卡', 'N/A', '九点零五']
+// No digits, or day zero of a spreadsheet program at midnight or alone: there is no punch.
+const NO_PUNCH = [
+  '-', '--', '未打卡', '缺卡', 'N/A', '九点零五',
+  '1/0/00 0:00', '1900/1/0 12:00 AM', '1900-01-00 00:00', '1/0/1900 0:00', '0-Jan-00 0:00', '1899-12-30 00:00:00', '1/0/00',
+]
 add('day', 'in', D, [...UNREADABLE, ...NO_PUNCH].map((text): [string, null] => [text, null]))
 
 const instants: Array<[text: string, iso: string]> = [
@@ -129,6 +178,13 @@ const instants: Array<[text: string, iso: string]> = [
   ['2026-03-04T09:05:00.250+05:30', '2026-03-04T03:35:00.250Z'],
   ['2026-03-04 09:05:00+0800', '2026-03-04T01:05:00.000Z'],
   ['2026/3/4 9:05+08:00', '2026-03-04T01:05:00.000Z'],
+  ['2026-03-04 9:05 -0500', '2026-03-04T14:05:00.000Z'],
+  ['2026-03-04 9:05 -05:00', '2026-03-04T14:05:00.000Z'],
+  ['2026-03-04 9:05-0500', '2026-03-04T14:05:00.000Z'],
+  ['2026/3/4 9:05 AM GMT-5', '2026-03-04T14:05:00.000Z'],
+  ['2026-03-04 9:05 PM UTC+8', '2026-03-04T13:05:00.000Z'],
+  ['2026-03-04 9:05 UTC', '2026-03-04T09:05:00.000Z'],
+  ['3/4/2026 5:55 +08:00', '2026-03-03T21:55:00.000Z'],
   ['1772633100', '2026-03-04T14:05:00.000Z'],
   ['1772633100000', '2026-03-04T14:05:00.000Z'],
 ]
@@ -156,6 +212,8 @@ describe('punch text is read in the rule zone, whatever zone the server runs in'
   const all: Case[] = [
     ...cases,
     ...instants.map(([text]): Case => ({ text, workDate: D, shift: 'day', slot: 'in', wall: null })),
+    // An instant is final: the night shift does not move it to the next day.
+    ...instants.map(([text]): Case => ({ text, workDate: D, shift: 'night', slot: 'out', wall: null })),
   ]
   const byProcessZone = new Map<string, { processZone: string; results: Record<string, Array<string | null>> }>()
 
@@ -177,7 +235,7 @@ describe('punch text is read in the rule zone, whatever zone the server runs in'
         expect(child?.processZone).toBe(processZone)
         const label = (c: Case) => `${c.shift} ${c.slot} ${c.workDate} ${c.text}`
         const expected = all.map((c, index) => {
-          if (index >= cases.length) return [label(c), instants[index - cases.length][1]]
+          if (index >= cases.length) return [label(c), instants[(index - cases.length) % instants.length][1]]
           const offset = ZONES[zone][c.workDate as typeof D | typeof SUMMER]
           return [label(c), c.wall && new Date(c.wall + offset).toISOString()]
         })
@@ -272,7 +330,7 @@ describe('registered preview routes of a New York company', () => {
     ])
   })
 
-  it('reports every text that holds digits but no time, and none that holds no digits', async () => {
+  it('reports every text that holds digits but no time, and no empty cell', async () => {
     const items = await previewRows([...UNREADABLE, ...NO_PUNCH].map((text, index) => ({
       workDate: '2026-03-04', userId: `${USER.slice(0, -2)}${String(index).padStart(2, '0')}`, fields: { firstInAt: text },
     })))
@@ -332,13 +390,37 @@ describe('registered preview routes of a New York company', () => {
     }])
   })
 
+  // The page sends a time that the browser cannot read as it was typed.
+  it('never reads a rule set preview event with a zone as a wall clock', async () => {
+    const texts = [
+      ['2026-03-04 22:05 +0800', '2026-03-04T14:05:00.000Z'],
+      ['Wed Mar 04 2026 22:05:00 GMT+0800 (China Standard Time)', '2026-03-04T14:05:00.000Z'],
+      ['2026-03-04 9:05 -0500', '2026-03-04T14:05:00.000Z'],
+      ['2026-03-04 09:05 PM', '2026-03-05T02:05:00.000Z'],
+      // These cannot be read. They are left out.
+      ['2026-03-04T22:05:00 +08:00', null],
+      ['2026-03-04 22:05 JST', null],
+      ['2026-02-30T09:05:00Z', null],
+      ['22:05 Mar 4, 2026', null],
+    ]
+    const response = await invoke('rule-sets/preview', {
+      config: { rule: { timezone: 'America/New_York' } },
+      events: texts.map(([occurredAt], index) => ({ userId: `user-${index}`, eventType: 'check_in', occurredAt, workDate: D })),
+    })
+    expect(response.statusCode).toBe(200)
+    expect(response.body.data.preview.map(({ userId, firstInAt }) => [userId, firstInAt])).toEqual(
+      texts.flatMap(([, firstInAt], index) => (firstInAt ? [[`user-${index}`, firstInAt]] : [])),
+    )
+  })
+
   it('reads the second and third punch pair the same way and keeps an unreadable text as it was sent', () => {
-    const values: Record<string, string> = { clockIn2: '1:05 PM', clockOut2: '9点05' }
+    const values: Record<string, string> = { clockIn2: '1:05 PM', clockOut2: '9点05', clockIn3: '上班:19:05', clockOut3: '1/0/00 0:00' }
     const meta = plugin.__attendanceReportFieldCatalogForTests.buildAttendanceImportMultiPunchMeta({
       workDate: '2026-03-04', rule: { timezone: 'America/New_York' }, valueFor: (key: string) => values[key],
     })
-    expect({ clockIn2: meta.clockIn2, clockOut2: meta.clockOut2 }).toEqual({
-      clockIn2: '2026-03-04T18:05:00.000Z', clockOut2: '9点05',
+    const { clockIn2, clockOut2, clockIn3, clockOut3 } = meta
+    expect({ clockIn2, clockOut2, clockIn3, clockOut3 }).toEqual({
+      clockIn2: '2026-03-04T18:05:00.000Z', clockOut2: '9点05', clockIn3: '2026-03-05T00:05:00.000Z', clockOut3: '1/0/00 0:00',
     })
   })
 
