@@ -71,7 +71,8 @@
               <button
                 v-if="panel === 'settings' && canEdit" type="button" data-testid="sp-target-add" :disabled="blocked || !loaded || targets.length >= 16"
                 @click="edit()"
-              >添加目标</button>
+                class="primary"
+              >＋ 添加目标</button>
             </div>
             <p v-if="error" role="alert">{{ error }}</p>
             <p v-if="notice" role="status">{{ notice }}</p>
@@ -85,10 +86,9 @@
               <p v-if="panel === 'settings' && !canEdit">新增或修改映射需要同时开启“保存及复用连接”“测试连接”和“读取表单字段”。</p>
               <template v-if="visible && loaded && panel !== 'history'">
                 <strong v-if="panel === 'push'">推送至 {{ selectedSettings.map(s => s.name).join('、') }}</strong>
-                <StockPreparationYidaSourceRows
-                  v-if="state.sendEnabled && availableRows" :key="sourceVersion" :rows="sourceRows"
-                  :selected-ids="sourceIds" :disabled="blocked" @select="manualIds = $event"
-                />
+                <p v-if="panel === 'settings' && canEdit" class="sp-yida-targets__guide">
+                  使用已有宜搭表单，请点「关联本表」或「编辑」。要推送到另一张表单，请点「添加目标」。
+                </p>
                 <article v-for="{ target, setting } in managementEntries" :key="target.targetRef" class="sp-yida-targets__entry">
                   <div class="sp-yida-targets__tools">
                     <label v-if="setting">
@@ -98,7 +98,7 @@
                       >
                       <strong>{{ setting.name }}</strong>
                     </label>
-                    <strong v-else>目标 {{ target.slot }}</strong>
+                    <strong v-else>{{ target.slot === 1 ? '产品资料表' : '目标 ' + target.slot }}</strong>
                     <span class="sp-yida-targets__state" :data-enabled="!!setting?.enabled">
                       {{ !setting ? '已登记，未关联本表' : setting.enabled ? '已启用' : '已停用' }}
                     </span>
@@ -111,7 +111,7 @@
                       @click="toggle(setting)"
                     >{{ setting.enabled ? '停用' : '启用' }}</button>
                   </div>
-                  <p>{{ target.appType }} / {{ target.formUuid }}</p>
+                  <p>接收表单 {{ target.formUuid }} · 应用 {{ target.appType }}</p>
                   <details v-if="setting" :data-testid="'sp-target-mapping-' + target.slot">
                     <summary>
                       {{ setting.viewId ? views.find(v => v.id === setting.viewId)?.name ?? '视图不可用' : '来源表所选记录' }}
@@ -124,6 +124,11 @@
                     </ul>
                   </details>
                 </article>
+                <strong v-if="panel === 'settings' && state.sendEnabled && enabledEntries.length">试推送 · 先选择目标和记录，再核对实际值</strong>
+                <StockPreparationYidaSourceRows
+                  v-if="state.sendEnabled && availableRows" :key="sourceVersion" :rows="sourceRows"
+                  :selected-ids="sourceIds" :disabled="blocked" @select="manualIds = $event"
+                />
                 <p v-if="!state.sendEnabled">发送开关未开启，当前仅可管理配置和核对记录。</p>
                 <p v-else-if="!availableRows && !selectedIds.length">请关闭窗口，在当前多维表勾选要推送的记录后再打开。</p>
               </template>
@@ -321,6 +326,7 @@ async function load() {
 function edit(target?: YidaOwnerTarget, setting?: YidaTargetSetting) {
   if (blocked.value || !loaded.value || !canEdit.value) return
   editing.value = { target, setting }; notice.value = ''; error.value = ''
+  void nextTick(() => dialog.value?.querySelector<HTMLElement>('.sp-yida-targets__body')?.scrollTo?.(0, 0))
 }
 function saved(setting: YidaTargetSetting) {
   settings.value = [...settings.value.filter(s => s.targetRef !== setting.targetRef), setting]
@@ -365,6 +371,7 @@ async function toggle(setting: YidaTargetSetting) {
 .sp-yida-targets__state[data-enabled="true"]::before { background: var(--ms-color-success); }
 .sp-yida-targets__content { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
 .sp-yida-targets__entry { padding: 10px 12px; border-radius: 8px; background: var(--ms-bg-page); }
+.sp-yida-targets__guide { margin: 0; font-size: 13px; color: var(--ms-text-2); }
 .sp-yida-targets__entry p { margin: 6px 0; font-size: 13px; color: var(--ms-text-2); }
 .sp-yida-targets__controls :deep(button), .sp-yida-targets__controls :deep(select), .sp-yida-targets__controls :deep(input:not([type="checkbox"])) { box-sizing: border-box; max-width: 100%; min-width: 0; min-height: 34px; font: inherit; padding: 5px 10px; border: 1px solid var(--ms-border-light, #d5dae1); border-radius: 6px; background: var(--ms-bg-surface, white); color: inherit; }
 .sp-yida-targets__controls :deep(input[type="checkbox"]) { margin: 0; width: 16px; height: 16px; flex: none; vertical-align: middle; accent-color: var(--ms-color-primary); }

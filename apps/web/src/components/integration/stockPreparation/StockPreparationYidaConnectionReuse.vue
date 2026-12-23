@@ -1,6 +1,9 @@
 <template>
   <fieldset v-if="enabled" class="yida-reuse" data-testid="sp-yida-reuse" :disabled="locked">
-    <legend>{{ forTarget ? '连接与字段目录' : '在同一宜搭应用中复用连接' }}</legend>
+    <legend>{{ forTarget ? '选择宜搭接收表单' : '在同一宜搭应用中复用连接' }}</legend>
+    <p v-if="forTarget">{{ preset
+      ? '核对接收表单后，点击「测试连接并读取表单字段」，自动匹配当前表的字段。'
+      : '选择已保存的应用连接，填入宜搭表单 ID 后读取字段。读取时不会发送备料记录。' }}</p>
     <p v-if="!forTarget">选择已保存的连接即可读取另一张表。这里不会修改原表配置、启用新表或发送业务数据。</p>
     <div class="yida-reuse__row">
       <label>应用连接
@@ -37,9 +40,9 @@
       <p v-if="!canRead" data-testid="sp-yida-reuse-disabled">需要同时开启“测试连接”和“读取表单字段”才能读取新表。</p>
       <div v-else class="yida-reuse__row">
         <label>{{ preset ? "已登记的表单 ID" : "同一应用下的新表单 ID" }}
-          <input v-model.trim="formUuid" data-testid="sp-yida-reuse-form" maxlength="128" autocomplete="off" :disabled="changing || !!preset">
+          <input v-model.trim="formUuid" data-testid="sp-yida-reuse-form" maxlength="128" placeholder="FORM-…" autocomplete="off" :disabled="changing || !!preset">
         </label>
-        <button type="button" data-testid="sp-yida-reuse-read" :disabled="!mayRead" @click="readForm">
+        <button type="button" data-testid="sp-yida-reuse-read" :class="{ primary: forTarget }" :disabled="!mayRead" @click="readForm">
           {{ pending === 'read' ? '读取中…' : '测试连接并读取表单字段' }}
         </button>
       </div>
