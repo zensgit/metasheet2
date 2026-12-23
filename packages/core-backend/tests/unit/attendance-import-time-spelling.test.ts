@@ -164,7 +164,7 @@ const UNREADABLE = [
   '2026-02-30 09:05', '2026/2/30 9:05', '2026/13/4 9:05', '2026-02-30T09:05:00Z', '9999-99-99 99:99:99',
   '03/09/2026 9:05', '3/9/26 09:05', 'Mar 9, 2026 9:05', 'Feb 30, 2026 9:05', '2026.2.30 09:05',
   // One digit next to other text, also with a date. The names of zones are not read.
-  '上班:9:05', '2026-03-04 9:05(补卡)', '9:05 -0500', '2026-03-04 9:05 EST', '3/4/2026 9:05 AM CST', '2026-02-30 9:05 UTC',
+  '上班:9:05', '2026-03-04 9:05(补卡)', '9:05 -0500', '上午9:05 -0500', '2026-03-04 9:05 EST', '3/4/2026 9:05 AM CST', '2026-02-30 9:05 UTC',
 ]
 // No digits, or day zero of a spreadsheet program at midnight or alone: there is no punch.
 const NO_PUNCH = [
