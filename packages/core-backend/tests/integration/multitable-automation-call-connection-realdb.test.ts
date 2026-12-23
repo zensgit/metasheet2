@@ -5,9 +5,10 @@
  * Two-point wired (plugin-tests.yml multitable real-DB step + vitest.config.ts exclude); EXPECT_DB sentinel.
  */
 import { randomUUID } from 'node:crypto'
-import type { Request } from 'express'
+import express, { type Request } from 'express'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import supertest from 'supertest'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearConnectionCallPortForTest, registerConnectionCallPort } from '../../src/core/connection-call-port'
 import { db } from '../../src/db/db'
@@ -20,6 +21,7 @@ import { createYidaSheetSourceHostDependencies } from '../../src/integration/yid
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { EventBus } from '../../src/integration/events/event-bus'
 import { AutomationService, parseCreateRuleInput, parseUpdateRuleInput, toExecutorRule } from '../../src/multitable/automation-service'
+import { createAutomationRoutes } from '../../src/routes/automation'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
@@ -35,7 +37,7 @@ const OTHER_SHEET = `sheet_cc_other_${RUN}`
 const CREATOR = `u_cc_creator_${RUN}`
 const ADMIN_ELSEWHERE = `u_cc_admin_${RUN}`
 const ROLE = `role_cc_${RUN}`
-const ENV = ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]
+const ENV = ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]
 const q = (sqlText: string, params?: unknown[]) => poolManager.get().query(sqlText, params)
 
 /** The row's own workspace, whatever hint the client sent. */
@@ -104,6 +106,7 @@ describeIfDatabase('call_connection rules on real tables', () => {
     }
     await q(`DELETE FROM multitable_automation_executions WHERE sheet_id = $1`, [SHEET])
     await q(`DELETE FROM automation_rules WHERE sheet_id = $1`, [SHEET])
+    await q(`DELETE FROM meta_record_revisions WHERE sheet_id = $1`, [SHEET])
     await q(`DELETE FROM meta_records WHERE sheet_id = ANY($1)`, [[SHEET, OTHER_SHEET]])
     await q(`DELETE FROM meta_fields WHERE sheet_id = ANY($1)`, [[SHEET, OTHER_SHEET]])
     await q(`DELETE FROM meta_sheets WHERE id = ANY($1)`, [[SHEET, OTHER_SHEET]])
@@ -348,6 +351,50 @@ describeIfDatabase('call_connection rules on real tables', () => {
         await q(restore, [CREATOR])
       }
       expect(calls).toEqual(['sent'])
+    })
+
+    it('a confirmed write-back lands once, as the person\'s edit, and never over a row that moved on', async () => {
+      const RESULT = `fld_wb_${RUN}`
+      const RECORD = `rec_wb_${RUN}`
+      await q(`INSERT INTO meta_fields (id, sheet_id, name, type, "order") VALUES ($1, $2, 'Result', 'string', 2)`, [RESULT, SHEET])
+      await q(`INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, $3::jsonb)`, [RECORD, SHEET, JSON.stringify({ [FIELD]: ITEM, [RESULT]: 'before' })])
+      const keyed = call('keyed_wb')
+      const rule = await create([
+        { ...keyed, config: { ...keyed.config, stepKey: 'found', rowInput: { columns: { item: FIELD }, writeBack: { [RESULT]: 'code' } }, inputs: { key: '{{row.item}}' } } },
+      ], { enabled: false })
+      const app = express()
+      app.use(express.json())
+      app.use((req, _res, next) => { Object.assign(req, { user: { id: CREATOR }, authenticatedTenantId: TENANT }); next() })
+      app.use(createAutomationRoutes(service))
+      const post = (tail: string, body: object) => supertest(app).post(`/sheets/${SHEET}/automations/${rule.id}/steps-preview${tail}`).send(body)
+      const offer = async () => (await post('', { recordId: RECORD })).body.preview.writeBack as { ready: boolean; recordVersion: number; digest: string }
+      const confirm = ({ recordVersion, digest }: { recordVersion: number; digest: string }) => post('/write-back', { recordId: RECORD, recordVersion, digest })
+      const row = async () => (await q(`SELECT version, data FROM meta_records WHERE id = $1`, [RECORD])).rows[0] as { version: number; data: Record<string, unknown> }
+
+      const first = await offer()
+      expect(first).toMatchObject({ ready: true, changes: [{ fieldId: RESULT, column: 'code', current: 'before', value: FOUND }] })
+      expect((await row()).data[RESULT], 'a preview writes nothing').toBe('before')
+
+      const [one, two] = await Promise.all([confirm(first), confirm(first)])
+      expect([one.status, two.status].sort(), JSON.stringify([one.body, two.body])).toEqual([200, 409])
+      const written = await row()
+      expect([Number(written.version), written.data[RESULT], written.data[FIELD]]).toEqual([first.recordVersion + 1, FOUND, ITEM])
+      const { rows: revisions } = await q(`SELECT actor_id, changed_field_ids FROM meta_record_revisions WHERE record_id = $1`, [RECORD])
+      expect(revisions).toEqual([{ actor_id: CREATOR, changed_field_ids: [RESULT] }])
+
+      const stale = await offer()
+      await q(`UPDATE meta_records SET data = data || $2::jsonb, version = version + 1 WHERE id = $1`, [RECORD, JSON.stringify({ [RESULT]: 'by hand' })])
+      expect((await confirm(stale)).body.error.code).toBe('ROW_WRITEBACK_CHANGED')
+      expect((await row()).data[RESULT]).toBe('by hand')
+
+      const fresh = await offer()
+      await q(`DELETE FROM role_permissions WHERE role_id = $1 AND permission_code = 'multitable:write'`, [ROLE])
+      try {
+        expect((await confirm(fresh)).status).toBe(403)
+      } finally {
+        await q(`INSERT INTO role_permissions (role_id, permission_code) VALUES ($1, 'multitable:write')`, [ROLE])
+      }
+      expect((await row()).data[RESULT]).toBe('by hand')
     })
   })
 
