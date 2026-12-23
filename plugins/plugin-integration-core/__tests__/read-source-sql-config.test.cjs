@@ -209,6 +209,22 @@ async function testProbeRunsTheRecordPlane() {
   assert.deepEqual(outcome.data, { containers: { primary: { records: [{ orderNo: 'SO-3', itemName: `${CELL}-3` }] } }, recordCount: 1 })
   assert.deepEqual((await read(single, sqlConfig(), { key: 'SO-3' }, { rowSource: 'adapter_records' })).data, outcome.data)
 
+  // Two rows under one key: not a record, whichever way it is read. A list may have them.
+  const twins = sqlSource({ rows: [ROWS[3], ROWS[3]] })
+  const twin = await probe(twins, { config: sqlConfig(), boundedSmoke: true, inputs: { key: 'SO-3' } })
+  assert.deepEqual([twin.ok, twin.errorCode, twin.containers.primary.arrayLength], [false, 'READ_SOURCE_PROBE_SHAPE_MISMATCH', 2])
+  const twinRead = await read(twins, sqlConfig(), { key: 'SO-3' })
+  assert.deepEqual([twinRead.evidence.errorCode, twinRead.data], ['READ_SOURCE_PROBE_SHAPE_MISMATCH', null])
+  assert.equal((await read(twins, listConfig({ keyField: 'order_no' }), { key: 'SO-3' })).data.recordCount, 2)
+
+  // A bare table name is read from the schema whose columns were picked.
+  const scoped = sqlSource()
+  scoped.system.config.schema = 'sales'
+  await probe(scoped, { config: listConfig({ object: 'orders' }), boundedSmoke: true })
+  await read(scoped, listConfig({ object: 'orders' }))
+  await read(scoped, listConfig({ object: 'dbo.orders' }))
+  assert.deepEqual(scoped.selects.map(({ table }) => table), ['sales.orders', 'sales.orders', 'dbo.orders'])
+
   const list = sqlSource()
   const listed = await probe(list, { config: listConfig(), boundedSmoke: true })
   assert.deepEqual([listed.ok, listed.recordCount, listed.capReached], [true, 10, true])
@@ -258,6 +274,14 @@ async function testPageIndexAndRowSourceRefusals() {
   assert.equal((await read(source, listConfig(), { pageIndex: 1 })).evidence.ok, true)
   // A row approved under the placeholder shape keeps reading, now without naming the plane.
   assert.equal((await read(source, placeholderConfig())).data.recordCount, 10)
+  // ... except a keyed list in that shape: its request cannot carry the key, so nothing is handed back.
+  const keyedList = validateReadSourceConfig({ ...placeholderConfig(), keyField: 'order_no' }).normalized
+  const refused = await read(source, keyedList, { key: 'SO-13' })
+  assert.deepEqual([refused.evidence.errorCode, refused.data], ['READ_SOURCE_PROBE_RESPONSE_UNRECOGNIZED', null])
+  // A keyed record in that shape is bounded at the source.
+  const oldRecord = validateReadSourceConfig({ ...placeholderConfig(), mode: 'single_record', keyField: 'order_no' }).normalized
+  assert.equal((await read(source, oldRecord, { key: 'SO-3' })).data.recordCount, 1)
+  assert.equal(source.selects.at(-1).options.limit, 10)
   // Offset cursors, the paging this adapter does have, still advance.
   const next = await read(source, listConfig(), undefined, { rowCap: 10, cursor: '10' })
   assert.equal(next.data.containers.primary.records[0].orderNo, 'SO-10')
