@@ -31,6 +31,11 @@ import {
   unregisterIntegrationRunPortOwnedBy,
   type IntegrationRunPort,
 } from './core/integration-run-port'
+import {
+  registerConnectionCallPort,
+  unregisterConnectionCallPortOwnedBy,
+  type ConnectionCallPort,
+} from './core/connection-call-port'
 // R-69 1c: the integration.run_finished publish port and sink registry (module-level, no server field).
 import { publishIntegrationRunFinished, registerIntegrationRunFinishedSink } from './core/integration-run-events'
 import type {
@@ -1990,6 +1995,9 @@ export class MetaSheetServer {
     if (unregisterIntegrationRunPortOwnedBy(pluginName)) {
       this.logger.info(`IntegrationRunPort unbound (plugin ${pluginName})`)
     }
+    if (unregisterConnectionCallPortOwnedBy(pluginName)) {
+      this.logger.info(`ConnectionCallPort unbound (plugin ${pluginName})`)
+    }
 
     const namespaces = this.pluginCommunicationNamespacesByPlugin.get(pluginName)
     if (namespaces) {
@@ -3919,6 +3927,17 @@ export class MetaSheetServer {
               register: (port: IntegrationRunPort) => {
                 const unbind = registerIntegrationRunPort(pluginName, port)
                 this.logger.info(`IntegrationRunPort bound by plugin: ${pluginName}`)
+                return unbind
+              },
+            }
+          : undefined,
+        // iPaaS S1-b: the ConnectionCallPort registration, same direction and scope as integrationRun. Dormant:
+        // nothing in core calls the bound port yet.
+        connectionCall: manifest.name === 'plugin-integration-core'
+          ? {
+              register: (port: ConnectionCallPort) => {
+                const unbind = registerConnectionCallPort(pluginName, port)
+                this.logger.info(`ConnectionCallPort bound by plugin: ${pluginName}`)
                 return unbind
               },
             }
