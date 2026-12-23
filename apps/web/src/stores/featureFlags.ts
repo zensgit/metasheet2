@@ -98,6 +98,8 @@ export interface ProductFeatures {
   integrationAutomationCallConnectionSchedule: boolean
   /** A person may confirm that a preview's result is written to the picked row. Default OFF. */
   integrationAutomationRowWriteBack: boolean
+  /** The editor offers "keep reading when this step fails" only when true. Default OFF. */
+  integrationAutomationStepOnError: boolean
   mode: ProductMode
 }
 
@@ -145,6 +147,7 @@ const DEFAULT_FEATURES: ProductFeatures = {
   automationStepOutputs: false,
   integrationAutomationCallConnectionSchedule: false,
   integrationAutomationRowWriteBack: false,
+  integrationAutomationStepOnError: false,
   mode: 'platform',
 }
 
@@ -351,6 +354,8 @@ export function extractFeaturesFromPayload(payload: any): Partial<ProductFeature
       typeof featuresNode.integrationAutomationCallConnectionSchedule === 'boolean' ? featuresNode.integrationAutomationCallConnectionSchedule : undefined,
     integrationAutomationRowWriteBack:
       typeof featuresNode.integrationAutomationRowWriteBack === 'boolean' ? featuresNode.integrationAutomationRowWriteBack : undefined,
+    integrationAutomationStepOnError:
+      typeof featuresNode.integrationAutomationStepOnError === 'boolean' ? featuresNode.integrationAutomationStepOnError : undefined,
     mode: normalizeMode(
       featuresNode.mode ??
       featuresNode.productMode ??
@@ -530,6 +535,10 @@ function resolveFeatures(
     override.integrationAutomationRowWriteBack,
     backend.integrationAutomationRowWriteBack,
   )
+  const integrationAutomationStepOnError = boolOrDefault(
+    override.integrationAutomationStepOnError,
+    backend.integrationAutomationStepOnError,
+  )
 
   return {
     attendance,
@@ -554,6 +563,7 @@ function resolveFeatures(
     automationStepOutputs,
     integrationAutomationCallConnectionSchedule,
     integrationAutomationRowWriteBack,
+    integrationAutomationStepOnError,
     mode,
   }
 }

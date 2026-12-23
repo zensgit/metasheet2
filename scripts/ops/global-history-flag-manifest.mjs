@@ -1420,6 +1420,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isRowWriteBackEnabled',
   },
   {
+    key: 'INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "iPaaS step 7 (a) — a read or convert step that says onError 'continue' lets the reads and conversions after it run when it fails for a listed data or source reason (packages/core-backend/src/multitable/automation-step-outputs.ts#STEP_OUTPUT_REASON_CONTINUABLE). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 STEP_ON_ERROR_DISABLED) and at every failed step (OFF: the rule stops, as without onError). After a failure no write, notification or send of the rule runs, whatever this switch says, and the run still counts as failed. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED it opens nothing.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isStepOnErrorEnabled',
+  },
+  {
     key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED',
     type: 'boolean',
     activationValue: 'true',

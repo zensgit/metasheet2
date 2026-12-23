@@ -419,6 +419,36 @@ describe('a rule that reads from a picked row', () => {
     })
   })
 
+  describe('with a step that keeps reading after a failure', () => {
+    beforeEach(() => { vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'true') })
+    const onError = (value: unknown) => call('cfg_list', { onError: value })
+
+    it('keeps the choice', async () => {
+      const h = makeService()
+      const rule = await h.create(body([onError('continue')], off))
+      expect(h.rules.get(rule.id)).toMatchObject({ action_config: { onError: 'continue' } })
+    })
+
+    it.each(['ignore', true, null, ''])('refuses %j', async (value) => {
+      const h = makeService()
+      expect(await refusal(h, h.create(body([onError(value)], off)))).toMatch(/onError must be stop or continue/)
+    })
+
+    it('refuses it on any other action of the rule', async () => {
+      const h = makeService()
+      expect(await refusal(h, h.create(body([call('cfg_list'), { type: 'send_notification', config: { userIds: ['u1'], message: 'm', onError: 'continue' } }], off)))).toMatch(/onError is only for a read or convert step/)
+    })
+
+    it.each(['', 'TRUE', '1'])('is refused while its switch is %j', async (value) => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', value)
+      const h = makeService()
+      expect(await refusal(h, h.create(body([onError('continue')], off)))).toMatch(/^STEP_ON_ERROR_DISABLED: /)
+      await h.create(body([onError('stop')], off))
+      const convert = shape({ fromStep: 'found' }, 'name') as { type: string; config: Record<string, unknown> }
+      expect(await refusal(h, h.create(body([call('cfg_list', { stepKey: 'found' }), { ...convert, config: { ...convert.config, onError: 'continue' } }] as Action[], off)))).toMatch(/^STEP_ON_ERROR_DISABLED: /)
+    })
+  })
+
   it('needs the step-output switch', async () => {
     vi.stubEnv(OUTPUTS_FLAG, 'false')
     const h = makeService()

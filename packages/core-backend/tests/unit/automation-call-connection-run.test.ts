@@ -6,9 +6,10 @@ import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionCallPort } from '../../src/core/connection-call-port'
+import { continuesAfterFailure } from '../../src/multitable/automation-call-connection'
 import { runCallConnectionStep, runningConnectionRunCount, type CallConnectionRunDeps } from '../../src/multitable/automation-call-connection-run'
 import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
-import { activeStepOutputExecutionCount } from '../../src/multitable/automation-step-outputs'
+import { activeStepOutputExecutionCount, STEP_OUTPUT_REASON_CONTINUABLE, STEP_OUTPUT_REASON_OUTCOME } from '../../src/multitable/automation-step-outputs'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
 const CALL_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED'
@@ -255,6 +256,60 @@ describe('a rule', () => {
     readAnswer = () => answer(ONE, { capReached: true })
     expect((await fire([list(), lookup('{{steps.list.output.count}}'), click])).steps).toEqual(['failed failed(row_cap_reached)', 'skipped', 'skipped'])
     expect(reads).toHaveLength(1)
+  })
+
+  describe('that keeps reading after a failure', () => {
+    const ON_ERROR = 'INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED'
+    const keepOn = (config: Config = {}) => action(stamped({ onError: 'continue', ...config }))
+    const shaped = (extra: Config = {}) => ({ type: 'transform_records', config: { stepKey: 'shaped', source: { fromStep: 'list' }, mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'code', targetField: 'c' }] }, output: { columns: ['c'] }, ...extra } })
+    const failFirst = (reason = 'source_error') => { readAnswer = () => (reads.length === 1 ? refused(reason) : answer(ONE)) }
+    beforeEach(() => { vi.stubEnv(ON_ERROR, 'true') })
+
+    it('runs the later reads, but no other action, and still fails', async () => {
+      failFirst()
+      const http = vi.fn()
+      const { execution, steps } = await fire([
+        keepOn(), click, { type: 'send_webhook', config: { url: 'https://hook.example.test' } }, action(stamped()),
+        { type: 'update_record', config: { fields: { f: 1 } } }, { type: 'send_notification', config: { userIds: ['u'], message: 'm' } },
+      ], 'live', { fetchFn: http as never })
+      expect(steps).toEqual(['failed failed(source_error)', 'skipped', 'skipped', 'success', 'skipped', 'skipped'])
+      expect([execution.status, execution.error]).toEqual(['failed', 'failed(source_error)'])
+      expect(reads).toHaveLength(2)
+      expect(http).not.toHaveBeenCalled()
+    })
+
+    it('a step that needed the failed one fails too, and stops the rule unless it says otherwise', async () => {
+      failFirst()
+      const needs = '{{steps.list.output.count}}'
+      expect((await fire([list({ onError: 'continue' }), lookup(needs), action(stamped())])).steps)
+        .toEqual(['failed failed(source_error)', 'failed not_started(input_unresolved)', 'skipped'])
+      reads = []
+      expect((await fire([list({ onError: 'continue' }), lookup(needs, { onError: 'continue' }), shaped({ onError: 'continue' }), action(stamped())])).steps)
+        .toEqual(['failed failed(source_error)', 'failed not_started(input_unresolved)', 'failed not_started(input_unresolved)', 'success'])
+    })
+
+    it.each(Object.entries(STEP_OUTPUT_REASON_CONTINUABLE).filter(([reason]) => reason !== 'ok'))('%s: goes on is %s', async (reason, goesOn) => {
+      expect(continuesAfterFailure(keepOn(), reason)).toBe(goesOn)
+      expect(continuesAfterFailure(action(stamped()), reason)).toBe(false)
+      expect(continuesAfterFailure({ type: 'send_webhook', config: { onError: 'continue' } }, reason)).toBe(false)
+    })
+
+    it.each(['redirect_refused', 'operation_changed', 'shutdown'])('%s stops the rule all the same', async (reason) => {
+      failFirst(reason)
+      expect((await fire([keepOn(), action(stamped())])).steps[1]).toBe('skipped')
+      expect(reads).toHaveLength(1)
+    })
+
+    it('every reason is sorted, and a reason nobody knows stops the rule', () => {
+      expect(Object.keys(STEP_OUTPUT_REASON_CONTINUABLE).sort()).toEqual(Object.keys(STEP_OUTPUT_REASON_OUTCOME).sort())
+      for (const reason of ['toString', 'new_reason', undefined, 1]) expect(continuesAfterFailure(keepOn(), reason)).toBe(false)
+    })
+
+    it.each([['false', 'continue'], ['TRUE', 'continue'], ['true', 'stop'], ['true', undefined]])('switch %j and onError %j: the rule stops', async (value, onError) => {
+      vi.stubEnv(ON_ERROR, value)
+      failFirst()
+      expect((await fire([action(stamped(onError ? { onError } : {})), action(stamped())])).steps).toEqual(['failed failed(source_error)', 'skipped'])
+    })
   })
 
   it('every refusal stops what follows, switch off included', async () => {

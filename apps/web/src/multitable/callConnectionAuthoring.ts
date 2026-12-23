@@ -28,7 +28,7 @@ export const CALL_CONNECTION_STEP_OUTPUTS_DISABLED_MESSAGE =
   "step outputs are disabled on this deployment (AUTOMATION_STEP_OUTPUTS_ENABLED is not 'true'): remove stepKey and every steps.* value"
 
 const DAY_MINUTES = 24 * 60
-const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput'])
+const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput', 'onError'])
 const ROW_INPUT_KEYS: ReadonlySet<string> = new Set(['columns', 'writeBack'])
 const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'workspaceId', 'contentKey'])
 const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
@@ -64,6 +64,7 @@ const PLAN_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
 
 export interface CallConnectionRequest {
   stepKey?: string
+  onError?: 'stop' | 'continue'
   /** Columns of the row a person picks for a preview: name to field id. */
   rowInput?: { columns: Record<string, string>; writeBack?: Record<string, string> }
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null }
@@ -157,10 +158,11 @@ export function checkCallConnectionRequest(
   const fail = (code: CallConnectionParseCode, text: string) => ({ code, message: `${path}${text}` })
   if (!isRecord(config)) return fail('not_object', ' must be an object')
   const extra = unknownKey(config, CONFIG_KEYS)
-  if (extra !== undefined) return fail('unknown_key', `.${extra} is not an accepted key (accepted: stepKey, operation, inputs, rowInput)`)
+  if (extra !== undefined) return fail('unknown_key', `.${extra} is not an accepted key (accepted: stepKey, operation, inputs, rowInput, onError)`)
   if (config.stepKey !== undefined && (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey))) {
     return fail('step_key', '.stepKey must start with a letter and use at most 32 letters, digits or underscores')
   }
+  if (config.onError !== undefined && config.onError !== 'stop' && config.onError !== 'continue') return fail('unknown_key', '.onError must be stop or continue')
   const { rowInput } = config
   if (rowInput !== undefined) {
     if (!isRecord(rowInput) || unknownKey(rowInput, ROW_INPUT_KEYS) !== undefined || !isRecord(rowInput.columns)) {
@@ -213,6 +215,7 @@ export function checkCallConnectionRequest(
   return {
     request: {
       ...(config.stepKey !== undefined ? { stepKey: config.stepKey as string } : {}),
+      ...(config.onError !== undefined ? { onError: config.onError as 'stop' | 'continue' } : {}),
       ...(rowInput !== undefined ? { rowInput: copyRowInput(rowInput as { columns: Record<string, string>; writeBack?: Record<string, string> }) } : {}),
       operation: { kind: 'read_source_config', configId: operation.configId as string, workspaceId: workspaceId as string | null },
       inputs: {
@@ -658,6 +661,8 @@ export interface CallConnectionDraft {
   ccColumns: string[]
   /** Name → field id, in the order the author listed them. Absent only when a loaded rowInput could not be read as columns. */
   ccRowColumns?: CallConnectionRowColumn[]
+  /** When this step fails, the reads and conversions after it still run. */
+  continueOnError?: boolean
   /** Which result column goes to which field of the picked row once a person confirms a preview. */
   ccWriteBack?: Array<{ fieldId: string; column: string }>
   /** The loaded rowInput, kept only when it is not a columns map, so a save does not drop it. */
@@ -715,6 +720,7 @@ export function callConnectionDraftFromConfig(config: Record<string, unknown>): 
     ccColumnsKnown: rawColumns !== null,
   }
   if (typeof inputs.pageIndex === 'number') draft.ccPageIndex = inputs.pageIndex
+  if (config.onError === 'continue') draft.continueOnError = true
   const rowColumns = storedRowColumns(config.rowInput)
   if (rowColumns && rowColumns.length > 0) {
     draft.ccRowColumns = rowColumns
@@ -749,6 +755,7 @@ export function buildCallConnectionConfig(draft: Partial<CallConnectionDraft> | 
   return {
     ...(stepKey !== '' ? { stepKey } : {}),
     ...(rowInput !== undefined ? { rowInput } : {}),
+    ...(draft.continueOnError === true ? { onError: 'continue' } : {}),
     operation: {
       kind: 'read_source_config',
       configId: typeof draft.ccConfigId === 'string' ? draft.ccConfigId : '',

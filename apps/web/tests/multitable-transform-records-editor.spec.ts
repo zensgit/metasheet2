@@ -39,6 +39,7 @@ import { epOptions, epSelectValue, epSetSelect } from './helpers/epControls'
 const listReads = vi.hoisted(() => vi.fn())
 const listSystems = vi.hoisted(() => vi.fn())
 const flagState = vi.hoisted(() => ({
+  integrationAutomationStepOnError: false,
   integrationAutomationRowWriteBack: false,
   integrationAutomationCallConnection: false as boolean,
   automationStepOutputs: false as boolean,
@@ -333,6 +334,7 @@ describe('transform_records rule editor', () => {
     flagState.integrationAutomationCallConnection = false
     flagState.automationStepOutputs = false
     flagState.integrationAutomationRowWriteBack = false
+    flagState.integrationAutomationStepOnError = false
     listReads.mockReset()
     listSystems.mockReset()
     listReads.mockResolvedValue(READS)
@@ -720,6 +722,27 @@ describe('transform_records rule editor', () => {
       await flush()
       const sent = saved.mock.calls[0][0] as { actions: Array<{ config: { rowInput: unknown } }> }
       expect(sent.actions[0].config.rowInput).toEqual({ columns: { item: 'fld_name' }, writeBack: { fld_flag: 'qty' } })
+    })
+
+    it('a step can let the later reads run when it fails; off, only a loaded choice shows', async () => {
+      bothOn()
+      const boxes = (container: HTMLElement) => container.querySelectorAll('[data-field="continueOnError"] input[type="checkbox"]')
+      const off = mountEditor({ rule: byRow() })
+      await flush()
+      expect(boxes(off.container)).toHaveLength(0)
+      release(off)
+
+      flagState.integrationAutomationStepOnError = true
+      const saved = vi.fn()
+      const { container } = mountEditor({ rule: byRow(), onSave: saved })
+      await flush()
+      ;(boxes(container)[0] as HTMLInputElement).click()
+      await flush()
+      ;(container.querySelector('[data-action="save"]') as HTMLButtonElement).click()
+      await flush()
+      const sent = saved.mock.calls[0][0] as { actions: Array<{ config: Record<string, unknown> }> }
+      expect(sent.actions[0].config.onError).toBe('continue')
+      expect(sent.actions[0].config).not.toHaveProperty('continueOnError')
     })
 
     it('goes from the screen with the last picked-row column', async () => {
