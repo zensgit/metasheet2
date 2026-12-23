@@ -1306,9 +1306,11 @@ export function createAutomationRoutes(
   // writes only what comes to the same digest (integration/automation-row-writeback.ts).
   router.post('/sheets/:sheetId/automations/:ruleId/steps-preview/write-back', (_req, res, next) => {
     // Before the limiter: a switched-off confirmation must not use up the previews' allowance.
-    if (isRowWriteBackEnabled()) return next()
-    res.set('Cache-Control', 'no-store')
-    return res.status(404).json({ ok: false, error: { code: 'ROW_WRITEBACK_DISABLED', message: ROW_WRITEBACK_REFUSALS.DISABLED.message } })
+    if (!isRowWriteBackEnabled()) {
+      res.set('Cache-Control', 'no-store')
+      return res.status(404).json({ ok: false, error: { code: 'ROW_WRITEBACK_DISABLED', message: ROW_WRITEBACK_REFUSALS.DISABLED.message } })
+    }
+    return next()
   }, stepsPreviewRateLimiter, async (req: Request, res: Response) => {
     res.set('Cache-Control', 'no-store')
     const refuse = (code: RowWriteBackCode) => res.status(ROW_WRITEBACK_REFUSALS[code].status)
