@@ -128,7 +128,8 @@ function mount({ rows = 3, select, registrations, env = { [FLAG]: 'true' }, brea
     async select(id, object, options, principal, armed) {
       log.selects.push({ id, object, options, principal, armed })
       if (select) return select(options)
-      return { data: Array.from({ length: Math.min(rows, options.limit) }, (_, i) => ({ code: `C-${i}`, qty: i, hidden: SENTINEL })) }
+      const table = Array.from({ length: rows }, (_, i) => ({ code: `C-${i}`, qty: i, hidden: SENTINEL }))
+      return { data: table.filter((row) => !options.where || row.code === options.where.code).slice(0, options.limit) }
     },
   }
   const b2a = require(path.join(LIB, 'b2a-trial-registry.cjs'))
