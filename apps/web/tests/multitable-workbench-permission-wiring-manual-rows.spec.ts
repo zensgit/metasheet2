@@ -761,6 +761,95 @@ describe('bringing selected values into a manual supplementary row form', () => 
     expect(captured.MetaRecordInspector!.record).toMatchObject(record)
   })
 
+  it.each(['succeeds', 'fails'] as const)('holds the saved-row inspector while a direct switch initiated after save %s', async (outcome) => {
+    const record = { id: 'rec_wb_direct_navigation', version: 1, data: {} }
+    let finishCreate!: () => void
+    await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record }) }))
+    workbenchMock.client.getRecord.mockResolvedValue({ record, rowActions: MANUAL_ACTIONS })
+    let finishSourceRefresh!: () => void
+    gridMock.loadViewData.mockImplementationOnce(() => new Promise<void>(resolve => { finishSourceRefresh = resolve }))
+    finishCreate()
+    await flushUi()
+    expect(showSuccessSpy).toHaveBeenCalledWith(manualRowLabel('toast.created', true), undefined)
+    expect(dialog()).toBeNull()
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+
+    let finishNavigation!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce((context: typeof nextContext) => new Promise(resolve => {
+      finishNavigation = () => {
+        if (outcome === 'succeeds') {
+          workbenchMock.activeSheetId.value = context.sheetId
+          workbenchMock.activeViewId.value = context.viewId
+        }
+        resolve(outcome === 'succeeds')
+      }
+    }))
+    const host = workbenchRef.value!
+    expect(host.getEmbedHostState()).toMatchObject({ busy: false, pendingContext: null })
+    const navigation = host.requestExternalContextSync(nextContext, { requestId: 'after-save' })
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
+    expect(host.getEmbedHostState()).toMatchObject({ pendingContext: null, currentContext: { sheetId: 'sheet_wb' } })
+
+    finishSourceRefresh()
+    await flushUi()
+    const earlyLookup = workbenchMock.client.getRecord.mock.calls.length
+    const earlyInspector = (captured.MetaRecordInspector!.record as { id?: string } | null)?.id
+    finishNavigation()
+    expect(await navigation).toMatchObject({ status: outcome === 'succeeds' ? 'applied' : 'failed' })
+    await flushUi()
+
+    expect({ earlyLookup, openedSavedRow: earlyInspector === record.id }, 'no source-record lookup or inspector while the new destination is undecided')
+      .toEqual({ earlyLookup: 0, openedSavedRow: false })
+    if (outcome === 'succeeds') {
+      expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+      expect(host.getEmbedHostState().currentContext).toEqual(nextContext)
+    } else {
+      expect(workbenchMock.client.getRecord.mock.calls).toEqual([[record.id, { sheetId: 'sheet_wb', viewId: 'view_wb' }]])
+      expect(captured.MetaRecordInspector!.record).toMatchObject(record)
+    }
+  })
+
+  it.each(['on the page', 'off the page'] as const)('closes the saved-row inspector %s when the rail switches sheets', async (position) => {
+    const record = { id: 'rec_wb_source_new', version: 1, data: { [F.name]: 'Synthetic new part', [F.total]: 4 } }
+    const recordHash = `#recordId=${record.id}`
+    if (position === 'on the page') gridMock.rows.value = [...ROWS(), record]
+    workbenchMock.client.getRecord.mockResolvedValue({ record, rowActions: MANUAL_ACTIONS })
+    await submitPrefilledRow(Promise.resolve({ record }))
+    expect(captured.MetaRecordInspector!.visible).toBe(true)
+    expect(captured.MetaRecordInspector!.record).toMatchObject(record)
+    expect(window.location.hash).toBe(recordHash)
+
+    const selectView = captured.MetaSheetViewRail!.onSelectView as (id: string) => void
+    const selectSheet = captured.MetaSheetViewRail!.onSelectSheet as (id: string) => boolean
+    selectView('another-view-on-source')
+    await flushUi()
+    expect(captured.MetaRecordInspector!.visible).toBe(true)
+    expect(captured.MetaRecordInspector!.record).toMatchObject(record)
+    expect(window.location.hash).toBe(recordHash)
+
+    expect(selectSheet(nextContext.sheetId)).toBe(true)
+    gridMock.rows.value = []
+    await flushUi()
+    expect({
+      visible: captured.MetaRecordInspector!.visible,
+      record: captured.MetaRecordInspector!.record,
+      hash: window.location.hash,
+    }).toEqual({ visible: false, record: null, hash: '' })
+
+    expect(selectSheet('sheet_wb')).toBe(true)
+    selectView('view_wb')
+    gridMock.rows.value = [...ROWS(), record]
+    await flushUi()
+    expect(captured.MetaRecordInspector!.visible).toBe(false)
+    expect(window.location.hash).toBe('')
+    ;(captured.MetaGridTable!.onExpandRecord as (id: string) => void)(record.id)
+    await flushUi()
+    expect(captured.MetaRecordInspector!.visible).toBe(true)
+    expect(captured.MetaRecordInspector!.record).toMatchObject(record)
+    expect(window.location.hash).toBe(recordHash)
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+  })
+
   it('keeps the rejected save editable in its original sheet until the user dismisses it', async () => {
     let rejectCreate!: (reason: Error) => void
     await submitPrefilledRow(new Promise((_resolve, reject) => { rejectCreate = reject }))
