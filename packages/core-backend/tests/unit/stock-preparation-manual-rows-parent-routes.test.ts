@@ -483,7 +483,7 @@ describe('YP — 复制为新行: the parent pair is carried whole or not at all
     })
     it.each([
       ['a PLM row, same pair: its parent is the pair', plmRow, paired, PAIR, 200],
-      ['a manual row, same pair: the pair does not identify its parent', manualRow, paired, PAIR, 409],
+      ['a manual row, same pair, on a sheet that links no parents (linked: real-database cases)', manualRow, paired, PAIR, 200],
       ['no parent then or now', manualRow, SOURCE, null, 200],
       ['no parent then, one now', plmRow, paired, null, 409],
       ['a parent the client could not name', plmRow, paired, undefined, 409],

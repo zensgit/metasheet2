@@ -22677,8 +22677,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       if (seenVersion !== undefined && seenVersion !== Number(sourceRow.version) && expected !== null) {
         // The row changed since. Without a parent then and now it can still be copied, and so can a PLM row with the
-        // same pair: its parent IS the pair. A manual row's parent is a link the pair does not identify.
-        stale ||= !expected || isManualSupplementRow({
+        // same pair: its parent IS the pair. Where the sheet links parents, a manual row's pair does not identify it.
+        stale ||= !expected || !!sheet.stableParentOptions && isManualSupplementRow({
           objectId: sheet.hostObjectId, createdBy: sourceRow.created_by, recordId, key: normalizeJson(sourceRow.data)[sheet.derived.key],
         })
       }
