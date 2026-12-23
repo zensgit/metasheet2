@@ -899,6 +899,8 @@ test('attendance org isolation: enforce and job fan-out switches are exact liter
     if (key === 'ATTENDANCE_SESSION_ORG_ENFORCE_V1') {
       sources.push(`${ATTENDANCE_CORE_MEMBERSHIP}#${reader}`)
       assert.ok(readRepoSource(ATTENDANCE_CORE_MEMBERSHIP).includes(`export function ${reader}(): boolean {\n  return process.env.${key} === 'true'\n}`))
+      // The waits of a field edit without a limit of their own: its sheet's fence and, for a link field, those of the sheets it links to.
+      assert.match(spec.purpose, /waits for the fence of its sheet and, with MULTITABLE_ENABLE_WRITER_FENCE on, a delete, un-create or undelete of a link field also for the fences of the sheets it links to\. These waits have no limit/)
     }
     assert.deepEqual(spec.source.split('; '), sources)
     // The reader's own comparison, read from source: a reader that trims, folds case or goes through the
