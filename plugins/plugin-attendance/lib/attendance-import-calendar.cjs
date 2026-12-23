@@ -13,6 +13,100 @@ function parseImportAbsoluteDate(value) {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
+const pad2 = value => String(value).padStart(2, '0')
+
+function importCalendarDate(year, month, day) {
+  const key = `${year}-${pad2(month)}-${pad2(day)}`
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)))
+  return date.toISOString().slice(0, 10) === key ? key : null
+}
+
+// An explicit offset denotes an instant in every year-first spelling: "2026/3/4 9:05Z" like "2026-03-04 09:05Z".
+function parseImportPunchInstant(value) {
+  const text = String(value ?? '').trim()
+  const dated = /^(\d{4})([-/])(\d{1,2})\2(\d{1,2})[T ](\d{1,2})(?=:)/.exec(text)
+  if (!dated) return parseImportAbsoluteDate(text)
+  const date = importCalendarDate(dated[1], dated[3], dated[4])
+  return date && parseImportAbsoluteDate(`${date}T${pad2(dated[5])}${text.slice(dated[0].length)}`)
+}
+
+// Day zero of a spreadsheet program: a cell that holds only a time but is shown with a date.
+const IMPORT_ZERO_DATE = /^(?:1\/0\/00|1900[-/]0?1[-/]0?0|1899[-/]12[-/]3[01])(?=[T\s])/
+
+// The date written in a punch cell. `date: null` means the row's own work date, so a night shift still moves the
+// time to the next day. Null means the date cannot be used.
+function readImportCellDate(text, workDate) {
+  const iso = /\d{4}-\d{2}-\d{2}/.exec(text)
+  if (iso) {
+    const date = importCalendarDate(...iso[0].split('-'))
+    return date && { date, rest: text.replace(iso[0], ' ') }
+  }
+  const yearFirst = /^(\d{4})([-/])(\d{1,2})\2(\d{1,2})(?!\d)/.exec(text)
+  if (yearFirst) {
+    const date = importCalendarDate(yearFirst[1], yearFirst[3], yearFirst[4])
+    return date && { date: date === workDate ? null : date, rest: text.slice(yearFirst[0].length) }
+  }
+  // 03/04/2026 can be 4 March or 3 April. It is never guessed: one of its readings must be the row's own work date
+  // or the day after it (a checkout after midnight).
+  const yearLast = /^(\d{1,2})([-/.])(\d{1,2})\2(\d{4}|\d{2})(?!\d)/.exec(text)
+  if (yearLast) {
+    const [matched, first, , second, last] = yearLast
+    const year = last.length === 2 ? `20${last}` : last
+    const readings = [importCalendarDate(year, first, second), importCalendarDate(year, second, first)]
+    if (last.length === 2 && first.length === 2) readings.push(importCalendarDate(`20${first}`, second, last))
+    if (readings.some(Boolean)) {
+      const rest = text.slice(matched.length)
+      if (readings.includes(workDate)) return { date: null, rest }
+      const next = new Date(`${workDate}T00:00:00Z`)
+      next.setUTCDate(next.getUTCDate() + 1)
+      const nextDate = Number.isNaN(next.getTime()) ? null : next.toISOString().slice(0, 10)
+      return nextDate && readings.includes(nextDate) ? { date: nextDate, rest } : null
+    }
+  }
+  return { date: null, rest: text }
+}
+
+// The wall clock written in a punch cell as { date, time: 'HH:mm:ss' }, or null when the text holds none. Never
+// `new Date(text)`: that reads in the server's zone. Next to a remark, a weekday or a second time the first time
+// counts, as it always did.
+function readImportWallClock(value, workDate) {
+  const cell = readImportCellDate(String(value ?? '').trim().replace(IMPORT_ZERO_DATE, ''), workDate)
+  const match = cell && /(?<![\d:：])(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?/.exec(cell.rest)
+  if (!match) return null
+  const before = cell.rest.slice(0, match.index)
+  const after = cell.rest.slice(match.index + match[0].length)
+  const markBefore = /(上午|下午|\b[ap]\.?m\.?)\s*$/i.exec(before)
+  // 下午 belongs to the second time in "09:05 下午 18:05" and to the remark in "09:05 下午补卡".
+  const markAfter = markBefore ? null : /^\s*([ap]\.?m\.?|[上下]午(?!\s*\d))(?![\p{L}\p{N}])/iu.exec(after)
+  const mark = (markBefore ?? markAfter)?.[1]
+  const remark = markBefore
+    ? before.slice(0, markBefore.index) + after
+    : before + after.slice(markAfter?.[0].length ?? 0)
+  // "晚上 9:05" or "9:05(次日)" was never read. Reading only the digits now could give the wrong half of the day.
+  if (match[1].length === 1 && /[^\sT]/i.test(remark) && !/\d{2}:\d{2}/.test(cell.rest)) return null
+
+  let hour = Number(match[1])
+  const minute = Number(match[2])
+  const second = Number(match[3] ?? 0)
+  if (minute > 59 || second > 59) return null
+  if (mark) {
+    const afternoon = /^[下p]/i.test(mark)
+    // 下午15:30 is ordinary Chinese for 15:30. "13:05 PM", 上午13:05 and "00:05 PM" contradict themselves.
+    if (hour > 23 || (hour > 12 && mark !== '下午') || (hour === 0 && afternoon)) return null
+    if (hour <= 12) hour = (hour % 12) + (afternoon ? 12 : 0)
+  } else if (hour > 23 && (hour !== 24 || minute || second)) {
+    // 24:00 is the midnight that ends the day.
+    return null
+  }
+  return { date: cell.date, time: `${pad2(hour)}:${pad2(minute)}:${pad2(second)}` }
+}
+
+// Text without a digit ("-", 未打卡) says that there is no punch. Text with digits must be readable.
+function isUnreadableImportTime(value, workDate) {
+  if (!value || value instanceof Date || !/\p{Nd}/u.test(String(value))) return false
+  return !parseImportPunchInstant(value) && !readImportWallClock(value, workDate)
+}
+
 // Scope, SQL and selection compare date keys as strings, so canonicalize each row date before any of them run.
 function canonicalizeImportRowWorkDate(value) {
   if (typeof value !== 'string') return value
@@ -164,4 +258,7 @@ async function iterateImportCalendarRows({ iterateRows, normalizeRows, onRow }) 
   return { ...result, rowCount }
 }
 
-module.exports = { parseImportAbsoluteDate, canonicalizeImportRowWorkDate, normalizeImportCalendarRows, iterateImportCalendarRows }
+module.exports = {
+  parseImportAbsoluteDate, parseImportPunchInstant, readImportWallClock, isUnreadableImportTime,
+  canonicalizeImportRowWorkDate, normalizeImportCalendarRows, iterateImportCalendarRows,
+}

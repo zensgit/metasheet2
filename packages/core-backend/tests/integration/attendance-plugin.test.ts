@@ -18820,6 +18820,82 @@ attendanceIntegrationDescribe(
         await teardownCalendarImportOrg(ctx)
       }
     }, CALENDAR_IMPORT_TEST_TIMEOUT_MS)
+
+    // A New York company imports a winter day, a summer day and an unreadable time through each commit lane.
+    for (const lane of ['import', 'import/commit', 'import/commit-async']) {
+      it(`punch time spelling on import: 9:05 is read in the company zone and 9点05 is reported, /${lane}`, async () => {
+        const user = randomUUID()
+        const winter = mondayOf(2030, 0)
+        const unreadable = mondayOf(2030, 1)
+        const summer = '2030-07-15'
+        const checkIn = '1_on_duty_user_check_time'
+        const checkOut = '1_off_duty_user_check_time'
+        const warning = `Unreadable time "9点05" in column "${checkIn}", data row 2 (第 2 行「${checkIn}」的时间无法识别)`
+        let ctx: CalendarImportCtx | undefined
+        try {
+          ctx = await setupCalendarImportOrg([user])
+          const { orgId, orgHeaders, token, pool } = ctx
+          const ruleRes = await requestJson(`${baseUrl}/api/attendance/rules/default`, {
+            method: 'PUT',
+            headers: orgHeaders,
+            body: JSON.stringify({ orgId, timezone: 'America/New_York', workStartTime: '09:00', workEndTime: '18:00', lateGraceMinutes: 0, earlyGraceMinutes: 0 }),
+          })
+          expect(ruleRes.status, ruleRes.raw).toBe(200)
+          const rows: CalendarImportRow[] = [
+            { userId: user, workDate: winter, fields: { [checkIn]: '9:05', [checkOut]: '18:05' } },
+            { userId: user, workDate: unreadable, fields: { [checkIn]: '9点05', [checkOut]: '18:05' } },
+            { userId: user, workDate: summer, fields: { [checkIn]: `${summer.replace(/-0?/g, '/')} 9:05`, [checkOut]: '6:05 PM' } },
+          ]
+          const post = async (path: string, extra: Record<string, unknown> = {}) => {
+            const commitToken = await prepareCalendarImportToken(ctx as CalendarImportCtx)
+            const res = await requestJson(`${baseUrl}/api/attendance/${path}`, {
+              method: 'POST',
+              headers: orgHeaders,
+              body: JSON.stringify({ rows, mappingProfileId: 'dingtalk_api_columns', mode: 'override', commitToken, ...extra }),
+            })
+            expect(res.status, res.raw).toBe(200)
+            return (res.body as { data: any }).data
+          }
+          const finish = (data: any) => waitForImportJobCompletion(baseUrl as string, token, String(data.job.id), { orgId })
+
+          const previews = [(await post('import/preview')).items]
+          if (lane === 'import/commit-async') {
+            previews.push((await finish(await post('import/preview-async'))).preview.items)
+            // A row that will not be imported adds no group member, so its unknown user is not checked.
+            const unknownUser = { ...rows[1], userId: randomUUID(), fields: { ...rows[1].fields, attendanceGroup: 'New York' } }
+            const grouped = await finish(await post('import/preview-async', {
+              rows: [unknownUser], groupSync: { autoCreate: true, autoAssignMembers: true },
+            }))
+            expect(grouped.preview.items.map((item: any) => item.status)).toEqual(['invalid'])
+          }
+          for (const items of previews) {
+            expect(items.map((item: any) => [item.workDate, item.status === 'invalid'])).toEqual([[winter, false], [unreadable, true], [summer, false]])
+            expect(items[1].warnings).toEqual([warning])
+          }
+          expect(previews[0][0]).toMatchObject({ firstInAt: `${winter}T14:05:00.000Z`, workMinutes: 540, lateMinutes: 5 })
+
+          const committed = await post(lane)
+          if (lane === 'import/commit-async') await finish(committed)
+          const records = await pool.query(
+            `SELECT work_date::text, first_in_at, last_out_at, work_minutes, late_minutes FROM attendance_records
+              WHERE org_id = $1 ORDER BY work_date`,
+            [orgId],
+          )
+          expect(records.rows).toEqual([
+            { work_date: winter, first_in_at: new Date(`${winter}T09:05:00-05:00`), last_out_at: new Date(`${winter}T18:05:00-05:00`), work_minutes: 540, late_minutes: 5 },
+            { work_date: summer, first_in_at: new Date(`${summer}T09:05:00-04:00`), last_out_at: new Date(`${summer}T18:05:00-04:00`), work_minutes: 540, late_minutes: 5 },
+          ])
+          const skipped = await pool.query(
+            `SELECT work_date::text, preview_snapshot->'warnings' AS warnings, preview_snapshot->'skip'->>'reason' AS reason
+               FROM attendance_import_items WHERE org_id = $1 AND record_id IS NULL`,
+            [orgId],
+          )
+          expect(skipped.rows).toEqual([{ work_date: unreadable, warnings: [warning], reason: 'validation' }])
+        } finally {
+          await teardownCalendarImportOrg(ctx)
+        }
+      }, CALENDAR_IMPORT_TEST_TIMEOUT_MS)
+    }
   })
 
   describe('attendance report digest producer (RD-3)', () => {
