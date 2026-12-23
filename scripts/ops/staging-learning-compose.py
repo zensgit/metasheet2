@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import traceback
 from urllib.parse import urlsplit
 
 
@@ -117,9 +118,11 @@ def unique_object(pairs):
     return obj
 
 
-def verify_pin(path, live, service):
+def verify_pin(path, live, service, backend_image):
     # A previous image-only overlay can be retired after checking the revision
     # against the running service. Never use it as a source of Compose options.
+    # The web can have been updated alone, by an overlay of its own: that one names
+    # either its own revision for both services or the backend that kept running.
     image = live["Config"]["Image"]
     sha = image.rsplit(":", 1)[-1]
     require(re.fullmatch("[a-f0-9]{40}", sha))
@@ -134,10 +137,15 @@ def verify_pin(path, live, service):
     backend, web = pin["services"]["backend"], pin["services"]["web"]
     require(web.keys() == {"image"} and backend.keys() == {"image", "environment"})
     require(pin["services"][service]["image"] == image)
-    require(all(re.fullmatch(r"[a-z0-9./_-]+:" + sha, s["image"]) for s in (backend, web)))
+    require(re.fullmatch(r"[a-z0-9./_-]+:" + sha, web["image"]))
+    backend_sha = sha
+    if service == "web" and backend["image"] == backend_image:
+        backend_sha = backend_image.rsplit(":", 1)[-1]
+        require(re.fullmatch("[a-f0-9]{40}", backend_sha))
+    require(re.fullmatch(r"[a-z0-9./_-]+:" + backend_sha, backend["image"]))
     build = backend["environment"]
     require(build.keys() == {"METASHEET_BUILD_COMMIT", "METASHEET_BUILD_IMAGE_TAG", "METASHEET_BUILD_CREATED"})
-    require(build["METASHEET_BUILD_COMMIT"] == build["METASHEET_BUILD_IMAGE_TAG"] == sha)
+    require(build["METASHEET_BUILD_COMMIT"] == build["METASHEET_BUILD_IMAGE_TAG"] == backend_sha)
     if service == "backend":
         env = dict(item.split("=", 1) for item in live["Config"]["Env"])
         require(all(env.get(k) == v for k, v in build.items()))
@@ -247,7 +255,7 @@ def verify_private_media(candidate, live):
         require(not any(v.get("source") == ca for v in service.get("volumes", [])))
 
 
-def verify_owner(candidate, live, service, assistant):
+def verify_owner(candidate, live, service, assistant, backend_image):
     # A matching container name and network can belong to another deployment.
     labels = live["Config"]["Labels"]
     runner = Path.home() / ".metasheet2" / "window-runner"
@@ -256,7 +264,7 @@ def verify_owner(candidate, live, service, assistant):
     require(actual[:2] == [str(runner / f) for f in files])
     if len(actual) != 2:
         require(assistant and len(actual) == 3)
-        verify_pin(actual[2], live, service)
+        verify_pin(actual[2], live, service, backend_image)
     require(labels[PROJECT] == candidate["name"])
     workdir = Path(labels["com.docker.compose.project.working_dir"])
     require(workdir.is_absolute() and workdir.resolve(strict=True) == Path.cwd())
@@ -272,13 +280,15 @@ def verify(candidate, live, env, deploy):
     if not assistant and env.get("ELEARNING_ENABLED") != "true":
         return
 
-    verify_owner(candidate, live, "backend", assistant)
+    backend_image = live["Config"].get("Image")
+    verify_owner(candidate, live, "backend", assistant, backend_image)
     if deploy:
         web = inspect("inspect", "metasheet-staging-web")
-        verify_owner(candidate, web, "web", assistant)
+        verify_owner(candidate, web, "web", assistant, backend_image)
         # A backend-only soak may already have retired the third file.
         if len(live["Config"]["Labels"][FILES].split(",")) == 3:
-            require(live["Config"]["Labels"][FILES] == web["Config"]["Labels"][FILES])
+            # Each overlay was checked above against the service it runs.
+            require(len(web["Config"]["Labels"][FILES].split(",")) == 3)
     if assistant:
         verify_assistant(candidate, live, env)
     networks = {candidate["networks"][key]["name"] for key in backend["networks"]}
@@ -326,5 +336,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError):
-        raise SystemExit("Staging learning configuration could not be preserved")
+    except Exception as error:
+        # Name the checks that refused, by function and line only: never a value.
+        frames = [f for f in traceback.extract_tb(error.__traceback__) if f.filename == __file__ and f.name != "require"]
+        where = " > ".join(f"{f.name}:{f.lineno}" for f in frames[1:])
+        raise SystemExit(f"Staging learning configuration could not be preserved (check {where})") from None

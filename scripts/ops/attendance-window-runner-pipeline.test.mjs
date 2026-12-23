@@ -2182,7 +2182,7 @@ test('staging learning checks the rendered deploy and soak candidates before rep
     const body = extractRunnerFunctions([action])
     const retain = body.indexOf('python3 "$HERE/staging-learning-compose.py" preserve "$' + file + '"')
     const verify = action === 'action_deploy' ? 'verify-deploy' : 'verify'
-    const guard = body.indexOf('-f "$' + file + '" config --format json | python3 "$HERE/staging-learning-compose.py" ' + verify + ')')
+    const guard = body.indexOf('-f "$' + file + '" config --format json 2>/dev/null | python3 "$HERE/staging-learning-compose.py" ' + verify + ')')
     assert.ok(retain >= 0 && retain < guard && guard < body.indexOf('mv -f "'), action)
     const validation = body.slice(body.lastIndexOf('  if ! (cd ', guard), body.indexOf('\n  fi', guard) + 5)
     const blocked = runPipefailBash(`

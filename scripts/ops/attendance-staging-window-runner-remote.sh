@@ -1091,7 +1091,7 @@ action_deploy() {
   # env_file + .env interpolation, so `cd "$STAGING_DIR"` first — otherwise we'd validate a
   # different resolved config than the one `up -d` actually executes.
   if ! (cd "$STAGING_DIR" && IMAGE_OWNER="$IMAGE_OWNER" IMAGE_TAG="$DEPLOY_SHA" \
-    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_CANDIDATE_TMP" -f "$override_tmp" config --format json | python3 "$HERE/staging-learning-compose.py" verify-deploy) >/dev/null 2>&1; then
+    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_CANDIDATE_TMP" -f "$override_tmp" config --format json 2>/dev/null | python3 "$HERE/staging-learning-compose.py" verify-deploy) >/dev/null; then
     rm -f "$override_tmp" "$STAGING_COMPOSE_CANDIDATE_TMP"
     fail "candidate base/override pair failed 'docker compose config' or learning continuity check; kept previous persistent files"
   fi
@@ -3535,7 +3535,7 @@ action_soak_flags() {
     fail "cannot retain active learning configuration; kept previous files"
   fi
   if ! (cd "$STAGING_DIR" && IMAGE_OWNER="$IMAGE_OWNER" IMAGE_TAG="$DEPLOY_SHA" \
-    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_FILE" -f "$soak_override_tmp" config --format json | python3 "$HERE/staging-learning-compose.py" verify) >/dev/null 2>&1; then
+    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_FILE" -f "$soak_override_tmp" config --format json 2>/dev/null | python3 "$HERE/staging-learning-compose.py" verify) >/dev/null; then
     rm -f "$soak_override_tmp"
     fail "candidate soak override failed 'docker compose config' or learning continuity check; kept previous override at ${OVERRIDE_FILE}"
   fi
