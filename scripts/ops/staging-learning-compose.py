@@ -138,6 +138,10 @@ def verify_pin(path, live, service, backend_image):
     require(web.keys() == {"image"} and backend.keys() == {"image", "environment"})
     require(pin["services"][service]["image"] == image)
     require(re.fullmatch(r"[a-z0-9./_-]+:" + sha, web["image"]))
+    if service == "web":
+        # Always one product with the running backend, whatever overlays the backend has.
+        repo = re.fullmatch(r"(.+[/-])backend:[a-f0-9]{40}", backend_image)
+        require(repo and image == repo[1] + "web:" + sha)
     backend_sha = sha
     if service == "web" and backend["image"] == backend_image:
         backend_sha = backend_image.rsplit(":", 1)[-1]
@@ -287,12 +291,8 @@ def verify(candidate, live, env, deploy):
         verify_owner(candidate, web, "web", assistant, backend_image)
         # A backend-only soak may already have retired the third file.
         if len(live["Config"]["Labels"][FILES].split(",")) == 3:
-            # Each overlay was checked above against the service it runs. Two different
-            # ones must still be one product: the same repository, backend and web.
+            # Each overlay was checked above against the service it runs.
             require(len(web["Config"]["Labels"][FILES].split(",")) == 3)
-            if live["Config"]["Labels"][FILES] != web["Config"]["Labels"][FILES]:
-                repo = re.fullmatch(r"(.+[/-])backend:[a-f0-9]{40}", backend_image)
-                require(repo and web["Config"]["Image"].rsplit(":", 1)[0] == repo[1] + "web")
     if assistant:
         verify_assistant(candidate, live, env)
     networks = {candidate["networks"][key]["name"] for key in backend["networks"]}

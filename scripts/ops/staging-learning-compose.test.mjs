@@ -348,6 +348,13 @@ test('P42 accepts a web that was updated alone, each service with its own checke
     liveWeb.Config.Image = foreign + ':' + webTag
     write(() => {})
     assert.notEqual(run('verify-deploy', live, rendered), 0, foreign)
+    // Nor after a backend-only soak, which leaves the backend without an overlay.
+    const soaked = structuredClone(live)
+    soaked.Config.Labels[filesLabel] = soaked.Config.Labels[filesLabel].replace(',' + pin, '')
+    assert.notEqual(run('verify-deploy', soaked, rendered), 0, foreign)
+    liveWeb.Config.Image = ours
+    write(() => {})
+    assert.equal(run('verify-deploy', soaked, rendered), 0)
   }
   liveWeb.Config.Image = ours
   write(() => {})
