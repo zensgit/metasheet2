@@ -84,3 +84,75 @@ describe('useMultitableGrid.duplicateRecord', () => {
     expect(grid.error.value).toBe('不确定这一行是否已新增，请先在表中核对，避免重复。 复制记录失败')
   })
 })
+
+describe('the page read after a row was added or deleted', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  /** Three pages of 50 in every sheet; reads and the write are answered one by one. */
+  async function mountPaged() {
+    const reads: Array<{ at: string; answer: () => Promise<void> }> = []
+    let answerWrite!: () => void
+    const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
+    const client = new MultitableApiClient({ fetchFn: vi.fn() })
+    vi.spyOn(client, 'loadView').mockImplementation((params) => new Promise((resolve) => {
+      const offset = params.offset ?? 0
+      reads.push({
+        at: `${params.sheetId}/${params.viewId}@${offset}`,
+        answer: async () => {
+          resolve({
+            id: 'x', fields: [], rows: [{ id: `${params.sheetId}_${offset}`, version: 1, data: {} }],
+            page: { offset, limit: 50, total: 150, hasMore: offset < 100 },
+          } as never)
+          await settle()
+        },
+      })
+    }))
+    const write = new Promise<{ record: { id: string; version: number; data: object } }>((resolve) => {
+      answerWrite = () => resolve({ record: { id: 'rec_new', version: 1, data: {} } })
+    })
+    vi.spyOn(client, 'createRecord').mockReturnValue(write as never)
+    vi.spyOn(client, 'duplicateRecord').mockReturnValue(write as never)
+    vi.spyOn(client, 'deleteRecord').mockReturnValue(write as never)
+    const sheetId = ref('s1')
+    const viewId = ref('v1')
+    const grid = useMultitableGrid({ sheetId, viewId, client })
+    await settle()
+    if (!reads.length) void grid.loadViewData(0)
+    while (reads.length) await reads.shift()!.answer()
+    return { grid, reads, sheetId, viewId, settle, answerWrite: async () => { answerWrite(); await settle() } }
+  }
+  const send = (grid: ReturnType<typeof useMultitableGrid>, write: string) => (write === 'createRecord'
+    ? grid.createRecord() : write === 'duplicateRecord' ? grid.duplicateRecord('s1_0') : grid.deleteRecord('s1_0'))
+
+  it.each(['createRecord', 'duplicateRecord', 'deleteRecord'])('%s: the page asked for meanwhile is read first and stays', async (write) => {
+    const { grid, reads, settle, answerWrite } = await mountPaged()
+    const pending = send(grid, write)
+    void grid.loadViewData(100)
+    await settle()
+    await answerWrite()
+    expect(reads.map(({ at }) => at)).toEqual(['s1/v1@100'])
+    await reads.shift()!.answer()
+    // Read again: the first answer may be from before the write.
+    expect(reads.map(({ at }) => at)).toEqual(['s1/v1@100'])
+    await reads.shift()!.answer()
+    expect(await pending).toBe(write === 'deleteRecord' ? true : 'rec_new')
+    expect(grid.page.value.offset).toBe(100)
+  })
+
+  it.each(['createRecord', 'duplicateRecord', 'deleteRecord'])('%s: another sheet opened meanwhile keeps its own first page', async (write) => {
+    const { grid, reads, sheetId, viewId, settle, answerWrite } = await mountPaged()
+    void grid.loadViewData(100)
+    await reads.shift()!.answer()
+    const pending = send(grid, write)
+    sheetId.value = 's2'
+    viewId.value = 'v2'
+    await settle()
+    if (!reads.length) void grid.loadViewData(0)
+    await answerWrite()
+    expect(await pending).toBe(write === 'deleteRecord' ? true : 'rec_new')
+    expect(reads.map(({ at }) => at)).toEqual(['s2/v2@0'])
+    await reads.shift()!.answer()
+    expect(reads).toEqual([])
+    expect(grid.rows.value.map(({ id }) => id)).toEqual(['s2_0'])
+  })
+})

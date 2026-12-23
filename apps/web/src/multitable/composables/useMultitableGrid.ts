@@ -1,4 +1,4 @@
-import { ref, shallowRef, computed, watch, type Ref, type ComputedRef, type WatchStopHandle } from 'vue'
+import { ref, shallowRef, computed, nextTick, watch, type Ref, type ComputedRef, type WatchStopHandle } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { getAuthPrincipalKey, parseJwtPayload, readStoredToken } from '../../composables/authPrincipal'
 import { authHeaders } from '../../utils/api'
@@ -1713,6 +1713,21 @@ export function useMultitableGrid(opts: {
     return rowActions.value
   }
 
+  /**
+   * The page read after a row was added or deleted. A read the user has asked for meanwhile (another page, another view)
+   * arrives first: replaced by this one, it would leave them on the page they had left. Another sheet has no such row.
+   */
+  async function reloadAfterRowWrite(sheetId: string, viewId: string, identity: GridWriteIdentity) {
+    // A view just chosen starts its read in a watcher.
+    if (opts.viewId.value !== viewId) await nextTick()
+    if (loading.value && opts.sheetId.value === sheetId) {
+      await new Promise<void>((resolve) => {
+        const stop = watch(loading, (busy) => { if (!busy) { stop(); resolve() } }, { flush: 'sync' })
+      })
+    }
+    if (opts.sheetId.value === sheetId && isWriteIdentityCurrent(identity)) await loadViewData(page.value.offset)
+  }
+
   // Returns the NEW record id on success (客户反馈 2026-10-27: the workbench opens it, so a person does not have to
   // scroll to the bottom to find the empty row), or null with `error` set. Callers that ignore it are unchanged.
   async function createRecord(data?: Record<string, unknown>): Promise<string | null> {
@@ -1729,6 +1744,8 @@ export function useMultitableGrid(opts: {
     }
     if (!opts.sheetId.value && context.sheetId) opts.sheetId.value = context.sheetId
     if (!opts.viewId.value && context.viewId) opts.viewId.value = context.viewId
+    const sheetId = opts.sheetId.value
+    const viewId = opts.viewId.value
     try {
       checkSession()
       const { record } = await client.createRecord({
@@ -1737,7 +1754,7 @@ export function useMultitableGrid(opts: {
         data,
       })
       if (!isWriteIdentityCurrent(writeIdentity)) return null
-      await loadViewData(page.value.offset)
+      await reloadAfterRowWrite(sheetId, viewId, writeIdentity)
       if (!isWriteIdentityCurrent(writeIdentity)) return null
       return record?.id ?? null
     } catch (e: any) {
@@ -1755,10 +1772,9 @@ export function useMultitableGrid(opts: {
     const writeIdentity = readGridWriteIdentity()
     const checkSession = captureWriteGuard(writeIdentity)
     error.value = null
-    const context = resolveCreateRecordContext({
-      sheetId: opts.sheetId.value,
-      viewId: opts.viewId.value,
-    })
+    const sheetId = opts.sheetId.value
+    const viewId = opts.viewId.value
+    const context = resolveCreateRecordContext({ sheetId, viewId })
     try {
       checkSession()
       const { record } = await client.duplicateRecord(recordId, {
@@ -1766,7 +1782,7 @@ export function useMultitableGrid(opts: {
         viewId: context.viewId,
       })
       if (!isWriteIdentityCurrent(writeIdentity)) return null
-      await loadViewData(page.value.offset)
+      await reloadAfterRowWrite(sheetId, viewId, writeIdentity)
       if (!isWriteIdentityCurrent(writeIdentity)) return null
       return record?.id ?? null
     } catch (e: any) {
@@ -1777,18 +1793,21 @@ export function useMultitableGrid(opts: {
     }
   }
 
-  async function deleteRecord(recordId: string): Promise<boolean> {
+  /** `version`: the one the user saw when confirming. A page read since then can hold a newer one, or no such row. */
+  async function deleteRecord(recordId: string, version?: number): Promise<boolean> {
     const writeIdentity = readGridWriteIdentity()
     const checkSession = captureWriteGuard(writeIdentity)
     error.value = null
     const deleteActions = resolveRowActions(recordId)
     if (deleteActions?.canDelete === false) return rejectRowDelete(deleteActions.deleteBlockedReason)
+    const sheetId = opts.sheetId.value
+    const viewId = opts.viewId.value
     try {
       const row = rows.value.find((r) => r.id === recordId)
       checkSession()
-      await client.deleteRecord(recordId, row?.version)
+      await client.deleteRecord(recordId, version ?? row?.version)
       if (!isWriteIdentityCurrent(writeIdentity)) return false
-      await loadViewData(page.value.offset)
+      await reloadAfterRowWrite(sheetId, viewId, writeIdentity)
       return isWriteIdentityCurrent(writeIdentity)
     } catch (e: any) {
       if (!isWriteIdentityCurrent(writeIdentity)) return false

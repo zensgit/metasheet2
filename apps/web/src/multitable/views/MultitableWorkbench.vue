@@ -3913,6 +3913,8 @@ async function onAddRecord() {
   if (!ensureCanCreateRecord()) return
   const generation = rowsOwnerGeneration.value
   const identity = grid.captureWriteIdentity()
+  const navigation = rowsNavigation
+  const selectedAtCreate = selectedRecordId.value
   const newRecordId = await grid.createRecord()
   if (generation !== rowsOwnerGeneration.value) {
     // The record exists but the page could not be read again: say so, or the user adds another one.
@@ -3920,7 +3922,10 @@ async function onAddRecord() {
     return
   }
   if (newRecordId) {
-    await resolveDeepLink(newRecordId)
+    // A user who has moved on keeps what is open there, and is told that the row was added.
+    const isCurrentOpen = () => navigation === rowsNavigation && selectedRecordId.value === selectedAtCreate
+    if (isCurrentOpen()) await resolveDeepLink(newRecordId, { isCurrentOpen })
+    else showSuccess(fmtRowsPasted(1, isZh.value))
     return
   }
   if (grid.error.value) showError(grid.error.value)
@@ -3935,6 +3940,7 @@ async function onDeleteRecord() {
   if (!selectedRecordId.value) return
   if (!ensureCanDeleteRecord(selectedRecordId.value)) return
   const deletingId = selectedRecordId.value
+  const seenVersion = drawerRecordById(deletingId)?.version
   // ADR §12.7 ①: deleting a manual row other manual rows name as their parent asks first.
   const manualIds = manualRowIdsForDependentsCheck([deletingId])
   if (manualIds.length > 0 && !(await confirmManualRowDependents(manualIds))) return
@@ -3943,16 +3949,22 @@ async function onDeleteRecord() {
     return
   }
   if (selectedRecordId.value !== deletingId) return
-  const deleted = await grid.deleteRecord(deletingId)
+  const deleted = await grid.deleteRecord(deletingId, seenVersion)
   if (!grid.isWriteIdentityCurrent(writeIdentity)) return
   if (deleted) {
-    selectedRecordId.value = null
-    showComments.value = false
-    commentDraft.value = ''
+    // Another record opened meanwhile stays, with its comment draft.
+    if (selectedRecordId.value === deletingId) {
+      selectedRecordId.value = null
+      showComments.value = false
+      commentDraft.value = ''
+    }
     showSuccess(wb('toast.recordDeleted', isZh.value))
     return
   }
   if (grid.error.value) showError(grid.error.value)
+  // Left at the version just refused, the record would be refused on every further try.
+  if (pageRowFor(deletingId)) await grid.reloadCurrentPage()
+  else if (deepLinkedRecord.value?.id === deletingId) await refreshSelectedCopy(deletingId)
 }
 
 // Customer feedback 2026-10-27: /context sends `recordDuplicateBlocked` on a sheet whose rows the stock-preparation
@@ -3974,18 +3986,27 @@ async function onDuplicateRecord(recordId?: string | null) {
     return
   }
   if (!ensureCanCreateRecord()) return
+  const operation = beginRowViewOperation(sourceId)
+  if (!operation) return
   if (!window.confirm(wb('confirm.duplicateRecord', isZh.value))) return
+  const navigation = rowsNavigation
+  const selectedAtCopy = selectedRecordId.value
+  const sheetName = workbench.sheets.value.find(sheet => sheet.id === operation.sheetId)?.name ?? operation.sheetId ?? ''
   rowCopyPending.value = true
   try {
     const generation = rowsOwnerGeneration.value
     const newRecordId = await grid.duplicateRecord(sourceId)
     if (generation !== rowsOwnerGeneration.value) return
+    // As after a paste: a user who has moved on is told which sheet got the row, and keeps the record open there.
+    const before = operation.sheetId === (workbench.activeSheetId.value || undefined) ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)
     if (newRecordId) {
-      showSuccess(wb('toast.recordDuplicated', isZh.value))
-      await selectRecord(newRecordId)
+      showSuccess(before + wb('toast.recordDuplicated', isZh.value))
+      await resolveDeepLink(newRecordId, {
+        isCurrentOpen: () => navigation === rowsNavigation && operation.isCurrent() && selectedRecordId.value === selectedAtCopy,
+      })
       return
     }
-    if (grid.error.value) showError(grid.error.value)
+    if (grid.error.value) showError(before + grid.error.value)
   } finally {
     rowCopyPending.value = false
   }
@@ -4017,7 +4038,7 @@ const gridCopyRoute = computed(() => rowCopyPending.value ? null : rowCopyRoute.
 
 function onCopyAsNewRow(recordId: string) {
   if (manualRowDialog.value.visible) return
-  if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId, copiedParentOf(recordId))
+  if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId, copiedForNewRow(recordId))
   if (gridCopyRoute.value === 'duplicate') return onDuplicateRecord(recordId)
 }
 
@@ -4056,15 +4077,30 @@ function copiedParentOf(recordId: string): CopiedParent | undefined {
   return none ? { expectedVersion: version, expectedParent: null } : { expectedVersion: version }
 }
 
+/**
+ * For 「复制为新行」 and paste. A parent without a 图号 is not named: a restored row keeps its name but no longer its link,
+ * and the server refuses a named parent it cannot link. An unchanged row still brings a parent it is linked to.
+ */
+function copiedForNewRow(recordId: string): CopiedParent | undefined {
+  const copied = copiedParentOf(recordId)
+  return copied?.expectedParent?.code.trim() === '' ? { expectedVersion: copied.expectedVersion } : copied
+}
+
 // Any move to another sheet or view ends a running paste, also when the user has come back since.
 let rowsNavigation = 0
 watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value], () => { rowsNavigation++ }, { flush: 'sync' })
+// The record open in the drawer belongs to the sheet left: shown on, it could still be deleted from the next one.
+watch(() => workbench.activeSheetId.value, (_sheetId, previous) => {
+  if (!previous) return
+  selectedRecordId.value = null
+  clearDeepLinkedRecordState()
+}, { flush: 'sync' })
 
 function takeRows(recordIds: string[]): CopiedRows | null {
   const sheetId = workbench.activeSheetId.value
   if (!sheetId || !recordIds.length) return null
   const parents = new Map(recordIds.flatMap((id) => {
-    const parent = copiedParentOf(id)
+    const parent = copiedForNewRow(id)
     return parent ? [[id, parent] as const] : []
   }))
   return { sheetId, identity: grid.captureWriteIdentity(), recordIds: [...recordIds], parents }
@@ -4215,13 +4251,14 @@ const inspectorFieldPermissions = computed<Record<string, MetaFieldPermission>>(
   return lifted
 })
 
+const viewHiddenFieldIds = computed(() => new Set([...(grid.hiddenFieldIds.value ?? []), ...(workbench.activeView.value?.hiddenFieldIds ?? [])]))
 // 新增人工补充行 (ADR §8 B3.3): the dialog's columns = the block's dialog / required ids ∩ the actor's field permissions;
 // a column the current VIEW hides is still offered (the host folds view-hidden ids into `visible`, utils/manual-rows.ts).
 const manualRowDialogPlan = computed(() => resolveManualRowDialogPlan(
   manualRowsBlock.value,
   grid.fields.value.length > 0 ? grid.fields.value : workbench.fields.value,
   effectiveFieldPermissions.value,
-  new Set([...(grid.hiddenFieldIds.value ?? []), ...(workbench.activeView.value?.hiddenFieldIds ?? [])]),
+  viewHiddenFieldIds.value,
 ))
 type ManualRowPreview = {
   isCurrent: () => boolean
@@ -4229,6 +4266,8 @@ type ManualRowPreview = {
   values?: Record<string, unknown>
 }
 const manualRowDialog = ref<{
+  /** Who opened it: a draft is never saved as the next user. */
+  identity?: ReturnType<typeof grid.captureWriteIdentity>
   visible: boolean
   submitting: boolean
   error: string | null
@@ -4255,7 +4294,9 @@ function manualRowsUnavailableToast(): void {
 function openManualRowDialog(): void {
   if (prefilledManualRowSaving.value) return
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  manualRowDialog.value = { visible: true, submitting: false, error: null, fieldErrors: {} }
+  const identity = beginRowEdit()
+  if (!identity) return
+  manualRowDialog.value = { identity, visible: true, submitting: false, error: null, fieldErrors: {} }
 }
 
 function resetManualRowDialog(): void {
@@ -4275,7 +4316,7 @@ async function onPrefillManualRow(recordId: string): Promise<void> {
   const isActive = () => manualRowDialog.value.preview?.isCurrent === isCurrent && isCurrent()
   const selectionAtOpen = selectedRecordId.value
   manualRowDialog.value = {
-    visible: true, submitting: false, error: null, fieldErrors: {},
+    identity: grid.captureWriteIdentity(), visible: true, submitting: false, error: null, fieldErrors: {},
     preview: { status: 'loading', isCurrent },
     canRestorePrefillFocus: () => isCurrent() && selectedRecordId.value === selectionAtOpen,
   }
@@ -4296,9 +4337,13 @@ async function onPrefillManualRow(recordId: string): Promise<void> {
 }
 
 async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?: MetaManualParentRef): Promise<void> {
+  if (!manualRowDialog.value.visible || manualRowDialog.value.submitting) return
+  if (!grid.isWriteIdentityCurrent(manualRowDialog.value.identity ?? null)) {
+    resetManualRowDialog()
+    return showError(metaCoreLabel('grid.errorSessionChanged', isZh.value))
+  }
   const sheetId = workbench.activeSheetId.value
   if (!sheetId || !manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  if (!manualRowDialog.value.visible || manualRowDialog.value.submitting) return
   const preview = manualRowDialog.value.preview
   if (preview && (preview.status === 'loading' || !preview.isCurrent())) return
   const isActive = () => !preview || (manualRowDialog.value.preview?.isCurrent === preview.isCurrent && preview.isCurrent())
@@ -4319,12 +4364,15 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     record = result.record
   } catch (error: any) {
     if (!isActive()) return
+    // No clear refusal: the row may have been added, and saving again would add it twice.
+    const uncertain = !isWriteRefused(error)
     manualRowDialog.value = {
       ...manualRowDialog.value,
       submitting: false,
-      error: error?.message ?? manualRowLabel('dialog.failed', isZh.value),
+      error: `${uncertain ? `${manualRowLabel('dialog.unconfirmed', isZh.value)} ` : ''}${error?.message ?? manualRowLabel('dialog.failed', isZh.value)}`,
       fieldErrors: error?.fieldErrors && typeof error.fieldErrors === 'object' ? { ...error.fieldErrors } : {},
     }
+    if (uncertain) void grid.loadViewData(grid.page.value.offset)
     return
   }
   if (!isActive()) return
@@ -4352,10 +4400,8 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
 // row's own key, 项目号 and 有效. Asks first — like 复制, it adds a row to this sheet.
-/** From the drawer. A parent without a 图号 is not named: a restored row keeps its name but no longer its link. */
 async function onInspectorManualCopy(): Promise<void> {
-  const copied = selectedRecordId.value ? copiedParentOf(selectedRecordId.value) : undefined
-  await onManualCopyRecord(selectedRecordId.value, copied?.expectedParent?.code.trim() === '' ? { expectedVersion: copied.expectedVersion } : copied)
+  await onManualCopyRecord(selectedRecordId.value, selectedRecordId.value ? copiedForNewRow(selectedRecordId.value) : undefined)
 }
 
 async function onManualCopyRecord(recordId?: string | null, copied?: CopiedParent): Promise<void> {
@@ -4380,7 +4426,8 @@ async function onManualCopyRecord(recordId?: string | null, copied?: CopiedParen
   } catch (error: any) {
     if (!operation.isCurrent()) return
     showError(error?.code === 'STALE_MANUAL_ROW_PARENT'
-      ? manualRowLabel('parent.changed', isZh.value)
+      // Only a sibling copy names a parent without a 图号. Refreshing does not bring a lost link back.
+      ? manualRowLabel(copied?.expectedParent?.code.trim() === '' ? 'parent.unlinked' : 'parent.changed', isZh.value)
       : `${isWriteRefused(error) ? '' : `${metaCoreLabel('grid.copyUnconfirmed', isZh.value)} `}${error?.message ?? manualRowLabel('toast.copyFailed', isZh.value)}`)
   } finally {
     rowCopyPending.value = false
@@ -4412,7 +4459,8 @@ const manualRowComponentFieldIds = computed(() => {
 function manualDestinationOf(recordId: string, ids: MetaManualRowParentFieldIds | null): ManualRowDestination | null {
   const row = pageRowFor(recordId)
   if (!manualShortcutsAvailable.value || !row || !ids) return null
-  if (effectiveFieldPermissions.value[ids.name]?.visible === false || effectiveFieldPermissions.value[ids.code]?.visible === false) return null
+  // A column hidden by the view only is still in the row and still the user's to read (as in `manualRowDialogPlan`).
+  if ([ids.name, ids.code].some((id) => effectiveFieldPermissions.value[id]?.visible === false && !viewHiddenFieldIds.value.has(id))) return null
   const existing = manualRowDestination(row.data, ids)
   if (existing) {
     if (ids === manualRowComponentFieldIds.value && isManualRowRecord(row.id) && manualRowsBlock.value?.stableParentOptions && existing.name?.trim()) {
@@ -7673,6 +7721,7 @@ async function onBulkDelete(recordIds: string[]) {
   const writeIdentity = beginRowEdit()
   if (!writeIdentity) return
   if (recordIds.some((recordId) => !ensureCanDeleteRecord(recordId))) return
+  const seenVersions = recordIds.map((recordId) => drawerRecordById(recordId)?.version)
   // ADR §12.7 ①: one question for the whole selection, with the manual rows' dependents summed.
   const manualIds = manualRowIdsForDependentsCheck(recordIds)
   if (manualIds.length > 0 && !(await confirmManualRowDependents(manualIds))) return
@@ -7680,7 +7729,7 @@ async function onBulkDelete(recordIds: string[]) {
     showError(metaCoreLabel('grid.errorSessionChanged', isZh.value))
     return
   }
-  const results = await Promise.all(recordIds.map((rid) => grid.deleteRecord(rid)))
+  const results = await Promise.all(recordIds.map((rid, i) => grid.deleteRecord(rid, seenVersions[i])))
   if (!grid.isWriteIdentityCurrent(writeIdentity)) return
   const deletedIds = recordIds.filter((_, i) => results[i])
   const failedIds = recordIds.filter((_, i) => !results[i])
@@ -7914,7 +7963,7 @@ async function resolveDeepLink(recordId: string, options?: {
     const selected = selectRecord(recordId, { ...selectOpts, discardConfirmed: true })
     void restoreDrawerFocus?.()
     await selected
-  } catch {
+  } catch (error) {
     if (isCurrentOpen?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
@@ -7922,7 +7971,10 @@ async function resolveDeepLink(recordId: string, options?: {
       if (isCurrentEvidence()) showError(isZh.value ? '当前无法访问来源记录。' : 'The source record is unavailable.')
       return
     }
-    showError(fmtRecordNotFound(recordId, isZh.value))
+    // A read that failed says nothing about the record: it may just have been added.
+    const failure = error as { status?: number; message?: string } | null
+    const unread = error instanceof TypeError || (failure?.status ?? 0) > 404
+    showError(unread && failure?.message ? failure.message : fmtRecordNotFound(recordId, isZh.value))
   }
 }
 

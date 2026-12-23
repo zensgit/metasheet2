@@ -7505,7 +7505,7 @@ describe('MultitableWorkbench view wiring', () => {
 
       container!.querySelector<HTMLButtonElement>('[data-delete-record="true"]')!.click()
       await flushUi()
-      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1')
+      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1', 1)
       expect(container!.querySelector('[data-record-drawer]')).toBeNull() // force-closed by the watcher, not via onCloseDrawer
 
       const commentBtnC = document.createElement('button')
@@ -7566,7 +7566,7 @@ describe('MultitableWorkbench view wiring', () => {
       await flushUi()
       container!.querySelector<HTMLButtonElement>('[data-delete-record="true"]')!.click()
       await flushUi()
-      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1')
+      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1', 1)
 
       gridMock.isWriteIdentityCurrent.mockReturnValue(false)
       gridOptions.onRowsOwnerChanged()
@@ -7600,7 +7600,7 @@ describe('MultitableWorkbench view wiring', () => {
 
       container!.querySelector<HTMLButtonElement>('[data-delete-record="true"]')!.click()
       await flushUi()
-      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1')
+      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1', 1)
       expect(container!.querySelector('[data-record-drawer]')).toBeNull() // panel closed by the delete
 
       // The discriminating step: a PLAIN cursor move (not expand-record) on a DIFFERENT record must
