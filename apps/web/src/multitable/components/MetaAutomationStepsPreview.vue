@@ -111,6 +111,11 @@ const previewable = computed(() => (
     : []
 ))
 const ruleId = ref('')
+/** What the chosen rule does now: saving other steps under the same id makes an earlier answer another rule's. */
+const chosenActions = computed(() => {
+  const rule = previewable.value.find(({ id }) => id === ruleId.value)
+  return rule ? JSON.stringify(actionsOf(rule)) : ''
+})
 /** The field the chosen rule takes from a picked row; its values label the rows. Null: the rule takes no row. */
 const rowFieldId = computed(() => {
   const rule = previewable.value.find(({ id }) => id === ruleId.value)
@@ -204,7 +209,7 @@ watch(previewable, (rules) => {
   if (!rules.some(({ id }) => id === ruleId.value)) ruleId.value = rules[0]?.id ?? ''
 }, { immediate: true })
 // Another rule, row, sheet or a closed drawer: what is on screen no longer belongs to the choice above it.
-watch(() => [props.visible, props.sheetId, props.client, ruleId.value, recordId.value] as const, forget)
+watch(() => [props.visible, props.sheetId, props.client, ruleId.value, recordId.value, chosenActions.value] as const, forget)
 watch(() => [props.visible, props.sheetId, props.client, ruleId.value, rowFieldId.value] as const, () => {
   search.value = ''
   void loadRecords()
