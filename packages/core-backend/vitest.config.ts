@@ -252,6 +252,7 @@ export default defineConfig({
       'tests/integration/org-directory-sources-regression.db.test.ts',
       // MO-A1a repair, negative test round 5: the reds and the green regression (own scratch database); approval-db lane.
       'tests/integration/org-directory-sources-attacks-round5.db.test.ts',
+      'tests/integration/org-directory-sources-enforcing.db.test.ts',
       // MO-S2b manifests vs the migrated schema: own scratch database; approval-db lane of plugin-tests.yml.
       'tests/integration/org-reference-manifests.db.test.ts',
       // MO-S2b attack round 4: the reds and the recovered regressions; approval-db lane.
