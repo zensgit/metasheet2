@@ -339,5 +339,5 @@ if __name__ == "__main__":
     except Exception as error:
         # Name the checks that refused, by function and line only: never a value.
         frames = [f for f in traceback.extract_tb(error.__traceback__) if f.filename == __file__ and f.name != "require"]
-        where = " > ".join(f"{f.name}:{f.lineno}" for f in frames[1:])
+        where = " > ".join(f"{f.name}:{f.lineno}" for f in frames if f.name not in ("<module>", "main"))
         raise SystemExit(f"Staging learning configuration could not be preserved (check {where})") from None
