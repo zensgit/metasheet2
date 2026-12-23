@@ -904,7 +904,9 @@ describe('MetaGridTable cell context menu', () => {
     expect(commitRange).not.toHaveBeenCalled()
   })
 
-  it.each(['ContextMenu', 'F10'])('opens from the focused cell with %s and returns focus on Escape', async key => {
+  it.each([['ContextMenu', false], ['F10', false], ['F10', true]])('opens from the focused cell with %s and returns focus on Escape (within one millisecond: %s)', async (key, sameMoment) => {
+    // Vue drops a listener attached in the millisecond of an event that a listener further in has already seen.
+    if (sameMoment) vi.spyOn(Date, 'now').mockReturnValue(Date.now())
     const { grid, cell, patch } = await mountGrid()
     grid.focus()
     cell(1, 1).click()
