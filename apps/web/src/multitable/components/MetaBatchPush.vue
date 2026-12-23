@@ -5,9 +5,18 @@
     <MtButton data-testid="batch-push-history" @click="openHistory">{{ tr('批次记录', 'Batch history') }}</MtButton>
   </div>
   <Teleport to="body">
-    <div v-if="visible && !formVisible" class="batch-push-overlay" @click.self="close">
-      <section ref="panel" class="batch-push" role="dialog" aria-modal="true" tabindex="-1" :aria-label="tr('批量下推', 'Batch push')" @keydown="keydown">
-        <header><h3>{{ tr('批量下推', 'Batch push') }}</h3><MtIconButton :disabled="busy" :aria-label="tr('关闭', 'Close')" @click="close">×</MtIconButton></header>
+    <div v-if="visible && !formVisible" class="batch-push-overlay" :class="{ 'is-maximized': maximized }" @click.self="close">
+      <section ref="panel" class="batch-push" :class="{ 'is-maximized': maximized }" role="dialog" aria-modal="true" tabindex="-1" :aria-label="tr('批量下推', 'Batch push')" @keydown="keydown">
+        <header>
+          <h3>{{ tr('批量下推', 'Batch push') }}</h3>
+          <div class="batch-push-header-actions">
+            <MtIconButton data-testid="batch-push-maximize" :aria-label="maximized ? tr('还原', 'Restore') : tr('最大化', 'Maximize')" :aria-pressed="maximized ? 'true' : 'false'" @click="maximized = !maximized">
+              <svg v-if="!maximized" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3" fill="none" stroke="currentColor" stroke-width="1.5" /></svg>
+              <svg v-else viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 3h7v7M3 6h7v7" fill="none" stroke="currentColor" stroke-width="1.5" /></svg>
+            </MtIconButton>
+            <MtIconButton :disabled="busy" :aria-label="tr('关闭', 'Close')" @click="close">×</MtIconButton>
+          </div>
+        </header>
         <div class="batch-push-body">
           <p v-if="busy" role="status">{{ tr('正在处理，请稍候…', 'Processing…') }}</p>
           <p v-if="error" role="alert">{{ error }}</p>
@@ -45,10 +54,7 @@
               <span v-if="group.instanceId">{{ tr('已下推', 'Sent') }} · {{ statusLabel(group.status) }} <a :href="`/approvals/${encodeURIComponent(group.instanceId)}`" target="_blank" rel="noopener">{{ tr('查看流程', 'View workflow') }}</a></span>
               <p v-else-if="failures[group.id] || group.errorCode" role="alert">{{ failures[group.id] || tr('本组尚未下推成功，可以重试。', 'This group has not been sent. Retry it.') }}</p>
               <p v-if="!group.instanceId && group.records.some(record => record.changed)" class="batch-push-warning">{{ tr('部分记录已变化。重新读取本组后，请核对明细再下推。', 'Some records changed. Reload this group and check its details before sending.') }}</p>
-              <details><summary>{{ tr('查看记录明细', 'View records') }}</summary><div class="batch-push-scroll"><table>
-                <thead><tr><th v-for="field in plan.fields" :key="field.id">{{ field.name }}</th></tr></thead>
-                <tbody><tr v-for="record in group.records" :key="record.id"><td v-for="field in plan.fields" :key="field.id">{{ valueText(record.data[field.id], field.type) }}</td></tr></tbody>
-              </table></div></details>
+              <MetaBatchPushRecords :fields="plan.fields" :records="group.records" :format-value="valueText" :fill="maximized" />
               <MtButton v-if="!group.instanceId && (group.errorCode || group.records.some(record => record.changed))" :disabled="busy" @click="refreshGroup(group.id)">{{ tr('重新读取本组并预览', 'Reload and preview this group') }}</MtButton>
             </article>
           </template>
@@ -80,7 +86,9 @@ import type { MetaField } from '../types'
 import type { MultitableApiClient } from '../api/client'
 import type { BatchPushForm, BatchPushGroup, BatchPushPlan, BatchPushRequest, BatchPushSummary } from '../api/batch-push'
 import { MtButton, MtIconButton } from '../ui'
+import { isImeKeyEvent } from '../utils/ime-keys'
 import { randomUuid } from '../../utils/uuid'
+import MetaBatchPushRecords from './MetaBatchPushRecords.vue'
 import MetaRecordApprovalSubmitDialog from './MetaRecordApprovalSubmitDialog.vue'
 import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
@@ -88,7 +96,7 @@ import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/di
 const props = defineProps<{ sheetId: string; fields: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number }>()
 const { isZh } = useLocale()
 const tr = (zh: string, en: string) => isZh.value ? zh : en
-const visible = ref(false); const formVisible = ref(false); const historyVisible = ref(false)
+const visible = ref(false); const formVisible = ref(false); const historyVisible = ref(false); const maximized = ref(false)
 const busy = ref(false); const error = ref(''); const failures = ref<Record<string, string>>({})
 const settingsFailed = ref(false)
 const linkedOnly = ref(false)
@@ -152,6 +160,7 @@ function statusLabel(status: string) {
   return ({ pending: tr('处理中', 'In progress'), approved: tr('已完成', 'Completed'), rejected: tr('已驳回', 'Rejected'), cancelled: tr('已撤销', 'Cancelled') } as Record<string, string>)[status] || tr('查看流程状态', 'View workflow status')
 }
 async function open() {
+  maximized.value = false
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
   visible.value = true; error.value = ''; failures.value = {}; plan.value = null
   await nextTick(); panel.value?.focus()
@@ -302,9 +311,11 @@ function close() {
   opener?.focus()
 }
 function keydown(event: KeyboardEvent) {
+  // Input methods use Escape to cancel a composition. Do not close or move focus on those keys.
+  if (isImeKeyEvent(event)) return
   if (event.key === 'Escape') { event.stopPropagation(); close(); return }
   if (event.key !== 'Tab') return
-  const controls = [...(panel.value?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), a[href], summary') ?? [])].filter(element => element.getClientRects().length)
+  const controls = [...(panel.value?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href], summary') ?? [])].filter(element => element.getClientRects().length)
   const first = controls[0]; const last = controls.at(-1)
   if (!first) { event.preventDefault(); panel.value?.focus() }
   else if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.value)) { event.preventDefault(); last?.focus() }
@@ -316,14 +327,16 @@ onBeforeUnmount(() => { disposed = true; ++formGeneration; loadedForm = null; re
 <style scoped>
 .batch-push-bar { display: flex; gap: 8px; padding: 6px 12px; flex-wrap: wrap; }
 .batch-push-overlay { position: fixed; inset: 0; z-index: 109; background: #0005; padding: 16px; display: grid; place-items: center; }
-.batch-push { width: min(960px, 100%); max-height: calc(100dvh - 32px); min-width: 0; display: flex; flex-direction: column; background: var(--ms-bg-card, #fff); border-radius: 10px; color: var(--ms-text-1); }
+.batch-push-overlay.is-maximized { padding: var(--ms-space-2, 8px); place-items: stretch; }
+.batch-push { width: min(960px, 100%); max-width: 100%; max-height: calc(100dvh - 32px); min-width: 0; display: flex; flex-direction: column; background: var(--ms-bg-card, #fff); border-radius: 10px; color: var(--ms-text-1); }
+.batch-push.is-maximized { width: 100%; height: calc(100dvh - 2 * var(--ms-space-2, 8px)); max-height: none; border-radius: var(--ms-radius-md, 8px); }
 header, footer { display: flex; align-items: center; gap: 8px; padding: 12px 16px; flex-wrap: wrap; }
 header { justify-content: space-between; border-bottom: 1px solid var(--ms-border); } footer { justify-content: flex-end; border-top: 1px solid var(--ms-border); }
-h3 { margin: 0; font-size: 16px; }.batch-push-body { padding: 16px; overflow: auto; min-height: 0; }
+.batch-push-header-actions { display: flex; align-items: center; gap: var(--ms-space-1, 4px); flex: none; }
+h3 { margin: 0; font-size: 16px; min-width: 0; }.batch-push-body { padding: 16px; overflow: auto; min-height: 0; min-width: 0; max-width: 100%; }
 fieldset { border: 0; padding: 0; } fieldset > label { display: block; margin: 10px 0; }
 input { margin-inline-end: 6px; }.batch-push-fields { display: flex; flex-wrap: wrap; gap: 12px; }.batch-push-fields p { width: 100%; }
-.batch-push-group { margin-top: 12px; padding: 12px; border: 1px solid var(--ms-border); border-radius: 6px; }.batch-push-group > span { display: block; margin: 6px 0; }
-.batch-push-scroll { overflow: auto; max-height: 260px; margin: 8px 0; }table { border-collapse: collapse; min-width: 100%; } th, td { text-align: start; padding: 6px 10px; border: 1px solid var(--ms-border); min-width: 90px; max-width: 260px; overflow-wrap: anywhere; }
+.batch-push-group { margin-top: 12px; padding: 12px; border: 1px solid var(--ms-border); border-radius: 6px; min-width: 0; max-width: 100%; }.batch-push-group > span { display: block; margin: 6px 0; }
 .batch-push-history-item { display: block; width: 100%; text-align: start; padding: 12px; margin-block: 6px; border: 1px solid var(--ms-border); background: transparent; color: inherit; border-radius: 6px; }
 [role="alert"], .batch-push-warning { color: var(--ms-color-danger, #b42318); }
 </style>
