@@ -13,6 +13,7 @@ import { parseCronExpression } from './automation-scheduler'
 import {
   deriveStepOutputPlan,
   isUsableBusinessKey,
+  isUsableColumnName,
   parseStepOutputReference,
   type StepOutputPlan,
   type StepOutputRuleStep,
@@ -40,7 +41,7 @@ export const CALL_CONNECTION_MAX_STEPS = 8
 export const CALL_CONNECTION_MIN_INTERVAL_MINUTES = 15
 const DAY_MINUTES = 24 * 60
 
-const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding'])
+const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput'])
 const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'workspaceId', 'contentKey'])
 const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
 const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
@@ -51,6 +52,10 @@ const ID = /^(?!\s)[^\u0000-\u001f\u007f]{1,255}(?<!\s)$/
 const MAX_PAGE_INDEX = 10
 /** Both spellings an existing action would silently render as blank: a template, and a bare path expression. */
 const STEP_TEMPLATE = /\{\{\s*steps\s*\./
+const ROW_TEMPLATE = /\{\{\s*row\s*\./
+/** The picked row's value, whole value only (ADR §5.2). */
+const ROW_REFERENCE = /^\{\{row\.([A-Za-z_][A-Za-z0-9_]{0,63})\}\}$/
+export const ROW_INPUT_MAX_COLUMNS = 16
 const BARE_STEP_PATH = /^\s*steps\.\w+\./
 /** A step that suspends resumes without the values this run read (ADR §5.4). */
 const SUSPENDING_TYPES: ReadonlySet<string> = new Set(['start_approval', 'wait_for_callback'])
@@ -62,6 +67,8 @@ export interface CallConnectionBinding {
 
 export interface CallConnectionConfig {
   stepKey?: string
+  /** Preview only (S4-d): columns of the row a person picks on the rule's sheet, name to field id. First read only. */
+  rowInput?: { columns: Record<string, string> }
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null; contentKey: string }
   inputs: { key?: string; pageIndex?: number }
   rowSource: 'raw_containers' | 'adapter_records'
@@ -71,7 +78,7 @@ export interface CallConnectionConfig {
 }
 
 /** What the client chose, before the server's half is known. */
-export type CallConnectionRequest = Pick<CallConnectionConfig, 'stepKey' | 'inputs'> & {
+export type CallConnectionRequest = Pick<CallConnectionConfig, 'stepKey' | 'inputs' | 'rowInput'> & {
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null }
 }
 
@@ -94,9 +101,19 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
   const refuse = (text: string) => ({ error: `${path}${text}` })
   if (!isRecord(config)) return refuse(' must be an object')
   const extra = unknownKey(config, CONFIG_KEYS)
-  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, operation, inputs)`)
+  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, operation, inputs, rowInput)`)
   if (config.stepKey !== undefined && (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey))) {
     return refuse('.stepKey must start with a letter and use at most 32 letters, digits or underscores')
+  }
+
+  const { rowInput } = config
+  if (rowInput !== undefined) {
+    if (!isRecord(rowInput) || Object.keys(rowInput).join() !== 'columns' || !isRecord(rowInput.columns)) return refuse('.rowInput must be { columns: { <name>: <field id> } }')
+    const columns = Object.entries(rowInput.columns)
+    if (columns.length === 0 || columns.length > ROW_INPUT_MAX_COLUMNS) return refuse(`.rowInput.columns must have 1 to ${ROW_INPUT_MAX_COLUMNS} entries`)
+    if (columns.some(([name, fieldId]) => !isUsableColumnName(name) || typeof fieldId !== 'string' || !ID.test(fieldId))) {
+      return refuse('.rowInput.columns must map names of letters, digits or underscores to field ids')
+    }
   }
 
   const { operation } = config
@@ -117,7 +134,7 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
   if (key !== undefined) {
     if (typeof key !== 'string') return refuse('.inputs.key must be text')
     if (/\{\{|\}\}/.test(key)) {
-      if (!isStepReference(key)) return refuse('.inputs.key must be exactly one {{steps.<name>.output.first.<column>}} or {{steps.<name>.output.count}} reference, or plain text')
+      if (!isStepReference(key) && rowReferenceColumn(key) === null) return refuse('.inputs.key must be exactly one {{steps.<name>.output.first.<column>}}, {{steps.<name>.output.count}} or {{row.<column>}} reference, or plain text')
     } else if (!isUsableBusinessKey(key)) {
       return refuse('.inputs.key must be 1 to 128 characters without control characters')
     }
@@ -128,6 +145,7 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
   return {
     request: {
       ...(config.stepKey !== undefined ? { stepKey: config.stepKey as string } : {}),
+      ...(rowInput !== undefined ? { rowInput: { columns: { ...(rowInput as { columns: Record<string, string> }).columns } } } : {}),
       operation: { kind: 'read_source_config', configId: operation.configId, workspaceId: workspaceId as string | null },
       inputs: {
         ...(key !== undefined ? { key: key as string } : {}),
@@ -137,9 +155,14 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
   }
 }
 
-/** Does this step name its output, or use another step's? */
-export function usesStepOutputs(request: Pick<CallConnectionRequest, 'stepKey' | 'inputs'>): boolean {
-  return request.stepKey !== undefined || (request.inputs.key?.includes('{{') ?? false)
+/** The column a `{{row.<column>}}` value names, or null when it is not one. */
+export function rowReferenceColumn(value: string): string | null {
+  return ROW_REFERENCE.exec(value)?.[1] ?? null
+}
+
+/** Does this step name its output, or use another step's or the picked row's? */
+export function usesStepOutputs(request: Pick<CallConnectionRequest, 'stepKey' | 'inputs' | 'rowInput'>): boolean {
+  return request.stepKey !== undefined || request.rowInput !== undefined || (request.inputs.key?.includes('{{') ?? false)
 }
 
 export function isStepReference(value: string): boolean {
@@ -164,6 +187,7 @@ export function stampCallConnectionConfig(
   return {
     config: {
       ...(request.stepKey !== undefined ? { stepKey: request.stepKey } : {}),
+      ...(request.rowInput !== undefined ? { rowInput: request.rowInput } : {}),
       operation: {
         kind: 'read_source_config',
         configId: request.operation.configId,
@@ -270,16 +294,28 @@ export function validateCallConnectionPlacement(shape: CallConnectionRuleShape):
   if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && usesStepOutput(step.config))) {
     return 'only call_connection inputs can use a steps.* value; remove it from the other actions of the rule'
   }
+  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && holdsText(step.config, (text) => ROW_TEMPLATE.test(text)))) {
+    return 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule'
+  }
   return null
 }
 
+/** Does the STORED rule wait for a picked row? Such a rule is for previews and never enabled. */
+export function ruleTakesPickedRow(shape: CallConnectionRuleShape): boolean {
+  return topLevelSteps(shape).some((step) => step.type === CALL_CONNECTION_ACTION_TYPE && isRecord(step.config) && step.config.rowInput !== undefined)
+}
+
 export function usesStepOutput(value: unknown): boolean {
+  return holdsText(value, (text) => STEP_TEMPLATE.test(text) || BARE_STEP_PATH.test(text))
+}
+
+function holdsText(value: unknown, matches: (text: string) => boolean): boolean {
   const pending: unknown[] = [value]
   const visited = new Set<unknown>()
   while (pending.length > 0) {
     const current = pending.pop()
     if (typeof current === 'string') {
-      if (STEP_TEMPLATE.test(current) || BARE_STEP_PATH.test(current)) return true
+      if (matches(current)) return true
     } else if (typeof current === 'object' && current !== null && !visited.has(current)) {
       visited.add(current)
       pending.push(...Object.values(current))
@@ -338,7 +374,7 @@ export function deriveCallConnectionPlan(steps: ReadonlyArray<{ type: string; co
         type: step.type,
         ...(stepKey !== undefined ? { stepKey } : {}),
         output: { columns: output.columns },
-        ...(typeof inputs.key === 'string' && inputs.key.includes('{{') ? { scalarRefs: [inputs.key] } : {}),
+        ...(typeof inputs.key === 'string' && inputs.key.includes('{{') && rowReferenceColumn(inputs.key) === null ? { scalarRefs: [inputs.key] } : {}),
       }
     }),
   })

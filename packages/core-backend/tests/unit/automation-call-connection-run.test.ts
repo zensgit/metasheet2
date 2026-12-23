@@ -339,6 +339,14 @@ describe('a rule', () => {
     })
   })
 
+  it('a stored rule that waits for a picked row reads nothing when it fires', async () => {
+    const rowInput = { columns: { item: 'fld_item' } }
+    for (const inputs of [{}, { key: '{{row.item}}' }]) {
+      expect((await fire([list({ rowInput, inputs })])).steps).toEqual(['failed not_started(input_unresolved)'])
+    }
+    expect(reads).toHaveLength(0)
+  })
+
   it('two executions at once do not see each other\'s values', async () => {
     let turn = 0
     readAnswer = ({ inputs }) => (inputs.key === undefined ? answer([{ code: `run-${turn += 1}`, qty: 1 }]) : answer(ONE))

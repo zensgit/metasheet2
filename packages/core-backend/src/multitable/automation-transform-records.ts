@@ -3,7 +3,7 @@
  * adr-ipaas-steps-s1-s4-20261116 §6.1, §6.2). The work is done by the pipelines' own `transformRecord`, injected and
  * unchanged; this module narrows what may be asked of it. No I/O, no expression, no nested path.
  *
- * The dialect of the first release is `field_mappings_v1`. `withRow` arrives with the picked row (S4-d).
+ * The only dialect of the first release is `field_mappings_v1`.
  */
 import { isUsableColumnName } from './automation-step-outputs'
 
@@ -24,7 +24,8 @@ export interface TransformFieldMapping {
 }
 export interface TransformRecordsConfig {
   stepKey: string
-  source: { fromStep: string }
+  /** `withRow`: the picked row's declared columns stand beside the source step's on every row (S4-d). */
+  source: { fromStep: string; withRow?: true }
   mapping: { dialect: typeof TRANSFORM_RECORDS_DIALECT; fieldMappings: TransformFieldMapping[] }
   output: { columns: string[] }
 }
@@ -114,7 +115,7 @@ export function parseTransformRecordsConfig(config: unknown, path: string): { co
   if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, source, mapping)`)
   if (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey)) return refuse('.stepKey must start with a letter and use at most 32 letters, digits or underscores')
   const { source, mapping } = config
-  if (!isRecord(source) || onlyKeys(source, ['fromStep']) !== undefined || typeof source.fromStep !== 'string' || !STEP_KEY.test(source.fromStep)) {
+  if (!isRecord(source) || onlyKeys(source, ['fromStep', 'withRow']) !== undefined || (source.withRow !== undefined && source.withRow !== true) || typeof source.fromStep !== 'string' || !STEP_KEY.test(source.fromStep)) {
     return refuse('.source must be { fromStep: <name of an earlier step> }')
   }
   if (!isRecord(mapping) || onlyKeys(mapping, ['dialect', 'fieldMappings']) !== undefined || mapping.dialect !== TRANSFORM_RECORDS_DIALECT) {
@@ -135,7 +136,7 @@ export function parseTransformRecordsConfig(config: unknown, path: string): { co
   return {
     config: {
       stepKey: config.stepKey,
-      source: { fromStep: source.fromStep },
+      source: { fromStep: source.fromStep, ...(source.withRow === true ? { withRow: true as const } : {}) },
       mapping: { dialect: TRANSFORM_RECORDS_DIALECT, fieldMappings: mappings },
       output: { columns },
     },

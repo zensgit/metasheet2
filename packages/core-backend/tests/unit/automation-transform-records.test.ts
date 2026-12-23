@@ -80,7 +80,7 @@ describe('the closed config', () => {
     ['an unknown key', raw([{ sourceField: 'a', targetField: 'b' }], { url: 'x' }), '.url is not an accepted key'],
     ['no name', raw([{ sourceField: 'a', targetField: 'b' }], { stepKey: undefined }), '.stepKey'],
     ['no source', raw([{ sourceField: 'a', targetField: 'b' }], { source: {} }), '.source must be'],
-    ['a source with more', raw([{ sourceField: 'a', targetField: 'b' }], { source: { fromStep: 'list', withRow: true } }), '.source must be'],
+    ['a source with more', raw([{ sourceField: 'a', targetField: 'b' }], { source: { fromStep: 'list', withRow: 1 } }), '.source must be'],
     ['another dialect', { ...raw([]), mapping: { dialect: 'js', fieldMappings: [{ sourceField: 'a', targetField: 'b' }] } }, '.mapping must be'],
     ['no mapping', raw([]), '1 to 64'],
     ['65 mappings', raw(Array.from({ length: 65 }, (_, i) => ({ sourceField: 'a', targetField: `c${i}` }))), '1 to 64'],

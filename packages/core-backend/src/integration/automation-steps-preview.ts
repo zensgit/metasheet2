@@ -1,0 +1,210 @@
+/**
+ * iPaaS S4-d — the manual preview of a rule's read and transform steps (ADR adr-ipaas-steps-s1-s4-20261116 §6.4).
+ * The rule's owner sees the rows of the last step; nothing else of the rule runs, and nothing is written but one
+ * values-free summary row.
+ *
+ * It is a REAL read: the same switches, approved configurations and run-time checks as a scheduled run
+ * (automation-call-connection-run.ts). On top of those, the admission transaction of the synthetic preview
+ * (automation-synthetic-preview.ts, lock order and disclosed gap described there) runs at the start, before every read
+ * and before the rows are handed out. A right revoked after a check is seen at the next one: the read already admitted
+ * still goes out.
+ */
+import { randomUUID } from 'node:crypto'
+import {
+  isAutomationStepOutputsEnabled,
+  isCallConnectionActionEnabled,
+  parsePersistedCallConnectionConfig,
+  topLevelSteps,
+  validateCallConnectionPlacement,
+  CALL_CONNECTION_ACTION_TYPE,
+} from '../multitable/automation-call-connection'
+import {
+  recheckCallConnectionStep,
+  runCallConnectionStep,
+  runTransformRecordsStep,
+  withCallConnectionOutputs,
+  type CallConnectionRunDeps,
+  type DeliveredRows,
+} from '../multitable/automation-call-connection-run'
+import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { STEP_OUTPUT_REASON_OUTCOME, type StepOutput, type StepOutputReason } from '../multitable/automation-step-outputs'
+import { TRANSFORM_RECORDS_ACTION_TYPE, type TransformRecordFn } from '../multitable/automation-transform-records'
+import { resolveIntegrationRunPrincipalOnTransaction } from './automation-run-authority'
+import type { PickedRow } from './automation-picked-row'
+import { admitPreviewOnTransaction, syntheticPreviewErrorCode, type SyntheticPreviewScope } from './automation-synthetic-preview'
+
+export type StepsPreviewScope = SyntheticPreviewScope
+export type StepsPreviewCode = 'INPUT' | 'DISABLED' | 'DENIED' | 'NOT_FOUND' | 'NOT_PREVIEWABLE' | 'CANCELLED' | 'INACTIVE' | 'UNAVAILABLE'
+
+export class StepsPreviewError extends Error {
+  constructor(readonly previewCode: StepsPreviewCode) {
+    super(`STEPS_PREVIEW_${previewCode}`)
+    this.name = 'StepsPreviewError'
+  }
+}
+
+export interface StepsPreviewStep {
+  /** Position among the rule's actions, from 0. */
+  index: number
+  type: string
+  output: StepOutput
+}
+
+export interface StepsPreviewResult {
+  outcome: StepOutput['outcome']
+  reason: StepOutputReason
+  steps: StepsPreviewStep[]
+  /** The last step's rows; absent unless every step completed. */
+  columns?: string[]
+  rows?: Array<Record<string, unknown>>
+  /** Which rows and target columns a transform could not convert. */
+  failed?: { rows: number[]; fields: string[] }
+}
+
+export type StepsPreviewLogEntry = Readonly<{
+  executionId: string
+  ruleId: string
+  sheetId: string
+  actorId: string
+  triggeredAt: string
+  finishedAt: string
+  durationMs: number
+  /** Null: completed. Otherwise `outcome(reason)` or a fixed STEPS_PREVIEW_* code. */
+  error: string | null
+  steps: readonly StepsPreviewStep[]
+}>
+
+export interface StepsPreviewDeps extends Pick<CallConnectionRunDeps, 'port' | 'query' | 'readAuthority' | 'track'> {
+  /** READ COMMITTED. */
+  transaction<T>(work: (trx: Queryable) => Promise<T>): Promise<T>
+  loadTransformRecord: () => Promise<TransformRecordFn>
+  recordSummary(trx: Queryable, entry: StepsPreviewLogEntry): Promise<void>
+  /** Reads with the rights of the person asking. */
+  readRow(recordId: string, columns: Readonly<Record<string, string>>): Promise<PickedRow | null>
+  clientSignal?: AbortSignal
+  shutdownSignal: AbortSignal
+}
+
+/** The same live check a scheduled run makes of the rule's creator, who is the person asking here. */
+async function refuseRunPrincipal(trx: Queryable, { actorId, tenantId }: StepsPreviewScope): Promise<'DENIED' | 'UNAVAILABLE' | null> {
+  const resolution = await resolveIntegrationRunPrincipalOnTransaction(trx, { principalId: actorId, tenantId })
+  if (resolution.ok === false) return resolution.reason === 'principal_unauthorized' ? 'DENIED' : 'UNAVAILABLE'
+  return null
+}
+
+const fail = (code: StepsPreviewCode): never => { throw new StepsPreviewError(code) }
+
+function parseRequest(body: unknown): { recordId?: string } {
+  if (body === undefined || body === null) return {}
+  if (typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some((key) => key !== 'recordId')) return fail('INPUT')
+  const { recordId } = body as { recordId?: unknown }
+  if (recordId === undefined) return {}
+  return typeof recordId === 'string' && recordId.length > 0 && recordId.length <= 256 && recordId.trim() === recordId ? { recordId } : fail('INPUT')
+}
+
+export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, deps: StepsPreviewDeps): Promise<StepsPreviewResult> {
+  const enabled = () => isCallConnectionActionEnabled() && isAutomationStepOutputsEnabled()
+  if (!enabled()) fail('DISABLED')
+  const { recordId } = parseRequest(body)
+  const throwIfStopped = () => {
+    if (deps.shutdownSignal.aborted) fail('INACTIVE')
+    if (deps.clientSignal?.aborted) fail('CANCELLED')
+  }
+  const signal = deps.clientSignal ? AbortSignal.any([deps.shutdownSignal, deps.clientSignal]) : deps.shutdownSignal
+
+  const admit = async <T>(work: (trx: Queryable) => Promise<T>): Promise<T> => {
+    throwIfStopped()
+    if (!enabled()) fail('DISABLED')
+    try {
+      const result = await deps.transaction(async (trx) => {
+        await admitPreviewOnTransaction(trx, scope, refuseRunPrincipal)
+        return work(trx)
+      })
+      throwIfStopped()
+      return result
+    } catch (error) {
+      if (error instanceof StepsPreviewError) throw error
+      const code = syntheticPreviewErrorCode(error)
+      return fail(code === 'DENIED' || code === 'NOT_FOUND' ? code : 'UNAVAILABLE')
+    }
+  }
+  const checkpoint = () => admit(async () => {})
+
+  const { rows: [stored] } = await admit((trx) => trx.query('SELECT action_type, action_config, actions FROM automation_rules WHERE id = $1', [scope.ruleId]))
+  const shape = { actionType: String(stored?.action_type), actionConfig: stored?.action_config as Record<string, unknown>, actions: stored?.actions as never }
+  const all = topLevelSteps(shape)
+  const chosen = all.flatMap((step, index) => (step.type === CALL_CONNECTION_ACTION_TYPE || step.type === TRANSFORM_RECORDS_ACTION_TYPE ? [{ ...step, index }] : []))
+  const reads = chosen.filter(({ type }) => type === CALL_CONNECTION_ACTION_TYPE).map(({ config, index }) => ({ index, config: parsePersistedCallConnectionConfig(config) }))
+  if (reads.length === 0 || validateCallConnectionPlacement(shape) !== null) fail('NOT_PREVIEWABLE')
+  // The rule reads for the tenant it was saved in; a session elsewhere may not see it.
+  if (reads.some(({ config }) => config && config.binding.tenantId !== scope.tenantId)) fail('DENIED')
+  const rowInput = reads.find(({ config }) => config?.rowInput)?.config?.rowInput
+  if ((rowInput === undefined) !== (recordId === undefined)) fail('INPUT')
+
+  const executionId = `atp_${randomUUID()}`
+  const triggeredAt = new Date().toISOString()
+  const startedAt = performance.now()
+  const steps: StepsPreviewStep[] = []
+  let delivered: DeliveredRows | undefined
+  let failed: StepsPreviewResult['failed']
+  let stopped: StepOutputReason | null = null
+
+  const runDeps: CallConnectionRunDeps = { port: deps.port, query: deps.query, readAuthority: deps.readAuthority, track: deps.track, shutdownSignal: signal, deliver: (rows) => { delivered = rows } }
+  const inputOf = (step: { config: unknown; index: number }) => ({
+    config: step.config, executionId, sheetId: scope.sheetId, ruleCreatedBy: scope.actorId, stepPath: String(step.index), origin: 'steps_preview' as const,
+  })
+  const runSteps = async () => {
+    for (const step of chosen) {
+      let output: StepOutput
+      if (step.type === CALL_CONNECTION_ACTION_TYPE) {
+        await checkpoint()
+        output = await runCallConnectionStep(inputOf(step), runDeps)
+      } else {
+        const turned = await runTransformRecordsStep({ config: step.config, executionId, stepPath: String(step.index), deliver: runDeps.deliver }, deps.loadTransformRecord)
+        output = turned.output
+        failed = turned.failed
+      }
+      throwIfStopped()
+      steps.push({ index: step.index, type: step.type, output })
+      if (output.outcome !== 'completed') { stopped = output.reason; return }
+    }
+    // Once more before the rows are handed out: still the owner's rule, and still reads this person may make.
+    await checkpoint()
+    for (const step of chosen) {
+      if (step.type !== CALL_CONNECTION_ACTION_TYPE) continue
+      stopped = await recheckCallConnectionStep(inputOf(step), runDeps)
+      if (stopped) return
+    }
+    throwIfStopped()
+  }
+
+  let refusal: StepsPreviewError | null = null
+  try {
+    const row = rowInput && recordId !== undefined ? await deps.readRow(recordId, rowInput.columns) : undefined
+    if (row === null) stopped = 'row_unavailable'
+    else await withCallConnectionOutputs(executionId, all, runSteps, row)
+  } catch (error) {
+    refusal = error instanceof StepsPreviewError ? error : new StepsPreviewError('UNAVAILABLE')
+  }
+
+  const verdict = stopped ? `${STEP_OUTPUT_REASON_OUTCOME[stopped as StepOutputReason]}(${stopped})` : null
+  try {
+    await deps.transaction((trx) => deps.recordSummary(trx, {
+      executionId, ruleId: scope.ruleId, sheetId: scope.sheetId, actorId: scope.actorId, triggeredAt, finishedAt: new Date().toISOString(),
+      durationMs: Math.round(performance.now() - startedAt), error: refusal?.message ?? verdict, steps,
+    }))
+  } catch {
+    // A preview nobody can find afterwards is not shown.
+    refusal ??= new StepsPreviewError('UNAVAILABLE')
+  }
+  if (refusal) throw refusal
+  throwIfStopped()
+  const reason: StepOutputReason = stopped ?? 'ok'
+  return {
+    outcome: STEP_OUTPUT_REASON_OUTCOME[reason],
+    reason,
+    steps,
+    ...(reason === 'ok' && delivered ? { columns: [...delivered.columns], rows: delivered.rows.map((row) => ({ ...row })) } : {}),
+    ...(failed ? { failed } : {}),
+  }
+}

@@ -156,6 +156,8 @@ import {
   type SyntheticPreviewRuntimeDependencies,
   type SyntheticPreviewScope,
 } from '../integration/automation-synthetic-preview'
+import { runStepsPreview, type StepsPreviewDeps, type StepsPreviewResult, type StepsPreviewScope } from '../integration/automation-steps-preview'
+import { loadTransformRecord } from '../integration/transform-engine-loader'
 import { loadYidaLocalDraftCompiler } from '../integration/yida-automation-preview'
 import type { Queryable } from './automation-durable-dispatcher'
 // R-69 1b-ii — run_integration_job: the plugin-registered port (late-bound), the save gate and the shutdown signal.
@@ -175,6 +177,7 @@ import {
 import { getConnectionCallPort } from '../core/connection-call-port'
 import {
   ruleCarriesCallConnection,
+  ruleTakesPickedRow,
   validateCallConnectionConditions,
   validateCallConnectionTrigger,
 } from './automation-call-connection'
@@ -182,6 +185,7 @@ import {
   gateCallConnectionActor,
   gateCallConnectionEnable,
   gateCallConnectionSave,
+  ROW_INPUT_PREVIEW_ONLY,
   type CallConnectionReadDeps,
   type CallConnectionRefusalCode,
   type StampedCallConnectionShape,
@@ -2002,6 +2006,7 @@ export class AutomationService {
       this.assertCallConnectionNextState(input.triggerType, input.triggerConfig ?? null, input.conditions ?? null)
       actionConfig = callConnectionSave.actionConfig
       actions = callConnectionSave.actions
+      this.assertPickedRowRuleIsOff(input.enabled ?? true, { actionType: input.actionType, actionConfig, actions })
     }
     // S3 fix round 2 (F2): a result write-back may not target the read-only stock-preparation overview.
     const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
@@ -2813,6 +2818,7 @@ export class AutomationService {
     // a user who may use its connection operations themself. An edit of the actions asks that of a disabled rule too:
     // it was just described with the CREATOR's access, and the answer goes back to this user.
     if (nextActionShapeForConditions || (input.enabled !== undefined ? input.enabled : boundRule.enabled !== false)) {
+      this.assertPickedRowRuleIsOff(input.enabled !== undefined ? input.enabled : boundRule.enabled !== false, resultingShape)
       const refusal = await gateCallConnectionActor(authoringActorId, resultingShape, this.callConnectionReadDeps('save'))
         ?? (input.enabled === true && !nextActionShapeForConditions
           ? await gateCallConnectionEnable({ sheetId: boundRule.sheet_id, shape: resultingShape }, this.queryFn)
@@ -3637,6 +3643,32 @@ export class AutomationService {
     }
   }
 
+  /**
+   * iPaaS S4-d: read and transform once, by hand, and return the last step's rows
+   * (integration/automation-steps-preview.ts). `readRow` reads with the caller's own rights.
+   */
+  async previewSteps(
+    scope: StepsPreviewScope,
+    body: unknown,
+    options: { readRow: StepsPreviewDeps['readRow']; clientSignal?: AbortSignal },
+  ): Promise<StepsPreviewResult> {
+    const { transaction } = createDefaultSyntheticPreviewDependencies(this.logService).database
+    const run = runStepsPreview(scope, body, {
+      ...options,
+      port: getConnectionCallPort,
+      query: this.queryFn,
+      readAuthority: (principal) => this.readRunIntegrationJobEditorAuthority(principal, 'save', 'call_connection'),
+      transaction,
+      loadTransformRecord,
+      recordSummary: (trx, entry) => this.logService.recordStepsPreviewSummary((sqlText, params) => trx.query(sqlText, params), entry),
+      track: (task) => this.trackLifecycleTask(this.integrationJobsInFlight, task.then(() => {}), () => {}),
+      shutdownSignal: this.shutdownController.signal,
+    })
+    // Shutdown aborts it and waits for its summary row.
+    this.trackLifecycleTask(this.producerInFlight, run.then(() => {}), () => {})
+    return run
+  }
+
   /** The rule's action columns with every server-owned key stamped; null when no call_connection is involved. */
   private async assertCallConnectionAtSave(
     input: { sheetId: string; actionConfig: Record<string, unknown>; actions: AutomationAction[] | null; actionType: string; createdBy: string | null },
@@ -3649,6 +3681,11 @@ export class AutomationService {
     if (result === null) return null
     if ('refusal' in result) throw new AutomationRuleValidationError(result.refusal.message, result.refusal.code)
     return result
+  }
+
+  /** iPaaS S4-d: a rule that reads from a picked row is previewed, never run. */
+  private assertPickedRowRuleIsOff(enabledAfterWrite: boolean, shape: Parameters<typeof ruleTakesPickedRow>[0]): void {
+    if (enabledAfterWrite && ruleTakesPickedRow(shape)) throw new AutomationRuleValidationError(ROW_INPUT_PREVIEW_ONLY.message, ROW_INPUT_PREVIEW_ONLY.code)
   }
 
   /** The trigger and the conditions as they will be STORED beside a call_connection. */
