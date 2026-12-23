@@ -12,7 +12,7 @@
 // nothing, exposes no route, and touches no write path. Timeout and row cap are the S2-a platform-fixed
 // constants — never request-suppliable.
 
-const { isSafeRelativeReadPath } = require('./read-source-config.cjs')
+const { isSafeRelativeReadPath, isSqlReadonlyKind } = require('./read-source-config.cjs')
 const {
   READ_SOURCE_PROBE_TIMEOUT_MS,
   ReadSourceProbeContractError,
@@ -55,6 +55,17 @@ const READ_SOURCE_PROBE_KEY_MAX_LENGTH = 128
 // through the EXISTING fieldMap data plane. Not a filter/body/field surface; rejected on any other mode;
 // the adapter re-guards the same bound.
 const READ_SOURCE_PROBE_MAX_PAGE_INDEX = 10
+
+// A SQL-shaped plan: a table read, with no HTTP path to guard, overlay or send.
+function isSqlTablePlan(plan) {
+  return isSqlReadonlyKind(plan.requiredKind) && plan.readPath === undefined
+}
+
+// The outbound path guard, for every plan that has a path. Only a SQL table plan may lack one; any other
+// kind arriving here without a safe path is still refused.
+function hasSafeReadTarget(plan) {
+  return isSqlTablePlan(plan) || isSafeRelativeReadPath(plan.readPath)
+}
 
 class ReadSourceProbeRuntimeError extends Error {
   constructor(reason) {
@@ -100,6 +111,10 @@ function normalizeReadSourceProbeInputs(plan, inputs) {
       || source.pageIndex < 1 || source.pageIndex > READ_SOURCE_PROBE_MAX_PAGE_INDEX) {
       throw new ReadSourceProbeContractError('page_index_invalid')
     }
+    // The SQL adapter pages by offset cursor and ignores a page index, so page 2 would come back as page 1.
+    if (isSqlReadonlyKind(plan.requiredKind) && source.pageIndex !== 1) {
+      throw new ReadSourceProbeContractError('page_index_not_supported_for_kind')
+    }
     pageIndex = source.pageIndex
   }
   if (plan.requiredNamedInputs.includes('key')) {
@@ -132,7 +147,7 @@ function prepareReadSourceProbe(body) {
       contract[key] = value
     }
   }
-  const plan = normalizeReadSourceProbeContract(contract)
+  const plan = normalizeReadSourceProbeContract(contract, { authoring: true })
   return Object.freeze({ plan, inputs: normalizeReadSourceProbeInputs(plan, inputs) })
 }
 
@@ -141,6 +156,8 @@ function prepareReadSourceProbe(body) {
 // mapping rides the EXISTING adapter read modes; the K3 adapter's own scope guards (object/filter/option
 // allowlists, list/bom route markers, limit bounds) stay the enforcement point — nothing is widened here.
 function buildReadSourceProbeOverlayPreset(plan) {
+  // No overlay: the SQL adapter runs on the registered system exactly as stored.
+  if (isSqlTablePlan(plan)) return {}
   const objectOverlay = {
     operations: ['read'],
     readPath: plan.readPath,
@@ -170,6 +187,13 @@ function buildReadSourceProbeOverlayPreset(plan) {
 }
 
 function buildReadSourceProbeRequest(plan, inputs) {
+  if (isSqlTablePlan(plan)) {
+    // Always bounded: without a limit the adapter falls back to its own 1000-row default. A declared key
+    // column filters in BOTH modes — a caller who must supply a key never gets unfiltered rows back.
+    const request = { object: plan.object, limit: plan.rowCap }
+    if (plan.keyField) request.filters = { [plan.keyField]: inputs.key }
+    return request
+  }
   if (plan.mode === 'list_page') {
     const request = { object: plan.object, limit: plan.rowCap, options: { k3ReadMode: 'list' } }
     // Bounded page input (#3703): contract-validated 1..MAX above; the adapter re-guards the same bound
@@ -252,6 +276,22 @@ function classifyProbeErrorCode(error) {
   return 'READ_SOURCE_PROBE_FAILED'
 }
 
+// Judge the adapter's OWN row plane (`records`). Shared by the draft probe and the configured read, so for a
+// source that emits no raw payload what is tried is what runs. Returns the bounded rows for the caller to map
+// plus the values-free half of the outcome; `errorCode` is set only when the plane cannot be read.
+function evaluateRecordPlane(plan, raced) {
+  const records = Array.isArray(raced && raced.records) ? raced.records : null
+  if (!records) return { errorCode: 'READ_SOURCE_PROBE_RESPONSE_UNRECOGNIZED' }
+  const located = {
+    containers: { primary: { type: 'array', arrayLength: records.length } },
+    containerLocated: true,
+  }
+  const rows = records.slice(0, plan.rowCap)
+  // Fail-closed: a scalar inside the row plane is a shape mismatch, not a row.
+  if (!rows.every(isPlainObject)) return { errorCode: 'READ_SOURCE_PROBE_SHAPE_MISMATCH', located }
+  return { rows, located, capReached: records.length >= plan.rowCap }
+}
+
 function probeFailure(plan, errorCode, errorType, extra) {
   return readSourceProbeEvidence(plan, { ok: false, errorCode, errorType, ...extra })
 }
@@ -266,7 +306,7 @@ async function executeReadSourceProbe(probe, { system, createAdapter, timeoutMs 
   // Probe-time defense-in-depth (S2 design-lock lock 2): re-run the strong config-time SSRF guard on the
   // exact path about to go outbound. The plan already passed it at validation time; a plan that arrives
   // here without that property is refused before any adapter exists.
-  if (!isSafeRelativeReadPath(plan.readPath)) {
+  if (!hasSafeReadTarget(plan)) {
     return probeFailure(plan, 'READ_SOURCE_PROBE_REJECTED', 'ReadSourceProbeRuntimeError')
   }
   if (!isPlainObject(system) || system.kind !== plan.requiredKind) {
@@ -296,6 +336,18 @@ async function executeReadSourceProbe(probe, { system, createAdapter, timeoutMs 
     // settlement so a late rejection cannot become an unhandled rejection.
     readPromise.catch(() => {})
     return probeFailure(plan, 'READ_SOURCE_PROBE_TIMEOUT', 'TimeoutError', { timeoutReached: true })
+  }
+
+  if (isSqlReadonlyKind(plan.requiredKind)) {
+    const { errorCode, located, rows, capReached } = evaluateRecordPlane(plan, raced)
+    if (errorCode) return probeFailure(plan, errorCode, 'ReadSourceProbeRuntimeError', located)
+    return readSourceProbeEvidence(plan, {
+      ok: true,
+      ...located,
+      boundedSmokeExecuted: plan.boundedSmoke,
+      timeoutReached: false,
+      ...(plan.boundedSmoke ? { recordCount: rows.length, capReached } : {}),
+    })
   }
 
   const raw = raced && raced.raw
@@ -346,6 +398,8 @@ module.exports = {
   buildReadSourceProbeRequest,
   classifyProbeErrorCode,
   normalizeReadSourceProbeInputs,
+  evaluateRecordPlane,
+  hasSafeReadTarget,
   __internals: {
     buildReadSourceProbeOverlayPreset,
     buildReadSourceProbeRequest,

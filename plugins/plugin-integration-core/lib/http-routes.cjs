@@ -9476,6 +9476,7 @@ function requireStockPreparationAudit() {
       if (!system || system.kind !== probe.plan.requiredKind) {
         throw new HttpRouteError(409, 'READ_SOURCE_PROBE_KIND_MISMATCH', 'external system kind does not match the probe config')
       }
+      assertReadSourceSystemEnabled(system)
       try {
         const evidence = await executeReadSourceProbe(probe, {
           system,
@@ -9598,9 +9599,9 @@ function requireStockPreparationAudit() {
       // actually produces — used to be able to run the raw plane only. That made the config an operator
       // verifies and the config the feeder executes two different things: a fieldMap that resolves
       // perfectly here could resolve NOWHERE there (a BOM tree's flattened lines, a PLM alias the wrapper
-      // normalizes away) and be written as null on every row. It also left data-source:sql-readonly with no
-      // usable surface at all — that adapter emits no raw payload, so the raw plane can only ever answer
-      // RESPONSE_UNRECOGNIZED. Same closed enum the runtime validates; the default is unchanged.
+      // normalizes away) and be written as null on every row. Same closed enum the runtime validates. Omitted,
+      // the runtime picks the kind's plane: raw_containers, except data-source:sql-readonly, which emits no raw
+      // payload — it defaults to adapter_records and refuses an explicit raw_containers.
       const rowSource = body && body.rowSource !== undefined ? body.rowSource : undefined
       if (rowSource !== undefined && rowSource !== 'raw_containers' && rowSource !== 'adapter_records') {
         throw new HttpRouteError(400, 'READ_SOURCE_READ_CONTRACT_INVALID', 'configured read request is invalid', { reason: 'execution_row_source_invalid' })
