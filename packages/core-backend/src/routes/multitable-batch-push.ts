@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import { resolveRequestAccess, hasPermission } from '../multitable/access'
 import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
-import { loadDeniedRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
+import { loadDeniedRecordIds, loadRuleDeniedTrashRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
 import { deriveRecordPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { loadReadableRecordFieldIdsForAccess, buildRecordPatchContext, createManualRecordWriter } from './univer-meta'
 import { batchPostSummaries, currentPostWriteVersion, postSource, postSourceActive } from '../multitable/batch-posts'
@@ -26,7 +26,7 @@ import { canReadApprovalInstance } from '../services/approval-instance-readabili
 import { lockRecordLinkMultiTargetAuthorityPhasedOnQuery, lockRecordLinkMultiTargetCreatePathOnQuery } from '../services/approval-record-link-txn-auth'
 import { acquireRecordLinkRowAuthLockOnQuery } from '../services/approval-record-link-row-auth-lock'
 import { ApprovalProductService } from '../services/ApprovalProductService'
-import { BATCH_GROUP_TYPES, BatchPushError, batchGroupRevision, createBatchPlan, planBatchGroups, readBatchGroups, submitBatchGroup, type BatchQuery, type BatchField, type BatchSource, type BatchGroup, type BatchRequest } from '../multitable/batch-push'
+import { BATCH_GROUP_TYPES, BatchPushError, BatchStaleError, batchGroupRevision, createBatchPlan, isSavedBatchPlan, planBatchGroups, readBatchGroups, submitBatchGroup, type BatchQuery, type BatchField, type BatchSource, type BatchGroup, type BatchRequest } from '../multitable/batch-push'
 
 const id = z.string().min(1).max(200)
 const planSchema = z.object({ operationId: z.string().uuid(), recordIds: z.array(id).min(1).max(500), groupFieldIds: z.array(id).max(3).default([]), templateLink: batchTemplateLinkSchema.optional() }).strict()
@@ -71,7 +71,16 @@ export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited
   const fields = (await query('SELECT id,name,type FROM meta_fields WHERE sheet_id=$1 ORDER BY "order",id', [sheetId])).rows as BatchField[]
   const found = (await query('SELECT id,version,data FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, recordIds])).rows as BatchSource[]
   const byId = new Map(found.map(row => [row.id, row]))
-  if (!allowDeleted && recordIds.some(recordId => !byId.has(recordId))) missing()
+  const deleted = recordIds.filter(recordId => !byId.has(recordId))
+  if (!allowDeleted && deleted.length) missing()
+  // The read rules above are evaluated on live rows only, so a record hidden by a rule would be reported once
+  // it is deleted. The rule is evaluated on its recycle-bin values instead. With no values left there, a sheet
+  // that has rules cannot show the record was readable: refused as well.
+  if (deleted.length && respectDeny && !access.isAdminRole) {
+    const kept = new Set(((await query('SELECT record_id FROM meta_records_trash WHERE sheet_id=$1 AND record_id=ANY($2::text[])', [sheetId, deleted])).rows as Array<{ record_id: string }>).map(row => row.record_id))
+    const ruled = (await query("SELECT 1 FROM meta_sheets WHERE id=$1 AND jsonb_array_length(COALESCE(conditional_read_rules,'[]'::jsonb))>0", [sheetId])).rows.length > 0
+    if ((ruled && deleted.some(recordId => !kept.has(recordId))) || (await loadRuleDeniedTrashRecordIds(query, sheetId, deleted)).size) denied()
+  }
   return {
     access, fields: fields.filter(field => allowed.has(field.id)),
     rows: recordIds.filter(recordId => byId.has(recordId)).map(recordId => {
@@ -528,9 +537,9 @@ export function createMultitableBatchPushRoutes(): Router {
     return { plan, groups, source }
   }
   // loadPlan opens a batch whose records were partly deleted. A step on one group still needs all of its records.
-  function checkDeleted(group: BatchGroup, source: Awaited<ReturnType<typeof loadBatchSources>>) {
+  function checkDeleted(group: Pick<BatchGroup, 'records'>, source: Awaited<ReturnType<typeof loadBatchSources>>) {
     const found = new Set(source.rows.map(row => row.id))
-    if (group.records.some(record => !found.has(record.id))) throw new BatchPushError(409, 'BATCH_RECORD_DELETED', '本组有记录已被删除，不能下推。请恢复记录后刷新状态，或重新选择记录建立批次')
+    if (group.records.some(record => !found.has(record.id))) throw new BatchStaleError(409, 'BATCH_RECORD_DELETED', '本组有记录已被删除，不能下推。请恢复记录后刷新状态，或重新选择记录建立批次')
   }
   function present(loaded: Awaited<ReturnType<typeof loadPlan>>) {
     const { plan, groups, source } = loaded
@@ -542,7 +551,7 @@ export function createMultitableBatchPushRoutes(): Router {
     }))
     return { id: plan.id, sheetId: plan.sheet_id, groupFieldIds: plan.group_field_ids, fields: source.fields, workflow: plan.workflow_config,
       groups: groups.map(group => ({ id: group.id, position: group.position, values: group.group_values,
-        revision: batchGroupRevision(group.records),
+        revision: batchGroupRevision(group.records, source.rows),
         records: group.records.map(record => ({ id: record.id, label: labels.get(record.id), data: rows.get(record.id)?.data ?? {}, changed: rows.get(record.id)?.version !== record.version, missing: !rows.has(record.id) })),
         instanceId: group.instance_id, status: group.status ?? (group.error_code ? 'failed' : 'draft'), errorCode: group.error_code, hasRequest: !!group.request?.definitionId,
         ownerIds: group.owner_ids ?? null,
@@ -562,7 +571,12 @@ export function createMultitableBatchPushRoutes(): Router {
         // Configuration saves use the same lock; workflow and result version must describe
         // one revision even when a manager changes the owner column during preview.
         await query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['batch-result-config:' + req.params.sheetId])
-        const source = await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds)
+        // A page that lost the answer repeats its operation. Only that may meet a record deleted since.
+        const repeated = await isSavedBatchPlan(query, { id: parsed.data.operationId, sheetId: req.params.sheetId, actorId: access.userId!,
+          groupFieldIds: parsed.data.groupFieldIds, workflowConfig: link && { templateLink: link } }, parsed.data.recordIds)
+        const source = await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds, true, repeated)
+        // The saved plan is returned as it is. The steps below need every record and stay for a new preview.
+        if (source.rows.length < parsed.data.recordIds.length) return present(await loadPlan(query, parsed.data.operationId, access))
         if (link) {
           // A committed retry has no new recipients. The original operation hash still has to match.
           const sent = await query(`SELECT 1 FROM multitable_batch_pushes p JOIN multitable_batch_push_groups g ON g.push_id=p.id
@@ -677,13 +691,13 @@ export function createMultitableBatchPushRoutes(): Router {
       const parsed = sendSchema.safeParse(content)
       const request = !Object.keys(content).length ? undefined : parsed.success ? parsed.data as BatchRequest : null
       if (request === null) throw new BatchPushError(400, 'VALIDATION_ERROR', '请检查发起内容')
-      const checkRevision = (records: BatchGroup['records']) => {
-        if (revision !== undefined && revision !== batchGroupRevision(records)) throw new BatchPushError(409, 'BATCH_SOURCE_CHANGED', '记录已变化，请重新读取本组并确认后重试')
+      const checkRevision = (records: BatchGroup['records'], source: Awaited<ReturnType<typeof loadBatchSources>>) => {
+        if (revision !== undefined && revision !== batchGroupRevision(records, source.rows)) throw new BatchStaleError(409, 'BATCH_SOURCE_CHANGED', '记录已变化，请重新读取本组并确认后重试')
       }
       // Refuse before the request is saved, so a stale page cannot fix the content of this group.
       if (!group.instance_id) {
         checkDeleted(group, loaded.source)
-        checkRevision(group.records)
+        checkRevision(group.records, loaded.source)
       }
       const effective = effectiveRequest(loaded.plan.workflow_config, group, request)
       const chosen = effective ?? group.request
@@ -698,8 +712,6 @@ export function createMultitableBatchPushRoutes(): Router {
           if (created.published_definition_id !== pinned.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新读取流程并预览后下推')
         },
         async authorize(q, records, pinned) {
-          // These records come from the locked row: another window can refresh the group after the check above.
-          checkRevision(records)
           const sheet = (await q('SELECT base_id FROM meta_sheets WHERE id=$1', [loaded.plan.sheet_id])).rows[0] as { base_id: string } | undefined
           if (!sheet) missing()
           await lockRecordLinkMultiTargetCreatePathOnQuery(q, { userId: access.userId!, targets: records.map(record => ({ baseId: sheet!.base_id, sheetId: loaded.plan.sheet_id, recordId: record.id })) })
@@ -709,7 +721,12 @@ export function createMultitableBatchPushRoutes(): Router {
             await q('SELECT id FROM approval_templates WHERE id=$1 FOR SHARE', [link.templateId])
             await q('SELECT id FROM meta_fields WHERE sheet_id=$1 ORDER BY id FOR SHARE', [loaded.plan.sheet_id])
           }
-          const source = await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id))
+          const source = await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id), true, true)
+          // The group and its records are locked now. Since the check above another window can have refreshed
+          // the group, a record can have been deleted and a formula recalculated. A deletion answers 409 here:
+          // the 404 of a strict read would erase a prepared request.
+          checkDeleted({ records }, source)
+          checkRevision(records, source)
           await checkWorkflowVersion(q, loaded.plan.workflow_config, source.access.userId!)
           await checkRequestDefinition(q, pinned, source.access.userId!, true)
           await checkOwners(q, loaded.plan.sheet_id, loaded.plan.workflow_config, group, source, true)

@@ -103,6 +103,8 @@ const tr = (zh: string, en: string) => isZh.value ? zh : en
 const previewRecordLimit = 500
 const visible = ref(false); const formVisible = ref(false); const historyVisible = ref(false); const maximized = ref(false)
 const busy = ref(false); const error = ref(''); const failures = ref<Record<string, string>>({})
+// Groups whose failure says a record was deleted. That message goes once the record is shown again.
+const deletedFailures = new Set<string>()
 const settingsFailed = ref(false)
 const linkedOnly = ref(false)
 // Pick one entry for new launches. Keep history accessible after changing the sheet setup.
@@ -258,6 +260,7 @@ async function backToHistory() {
 function install(value: BatchPushPlan, select = false) {
   if (disposed) return
   plan.value = value
+  for (const group of value.groups) if (deletedFailures.has(group.id) && !hasDeleted(group)) { deletedFailures.delete(group.id); delete failures.value[group.id] }
   const people = value.fields.filter(field => field.type === 'person')
   ensureUserNamesResolved(value.groups.flatMap(group => [
     ...value.groupFieldIds.flatMap((id, index) => people.some(field => field.id === id) ? userFieldValueIds(group.values[index]) : []),
@@ -303,7 +306,10 @@ async function sendGroups(ids: string[], request?: BatchPushRequest) {
     for (const id of [...ids]) {
       if (disposed) break
       try { install(await props.client.sendBatchPushGroup(pushId, id, request, groups.find(group => group.id === id)?.revision)); delete failures.value[id] }
-      catch (e) { failures.value[id] = e instanceof Error ? e.message : tr('下推失败', 'Push failed') }
+      catch (e) {
+        failures.value[id] = e instanceof Error ? e.message : tr('下推失败', 'Push failed')
+        if ((e as { code?: string } | null)?.code === 'BATCH_RECORD_DELETED') deletedFailures.add(id); else deletedFailures.delete(id)
+      }
     }
     // Recover successful commits with lost responses, and discover prepared requests for retry.
     if (!disposed) install(await props.client.getBatchPush(pushId))

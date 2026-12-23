@@ -14089,7 +14089,7 @@ export interface paths {
         put?: never;
         /**
          * Create or reload a batch push plan
-         * @description Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation.
+         * @description Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation. Repeating an operation ID with the same selection returns its saved plan. A record deleted since then is marked missing in it.
          */
         post: {
             parameters: {
@@ -26194,7 +26194,7 @@ export interface components {
             position: number;
             /** @description Normalized values in grouping-field order. */
             values: unknown[];
-            /** @description Identifies the saved record versions of this group. Pass it back on send to refuse a group that was refreshed after it was reviewed. */
+            /** @description Identifies the saved record versions of this group and the record data returned with it. Pass it back on send to refuse a group that was refreshed, or whose returned data changed, after it was reviewed. */
             revision: string;
             records: {
                 id: string;

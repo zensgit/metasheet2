@@ -5828,7 +5828,7 @@ components:
         id: { type: string, format: uuid }
         position: { type: integer, minimum: 0 }
         values: { type: array, items: {}, description: Normalized values in grouping-field order. }
-        revision: { type: string, description: Identifies the saved record versions of this group. Pass it back on send to refuse a group that was refreshed after it was reviewed. }
+        revision: { type: string, description: 'Identifies the saved record versions of this group and the record data returned with it. Pass it back on send to refuse a group that was refreshed, or whose returned data changed, after it was reviewed.' }
         records:
           type: array
           items:
