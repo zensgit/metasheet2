@@ -4138,7 +4138,7 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
   const assertSession = () => {
     if (!grid.isWriteIdentityCurrent(clip.identity)) throw new Error(metaCoreLabel('grid.errorSessionChanged', isZh.value))
   }
-  if (ask && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, [...clip.parents.values()].some(({ expectedParent }) => expectedParent), isZh.value))) return
+  if (ask && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, route === 'manual', isZh.value))) return
   rowCopyPending.value = true
   // Read now: after a move to another base its sheets replace this list.
   const sheetName = workbench.sheets.value.find(sheet => sheet.id === clip.sheetId)?.name ?? clip.sheetId
