@@ -316,6 +316,7 @@ export async function gateCallConnectionEnable(
     .flatMap((step) => parsePersistedCallConnectionConfig(step.config) ?? [])
   if (configs.length === 0) return null
   if (!isAutomationStepOutputsEnabled() && configs.some(usesStepOutputs)) return STEP_OUTPUTS_DISABLED
+  if (!isStepConditionsEnabled() && topLevelSteps(input.shape).some((step) => stepConditionIds(step).length > 0)) return STEP_CONDITIONS_DISABLED
   const sheet = await checkRunIntegrationJobRuleSheet(query, { sheetId: input.sheetId, tenantId: configs[0].binding.tenantId })
   return sheet.ok === false ? invalid(RULE_SHEET_MESSAGES[sheet.refusal]) : null
 }

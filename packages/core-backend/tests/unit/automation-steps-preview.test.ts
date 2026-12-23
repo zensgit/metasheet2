@@ -194,6 +194,14 @@ describe('a preview', () => {
       expect(reads).toHaveLength(1)
     })
 
+    it('withholds the way together with the rows', async () => {
+      const open = describe_
+      describe_ = () => (reads.length === 1 ? { ok: false, reason: 'operation_not_approved' } : open())
+      const result = await preview()
+      expect(result.reason).toBe('operation_not_approved')
+      expect(result).not.toHaveProperty('branches')
+    })
+
     it('does not decide after a failure, like a scheduled run', async () => {
       vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'true')
       actions = [call({ stepKey: 'found' }), call({ onError: 'continue' }), branch() as never]

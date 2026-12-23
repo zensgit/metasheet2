@@ -485,6 +485,10 @@ describe('a rule that reads from a picked row', () => {
       const h = makeService()
       expect(await refusal(h, h.create(body([named(), branch('steps.found.output.count')], jobs)))).toMatch(/^STEP_CONDITIONS_DISABLED: /)
       await h.create(body([named(), branch('fld_item')], jobs))
+      const stored = makeService()
+      const read = { type: 'call_connection', config: stamped('cfg_list', { stepKey: 'found' }) }
+      stored.rules.set('atr_1', storedRule({ enabled: false, execution_mode: 'workflow_job_v1', action_config: read.config, actions: [read, branch('steps.found.output.count')] }))
+      expect(await refusal(stored, stored.patch({ enabled: true }))).toMatch(/^STEP_CONDITIONS_DISABLED: /)
     })
   })
 

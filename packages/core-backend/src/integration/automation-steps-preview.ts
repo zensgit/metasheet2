@@ -262,7 +262,8 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
     outcome: STEP_OUTPUT_REASON_OUTCOME[reason],
     reason,
     steps,
-    ...(branches.length > 0 ? { branches } : {}),
+    // Which way it goes tells what was read, so it is withheld with the rows.
+    ...(delivered && branches.length > 0 ? { branches } : {}),
     ...(delivered ? { columns: [...delivered.columns], rows: delivered.rows.map((row) => ({ ...row })) } : {}),
     ...(failed ? { failed } : {}),
     ...(reason === 'ok' && delivered && rowInput?.writeBack && isRowWriteBackEnabled() ? { writeBack: { ...rowInput.writeBack }, rowFields: Object.values(rowInput.columns) } : {}),

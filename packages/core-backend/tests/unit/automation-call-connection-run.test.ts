@@ -383,7 +383,8 @@ describe('a rule', () => {
       const result = await decide([list(), branch([when('x', fieldId, operator, 'A-1')])])
       expect(result.inBranch).toEqual([])
       expect(result.execution.status).toBe('failed')
-      if (result.step.status !== 'skipped') expect(result.error).toBe('not_started(input_unresolved)')
+      // A failed read stops the rule before the branch; a value that is not there fails the branch itself.
+      expect([result.step.status, result.error]).toEqual(_name === 'the read failed' ? ['skipped', undefined] : ['failed', 'not_started(input_unresolved)'])
     })
 
     it('needs every value, also that of a branch it would not have come to', async () => {
@@ -402,6 +403,15 @@ describe('a rule', () => {
       const result = await decide([list(), branch([when('x', fieldId, 'is_empty')])])
       expect([result.execution.status, result.inBranch]).toEqual(['failed', []])
       expect(reads, 'the plan is refused before anything is sent').toHaveLength(0)
+    })
+
+    it('a field of the sheet with such an id stays a field', async () => {
+      vi.stubEnv(CONDITIONS, '')
+      const rule = { id: 'atr_1', sheetId: SHEET, createdBy: CREATOR, name: 'r', enabled: true, executionMode: 'workflow_job_v1', trigger: { type: 'record.created', config: {} }, actions: [branch([when('x', 'steps.status.flag', 'equals', 1)])] } as unknown as AutomationRule
+      const quiet = { onStart: async () => {}, onSettled: async () => {}, onSkipped: async () => {} }
+      const run = await executor({ loadConditionFields: async () => [{ id: 'steps.status.flag', type: 'number' }] } as Partial<AutomationDeps>)
+        .execute(rule, { recordId: 'rec_1', data: { 'steps.status.flag': 1 } }, (() => quiet) as never)
+      expect(run.steps[0].output).toMatchObject({ selectedBranchKey: 'x' })
     })
 
     it('nor does one in a rule that reads nothing', async () => {

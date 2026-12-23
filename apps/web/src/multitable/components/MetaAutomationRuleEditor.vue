@@ -3892,7 +3892,7 @@ function stepConditionOptions(index: number, current: string): Array<{ id: strin
   const ids = stepConditionsEnabled.value
     ? producerStepsBefore(index).flatMap(({ stepKey, columns }) => [`steps.${stepKey}.output.count`, ...columns.map((column) => `steps.${stepKey}.output.first.${column}`)])
     : []
-  if (namesAStep(current) && !ids.includes(current)) ids.push(current)
+  if (namesAStep(current) && !ids.includes(current) && !props.fields.some((field) => field.id === current)) ids.push(current)
   return ids.map((id) => {
     const field = stepConditionField(id)
     if (!field) return { id, label: id }
@@ -3901,7 +3901,7 @@ function stepConditionOptions(index: number, current: string): Array<{ id: strin
 }
 
 function branchConditionProblem(condition: AutomationCondition, index: number): 'condition.fieldMissing' | 'conditionBranch.stepOff' | 'conditionBranch.stepMissing' | null {
-  if (!namesAStep(condition.fieldId)) return isBranchConditionFieldMissing(condition) ? 'condition.fieldMissing' : null
+  if (!namesAStep(condition.fieldId) || props.fields.some((field) => field.id === condition.fieldId)) return isBranchConditionFieldMissing(condition) ? 'condition.fieldMissing' : null
   if (!stepConditionsEnabled.value) return 'conditionBranch.stepOff'
   const field = stepConditionField(condition.fieldId)
   const step = producerStepsBefore(index).find(({ stepKey }) => stepKey === field?.stepKey)

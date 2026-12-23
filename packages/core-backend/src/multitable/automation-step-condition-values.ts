@@ -77,21 +77,23 @@ export function matchBranch<T extends Branch>(
   options: ConditionEvaluationOptions,
   resolve: (reference: string) => unknown,
 ): T | null {
+  const known = new Map(normalizeConditionFields(options.fields) ?? [])
+  // A field of the sheet may have such an id; only what cannot be a reference is taken for one.
   const ids = stepConditionIds({ type: CONDITION_BRANCH_ACTION_TYPE, config })
+    .filter((id) => stepConditionField(id) || !(known.has(id) || Object.hasOwn(recordData, id)))
   if (ids.length > 0) {
     if (!isStepConditionsEnabled()) throw new StepConditionError('action_disabled')
     const values: Record<string, unknown> = {}
-    const fields = new Map(normalizeConditionFields(options.fields) ?? [])
     for (const id of ids) {
       const field = stepConditionField(id)
       if (!field) throw new StepConditionError('input_unresolved')
       const value = resolve(templateOf(id))
       // A column has no declared type, so it is compared as the text a person would see.
       values[id] = value === null || field.type === 'number' ? value : String(value)
-      fields.set(id, field)
+      known.set(id, field)
     }
     recordData = { ...recordData, ...values }
-    options = { ...options, fields }
+    options = { ...options, fields: known }
   }
   const branches = Array.isArray(config.branches) ? config.branches : []
   return branches.find((branch) => branch.conditions && evaluateConditions(branch.conditions, recordData, options)) ?? null
