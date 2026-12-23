@@ -7,6 +7,10 @@ const owner = '/api/integration/yida-owner-send'
 const harness = '/verification/stock-prep-yida-targets-harness.html'
 const record = { id: 'record1', label: '合成齿轮' }
 
+function expectNoUnmockedRoutes(unmocked: readonly string[]): void {
+  expect(unmocked, '宜搭配置和推送预览的请求都应由合成数据覆盖').toEqual([])
+}
+
 async function openTargets(page: Page, baseURL: string | undefined) {
   const origin = new URL(baseURL ?? 'about:blank')
   if (!['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname)) throw new Error('Local Vite server required')
@@ -108,7 +112,7 @@ for (const [device, width, height] of [['desktop', 1360, 1000], ['mobile', 390, 
     await editor.getByTestId('sp-target-cancel').click()
     await page.getByTestId('sp-target-close').click()
     expect(calls).toEqual(before)
-    expect(unmocked).toEqual([])
+    expectNoUnmockedRoutes(unmocked)
   })
 }
 
@@ -125,5 +129,5 @@ test('已选记录只为所选目标建立预览，无授权和发送', async ({
   await expect(page.getByTestId('sp-target-send-approved')).toBeDisabled()
   expect(calls.slice(before.length).map(call => call.endpoint)).toEqual(['POST /target-settings/draft', 'POST /preview'])
   expect(calls[before.length].body).toEqual({ sheetId: 'sheet1', recordId: record.id, version: 1, targetRef: id(1) })
-  expect(unmocked).toEqual([])
+  expectNoUnmockedRoutes(unmocked)
 })

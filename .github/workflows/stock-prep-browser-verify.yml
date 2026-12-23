@@ -89,6 +89,7 @@ jobs:
             changed_files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
             while IFS= read -r path; do
               case "$path" in
+                apps/web/src/App.vue|\
                 apps/web/src/approvals/api.ts|\
                 apps/web/src/components/integration/stockPreparation/*|\
                 apps/web/src/components/AssistantLauncher.vue|\
@@ -141,6 +142,7 @@ jobs:
                 apps/web/src/router/types.ts|\
                 apps/web/src/styles/tokens.css|\
                 apps/web/src/utils/stockPrepBrowserScope.ts|\
+                apps/web/src/utils/siteHome.ts|\
                 apps/web/src/utils/permission-match.ts|\
                 apps/web/src/utils/networkErrors.ts|\
                 apps/web/src/utils/api.ts|\
@@ -153,6 +155,7 @@ jobs:
                 apps/web/src/utils/clipboard.ts|\
                 apps/web/tests/StockPreparation*.spec.ts|\
                 apps/web/tests/stockPrep*.spec.ts|\
+                apps/web/tests/fixtures/yidaTargetSettings.ts|\
                 apps/web/verification/stock-prep-*|\
                 apps/web/playwright.stock-prep-verification.config.ts|\
                 apps/web/playwright.verification.config.ts|\
