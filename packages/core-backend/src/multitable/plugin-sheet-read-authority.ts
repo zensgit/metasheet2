@@ -1,4 +1,5 @@
 import type { PluginSheetReadAuthority } from '../types/plugin'
+import { loadFieldsForSheet } from './loaders'
 import type { QueryFn } from './permission-service'
 import { loadRowLevelReadDenyEnabledStrict } from './permission-service'
 import { evaluateWebhookOwnerSheetAccess } from './webhook-delivery-authority'
@@ -11,6 +12,9 @@ import { evaluateWebhookOwnerSheetAccess } from './webhook-delivery-authority'
  * from a token. One column the user may not read refuses the sheet, administrators included; a sheet with row
  * restrictions is refused for everyone but administrators. `null` is the only refusal: it never says why, and a
  * check that fails is a refusal.
+ *
+ * `hiddenFieldIds` are the other columns of a readable sheet: the ones their definition hides from everyone. A stored key
+ * in neither list is no column of the sheet (a restored row can carry one of a deleted column).
  */
 export function createPluginSheetReadAuthority(query: QueryFn): PluginSheetReadAuthority {
   return {
@@ -26,7 +30,9 @@ export function createPluginSheetReadAuthority(query: QueryFn): PluginSheetReadA
         if (!access.isAdminRole && (await loadRowLevelReadDenyEnabledStrict(query, sheetId))) return null
         const { hasFullTableReadAccess, loadReadableRecordFieldIdsForAccess } = await import('../routes/univer-meta')
         if (!(await hasFullTableReadAccess(undefined, query, sheetId, access, capabilities))) return null
-        return { readableFieldIds: [...(await loadReadableRecordFieldIdsForAccess(query, sheetId, access, capabilities))] }
+        const readable = await loadReadableRecordFieldIdsForAccess(query, sheetId, access, capabilities)
+        const columnIds = (await loadFieldsForSheet(query, sheetId)).map((field) => field.id)
+        return { readableFieldIds: [...readable], hiddenFieldIds: columnIds.filter((id) => !readable.has(id)) }
       } catch {
         return null
       }

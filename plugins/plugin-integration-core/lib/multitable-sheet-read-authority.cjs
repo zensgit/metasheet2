@@ -17,7 +17,7 @@ function sheetReadRefusal() {
   return error
 }
 
-/** The ids of the fields the operator may read; throws the one refusal otherwise. */
+/** `readable`: the columns the operator may read; `hidden`: the existing columns nobody sees. Throws the one refusal otherwise. */
 async function authorizeSheetRead({ context, operatorId, sheetId }) {
   const authority = context && context.services && context.services.multitableSheetReadAuthority
   if (!authority || typeof authority.authorize !== 'function') throw sheetReadRefusal()
@@ -28,8 +28,8 @@ async function authorizeSheetRead({ context, operatorId, sheetId }) {
   } catch {
     throw sheetReadRefusal()
   }
-  if (!answer || !Array.isArray(answer.readableFieldIds)) throw sheetReadRefusal()
-  return new Set(answer.readableFieldIds)
+  if (!answer || !Array.isArray(answer.readableFieldIds) || !Array.isArray(answer.hiddenFieldIds)) throw sheetReadRefusal()
+  return { readable: new Set(answer.readableFieldIds), hidden: new Set(answer.hiddenFieldIds) }
 }
 
 module.exports = { authorizeSheetRead, sheetReadRefusal }

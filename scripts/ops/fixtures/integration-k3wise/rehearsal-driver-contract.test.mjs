@@ -510,7 +510,7 @@ test('BEHAVIOURAL: a bare read yields LOGICAL keys only when projectId + objectI
   } },
   // The rehearsal operator may read both seeded columns.
   services: { multitableSheetReadAuthority: {
-    async authorize() { return { readableFieldIds: Object.values(PHYSICAL) } },
+    async authorize() { return { readableFieldIds: Object.values(PHYSICAL), hiddenFieldIds: [] } },
   } } }
   const mk = (config) => createMetaSheetStagingSourceAdapter({
     system: { kind: 'metasheet:staging', config }, context, operatorId: 'u_rehearsal' })

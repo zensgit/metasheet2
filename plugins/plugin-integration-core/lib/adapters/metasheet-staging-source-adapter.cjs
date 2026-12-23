@@ -208,20 +208,20 @@ function parseOffsetCursor(cursor) {
   return numeric
 }
 
-/** The columns of a stored row that the operator may read. A column the config names must be one of them. */
-function readableData(data, readableFieldIds, namedFields) {
+/** The columns of a stored row that the operator may read. A hidden column the config names refuses the read. */
+function readableData(data, columns, namedFields) {
   const readable = {}
   for (const [field, value] of Object.entries(isPlainObject(data) ? data : {})) {
-    if (readableFieldIds.has(field)) readable[field] = value
-    else if (namedFields.has(field)) throw sheetReadRefusal()
+    if (columns.readable.has(field)) readable[field] = value
+    else if (columns.hidden.has(field) && namedFields.has(field)) throw sheetReadRefusal()
   }
   return readable
 }
 
-function recordData(row, sheetId, physicalToLogical, readableFieldIds, namedFields) {
+function recordData(row, sheetId, physicalToLogical, columns, namedFields) {
   const record = isPlainObject(row) ? row : {}
   return {
-    ...applyLogicalFieldAliases(readableData(record.data, readableFieldIds, namedFields), physicalToLogical),
+    ...applyLogicalFieldAliases(readableData(record.data, columns, namedFields), physicalToLogical),
     _metaRecordId: record.id || null,
     _metaRecordVersion: Number.isInteger(record.version) ? record.version : null,
     _metaSheetId: record.sheetId || sheetId,
@@ -302,9 +302,9 @@ function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {
       const recordsApi = getRecordsApi(context)
       const offset = parseOffsetCursor(request.cursor)
       // Asked for every page: a right removed during a run ends the run at the next page.
-      const readableFieldIds = await authorizeSheetRead({ context, operatorId, sheetId: objectConfig.sheetId })
+      const columns = await authorizeSheetRead({ context, operatorId, sheetId: objectConfig.sheetId })
       // Filtering on a column tells what it holds.
-      if (Object.keys(request.filters).some((field) => !readableFieldIds.has(field))) throw sheetReadRefusal()
+      if (Object.keys(request.filters).some((field) => !columns.readable.has(field))) throw sheetReadRefusal()
       const rows = await recordsApi.queryRecords({
         sheetId: objectConfig.sheetId,
         filters: request.filters,
@@ -312,7 +312,7 @@ function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {
         offset,
       })
       const { aliases, named } = await fieldNamesForObject(objectConfig)
-      const records = Array.isArray(rows) ? rows.map((row) => recordData(row, objectConfig.sheetId, aliases, readableFieldIds, named)) : []
+      const records = Array.isArray(rows) ? rows.map((row) => recordData(row, objectConfig.sheetId, aliases, columns, named)) : []
       const nextOffset = offset + records.length
       return createReadResult({
         records,
