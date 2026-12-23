@@ -5441,6 +5441,7 @@ components:
                       pattern: ^([01]\d|2[0-3]):[0-5]\d$
                     recipients:
                       type: array
+                      minItems: 1
                       items:
                         type: string
                         enum:
@@ -5462,6 +5463,7 @@ components:
                       pattern: ^([01]\d|2[0-3]):[0-5]\d$
                     recipients:
                       type: array
+                      minItems: 1
                       items:
                         type: string
                         enum:
@@ -5482,6 +5484,7 @@ components:
                       pattern: ^([01]\d|2[0-3]):[0-5]\d$
                     recipients:
                       type: array
+                      minItems: 1
                       items:
                         type: string
                         enum:
@@ -5524,6 +5527,7 @@ components:
                   maximum: 99
                 countStatuses:
                   type: array
+                  minItems: 1
                   items:
                     type: string
                     enum:
@@ -5546,6 +5550,7 @@ components:
                   maximum: 180
             allowedAnomalyTypes:
               type: array
+              minItems: 1
               items:
                 type: string
                 enum:
@@ -5558,6 +5563,7 @@ components:
                   - normal
             allowedRequestTypes:
               type: array
+              minItems: 1
               items:
                 type: string
                 enum:

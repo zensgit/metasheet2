@@ -124,6 +124,19 @@ describe('approval-card web terminal route seam', () => {
     expect(state.query.mock.invocationCallOrder[0]).toBeLessThan(state.update.mock.invocationCallOrder[0])
   })
 
+  it('gives the company timezone to the card again when the old link is opened after a rejection', async () => {
+    const outcome = { ...state.actionOutcome, status: 'stale' }
+    state.execute.mockResolvedValue(outcome)
+    pinned.setApp(app)
+    const response = await request(pinned.url())
+      .post(`/api/approval-card-deliveries/${state.actionOutcome.summary.deliveryId}/actions`)
+      .send({ decision: 'reject', comment: '材料不完整', t: 'a'.repeat(32) })
+    expect(response.status).toBe(409)
+    expect(state.query.mock.calls.filter(([sql]) => String(sql).includes('JOIN attendance_rules')).map(([, params]) => params))
+      .toEqual([['approval-1']])
+    expect(state.update.mock.calls).toEqual([[outcome, undefined, 'America/New_York']])
+  })
+
   it('keeps the decision and the card update when the company timezone cannot be read', async () => {
     state.query.mockRejectedValue(new Error('READ_FAILED'))
     pinned.setApp(app)

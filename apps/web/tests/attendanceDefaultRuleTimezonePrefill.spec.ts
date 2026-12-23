@@ -365,6 +365,19 @@ describe('default rule timezone prefill', () => {
       await vi.waitFor(() => expect(texts()).toEqual(both(['公司时区', '+07:00 · 曼谷', '按公司时区计算，在「默认规则」中修改。'])))
     }, 30000)
 
+    it('keeps the saved zone while another one is only picked in the default rule', async () => {
+      ruleGetData = loadedRule('America/New_York', true)
+      await mountAdmin()
+      const saved = both(['公司时区', '纽约', '按公司时区计算，在「默认规则」中修改。'])
+      expect(texts()).toEqual(saved)
+      const state = app!._instance!.setupState as unknown as { ruleForm: { timezone: string } }
+      state.ruleForm.timezone = 'Europe/London'
+      await flushUi()
+      expect(timezoneField().dataset.attendanceTimezoneValue).toBe('Europe/London')
+      expect(texts()).toEqual(saved)
+      expect(putCalls()).toHaveLength(0)
+    }, 30000)
+
     it('does not say "not set" when the rule could not be read', async () => {
       ruleGetStatus = 500
       await mountAdmin()

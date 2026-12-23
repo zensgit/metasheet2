@@ -7005,6 +7005,7 @@
                       },
                       "recipients": {
                         "type": "array",
+                        "minItems": 1,
                         "items": {
                           "type": "string",
                           "enum": [
@@ -7034,6 +7035,7 @@
                       },
                       "recipients": {
                         "type": "array",
+                        "minItems": 1,
                         "items": {
                           "type": "string",
                           "enum": [
@@ -7062,6 +7064,7 @@
                       },
                       "recipients": {
                         "type": "array",
+                        "minItems": 1,
                         "items": {
                           "type": "string",
                           "enum": [
@@ -7115,6 +7118,7 @@
                   },
                   "countStatuses": {
                     "type": "array",
+                    "minItems": 1,
                     "items": {
                       "type": "string",
                       "enum": [
@@ -7149,6 +7153,7 @@
               },
               "allowedAnomalyTypes": {
                 "type": "array",
+                "minItems": 1,
                 "items": {
                   "type": "string",
                   "enum": [
@@ -7164,6 +7169,7 @@
               },
               "allowedRequestTypes": {
                 "type": "array",
+                "minItems": 1,
                 "items": {
                   "type": "string",
                   "enum": [

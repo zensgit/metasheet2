@@ -11038,7 +11038,9 @@ attendanceIntegrationDescribe(
         expect((await putSettings({ attendanceReportDigestPolicy: { timezone: 'Not/AZone' } })).status).toBe(400)
         expect((await putSettings({ attendanceReportDigestPolicy: { channel: 'sms' } })).status).toBe(400)
         expect((await putSettings({ attendanceReportDigestPolicy: { cadences: { daily: { sendAt: '25:00' } } } })).status).toBe(400)
-        expect((await putSettings({ attendanceReportDigestPolicy: { cadences: { daily: { recipients: [] } } } })).status).toBe(400)
+        for (const cadence of ['daily', 'weekly', 'monthly']) {
+          expect((await putSettings({ attendanceReportDigestPolicy: { cadences: { [cadence]: { recipients: [] } } } })).status, cadence).toBe(400)
+        }
         expect((await putSettings({ attendanceReportDigestPolicy: { cadences: { weekly: { weekday: 0 } } } })).status).toBe(400)
         expect((await putSettings({ attendanceReportDigestPolicy: { cadences: { monthly: { dayOfMonth: 32 } } } })).status).toBe(400)
       } finally {
@@ -11102,6 +11104,9 @@ attendanceIntegrationDescribe(
         expect((await putSettings({ makeupPunchPolicy: { enabled: true, timezone: 'Mars/Phobos' } })).status).toBe(400)
         expect((await putSettings({ makeupPunchPolicy: { quota: { maxRequestsPerCycle: 0 } } })).status).toBe(400)
         expect((await putSettings({ makeupPunchPolicy: { allowedAnomalyTypes: ['secret_admin_only'] } })).status).toBe(400)
+        for (const empty of [{ quota: { countStatuses: [] } }, { allowedAnomalyTypes: [] }, { allowedRequestTypes: [] }]) {
+          expect((await putSettings({ makeupPunchPolicy: empty })).status, JSON.stringify(empty)).toBe(400)
+        }
       } finally {
         await putSettings({ makeupPunchPolicy: originalSettings.makeupPunchPolicy }).catch(() => undefined)
       }

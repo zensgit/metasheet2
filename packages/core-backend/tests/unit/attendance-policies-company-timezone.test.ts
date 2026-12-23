@@ -3,6 +3,7 @@
  * organization's own default rule, or the business timezone when it is not set. Real plugin
  * functions; only the database is a fake that answers per organization.
  */
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -12,6 +13,7 @@ const digest = plugin.__attendanceReportDigestForTests
 
 const zones: Record<string, string | undefined> = {
   newYork: 'America/New_York', shanghai: 'Asia/Shanghai', notSet: 'UTC', noRule: undefined, default: 'America/New_York',
+  invalid: 'Beijing',
 }
 const ruleRows = (sql: string, orgId: unknown) => sql.includes('FROM attendance_rules')
   ? (zones[String(orgId)] ? [{ timezone: zones[String(orgId)] }] : []) : null
@@ -62,7 +64,7 @@ describe('makeup-punch policy', () => {
     }
   })
 
-  it.each(['shanghai', 'notSet', 'noRule'])('keeps the Shanghai day for the %s organization', async orgId => {
+  it.each(['shanghai', 'notSet', 'noRule', 'invalid'])('keeps the Shanghai day for the %s organization', async orgId => {
     // 02:00 on the 15th in Shanghai. The rule of the `default` organization (New York) is never borrowed.
     const now = '2026-01-14T18:00:00Z'
     expect(await check(orgId, now, '2026-01-16', 1, 'Asia/Shanghai')).toBe('future')
@@ -153,12 +155,13 @@ describe('report digest', () => {
   })
 
   it('gives each organization its own zone in the same ticks', async () => {
-    const orgs = ['newYork', 'shanghai', 'notSet', 'noRule']
-    const { sent } = await run(orgs, '2026-01-14T06:00:00Z', '2026-01-15T05:00:00Z', { daily: { sendAt: '18:00' } })
+    const orgs = ['newYork', 'shanghai', 'notSet', 'noRule', 'invalid']
+    const { sent, failures } = await run(orgs, '2026-01-14T06:00:00Z', '2026-01-15T05:00:00Z', { daily: { sendAt: '18:00' } })
     const shanghai = [{ at: '2026-01-14T10:00', period: '2026-01-13' }]
     expect(sent).toEqual({
-      newYork: [{ at: '2026-01-14T23:00', period: '2026-01-13' }], shanghai, notSet: shanghai, noRule: shanghai,
+      newYork: [{ at: '2026-01-14T23:00', period: '2026-01-13' }], shanghai, notSet: shanghai, noRule: shanghai, invalid: shanghai,
     })
+    expect(failures).toEqual([])
   })
 
   it('sends once, and on the same day, when the send time falls in the skipped hour', async () => {
@@ -182,5 +185,22 @@ describe('report digest', () => {
       { daily: { sendAt: '08:00' } }, { failZoneReadsBefore: '2026-01-14T18:00:00.000Z' })
     expect(failures).toEqual(Array(6).fill('READ_FAILED'))
     expect(sent.newYork).toEqual([{ at: '2026-01-14T18:00', period: '2026-01-13' }])
+  })
+})
+
+describe('published settings contract', () => {
+  type Schema = { type?: string; minItems?: number; items?: Schema; properties?: Record<string, Schema> }
+  const doc = JSON.parse(readFileSync(new URL('../../../openapi/dist/openapi.json', import.meta.url), 'utf8'))
+  const lists = (schema: Schema, path: string): Array<[string, number | undefined]> => schema.type === 'array'
+    ? [[path, schema.minItems]]
+    : Object.entries(schema.properties ?? {}).flatMap(([name, child]) => lists(child, `${path}.${name}`))
+
+  // The settings PUT answers 400 for an empty list; the round-trip cases of attendance-plugin.test.ts send one to each.
+  it('does not offer an empty list that the settings PUT refuses', () => {
+    const { attendanceReportDigestPolicy, makeupPunchPolicy } = doc.components.schemas.AttendanceSettings.properties
+    expect([...lists(attendanceReportDigestPolicy, 'digest'), ...lists(makeupPunchPolicy, 'makeup')]).toEqual([
+      ['digest.cadences.daily.recipients', 1], ['digest.cadences.weekly.recipients', 1], ['digest.cadences.monthly.recipients', 1],
+      ['makeup.quota.countStatuses', 1], ['makeup.allowedAnomalyTypes', 1], ['makeup.allowedRequestTypes', 1],
+    ])
   })
 })

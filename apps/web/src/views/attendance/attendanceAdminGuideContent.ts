@@ -145,8 +145,8 @@ export const attendanceGuideTopics: GuideTopic[] = [
       },
     ],
     callout: [
-      'Saving settings does not send the report digest. The digest section stores the channel and the send times, which follow the company timezone; a message goes out only when that scheduled job actually runs.',
-      '保存设置不会发出统计通知。统计通知订阅单独保存渠道和发送时间，发送时间按公司时区；只有定时任务真正跑起来才会发。',
+      'Saving settings does not send the report digest. The digest section stores the channel and the send times, which follow the company timezone; a message goes out only when that scheduled job actually runs. If you move the default rule’s timezone east, for example from New York to London, a digest still to come that day can be left out once. To avoid this, change it after the day’s digest has gone out.',
+      '保存设置不会发出统计通知。统计通知订阅单独保存渠道和发送时间，发送时间按公司时区；只有定时任务真正跑起来才会发。把默认规则的时区往东改（例如从纽约改到伦敦），当天还没发出的统计通知可能漏发一次；等当天的通知发出后再改，就不会漏。',
     ],
     faqs: [{
       q: ['What does Shift compliance do?', '排班合规做什么？'],
