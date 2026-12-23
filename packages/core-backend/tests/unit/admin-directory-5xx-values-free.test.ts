@@ -117,7 +117,8 @@ const pgMocks = vi.hoisted(() => ({
 
 const sourcesMocks = vi.hoisted(() => ({
   listDirectorySourcesSnapshot: vi.fn(),
-  readDirectorySourcesReadinessSnapshot: vi.fn(),
+  // MO-A2a: the readiness route serves the whole report (directory sources, registry, isolation) in one snapshot.
+  readReadinessSnapshot: vi.fn(),
 }))
 vi.mock('../../src/org/readiness', () => sourcesMocks)
 
@@ -326,7 +327,7 @@ const CATCH_SITES: Site[] = [
   {
     owner: 'GET /sources/readiness',
     calls: [{ method: 'get', path: '/sources/readiness' }],
-    fail: rejectWith(sourcesMocks.readDirectorySourcesReadinessSnapshot),
+    fail: rejectWith(sourcesMocks.readReadinessSnapshot),
     outcome: helper('DIRECTORY_SOURCES_READINESS_FAILED', 'Failed to load directory source readiness'),
   },
   {

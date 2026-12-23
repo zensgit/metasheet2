@@ -226,6 +226,34 @@ function belongsToDirectorySourcesCatalog(section: number, row: CatalogRow): boo
   }
 }
 
+// MO-A2a organization registry (zzzz20261217100000_org_registry, ADR v5 B.1) adds to the fenced
+// directory_integrations: the foreign key `di_org_fk` to `orgs`, the registration trigger `di_org_register`, and
+// the public trigger function `mo_org_autoregister` it calls (the same function registers memberships on the
+// unfenced user_orgs). Everything else the slice adds lives in schema `mo` or on unfenced tables. A permission
+// operation only reads directory_integrations, so it never fires the trigger. As with MO-A1a: the addition may be
+// absent (an image that runs before the migration), and when present it must match this digest in full, measured
+// on PostgreSQL 14.
+const ORG_REGISTRY_CATALOG_ADDITIONS = '7a2ed074c1365f5c6f1ceec09385f76259d59dcfc70e1df889472f12a891f760'
+
+function belongsToOrgRegistryCatalog(section: number, row: CatalogRow): boolean {
+  switch (section) {
+    case 2: return row.source === 'directory_integrations' && row.conname === 'di_org_fk'
+    case 4: return row.tgname === 'di_org_register'
+    case 7: return row.proname === 'mo_org_autoregister'
+    default: return false
+  }
+}
+
+/** The MO-A2a rows of a catalog (section order as in the schema queries); empty sections when absent. */
+export function authorizationOperationOrgRegistryAdditionRows(rows: CatalogRow[][]): CatalogRow[][] {
+  return rows.map((catalog, section) => catalog.filter(row => belongsToOrgRegistryCatalog(section, row)))
+}
+
+/** The MO-A2a addition's digest over raw catalog rows; used to measure and pin ORG_REGISTRY_CATALOG_ADDITIONS. */
+export function authorizationOperationOrgRegistryAdditionDigest(rows: CatalogRow[][]): string {
+  return schemaDigest(authorizationOperationOrgRegistryAdditionRows(rows))
+}
+
 /** The MO-A1a rows of a catalog (section order as in the schema queries); empty sections when absent. */
 export function authorizationOperationDirectorySourcesAdditionRows(rows: CatalogRow[][]): CatalogRow[][] {
   return rows.map((catalog, section) => catalog.filter(row => belongsToDirectorySourcesCatalog(section, row)))
@@ -259,10 +287,15 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   const webLoginForeignKeys: CatalogRow[] = []
   const ownerReviewForeignKeys: CatalogRow[] = []
   const directorySources = rows.map(() => [] as CatalogRow[])
+  const orgRegistry = rows.map(() => [] as CatalogRow[])
   for (const [section, catalog] of rows.entries()) {
     for (const row of catalog) {
       if (belongsToDirectorySourcesCatalog(section, row)) {
         directorySources[section].push(row)
+        continue
+      }
+      if (belongsToOrgRegistryCatalog(section, row)) {
+        orgRegistry[section].push(row)
         continue
       }
       if (section === 2 && row.source === 'directory_account_owner_reviews') {
@@ -303,6 +336,8 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   if (webLoginForeignKeys.length > 0 && schemaDigest(webLoginForeignKeys) !== DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE) return undefined
   if (directorySources.some(section => section.length > 0)
     && schemaDigest(directorySources) !== DIRECTORY_SOURCES_CATALOG_ADDITIONS) return undefined
+  if (orgRegistry.some(section => section.length > 0)
+    && schemaDigest(orgRegistry) !== ORG_REGISTRY_CATALOG_ADDITIONS) return undefined
   if (schemaDigest(additions) === B2_CATALOG_ADDITIONS
     && schemaDigest(yidaLayout) === YIDA_LAYOUT_CATALOG_ADDITIONS) return schemaDigest({ database, rows: base })
 }
