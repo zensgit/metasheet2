@@ -1373,7 +1373,7 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
       .toEqual({ owner: [], other: [f('first'), f('formula'), f('of_mirror'), f('second')] })
   }, 60_000)
 
-  it.skipIf(Boolean(CAPTURE_TARGET))('E9 switch on, no mirror anywhere: a sheet that looks up the last of 66 lookups of a hub is judged by what that lookup reads (nothing withheld, two field lists read); a lookup of a chain of 66 sheets past the walk\'s reach is withheld from every session', async () => {
+  it.skipIf(Boolean(CAPTURE_TARGET))('E9 switch on, no mirror anywhere: a sheet that looks up the last of 66 lookups of a hub is judged by what that lookup reads (nothing withheld, two field lists read); a lookup of a chain of 66 sheets past the walk\'s reach is withheld from every session, and as a saved AI shortcut\'s source it counts as reading a mirror (the hub\'s does not)', async () => {
     const COUNT = 66
     const hub = 'sht_aoi17_hub'
     const kSheet = (i: number) => `sht_aoi17_hub_k${i}`
@@ -1419,14 +1419,22 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
       const withheld = [...await univerMeta.resolveAttendanceMirrorWithheldFieldIds(recordingQuery, sheetId, fields.filter((x) => x.sheet_id === sheetId), org)].sort()
       return { withheld, fieldLists: recorder.statements.filter((s) => isFieldList(s.sql)).map((s) => s.params[0]) }
     }
+    const traced = (sheetId: string, sourceFieldId: string) => {
+      world = { fields, records: [], links: [], deps: [] }
+      recorder.answer = answer
+      const query = recordingQuery as unknown as Parameters<typeof univerMeta.findAttendanceMirrorTracedShortcutSource>[1]
+      return univerMeta.findAttendanceMirrorTracedShortcutSource(undefined, query, sheetId, fields.filter((x) => x.sheet_id === sheetId), [sourceFieldId])
+    }
     setSwitch('true')
     const chainWithheld = ['fld_aoi17_chainr_formula', 'fld_aoi17_chainr_lookup']
     expect({
       hub: { owner: await judge(readerHub, OWNER_ORG), other: await judge(readerHub, ORG) },
       chain: { owner: (await judge(readerChain, OWNER_ORG)).withheld, other: (await judge(readerChain, ORG)).withheld },
+      shortcut: { hub: await traced(readerHub, 'fld_aoi17_hubr_lookup'), chain: await traced(readerChain, 'fld_aoi17_chainr_lookup') },
     }).toEqual({
       hub: { owner: { withheld: [], fieldLists: [hub, kSheet(COUNT - 1)] }, other: { withheld: [], fieldLists: [hub, kSheet(COUNT - 1)] } },
       chain: { owner: chainWithheld, other: chainWithheld },
+      shortcut: { hub: null, chain: 'fld_aoi17_chainr_lookup' },
     })
   }, 120_000)
 
@@ -1724,12 +1732,15 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
     const A0 = 'sht_aoi17_cap_a', B0 = 'sht_aoi17_cap_b', B1 = 'sht_aoi17_cap_b1', M3 = 'sht_aoi17_cap_m3'
     const kSheet = (i: number) => `sht_aoi17_cap_k${i}`
     const many = Array.from({ length: COUNT }, (_v, i) => `fld_aoi17_cap_a_l${i}`)
+    const GONE_ALL = 'fld_aoi17_cap_a_gone_all'
     const title = (id: string, sheetId: string): FieldRow => ({ id, sheet_id: sheetId, name: 'Title', type: 'string', property: {}, order: 0 })
     const linkTo = (id: string, sheetId: string, target: string, order: number): FieldRow => ({ id, sheet_id: sheetId, name: id, type: 'link', property: { foreignSheetId: target }, order })
     const lookupTo = (id: string, sheetId: string, link: string, target: string, targetField: string, order: number): FieldRow =>
       ({ id, sheet_id: sheetId, name: id, type: 'lookup', property: { linkFieldId: link, targetFieldId: targetField, foreignSheetId: target }, order })
     /** A0: 64 lookups of 64 sheets, a lookup of M3's lookup of X's name and one of M3's title, a formula over the 64 and
-     *  each of those two, and a formula over the first of these formulas. B0: a title and a lookup of B1's title. M2's lookup reads A0's formula, a further lookup of M2 B0's title. */
+     *  each of those two, and a formula over the first of these formulas. B0: a title, a lookup of B1's title and one that
+     *  names M3's field on B1. M2's lookup reads A0's formula, a further lookup of M2 B0's title. S: a lookup of A0's
+     *  formula, one of a formula A0 has dropped (GONE_ALL, which read the same fields) and one of a field M2 has dropped. */
     const extend = (variant: Variant) => {
       const sh = sheetsOf(variant)
       world.fields.push(
@@ -1742,10 +1753,12 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
         { id: 'fld_aoi17_cap_a_over', sheet_id: A0, name: 'Over all', type: 'formula', property: concat('fld_aoi17_cap_a_all'), order: 203 },
         title('fld_aoi17_cap_b_title', B0), title('fld_aoi17_cap_b1_title', B1),
         linkTo('fld_aoi17_cap_b_link', B0, B1, 1), lookupTo('fld_aoi17_cap_b_l', B0, 'fld_aoi17_cap_b_link', B1, 'fld_aoi17_cap_b1_title', 2),
+        lookupTo('fld_aoi17_cap_b_same', B0, 'fld_aoi17_cap_b_link', B1, 'fld_aoi17_cap_m3_x', 3),
         linkTo('fld_aoi17_cap_m2_a', sh.m2, A0, 50), linkTo('fld_aoi17_cap_m2_b', sh.m2, B0, 51),
         lookupTo('fld_aoi17_cap_m2_plain', sh.m2, 'fld_aoi17_cap_m2_b', B0, 'fld_aoi17_cap_b_title', 52),
         linkTo('fld_aoi17_cap_s_a', sh.s, A0, 50), lookupTo('fld_aoi17_cap_s_l', sh.s, 'fld_aoi17_cap_s_a', A0, 'fld_aoi17_cap_a_all', 51),
         lookupTo('fld_aoi17_cap_s_gone', sh.s, S.link, sh.m2, 'fld_aoi17_cap_m2_dropped', 52),
+        lookupTo('fld_aoi17_cap_s_gone_all', sh.s, 'fld_aoi17_cap_s_a', A0, GONE_ALL, 53),
       )
       world.fields.find((f) => f.id === M2.lookup)!.property = { linkFieldId: 'fld_aoi17_cap_m2_a', targetFieldId: 'fld_aoi17_cap_a_all', foreignSheetId: A0 }
     }
@@ -1766,6 +1779,7 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
         const before = { name: 'Deleted formula', type: 'formula', order: 64, property: concat(...over) }
         const capAnswer = (sql: string, params: unknown[]): unknown[] | undefined => {
           if (sql.startsWith('SELECT id, entity_id, action, before FROM meta_config_revisions WHERE sheet_id = $1 AND entity_type = ')) {
+            if (params[0] === A0) return [{ id: 'cfgrev_aoi17_cap_a_delete', entity_id: GONE_ALL, action: 'delete', before: { name: 'Dropped formula', type: 'formula', order: 206, property: concat(...many, 'fld_aoi17_cap_a_m3') } }]
             return params[0] === sheetId ? [{ id: REVISION, entity_id: 'fld_aoi17_cap_s_deleted', action: 'delete', before }] : []
           }
           if (sql === 'SELECT id, sheet_id, entity_type, entity_id, action, before, after, changed_keys FROM meta_config_revisions WHERE id = $1 AND sheet_id = $2' && params[0] === REVISION) {
@@ -1784,13 +1798,168 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
     expect({
       away: await repoint(M2.lookup, 'fld_aoi17_cap_m2_b', B0, 'fld_aoi17_cap_b_l'),
       awaySameSheet: await repoint(M2.lookup, 'fld_aoi17_cap_m2_a', A0, 'fld_aoi17_cap_a_all_t'),
+      awaySameFieldId: await repoint(M2.lookup, 'fld_aoi17_cap_m2_b', B0, 'fld_aoi17_cap_b_same'),
       kept: await repoint(M2.lookup, 'fld_aoi17_cap_m2_a', A0, 'fld_aoi17_cap_a_over'),
       plain: await repoint('fld_aoi17_cap_m2_plain', 'fld_aoi17_cap_m2_b', B0, 'fld_aoi17_cap_b_l'),
       undeleteOverGone: await undelete(['fld_aoi17_cap_s_gone']),
       undeleteOverGoneAndPast: await undelete(['fld_aoi17_cap_s_gone', 'fld_aoi17_cap_s_l']),
+      undeleteOverGoneReadingPast: await undelete(['fld_aoi17_cap_s_gone_all', 'fld_aoi17_cap_s_l']),
       undeleteOverPast: await undelete(['fld_aoi17_cap_s_l']),
-    }).toEqual({ away: 403, awaySameSheet: 403, kept: 200, plain: 200, undeleteOverGone: 403, undeleteOverGoneAndPast: 403, undeleteOverPast: 200 })
+    }).toEqual({
+      away: 403, awaySameSheet: 403, awaySameFieldId: 403, kept: 200, plain: 200,
+      undeleteOverGone: 403, undeleteOverGoneAndPast: 403, undeleteOverGoneReadingPast: 403, undeleteOverPast: 200,
+    })
   }, 300_000)
+
+  it.skipIf(Boolean(CAPTURE_TARGET))('E21 switch on, the mirror world, S\'s formula over its lookup left without an expression (none, an empty or a blank one; its dependency rows and stored value stay): S2\'s lookup of it and the formula over that are withheld from every session but the owner\'s, the grid of S2 carries no value of S for another organization\'s member, and S2\'s lookup re-pointed to a plain field of S is refused 403 FORBIDDEN', async () => {
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    for (const [label, property] of [['none', {}], ['empty', { expression: '' }], ['blank', { expression: ' ' }]] as Array<[string, Record<string, unknown>]>) {
+      for (const variant of ['mirror', 'plain'] as const) {
+        const sh = sheetsOf(variant)
+        const emptied = (run: () => Promise<unknown>) => () => {
+          world.fields.find((f) => f.id === S.formula)!.property = { ...property }
+          return run()
+        }
+        for (const tag of ['writer:org', 'writer:owner']) {
+          setSwitch('true')
+          seen[`${label} ${variant} ${tag}`] = (await observe({
+            key: `e21:${label}:${tag}`, variant,
+            run: emptied(async () => {
+              const grid = await http(SESSIONS[tag], 'get', `/api/multitable/view?sheetId=${sh.s2}`)
+              const rows = JSON.stringify((JSON.parse(grid.body) as { data?: { rows?: unknown } }).data?.rows ?? null)
+              const withheld = [...await univerMeta.resolveAttendanceMirrorWithheldFieldIds(recordingQuery, sh.s2, await fieldsOf(sh.s2), SESSIONS[tag].org)].sort()
+              return { status: grid.status, row: rows.includes(REC.s2), value: rows.includes(S_MARKER), withheld }
+            }),
+          })).result
+          const readable = variant === 'plain' || tag === 'writer:owner'
+          expected[`${label} ${variant} ${tag}`] = { status: 200, row: true, value: readable, withheld: readable ? [] : [S2.formula, S2.lookup].sort() }
+        }
+        const edit = (await observe({
+          key: `e21:${label}:edit`, variant,
+          run: emptied(() => withExtraAnswers(fieldEditAnswer, () => http(SESSIONS['admin:org'], 'patch', `/api/multitable/fields/${S2.lookup}`,
+            { property: { linkFieldId: S2.link, targetFieldId: S.title, foreignSheetId: sh.s } }))),
+        })).result as { status: number }
+        seen[`${label} ${variant} edit`] = edit.status
+        expected[`${label} ${variant} edit`] = variant === 'plain' ? 200 : 403
+      }
+    }
+    expect(seen).toEqual(expected)
+  }, 120_000)
+
+  it.skipIf(Boolean(CAPTURE_TARGET))('E22 switch on, 60 generated worlds of four sheets that read each other and the mirror, their dependency rows unrelated to their formulas\' expressions (emptied formulas, rows naming gone fields, rows of a field re-typed to text): each field judged through a lookup of another sheet gets the verdict it gets on its own sheet', async () => {
+    let state = 17
+    const rnd = (n: number) => {
+      state = (state + 0x6d2b79f5) | 0
+      let x = Math.imul(state ^ (state >>> 15), 1 | state)
+      x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+      return ((x ^ (x >>> 14)) >>> 0) % n
+    }
+    const pick = <V>(values: readonly V[]): V => values[rnd(values.length)]
+    const SHEETS = [0, 1, 2, 3]
+    const NAMES = ['title', 'l0', 'l1', 'rollup', 'f0', 'f1', 'f2', 'retyped']
+    setSwitch('true')
+    const differ: string[] = []
+    let withheldOnOwnSheet = 0
+    for (let w = 0; w < 60; w += 1) {
+      const sheet = (k: number) => `sht_aoi17_gen_${w}_${k}`
+      const id = (sheetId: string, name: string) => `fld_aoi17_gen_${sheetId.slice('sht_aoi17_gen_'.length)}_${name}`
+      const readable = (sheetId: string) => sheetId === MIRROR ? [X.name] : NAMES.map((name) => id(sheetId, name))
+      const fields: FieldRow[] = [{ id: X.name, sheet_id: MIRROR, name: 'Name', type: 'string', property: {}, order: 0 }]
+      const deps: World['deps'] = []
+      for (const k of SHEETS) {
+        const s = sheet(k)
+        const links = [0, 1, 2].map((n) => ({ id: id(s, `link${n}`), target: rnd(5) === 0 ? MIRROR : sheet(pick(SHEETS)) }))
+        const read = () => {
+          const link = pick(links)
+          return { linkFieldId: link.id, targetFieldId: pick(readable(link.target)), foreignSheetId: link.target }
+        }
+        const own = [...readable(s), id(s, 'gone')]
+        const formula = (): Record<string, unknown> => {
+          const at = read()
+          return pick<Record<string, unknown>>([
+            {}, { expression: '' }, { expression: ' ' }, concat(pick(own)), concat(pick(own), pick(own)),
+            relLookup(at.linkFieldId, at.targetFieldId, pick(readable(at.foreignSheetId))),
+          ])
+        }
+        const add = (name: string, type: string, property: Record<string, unknown>) =>
+          fields.push({ id: id(s, name), sheet_id: s, name, type, property, order: fields.length })
+        links.forEach((link, n) => add(`link${n}`, 'link', { foreignSheetId: link.target }))
+        add('title', 'string', {})
+        add('l0', 'lookup', read())
+        add('l1', 'lookup', read())
+        const rolled = read()
+        add('rollup', 'rollup', { ...rolled, aggregation: 'concatenate', filters: rnd(2) ? [{ fieldId: pick(readable(rolled.foreignSheetId)), operator: 'isNotEmpty' }] : [] })
+        for (const name of ['f0', 'f1', 'f2']) add(name, 'formula', formula())
+        add('retyped', 'string', {})
+        for (let n = rnd(6); n > 0; n -= 1) deps.push({ sheet_id: s, field_id: id(s, pick(['f0', 'f1', 'f2', 'retyped'])), depends_on_field_id: pick(own) })
+      }
+      world = { fields, records: [], links: [], deps }
+      recorder.answer = answer
+      const withheldOn = async (sheetId: string, list: FieldRow[]) => {
+        recorder.statements = []
+        return univerMeta.resolveAttendanceMirrorWithheldFieldIds(recordingQuery, sheetId, list, ORG)
+      }
+      for (const k of SHEETS) {
+        const own = await withheldOn(sheet(k), fields.filter((f) => f.sheet_id === sheet(k)))
+        withheldOnOwnSheet += own.size
+        for (const fieldId of readable(sheet(k))) {
+          const reader = `sht_aoi17_gen_reader_${w}`
+          const through = await withheldOn(reader, [
+            { id: 'fld_aoi17_gen_reader_link', sheet_id: reader, name: 'Link', type: 'link', property: { foreignSheetId: sheet(k) }, order: 0 },
+            { id: 'fld_aoi17_gen_reader_lookup', sheet_id: reader, name: 'Lookup', type: 'lookup', property: { linkFieldId: 'fld_aoi17_gen_reader_link', targetFieldId: fieldId, foreignSheetId: sheet(k) }, order: 1 },
+          ])
+          if (own.has(fieldId) !== through.has('fld_aoi17_gen_reader_lookup')) differ.push(`${fieldId}: ${own.has(fieldId) ? 'withheld on its own sheet only' : 'withheld through the lookup only'}`)
+        }
+      }
+    }
+    expect({ differ: differ.slice(0, 5), count: differ.length, someWithheld: withheldOnOwnSheet > 200 }).toEqual({ differ: [], count: 0, someWithheld: true })
+  }, 300_000)
+
+  it.skipIf(Boolean(CAPTURE_TARGET))('E23 switch on, the undelete on S of a lookup of a formula of M2 left without an expression, whose dependency row names a lookup of a field dropped since: refused 403 FORBIDDEN when that field read the mirror when it was dropped, goes through when it read a plain sheet', async () => {
+    const C0 = 'sht_aoi17_emptied_c0'
+    const F = { title: 'fld_aoi17_emptied_c0_title', link: 'fld_aoi17_emptied_c0_link', gone: 'fld_aoi17_emptied_c0_gone', m2Link: 'fld_aoi17_emptied_m2_link', m2Lookup: 'fld_aoi17_emptied_m2_lookup', m2Formula: 'fld_aoi17_emptied_m2_formula' } as const
+    const UNDELETED = 'fld_aoi17_s_undeleted_emptied_lookup'
+    const REVISION = 'cfgrev_aoi17_s_emptied_lookup_delete'
+    const undelete = async (variant: Variant) => {
+      const sh = sheetsOf(variant)
+      const undeleted = { name: 'Deleted lookup of an emptied formula', type: 'lookup', order: 63, property: { linkFieldId: S.link, targetFieldId: F.m2Formula, foreignSheetId: sh.m2 } }
+      const emptiedAnswer = (sql: string, params: unknown[]): unknown[] | undefined => {
+        if (sql.startsWith('SELECT id, entity_id, action, before FROM meta_config_revisions WHERE sheet_id = $1 AND entity_type = ')) {
+          if (params[0] === sh.s) return [{ id: REVISION, entity_id: UNDELETED, action: 'delete', before: undeleted }]
+          return params[0] === C0
+            ? [{ id: 'cfgrev_aoi17_emptied_c0', entity_id: F.gone, action: 'delete', before: { name: 'Dropped lookup', type: 'lookup', property: { linkFieldId: F.link, targetFieldId: X.name, foreignSheetId: sh.x }, order: 2 } }]
+            : []
+        }
+        if (sql === 'SELECT id, sheet_id, entity_type, entity_id, action, before, after, changed_keys FROM meta_config_revisions WHERE id = $1 AND sheet_id = $2' && params[0] === REVISION) {
+          return params[1] === sh.s ? [{ id: REVISION, sheet_id: sh.s, entity_type: 'field', entity_id: UNDELETED, action: 'delete', before: undeleted, after: null, changed_keys: [] }] : []
+        }
+        return fieldEditAnswer(sql, params)
+      }
+      const observed = await observe({
+        key: `e23:${variant}`, variant,
+        run: () => {
+          world.fields.push(
+            { id: F.title, sheet_id: C0, name: 'Title', type: 'string', property: {}, order: 0 },
+            { id: F.link, sheet_id: C0, name: 'Link', type: 'link', property: { foreignSheetId: sh.x }, order: 1 },
+            { id: F.m2Link, sheet_id: sh.m2, name: 'Link c0', type: 'link', property: { foreignSheetId: C0 }, order: 70 },
+            { id: F.m2Lookup, sheet_id: sh.m2, name: 'Lookup c0', type: 'lookup', property: { linkFieldId: F.m2Link, targetFieldId: F.gone, foreignSheetId: C0 }, order: 71 },
+            { id: F.m2Formula, sheet_id: sh.m2, name: 'Emptied', type: 'formula', property: {}, order: 72 },
+          )
+          world.deps.push({ sheet_id: sh.m2, field_id: F.m2Formula, depends_on_field_id: F.m2Lookup })
+          return withEnv({ MULTITABLE_ENABLE_CONFIG_UNDELETE: 'true' }, () => withExtraAnswers(emptiedAnswer, async () => {
+            const session = SESSIONS['admin:no-org']
+            const preview = await http(session, 'post', `/api/multitable/sheets/${sh.s}/config-restore-preview`, { revisionId: REVISION })
+            const token = (JSON.parse(preview.body) as { data?: { previewToken?: unknown } })?.data?.previewToken
+            return http(session, 'post', `/api/multitable/sheets/${sh.s}/config-restore-execute`, { revisionId: REVISION, previewToken: token, confirm: 'undelete' })
+          }))
+        },
+      })
+      return (observed.result as { status: number }).status
+    }
+    setSwitch('true')
+    expect({ mirror: await undelete('mirror'), plain: await undelete('plain') }).toEqual({ mirror: 403, plain: 200 })
+  }, 120_000)
 
   it('E14 a relation lookup names a field id that holds double quotes only when it holds an even number of them (the call has no escape); backslashes and control characters pass as they are', () => {
     const target = (id: string) => univerMeta.parseRelationAggregationCall(`RELLOOKUP("fld_link", "${id}", "fld_criteria", "isNotEmpty", "x")`)?.targetFieldId ?? null
