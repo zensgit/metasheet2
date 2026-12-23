@@ -89,7 +89,27 @@ function restoreRedactedConfig(storedConfig, incomingConfig) {
   return restoreValue(storedConfig, projectPublicConfig(storedConfig), incomingConfig)
 }
 
+function markedStrings(value, found = new Set()) {
+  if (typeof value === 'string') {
+    if (SANITIZATION_MARKER_PATTERN.test(value)) found.add(value)
+  } else if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) markedStrings(child, found)
+  }
+  return found
+}
+
+/**
+ * True when a config about to be stored still holds a redaction marker that `storedConfig` does not: a copy of
+ * another system, or an edited list whose hidden items can no longer be told apart. Storing it would replace a
+ * credential with the marker text.
+ */
+function hasUnresolvedRedaction(nextConfig, storedConfig) {
+  const known = markedStrings(storedConfig)
+  return [...markedStrings(nextConfig)].some((marker) => !known.has(marker))
+}
+
 module.exports = {
+  hasUnresolvedRedaction,
   projectPublicConfig,
   restoreRedactedConfig,
 }
