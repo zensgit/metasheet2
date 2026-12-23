@@ -1632,8 +1632,9 @@ export function useMultitableGrid(opts: {
     sortFilterDirty.value = true
   }
 
-  function removeSortRule(fieldId: string) {
-    sortRules.value = sortRules.value.filter((r) => r.fieldId !== fieldId)
+  /** `index`: the one rule to remove, for a view stored with the same column twice. */
+  function removeSortRule(fieldId: string, index?: number) {
+    sortRules.value = sortRules.value.filter((r, at) => r.fieldId !== fieldId || (index !== undefined && at !== index))
     sortFilterDirty.value = true
   }
 

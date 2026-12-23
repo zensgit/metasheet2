@@ -575,6 +575,18 @@ describe('view switch: the loaded view is authoritative for sort + filter (客�
     expect(add()).toBeNull()
   })
 
+  it('× removes one rule of a view stored with the same column twice, not both', async () => {
+    const server = makeServer()
+    server.store.view_all.sortInfo = { rules: [{ fieldId: 'fld_key', desc: true }, { fieldId: 'fld_key', desc: false }] }
+    const { container, grid } = mountHarness(server)
+    await flush()
+    sortTrigger(container).click()
+    await flush()
+    ;(document.querySelectorAll('.meta-toolbar__sort-rule .meta-toolbar__remove')[1] as HTMLButtonElement).click()
+    await flush()
+    expect(grid().sortRules.value).toEqual([{ fieldId: 'fld_key', direction: 'desc' }])
+  })
+
   it('removing the LAST filter condition (×) then 应用 saves an explicit empty filter', async () => {
     const server = makeServer()
     const { container, grid } = mountHarness(server)

@@ -48,7 +48,7 @@
               <option value="asc">{{ l('toolbar.sortAsc') }}</option>
               <option value="desc">{{ l('toolbar.sortDesc') }}</option>
             </select>
-            <button class="meta-toolbar__remove" @click="emit('remove-sort', rule.fieldId)">&times;</button>
+            <button class="meta-toolbar__remove" @click="emit('remove-sort', rule.fieldId, idx)">&times;</button>
           </div>
           <button v-if="nextSortField" class="meta-toolbar__add" @click="emit('add-sort', { fieldId: nextSortField.id, direction: 'asc' })">{{ l('toolbar.addSort') }}</button>
           <!-- `|| sortFilterDirty`: after removing the LAST sort rule the button must stay, or the removal can never be applied/saved (客户反馈 2026-09-24 #5). -->
@@ -357,7 +357,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'toggle-field', fieldId: string): void
   (e: 'add-sort', rule: SortRule): void
-  (e: 'remove-sort', fieldId: string): void
+  (e: 'remove-sort', fieldId: string, index: number): void
   (e: 'update-sort', index: number, rule: SortRule): void
   (e: 'add-filter', rule: FilterRule): void
   (e: 'update-filter', index: number, rule: FilterRule): void
