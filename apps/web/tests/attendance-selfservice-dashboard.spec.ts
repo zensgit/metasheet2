@@ -1297,6 +1297,36 @@ describe('Attendance self-service dashboard', () => {
       expect(zoneLabel(0)).toBe('+09:00 · Asia/Tokyo')
     })
 
+    describe('for an organization with additional display zones', () => {
+      const withZones = async () => {
+        const body = await companyRules('Asia/Shanghai').json()
+        return jsonResponse(200, { ...body, data: { ...body.data, displayTimezones: ['Asia/Tokyo', 'Europe/London'] } })
+      }
+      const zoneReads = () => vi.mocked(apiFetch).mock.calls.filter(([url]) => String(url).includes('/api/attendance/rules/me')).length
+
+      it('shows only the company zone and the zone of a day in the reports, from one read', async () => {
+        installRecords([tokyoDay], withZones)
+        await mountReports()
+        expect(sentence()).toContain('Times below are in the company timezone: +08:00 · Asia/Shanghai, except where another timezone is shown beside the time')
+        expect(zoneLabel(0)).toBe('+09:00 · Asia/Tokyo')
+        expect(container!.querySelector('[data-attendance-other-zones]')).toBeNull()
+        expect(container!.textContent).not.toMatch(/Other zones|London/)
+        expect(zoneReads()).toBe(1)
+      })
+
+      it('keeps the zone of today\'s punches beside the clock in the listed zones, from one read', async () => {
+        installRecords([{ ...tokyoDay, status: 'normal' }], withZones)
+        app = createApp(AttendanceView, { mode: 'overview' })
+        app.mount(container!)
+        await flushUi()
+        expect(container!.querySelector('[data-testid="attendance-hero-timeline"]')?.textContent).toContain('10:18')
+        expect(container!.querySelector('[data-attendance-hero-timeline-zone]')?.textContent).toBe('Punch times in +09:00 · Asia/Tokyo')
+        expect(container!.querySelector('[data-testid="attendance-hero-punch"] [data-attendance-other-zones]')?.textContent?.replace(/\s/g, ' '))
+          .toMatch(/^Other zones: Tokyo \d{2}:\d{2} · London \d{2}:\d{2}$/)
+        expect(zoneReads()).toBe(1)
+      })
+    })
+
     it('shows the records report in Chinese', async () => {
       useLocale().setLocale('zh-CN')
       installRecords([tokyoDay, day('2026-04-14', 'Asia/Shanghai', '2026-04-14T01:00:00.000Z', '2026-04-14T10:00:00.000Z')])
