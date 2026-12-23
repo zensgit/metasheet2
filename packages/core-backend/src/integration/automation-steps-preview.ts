@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto'
 import {
   isAutomationStepOutputsEnabled,
   isCallConnectionActionEnabled,
+  isRowWriteBackEnabled,
   parsePersistedCallConnectionConfig,
   topLevelSteps,
   validateCallConnectionPlacement,
@@ -59,6 +60,8 @@ export interface StepsPreviewResult {
   rows?: Array<Record<string, unknown>>
   /** Which rows and target columns a transform could not convert. */
   failed?: { rows: number[]; fields: string[] }
+  /** Field id to result column, as the rule that ran says; only for a completed preview while write-back is on. */
+  writeBack?: Record<string, string>
 }
 
 export type StepsPreviewLogEntry = Readonly<{
@@ -225,5 +228,6 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
     steps,
     ...(reason === 'ok' && delivered ? { columns: [...delivered.columns], rows: delivered.rows.map((row) => ({ ...row })) } : {}),
     ...(failed ? { failed } : {}),
+    ...(reason === 'ok' && delivered && rowInput?.writeBack && isRowWriteBackEnabled() ? { writeBack: { ...rowInput.writeBack } } : {}),
   }
 }

@@ -658,7 +658,7 @@ function globalHistoryFlagsInSource() {
   // where automation-run-integration-job.ts declares them, so the registration is deliberate, not phantom.
   const integrationAutomationRun = grepFlagTokens('INTEGRATION_AUTOMATION_RUN_[A-Z_0-9]+_ENABLED')
   // iPaaS S1-b (ADR §7.8): read in the plugin's lib, which the default scan does not cover.
-  const integrationAutomationCall = [grepPluginFlagTokens, grepFlagTokens].flatMap((grep) => grep('INTEGRATION_AUTOMATION_CALL_[A-Z_0-9]+_ENABLED'))
+  const integrationAutomationCall = [grepPluginFlagTokens, grepFlagTokens].flatMap((grep) => grep('INTEGRATION_AUTOMATION_(CALL|ROW)_[A-Z_0-9]+_ENABLED'))
   // The leave cancel-round launch flag (AGENTS.md: every new env flag; reviewer finding F3, 2026-10-08) is
   // read by the attendance PLUGIN, not under packages/core-backend/src. Only this one family is scanned
   // there: the plugin's older env flags go through its lenient parseBoolean and are NOT registered here.
@@ -1853,6 +1853,19 @@ test('INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: exact true, danger high, p
   const service = readRepoSource('plugins/plugin-integration-core/lib/connection-call-service.cjs')
   assert.match(service, /if \(!isCallConnectionEnabled\(env\)\) return settle\('action_disabled'\)/)
   assert.match(readRepoSource('.env.example'), /\n# INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED=false\n/)
+})
+
+test('row write-back: one exact-literal reader, read at save, at the preview and at the confirmation', () => {
+  const key = 'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED'
+  const flag = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.equal(flag.danger, 'high')
+  assert.equal(flag.source, `${CALL_CONNECTION_MODULE}#isRowWriteBackEnabled`)
+  for (const value of ['TRUE', ' true', '1', '', undefined]) assert.equal(isActivated(flag, value), false, String(value))
+  assert.ok(readRepoSource(CALL_CONNECTION_MODULE).includes(`return env.${key} === 'true'`))
+  assert.ok(readRepoSource('packages/core-backend/src/multitable/automation-call-connection-save.ts').includes('!isRowWriteBackEnabled()'))
+  assert.ok(readRepoSource('packages/core-backend/src/integration/automation-steps-preview.ts').includes('isRowWriteBackEnabled()'))
+  assert.ok(readRepoSource('packages/core-backend/src/routes/automation.ts').includes('!isRowWriteBackEnabled()'))
+  assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
 })
 
 const CALL_CONNECTION_MODULE = 'packages/core-backend/src/multitable/automation-call-connection.ts'

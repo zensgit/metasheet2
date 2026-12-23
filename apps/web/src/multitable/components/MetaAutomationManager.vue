@@ -890,7 +890,7 @@
           </div>
         </div>
       </div>
-    <MetaAutomationStepsPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :client="client" />
+    <MetaAutomationStepsPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :fields="fields" :client="client" />
     <MetaAutomationIntegrationPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :client="client" />
     <MetaAutomationRuleEditor
       :visible="showRuleEditor"

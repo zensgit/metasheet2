@@ -39,6 +39,7 @@ import { epOptions, epSelectValue, epSetSelect } from './helpers/epControls'
 const listReads = vi.hoisted(() => vi.fn())
 const listSystems = vi.hoisted(() => vi.fn())
 const flagState = vi.hoisted(() => ({
+  integrationAutomationRowWriteBack: false,
   integrationAutomationCallConnection: false as boolean,
   automationStepOutputs: false as boolean,
   integrationAutomationCallConnectionSchedule: true as boolean,
@@ -331,6 +332,7 @@ describe('transform_records rule editor', () => {
   beforeEach(() => {
     flagState.integrationAutomationCallConnection = false
     flagState.automationStepOutputs = false
+    flagState.integrationAutomationRowWriteBack = false
     listReads.mockReset()
     listSystems.mockReset()
     listReads.mockResolvedValue(READS)
@@ -683,6 +685,57 @@ describe('transform_records rule editor', () => {
     expect(blockText(shifted.container, 'reshape:ref:forward:0')).toContain('orders')
     expect(blockText(shifted.container, 'reshape:ref:forward:0')).toContain('后面')
   }, 20000)
+
+  describe('writing the result back to the picked row', () => {
+    const byRow = (writeBack?: Record<string, string>) => rule({
+      enabled: false,
+      actions: [{ type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name' }, ...(writeBack ? { writeBack } : {}) }, inputs: { key: '{{row.item}}' } }) }],
+    })
+    const section = (root: ParentNode) => ccPanel(root).querySelector('[data-field="callConnectionWriteBack"]')
+
+    it('is offered only where the deployment has it on, and saves field to result column', async () => {
+      bothOn()
+      const without = mountEditor({ rule: byRow() })
+      await flush()
+      expect(section(without.container)).toBeNull()
+      release(without)
+
+      flagState.integrationAutomationRowWriteBack = true
+      const saved = vi.fn()
+      const { container } = mountEditor({ rule: byRow(), onSave: saved })
+      await flush()
+      ;(section(container)!.querySelector('[data-field="callConnectionWriteBackAdd"]') as HTMLButtonElement).click()
+      await flush()
+      expect(epOptions(section(container)!.querySelector('[data-field="callConnectionWriteBackColumn"]')).map((opt) => opt.value)).toEqual(['orderNo', 'qty'])
+      epSetSelect(section(container)!.querySelector('[data-field="callConnectionWriteBackColumn"]'), 'qty')
+      epSetSelect(section(container)!.querySelector('[data-field="callConnectionWriteBackField"]'), 'fld_flag')
+      await flush()
+      ;(section(container)!.querySelector('[data-field="callConnectionWriteBackAdd"]') as HTMLButtonElement).click()
+      await flush()
+      const second = section(container)!.querySelectorAll('[data-field="callConnectionWriteBackField"]')[1]
+      expect(epOptions(second).map((opt) => opt.value), 'a field takes one column').not.toContain('fld_flag')
+      ;(section(container)!.querySelectorAll('[data-field="callConnectionWriteBackRemove"]')[1] as HTMLButtonElement).click()
+      await flush()
+      ;(container.querySelector('[data-action="save"]') as HTMLButtonElement).click()
+      await flush()
+      const sent = saved.mock.calls[0][0] as { actions: Array<{ config: { rowInput: unknown } }> }
+      expect(sent.actions[0].config.rowInput).toEqual({ columns: { item: 'fld_name' }, writeBack: { fld_flag: 'qty' } })
+    })
+
+    it('a loaded one is kept, and can be removed, while the deployment has it off', async () => {
+      bothOn()
+      const saved = vi.fn()
+      const { container } = mountEditor({ rule: byRow({ fld_flag: 'qty' }), onSave: saved })
+      await flush()
+      expect(section(container)!.textContent).toContain('没有开启写回')
+      expect(section(container)!.querySelector('[data-field="callConnectionWriteBackAdd"]')).toBeNull()
+      ;(section(container)!.querySelector('[data-field="callConnectionWriteBackRemove"]') as HTMLButtonElement).click()
+      await flush()
+      ;(container.querySelector('[data-action="save"]') as HTMLButtonElement).click()
+      await flush()
+      expect((saved.mock.calls[0][0] as { actions: Array<{ config: { rowInput: unknown } }> }).actions[0].config.rowInput).toEqual({ columns: { item: 'fld_name' } })
+    })
+  })
 
   it('req 7: the first read names a picked row by field name, the number can use it, and a rename follows', async () => {
     bothOn()

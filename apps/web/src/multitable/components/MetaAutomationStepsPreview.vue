@@ -33,6 +33,9 @@
     <p v-if="running" role="status" data-steps-preview-status="running">{{ t('running') }}</p>
     <p v-else-if="errorCode" class="meta-steps-preview__error" role="alert" data-steps-preview-status="error">{{ errorText }}</p>
 
+    <p v-if="written" role="status" data-steps-preview-written="true">{{ t('written') }}</p>
+    <p v-if="writeError" class="meta-steps-preview__error" role="alert" data-steps-preview-write-error="true">{{ writeError }}</p>
+
     <div v-if="result" data-steps-preview-result="true">
       <ol class="meta-steps-preview__steps">
         <li v-for="step in result.steps" :key="step.index" data-steps-preview-step="true">{{ callConnectionStepText(step.output, isZh) }}</li>
@@ -52,7 +55,22 @@
             </tbody>
           </table>
         </div>
-        <p class="meta-steps-preview__note">{{ t('notSaved') }}</p>
+        <div v-if="offer" class="meta-steps-preview__write" data-steps-preview-write="true">
+          <template v-if="offer.ready">
+            <strong>{{ t('writeTitle') }}</strong>
+            <table class="meta-steps-preview__table" data-steps-preview-changes="true">
+              <thead><tr><th>{{ t('field') }}</th><th>{{ t('before') }}</th><th>{{ t('after') }}</th></tr></thead>
+              <tbody>
+                <tr v-for="change in offer.changes" :key="change.fieldId">
+                  <td>{{ fieldName(change.fieldId) }}</td><td>{{ display(change.current) }}</td><td>{{ display(change.value) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <MtButton data-steps-preview-confirm="true" :disabled="writing" @click="confirm">{{ t(writing ? 'writing' : 'confirm') }}</MtButton>
+          </template>
+          <p v-else data-steps-preview-write-refused="true">{{ t(offer.reason === 'not_one_row' ? 'notOneRow' : 'notWritable') }}</p>
+        </div>
+        <p v-if="!written" class="meta-steps-preview__note">{{ t('notSaved') }}</p>
       </template>
     </div>
   </section>
@@ -67,13 +85,13 @@ import { CALL_CONNECTION_ACTION_TYPE, callConnectionErrorText, callConnectionSte
 import type { AutomationRule } from '../types'
 import { MtButton } from '../ui'
 
-const props = defineProps<{ visible: boolean; sheetId: string; rules: AutomationRule[]; client?: MultitableApiClient }>()
+const props = defineProps<{ visible: boolean; sheetId: string; rules: AutomationRule[]; client?: MultitableApiClient; fields?: ReadonlyArray<{ id: string; name: string }> }>()
 
 const { isZh } = useLocale()
 const flags = useFeatureFlags()
 const LABELS = {
   title: ['预览读取结果', 'Preview what is read'],
-  note: ['会真正读取一次外部系统。只运行规则里的读取和转换步骤，不执行其他动作，也不写入表格。', 'Reads the external system once, for real. Only the read and convert steps of the rule run; nothing is written to the sheet.'],
+  note: ['会真正读取一次外部系统。只运行规则里的读取和转换步骤，不执行其他动作；预览本身不写入表格。', 'Reads the external system once, for real. Only the read and convert steps of the rule run; the preview itself writes nothing to the sheet.'],
   rule: ['规则', 'Rule'],
   unnamed: ['未命名规则', 'Unnamed rule'],
   search: ['查找行', 'Find a row'],
@@ -87,6 +105,15 @@ const LABELS = {
   clear: ['清除结果', 'Clear'],
   running: ['正在读取…', 'Reading…'],
   empty: ['读取成功，但没有找到数据。', 'The read worked but found nothing.'],
+  writeTitle: ['写回这一行', 'Write to this row'],
+  field: ['字段', 'Field'],
+  before: ['现在的值', 'Now'],
+  after: ['写入后', 'After'],
+  confirm: ['确认写入', 'Write'],
+  writing: ['正在重新读取并写入…', 'Reading again and writing…'],
+  written: ['已写入这一行。', 'The row was written.'],
+  notOneRow: ['读到的结果不是正好一条，不能写回。', 'The result is not exactly one row, so it cannot be written.'],
+  notWritable: ['你不能修改要写入的字段，所以不能写回。', 'You may not edit a field this writes to.'],
   notSaved: ['结果只显示在这里，关闭后就没有了。', 'The result is shown here only and is gone when you close this.'],
 } as const
 const t = (key: keyof typeof LABELS) => LABELS[key][isZh.value ? 0 : 1]
@@ -99,6 +126,16 @@ const ERRORS: Record<string, readonly [string, string]> = {
   STEPS_PREVIEW_DISABLED: ['本部署没有开启这个功能。', 'This feature is turned off on this deployment.'],
   STEPS_PREVIEW_CANCELLED: ['已取消。', 'Cancelled.'],
   RATE_LIMITED: ['预览太频繁，请一分钟后再试。', 'Too many previews. Try again in a minute.'],
+}
+
+const WRITE_ERRORS: Record<string, readonly [string, string]> = {
+  ROW_WRITEBACK_CHANGED: ['这一行、规则或读到的数据已经变了，没有写入。请重新预览。', 'The row, the rule or the data changed, so nothing was written. Preview again.'],
+  ROW_WRITEBACK_NOT_ONE_ROW: ['重新读取后不是正好一条，没有写入。请重新预览。', 'Reading again did not find exactly one row, so nothing was written. Preview again.'],
+  ROW_WRITEBACK_NOT_CONFIGURED: ['规则已经改过，没有写入。请刷新页面。', 'The rule changed, so nothing was written. Refresh the page.'],
+  ROW_WRITEBACK_FORBIDDEN: ['你不能修改其中的字段，没有写入。', 'You may not edit one of these fields. Nothing was written.'],
+  ROW_WRITEBACK_REFUSED: ['有字段不接受读到的值，或者这一行已锁定，没有写入。', 'A field does not take this value, or the row is locked. Nothing was written.'],
+  ROW_WRITEBACK_DISABLED: ['本部署没有开启写回，没有写入。', 'Writing back is turned off on this deployment. Nothing was written.'],
+  RATE_LIMITED: ['操作太频繁，没有写入。请一分钟后重新预览。', 'Too many requests, so nothing was written. Preview again in a minute.'],
 }
 
 type ActionLike = { type?: unknown; config?: unknown }
@@ -134,6 +171,10 @@ let recordsTicket = 0
 const result = shallowRef<AutomationStepsPreviewResult | null>(null)
 const errorCode = ref('')
 const running = ref(false)
+const writing = ref(false)
+const written = ref(false)
+const writeError = ref('')
+let writeTicket = 0
 let controller: AbortController | null = null
 
 const errorText = computed(() => ERRORS[errorCode.value]?.[isZh.value ? 0 : 1] ?? (isZh.value ? '现在无法预览，请稍后再试。' : 'The preview is not available right now. Try again later.'))
@@ -150,9 +191,16 @@ function failedText({ rows, fields }: { rows: number[]; fields: string[] }): str
     ? `没能转换的行：第 ${shown} 行${more ? `等 ${rows.length} 行` : ''}；列：${fields.join('、')}`
     : `Rows that could not be converted: ${shown}${more ? ` and ${rows.length - 10} more` : ''}; columns: ${fields.join(', ')}`
 }
+const offer = computed(() => (written.value || writeError.value ? null : result.value?.writeBack ?? null))
+const fieldName = (id: string) => props.fields?.find((field) => field.id === id)?.name ?? id
 const display = (value: unknown): string => (value === null || value === undefined ? '' : String(value))
 
 function clear() {
+  // The write goes on at the server; its answer no longer belongs to what is on screen.
+  writeTicket += 1
+  writing.value = false
+  written.value = false
+  writeError.value = ''
   result.value = null
   errorCode.value = ''
 }
@@ -205,6 +253,25 @@ async function run() {
   }
 }
 
+async function confirm() {
+  const current = offer.value
+  if (!props.client || !current?.ready || writing.value) return
+  const ticket = ++writeTicket
+  writing.value = true
+  try {
+    await props.client.confirmAutomationRowWriteBack(props.sheetId, ruleId.value, { recordId: recordId.value, recordVersion: current.recordVersion, digest: current.digest })
+    if (ticket === writeTicket) written.value = true
+  } catch (error) {
+    if (ticket !== writeTicket) return
+    const code = String((error as { code?: unknown })?.code ?? '')
+    // Refused by the preview itself: it never came to a write. Anything else may have been written.
+    const known = WRITE_ERRORS[code] ?? (code.startsWith('STEPS_PREVIEW_') ? ['没有写入。请重新预览。', 'Nothing was written. Preview again.'] as const : null)
+    writeError.value = (known ?? ['不确定有没有写入。请先看这一行，再决定是否重试。', 'It is not known whether the row was written. Look at the row before you try again.'])[isZh.value ? 0 : 1]
+  } finally {
+    if (ticket === writeTicket) writing.value = false
+  }
+}
+
 watch(previewable, (rules) => {
   if (!rules.some(({ id }) => id === ruleId.value)) ruleId.value = rules[0]?.id ?? ''
 }, { immediate: true })
@@ -228,6 +295,7 @@ onBeforeUnmount(() => {
 .meta-steps-preview__field select, .meta-steps-preview__field input { max-width: 260px; }
 .meta-steps-preview__error { color: var(--ms-color-danger); }
 .meta-steps-preview__steps { margin: 8px 0; padding-left: 20px; font-size: 13px; }
+.meta-steps-preview__write { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .meta-steps-preview__scroll { overflow-x: auto; }
 .meta-steps-preview__table { border-collapse: collapse; font-size: 12px; }
 .meta-steps-preview__table th, .meta-steps-preview__table td { border: 1px solid var(--ms-border); padding: 2px 6px; text-align: left; }

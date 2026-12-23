@@ -1556,6 +1556,8 @@
               :row-input-on="callConnectionEnabled && stepOutputsEnabled"
               :is-first-read="idx === firstCallConnectionIndex"
               :scheduled-reads-on="scheduledReadsEnabled"
+              :write-back-on="rowWriteBackEnabled"
+              :result-columns="lastResultColumns"
               @rename-step="onProducerRename(idx, $event)"
               @rename-row-column="onRowColumnRename"
             />
@@ -2356,6 +2358,15 @@ const integrationRunActionEnabled = computed(() => featureFlags.hasFeature('inte
 const callConnectionEnabled = computed(() => featureFlags.hasFeature('integrationAutomationCallConnection'))
 const stepOutputsEnabled = computed(() => featureFlags.hasFeature('automationStepOutputs'))
 // Off: the server refuses to leave such a rule enabled, so it is saved switched off and previewed.
+const rowWriteBackEnabled = computed(() => featureFlags.hasFeature('integrationAutomationRowWriteBack'))
+/** What a preview of this rule ends with: the columns of its last read or convert step. */
+const lastResultColumns = computed<string[]>(() => {
+  const last = [...draft.value.actions].reverse().find(({ type }) => type === CALL_CONNECTION_ACTION_TYPE || type === TRANSFORM_RECORDS_ACTION_TYPE)
+  if (!last) return []
+  return last.type === TRANSFORM_RECORDS_ACTION_TYPE
+    ? transformDraftColumns(last.config as { trMappings?: Array<{ targetField?: string }> })
+    : (Array.isArray(last.config.ccColumns) ? last.config.ccColumns.filter((column): column is string => typeof column === 'string') : [])
+})
 const scheduledReadsEnabled = computed(() => featureFlags.hasFeature('integrationAutomationCallConnectionSchedule'))
 // R-69 I6d fix round 2 (F2): run_integration_job is its rule's ONLY action (server: validateRunIntegrationJobSoleAction).
 // While the draft carries one, no action is added beside it; a LOADED rule that already has others is shown whole

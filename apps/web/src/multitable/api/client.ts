@@ -857,7 +857,13 @@ export interface AutomationStepsPreviewResult {
   columns?: string[]
   rows?: Array<Record<string, unknown>>
   failed?: { rows: number[]; fields: string[] }
+  /** Only when the rule names fields to write back to and the deployment allows it. */
+  writeBack?: AutomationRowWriteBackOffer
 }
+
+export type AutomationRowWriteBackOffer =
+  | { ready: true; recordVersion: number; digest: string; changes: Array<{ fieldId: string; column: string; value: unknown; current: unknown }> }
+  | { ready: false; reason: string }
 
 export interface AutomationIntegrationPreviewRequest {
   planId: string
@@ -5093,6 +5099,19 @@ export class MultitableApiClient implements CommentsApiClient {
       },
     )
     return (await this.parseJson<{ preview: AutomationStepsPreviewResult }>(res)).preview
+  }
+
+  /** Writes what the preview offered, and nothing else: the server reads again and compares. */
+  async confirmAutomationRowWriteBack(
+    sheetId: string,
+    ruleId: string,
+    confirmation: { recordId: string; recordVersion: number; digest: string },
+  ): Promise<{ recordVersion: number }> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}/steps-preview/write-back`,
+      { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(confirmation) },
+    )
+    return (await this.parseJson<{ written: { recordVersion: number } }>(res)).written
   }
 
   async getAutomationLogs(sheetId: string, ruleId: string, limit?: number): Promise<AutomationExecution[]> {

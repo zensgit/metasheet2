@@ -36,6 +36,10 @@ const props = defineProps<{
   /** Both switches on: the picked-row editor can be changed. */
   rowInputOn: boolean
   isFirstRead: boolean
+  /** The deployment lets a confirmed preview be written to the picked row. */
+  writeBackOn: boolean
+  /** Columns of the rule's last read or convert step: what a preview shows. */
+  resultColumns: readonly string[]
   /** Columns of the steps some later step reads together with the picked row. */
   mergedColumns: readonly string[]
   /** The columns the first read declares: any read of the rule may use one as its number. */
@@ -120,6 +124,16 @@ function rowFieldOptions(currentId: string): Array<{ id: string; label: string }
     options.unshift({ id: currentId, label: automationLabel('callConnection.rowFieldUnavailable', props.isZh) })
   }
   return options
+}
+
+const writeBack = computed(() => (Array.isArray(cfg.ccWriteBack) ? cfg.ccWriteBack : []))
+const showWriteBack = computed(() => props.isFirstRead && (writeBack.value.length > 0 || (props.writeBackOn && rowColumns.value.length > 0)))
+const writeBackDisabled = computed(() => rowControlsDisabled.value || !props.writeBackOn)
+const writeBackColumns = (current: string) => (!current || props.resultColumns.includes(current) ? props.resultColumns : [current, ...props.resultColumns])
+/** A field can take one column only, so one that is already chosen on another line is left out. */
+const writeBackFields = (current: string) => rowFieldOptions(current).filter(({ id }) => id === current || !writeBack.value.some(({ fieldId }) => fieldId === id))
+function addWriteBack(): void {
+  cfg.ccWriteBack = [...writeBack.value, { fieldId: '', column: '' }]
 }
 
 function addRowColumn(): void {
@@ -435,6 +449,36 @@ onMounted(() => {
         @click="addRowColumn"
       >
         {{ automationLabel('callConnection.rowAdd', isZh) }}
+      </button>
+    </section>
+
+    <section v-if="showWriteBack" class="ms-cc__rows" data-field="callConnectionWriteBack">
+      <div class="ms-cc__label">{{ automationLabel('callConnection.writeBackSection', isZh) }}</div>
+      <div class="ms-cc__note" role="status" data-field="callConnectionWriteBackNote">
+        {{ automationLabel(writeBackOn ? 'callConnection.writeBackNote' : 'callConnection.writeBackOff', isZh) }}
+      </div>
+      <div v-for="(entry, index) in writeBack" :key="index" class="ms-cc__row" :data-write-back="index">
+        <label class="ms-cc__label">{{ automationLabel('callConnection.writeBackColumn', isZh) }}</label>
+        <el-select v-model="entry.column" class="ms-cc__control" :disabled="writeBackDisabled" data-field="callConnectionWriteBackColumn">
+          <el-option v-for="column in writeBackColumns(entry.column)" :key="column" :value="column" :data-value="column" :label="column" />
+        </el-select>
+        <label class="ms-cc__label">{{ automationLabel('callConnection.writeBackField', isZh) }}</label>
+        <el-select v-model="entry.fieldId" class="ms-cc__control" :disabled="writeBackDisabled" data-field="callConnectionWriteBackField">
+          <el-option v-for="field in writeBackFields(entry.fieldId)" :key="field.id" :value="field.id" :data-value="field.id" :label="field.label" />
+        </el-select>
+        <button type="button" class="ms-cc__retry" data-field="callConnectionWriteBackRemove" :disabled="controlsDisabled" @click="cfg.ccWriteBack?.splice(index, 1)">
+          {{ automationLabel('callConnection.rowRemove', isZh) }}
+        </button>
+      </div>
+      <button
+        v-if="writeBackOn"
+        type="button"
+        class="ms-cc__retry"
+        data-field="callConnectionWriteBackAdd"
+        :disabled="writeBackDisabled || writeBack.length >= ROW_INPUT_MAX_COLUMNS || resultColumns.length === 0"
+        @click="addWriteBack"
+      >
+        {{ automationLabel('callConnection.writeBackAdd', isZh) }}
       </button>
     </section>
   </div>
