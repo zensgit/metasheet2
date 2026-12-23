@@ -75,6 +75,23 @@ describe('plugin company timezone read', () => {
   })
 })
 
+describe('core company timezone read for all organizations', () => {
+  it('keeps every organization with its own zone and leaves out the ones that have none', async () => {
+    const query = vi.fn(async (_sql: string) => ({ rows: [
+      { org_id: 'ny', timezone: ' America/New_York ' }, { org_id: 'sh', timezone: 'Asia/Shanghai' },
+      { org_id: 'utc', timezone: 'UTC' }, { org_id: 'etc', timezone: 'Etc/GMT+5' }, { org_id: 'bad', timezone: 'Not/AZone' },
+    ] }))
+    expect([...await core.loadCompanyTimezones(query)]).toEqual([['ny', 'America/New_York'], ['sh', 'Asia/Shanghai']])
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(query.mock.calls[0][0]).toContain('is_default = true')
+  })
+
+  it('gives an empty map, and does not throw, when the read fails', async () => {
+    expect((await core.loadCompanyTimezones(async () => { throw new Error('READ_FAILED') })).size).toBe(0)
+    expect((await core.loadCompanyTimezones(() => { throw new Error('POOL_CLOSED') })).size).toBe(0)
+  })
+})
+
 describe('core company timezone read for an approval card', () => {
   it('returns the zone of the approval organization, and null when it is not set', async () => {
     for (const [rows, expected] of [

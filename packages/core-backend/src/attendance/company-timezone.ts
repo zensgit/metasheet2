@@ -30,6 +30,28 @@ export function resolveCompanyTimezone(storedTimezone: unknown): string | null {
 
 type Query = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
 
+/**
+ * The company timezones of all organizations that have one, by organization id. An organization that is not
+ * in the map has none set; the caller then uses the business timezone. Never throws: a failed read gives an
+ * empty map, so the business timezone applies to every organization.
+ */
+export async function loadCompanyTimezones(query: Query): Promise<Map<string, string>> {
+  const zones = new Map<string, string>()
+  try {
+    // At most one default rule per organization (unique index `idx_attendance_rules_default`).
+    const { rows } = await query('SELECT org_id, timezone FROM attendance_rules WHERE is_default = true')
+    for (const row of rows as Array<{ org_id: string; timezone: unknown }>) {
+      const timeZone = resolveCompanyTimezone(row.timezone)
+      if (timeZone) zones.set(row.org_id, timeZone)
+    }
+  } catch (error) {
+    // Values-free: the error class only.
+    logger.warn(`Company timezones unavailable (${error instanceof Error ? error.name : 'unknown'}); using the business timezone for every organization`)
+    zones.clear()
+  }
+  return zones
+}
+
 /** How long a card update may wait for the zone. After it, the card shows the business timezone. */
 export const APPROVAL_COMPANY_TIMEZONE_TIMEOUT_MS = 300
 

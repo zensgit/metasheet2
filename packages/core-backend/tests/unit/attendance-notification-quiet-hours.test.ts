@@ -1,11 +1,17 @@
 /**
  * R8 — attendance DingTalk (and other outbox channel) notification quiet hours.
  * Pure unit: the worker already injects `query` and `now()` (no real DB / no real clock needed).
- * v1 = deployment-wide env config (ATTENDANCE_NOTIFICATION_QUIET_HOURS / _TZ); the gate sits BEFORE
- * claimDueDeliveries() in runBatch() so an in-window tick issues ZERO SQL and leaves due rows untouched
- * (no lease taken, no attempt_count burned) — see AttendanceNotificationDeliveryWorker.ts runBatch.
+ * Env config (ATTENDANCE_NOTIFICATION_QUIET_HOURS / _TZ). With _TZ there is one window for the deployment;
+ * its gate sits BEFORE claimDueDeliveries() in runBatch() so an in-window tick issues ZERO SQL and leaves
+ * due rows untouched (no lease taken, no attempt_count burned) — see AttendanceNotificationDeliveryWorker.ts
+ * runBatch. Without _TZ the window lies in each organization's own company timezone and the claim statement
+ * leaves out the organizations that are inside it; the effect on rows is covered on PostgreSQL in
+ * tests/integration/attendance-notification-defer.db.test.ts.
  */
+import { createHash } from 'crypto'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import * as pg from '../../src/db/pg'
+import { resolveAttendanceNotificationDeliveryJob } from '../../src/services/AttendanceScheduler'
 import {
   AttendanceNotificationDeliveryWorker,
   resolveAttendanceNotificationQuietHours,
@@ -209,13 +215,14 @@ describe('resolveAttendanceNotificationQuietHours env parsing', () => {
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
-  it('valid window, TZ unset → defaults to Asia/Shanghai', () => {
-    const env = { ATTENDANCE_NOTIFICATION_QUIET_HOURS: '22:00-08:00' } as NodeJS.ProcessEnv
-    expect(resolveAttendanceNotificationQuietHours(env, { warn: vi.fn() })).toEqual({
-      start: '22:00',
-      end: '08:00',
-      timeZone: 'Asia/Shanghai',
-    })
+  it.each([undefined, '', '   '])('valid window, TZ %j → no zone named: each organization uses its own', (timeZone) => {
+    const warn = vi.fn()
+    const env = {
+      ATTENDANCE_NOTIFICATION_QUIET_HOURS: '22:00-08:00',
+      ATTENDANCE_NOTIFICATION_QUIET_HOURS_TZ: timeZone,
+    } as NodeJS.ProcessEnv
+    expect(resolveAttendanceNotificationQuietHours(env, { warn })).toEqual({ start: '22:00', end: '08:00', timeZone: null })
+    expect(warn).not.toHaveBeenCalled()
   })
 
   it('valid window + explicit TZ → both honored', () => {
@@ -359,6 +366,135 @@ describe('AttendanceNotificationDeliveryWorker: quiet-hours env resolution at co
 
     expect(result).toEqual({ claimed: 0, sent: 0, retrying: 0, failed: 0, skipped: 0 })
     expect(query).not.toHaveBeenCalled()
+  })
+})
+
+describe('AttendanceNotificationDeliveryWorker: hours without a zone follow each company timezone', () => {
+  // SHA-256 of the complete claim statement at 2a6842a7a, the commit before this mode existed.
+  const BASE_CLAIM_SHA256 = '0c780071a124ed9a39311d915e046e9d8d821d0c81434e70f6d388cba6512824'
+  const ORG_CONDITION = '(org_id = ANY($5::text[])) = $6::boolean AND ('
+
+  beforeEach(() => {
+    vi.stubEnv('ATTENDANCE_NOTIFICATION_QUIET_HOURS', '22:00-08:00')
+    vi.stubEnv('ATTENDANCE_NOTIFICATION_QUIET_HOURS_TZ', '')
+    vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'Europe/Athens')
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  const RULES = [
+    { org_id: 'ny', timezone: 'America/New_York' },
+    { org_id: 'sh', timezone: 'Asia/Shanghai' },
+    { org_id: 'placeholder', timezone: 'UTC' },
+    { org_id: 'invalid', timezone: 'Not/AZone' },
+  ]
+
+  /** Quiet hours come from the environment only, as in production. */
+  function setup(at: string, readRules: () => unknown[] = () => RULES) {
+    const calls: Array<{ sql: string; binds: unknown[] }> = []
+    const query = (async (sql: string, binds: unknown[] = []) => {
+      calls.push({ sql, binds })
+      const rows = /FROM attendance_rules/.test(sql) ? readRules() : []
+      return { rows, rowCount: rows.length }
+    }) as unknown as AttendanceNotificationDeliveryQuery
+    const clock = { now: new Date(at) }
+    const info = vi.fn()
+    const warn = vi.fn()
+    const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
+      query,
+      workerId: 'worker',
+      now: () => clock.now,
+      logger: { info, warn } as unknown as Logger,
+    })
+    return { calls, clock, info, warn, worker }
+  }
+
+  // The business timezone is Athens (UTC+2 in January). 22:00-08:00 is 03:00-13:00Z in New York,
+  // 14:00-00:00Z in Shanghai and 20:00-06:00Z in Athens.
+  it.each([
+    ['New York only', '2026-01-15T07:00:00Z', ['ny'], false],
+    ['Shanghai only', '2026-01-15T16:00:00Z', ['sh'], false],
+    ['the business timezone only', '2026-01-15T01:00:00Z', ['ny', 'sh'], true],
+    ['the business timezone and New York', '2026-01-15T04:00:00Z', ['sh'], true],
+    ['nobody', '2026-01-15T13:30:00Z', [], false],
+  ])('quiet for %s: one zone read, then one claim that names the exceptions', async (_name, at, exceptions, businessQuiet) => {
+    const { calls, worker } = setup(at)
+    expect(await worker.runBatch()).toEqual(ZERO_RESULT)
+    expect(calls).toHaveLength(2)
+    expect(calls[0].sql).toMatch(/FROM attendance_rules WHERE is_default = true$/)
+    expect(calls[1].binds).toEqual([new Date(at).toISOString(), 50, 60_000, 'worker', exceptions, businessQuiet])
+  })
+
+  it('adds the organization condition to the base claim statement and changes nothing else', async () => {
+    const { calls, worker } = setup('2026-01-15T07:00:00Z')
+    await worker.runBatch()
+    const sql = calls[1].sql
+    expect(sql.split(ORG_CONDITION)).toHaveLength(2)
+    // The condition also covers the second branch: a lease that expired in the window is not taken over.
+    expect(sql).toMatch(/AND claim_expires_at <= \$1::timestamptz\s+\)\)\s+ORDER BY/)
+    const base = sql.replace(ORG_CONDITION, '').replace(/\)\)(\s+ORDER BY)/, ')$1')
+    expect(createHash('sha256').update(base).digest('hex')).toBe(BASE_CLAIM_SHA256)
+  })
+
+  it.each([
+    ['no quiet hours', { ATTENDANCE_NOTIFICATION_QUIET_HOURS: '' }],
+    ['quiet hours with a zone, outside the window', { ATTENDANCE_NOTIFICATION_QUIET_HOURS_TZ: 'America/New_York' }],
+  ])('%s: exactly the base claim statement with its four values, and no zone read', async (_name, env) => {
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value)
+    const at = '2026-01-15T16:00:00.000Z' // 11:00 in New York, midnight in Shanghai
+    const { calls, worker } = setup(at)
+    await worker.runBatch()
+    expect(calls.map(({ sql, binds }) => [createHash('sha256').update(sql).digest('hex'), binds])).toEqual([
+      [BASE_CLAIM_SHA256, [at, 50, 60_000, 'worker']],
+    ])
+  })
+
+  it.each([
+    ['2026-01-15T07:00:00Z', false],
+    ['2026-01-15T01:00:00Z', true],
+  ])('a failed zone read at %s: the claim still runs, every organization in the business timezone', async (at, businessQuiet) => {
+    const { calls, worker } = setup(at, () => { throw new Error('READ_FAILED') })
+    expect(await worker.runBatch()).toEqual(ZERO_RESULT)
+    expect(calls).toHaveLength(2)
+    expect(calls[1].binds.slice(4)).toEqual([[], businessQuiet])
+  })
+
+  it('the scheduler job reads the zones through the pool and gives them to the claim', async () => {
+    vi.stubEnv('ATTENDANCE_NOTIFICATION_DELIVERY_WORKER_ENABLED', 'true')
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-15T07:00:00Z') })
+    const query = vi.spyOn(pg, 'query').mockImplementation(async (sql) => (
+      { command: 'SELECT', rows: /FROM attendance_rules/.test(sql) ? RULES : [], rowCount: 0, oid: 0, fields: [] } as never
+    ))
+    try {
+      await resolveAttendanceNotificationDeliveryJob(false)!.run()
+      expect(query).toHaveBeenCalledTimes(2)
+      expect(query.mock.calls[1][0]).toContain(ORG_CONDITION)
+      expect(query.mock.calls[1][1]?.slice(4)).toEqual([['ny'], false])
+    } finally {
+      query.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('names the timezones that wait, once per change', async () => {
+    const { clock, info, worker } = setup('2026-01-15T07:00:00Z')
+    const tick = async (at: string) => { clock.now = new Date(at); await worker.runBatch() }
+    await tick('2026-01-15T07:00:00Z')
+    await tick('2026-01-15T07:30:00Z')
+    expect(info.mock.calls).toEqual([[expect.stringContaining('22:00-08:00 (America/New_York)')]])
+    await tick('2026-01-15T13:30:00Z') // nobody waits
+    expect(info).toHaveBeenCalledTimes(1)
+    await tick('2026-01-16T04:00:00Z')
+    expect(info).toHaveBeenCalledTimes(2)
+    expect(info).toHaveBeenLastCalledWith(expect.stringContaining('(America/New_York, Europe/Athens)'))
+    await tick('2026-01-16T07:00:00Z')
+    expect(info).toHaveBeenLastCalledWith(expect.stringContaining('(America/New_York)'))
+    await tick('2026-01-16T13:30:00Z')
+    await tick('2026-01-17T07:00:00Z') // the same timezone again, after a pause
+    expect(info).toHaveBeenCalledTimes(4)
   })
 })
 

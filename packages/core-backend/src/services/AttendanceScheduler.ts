@@ -396,8 +396,8 @@ export function resolveCompTimeExpiryReminderJob(enforceSessionOrg: boolean): At
  * Real DingTalk channel registration is C5-3.
  *
  * R8: ATTENDANCE_NOTIFICATION_QUIET_HOURS ("HH:MM-HH:MM", unset/malformed = off) + the optional
- * ATTENDANCE_NOTIFICATION_QUIET_HOURS_TZ (default Asia/Shanghai) gate dispatch — deployment-wide v1,
- * consistent with every other knob resolved here.
+ * ATTENDANCE_NOTIFICATION_QUIET_HOURS_TZ gate dispatch. With the zone: one window for the deployment.
+ * Without it: the same hours on each organization's own clock (company timezone, else business timezone).
  */
 export function resolveAttendanceNotificationDeliveryJob(enforceSessionOrg: boolean): AttendanceSchedulerJob | null {
   if (process.env.ATTENDANCE_NOTIFICATION_DELIVERY_WORKER_ENABLED !== 'true') return null
