@@ -4350,13 +4350,41 @@ function attendanceMirrorEdgesByField(fields: ReadonlyArray<AttendanceMirrorSour
   return out
 }
 
+/** AOI-17 — pure. Dependency rows, by the field they belong to. */
+function attendanceMirrorDependencyRowsByField(dependencyRows: readonly unknown[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>()
+  for (const raw of dependencyRows as Array<{ field_id?: unknown; depends_on_field_id?: unknown } | null | undefined>) {
+    const fieldId = typeof raw?.field_id === 'string' ? raw.field_id : ''
+    const dep = typeof raw?.depends_on_field_id === 'string' ? raw.depends_on_field_id : ''
+    if (!fieldId || !dep) continue
+    const deps = out.get(fieldId) ?? new Set<string>()
+    deps.add(dep)
+    out.set(fieldId, deps)
+  }
+  return out
+}
+
+/**
+ * AOI-17 — pure. What a formula reads on its own sheet: its dependency rows ∪ the references of its expression, the edges
+ * `classifyFormulaTaint` walks. A formula whose expression was emptied keeps its rows and its stored values, so the rows
+ * count without an expression too. Nothing for a field of another type (one retyped away from formula keeps its rows
+ * until rewritten). The one definition of these edges: `attendanceMirrorSheetSources` and `attendanceMirrorDemandClosure`
+ * both use it, so a formula reads the same fields whether a walk starts from its sheet or reaches it from another.
+ */
+function attendanceMirrorFormulaReads(field: AttendanceMirrorSourceField, rowsByField: ReadonlyMap<string, ReadonlySet<string>>): Set<string> {
+  if (field.type !== 'formula') return new Set()
+  const reads = new Set<string>(rowsByField.get(field.id) ?? [])
+  const expression = formulaExpressionOf(field)
+  if (expression) for (const ref of multitableFormulaEngine.extractFieldReferences(expression)) reads.add(ref)
+  return reads
+}
+
 /**
  * AOI-17 — pure. The sources of each field of the sheet `sheetId` (its `fields`): the mirrors (`verdictSheetIds`) its
  * values come from. A field that reads another sheet adds that sheet when it is a mirror, an unloaded source when it
  * is in `unloadedSheetIds`, and the sources of the fields it reads there (`foreignSources`). A field that reads its own
- * sheet, and a formula (its dependency rows ∪ the references of its expression, the edges `classifyFormulaTaint`
- * walks), add the sources of the fields they read on the sheet, directly or through others; a field it reads on its own
- * sheet that is not among `fields` adds `foreignSources` of it (an undelete's gone fields). Fields with none are absent.
+ * sheet, and a formula (`attendanceMirrorFormulaReads`), add the sources of the fields they read on the sheet,
+ * directly or through others; a field it reads on its own sheet that is not among `fields` adds `foreignSources` of it (an undelete's gone fields). Fields with none are absent.
  */
 function attendanceMirrorSheetSources(
   sheetId: string,
@@ -4372,19 +4400,8 @@ function attendanceMirrorSheetSources(
     deps.add(dep)
     dependsOn.set(fieldId, deps)
   }
-  // Dependency rows count for formula fields only (a field retyped away from formula keeps its rows until rewritten).
-  const formulaFieldIds = new Set(fields.filter((field) => field.type === 'formula').map((field) => field.id))
-  for (const raw of dependencyRows as Array<{ field_id?: unknown; depends_on_field_id?: unknown } | null | undefined>) {
-    const fieldId = typeof raw?.field_id === 'string' ? raw.field_id : ''
-    const dep = typeof raw?.depends_on_field_id === 'string' ? raw.depends_on_field_id : ''
-    if (fieldId && dep && formulaFieldIds.has(fieldId)) addDependency(fieldId, dep)
-  }
-  for (const field of fields) {
-    if (field.type !== 'formula') continue
-    const expression = formulaExpressionOf(field)
-    if (!expression) continue
-    for (const ref of multitableFormulaEngine.extractFieldReferences(expression)) addDependency(field.id, ref)
-  }
+  const rowsByField = attendanceMirrorDependencyRowsByField(dependencyRows)
+  for (const field of fields) for (const read of attendanceMirrorFormulaReads(field, rowsByField)) addDependency(field.id, read)
   const seeds = new Map<string, Set<string>>()
   const fieldIds = new Set(fields.map((field) => field.id))
   for (const [fieldId, edge] of attendanceMirrorEdgesByField(fields)) {
@@ -4446,7 +4463,7 @@ type AttendanceMirrorSourceGraph = {
   verdicts: ReadonlyMap<string, AttendanceMirrorVerdict>
   fieldsBySheet: Map<string, ReadonlyArray<AttendanceMirrorSourceField>>
   unloadedSheetIds: ReadonlySet<string>
-  /** Dependency rows read so far, by sheet (filled by `solveAttendanceMirrorSources`). */
+  /** Dependency rows read so far, by sheet (by the walk, then by `solveAttendanceMirrorSources`). */
   dependencyRows: Map<string, readonly unknown[]>
 }
 
@@ -4464,16 +4481,19 @@ function addAttendanceMirrorDemand(demand: Map<string, Set<string>>, sheetId: st
 }
 
 /**
- * AOI-17 — pure. The fields of a sheet (its `fields`) a walk judges when it is asked about `asked`: those fields and
- * the references of the formulas among them, transitively. Every field when `asked` is `'all'`. (What a lookup, rollup
+ * AOI-17 — pure. The fields of a sheet (its `fields` and `dependencyRows`) a walk judges when it is asked about `asked`:
+ * those fields and what the formulas among them read there (`attendanceMirrorFormulaReads`), transitively. Every field
+ * when `asked` is `'all'`. (What a lookup, rollup
  * or relation-aggregation formula reads on its own sheet is asked of that sheet by the walk, like any other read.)
  */
 function attendanceMirrorDemandClosure(
   fields: ReadonlyArray<AttendanceMirrorSourceField>,
   asked: ReadonlySet<string> | 'all',
+  dependencyRows: readonly unknown[],
 ): ReadonlyArray<AttendanceMirrorSourceField> {
   if (asked === 'all') return fields
   const byId = new Map(fields.map((field) => [field.id, field] as const))
+  const rowsByField = attendanceMirrorDependencyRowsByField(dependencyRows)
   const judged = new Set<string>()
   const stack = [...asked]
   while (stack.length > 0) {
@@ -4481,10 +4501,7 @@ function attendanceMirrorDemandClosure(
     const field = byId.get(fieldId)
     if (!field || judged.has(fieldId)) continue
     judged.add(fieldId)
-    if (field.type === 'formula') {
-      const expression = formulaExpressionOf(field)
-      if (expression) stack.push(...multitableFormulaEngine.extractFieldReferences(expression))
-    }
+    stack.push(...attendanceMirrorFormulaReads(field, rowsByField))
   }
   return fields.filter((field) => judged.has(field.id))
 }
@@ -4499,8 +4516,8 @@ function attendanceMirrorDemandClosure(
  * field lists the caller already holds; `alsoRead` are sheets the caller's fields read besides those (loaded like roots
  * and asked about in the registry statement). Switch off: no statement, null. Under enforcement: the field list of
  * each sheet reached that `loadedFields` does not hold, breadth first, at most ATTENDANCE_MIRROR_WALK_SHEET_CAP of them
- * besides `roots` and `alsoRead`, then the fence's one registry statement over the sheets read (none when no
- * derived-shape id).
+ * besides `roots` and `alsoRead`, the dependency rows of each sheet asked about by field where a formula is judged, then
+ * the fence's one registry statement over the sheets read (none when no derived-shape id).
  */
 async function loadAttendanceMirrorSourceGraph(
   query: AttendanceMirrorSourceQueryFn,
@@ -4517,6 +4534,7 @@ async function loadAttendanceMirrorSourceGraph(
   // Per sheet: the fields asked about ('all' for a root without a demand), and the fields whose reads were followed.
   const asked = new Map<string, Set<string> | 'all'>()
   const followed = new Map<string, Set<string>>()
+  const dependencyRows = new Map<string, readonly unknown[]>()
   const queue: string[] = []
   const ask = (sheetId: string, fieldIds: Iterable<string> | 'all') => {
     const prior = asked.get(sheetId)
@@ -4556,7 +4574,14 @@ async function loadAttendanceMirrorSourceGraph(
     const edges = attendanceMirrorEdgesByField(fields)
     const done = followed.get(sheetId) ?? new Set<string>()
     followed.set(sheetId, done)
-    for (const field of attendanceMirrorDemandClosure(fields, asked.get(sheetId) ?? new Set())) {
+    const askedHere = asked.get(sheetId) ?? new Set<string>()
+    let judged = attendanceMirrorDemandClosure(fields, askedHere, dependencyRows.get(sheetId) ?? [])
+    if (askedHere !== 'all' && !dependencyRows.has(sheetId) && judged.some((field) => field.type === 'formula')) {
+      const rows = (await query(ATTENDANCE_MIRROR_DEPENDENCY_SQL, [sheetId])).rows
+      dependencyRows.set(sheetId, rows)
+      judged = attendanceMirrorDemandClosure(fields, askedHere, rows)
+    }
+    for (const field of judged) {
       const edge = edges.get(field.id)
       if (!edge || done.has(field.id)) continue
       done.add(field.id)
@@ -4565,7 +4590,7 @@ async function loadAttendanceMirrorSourceGraph(
     }
   }
   const verdicts = await loadAttendanceMirrorVerdicts(query, [...new Set(readSheetIds)])
-  return { verdicts, fieldsBySheet, unloadedSheetIds, dependencyRows: new Map() }
+  return { verdicts, fieldsBySheet, unloadedSheetIds, dependencyRows }
 }
 
 /**
@@ -4874,12 +4899,12 @@ async function resolveAttendanceMirrorGoneReads(
 ): Promise<Map<string, Map<string, ReadonlySet<string>>>> {
   const out = new Map<string, Map<string, ReadonlySet<string>>>()
   const asked = new Map<string, Set<string>>()
-  // A sheet's field list and the fields judged on it.
-  const queue: Array<readonly [ReadonlyArray<AttendanceMirrorSourceField>, ReadonlySet<string> | 'all']> = states.map((fields) => [fields, 'all'] as const)
+  // A sheet's field list, the fields judged on it, and its dependency rows as the walk read them.
+  const queue: Array<readonly [ReadonlyArray<AttendanceMirrorSourceField>, ReadonlySet<string> | 'all', readonly unknown[]]> = states.map((fields) => [fields, 'all', []] as const)
   for (let next = queue.shift(); next; next = queue.shift()) {
-    const [fields, judged] = next
+    const [fields, judged, rows] = next
     const edges = attendanceMirrorEdgesByField(fields)
-    for (const judgedField of attendanceMirrorDemandClosure(fields, judged)) {
+    for (const judgedField of attendanceMirrorDemandClosure(fields, judged, rows)) {
       const edge = edges.get(judgedField.id)
       const target = edge ? graph.fieldsBySheet.get(edge.foreignSheetId) : undefined
       if (!edge || edge.foreignSheetId === sheetId || !target) continue
@@ -4894,7 +4919,7 @@ async function resolveAttendanceMirrorGoneReads(
         bySheet.set(fieldId, await resolveAttendanceMirrorGoneFieldSources(query, edge.foreignSheetId, target, fieldId, limits))
         out.set(edge.foreignSheetId, bySheet)
       }
-      queue.push([target, new Set(fresh)] as const)
+      queue.push([target, new Set(fresh), graph.dependencyRows.get(edge.foreignSheetId) ?? []] as const)
     }
   }
   return out
@@ -4904,9 +4929,10 @@ async function resolveAttendanceMirrorGoneReads(
  * AOI-17 — what the field `fieldId` of `sheetId`, gone now (`current` are the sheet's fields), read when it was deleted:
  * the sheet as it was right after the field's latest delete revision (`attendanceMirrorFieldsAtRevision`) with the
  * field's definition put back, walked from that sheet with only that field judged, the fields it read that are gone
- * since counted the same way. An unloaded source (never readable) when the sheet's history has no delete revision of
- * the field, when the check has resolved ATTENDANCE_MIRROR_WALK_SHEET_CAP gone fields already, and for a field met again
- * while it is being resolved. So a gone field whose delete is not in its sheet's config history counts as unreadable,
+ * since counted the same way. The field's own unloaded source (never readable, and no field still there has it) when the
+ * sheet's history has no delete revision of the field, when the check has resolved ATTENDANCE_MIRROR_WALK_SHEET_CAP gone
+ * fields already, for a field met again while it is being resolved, and in place of every unloaded source that walk gives
+ * it: what lies past the cap may have changed since, so a field that names the same read now does not stand for it. So a gone field whose delete is not in its sheet's config history counts as unreadable,
  * and an undelete that reads it is refused on any sheet. Statements: the sheet's field revisions, then that walk's
  * (and those of the gone fields it reads).
  */
@@ -4920,7 +4946,8 @@ async function resolveAttendanceMirrorGoneFieldSources(
   const key = `${sheetId}\u0000${fieldId}`
   const known = limits.memo.get(key)
   if (known) return known
-  const unloaded: ReadonlySet<string> = new Set([attendanceMirrorUnloadedSource(sheetId, fieldId)])
+  const ownUnloadedSource = attendanceMirrorUnloadedSource(sheetId, fieldId)
+  const unloaded: ReadonlySet<string> = new Set([ownUnloadedSource])
   limits.memo.set(key, unloaded)
   if (limits.budget <= 0) return unloaded
   limits.budget -= 1
@@ -4934,7 +4961,10 @@ async function resolveAttendanceMirrorGoneFieldSources(
   const graph = await loadAttendanceMirrorSourceGraph(query, [sheetId], new Map([[sheetId, fields]]), [], new Map([[sheetId, new Set([fieldId])]]))
   if (!graph) return unloaded
   const gone = await resolveAttendanceMirrorGoneReads(query, graph, sheetId, [fields], limits)
-  const read: ReadonlySet<string> = (await solveAttendanceMirrorSources(query, graph, undefined, gone)).get(sheetId)?.get(fieldId) ?? new Set<string>()
+  const read = new Set<string>()
+  for (const source of (await solveAttendanceMirrorSources(query, graph, undefined, gone)).get(sheetId)?.get(fieldId) ?? []) {
+    read.add(source.startsWith(ATTENDANCE_MIRROR_WALK_UNLOADED) ? ownUnloadedSource : source)
+  }
   limits.memo.set(key, read)
   return read
 }
