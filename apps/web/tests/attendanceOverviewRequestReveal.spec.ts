@@ -236,6 +236,36 @@ describe('overtime-card duration on a day the clocks change', () => {
     zone.value = 'America/New_York'
     expect(form.minutes).toBe('240')
   })
+
+  it('leaves minutes that something else wrote alone, until start or end is edited in the card again', () => {
+    const { form, zone } = mountCard('Asia/Shanghai')
+    type('start', '2027-03-13T18:00')
+    type('end', '2027-03-13T21:00')
+    expect(form.minutes).toBe('180')
+    form.minutes = '150'
+    zone.value = null
+    expect(form.minutes).toBe('150')
+    zone.value = 'Asia/Shanghai'
+    expect(form.minutes).toBe('150')
+    form.requestedOutAt = '2027-03-13T22:00'
+    expect(form.minutes).toBe('150')
+    zone.value = null
+    type('end', '2027-03-13T21:30')
+    zone.value = 'Asia/Shanghai'
+    expect(form.minutes).toBe('210')
+  })
+
+  it('replaces other minutes on an edit in the card, also when the rounded span stays the same', () => {
+    const { form } = mountCard('Asia/Shanghai')
+    form.requestedInAt = '2027-03-13T18:00'
+    form.requestedOutAt = '2027-03-13T21:00'
+    form.minutes = '45'
+    type('end', '2027-03-13T21:10')
+    expect(form.minutes).toBe('180')
+    form.minutes = '45'
+    type('start', '2027-03-13T18:10')
+    expect(form.minutes).toBe('180')
+  })
 })
 
 describe('shift-swap card binds the existing assignment fields only', () => {

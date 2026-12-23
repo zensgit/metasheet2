@@ -13,7 +13,8 @@
 
   With `resolveTimes` the duration is the real time between the two confirmed
   instants, so it stays right on a day the clocks change. The server keeps the
-  minutes it receives.
+  minutes it receives. It follows the zone and the choice for a repeated time
+  only while the minutes are still the ones this card wrote.
 -->
 <template>
   <section
@@ -182,7 +183,6 @@ const emit = defineEmits<{
 }>()
 
 const durationUnit = ref<LeaveDurationDisplayUnit>('hours')
-const manualRange = ref(false)
 
 const parsedMinutes = computed(() => {
   const text = String(props.requestForm.minutes ?? '').trim()
@@ -211,11 +211,15 @@ const rangeMinutes = computed(() => (
     : minutesFromDateTimeRange(props.requestForm.requestedInAt, props.requestForm.requestedOutAt)
 ))
 
+// What this card wrote last. Minutes from elsewhere (typed in the general form, quick fill) stay.
+let written: string | null = null
+
 function syncMinutesFromRange(): void {
-  props.requestForm.minutes = rangeMinutes.value === null ? '' : String(rangeMinutes.value)
+  written = rangeMinutes.value === null ? '' : String(rangeMinutes.value)
+  props.requestForm.minutes = written
 }
 watch(rangeMinutes, () => {
-  if (props.resolveTimes && manualRange.value) syncMinutesFromRange()
+  if (props.resolveTimes && props.requestForm.minutes === written) syncMinutesFromRange()
 }, { flush: 'sync' })
 
 function onRuleChange(event: Event): void {
@@ -225,7 +229,6 @@ function onRuleChange(event: Event): void {
 function onStartInput(event: Event): void {
   const value = (event.target as HTMLInputElement).value
   props.requestForm.requestedInAt = value
-  manualRange.value = true
   const workDate = workDateFromDateTimeLocal(value)
   if (workDate) props.requestForm.workDate = workDate
   syncMinutesFromRange()
@@ -233,7 +236,6 @@ function onStartInput(event: Event): void {
 
 function onEndInput(event: Event): void {
   props.requestForm.requestedOutAt = (event.target as HTMLInputElement).value
-  manualRange.value = true
   syncMinutesFromRange()
 }
 
