@@ -46,8 +46,13 @@
           :system="system"
           :operations="operationsBySystemId[system.id] || []"
           :testing="testingId === system.id"
+          :acting="actingId === system.id"
           :test-message="testMessages[system.id] || ''"
+          :action-message="actionMessages[system.id] || ''"
           @test="testConnection(system.id)"
+          @disable="setSystemStatus(system, 'inactive')"
+          @enable="setSystemStatus(system, 'active')"
+          @delete="deleteSystem(system)"
         />
       </div>
 
@@ -71,9 +76,11 @@ import IntegrationConnectorCard from '../components/integration/IntegrationConne
 import IntegrationConnectorWizard from '../components/integration/IntegrationConnectorWizard.vue'
 import { useLocale } from '../composables/useLocale'
 import {
+  deleteWorkbenchExternalSystem,
   fetchIntegrationHubOverview,
   getDefaultIntegrationScope,
   testExternalSystemConnection,
+  upsertWorkbenchExternalSystem,
   type IntegrationHubSystem,
   type IntegrationScope,
 } from '../services/integration/workbench'
@@ -102,7 +109,9 @@ const loadError = ref('')
 const wizardOpen = ref(false)
 const wizardKind = ref<ConnectorWizardKind | null>(null)
 const testingId = ref<string | null>(null)
+const actingId = ref<string | null>(null)
 const testMessages = ref<Record<string, string>>({})
+const actionMessages = ref<Record<string, string>>({})
 
 let requestId = 0
 
@@ -172,6 +181,74 @@ async function refresh(): Promise<void> {
     approvedConfigs.value = []
   } finally {
     if (ticket === requestId) loading.value = false
+  }
+}
+
+function connectorRole(system: IntegrationHubSystem): 'source' | 'target' | 'bidirectional' {
+  if (system.role === 'source' || system.role === 'target' || system.role === 'bidirectional') {
+    return system.role
+  }
+  return 'source'
+}
+
+function connectorName(system: IntegrationHubSystem): string {
+  const name = typeof system.name === 'string' ? system.name.trim() : ''
+  return name || system.id
+}
+
+function isInUseDeleteError(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && 'status' in error && (error as { status?: number }).status === 409)
+}
+
+async function setSystemStatus(system: IntegrationHubSystem, status: 'active' | 'inactive'): Promise<void> {
+  actingId.value = system.id
+  actionMessages.value = { ...actionMessages.value, [system.id]: '' }
+  try {
+    await upsertWorkbenchExternalSystem({
+      ...scope.value,
+      id: system.id,
+      name: connectorName(system),
+      kind: system.kind,
+      role: connectorRole(system),
+      status,
+    })
+    await refresh()
+  } catch {
+    actionMessages.value = {
+      ...actionMessages.value,
+      [system.id]: status === 'inactive'
+        ? bi('停用失败。', 'Could not disable this connection.')
+        : bi('启用失败。', 'Could not enable this connection.'),
+    }
+  } finally {
+    actingId.value = null
+  }
+}
+
+function confirmDelete(system: IntegrationHubSystem): boolean {
+  if (typeof window === 'undefined' || typeof window.confirm !== 'function') return true
+  return window.confirm(bi(
+    `删除连接「${connectorName(system)}」？仍被使用时请先在实施设置里解除引用。`,
+    `Delete connection "${connectorName(system)}"? If it is still in use, remove those references in implementer settings first.`,
+  ))
+}
+
+async function deleteSystem(system: IntegrationHubSystem): Promise<void> {
+  if (!confirmDelete(system)) return
+  actingId.value = system.id
+  actionMessages.value = { ...actionMessages.value, [system.id]: '' }
+  try {
+    await deleteWorkbenchExternalSystem(system.id, scope.value)
+    await refresh()
+  } catch (error) {
+    actionMessages.value = {
+      ...actionMessages.value,
+      [system.id]: isInUseDeleteError(error)
+        ? bi('这个连接仍被使用，请先在实施设置里解除引用。', 'This connection is still in use. Remove those references in implementer settings first.')
+        : bi('删除失败。', 'Could not delete this connection.'),
+    }
+  } finally {
+    actingId.value = null
   }
 }
 
