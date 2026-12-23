@@ -344,7 +344,7 @@
           <MetaBatchPush
             :link-revision="workflowLinkRevision"
             :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
-            :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :selected-ids="handoffSelection" :client="workbench.client"
+            :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :sheet-fields="grid.fields.value" :selected-ids="handoffSelection" :client="workbench.client"
           >
             <MetaLinkedWorkflowStart :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" />
           </MetaBatchPush>

@@ -55,7 +55,7 @@
               <span v-if="group.instanceId">{{ tr('已下推', 'Sent') }} · {{ statusLabel(group.status) }} <a :href="`/approvals/${encodeURIComponent(group.instanceId)}`" target="_blank" rel="noopener">{{ tr('查看流程', 'View workflow') }}</a></span>
               <p v-else-if="failures[group.id] || group.errorCode" role="alert">{{ failures[group.id] || tr('本组尚未下推成功，可以重试。', 'This group has not been sent. Retry it.') }}</p>
               <p v-if="!group.instanceId && group.records.some(record => record.changed)" class="batch-push-warning">{{ tr('部分记录已变化。重新读取本组后，请核对明细再下推。', 'Some records changed. Reload this group and check its details before sending.') }}</p>
-              <MetaBatchPushRecords :fields="plan.fields" :records="group.records" :format-value="valueText" :fill="maximized" />
+              <MetaBatchPushRecords :fields="planFields" :records="group.records" :format-value="valueText" :fill="maximized" />
               <MtButton v-if="!group.instanceId && (group.errorCode || group.records.some(record => record.changed))" :disabled="busy" @click="refreshGroup(group.id)">{{ tr('重新读取本组并预览', 'Reload and preview this group') }}</MtButton>
             </article>
           </template>
@@ -93,9 +93,9 @@ import MetaBatchPushRecords from './MetaBatchPushRecords.vue'
 import MetaRecordApprovalSubmitDialog from './MetaRecordApprovalSubmitDialog.vue'
 import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
-import { formatDateTimeInZone, getBusinessTimezone } from '../utils/business-timezone'
+import { dateTimeValueToUtcMs, formatDateTimeInZone, resolveDateTimeTimezone } from '../utils/business-timezone'
 
-const props = defineProps<{ sheetId: string; fields: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number }>()
+const props = defineProps<{ sheetId: string; fields: MetaField[]; sheetFields?: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number }>()
 const { isZh } = useLocale()
 const tr = (zh: string, en: string) => isZh.value ? zh : en
 const previewRecordLimit = 500
@@ -145,19 +145,30 @@ const newIds = computed(() => chosen.value.filter(group => !group.hasRequest).ma
 const retryIds = computed(() => chosen.value.filter(group => group.hasRequest).map(group => group.id))
 const sentCount = computed(() => plan.value?.groups.filter(group => group.instanceId).length ?? 0)
 const allUnsentSelected = computed(() => !!plan.value?.groups.filter(group => !group.instanceId).length && plan.value.groups.every(group => group.instanceId || selectedGroups.value.includes(group.id)))
-function valueText(value: unknown, type: string) {
+// The server sends a stored field type, which can be an older spelling, and no settings. The open sheet has both.
+const planFields = computed(() => plan.value?.fields.map(field => {
+  const known = (props.sheetFields ?? props.fields).find(item => item.id === field.id)
+  return known ? { ...field, type: known.type, property: known.property } : field
+}) ?? [])
+function valueText(value: unknown, type: string, property?: Record<string, unknown>) {
   if (value == null || value === '' || (Array.isArray(value) && !value.length)) return tr('（空）', '(empty)')
-  if (type === 'dateTime') return formatDateTimeInZone(value, getBusinessTimezone()) ?? String(value)
+  if (type === 'dateTime') return formatDateTimeInZone(value, resolveDateTimeTimezone(property)) ?? String(value)
   if (type === 'person') return formatUserFieldValue(value, getResolvedUserName, isZh.value)
   if (typeof value === 'boolean') return value ? tr('是', 'Yes') : tr('否', 'No')
   if (Array.isArray(value)) return value.filter(item => typeof item === 'string' || typeof item === 'number').join('、') || '—'
   return typeof value === 'object' ? '—' : String(value)
 }
+/** Groups split on the exact time. Seconds that the cells leave out are what tells two such groups apart. */
+function groupValueText(value: unknown, type: string, property?: Record<string, unknown>) {
+  const ms = type === 'dateTime' ? dateTimeValueToUtcMs(value, resolveDateTimeTimezone(property)) : null
+  const text = valueText(value, type, property)
+  return ms !== null && ms % 60_000 !== 0 ? text + new Date(ms).toISOString().slice(16, 23).replace('.000', '') : text
+}
 function groupTitle(group: BatchPushGroup) {
   if (!plan.value?.groupFieldIds.length) return tr('所选记录', 'Selected records')
   return plan.value.groupFieldIds.map((id, index) => {
-    const field = plan.value!.fields.find(field => field.id === id)
-    return `${field?.name ?? ''}：${valueText(group.values[index], field?.type ?? '')}`
+    const field = planFields.value.find(field => field.id === id)
+    return `${field?.name ?? ''}：${groupValueText(group.values[index], field?.type ?? '', field?.property)}`
   }).join(' / ')
 }
 function statusLabel(status: string) {

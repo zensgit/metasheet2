@@ -103,13 +103,15 @@ import {
   reviewSearchTerms,
   visibleReviewFields,
   type BatchPushColumnMode,
+  type BatchPushFormatValue,
+  type BatchPushReviewField,
   type BatchPushReviewRecord,
 } from '../utils/batch-push-review'
 
 const props = defineProps<{
-  fields: Array<{ id: string; name: string; type: string }>
+  fields: BatchPushReviewField[]
   records: Array<{ id: string; data: Record<string, unknown>; changed: boolean }>
-  formatValue: (value: unknown, type: string) => string
+  formatValue: BatchPushFormatValue
   /** Set while the dialog is maximized so the table is no longer capped at 260px. */
   fill?: boolean
 }>()
@@ -188,9 +190,14 @@ const hiddenHit = computed(() => {
     && filteredRecords.value.some(record => !reviewRecordMatches(record, shownFields.value, terms, props.formatValue))
 })
 const hiddenHitText = computed(() => {
-  const finder = fieldQuery.value.trim().length > 0
-  const columns = effectiveMode.value !== 'all'
-  if (finder && columns) {
+  // Name only what has to be reset for every match to show.
+  const enough = (mode: BatchPushColumnMode, query: string) => {
+    const fields = visibleReviewFields(displayFields.value, props.records, mode, query, props.formatValue)
+    const terms = reviewSearchTerms(searchQuery.value)
+    return filteredRecords.value.every(record => reviewRecordMatches(record, fields, terms, props.formatValue))
+  }
+  const finder = enough(effectiveMode.value, '')
+  if (!finder && !enough('all', fieldQuery.value)) {
     return tr(
       '部分记录的匹配内容在已隐藏的字段里，选「全部字段」并清空「查找字段」可查看。',
       'Some records match in a hidden field. Choose All fields and clear Find a field to see it.',
@@ -229,10 +236,10 @@ const hiddenFieldNames = computed(() => hiddenFields.value.map(field => field.na
 // like every other cell.
 const titleField = computed(() => displayFields.value.find(field => field.type === 'string' || field.type === 'longText') ?? displayFields.value[0])
 
-function cellText(record: BatchPushReviewRecord, field: { id: string; name: string; type: string }) {
+function cellText(record: BatchPushReviewRecord, field: BatchPushReviewField) {
   return reviewCellText(record, field, props.formatValue)
 }
-function isHit(record: BatchPushReviewRecord, field: { id: string; name: string; type: string }) {
+function isHit(record: BatchPushReviewRecord, field: BatchPushReviewField) {
   return reviewCellMatches(cellText(record, field), reviewSearchTerms(searchQuery.value))
 }
 function rowNumber(record: { id: string }) {

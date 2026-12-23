@@ -112,6 +112,8 @@ describe('batch push review helpers', () => {
       { id: 'b', data: { city: 'North', when: '2026-12-24T00:00:30.000Z' } },
     ]
     expect(visibleReviewFields(cols, sameInstant, 'different', '', minute).map(field => field.id)).toEqual(['city'])
+    const bothEmpty: BatchPushReviewRecord[] = [{ id: 'a', data: { city: 'North' } }, { id: 'b', data: { city: 'North', when: null } }]
+    expect(visibleReviewFields(cols, bothEmpty, 'different', '', minute).map(field => field.id)).toEqual(['city'])
   })
 })
 
@@ -353,6 +355,9 @@ describe('batch push record details', () => {
     await chooseColumns('all')
     setValue(finder, 'qty')
     await nextTick()
+    expect(hint()?.textContent).toBe('部分记录的匹配内容在已隐藏的字段里，清空「查找字段」可查看。')
+    // 「有内容」 shows this column by itself, so only the finder hides it.
+    await chooseColumns('filled')
     expect(hint()?.textContent).toBe('部分记录的匹配内容在已隐藏的字段里，清空「查找字段」可查看。')
   })
 

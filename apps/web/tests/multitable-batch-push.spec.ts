@@ -2,9 +2,10 @@ import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { __resetResolvedDirectoryNamesForTests, resolvedUserNames } from '../src/approvals/directoryResolve'
 import { useLocale } from '../src/composables/useLocale'
+import type { MetaField } from '../src/multitable/types'
 import type { MultitableApiClient } from '../src/multitable/api/client'
 import type { BatchPushPage, BatchPushPlan, BatchPushSummary } from '../src/multitable/api/batch-push'
-import { formatDateTimeInZone, getBusinessTimezone, resetBusinessTimezone } from '../src/multitable/utils/business-timezone'
+import { resetBusinessTimezone } from '../src/multitable/utils/business-timezone'
 
 const dialogState = vi.hoisted(() => ({ props: null as Record<string, Function> | null }))
 vi.mock('../src/multitable/components/MetaRecordApprovalSubmitDialog.vue', () => ({ default: defineComponent({
@@ -450,42 +451,34 @@ describe('batch push record review', () => {
     expect(client.sendBatchPushGroup.mock.calls.map(call => [call[1], call[2]])).toEqual([['A', request], ['B', request]])
   })
 
-  it('shows a date-time in the business timezone in the cell, the search and the group title', async () => {
+  const WHEN = { city: { id: 'city', name: 'City', type: 'string' }, when: { id: 'when', name: 'When', type: 'date_time' } }
+  const EARLY = '2026-12-24T00:00:30.000Z'
+  const LATE = '2026-12-24T00:00:45.000Z'
+  function timedPlan(groups: string[][], groupFieldIds: string[]): BatchPushPlan {
+    return { id: 'plan', sheetId: 'sheet', groupFieldIds, fields: [WHEN.city, WHEN.when, { id: 'by', name: 'By', type: 'created_by' }], groups: groups.map((times, position) => ({
+      id: 'G' + position, position, values: groupFieldIds.length ? [times[0]] : [],
+      records: times.map((when, index) => ({ id: `r${position}${index}`, label: '', data: { city: 'North', when }, changed: false })),
+      instanceId: null, status: 'draft', errorCode: null, hasRequest: false,
+    })) }
+  }
+  function sheetFields(property?: Record<string, unknown>) {
+    return [{ ...WHEN.city }, { ...WHEN.when, type: 'dateTime', property }, { id: 'by', name: 'By', type: 'createdBy' }] as MetaField[]
+  }
+
+  it('shows a date-time as the grid does in the cells and the search, also for an older type name', async () => {
     resetBusinessTimezone()
-    const rawEarly = '2026-12-24T00:00:30.000Z'
-    const rawLate = '2026-12-24T00:00:45.000Z'
-    const shown = formatDateTimeInZone(rawEarly, getBusinessTimezone())
-    expect(shown).toBe('2026-12-24 08:00')
-    expect(formatDateTimeInZone(rawLate, getBusinessTimezone())).toBe(shown)
-    const { setSaved } = setup()
-    setSaved({
-      id: 'plan', sheetId: 'sheet', groupFieldIds: ['when'],
-      fields: [
-        { id: 'city', name: 'City', type: 'string' },
-        { id: 'when', name: 'When', type: 'dateTime' },
-      ],
-      groups: [{
-        id: 'A', position: 0, values: [rawEarly],
-        records: [
-          { id: 'r1', label: 'r1', data: { city: 'North', when: rawEarly }, changed: false },
-          { id: 'r2', label: 'r2', data: { city: 'North', when: rawLate }, changed: false },
-        ],
-        instanceId: null, status: 'draft', errorCode: null, hasRequest: false,
-      }],
-    })
+    const { props, setSaved } = setup()
+    Object.assign(props, { sheetFields: sheetFields() })
+    setSaved(timedPlan([[EARLY, LATE]], []))
     await click('Push selected records (2)')
     await click('Preview batches')
-    const title = document.querySelector('[data-group-id="A"] strong')
-    expect(title?.textContent).toBe(`When：${shown}`)
-    expect(title?.textContent).not.toContain(rawEarly)
-    await openDetails()
-    const cellText = (id: string) => [...document.querySelectorAll(`[data-record-id="${id}"] td`)].map(node => node.textContent ?? '').join(' ')
-    expect(cellText('r1')).toContain(shown)
-    expect(cellText('r1')).not.toContain(rawEarly)
-    expect(cellText('r2')).toContain(shown)
-    expect(cellText('r2')).not.toContain(rawLate)
+    await openDetails('G0')
+    const cells = (id: string) => [...document.querySelectorAll(`[data-record-id="${id}"] td`)].map(node => node.textContent)
+    expect(cells('r00')).toEqual(['North', '2026-12-24 08:00'])
+    expect(cells('r01')).toEqual(['North', '2026-12-24 08:00'])
+    expect(document.querySelector('[data-testid="batch-push-unavailable-fields"]')?.textContent).toBe('See these fields in the table: By')
     const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
-    setValue(input, shown!)
+    setValue(input, '2026-12-24 08:00')
     await nextTick()
     expect(document.querySelector('[data-testid="batch-push-match-count"]')?.textContent).toContain('Matched 2 / 2')
     setValue(input, '00:00:30')
@@ -499,6 +492,19 @@ describe('batch push record review', () => {
     await nextTick()
     const head = [...document.querySelectorAll('thead th')].map(node => node.textContent?.replace(/\s+/g, ' ').trim())
     expect(head).toEqual(['#', 'City', 'When'])
+  })
+
+  it('titles tell apart two groups in the same minute and use the time zone of the field', async () => {
+    resetBusinessTimezone()
+    const { props, setSaved } = setup()
+    Object.assign(props, { sheetFields: sheetFields({ timezone: 'Asia/Tokyo' }) })
+    setSaved(timedPlan([[EARLY], [LATE], ['2026-12-24T00:01:00.000Z']], ['when']))
+    await click('Push selected records (2)')
+    await click('Preview batches')
+    const titles = [...document.querySelectorAll('[data-group-id] strong')].map(node => node.textContent)
+    expect(titles).toEqual(['When：2026-12-24 09:00:30', 'When：2026-12-24 09:00:45', 'When：2026-12-24 09:01'])
+    await openDetails('G0')
+    expect(document.querySelector('[data-record-id="r00"]')?.textContent).toContain('2026-12-24 09:00')
   })
 
   it('puts focus back on the record search after Clear so Escape still closes the window', async () => {
