@@ -1029,6 +1029,7 @@ function simulationDisposition(actionType: AutomationActionType): 'execute' | 's
     case 'start_approval':
     case 'write_approval_form_values':
     case 'run_integration_job': // R-69 1b-ii: a test run must never reach the integration port (no PLM read from a test run)
+    case 'call_connection': // a test run never reads an external system
       return 'simulate'
   }
 
@@ -3071,6 +3072,11 @@ export class AutomationExecutor {
           // timeout | shutdown | lostSignal → settle → fenced Tx B. The identity is required (the intent row
           // is ALWAYS written for this action, independent of AUTOMATION_CLASSB_OUTBOUND_ENABLED).
           result = await this.executeRunIntegrationJob(action.config, context, identity)
+          break
+        case 'call_connection':
+          // iPaaS S3-a1: a rule can be saved; running it arrives with S3-a2. Until then the step fails, which stops
+          // the rule, and no port is asked for.
+          result = { actionType: 'call_connection', status: 'failed', error: 'not_started(port_inactive)' }
           break
         default:
           result = {

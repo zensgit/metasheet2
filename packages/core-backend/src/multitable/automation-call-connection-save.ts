@@ -1,0 +1,211 @@
+/**
+ * iPaaS S3-a1 — what saving, enabling and retrying a `call_connection` rule asks of the live system (ADR
+ * adr-ipaas-steps-s1-s4-20261116 §4.1, §4.5). Two questions, both answered by the SAME `describeRead` a run asks:
+ *   - may the rule's CREATOR read this operation? The answer is what gets stamped into the config, because every
+ *     run reads as the creator;
+ *   - may the ACTING user read it too? Otherwise anyone who can edit the sheet's rules could start, change or
+ *     re-run a read they are not allowed to make themselves.
+ * Refusals are values: the service turns them into its own error or its 409.
+ */
+import { buildIntegrationRunPrincipalContext, type IntegrationRunPrincipalResolution } from '../integration/automation-run-authority'
+import { sanitizeConnectionCallDescription, type ConnectionCallDescription, type ConnectionCallPort } from '../core/connection-call-port'
+import type { AutomationAction } from './automation-actions'
+import {
+  CALL_CONNECTION_ACTION_TYPE,
+  deriveCallConnectionPlan,
+  isAutomationStepOutputsEnabled,
+  isCallConnectionActionEnabled,
+  parseCallConnectionRequest,
+  parsePersistedCallConnectionConfig,
+  ruleCarriesCallConnection,
+  stampCallConnectionConfig,
+  topLevelSteps,
+  usesStepOutput,
+  validateCallConnectionPlacement,
+  type CallConnectionBinding,
+  type CallConnectionRequest,
+  type CallConnectionRuleShape,
+} from './automation-call-connection'
+import { checkRunIntegrationJobRuleSheet, type RunIntegrationJobRuleSheetVerdict } from './automation-run-integration-job-rule-sheet'
+import type { ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
+import { isRunValueStoreError, type RunValueStoreErrorCode } from './automation-run-values'
+
+export type CallConnectionRefusalCode =
+  | 'VALIDATION_ERROR'
+  | 'CALL_CONNECTION_DISABLED'
+  | 'STEP_OUTPUTS_DISABLED'
+  | 'CALL_CONNECTION_OPERATION_UNAVAILABLE'
+  | 'CALL_CONNECTION_USER_UNAUTHORIZED'
+
+export type CallConnectionRefusal = Readonly<{ code: CallConnectionRefusalCode; message: string }>
+
+/** A switch that is off is a 403; every other refusal of a save is a 400. */
+export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'STEP_OUTPUTS_DISABLED'])
+
+export interface CallConnectionReadDeps {
+  readAuthority(principal: CallConnectionBinding): Promise<IntegrationRunPrincipalResolution>
+  port(): ConnectionCallPort | undefined
+}
+
+export interface CallConnectionSaveDeps extends CallConnectionReadDeps {
+  query: ManualRowsQueryFn
+  /** The creator's single active tenant; throws the service's own refusal otherwise. */
+  resolveBinding(): Promise<CallConnectionBinding>
+}
+
+const DISABLED: CallConnectionRefusal = Object.freeze({
+  code: 'CALL_CONNECTION_DISABLED',
+  message: "call_connection is disabled on this deployment (INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED is not 'true')",
+})
+const STEP_OUTPUTS_DISABLED: CallConnectionRefusal = Object.freeze({
+  code: 'STEP_OUTPUTS_DISABLED',
+  message: "step outputs are disabled on this deployment (AUTOMATION_STEP_OUTPUTS_ENABLED is not 'true'): remove stepKey and every steps.* value",
+})
+const USER_UNAUTHORIZED: CallConnectionRefusal = Object.freeze({
+  code: 'CALL_CONNECTION_USER_UNAUTHORIZED',
+  message: "you cannot use one of this rule's connection operations yourself, or that could not be checked; nothing was saved or run",
+})
+
+const RULE_SHEET_MESSAGES: Readonly<Record<Exclude<RunIntegrationJobRuleSheetVerdict, { ok: true }>['refusal'], string>> = Object.freeze({
+  switch_off: "call_connection rules need the project-sheet registry (MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED is not 'true'); the rule was not saved",
+  unregistered: 'call_connection rules must live on an active registered project sheet; this sheet is not one; the rule was not saved',
+  tenant_mismatch: "call_connection rules must live on a project sheet registered to the creator's tenant; the rule was not saved",
+  project_mismatch: 'call_connection rules must live on an active registered project sheet; the rule was not saved',
+  unreadable: 'call_connection: the project-sheet registration could not be read; the rule was not saved',
+})
+
+const PLAN_MESSAGES: Partial<Record<RunValueStoreErrorCode, string>> = {
+  RUN_VALUE_STEP_KEY_DUPLICATE: 'two steps of the rule use the same stepKey',
+  RUN_VALUE_REF_UNKNOWN: 'a steps.* value names a step or a column that does not exist',
+  RUN_VALUE_REF_SELF: 'a step cannot use its own output',
+  RUN_VALUE_FORWARD_REF: 'a step can only use the output of an earlier step',
+}
+
+const invalid = (message: string): CallConnectionRefusal => ({ code: 'VALIDATION_ERROR', message })
+const unavailable = (path: string, reason: string): CallConnectionRefusal => ({
+  code: 'CALL_CONNECTION_OPERATION_UNAVAILABLE',
+  message: `${path}.operation cannot be used by the rule's creator (${reason}); the rule was not saved`,
+})
+
+type Describe = (request: CallConnectionRequest) => Promise<ConnectionCallDescription>
+
+/** One principal, checked live once, then asked about any number of operations. */
+async function describeAs(principal: CallConnectionBinding, deps: CallConnectionReadDeps): Promise<Describe> {
+  const refuseAll = (reason: Extract<ConnectionCallDescription, { ok: false }>['reason']): Describe => async () => ({ ok: false, reason })
+  const port = deps.port()
+  if (!port) return refuseAll('port_inactive')
+  const resolution = await deps.readAuthority(principal)
+  if (resolution.ok === false) return refuseAll(resolution.reason)
+  const { user } = resolution
+  return async ({ operation, inputs }) => {
+    try {
+      return sanitizeConnectionCallDescription(await port.describeRead({
+        context: buildIntegrationRunPrincipalContext(user, {}),
+        // The content key is an answer here, not a claim: only a run compares it.
+        operation: { ...operation, contentKey: '' },
+        ...(inputs.pageIndex !== undefined ? { inputs: { pageIndex: inputs.pageIndex } } : {}),
+      }))
+    } catch {
+      return { ok: false, reason: 'source_error' }
+    }
+  }
+}
+
+export interface StampedCallConnectionShape {
+  actionConfig: Record<string, unknown>
+  actions: AutomationAction[] | null
+  stampedTopLevel: boolean
+  stampedActions: boolean
+}
+
+/**
+ * The save gate over a rule's resulting actions. Null: nothing here concerns this rule. The trigger and the
+ * conditions are judged by the callers on the rule's next stored state.
+ */
+export async function gateCallConnectionSave(
+  input: { sheetId: string; actionType: string; actionConfig: Record<string, unknown>; actions: AutomationAction[] | null },
+  deps: CallConnectionSaveDeps,
+): Promise<StampedCallConnectionShape | { refusal: CallConnectionRefusal } | null> {
+  const steps = topLevelSteps(input)
+  if (!ruleCarriesCallConnection(input)) {
+    // Where step outputs exist at all, a leftover reference would silently render as blank text.
+    return isAutomationStepOutputsEnabled() && steps.some((step) => usesStepOutput(step.config))
+      ? { refusal: invalid('only call_connection inputs can use a steps.* value; remove it from the other actions of the rule') }
+      : null
+  }
+  if (!isCallConnectionActionEnabled()) return { refusal: DISABLED }
+  const placementError = validateCallConnectionPlacement(input)
+  if (placementError) return { refusal: invalid(placementError) }
+
+  const requests = new Map<number, { path: string; request: CallConnectionRequest }>()
+  for (const [index, step] of steps.entries()) {
+    if (step.type !== CALL_CONNECTION_ACTION_TYPE) continue
+    const path = input.actions?.length ? `actions[${index}].config` : 'actionConfig'
+    const parsed = parseCallConnectionRequest(step.config, path)
+    if ('error' in parsed) return { refusal: invalid(parsed.error) }
+    requests.set(index, { path, request: parsed.request })
+  }
+  const usesOutputs = [...requests.values()].some(({ request }) => request.stepKey !== undefined || request.inputs.key?.includes('{{'))
+  if (usesOutputs && !isAutomationStepOutputsEnabled()) return { refusal: STEP_OUTPUTS_DISABLED }
+
+  const binding = await deps.resolveBinding()
+  const sheet = await checkRunIntegrationJobRuleSheet(deps.query, { sheetId: input.sheetId, tenantId: binding.tenantId })
+  if (sheet.ok === false) return { refusal: invalid(RULE_SHEET_MESSAGES[sheet.refusal]) }
+
+  const describe = await describeAs(binding, deps)
+  const stamped = steps.map((step) => ({ type: step.type, config: step.config }))
+  for (const [index, { path, request }] of requests) {
+    const described = await describe(request)
+    if (described.ok === false) return { refusal: unavailable(path, described.reason) }
+    const result = stampCallConnectionConfig(request, described, binding, path)
+    if ('error' in result) return { refusal: invalid(result.error) }
+    // What a run cannot parse back must never be stored.
+    if (!parsePersistedCallConnectionConfig(result.config)) return { refusal: unavailable(path, 'config_invalid') }
+    stamped[index] = { type: CALL_CONNECTION_ACTION_TYPE, config: result.config }
+  }
+  try {
+    deriveCallConnectionPlan(stamped)
+  } catch (error) {
+    if (!isRunValueStoreError(error)) throw error
+    return { refusal: invalid(`call_connection: ${PLAN_MESSAGES[error.code] ?? error.code}`) }
+  }
+
+  const listed = Boolean(input.actions?.length)
+  const pairIsCall = input.actionType === CALL_CONNECTION_ACTION_TYPE
+  return {
+    // The pair mirrors the first step, so both columns always say the same.
+    actionConfig: pairIsCall ? stamped[0].config as Record<string, unknown> : input.actionConfig,
+    actions: listed
+      ? input.actions!.map((action, index) => (requests.has(index) ? { ...action, config: stamped[index].config as Record<string, unknown> } : action))
+      : input.actions,
+    stampedTopLevel: pairIsCall,
+    stampedActions: listed,
+  }
+}
+
+/**
+ * May the acting user leave this rule enabled, or re-run it? `shape` is the STORED one (bindings stamped). Null:
+ * yes, or the rule has no such action.
+ */
+export async function gateCallConnectionActor(
+  actorId: string | null | undefined,
+  shape: CallConnectionRuleShape,
+  deps: CallConnectionReadDeps,
+): Promise<CallConnectionRefusal | null> {
+  if (!ruleCarriesCallConnection(shape)) return null
+  if (!isCallConnectionActionEnabled()) return DISABLED
+  if (typeof actorId !== 'string' || actorId.trim() === '') return USER_UNAUTHORIZED
+  if (validateCallConnectionPlacement(shape)) return USER_UNAUTHORIZED
+  const configs = topLevelSteps(shape)
+    .filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE)
+    .map((step) => parsePersistedCallConnectionConfig(step.config))
+  const tenants = new Set(configs.map((config) => config?.binding.tenantId))
+  const [tenantId] = tenants
+  if (tenants.size !== 1 || tenantId === undefined) return USER_UNAUTHORIZED
+  const describe = await describeAs({ principalId: actorId, tenantId }, deps)
+  for (const config of configs) {
+    const described = await describe(config!)
+    if (described.ok === false) return USER_UNAUTHORIZED
+  }
+  return null
+}

@@ -505,6 +505,9 @@ const RERUN_ERROR_LABELS: Record<string, AutomationLabelKey> = {
   INTEGRATION_RUN_FINISHED_RETRY_CREATOR_UNAUTHORIZED: 'runs.rerunError.integrationRunFinishedCreatorUnauthorized',
   INTEGRATION_RUN_FINISHED_RETRY_UNAUTHORIZED: 'runs.rerunError.integrationRunFinishedRetryUnauthorized',
   RUN_INTEGRATION_JOB_RETRY_UNAUTHORIZED: 'runs.rerunError.runIntegrationJobRetryUnauthorized',
+  // iPaaS S3-a1: items 16-17 of the enumeration below.
+  CALL_CONNECTION_DISABLED: 'runs.rerunError.callConnectionDisabled',
+  CALL_CONNECTION_USER_UNAUTHORIZED: 'runs.rerunError.callConnectionUserUnauthorized',
   // Round-2 B5 — the route guard's 403 body is `{ error: 'AccessDenied', code: 'ADMIN_REQUIRED',
   // message: '<English>' }` (routes/automation.ts:793 requireAdminRole). The SHARED normalizer
   // (multitable/api/client.ts normalizeApiErrorPayload) only reads a top-level `code` when `error`
@@ -586,7 +589,11 @@ function mapRerunError(err: unknown): string {
  *      authority in the rule's tenant (a live server read; `isAdmin` says nothing about a tenant).
  *  15. 409 RUN_INTEGRATION_JOB_RETRY_UNAUTHORIZED  R2 — the re-running admin lacks the job authority in the
  *      rule's tenant, or it could not be checked (a live server read).
- *      12-15: nothing runs or is recorded and the first-retry marker is not spent.
+ *  16. 409 CALL_CONNECTION_DISABLED  iPaaS S3-a1 — the rule calls a connection while
+ *      INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED is not 'true' (a deployment switch, not on the run view).
+ *  17. 409 CALL_CONNECTION_USER_UNAUTHORIZED  S3-a1 — the re-running admin may not use one of the rule's connection
+ *      operations in the rule's tenant, or it could not be checked (a live server read).
+ *      12-17: nothing runs or is recorded and the first-retry marker is not spent.
  *  (400 CONFIRM_SIDE_EFFECTS_REQUIRED is not a row property — this client always sends the flag;
  *   403 ADMIN_REQUIRED is mirrored by `isAdmin`, an approximation — see the B4 disclosure.)
  */

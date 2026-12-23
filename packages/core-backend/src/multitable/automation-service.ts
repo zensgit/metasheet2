@@ -171,6 +171,20 @@ import {
   validateRunIntegrationJobConfig,
   validateRunIntegrationJobTriggerCoupling,
 } from './automation-run-integration-job'
+// iPaaS S3-a1 — call_connection: the save gate, the acting-user check and the port they ask.
+import { getConnectionCallPort } from '../core/connection-call-port'
+import {
+  ruleCarriesCallConnection,
+  validateCallConnectionConditions,
+  validateCallConnectionTrigger,
+} from './automation-call-connection'
+import {
+  gateCallConnectionActor,
+  gateCallConnectionSave,
+  type CallConnectionReadDeps,
+  type CallConnectionRefusalCode,
+  type StampedCallConnectionShape,
+} from './automation-call-connection-save'
 import { RUN_INTEGRATION_JOB_RULE_SHEET_SAVE_MESSAGES, checkRunIntegrationJobRuleSheet } from './automation-run-integration-job-rule-sheet'
 // R-69 1c — Bridge 2: the integration.run_finished trigger (save gate, job-keyed dispatch, durable leg); its
 // trigger vocabulary is imported with the other automation-triggers names above.
@@ -223,6 +237,8 @@ export type AutomationRuleValidationCode =
   // R-69 I6d (B1's run_finished sibling): an enabled integration.run_finished rule saved by a user without the
   // integration read authority, or whose authority could not be checked (a 400; see the constant below).
   | typeof INTEGRATION_RUN_FINISHED_EDITOR_UNAUTHORIZED_CODE
+  // iPaaS S3-a1: the call_connection save gate (automation-call-connection-save.ts).
+  | CallConnectionRefusalCode
 
 /**
  * 客户反馈 2026-09-24 #3 (裁定 PR #6074) — the rule-save refusal for "record.deleted + same-base
@@ -1977,6 +1993,14 @@ export class AutomationService {
       actionConfig = runIntegrationJobSave.actionConfig
       actions = runIntegrationJobSave.actions
     }
+    const callConnectionSave = await this.assertCallConnectionAtSave({
+      sheetId, actionType: input.actionType, actionConfig, actions, createdBy: input.createdBy ?? null,
+    })
+    if (callConnectionSave) {
+      this.assertCallConnectionNextState(input.triggerType, input.triggerConfig ?? null, input.conditions ?? null)
+      actionConfig = callConnectionSave.actionConfig
+      actions = callConnectionSave.actions
+    }
     // S3 fix round 2 (F2): a result write-back may not target the read-only stock-preparation overview.
     const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
       this.queryFn as StockPreparationOverviewQueryFn,
@@ -2111,6 +2135,7 @@ export class AutomationService {
     // IS the creator, and assertIntegrationRunFinishedRuleAtSave above already ran the same predicate on that same
     // principal in that same binding tenant (for every create, enabled or not); a second read could never be the one
     // that refuses. A refused create therefore carries the gate's own message.
+    // The same holds for call_connection: assertCallConnectionAtSave has just asked as the creator.
 
     const row = {
       id: ruleId,
@@ -2274,10 +2299,10 @@ export class AutomationService {
     // rewritten together below, even if the caller only sent one of them.
     let legacyActionTypeRewrite: string | undefined
     let legacyActionConfigRewrite: Record<string, unknown> | undefined
-    // R-69 1b-ii: set when the save gate re-stamped a run_integration_job binding — the stamped column is then
+    // R-69 1b-ii: set when a save gate stamped a run_integration_job or call_connection config — the stamped column is then
     // written even if the caller did not send that column itself.
-    let runIntegrationJobConfigRewrite: Record<string, unknown> | undefined
-    let runIntegrationJobActionsRewrite: AutomationAction[] | null | undefined
+    let stampedConfigRewrite: Record<string, unknown> | undefined
+    let stampedActionsRewrite: AutomationAction[] | null | undefined
     // R-69 I6d: the binding tenant the run_finished save gate stamped on THIS attempt; null when the resulting rule's
     // trigger is not integration.run_finished (then the acting-user check before the write has nothing to judge).
     let runFinishedBindingTenantId: string | null = null
@@ -2355,12 +2380,20 @@ export class AutomationService {
         allActions: actionsForValidation,
         createdBy: existing.created_by ?? null,
       })
-      const persistedNextActionConfig = runIntegrationJobUpdate ? runIntegrationJobUpdate.actionConfig : normalizedNextActionConfig
-      const persistedNextActions = runIntegrationJobUpdate ? runIntegrationJobUpdate.actions : normalizedNextActions
+      // A job must be its rule's only action, so at most one of the two gates stamps anything.
+      const stampedUpdate = runIntegrationJobUpdate ?? await this.assertCallConnectionAtSave({
+        sheetId: existing.sheet_id,
+        actionType: nextActionType,
+        actionConfig: normalizedNextActionConfig,
+        actions: normalizedNextActions,
+        createdBy: existing.created_by ?? null,
+      })
+      const persistedNextActionConfig = stampedUpdate ? stampedUpdate.actionConfig : normalizedNextActionConfig
+      const persistedNextActions = stampedUpdate ? stampedUpdate.actions : normalizedNextActions
       // The NEXT stored action shape, for the conditions check before the write (`existing` is this attempt's first read).
       nextActionShapeForConditions = { actionType: nextActionType, actionConfig: persistedNextActionConfig, actions: persistedNextActions, allActions: actionsForValidation }
-      if (runIntegrationJobUpdate?.stampedTopLevel) runIntegrationJobConfigRewrite = persistedNextActionConfig
-      if (runIntegrationJobUpdate?.stampedActions) runIntegrationJobActionsRewrite = persistedNextActions
+      if (stampedUpdate?.stampedTopLevel) stampedConfigRewrite = persistedNextActionConfig
+      if (stampedUpdate?.stampedActions) stampedActionsRewrite = persistedNextActions
       // S3 fix round 2 (F2): the same overview refusal as createRule, on every action-shaped edit.
       const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
         this.queryFn as StockPreparationOverviewQueryFn,
@@ -2402,8 +2435,8 @@ export class AutomationService {
       updates.action_config = JSON.stringify(legacyActionConfigRewrite ?? {})
     }
     // R-69 1b-ii: a re-stamped binding is persisted whichever columns the caller sent.
-    if (runIntegrationJobConfigRewrite !== undefined) updates.action_config = JSON.stringify(runIntegrationJobConfigRewrite)
-    if (runIntegrationJobActionsRewrite !== undefined) updates.actions = runIntegrationJobActionsRewrite ? JSON.stringify(runIntegrationJobActionsRewrite) : null
+    if (stampedConfigRewrite !== undefined) updates.action_config = JSON.stringify(stampedConfigRewrite)
+    if (stampedActionsRewrite !== undefined) updates.actions = stampedActionsRewrite ? JSON.stringify(stampedActionsRewrite) : null
     if (input.enabled !== undefined) updates.enabled = input.enabled
     if (input.conditions !== undefined) updates.conditions = input.conditions ? JSON.stringify(input.conditions) : null
     if (input.actions !== undefined) updates.actions = normalizedActionsForUpdate ? JSON.stringify(normalizedActionsForUpdate) : null
@@ -2722,6 +2755,13 @@ export class AutomationService {
         const conditionsError = validateRunIntegrationJobConditions(nextConditions)
         if (conditionsError) throw new AutomationRuleValidationError(conditionsError)
       }
+      if (ruleCarriesCallConnection(nextShape)) {
+        this.assertCallConnectionNextState(
+          input.triggerType ?? boundRule.trigger_type,
+          (updates.trigger_config !== undefined ? JSON.parse(updates.trigger_config as string) : boundRule.trigger_config) as Record<string, unknown> | null,
+          input.conditions !== undefined ? input.conditions : boundRule.conditions ?? null,
+        )
+      }
     }
 
     if (Object.keys(updates).length === 0) return this.getRule(ruleId)
@@ -2762,6 +2802,12 @@ export class AutomationService {
       enabledAfterWrite: input.enabled !== undefined ? input.enabled : boundRule.enabled !== false,
       bindingTenantId: runFinishedBindingTenantId,
     })
+    // iPaaS S3-a1: likewise for call_connection — whatever this PATCH touches, an ENABLED rule is left behind only by
+    // a user who may use its connection operations themself.
+    if (input.enabled !== undefined ? input.enabled : boundRule.enabled !== false) {
+      const refusal = await gateCallConnectionActor(authoringActorId, resultingShape, this.callConnectionReadDeps('save'))
+      if (refusal) throw new AutomationRuleValidationError(refusal.message, refusal.code)
+    }
 
     // F1: the row version moves strictly forward with every write, in the statement that writes it (see updateRule).
     const stampedAt = new Date().toISOString()
@@ -3551,7 +3597,7 @@ export class AutomationService {
    * it commits (the same accepted revoke-after-commit window). Any throw is authority_unavailable (fail closed); the
    * log line is values-free (the error's class / code only — never its message, never the ids).
    */
-  private async readRunIntegrationJobEditorAuthority(binding: { principalId: string; tenantId: string }, purpose: 'save' | 'retry' = 'save'): Promise<IntegrationRunPrincipalResolution> {
+  private async readRunIntegrationJobEditorAuthority(binding: { principalId: string; tenantId: string }, purpose: 'save' | 'retry' = 'save', label = 'run_integration_job'): Promise<IntegrationRunPrincipalResolution> {
     try {
       if (this.runIntegrationJobEditorAuthorityResolver) return await this.runIntegrationJobEditorAuthorityResolver(binding)
       return await poolManager.get().transaction(async ({ query }) => {
@@ -3565,10 +3611,39 @@ export class AutomationService {
       })
     } catch (error) {
       logger.warn(purpose === 'retry'
-        ? 'run_integration_job retry: the retrying user\'s live authority could not be read; nothing was re-run'
-        : 'run_integration_job save: the acting user\'s live authority could not be read; the rule was not saved', describeLookupError(error))
+        ? `${label} retry: the retrying user's live authority could not be read; nothing was re-run`
+        : `${label} save: the user's live authority could not be read; the rule was not saved`, describeLookupError(error))
       return { ok: false, reason: 'authority_unavailable' }
     }
+  }
+
+  // ── iPaaS S3-a1: call_connection ───────────────────────────────────────────────────────────────────────
+
+  private callConnectionReadDeps(purpose: 'save' | 'retry'): CallConnectionReadDeps {
+    return {
+      port: getConnectionCallPort,
+      readAuthority: (principal) => this.readRunIntegrationJobEditorAuthority(principal, purpose, 'call_connection'),
+    }
+  }
+
+  /** The rule's action columns with every server-owned key stamped; null when no call_connection is involved. */
+  private async assertCallConnectionAtSave(
+    input: { sheetId: string; actionConfig: Record<string, unknown>; actions: AutomationAction[] | null; actionType: string; createdBy: string | null },
+  ): Promise<StampedCallConnectionShape | null> {
+    const result = await gateCallConnectionSave(input, {
+      ...this.callConnectionReadDeps('save'),
+      query: this.queryFn,
+      resolveBinding: () => this.resolveRunIntegrationJobBinding(input.createdBy, 'call_connection'),
+    })
+    if (result === null) return null
+    if ('refusal' in result) throw new AutomationRuleValidationError(result.refusal.message, result.refusal.code)
+    return result
+  }
+
+  /** The trigger and the conditions as they will be STORED beside a call_connection. */
+  private assertCallConnectionNextState(triggerType: string, triggerConfig: Record<string, unknown> | null, conditions: unknown): void {
+    const error = validateCallConnectionTrigger(triggerType, triggerConfig) ?? validateCallConnectionConditions(conditions)
+    if (error) throw new AutomationRuleValidationError(error)
   }
 
   // ── R-69 1c: integration.run_finished (Bridge 2) ────────────────────────────────────────────────────────
@@ -4775,6 +4850,17 @@ export class AutomationService {
     }
     if (jobRetryVerdict === 'unavailable') {
       return { status: 409, code: 'RUN_INTEGRATION_JOB_RETRY_UNAUTHORIZED', message: RUN_INTEGRATION_JOB_RETRY_AUTHORITY_UNAVAILABLE_MESSAGE }
+    }
+    const callConnectionRefusal = await gateCallConnectionActor(initiatedBy, {
+      actionType: rule.action_type,
+      actionConfig: (rule.action_config ?? null) as Record<string, unknown> | null,
+      actions: rule.actions ?? null,
+    }, this.callConnectionReadDeps('retry'))
+    if (callConnectionRefusal?.code === 'CALL_CONNECTION_DISABLED') {
+      return { status: 409, code: 'CALL_CONNECTION_DISABLED', message: callConnectionRefusal.message }
+    }
+    if (callConnectionRefusal) {
+      return { status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED', message: callConnectionRefusal.message }
     }
     const firstRetryAttempt = await claimFirstAutomationRetryAttempt(this.queryFn, rootExecutionId)
     const isGenuinelyFirstRetry = firstRetryAttempt && original.rerunOfExecutionId == null
