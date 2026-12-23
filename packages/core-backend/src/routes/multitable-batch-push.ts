@@ -26,11 +26,13 @@ import { canReadApprovalInstance } from '../services/approval-instance-readabili
 import { lockRecordLinkMultiTargetAuthorityPhasedOnQuery, lockRecordLinkMultiTargetCreatePathOnQuery } from '../services/approval-record-link-txn-auth'
 import { acquireRecordLinkRowAuthLockOnQuery } from '../services/approval-record-link-row-auth-lock'
 import { ApprovalProductService } from '../services/ApprovalProductService'
-import { BATCH_GROUP_TYPES, BatchPushError, createBatchPlan, planBatchGroups, readBatchGroups, submitBatchGroup, type BatchQuery, type BatchField, type BatchSource, type BatchGroup, type BatchRequest } from '../multitable/batch-push'
+import { BATCH_GROUP_TYPES, BatchPushError, batchGroupRevision, createBatchPlan, planBatchGroups, readBatchGroups, submitBatchGroup, type BatchQuery, type BatchField, type BatchSource, type BatchGroup, type BatchRequest } from '../multitable/batch-push'
 
 const id = z.string().min(1).max(200)
 const planSchema = z.object({ operationId: z.string().uuid(), recordIds: z.array(id).min(1).max(500), groupFieldIds: z.array(id).max(3).default([]), templateLink: batchTemplateLinkSchema.optional() }).strict()
 const sendSchema = z.object({ templateId: id, definitionId: z.string().uuid(), formData: z.record(z.unknown()).default({}) }).strict()
+// Optional: a page opened before revisions existed does not send one.
+const sendRevisionSchema = z.object({ revision: z.string().min(1).max(200).optional() }).passthrough()
 const workflowSchema = z.object({ templateId: id.nullable().default(null), groupFieldIds: z.array(id).max(3).default([]), ownerFieldId: id.nullable().default(null) }).strict()
 const resultFieldsSchema = z.array(z.object({ id, required: z.boolean() }).strict()).max(20)
 const handlerResultsSchema = z.object({ definitionId: z.string().uuid(), byNode: z.record(id, resultFieldsSchema).refine(value => Object.keys(value).length <= 50) }).strict()
@@ -53,8 +55,9 @@ async function actor(req: Request) {
   return access
 }
 
-/** Current DB authority and the shared field mask, both on the caller's transaction. */
-export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited<ReturnType<typeof actor>>, sheetId: string, recordIds: string[], submit = true) {
+/** Current DB authority and the shared field mask, both on the caller's transaction.
+ * allowDeleted leaves deleted records out of rows. An unreadable record is still refused. */
+export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited<ReturnType<typeof actor>>, sheetId: string, recordIds: string[], submit = true, allowDeleted = false) {
   const access = { ...await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!), authenticatedTenantId: requestAccess.authenticatedTenantId }
   if (!access.userId) denied()
   const auth = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
@@ -68,10 +71,10 @@ export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited
   const fields = (await query('SELECT id,name,type FROM meta_fields WHERE sheet_id=$1 ORDER BY "order",id', [sheetId])).rows as BatchField[]
   const found = (await query('SELECT id,version,data FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, recordIds])).rows as BatchSource[]
   const byId = new Map(found.map(row => [row.id, row]))
-  if (recordIds.some(recordId => !byId.has(recordId))) missing()
+  if (!allowDeleted && recordIds.some(recordId => !byId.has(recordId))) missing()
   return {
     access, fields: fields.filter(field => allowed.has(field.id)),
-    rows: recordIds.map(recordId => {
+    rows: recordIds.filter(recordId => byId.has(recordId)).map(recordId => {
       const row = byId.get(recordId)!
       return { ...row, version: Number(row.version), data: Object.fromEntries(Object.entries(row.data).filter(([key]) => allowed.has(key))) }
     }),
@@ -517,20 +520,30 @@ export function createMultitableBatchPushRoutes(): Router {
     const plan = (await query('SELECT * FROM multitable_batch_pushes WHERE id=$1 AND actor_id=$2', [pushId, access.userId])).rows[0] as { id: string; sheet_id: string; group_field_ids: string[]; workflow_config: BatchWorkflowConfig } | undefined
     if (!plan) return missing()
     const groups = await readBatchGroups(query, plan.id)
-    const source = await loadBatchSources(query, access, plan.sheet_id, groups.flatMap(group => group.records.map(record => record.id)))
+    const source = await loadBatchSources(query, access, plan.sheet_id, groups.flatMap(group => group.records.map(record => record.id)), true, true)
     if (plan.group_field_ids.some(fieldId => !source.fields.some(field => field.id === fieldId))) denied()
     if (plan.workflow_config.ownerFieldId && !source.fields.some(field => field.id === plan.workflow_config.ownerFieldId)) denied()
     const band = plan.workflow_config.templateLink?.pullBatch
     if (band && !source.fields.some(field => field.id === band.fieldId)) denied()
     return { plan, groups, source }
   }
+  // loadPlan opens a batch whose records were partly deleted. A step on one group still needs all of its records.
+  function checkDeleted(group: BatchGroup, source: Awaited<ReturnType<typeof loadBatchSources>>) {
+    const found = new Set(source.rows.map(row => row.id))
+    if (group.records.some(record => !found.has(record.id))) throw new BatchPushError(409, 'BATCH_RECORD_DELETED', '本组有记录已被删除，不能下推。请恢复记录后刷新状态，或重新选择记录建立批次')
+  }
   function present(loaded: Awaited<ReturnType<typeof loadPlan>>) {
     const { plan, groups, source } = loaded
+    const rows = new Map(source.rows.map(row => [row.id, row]))
     const titleField = source.fields.find(field => field.type === 'string' || field.type === 'longText')?.id
-    const labels = new Map(source.rows.map((row, i) => [row.id, typeof row.data[titleField] === 'string' ? row.data[titleField] : `记录 ${i + 1}`]))
+    const labels = new Map(groups.flatMap(group => group.records).map(({ id }, i) => {
+      const title = rows.get(id)?.data[titleField]
+      return [id, typeof title === 'string' ? title : `记录 ${i + 1}`]
+    }))
     return { id: plan.id, sheetId: plan.sheet_id, groupFieldIds: plan.group_field_ids, fields: source.fields, workflow: plan.workflow_config,
       groups: groups.map(group => ({ id: group.id, position: group.position, values: group.group_values,
-        records: group.records.map(record => ({ id: record.id, label: labels.get(record.id), data: source.rows.find(row => row.id === record.id)?.data, changed: source.rows.find(row => row.id === record.id)?.version !== record.version })),
+        revision: batchGroupRevision(group.records),
+        records: group.records.map(record => ({ id: record.id, label: labels.get(record.id), data: rows.get(record.id)?.data ?? {}, changed: rows.get(record.id)?.version !== record.version, missing: !rows.has(record.id) })),
         instanceId: group.instance_id, status: group.status ?? (group.error_code ? 'failed' : 'draft'), errorCode: group.error_code, hasRequest: !!group.request?.definitionId,
         ownerIds: group.owner_ids ?? null,
       })),
@@ -629,6 +642,7 @@ export function createMultitableBatchPushRoutes(): Router {
       const loaded = await loadPlan(query, req.params.pushId, access)
       const groups = input.data.groupIds.map(id => loaded.groups.find(group => group.id === id && !group.instance_id))
       if (groups.some(group => !group)) return missing()
+      for (const group of groups as BatchGroup[]) checkDeleted(group, loaded.source)
       if (!await canReadApprovalTemplateForAutomation(query, input.data.templateId, access.userId!)) denied()
       const requester = await loadAuthorizedApprovalActor(access.userId!)
       const link = loaded.plan.workflow_config.templateLink
@@ -656,10 +670,21 @@ export function createMultitableBatchPushRoutes(): Router {
       const loaded = await loadPlan(query, req.params.pushId, access)
       const group = loaded.groups.find(item => item.id === req.params.groupId)
       if (!group) return missing()
-      const parsed = sendSchema.safeParse(req.body)
-      const emptyRetry = req.body !== null && typeof req.body === 'object' && !Array.isArray(req.body) && Object.keys(req.body).length === 0
-      const request = emptyRetry ? undefined : parsed.success ? parsed.data as BatchRequest : null
+      const seen = sendRevisionSchema.safeParse(req.body)
+      if (!seen.success) throw new BatchPushError(400, 'VALIDATION_ERROR', '请检查发起内容')
+      // The revision is checked, never saved: a retry must compare equal to the saved request.
+      const { revision, ...content } = seen.data
+      const parsed = sendSchema.safeParse(content)
+      const request = !Object.keys(content).length ? undefined : parsed.success ? parsed.data as BatchRequest : null
       if (request === null) throw new BatchPushError(400, 'VALIDATION_ERROR', '请检查发起内容')
+      const checkRevision = (records: BatchGroup['records']) => {
+        if (revision !== undefined && revision !== batchGroupRevision(records)) throw new BatchPushError(409, 'BATCH_SOURCE_CHANGED', '记录已变化，请重新读取本组并确认后重试')
+      }
+      // Refuse before the request is saved, so a stale page cannot fix the content of this group.
+      if (!group.instance_id) {
+        checkDeleted(group, loaded.source)
+        checkRevision(group.records)
+      }
       const effective = effectiveRequest(loaded.plan.workflow_config, group, request)
       const chosen = effective ?? group.request
       if (!chosen) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程')
@@ -673,6 +698,8 @@ export function createMultitableBatchPushRoutes(): Router {
           if (created.published_definition_id !== pinned.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新读取流程并预览后下推')
         },
         async authorize(q, records, pinned) {
+          // These records come from the locked row: another window can refresh the group after the check above.
+          checkRevision(records)
           const sheet = (await q('SELECT base_id FROM meta_sheets WHERE id=$1', [loaded.plan.sheet_id])).rows[0] as { base_id: string } | undefined
           if (!sheet) missing()
           await lockRecordLinkMultiTargetCreatePathOnQuery(q, { userId: access.userId!, targets: records.map(record => ({ baseId: sheet!.base_id, sheetId: loaded.plan.sheet_id, recordId: record.id })) })
@@ -714,7 +741,10 @@ export function createMultitableBatchPushRoutes(): Router {
         const loaded = await loadPlan(query, req.params.pushId, access)
         const group = loaded.groups.find(item => item.id === req.params.groupId)
         if (!group) return missing()
-        if (!group.instance_id) await checkOwners(query, loaded.plan.sheet_id, loaded.plan.workflow_config, group, loaded.source)
+        if (!group.instance_id) {
+          checkDeleted(group, loaded.source)
+          await checkOwners(query, loaded.plan.sheet_id, loaded.plan.workflow_config, group, loaded.source)
+        }
         await query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['batch-group:' + group.id])
         const versions = new Map(loaded.source.rows.map(row => [row.id, row.version]))
         // Membership and request stay fixed. Already-sent groups can never be refreshed/recreated.

@@ -53,10 +53,11 @@
               </label>
               <p v-if="plan.workflow?.ownerFieldId">{{ tr('本组负责人：', 'Group owners: ') }}{{ group.ownerIds?.length ? valueText(group.ownerIds, 'person') : tr('负责人为空或不一致，请补充后重新分组', 'Owners are empty or differ. Correct the records and regroup.') }}</p>
               <span v-if="group.instanceId">{{ tr('已下推', 'Sent') }} · {{ statusLabel(group.status) }} <a :href="`/approvals/${encodeURIComponent(group.instanceId)}`" target="_blank" rel="noopener">{{ tr('查看流程', 'View workflow') }}</a></span>
+              <p v-else-if="hasDeleted(group)" class="batch-push-warning">{{ tr('本组有记录已被删除，不能下推。请恢复记录后刷新状态，或重新选择记录建立批次。', 'A record in this group was deleted, so the group cannot be sent. Restore the record and refresh the status, or select records for a new batch.') }}</p>
               <p v-else-if="failures[group.id] || group.errorCode" role="alert">{{ failures[group.id] || tr('本组尚未下推成功，可以重试。', 'This group has not been sent. Retry it.') }}</p>
-              <p v-if="!group.instanceId && group.records.some(record => record.changed)" class="batch-push-warning">{{ tr('部分记录已变化。重新读取本组后，请核对明细再下推。', 'Some records changed. Reload this group and check its details before sending.') }}</p>
+              <p v-if="!group.instanceId && !hasDeleted(group) && group.records.some(record => record.changed)" class="batch-push-warning">{{ tr('部分记录已变化。重新读取本组后，请核对明细再下推。', 'Some records changed. Reload this group and check its details before sending.') }}</p>
               <MetaBatchPushRecords :fields="planFields" :records="group.records" :format-value="valueText" :fill="maximized" />
-              <MtButton v-if="!group.instanceId && (group.errorCode || group.records.some(record => record.changed))" :disabled="busy" @click="refreshGroup(group.id)">{{ tr('重新读取本组并预览', 'Reload and preview this group') }}</MtButton>
+              <MtButton v-if="!group.instanceId && !hasDeleted(group) && (failures[group.id] || group.errorCode || group.records.some(record => record.changed))" :disabled="busy" @click="refreshGroup(group.id)">{{ tr('重新读取本组并预览', 'Reload and preview this group') }}</MtButton>
             </article>
           </template>
         </div>
@@ -146,6 +147,7 @@ const newIds = computed(() => chosen.value.filter(group => !group.hasRequest).ma
 const retryIds = computed(() => chosen.value.filter(group => group.hasRequest).map(group => group.id))
 const sentCount = computed(() => plan.value?.groups.filter(group => group.instanceId).length ?? 0)
 const allUnsentSelected = computed(() => !!plan.value?.groups.filter(group => !group.instanceId).length && plan.value.groups.every(group => group.instanceId || selectedGroups.value.includes(group.id)))
+const hasDeleted = (group: BatchPushGroup) => group.records.some(record => record.missing)
 // The server sends a stored field type, which can be an older spelling, and no settings. The open sheet has both.
 const planFields = computed<BatchPushReviewField[]>(() => plan.value?.fields.map(field => {
   const known = (props.sheetFields ?? props.fields).find(item => item.id === field.id)
@@ -295,11 +297,12 @@ async function refreshGroup(id: string) {
 }
 async function sendGroups(ids: string[], request?: BatchPushRequest) {
   if (busy.value || !plan.value) return
-  const pushId = plan.value.id; busy.value = true; error.value = ''
+  // Each response replaces the plan. Send the revisions that were on screen when the user confirmed.
+  const { id: pushId, groups } = plan.value; busy.value = true; error.value = ''
   try {
     for (const id of [...ids]) {
       if (disposed) break
-      try { install(await props.client.sendBatchPushGroup(pushId, id, request)); delete failures.value[id] }
+      try { install(await props.client.sendBatchPushGroup(pushId, id, request, groups.find(group => group.id === id)?.revision)); delete failures.value[id] }
       catch (e) { failures.value[id] = e instanceof Error ? e.message : tr('下推失败', 'Push failed') }
     }
     // Recover successful commits with lost responses, and discover prepared requests for retry.

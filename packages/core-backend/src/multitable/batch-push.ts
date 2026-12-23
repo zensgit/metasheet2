@@ -74,6 +74,11 @@ export async function readBatchGroups(query: BatchQuery, pushId: string): Promis
     LEFT JOIN approval_instances i ON i.id=g.instance_id WHERE g.push_id=$1 ORDER BY g.position`, [pushId])).rows as BatchGroup[]
 }
 
+/** Names the record versions a page was shown. Unlike updated_at, a failed send does not change it. */
+export function batchGroupRevision(records: BatchGroup['records']): string {
+  return createHash('sha256').update(JSON.stringify(records.map(record => [record.id, record.version]))).digest('hex')
+}
+
 class AlreadyBound extends Error {}
 
 /** The binding and approval instance COMMIT together. A lost response / process restart cannot duplicate a group. */

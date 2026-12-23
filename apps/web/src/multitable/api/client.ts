@@ -2636,8 +2636,8 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}`))
   }
 
-  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest): Promise<import('./batch-push').BatchPushPlan> {
-    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }))
+  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest, revision?: string): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, revision }) }))
   }
 
   async refreshBatchPushGroup(pushId: string, groupId: string): Promise<import('./batch-push').BatchPushPlan> {

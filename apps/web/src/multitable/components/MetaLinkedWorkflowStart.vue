@@ -72,7 +72,7 @@ const templates = computed(() => (options.value?.links ?? []).filter(link => !li
 const previewRows = ref<Array<{ id: string; label: string }>>([])
 let generation = 0
 let loaded: { templateId: string; definitionId: string; independentNodeKeys?: string[] } | undefined
-let prepared: { planId: string; groupId: string; fingerprint: string } | undefined
+let prepared: { planId: string; groupId: string; revision?: string; fingerprint: string } | undefined
 // Keep the server's operation identity until the confirmation is acknowledged, even across a
 // close/reopen after an uncertain response. A successful start releases the key for a new batch.
 const operations = new Map<string, string>()
@@ -172,7 +172,7 @@ async function preview(body: BatchPushForm) {
     id, label: titles.map(field => data[field.id]).filter((text): text is string =>
       typeof text === 'string' && !!text.trim()).slice(0, 2).join(' · '),
   }))
-  prepared = { planId: plan.id, groupId: group.id, fingerprint }
+  prepared = { planId: plan.id, groupId: group.id, revision: group.revision, fingerprint }
   const { preview } = previews[0]
   return { ...preview, route: preview.route.map(node => loaded?.independentNodeKeys?.includes(node.nodeKey)
     ? { ...node, nodeLabel: node.nodeLabel + tr(' · 独立并行', ' · Independent parallel') } : node) }
@@ -181,18 +181,19 @@ async function preview(body: BatchPushForm) {
 async function submit(body: BatchPushForm) {
   const { key, request, fingerprint } = scope(body)
   if (confirming || !prepared || prepared.fingerprint !== fingerprint) throw changed()
-  const { planId, groupId } = prepared
+  const { planId, groupId, revision } = prepared
   const own = generation
   confirming = true
   try {
     let result: BatchPushPlan
     try {
-      result = await props.client.sendBatchPushGroup(planId, groupId, request)
+      result = await props.client.sendBatchPushGroup(planId, groupId, request, revision)
     } catch (error) {
       if (own !== generation) throw changed()
       // The server may have committed before a response was lost. Read the same group, never create a second one.
       result = await props.client.getBatchPush(planId)
-      if (!result.groups.some(item => item.id === groupId && item.instanceId)) throw error
+      const group = result.groups.find(item => item.id === groupId)
+      if (!group?.instanceId) throw group && group.revision !== revision ? changed() : error
     }
     if (own !== generation || result.id !== planId || result.sheetId !== props.sheetId) throw changed()
     const id = result.groups.find(item => item.id === groupId)?.instanceId

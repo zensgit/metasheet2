@@ -8078,6 +8078,7 @@ components:
         - id
         - position
         - values
+        - revision
         - records
         - instanceId
         - status
@@ -8095,6 +8096,11 @@ components:
           type: array
           items: {}
           description: Normalized values in grouping-field order.
+        revision:
+          type: string
+          description: >-
+            Identifies the saved record versions of this group. Pass it back on
+            send to refuse a group that was refreshed after it was reviewed.
         records:
           type: array
           items:
@@ -8104,6 +8110,7 @@ components:
               - label
               - data
               - changed
+              - missing
             properties:
               id:
                 type: string
@@ -8115,7 +8122,14 @@ components:
                 description: Current data masked to readable fields.
               changed:
                 type: boolean
-                description: Current record version differs from the saved snapshot.
+                description: >-
+                  Current record version differs from the saved snapshot. Also
+                  true for a missing record.
+              missing:
+                type: boolean
+                description: >-
+                  The record was deleted. Its data is empty and an unsent group
+                  that contains it cannot be sent or refreshed.
         instanceId:
           type: string
           format: uuid
@@ -8193,6 +8207,14 @@ components:
           description: >-
             Request form values, treated as empty when omitted. With owner
             routing, batch_handler_users is server-managed.
+        revision:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: >-
+            Group revision that was reviewed. A mismatch on an unsent group
+            returns 409. When omitted the saved record versions are still
+            checked.
     MultitableBatchRoutePreviewRequest:
       type: object
       additionalProperties: false
@@ -38865,7 +38887,8 @@ paths:
       summary: Read a batch push plan
       description: >-
         Requires plan ownership, table read, approval submission and readable
-        source records and grouping fields.
+        source records and grouping fields. Deleted records are marked missing
+        in their group.
       security:
         - bearerAuth: []
       parameters:
@@ -38901,7 +38924,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Plan or source unavailable to the caller
+          description: Plan or source sheet unavailable to the caller
           content:
             application/json:
               schema:
@@ -38983,13 +39006,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Plan, unsent group, source or requester unavailable
+          description: Plan, unsent group, source sheet or requester unavailable
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Publication or owner routing has changed
+          description: >-
+            Publication or owner routing has changed, or a source record was
+            deleted
           content:
             application/json:
               schema:
@@ -39012,9 +39037,10 @@ paths:
       description: >-
         Requires plan ownership, table and source read access, approval
         submission, readable template scope and approval creation authority. A
-        new request requires the active definition ID. An empty object retries
-        the exact prepared request. A group already bound to an approval can
-        return that binding without creating a duplicate.
+        new request requires the active definition ID. A body without request
+        content retries the exact prepared request. Either may carry the
+        reviewed group revision. A group already bound to an approval can return
+        that binding without creating a duplicate.
       security:
         - bearerAuth: []
       parameters:
@@ -39038,8 +39064,15 @@ paths:
                 - $ref: '#/components/schemas/MultitableBatchApprovalRequest'
                 - type: object
                   additionalProperties: false
-                  maxProperties: 0
                   description: Retry the exact saved request for this group.
+                  properties:
+                    revision:
+                      type: string
+                      minLength: 1
+                      maxLength: 200
+                      description: >-
+                        Group revision that was reviewed. A mismatch on an
+                        unsent group returns 409.
       responses:
         '200':
           description: Current plan and group states
@@ -39079,8 +39112,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: >-
-            Prepared request, source snapshot, publication or result
-            configuration conflict
+            Prepared request, reviewed revision, source snapshot, publication or
+            result configuration conflict, or a deleted source record
           content:
             application/json:
               schema:
@@ -39146,13 +39179,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Plan, group or source unavailable
+          description: Plan, group or source sheet unavailable
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Owner field unavailable or group owners changed
+          description: >-
+            Owner field unavailable, group owners changed or a source record was
+            deleted
           content:
             application/json:
               schema:

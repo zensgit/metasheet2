@@ -3,7 +3,10 @@ import type { MetaField, MetaRecord } from '../types'
 export interface BatchPushField { id: string; name: string; type: string }
 export interface BatchPushGroup {
   id: string; position: number; values: unknown[]
-  records: Array<{ id: string; label: string; data: Record<string, unknown>; changed: boolean }>
+  /** Names the record versions shown. Send it back so the server can refuse a group refreshed elsewhere. */
+  revision?: string
+  /** A missing record was deleted. Its data is empty and it also counts as changed. */
+  records: Array<{ id: string; label: string; data: Record<string, unknown>; changed: boolean; missing?: boolean }>
   instanceId: string | null; status: string; errorCode: string | null; hasRequest: boolean
   ownerIds?: string[] | null
 }

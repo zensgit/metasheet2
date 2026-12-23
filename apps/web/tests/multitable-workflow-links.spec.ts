@@ -44,7 +44,7 @@ function mount(render: () => ReturnType<typeof h>) {
 function plan(input: { recordIds: string[]; templateLink: TemplateLinkRef }, instanceId: string | null = null) {
   return { id: 'plan', sheetId: 's/1', workflow: { templateLink: input.templateLink },
     fields: [{ id: 'person', type: 'person' }, { id: 'title', type: 'string' }], groups: [{
-    id: 'group', instanceId, records: input.recordIds.map(id => ({
+    id: 'group', instanceId, revision: 'reviewed', records: input.recordIds.map(id => ({
       id, label: 'internal-person-id', data: { person: 'internal-person-id', title: 'Material ' + id }, changed: false,
     })),
   }] }
@@ -103,7 +103,7 @@ describe('start a linked workflow', () => {
     confirm.click(); confirm.click()
     await flush()
     expect(client.sendBatchPushGroup).toHaveBeenCalledTimes(1)
-    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'group', { templateId: 'b', definitionId: 'v2', formData: { memo: 'review' } })
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'group', { templateId: 'b', definitionId: 'v2', formData: { memo: 'review' } }, 'reviewed')
     expect(get('linked-workflow-detail').getAttribute('href')).toBe('/approvals/instance')
   })
   it('preselects one workflow but still requires human confirmation; retries reuse operation id and recover lost acknowledgements', async () => {
@@ -123,6 +123,28 @@ describe('start a linked workflow', () => {
     await click('record-approval-submit')
     expect(get('linked-workflow-detail').getAttribute('href')).toBe('/approvals/saved')
     expect(client.sendBatchPushGroup).toHaveBeenCalledTimes(1)
+  })
+  it('asks for a new review when another window refreshed the batch, then sends what was reviewed', async () => {
+    fetchApi.mockResolvedValue(ok({ version: 5, links: [templates[0]] }))
+    const client = start()
+    const refreshed = (input: Parameters<typeof plan>[0]) => { const next = plan(input); next.groups[0].revision = 'newer'; return next }
+    await click('linked-workflow-start')
+    await change('record-approval-field-memo', 'check')
+    await click('record-approval-submit')
+    const input = client.previewBatchPush.mock.calls[0][1]
+    client.sendBatchPushGroup.mockRejectedValueOnce(new Error('Records changed'))
+    client.getBatchPush.mockResolvedValueOnce(refreshed(input))
+    await click('record-approval-submit')
+    expect(get('record-approval-submit-error').textContent).toContain('Reopen and review')
+    ;[...document.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Cancel')!.click(); await flush()
+    client.previewBatchPush.mockImplementationOnce(async (_sheet, next) => refreshed(next))
+    await click('linked-workflow-start')
+    await change('record-approval-field-memo', 'check')
+    await click('record-approval-submit')
+    expect(client.previewBatchPush.mock.calls[1][1].operationId).toBe(input.operationId)
+    await click('record-approval-submit')
+    expect(client.sendBatchPushGroup.mock.calls.map(call => (call as unknown[])[3])).toEqual(['reviewed', 'newer'])
+    expect(get('linked-workflow-detail').getAttribute('href')).toBe('/approvals/instance')
   })
   it('requires explicit batch selection without checked rows and never truncates an oversized batch', async () => {
     fetchApi.mockResolvedValue(ok({ version: 7, links: [templates[0]], pullBatches: [
