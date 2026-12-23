@@ -140,7 +140,7 @@
       <div v-else class="multitable-home__grid" :class="{ 'multitable-home__grid--list': layout === 'list' }">
         <article v-for="base in visibleBases" :key="(base.gradeTable ? 'grade:' : 'base:') + base.id" class="multitable-home__card">
           <div class="multitable-home__card-icon" :style="{ background: base.color || '#2563eb' }">
-            {{ base.icon === 'table' ? '▦' : base.icon || base.name.slice(0, 1).toUpperCase() }}
+            {{ baseIconText(base.icon, base.name) }}
           </div>
           <div v-if="base.gradeTable" class="multitable-home__card-body">
             <h3>
@@ -244,6 +244,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Star, StarFilled } from '@element-plus/icons-vue'
 import { multitableClient } from '../multitable/api/client'
+import { baseIconText } from '../multitable/utils/base-icon'
 import { useAuth } from '../composables/useAuth'
 import { useFeatureFlags } from '../stores/featureFlags'
 import { createElearningDraft } from '../composables/useElearningDraft'
