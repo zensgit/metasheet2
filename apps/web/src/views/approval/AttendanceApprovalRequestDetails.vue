@@ -4,7 +4,11 @@
     <p v-if="loading" role="status">{{ tr('Loading latest details…', '正在读取最新详情…') }}</p>
     <p v-if="failed" role="alert">{{ tr('Latest details are unavailable. Reload before deciding.', '最新详情不可用，请重新加载后再办理。') }}</p>
     <dl>
-      <template v-for="field in fields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></template>
+      <template v-for="field in fields" :key="field.label">
+        <dt>{{ field.label }}</dt>
+        <dd v-if="field.secondary !== undefined"><span data-attendance-zone-primary>{{ field.value }}</span><div v-if="field.secondary" class="request-details__secondary" data-attendance-zone-secondary>{{ field.secondary }}</div></dd>
+        <dd v-else>{{ field.value }}</dd>
+      </template>
     </dl>
     <template v-if="request.request_type === 'outdoor_punch' && photoId">
       <button type="button" :disabled="photoLoading" @click="loadPhoto">{{ tr('View photo evidence', '查看照片证据') }}</button>
@@ -19,9 +23,24 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useAttendanceSessionGuard } from '../../composables/useAttendanceSessionGuard'
 import { useLocale } from '../../composables/useLocale'
 import { apiFetch } from '../../utils/api'
+import {
+  COMPANY_ZONE_LOADING_PLACEHOLDER, formatCompanyInstant, formatDeviceInstant, readDeviceTimezone, zoneSecondaryLine,
+  type AttendanceCompanyTimezoneState,
+} from '../attendance/attendanceCompanyZoneDisplay'
+import { normalizeAttendanceTimeZone } from '../attendance/attendanceDateTimePresentation'
+import { formatTimezoneOptionLabel } from '../attendance/attendanceTimezones'
 
 const emit = defineEmits<{ ready: [value: boolean] }>()
-const props = defineProps<{ request: { id: string, request_type: string, metadata?: unknown } }>()
+// `companyZone`: the org's default-rule zone (owner ruling 2026-12-17). With it, instants are shown
+// in that zone first and a differing punch or destination zone is a labeled secondary value.
+// `companyZoneState`: while it loads, instants are placeholders; when it is not set, the punch zone
+// only repeats the unset rule, so this device's zone is used.
+const props = defineProps<{
+  request: { id: string, request_type: string, metadata?: unknown }
+  companyZone?: string | null
+  companyZoneState?: AttendanceCompanyTimezoneState
+}>()
+const zoneLoading = computed(() => props.companyZoneState === 'loading')
 const guard = useAttendanceSessionGuard()
 const send = guard.wrapFetch(apiFetch)
 const { isZh } = useLocale()
@@ -43,6 +62,34 @@ function tripInstant(value: unknown, timezone: unknown): string {
       hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(new Date(value))
   } catch { return missing() }
 }
+const displayLocale = computed(() => isZh.value ? 'zh-CN' : 'en-US')
+/** A zone as its offset-first label (`+08:00 · 北京`), never the raw id; an invalid id stays as sent. */
+function zoneLabel(zone: unknown, at: unknown): string {
+  const valid = typeof zone === 'string' ? normalizeAttendanceTimeZone(zone) : null
+  if (!valid) return text(zone)
+  const instant = typeof at === 'string' && Number.isFinite(Date.parse(at)) ? new Date(at) : new Date()
+  return formatTimezoneOptionLabel(valid, instant, isZh.value ? 'zh' : 'en') || text(zone)
+}
+/** The outdoor punch instant: company zone first, else the punch zone, else this device, always labeled. */
+function punchInstant(value: unknown, zone: unknown): { value: string, secondary: string } {
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return { value: missing(), secondary: '' }
+  if (zoneLoading.value) return { value: COMPANY_ZONE_LOADING_PLACEHOLDER, secondary: '' }
+  const own = typeof zone === 'string' && props.companyZoneState !== 'unset' ? normalizeAttendanceTimeZone(zone) : null
+  const company = normalizeAttendanceTimeZone(props.companyZone)
+  const shown = company ? formatCompanyInstant(value, displayLocale.value, company)
+    : own ? formatCompanyInstant(value, displayLocale.value, own)
+      : formatDeviceInstant(value, displayLocale.value, readDeviceTimezone())
+  return { value: shown ?? missing(), secondary: company ? zoneSecondaryLine(value, displayLocale.value, own, company, isZh.value, 'request') ?? '' : '' }
+}
+function companyTripInstant(value: unknown, destination: unknown, company: string | null): { value: string, secondary: string } {
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return { value: missing(), secondary: '' }
+  if (zoneLoading.value) return { value: COMPANY_ZONE_LOADING_PLACEHOLDER, secondary: '' }
+  const zone = typeof destination === 'string' ? normalizeAttendanceTimeZone(destination) : null
+  return {
+    value: formatCompanyInstant(value, displayLocale.value, company) ?? missing(),
+    secondary: zoneSecondaryLine(value, displayLocale.value, zone, company, isZh.value, 'destination') ?? '',
+  }
+}
 const metadata = computed(() => record(props.request.metadata))
 const supported = computed(() => ['outdoor_punch', 'shift_swap', 'schedule_dispatch', 'business_trip'].includes(props.request.request_type))
 const detail = ref<Record<string, unknown> | null>(null)
@@ -50,12 +97,25 @@ const loading = ref(false)
 const failed = ref(false)
 let generation = 0
 const fields = computed(() => {
-  const field = (en: string, zh: string, value: string) => ({ label: tr(en, zh), value })
+  const field = (en: string, zh: string, value: string, secondary?: string) => ({ label: tr(en, zh), value, secondary })
+  const timed = (en: string, zh: string, shown: { value: string, secondary: string }) => field(en, zh, shown.value, shown.secondary)
   if (props.request.request_type === 'business_trip') {
     const trip = detail.value ?? {}
+    // Not set: this device's zone stands in for it, as the page sentence above says.
+    const company = normalizeAttendanceTimeZone(props.companyZoneState === 'unset' ? readDeviceTimezone() : props.companyZone)
+    if (company || zoneLoading.value) {
+      const fields = [
+        field('Employee', '出差员工', text(trip.userId)),
+        field('Destination timezone', '目的地时区', zoneLabel(trip.destinationTimezone, trip.startAt)),
+        timed('Trip starts', '行程开始', companyTripInstant(trip.startAt, trip.destinationTimezone, company)),
+        timed('Trip ends', '行程结束', companyTripInstant(trip.endAt, trip.destinationTimezone, company)),
+      ]
+      if (trip.arrangement) fields.push(timed('Effective end', '生效截止', companyTripInstant(record(trip.arrangement).effectiveEndAt, trip.destinationTimezone, company)))
+      return fields
+    }
     const fields = [
       field('Employee', '出差员工', text(trip.userId)),
-      field('Destination timezone', '目的地时区', text(trip.destinationTimezone)),
+      field('Destination timezone', '目的地时区', zoneLabel(trip.destinationTimezone, trip.startAt)),
       field('Trip starts (destination time)', '行程开始（目的地时间）', tripInstant(trip.startAt, trip.destinationTimezone)),
       field('Trip ends (destination time)', '行程结束（目的地时间）', tripInstant(trip.endAt, trip.destinationTimezone)),
     ]
@@ -66,8 +126,8 @@ const fields = computed(() => {
     const outdoor = record(metadata.value.outdoorPunch)
     return [
       field('Punch direction', '打卡方向', outdoor.eventType === 'check_in' ? tr('Check-in', '上班卡') : outdoor.eventType === 'check_out' ? tr('Check-out', '下班卡') : missing()),
-      field('Punch instant', '打卡时刻', text(outdoor.occurredAt)),
-      field('Attendance timezone', '考勤时区', text(outdoor.timezone)),
+      timed('Punch instant', '打卡时刻', punchInstant(outdoor.occurredAt, outdoor.timezone)),
+      field('Attendance timezone', '考勤时区', zoneLabel(outdoor.timezone, outdoor.occurredAt)),
       field('Outdoor detection', '外勤判定', outdoor.detection === 'outside_geofence' ? tr('Outside geofence', '围栏外') : outdoor.detection === 'marker' ? tr('Outdoor marker', '外勤标记') : missing()),
       field('Photo evidence', '照片证据', photoId.value ? tr('Attached', '已附照片') : tr('No photo attached', '未附照片')),
     ]
@@ -173,5 +233,6 @@ onBeforeUnmount(() => { generation++; clearPhoto() })
 dl { display: grid; grid-template-columns: minmax(8rem, auto) 1fr; gap: .5rem 1rem; }
 dt { color: var(--el-text-color-secondary); }
 dd { margin: 0; overflow-wrap: anywhere; }
+.request-details__secondary { font-size: .875em; color: var(--el-text-color-secondary); }
 img { display: block; max-width: 100%; max-height: 28rem; margin-top: .75rem; }
 </style>
