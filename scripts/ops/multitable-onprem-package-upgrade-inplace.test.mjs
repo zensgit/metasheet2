@@ -1144,6 +1144,10 @@ function mkLongTempDir(prefix) {
 //                  stays Running for the first runningPolls state reads, then 'Ready'.
 //   backendRoot:   R67 round 1 -- a successful start also starts <backendRoot>'s fake
 //                  backend (the new process the task's pm2-runtime would start).
+// "No such task" the way the real cmdlet says it: by error id and category (the text is localized).
+const STUB_NO_SUCH_TASK =
+  "  Write-Error -ErrorId 'CmdletizationQuery_NotFound_TaskName' -Category ObjectNotFound -Message \"No MSFT_ScheduledTask objects found with property 'TaskName' equal to '$TaskName'.\""
+
 function scheduledTaskStubSource({ taskName = 'MetaSheet-PM2', taskPath = '\\', taskPresent, extraTasks = [], startBehavior = 'start-runtime', runtimeStartedMarker = null, taskLogPath, strayDaemonMarkerPath = null, pluginLogPath = null, taskState = 'Ready', runningPolls = 0, backendRoot = null }) {
   const sawDaemonLine = strayDaemonMarkerPath
     ? `  Add-Content -LiteralPath ${psSingleQuote(taskLogPath)} -Value ('start-saw-daemon=' + $(if (Test-Path -LiteralPath ${psSingleQuote(strayDaemonMarkerPath)}) { 'yes' } else { 'no' }))`
@@ -1174,7 +1178,7 @@ function scheduledTaskStubSource({ taskName = 'MetaSheet-PM2', taskPath = '\\', 
     "  if ($global:StubTaskRunningPolls -le 0) { foreach ($t in $global:StubScheduledTasks) { if ($t.State -eq 'Running') { $t.State = 'Ready' } } } else { $global:StubTaskRunningPolls -= 1 }",
     '  $hits = @($global:StubScheduledTasks | Where-Object { $_.TaskName -like $TaskName })',
     '  if ($hits.Count -gt 0) { return $hits }',
-    `  throw "No MSFT_ScheduledTask objects found with property 'TaskName' equal to '$TaskName'."`,
+    STUB_NO_SUCH_TASK,
     '}',
     'function global:Start-ScheduledTask {',
     '  [CmdletBinding()]',
@@ -1223,8 +1227,9 @@ test('Resolve-Pm2Home: -Pm2Home beats PM2_HOME beats the auto-detected .pm2-runt
     fs.mkdirSync(path.join(scratch, relativeHomeName), { recursive: true })
     const relativeEnvHomeName = 'rel-env-home'
 
-    const call = (label, { explicit = '', env = '', profile, task = 'MetaSheet-PM2', present }) =>
+    const call = (label, { explicit = '', env = '', profile, task = 'MetaSheet-PM2', present, failures = 0 }) =>
       [
+        `$global:StubTaskQueryFailures = ${failures}`,
         `$global:StubTaskPresent = ${present ? '$true' : '$false'}`,
         '$global:StubTaskQueries = 0',
         `try { $r = Resolve-Pm2Home -Explicit ${psSingleQuote(explicit)} -EnvValue ${psSingleQuote(env)} -UserProfileDir ${psSingleQuote(profile)} -ScheduledTaskName ${psSingleQuote(task)}; ` +
@@ -1237,8 +1242,9 @@ test('Resolve-Pm2Home: -Pm2Home beats PM2_HOME beats the auto-detected .pm2-runt
         '  [CmdletBinding()]',
         '  param([string]$TaskName)',
         '  $global:StubTaskQueries += 1',
-        "  if ($global:StubTaskPresent -and $TaskName -eq 'MetaSheet-PM2') { return [pscustomobject]@{ TaskName = $TaskName } }",
-        "  throw \"No MSFT_ScheduledTask objects found with property 'TaskName' equal to '$TaskName'.\"",
+        '  if ($global:StubTaskPresent -and $global:StubTaskQueryFailures -le 0 -and $TaskName -eq \'MetaSheet-PM2\') { return [pscustomobject]@{ TaskName = $TaskName } }',
+        '  if ($global:StubTaskQueryFailures -gt 0) { $global:StubTaskQueryFailures -= 1; throw \'STUB_SCHEDULER_BUSY\' }',
+        STUB_NO_SUCH_TASK,
         '}',
         '',
       ].join('\n') +
@@ -1252,6 +1258,9 @@ test('Resolve-Pm2Home: -Pm2Home beats PM2_HOME beats the auto-detected .pm2-runt
         call('C', { profile: profileWithRuntime, present: true }),
         // 4. The directory alone is not enough...
         call('D', { profile: profileWithRuntime, present: false }),
+        // 4b. A query that fails is asked again; one that keeps failing stops the run: no guess.
+        call('P', { profile: profileWithRuntime, present: true, failures: 2 }),
+        call('Q', { profile: profileWithRuntime, present: true, failures: 3 }),
         // 5. ...nor is the task alone — and without the directory the scheduler is never asked.
         call('E', { profile: profileWithoutRuntime, present: true }),
         // 6. An empty task name disables auto-detection.
@@ -1294,6 +1303,9 @@ test('Resolve-Pm2Home: -Pm2Home beats PM2_HOME beats the auto-detected .pm2-runt
     assert.equal(line('B'), `environment PM2_HOME|${envHome}|0`)
     assert.equal(line('C'), `pm2-runtime (.pm2-runtime + scheduled task 'MetaSheet-PM2')|${runtimeHome}|1`)
     assert.equal(line('D'), 'default (.pm2-runtime exists but no such scheduled task)||1')
+    assert.equal(line('P'), `pm2-runtime (.pm2-runtime + scheduled task 'MetaSheet-PM2')|${runtimeHome}|3`)
+    assert.match(line('Q'), /^THREW PM2_HOME_UNDETERMINED: .*STUB_SCHEDULER_BUSY.*Nothing was changed/)
+    assert.match(result.stdout, /PM2_TASK_LOOKUP_FAILED: could not query scheduled task 'MetaSheet-PM2' \(3 attempts\): STUB_SCHEDULER_BUSY/)
     assert.equal(line('E'), 'default||0', 'with no .pm2-runtime directory the scheduler must not even be queried')
     assert.equal(line('F'), 'default||0')
     assert.equal(line('G'), `environment PM2_HOME|${envHome}|0`)
