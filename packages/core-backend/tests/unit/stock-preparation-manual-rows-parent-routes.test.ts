@@ -468,6 +468,34 @@ describe('YP — 复制为新行: the parent pair is carried whole or not at all
     expect((await copyRow(source.id)).status).toBe(200)
   })
 
+  describe('the row version as the user saw it', () => {
+    const PAIR = { code: 'SYN-PARENT', name: 'Synthetic parent' }
+    const paired = { ...SOURCE, parentComponentCode: PAIR.code, parentComponentName: PAIR.name }
+    const seen = (record: FakeRecord) => Number(record.version)
+    it('unchanged: copied, whatever the client could or could not say about the parent', async () => {
+      const source = plmRow(S.PREG, 'version-same', paired)
+      for (const said of [PAIR, null, undefined]) {
+        const res = await copyRow(source.id, said, seen(source))
+        expect(res.status, JSON.stringify([said, res.body])).toBe(200)
+        expectCarried(fake.records.get(res.body.data.record.id)!, S.PREG, PAIR.code, PAIR.name)
+      }
+    })
+    it.each([
+      ['a PLM row, same pair: its parent is the pair', plmRow, paired, PAIR, 200],
+      ['a manual row, same pair: the pair does not identify its parent', manualRow, paired, PAIR, 409],
+      ['no parent then or now', manualRow, SOURCE, null, 200],
+      ['no parent then, one now', plmRow, paired, null, 409],
+      ['a parent the client could not name', plmRow, paired, undefined, 409],
+    ] as const)('changed since, %s', async (_label, make, cells, said, status) => {
+      const source = make(S.PREG, 'version-changed', cells)
+      const count = recordsOf(S.PREG).length
+      const res = await copyRow(source.id, said, seen(source) - 1)
+      expect(res.status, JSON.stringify(res.body)).toBe(status)
+      expect(recordsOf(S.PREG)).toHaveLength(count + (status === 200 ? 1 : 0))
+      if (status === 409) expect(res.body.error.code).toBe('STALE_MANUAL_ROW_PARENT')
+    })
+  })
+
   it('a row that is its own parent is copied without one, also when the client says it saw none', async () => {
     const source = plmRow(S.PREG, 'self-parent-source', { ...SOURCE, parentComponentCode: 'SYN-CHILD' })
     const res = await copyRow(source.id, null)

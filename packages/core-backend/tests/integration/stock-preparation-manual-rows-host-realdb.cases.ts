@@ -302,19 +302,25 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         expect.arrayContaining([[leftId, filled], [rightId, '']]))
     })
 
-    test('a copied row whose parent became another one of the same name is refused by its version', async () => {
+    test.each(['', 'SYN-SAME'])('a copied row whose parent became another one with the same name and 图号 (%j) is refused by its version', async (code) => {
       actor = WRITER
-      const stack = await provision('copysamename', { lock: true })
+      const stack = await provision(code ? 'copysamecode' : 'copysamename', { lock: true })
       await enableParentSetting(stack, true)
       const name = '同名无图号父件'
       const source = idFromCreate(await createBound(stack, name, { kind: 'new' }))
       const elsewhere = idFromCreate(await createBound(stack, name, { kind: 'new' }))
       const target = (await stableOptions(stack, name)).find(item => item.childRecordId === elsewhere)!.parentId!
-      const seen = { expectedParent: { code: '', name }, expectedVersion: Number((await row(source))!.version) }
+      if (code) {
+        for (const id of [source, elsewhere]) {
+          const parentId = (await stableOptions(stack, name)).find(item => item.childRecordId === id)!.parentId!
+          expect((await edit(id, parent(stack, code, name), { numberParentId: parentId })).status).toBe(200)
+        }
+      }
+      const seen = { expectedParent: { code, name }, expectedVersion: Number((await row(source))!.version) }
       const copy = () => http().post(`/api/multitable/records/${source}/manual-copy`).send(seen)
       const childCount = async () => (await stableOptions(stack, name)).find(item => item.parentId === target)!.childCount
       idFromCreate(await copy())
-      const moved = await edit(source, parent(stack, null, name), { parentRef: { kind: 'parent', id: target } })
+      const moved = await edit(source, parent(stack, code || null, name), { parentRef: { kind: 'parent', id: target } })
       expect(moved.status, JSON.stringify(moved.body)).toBe(200)
       expect(await childCount()).toBe(2)
       // The pair is the same text as before the move: only the version tells.

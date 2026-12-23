@@ -705,7 +705,7 @@
         :open-comments="showComments"
         @comments-visible="onCommentsVisible"
         @close="onCloseDrawer" @delete="onDeleteRecord" @duplicate="onDuplicateRecord(selectedRecordId)" @patch="onDrawerPatch"
-        @manual-copy="onManualCopyRecord(selectedRecordId)"
+        @manual-copy="onManualCopyRecord(selectedRecordId, selectedRecordId ? copiedParentOf(selectedRecordId) : undefined)"
         @bom-relations="onBomRelations"
         @edit-manual-parent="openManualParentDialog"
         @copy-link="onCopyRecordLink"
@@ -4066,22 +4066,20 @@ const pasteRowCount = computed(() => (
   rowClipboard.value && rowClipboard.value.sheetId === workbench.activeSheetId.value ? rowClipboard.value.recordIds.length : 0
 ))
 
-type CopiedParent = { expectedParent: ManualRowDestination | null; expectedVersion?: number }
+type CopiedParent = { expectedVersion: number; expectedParent?: ManualRowDestination | null }
 /**
- * The parent the server carries to a copy of this row, as shown now; null: none (also for a row that is its own
- * parent). undefined: this user cannot see the pair, so nothing is claimed about it. Parents without a 图号 can share a
- * name, so for those the row's version goes along: any change to the row since then has the copy refused.
+ * What this user sees of the row's parent now. The version tells the server whether the row changed since; the parent
+ * (null: none) is named where the page shows it, so that a changed row whose parent is still the same can be copied.
  */
 function copiedParentOf(recordId: string): CopiedParent | undefined {
+  const version = drawerRecordById(recordId)?.version
+  if (version === undefined) return undefined
   const { sibling } = manualRowMenuApplicability(recordId)
-  if (sibling.applicable) {
-    const version = sibling.parent.code.trim() ? undefined : pageRowFor(recordId)?.version
-    return { expectedParent: sibling.parent, ...(version === undefined ? {} : { expectedVersion: version }) }
-  }
+  if (sibling.applicable) return { expectedVersion: version, expectedParent: sibling.parent }
   const ids = manualRowParentFieldIds.value
   const known = manualShortcutsAvailable.value && ids && pageRowFor(recordId)
     && [ids.code, ids.name].every(id => effectiveFieldPermissions.value[id]?.visible !== false)
-  return known ? { expectedParent: null } : undefined
+  return known ? { expectedVersion: version, expectedParent: null } : { expectedVersion: version }
 }
 
 // Any move to another sheet or view ends a running paste, also when the user has come back since.

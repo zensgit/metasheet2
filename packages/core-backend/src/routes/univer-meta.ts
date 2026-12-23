@@ -9298,6 +9298,14 @@ async function buildManualRowCopyData(
   return copyData
 }
 
+/** The source row's parent is not, or may not be, the one the user saw when copying. Says nothing about either. */
+function sendStaleManualRowParent(res: Response) {
+  return res.status(409).json({
+    ok: false,
+    error: { code: 'STALE_MANUAL_ROW_PARENT', message: '无法确认父组件归属，请刷新后重新选择源行。' },
+  })
+}
+
 async function prepareManualRowCopy(
   req: Request,
   query: QueryFn,
@@ -22620,7 +22628,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         code: z.string().refine(value => value === '' || value.trim().length > 0),
         name: z.string().nullable(),
       }).nullable().optional(), // null: the user saw that this row carries no parent
-      // Sent for a parent without a 图号: two of them can share a name, so the pair alone does not tell them apart.
+      // The source row's version as the user saw it. Parents can share both texts, so the pair alone does not tell them apart.
       expectedVersion: z.number().int().nonnegative().optional(),
     }).safeParse(req.body ?? {})
     if (!parsed.success) {
@@ -22631,8 +22639,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const query = pool.query.bind(pool)
       const sourceLookup = parsed.data.sheetId
-        ? await pool.query('SELECT id, sheet_id, data FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, parsed.data.sheetId])
-        : await pool.query('SELECT id, sheet_id, data FROM meta_records WHERE id = $1', [recordId])
+        ? await pool.query('SELECT id, sheet_id, data, version, created_by FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, parsed.data.sheetId])
+        : await pool.query('SELECT id, sheet_id, data, version, created_by FROM meta_records WHERE id = $1', [recordId])
       const sourceRow: any = sourceLookup.rows[0]
       if (!sourceRow) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Record not found: ${recordId}` } })
@@ -22655,26 +22663,31 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // If the pair was masked, the same refusal applies regardless of its stored value.
       const expected = parsed.data.expectedParent
       const parent = sheet.derived.parent
-      let stale = expected === null
-        ? [parent.code, parent.name].some(fieldId => !isBlankManualRowParentValue(data[fieldId]))
-        : !!expected && ((data[parent.code] ?? '') !== expected.code || data[parent.name] !== expected.name || (!expected.code && !sourceLink))
-      if (!stale && parsed.data.expectedVersion !== undefined) {
-        // Read AFTER the parent link: an unchanged version now means the link read above is the one the user saw. The
-        // create transaction checks that link once more.
-        const now = await query('SELECT version FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, sheetId])
-        stale = Number((now.rows[0] as { version?: unknown } | undefined)?.version) !== parsed.data.expectedVersion
+      const carriesParent = [parent.code, parent.name].some(fieldId => !isBlankManualRowParentValue(data[fieldId]))
+      const seenVersion = parsed.data.expectedVersion
+      // The parent link was read after the row: an unchanged version now means the two belong together. (The create
+      // transaction checks the link once more.)
+      const now = await query('SELECT version FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, sheetId])
+      let stale = Number((now.rows[0] as { version?: unknown } | undefined)?.version) !== Number(sourceRow.version)
+      if (expected) {
+        stale ||= (data[parent.code] ?? '') !== expected.code || data[parent.name] !== expected.name || (!expected.code && !sourceLink)
       }
-      if (stale) {
-        return res.status(409).json({
-          ok: false,
-          error: { code: 'STALE_MANUAL_ROW_PARENT', message: '无法确认父组件归属，请刷新后重新选择源行。' },
+      if (seenVersion === undefined) {
+        stale ||= expected === null && carriesParent
+      } else if (seenVersion !== Number(sourceRow.version)) {
+        // The row changed since. Without a parent then and now it can still be copied, and so can a PLM row with the
+        // same pair: its parent IS the pair. A manual row's parent is a link the pair does not identify.
+        stale ||= expected === null ? carriesParent : !expected || isManualSupplementRow({
+          objectId: sheet.hostObjectId, createdBy: sourceRow.created_by, recordId, key: normalizeJson(sourceRow.data)[sheet.derived.key],
         })
       }
+      if (stale) return sendStaleManualRowParent(res)
       const record = await createManualSupplementRow(req, pool, { sheetId, access, capabilities, data, origin: 'copy', fields, sheet, fieldScopeMap,
         ...(sourceLink && Object.prototype.hasOwnProperty.call(data, parent.code) ? { parentRef: { kind: 'parent', id: sourceLink.parent_id }, copySourceId: recordId } : {}),
       })
       return res.json({ ok: true, data: { record } })
     } catch (err) {
+      if (err instanceof ManualParentIdentityError && err.status === 409) return sendStaleManualRowParent(res)
       const refusal = sendManualRowWriteError(res, err)
       if (refusal) return refusal
       console.error('[univer-meta] copy manual row failed:', err)
