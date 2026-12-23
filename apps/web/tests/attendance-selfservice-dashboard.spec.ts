@@ -2835,6 +2835,28 @@ describe('Attendance self-service dashboard', () => {
     expect(container!.querySelector('[data-attendance-request-focused="true"]')).toBeNull()
   })
 
+  it.each([
+    [403, 'FORBIDDEN', 'Authenticated organization not found', true],
+    [403, 'SESSION_ORG_REQUIRED', 'An authenticated session organization is required', true],
+    [403, 'FORBIDDEN', 'Insufficient permissions', false],
+  ])('points a focused request to the organization selector on %i %s %s', async (status, code, message, guided) => {
+    const base = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => String(input).includes('/api/attendance/requests/request-missing?')
+      ? jsonResponse(status, { ok: false, error: { code, message } })
+      : base(input, init))
+    app = createApp(AttendanceView, {
+      mode: 'overview',
+      initialSectionId: 'attendance-overview-requests',
+      initialRequestId: 'request-missing',
+    })
+    app.mount(container!)
+    await flushUi(12)
+
+    const text = container!.textContent ?? ''
+    expect(text.includes('Select a session organization at the top of the workbench.')).toBe(guided)
+    expect(text.includes(message)).toBe(!guided)
+  })
+
   // The approval center is off by default; the workbench keeps its own approve / reject / cancel
   // actions. Organizations on the canonical write boundary refuse an unidentified command with
   // 422 W4C0_OPERATION_ID_REQUIRED; the workbench then resends it with an operation id and the
