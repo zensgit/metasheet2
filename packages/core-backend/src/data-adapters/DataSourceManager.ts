@@ -1483,20 +1483,19 @@ export class DataSourceManager extends EventEmitter {
    * database, or logging in as another user, would extend the grant to data nobody agreed to share.
    */
   private async assertNotShared(trx: Kysely<unknown>, id: string): Promise<void> {
-    // Opening a grant holds the system row FOR UPDATE, so this waits for one under way. KEY SHARE is enough for that and
-    // does not wait for an ordinary update of the row, such as one moving the system to another connection.
-    await trx
-      .selectFrom('integration_external_systems' as never)
-      .select('id' as never)
-      .where('connection_id' as never, '=', id as never)
-      .forKeyShare()
-      .execute()
-
-    // The table is missing where the plugin's migration has not run. That aborts only the savepoint; every other error
-    // refuses the write.
+    // A table is missing where the integration migrations have not run. That aborts only the savepoint; every other
+    // error refuses the write.
     await sql`SAVEPOINT data_source_share_check`.execute(trx)
     let shared = false
     try {
+      // Opening a grant holds the system row FOR UPDATE, so this waits for one under way. KEY SHARE is enough for that
+      // and does not wait for an ordinary update of the row, such as one moving the system to another connection.
+      await trx
+        .selectFrom('integration_external_systems' as never)
+        .select('id' as never)
+        .where('connection_id' as never, '=', id as never)
+        .forKeyShare()
+        .execute()
       const rows = await trx
         .selectFrom('integration_connection_shares' as never)
         .select('id' as never)
