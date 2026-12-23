@@ -2,6 +2,7 @@ import { shallowRef } from 'vue'
 import type { Router } from 'vue-router'
 import { readAuthSessionSignature } from '../composables/authPrincipal'
 import { onTodoSessionChange } from './session'
+import type { TodoDueFilter } from './todoDue'
 
 export type TodoPosition = {
   scrollTop: number
@@ -9,6 +10,9 @@ export type TodoPosition = {
   source: 'all' | 'approval' | 'handler' | 'task'
   sort: 'updated' | 'due'
   page: number
+  /** Omitted while the due filter is still "any date" and no specific day is stored. */
+  due?: TodoDueFilter
+  dueDate?: string
 }
 
 type Snapshot = { href: string, signature: string, position: TodoPosition }
