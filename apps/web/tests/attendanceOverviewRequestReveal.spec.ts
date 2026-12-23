@@ -1,4 +1,4 @@
-import { createApp, nextTick, reactive, type App } from 'vue'
+import { createApp, nextTick, reactive, ref, type App } from 'vue'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   ATTENDANCE_OVERVIEW_ANOMALIES_SECTION_ID,
@@ -13,6 +13,7 @@ import {
   hoursFromLeaveMinutes,
   minutesFromDateTimeRange,
 } from '../src/views/attendance/leaveRequestDurationDisplay'
+import { resolveTargetRequestInstant } from '../src/views/attendance/attendanceTimezoneTarget'
 import {
   firstEligibleMakeupAnomaly,
   formatMakeupAnomalyOptionLabel,
@@ -107,6 +108,133 @@ describe('overtime-card duration follows start/end (same 0.5-hour helpers)', () 
     expect(root!.querySelector('[data-overtime-card-duration-value]')!.textContent).toContain('2.5')
     expect(formatLeaveDurationHours(138)).toBe('2.5')
     expect(formatLeaveDurationHours(138)).not.toBe('2.3')
+  })
+})
+
+describe('overtime-card duration on a day the clocks change', () => {
+  let app: App<Element> | undefined
+  let root: HTMLDivElement | undefined
+  afterEach(() => { app?.unmount(); root?.remove() })
+
+  // The page's resolver: the real converter over the shared form, plus a zone that can still be
+  // loading and a choice for a repeated time.
+  function mountCard(initialZone: string | null, withResolver = true) {
+    const zone = ref(initialZone)
+    const selected = reactive({ inAt: '', outAt: '' })
+    const form = reactive({
+      overtimeRuleId: 'ot-default', workDate: '2027-03-13', requestedInAt: '', requestedOutAt: '', minutes: '', reason: 'keep',
+    })
+    const resolveTimes = () => {
+      if (!zone.value) return null
+      const requestedInAt = resolveTargetRequestInstant(form.requestedInAt, zone.value, selected.inAt || undefined)
+      const requestedOutAt = resolveTargetRequestInstant(form.requestedOutAt, zone.value, selected.outAt || undefined)
+      return requestedInAt === null || requestedOutAt === null ? null : { requestedInAt, requestedOutAt }
+    }
+    root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp(AttendanceEmployeeOvertimeRequestCard, {
+      tr: (en: string) => en,
+      requestForm: form,
+      overtimeRules: [{ id: 'ot-default', name: 'Standard Overtime' }],
+      submitting: false,
+      ...(withResolver ? { resolveTimes } : {}),
+    })
+    app.mount(root)
+    return { form, zone, selected }
+  }
+
+  function type(field: 'start' | 'end', value: string): void {
+    const input = root!.querySelector<HTMLInputElement>(`[data-overtime-card-${field}]`)!
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  const shown = () => root!.querySelector('[data-overtime-card-duration-value]')!.textContent
+
+  const rows = [
+    // zone, start, end, real minutes, minutes between the two clock texts
+    ['America/New_York', '2027-03-13T22:00', '2027-03-14T04:00', '300', '360'],
+    ['America/New_York', '2027-11-06T22:00', '2027-11-07T03:00', '360', '300'],
+    ['America/New_York', '2027-03-13T23:30', '2027-03-14T04:00', '210', '270'],
+    ['America/New_York', '2027-03-15T22:00', '2027-03-16T04:00', '360', '360'],
+    ['Europe/London', '2027-03-27T22:00', '2027-03-28T04:00', '300', '360'],
+    ['Europe/London', '2027-10-30T22:00', '2027-10-31T04:00', '420', '360'],
+    ['Australia/Sydney', '2027-04-03T22:00', '2027-04-04T04:00', '420', '360'],
+    ['Australia/Sydney', '2027-10-02T22:00', '2027-10-03T04:00', '300', '360'],
+    ['Australia/Lord_Howe', '2027-04-03T22:00', '2027-04-04T04:00', '390', '360'],
+    ['Asia/Kolkata', '2027-03-13T22:00', '2027-03-14T04:00', '360', '360'],
+    ['Asia/Shanghai', '2027-03-13T22:00', '2027-03-14T04:00', '360', '360'],
+    ['UTC', '2027-03-13T22:00', '2027-03-14T04:00', '360', '360'],
+  ] as const
+
+  it.each(rows)('writes the real minutes in %s from %s to %s', async (zone, start, end, real) => {
+    const { form } = mountCard(zone)
+    type('start', start)
+    type('end', end)
+    await nextTick()
+    expect(form.minutes).toBe(real)
+    expect(shown()).toContain(formatLeaveDurationHours(real))
+  })
+
+  it.each(rows)('keeps the span of the two texts without a resolver (%s, %s to %s)', async (_zone, start, end, _real, wall) => {
+    const { form } = mountCard(null, false)
+    type('start', start)
+    type('end', end)
+    await nextTick()
+    expect(form.minutes).toBe(wall)
+    // As before: only typing in the card writes minutes, not a change of the shared form.
+    form.requestedOutAt = start
+    expect(form.minutes).toBe(wall)
+  })
+
+  it('has no minutes for a skipped start and for a reversed range', async () => {
+    const { form } = mountCard('America/New_York')
+    type('start', '2027-03-14T02:30')
+    type('end', '2027-03-14T05:00')
+    await nextTick()
+    expect(form.minutes).toBe('')
+    expect(shown()).toBe('—')
+    type('start', '2027-03-14T06:00')
+    expect(form.minutes).toBe('')
+    type('start', '2027-03-14T03:30')
+    expect(form.minutes).toBe('90')
+  })
+
+  it('waits for the choice of a repeated time, then follows it at once', async () => {
+    const { form, selected } = mountCard('America/New_York')
+    type('start', '2027-11-06T22:00')
+    type('end', '2027-11-07T01:30')
+    await nextTick()
+    expect(form.minutes).toBe('')
+    selected.outAt = '2027-11-07T05:30:00.000Z'
+    expect(form.minutes).toBe('210')
+    selected.outAt = '2027-11-07T06:30:00.000Z'
+    expect(form.minutes).toBe('270')
+    selected.outAt = ''
+    expect(form.minutes).toBe('')
+    expect(form.reason).toBe('keep')
+  })
+
+  it('fills the minutes when the zone arrives after the times were typed', () => {
+    const { form, zone } = mountCard(null)
+    type('start', '2027-03-13T22:00')
+    type('end', '2027-03-14T04:00')
+    expect(form.minutes).toBe('')
+    zone.value = 'America/New_York'
+    expect(form.minutes).toBe('300')
+  })
+
+  it.each(['start', 'end'] as const)('writes nothing before an edit, and follows an edit of %s alone', field => {
+    const { form, zone } = mountCard(null)
+    form.requestedInAt = '2027-03-13T22:00'
+    form.requestedOutAt = '2027-03-14T04:00'
+    form.minutes = '45'
+    zone.value = 'America/New_York'
+    expect(form.minutes).toBe('45')
+    zone.value = null
+    expect(form.minutes).toBe('45')
+    type(field, field === 'start' ? '2027-03-13T23:00' : '2027-03-14T03:00')
+    zone.value = 'America/New_York'
+    expect(form.minutes).toBe('240')
   })
 })
 

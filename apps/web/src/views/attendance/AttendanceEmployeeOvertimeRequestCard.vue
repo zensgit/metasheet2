@@ -10,6 +10,10 @@
   overtime rules (min / rounding / max) stay server-side — this card does not
   invent a client rounding policy. Hours display reuses the leave-card 0.5
   step because the shared overtime form has no tighter hour increment.
+
+  With `resolveTimes` the duration is the real time between the two confirmed
+  instants, so it stays right on a day the clocks change. The server keeps the
+  minutes it receives.
 -->
 <template>
   <section
@@ -138,10 +142,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   formatLeaveDurationHours,
   minutesFromDateTimeRange,
+  minutesFromInstantRange,
   workDateFromDateTimeLocal,
   type LeaveDurationDisplayUnit,
 } from './leaveRequestDurationDisplay'
@@ -168,6 +173,7 @@ const props = defineProps<{
   overtimeRules: OvertimeRuleOption[]
   submitting: boolean
   canSubmit?: boolean
+  resolveTimes?: () => { requestedInAt: string; requestedOutAt: string } | null
 }>()
 
 const emit = defineEmits<{
@@ -176,6 +182,7 @@ const emit = defineEmits<{
 }>()
 
 const durationUnit = ref<LeaveDurationDisplayUnit>('hours')
+const manualRange = ref(false)
 
 const parsedMinutes = computed(() => {
   const text = String(props.requestForm.minutes ?? '').trim()
@@ -198,13 +205,18 @@ const durationUnitLabel = computed(() => (
     : props.tr('hours', '小时')
 ))
 
+const rangeMinutes = computed(() => (
+  props.resolveTimes
+    ? minutesFromInstantRange(props.resolveTimes())
+    : minutesFromDateTimeRange(props.requestForm.requestedInAt, props.requestForm.requestedOutAt)
+))
+
 function syncMinutesFromRange(): void {
-  const minutes = minutesFromDateTimeRange(
-    props.requestForm.requestedInAt,
-    props.requestForm.requestedOutAt,
-  )
-  props.requestForm.minutes = minutes === null ? '' : String(minutes)
+  props.requestForm.minutes = rangeMinutes.value === null ? '' : String(rangeMinutes.value)
 }
+watch(rangeMinutes, () => {
+  if (props.resolveTimes && manualRange.value) syncMinutesFromRange()
+}, { flush: 'sync' })
 
 function onRuleChange(event: Event): void {
   props.requestForm.overtimeRuleId = (event.target as HTMLSelectElement).value
@@ -213,6 +225,7 @@ function onRuleChange(event: Event): void {
 function onStartInput(event: Event): void {
   const value = (event.target as HTMLInputElement).value
   props.requestForm.requestedInAt = value
+  manualRange.value = true
   const workDate = workDateFromDateTimeLocal(value)
   if (workDate) props.requestForm.workDate = workDate
   syncMinutesFromRange()
@@ -220,6 +233,7 @@ function onStartInput(event: Event): void {
 
 function onEndInput(event: Event): void {
   props.requestForm.requestedOutAt = (event.target as HTMLInputElement).value
+  manualRange.value = true
   syncMinutesFromRange()
 }
 

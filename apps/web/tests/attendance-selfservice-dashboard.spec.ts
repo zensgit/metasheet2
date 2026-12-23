@@ -4832,6 +4832,43 @@ describe('Attendance self-service dashboard', () => {
     expect(container!.textContent).toContain('Shift-swap request submitted.')
   })
 
+  // Clocks change on 2027-03-14 and 2027-11-07 in New York. The server keeps the minutes it receives.
+  it.each([
+    ['a night with a skipped hour', '2027-03-13', '22:00', '2027-03-14T04:00', null, '2027-03-14T03:00:00.000Z', '2027-03-14T08:00:00.000Z', 300],
+    ['a night with a repeated hour', '2027-11-06', '22:00', '2027-11-07T03:00', null, '2027-11-07T02:00:00.000Z', '2027-11-07T08:00:00.000Z', 360],
+    ['the second of two equal end times', '2027-11-06', '22:00', '2027-11-07T01:30', '-05:00', '2027-11-07T02:00:00.000Z', '2027-11-07T06:30:00.000Z', 270],
+  ] as const)('dedicated overtime card submits the real minutes of %s', async (_label, workDate, startTime, end, offset, startAt, endAt, minutes) => {
+    const { createBodies } = installMakeupRejectMock({ code: 'IGNORED', succeedAfter: 0 })
+    const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const response = await baseMock(input, init)
+      if (!String(input).includes('/api/attendance/timezone-context/me?')) return response
+      const body = await response.json()
+      return jsonResponse(200, { ...body, data: { ...body.data, timezone: 'America/New_York' } })
+    })
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-selfservice-action="overtime"]')!.click()
+    await flushUi(3)
+    const card = container!.querySelector<HTMLElement>('[data-attendance-overtime-request-card]')!
+    setFormValue(card, '[data-overtime-card-start]', `${workDate}T${startTime}`)
+    setFormValue(card, '[data-overtime-card-end]', end)
+    await flushUi()
+    if (offset) {
+      const choice = card.querySelector<HTMLSelectElement>('.request-timezone__choice select')!
+      choice.value = Array.from(choice.options).find(option => option.textContent?.trim() === offset)!.value
+      choice.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+    }
+    card.querySelector<HTMLButtonElement>('[data-overtime-card-submit]')!.click()
+    await flushUi(8)
+    expect(createBodies).toEqual([{
+      workDate, orgId: 'default', requestType: 'overtime', requestedInAt: startAt, requestedOutAt: endAt,
+      expectedTimezoneContextFingerprint: 'c'.repeat(64), overtimeRuleId: 'ot-default', minutes,
+    }])
+  })
+
   it('dedicated overtime card submits through POST /api/attendance/requests with start/end minutes', async () => {
     const { createBodies } = installMakeupRejectMock({ code: 'IGNORED', succeedAfter: 0 })
     app = createApp(AttendanceView, { mode: 'overview' })
