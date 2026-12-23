@@ -207,12 +207,16 @@ describe('default rule save preflight', () => {
   it('sends one PUT with the same body when the preview is clear', async () => {
     previewResult = () => jsonResponse(200, previewBody(0, 0))
     await mountAdmin()
+    const zoneReads = () => calls.filter(call => call.url.includes('/api/attendance/rules/me')).length
+    const zoneReadsBefore = zoneReads()
     saveButton().click()
     await vi.waitFor(() => {
       expect(putCalls()).toHaveLength(1)
     })
     expect(previewCalls()).toHaveLength(1)
     expect(JSON.parse(putCalls()[0].body || '')).toEqual(JSON.parse(previewCalls()[0].body || ''))
+    // The saved rule may name another company zone: the page's own stamps read it again.
+    await vi.waitFor(() => expect(zoneReads()).toBe(zoneReadsBefore + 1))
     expect(container!.textContent).toContain('规则已更新。')
   }, 30000)
 

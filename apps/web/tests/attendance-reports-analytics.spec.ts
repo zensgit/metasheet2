@@ -476,8 +476,12 @@ describe('Attendance reports analytics', () => {
     vi.mocked(apiFetch).mockClear()
     cardReload.click()
     await flushUi()
-    expect(apiFetch).toHaveBeenCalledTimes(1)
-    expect(String(vi.mocked(apiFetch).mock.calls[0]?.[0])).toContain('/api/attendance/reports/requests?')
+    // The company zone was not readable on this page, so its reload reads that again too.
+    const urls = vi.mocked(apiFetch).mock.calls.map(([url]) => String(url))
+    expect(urls.filter(url => url.includes('/rules/me'))).toEqual(['/api/attendance/rules/me'])
+    const reloaded = urls.filter(url => !url.includes('/rules/me'))
+    expect(reloaded).toHaveLength(1)
+    expect(reloaded[0]).toContain('/api/attendance/reports/requests?')
   })
 
   it('explains the account ID filter on a successful empty report', async () => {

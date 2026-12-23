@@ -196,6 +196,7 @@
         :punching="punching"
         :refreshing-after-punch="refreshingAfterPunch"
         :hero-timeline="heroTodayTimeline"
+        :hero-timeline-zone="heroTodayTimelineZone"
         :today-state-hint="todayStateHint"
         :punch-outdoor-note-required="punchOutdoorNoteRequired"
         :punch-outdoor-note-draft="punchOutdoorNoteDraft"
@@ -1290,6 +1291,7 @@
           :load-state="selfTrace.state.value"
           :error-kind="selfTrace.errorKind.value"
           :trace="selfTrace.trace.value"
+          :format-instant="formatSelfTraceInstant"
           @reload="loadSelfDecisionTrace"
         />
       </section>
@@ -1303,8 +1305,8 @@
         <div class="attendance__records-header">
           <div class="attendance__records-heading">
             <h3>{{ tr('Records', '记录') }}</h3>
-            <p class="attendance__records-summary attendance__reports-quiet">
-              {{ recordsTimezoneContextHint }}
+            <p class="attendance__records-summary attendance__reports-quiet" data-attendance-records-zone-hint>
+              {{ recordsZoneHint }}
               ·
               {{
                 tr(
@@ -1399,6 +1401,11 @@
                   >
                     {{ recordReportCellText(record, column) }}
                     <small
+                      v-if="recordReportCellZone(record, column)"
+                      class="attendance__field-hint attendance__record-zone"
+                      data-attendance-record-zone
+                    >{{ recordReportCellZone(record, column) }}</small>
+                    <small
                       v-if="column.code === 'attendance_result' && !column.formulaEnabled && recordAdjustmentLabel(record)"
                       class="attendance__field-hint attendance__record-adjustment"
                     >{{ recordAdjustmentLabel(record) }}</small>
@@ -1428,8 +1435,8 @@
                     <div v-if="recordAdjustmentLabel(record)" class="attendance__record-adjustments">
                       <strong>{{ tr('Effective punches', '当前有效打卡') }}</strong>
                       <div>
-                        {{ tr('Check-in', '上班') }} {{ formatDateTime(record.first_in_at, attendanceRecordTimezone(record)) }}
-                        · {{ tr('Check-out', '下班') }} {{ formatDateTime(record.last_out_at, attendanceRecordTimezone(record)) }}
+                        {{ tr('Check-in', '上班') }} {{ formatRecordInstant(record.first_in_at, record) }}
+                        · {{ tr('Check-out', '下班') }} {{ formatRecordInstant(record.last_out_at, record) }}
                       </div>
                       <p v-if="latestManualEditId(record)">
                         {{ tr('Latest administrator result edit', '最近一次管理员更正') }} · {{ latestManualEditId(record) }}
@@ -1440,10 +1447,10 @@
                           <li v-for="correction in record.approvedPunchCorrections" :key="correction.requestId">
                             {{ formatRequestType(correction.requestType) }} · {{ correction.requestId }}
                             <span v-if="correction.requestedInAt">
-                              · {{ tr('Requested check-in', '申请上班时间') }} {{ formatDateTime(correction.requestedInAt, attendanceRecordTimezone(record)) }}
+                              · {{ tr('Requested check-in', '申请上班时间') }} {{ formatRecordInstant(correction.requestedInAt, record) }}
                             </span>
                             <span v-if="correction.requestedOutAt">
-                              · {{ tr('Requested check-out', '申请下班时间') }} {{ formatDateTime(correction.requestedOutAt, attendanceRecordTimezone(record)) }}
+                              · {{ tr('Requested check-out', '申请下班时间') }} {{ formatRecordInstant(correction.requestedOutAt, record) }}
                             </span>
                           </li>
                         </ul>
@@ -1464,10 +1471,13 @@
                       >
                         <div class="attendance__timeline-primary">
                           <strong>{{ formatPunchEventType(event.eventType) }}</strong>
-                          <span>{{ formatDateTime(event.occurredAt, normalizeAttendanceTimeZone(event.timezone) ?? attendanceRecordTimezone(record)) }}</span>
+                          <span>{{ formatRecordInstant(event.occurredAt, record, event.timezone) }}</span>
+                          <small v-if="punchEventZoneLine(event, record)" class="attendance__field-hint attendance__punch-zone" data-attendance-punch-zone>
+                            {{ punchEventZoneLine(event, record) }}
+                          </small>
                         </div>
-                        <small v-if="formatPunchEventMeta(event)" class="attendance__field-hint">
-                          {{ formatPunchEventMeta(event) }}
+                        <small v-if="formatPunchEventMeta(event, record)" class="attendance__field-hint">
+                          {{ formatPunchEventMeta(event, record) }}
                         </small>
                       </li>
                     </ul>
@@ -2068,6 +2078,7 @@
                 :load-state="adminTrace.state.value"
                 :error-kind="adminTrace.errorKind.value"
                 :trace="adminTrace.trace.value"
+                :format-instant="formatDateTime"
                 @reload="loadAdminDecisionTrace"
               />
             </div>
@@ -4357,8 +4368,8 @@
               </div>
               <div class="attendance__admin-meta">
                 <strong>{{ tr('Last sync', '最近同步') }}</strong>
-                <span v-if="holidaySyncLastRun?.ranAt">
-                  {{ new Date(holidaySyncLastRun.ranAt).toLocaleString() }}
+                <span v-if="holidaySyncLastRun?.ranAt" data-attendance-holiday-sync-last-run>
+                  {{ formatDateTime(holidaySyncLastRun.ranAt) }}
                   · {{ holidaySyncLastRun.success ? tr('success', '成功') : tr('failed', '失败') }}
                   · {{ holidaySyncLastRun.totalApplied ?? 0 }} {{ tr('applied', '已应用') }} / {{ holidaySyncLastRun.totalFetched ?? 0 }} {{ tr('fetched', '已获取') }}
                   <span v-if="holidaySyncLastRun.years && holidaySyncLastRun.years.length">
@@ -6908,6 +6919,7 @@
               <AttendanceReportFieldsSection
                 :tr="tr"
                 :org-id="normalizedOrgId()"
+                :format-date-time="formatDateTime"
               />
             </div>
 
@@ -7603,8 +7615,8 @@
                         <td>{{ lot.source_type }}</td>
                         <td>{{ lot.amount_minutes }}</td>
                         <td>{{ lot.remaining_minutes }}</td>
-                        <td>{{ lot.granted_at }}</td>
-                        <td>{{ lot.expires_at ?? tr('Never', '永不') }}</td>
+                        <td>{{ formatAdminRawInstant(lot.granted_at) }}</td>
+                        <td>{{ lot.expires_at == null ? tr('Never', '永不') : formatAdminRawInstant(lot.expires_at) }}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -7626,7 +7638,7 @@
                         <td>{{ ev.event_type }}</td>
                         <td>{{ ev.delta_minutes }}</td>
                         <td>{{ ev.source_type }}</td>
-                        <td>{{ ev.occurred_at }}</td>
+                        <td>{{ formatAdminRawInstant(ev.occurred_at) }}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -10959,21 +10971,35 @@ import {
   applyAdminPageContentSearch,
   clearAdminPageContentSearch,
 } from './attendance/adminPageContentSearch'
-import { formatRecordWorkMinutes, presentRecordInstantClock, presentRecordReportCell } from './attendance/recordReportPresentation'
+import {
+  formatRecordWorkMinutes,
+  presentRecordInstantClock,
+  presentRecordReportCell,
+  recordReportInstantParts,
+} from './attendance/recordReportPresentation'
 import { createAttendanceServerClock, ATTENDANCE_CLOCK_RESAMPLE_MS } from './attendance/attendanceServerClock'
 import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './attendance/attendanceCurrentTimeContext'
 import {
+  COMPANY_ZONE_LOADING_PLACEHOLDER,
   companyZoneFromCurrentContext,
   companyZoneCountHint,
   companyZonePageHint,
   companyZoneStatusHint,
+  companyZoneRecordsHint,
+  companyZoneRecordsUnsetHint,
   deviceLocalLine,
   displayTimezonesFromRulesMe,
+  formatCompanyInstant,
+  formatDeviceInstant,
+  offsetsDiffer,
   otherZoneItems,
   type AttendanceOtherZoneItem,
   readDeviceTimezone,
+  zoneClockLabel,
+  zoneSecondaryLine,
   zoneSecondaryRangeLine,
 } from './attendance/attendanceCompanyZoneDisplay'
+import { useAttendanceCompanyTimezone, type AttendanceCompanyTimezoneState } from './attendance/useAttendanceCompanyTimezone'
 import {
   attendanceDayTimezoneLabel,
   attendanceShiftVsDayTimezoneLabel,
@@ -13055,12 +13081,33 @@ const missedPunchReminderAllVisibleSelected = computed(() => {
   const selected = new Set(missedPunchReminderSelectedIds.value)
   return visible.every(item => selected.has(item.recordId))
 })
+// The request report counts requests and lists no clock time.
 const requestReportTimezoneContextHint = computed(() =>
-  `${tr('Request report timezone context', '申请报表时区上下文')}: ${overviewTimezoneLabel.value}`
+  companyZoneCountHint(pageCompanyTimezone.value, new Date(), isZh.value)
+  ?? `${tr('Request report timezone context', '申请报表时区上下文')}: ${overviewTimezoneLabel.value}`
 )
+// The stored days' own zones. Exports keep this context: exported times use each day's own zone.
 const recordsTimezoneContextHint = computed(() =>
   `${tr('Records timezone context', '记录时区上下文')}: ${overviewTimezoneLabel.value}`
 )
+// A listed day saved in a zone with another offset than the company's (a day from before the
+// company changed its zone). It keeps its own zone and carries that zone's label.
+const recordsHaveOtherZoneDays = computed(() => filteredRecords.value.some(record =>
+  [record.first_in_at, record.last_out_at].some(value =>
+    Boolean(value) && offsetsDiffer(attendanceRecordTimezone(record), pageCompanyTimezone.value, new Date(value as string)))))
+const recordsZoneHint = computed(() => {
+  if (reportHasInvalidRecordTimezone.value) return recordsTimezoneContextHint.value
+  switch (pageCompanyZoneState.value) {
+    case 'ready':
+      return companyZoneRecordsHint(pageCompanyTimezone.value, new Date(), isZh.value, recordsHaveOtherZoneDays.value)
+    case 'unset': return companyZoneRecordsUnsetHint(isZh.value)
+    case 'unavailable': return companyZonePageHint(null, new Date(), isZh.value)
+    default: return recordsTimezoneContextHint.value
+  }
+})
+const recordsStatusContext = computed(() => reportHasInvalidRecordTimezone.value || recordsHaveOtherZoneDays.value
+  ? recordsTimezoneContextHint.value
+  : companyZoneStatusHint(pageCompanyTimezone.value, new Date(), isZh.value) ?? recordsTimezoneContextHint.value)
 const holidaySyncAutoTimezoneLabel = computed(() => displayTimezone(settingsForm.holidaySyncAutoTimezone))
 // What the server holds for the default rule, not the zone currently picked in the form.
 const ruleSavedState = ref<AttendanceDefaultRuleState | null>(null)
@@ -14158,6 +14205,14 @@ const heroTodayTimeline = computed(() => {
     value,
     attendanceRecordTimezone(record),
   ))
+})
+// Today's punches stay in the zone the day was saved in. Its label appears when the company's
+// offset differs, or when a clock change lies between the two punches.
+const heroTodayTimelineZone = computed(() => {
+  const record = todayAttendanceRecord.value
+  const company = overviewCompanyTimezone.value
+  if (!record || !company) return ''
+  return zoneClockLabel([record.first_in_at, record.last_out_at], attendanceRecordTimezone(record), company, isZh.value) ?? ''
 })
 
 const activeWorkbenchStatusDescription = computed(() => {
@@ -15916,6 +15971,24 @@ const pluginErrorMessage = computed(() => pluginsError.value)
 const showAdmin = computed(() => props.mode === 'admin')
 const showOverview = computed(() => props.mode === 'overview')
 const showReports = computed(() => props.mode === 'reports')
+// Company-zone display on the reports and admin pages: unlike the overview they hold no rules/me
+// snapshot, so they read the zone once. It counts only for the organization the page reads: the
+// Org ID box, else the session's own organization.
+const pageCompanyZoneRead = useAttendanceCompanyTimezone({
+  send: apiFetch,
+  enabled: () => showReports.value || showAdmin.value,
+  isCurrent: () => attendanceSessionGuard.isCurrent(),
+})
+const pageCompanyZoneState = computed<AttendanceCompanyTimezoneState>(() => {
+  const state = pageCompanyZoneRead.state.value
+  if (state !== 'ready' && state !== 'unset') return state
+  // The answer "no default rule saved" names no organization; it is about the session's own.
+  const answeredOrg = pageCompanyZoneRead.serverOrgId.value ?? sessionOrgId.value
+  const pageOrg = normalizedOrgId()
+  return !pageOrg || pageOrg === answeredOrg ? state : 'unavailable'
+})
+const pageCompanyTimezone = computed(() =>
+  pageCompanyZoneState.value === 'ready' ? pageCompanyZoneRead.zone.value : null)
 const overviewSectionElements = new Map<string, HTMLElement>()
 
 function isKnownOverviewSectionId(id: string | null | undefined): id is AttendanceOverviewSectionId {
@@ -16159,6 +16232,7 @@ watch([adminPageSearchQuery, adminPageSearchScope], () => {
 }, { flush: 'post' })
 
 watch([adminActiveSectionId, adminTaskHomeOpen], () => {
+  pageCompanyZoneRead.retryIfUnavailable()
   if (!adminPageSearchQuery.value.trim()) return
   syncAdminPageContentSearch()
 }, { flush: 'post' })
@@ -16241,6 +16315,12 @@ function decisionTraceTargetKind(category: AttendanceDecisionTraceCategory): 'wo
 
 // --- admin face (consumes GET /api/attendance-admin/decision-trace) ---
 const adminTrace = useAttendanceDecisionTrace({ apiFetch, isSessionCurrent: attendanceSessionGuard.isCurrent })
+// Trace times on the overview: the zone the page already uses, else the labeled device zone.
+function formatSelfTraceInstant(value: string): string | null {
+  if (heroClockLoading.value) return COMPANY_ZONE_LOADING_PLACEHOLDER
+  return formatCompanyInstant(value, locale.value, overviewCompanyTimezone.value ?? resolvedAttendanceTimezone.value)
+    ?? formatDeviceInstant(value, locale.value, readDeviceTimezone())
+}
 const adminTraceCategory = ref<AttendanceDecisionTraceCategory>('today_status')
 const adminTraceUserId = ref('')
 const adminTraceWorkDate = ref(new Date().toISOString().slice(0, 10))
@@ -18098,9 +18178,11 @@ function normalizeDateKey(value: string | null | undefined): string | null {
 
 function formatDateTime(value: string | null | undefined, timeZone?: string | null): string {
   if (!showOverview.value && !showReports.value && timeZone === undefined) {
-    if (!value) return '--'
-    const date = new Date(value)
-    return Number.isNaN(date.getTime()) ? '--' : date.toLocaleString(locale.value)
+    if (!value || Number.isNaN(new Date(value).getTime())) return '--'
+    // Admin stamps: the company zone with its offset label, else the labeled device zone.
+    if (pageCompanyZoneState.value === 'loading') return COMPANY_ZONE_LOADING_PLACEHOLDER
+    return formatCompanyInstant(value, locale.value, pageCompanyTimezone.value)
+      ?? formatDeviceInstant(value, locale.value, readDeviceTimezone()) ?? '--'
   }
   return formatAttendanceDateTime(
     value,
@@ -18395,8 +18477,16 @@ function formatPunchEventType(value: string | null | undefined): string {
   return map[normalized] ?? (normalized || '--')
 }
 
-function formatPunchEventMeta(item: AttendancePunchEvent): string {
-  const zone = String(item.timezone || '').trim()
+// A punch made in a zone whose offset differs from its day's: that reading on a line of its own.
+function punchEventZoneLine(item: AttendancePunchEvent, record: AttendanceRecord): string | null {
+  return zoneSecondaryLine(item.occurredAt, locale.value, item.timezone, attendanceRecordTimezone(record), isZh.value, 'punch')
+}
+
+function formatPunchEventMeta(item: AttendancePunchEvent, record: AttendanceRecord): string {
+  // The time and the punch-zone line name their zones; only another place with the same offset is left.
+  const shown = attendanceRecordTimezone(record) ?? normalizeAttendanceTimeZone(item.timezone)
+  const zone = punchEventZoneLine(item, record) || normalizeAttendanceTimeZone(item.timezone) === shown
+    ? '' : String(item.timezone || '').trim()
   const at = item.occurredAt ? new Date(item.occurredAt) : new Date()
   const zoneLabel = zone
     ? formatTimezoneOptionLabel(zone, Number.isNaN(at.getTime()) ? new Date() : at, isZh.value ? 'zh' : 'en')
@@ -19584,7 +19674,33 @@ function recordReportCellText(record: AttendanceRecord, column: AttendanceRecord
 
 function recordReportCellTitle(record: AttendanceRecord, column: AttendanceRecordReportField): string | undefined {
   const presented = recordReportCellPresentation(record, column)
+  // Clocks only: the title gives each full time with the offset at its own instant.
+  const instants = recordReportCellInstants(record, column)
+  const zone = attendanceRecordTimezone(record)
+  if (zone && instants.length > 0 && instants.length === presented.text.split(' / ').length) {
+    return instants.map(value => formatCompanyInstant(value, locale.value, zone)).join(' / ')
+  }
   return presented.title || column.description || undefined
+}
+
+function recordReportCellInstants(record: AttendanceRecord, column: AttendanceRecordReportField): string[] {
+  if (column.code === 'punch_times' && !column.formulaEnabled) {
+    return [record.first_in_at, record.last_out_at].filter((value): value is string => Boolean(value))
+  }
+  return recordReportInstantParts(formatRecordReportValue(readRecordReportValue(record, column.code)))
+}
+
+// The label under a cell's clocks when the day's own zone is not the one the sentence above names.
+function recordReportCellZone(record: AttendanceRecord, column: AttendanceRecordReportField): string | null {
+  if (pageCompanyZoneState.value === 'loading') return null
+  return zoneClockLabel(
+    recordReportCellInstants(record, column), attendanceRecordTimezone(record), pageCompanyTimezone.value, isZh.value)
+}
+
+// A stored day keeps the zone it was saved in; every full time carries its label. `punchZone` is
+// used only for a day without a zone.
+function formatRecordInstant(value: string | null | undefined, record: AttendanceRecord, punchZone?: string | null): string {
+  return formatCompanyInstant(value, locale.value, attendanceRecordTimezone(record) ?? punchZone) ?? '--'
 }
 
 function parseJsonConfig(value: string): Record<string, any> | null {
@@ -24391,6 +24507,7 @@ async function reloadReportsWithStatus() {
   loading.value = true
   recordsPage.value = 1
   beginReportsDatasetRefresh()
+  pageCompanyZoneRead.retryIfUnavailable()
   try {
     const results = await Promise.allSettled([loadSummary(batch), loadRequestReport(batch), loadRecords(batch)])
     if (!isCurrentReportsBatch(batch) || results.some(result => result.status === 'fulfilled' && result.value === false)) return
@@ -24463,6 +24580,7 @@ async function reloadRequestReportWithStatus() {
   if (!validateReportDateRange()) return
 
   invalidateCrossRangePartialReport()
+  pageCompanyZoneRead.retryIfUnavailable()
   const inputVersion = reportsInputVersion
   const queryKey = currentReportsQueryKey.value
   const version = requestReportLoadVersion + 1
@@ -24843,6 +24961,7 @@ async function changeRecordsPage(delta: number) {
     }
   }
   recordsPage.value = next
+  pageCompanyZoneRead.retryIfUnavailable()
   try {
     if (!await loadRecords()) {
       restoreDisplayedPage()
@@ -24852,7 +24971,7 @@ async function changeRecordsPage(delta: number) {
     setStatus(
       appendStatusContext(
         tr(`Records page ${recordsPage.value}/${recordsTotalPages.value} loaded.`, `记录页 ${recordsPage.value}/${recordsTotalPages.value} 已加载。`),
-        recordsTimezoneContextHint.value,
+        recordsStatusContext.value,
       ),
     )
   } catch (error: any) {
@@ -24861,7 +24980,7 @@ async function changeRecordsPage(delta: number) {
     setStatusFromErrorWithContext(
       error,
       tr('Failed to load records', '加载记录失败'),
-      recordsTimezoneContextHint.value,
+      recordsStatusContext.value,
       'refresh',
     )
   }
@@ -25815,8 +25934,12 @@ function attendanceNotificationDeliveryChannelLabel(channel: string): string {
 function attendanceNotificationDeliveryTimeLabel(value: string | null): string {
   if (!value) return '--'
   const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString()
+  return Number.isNaN(date.getTime()) ? value : formatDateTime(value)
+}
+
+// Annual-leave rows hold raw server values: an instant reads like the other admin stamps, a date stays a date.
+function formatAdminRawInstant(value: string | null): string {
+  return recordReportInstantParts(value).length === 1 ? formatDateTime(value) : value ?? ''
 }
 
 const notificationDeliveryCounterItems = computed(() =>
@@ -26747,6 +26870,7 @@ async function saveRule() {
     rulePrefillTimezone.value = ''
     ruleLoadFailed.value = false
     setStatus(tr('Rule updated.', '规则已更新。'))
+    void pageCompanyZoneRead.refresh()
     dismissDefaultRulePreflight()
   } catch (error: any) {
     setStatusFromError(error, tr('Failed to save rule', '保存规则失败'), 'save-rule')
@@ -33123,7 +33247,8 @@ defineExpose({
   font-size: 12px;
 }
 
-.attendance__record-adjustment {
+.attendance__record-adjustment,
+.attendance__record-zone {
   display: block;
 }
 
@@ -33465,6 +33590,10 @@ defineExpose({
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+}
+
+.attendance__punch-zone {
+  flex-basis: 100%;
 }
 
 .attendance__pagination {

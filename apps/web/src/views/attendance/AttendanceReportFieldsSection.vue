@@ -997,7 +997,7 @@
                 {{ reportSyncJobProgressLabel(job) }}
                 <div v-if="job.error" class="attendance__field-hint">{{ job.error }}</div>
               </td>
-              <td>{{ job.updatedAt || job.createdAt || '--' }}</td>
+              <td data-report-sync-job-time>{{ formatDateTime(job.updatedAt || job.createdAt) }}</td>
               <td>
                 <div class="attendance__admin-actions">
                   <button
@@ -1490,6 +1490,8 @@ interface FormulaSavePayload {
 const props = defineProps<{
   tr: TranslateFn
   orgId?: string
+  /** The admin page's stamp formatter: the company zone with its offset label. */
+  formatDateTime: (value: string | null | undefined) => string
 }>()
 
 const sessionGuard = useAttendanceSessionGuard()

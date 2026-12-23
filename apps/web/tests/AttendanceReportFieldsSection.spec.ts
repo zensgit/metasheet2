@@ -165,10 +165,13 @@ describe('AttendanceReportFieldsSection', () => {
     container = null
   })
 
+  const formatDateTime = (value: string | null | undefined) => (value ? `stamp(${value})` : '--')
+
   function mountSection(orgId = 'org-1') {
     app = createApp(AttendanceReportFieldsSection, {
       tr: (en: string) => en,
       orgId,
+      formatDateTime,
     })
     app.provide(attendanceSessionGuardKey, sessionGuard)
     app.mount(container!)
@@ -264,7 +267,7 @@ describe('AttendanceReportFieldsSection', () => {
       ], hasMore: false } })
       return jsonResponse(200, catalog)
     })
-    app = createApp(AttendanceReportFieldsSection, { tr, orgId: 'org-1' })
+    app = createApp(AttendanceReportFieldsSection, { tr, orgId: 'org-1', formatDateTime })
     app.provide(attendanceSessionGuardKey, sessionGuard)
     app.mount(container!)
     await flushUi()
@@ -309,7 +312,7 @@ describe('AttendanceReportFieldsSection', () => {
             fieldIds: { cleaning_requested: 'fld_requested', cleaning_reason: 'fld_reason', employee_name: 'fld_name', work_date: 'fld_date' } },
         } }))
     }
-    app = createApp({ setup: () => () => h(AttendanceReportFieldsSection, { orgId: org.value, tr: (en: string) => en }) })
+    app = createApp({ setup: () => () => h(AttendanceReportFieldsSection, { orgId: org.value, tr: (en: string) => en, formatDateTime }) })
     app.provide(attendanceSessionGuardKey, sessionGuard)
     app.mount(container!)
     await flushUi()
@@ -344,7 +347,7 @@ describe('AttendanceReportFieldsSection', () => {
         fieldIds: { cleaning_requested: 'fld_requested', cleaning_reason: 'fld_reason', employee_name: 'fld_name', work_date: 'fld_date' } }
       return jsonResponse(200, catalog)
     })
-    app = createApp({ setup: () => () => h(AttendanceReportFieldsSection, { orgId: org.value, tr: (en: string) => en }) })
+    app = createApp({ setup: () => () => h(AttendanceReportFieldsSection, { orgId: org.value, tr: (en: string) => en, formatDateTime }) })
     app.provide(attendanceSessionGuardKey, sessionGuard)
     app.mount(container!)
     await flushUi()
@@ -374,7 +377,7 @@ describe('AttendanceReportFieldsSection', () => {
         fieldIds: { cleaning_requested: 'fld_requested', cleaning_reason: 'fld_reason', employee_name: 'fld_name', work_date: 'fld_date' } }
       return jsonResponse(200, catalog)
     })
-    app = createApp({ setup: () => () => h(AttendanceReportFieldsSection, { orgId: org.value, tr: (en: string) => en }) })
+    app = createApp({ setup: () => () => h(AttendanceReportFieldsSection, { orgId: org.value, tr: (en: string) => en, formatDateTime }) })
     app.provide(attendanceSessionGuardKey, sessionGuard)
     app.mount(container!)
     await flushUi()
@@ -1734,6 +1737,8 @@ describe('AttendanceReportFieldsSection', () => {
     expect(row?.textContent).toContain('cycle:11111111-1111-4111-8111-111111111111')
     expect(row?.textContent).toContain('All active users')
     expect(row?.textContent).toContain('Next page: 3')
+    // The job time goes through the page's own stamp formatter, never the raw server string.
+    expect(row?.querySelector('[data-report-sync-job-time]')?.textContent).toBe('stamp(2026-05-19T08:10:00.000Z)')
 
     container!.querySelector<HTMLButtonElement>(`[data-report-sync-job-cancel="${jobId}"]`)!.click()
     await flushUi()

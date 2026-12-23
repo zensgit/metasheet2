@@ -161,6 +161,11 @@
               >{{ lateEarlyDisplay }}</strong>
             </div>
           </div>
+          <small
+            v-if="heroTimeline && heroTimelineZone"
+            class="attendance__field-hint"
+            data-attendance-hero-timeline-zone
+          >{{ tr('Punch times in', '打卡时间所用时区') }} {{ heroTimelineZone }}</small>
           <p class="attendance__selfservice-lead">{{ workbenchStatusDescription }}</p>
           <span
             v-if="workbenchRecordStatus"
@@ -616,6 +621,8 @@ const props = defineProps<{
   // (refreshAll() / loadRequests()) runs in the background.
   refreshingAfterPunch: boolean
   heroTimeline: { checkIn: string | null; checkOut: string | null } | null
+  /** Zone label of today's punches: the day was saved in another zone, or a clock change lies between them. */
+  heroTimelineZone?: string
   todayStateHint?: string
   punchOutdoorNoteRequired: boolean
   punchOutdoorNoteDraft: string

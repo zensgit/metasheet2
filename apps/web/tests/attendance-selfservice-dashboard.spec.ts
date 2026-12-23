@@ -979,8 +979,10 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi(12)
 
-    expect(container!.textContent).toContain('Request report timezone context: +08:00 · Asia/Shanghai')
-    expect(container!.textContent).toContain('Records timezone context: +08:00 · Asia/Shanghai')
+    expect(container!.textContent).toContain('Counted in the company timezone: +08:00 · Asia/Shanghai')
+    expect(container!.querySelector('[data-attendance-records-zone-hint]')?.textContent)
+      .toMatch(/Times below are in the company timezone: \+08:00 · Asia\/Shanghai\s+·/)
+    expect(container!.querySelector('[data-attendance-record-zone]')).toBeNull()
     expect(container!.textContent).toContain('09:18')
     expect(container!.textContent).not.toContain('9:18:00 AM')
     expect(container!.textContent).not.toContain('1:18:00 AM')
@@ -1058,10 +1060,9 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi(12)
 
-    expect(vi.mocked(apiFetch).mock.calls.some(([input]) => {
-      const url = typeof input === 'string' ? input : input.url
-      return url.includes('/api/attendance/rules/me')
-    })).toBe(false)
+    // The page knows the company zone (Asia/Shanghai here), yet it never stands in for a missing one.
+    expect(vi.mocked(apiFetch).mock.calls.map(([input]) => String(input)).filter(url => url.includes('/api/attendance/rules/me')))
+      .toEqual(['/api/attendance/rules/me'])
     expect(container!.textContent).toContain('Some report record timezones are unavailable')
     const recordRows = container!.querySelectorAll('[data-report-card="records"] tbody > tr')
     expect(recordRows).toHaveLength(2)
@@ -1089,6 +1090,217 @@ describe('Attendance self-service dashboard', () => {
     const correction = container!.querySelector('.attendance__record-adjustments')!.textContent
     expect(correction).toMatch(/Check-in --.*Check-out --/)
     expect(correction).toContain('Requested check-in --')
+  })
+
+  describe('report records and today\'s punches: a stored day keeps its own zone', () => {
+    const tokyoDay = {
+      id: 'record-tokyo', work_date: '2026-04-15', first_in_at: '2026-04-15T01:18:00.000Z', last_out_at: '2026-04-15T09:42:00.000Z',
+      work_minutes: 504, late_minutes: 0, early_leave_minutes: 0, status: 'adjusted', meta: {}, workday_context: { timezone: 'Asia/Tokyo' },
+      approvedPunchCorrections: [{ requestId: 'correction-tokyo', requestType: 'missed_check_in', requestedInAt: '2026-04-15T01:00:00.000Z', requestedOutAt: null }],
+    }
+    const day = (work_date: string, timezone: string, first_in_at: string, last_out_at: string | null) => ({
+      ...tokyoDay, id: `record-${work_date}`, work_date, first_in_at, last_out_at, status: 'normal',
+      workday_context: { timezone }, approvedPunchCorrections: [],
+    })
+    const companyRules = (zone: string, orgId = 'default') => jsonResponse(200, { ok: true, data: {
+      userId: 'swap-user-a', orgId, ...rulesClockFixture(),
+      attendanceTimeContext: {
+        ...rulesClockFixture().attendanceTimeContext, effectiveTimezone: zone,
+        currentLocalDate: new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date()),
+      },
+    } })
+
+    function installRecords(items: unknown[], zoneRead?: () => Promise<Response>, eventZone = 'Asia/Shanghai') {
+      const base = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.url
+        if (zoneRead && url.includes('/api/attendance/rules/me')) return zoneRead()
+        if (url.includes('/api/attendance/punch/events?')) {
+          return jsonResponse(200, { ok: true, data: { items: [{
+            id: 'event-1', userId: 'swap-user-a', workDate: '2026-04-15', eventType: 'check_in',
+            occurredAt: '2026-04-15T01:18:00.000Z', source: 'terminal', timezone: eventZone,
+          }] } })
+        }
+        if (url.includes('/api/attendance/records?')) {
+          return jsonResponse(200, { ok: true, data: { items, total: items.length, reportFields: [
+            { code: 'work_date', name: 'Date', sortOrder: 1000 },
+            { code: 'punch_times', name: 'Punch times', sortOrder: 2000 },
+          ] } })
+        }
+        return base(input, init)
+      })
+    }
+
+    async function mountReports(): Promise<void> {
+      app = createApp(AttendanceView, { mode: 'reports' })
+      app.mount(container!)
+      await flushUi(12)
+    }
+    const recordRows = () => Array.from(container!.querySelectorAll<HTMLElement>('[data-report-card="records"] tbody > tr'))
+    const punchCell = (index: number) => recordRows()[index]!.querySelectorAll<HTMLElement>('td')[1]!
+    const zoneLabel = (index: number) => punchCell(index).querySelector('[data-attendance-record-zone]')?.textContent ?? null
+    const sentence = () => container!.querySelector('[data-attendance-records-zone-hint]')?.textContent?.replace(/\s+/g, ' ').trim()
+
+    it('labels a day saved in another zone, and only that day', async () => {
+      installRecords([tokyoDay, day('2026-04-14', 'Asia/Taipei', '2026-04-14T01:00:00.000Z', '2026-04-14T10:00:00.000Z')])
+      await mountReports()
+      expect(sentence()).toContain('Times below are in the company timezone: +08:00 · Asia/Shanghai, except where another timezone is shown beside the time')
+      expect(punchCell(0).textContent).toContain('10:18 / 18:42')
+      expect(zoneLabel(0)).toBe('+09:00 · Asia/Tokyo')
+      expect(punchCell(0).title).toBe('4/15/2026, 10:18:00 AM (+09:00 · Asia/Tokyo) / 4/15/2026, 6:42:00 PM (+09:00 · Asia/Tokyo)')
+      // Taipei has the company's offset: nothing to mark.
+      expect(punchCell(1).textContent).toContain('09:00 / 18:00')
+      expect(zoneLabel(1)).toBeNull()
+
+      findButton(container!, 'Details').click()
+      await flushUi()
+      const detail = container!.querySelector<HTMLElement>('.attendance__table-row--meta')!.textContent!.replace(/\s+/g, ' ')
+      expect(detail).toContain('Check-in 4/15/2026, 10:18:00 AM (+09:00 · Asia/Tokyo)')
+      expect(detail).toContain('Check-out 4/15/2026, 6:42:00 PM (+09:00 · Asia/Tokyo)')
+      expect(detail).toContain('Requested check-in 4/15/2026, 10:00:00 AM (+09:00 · Asia/Tokyo)')
+      // The punch was made in Shanghai: the day's zone first, its own reading on the next line.
+      expect(container!.querySelector('.attendance__timeline-primary')?.textContent).toContain('4/15/2026, 10:18:00 AM (+09:00 · Asia/Tokyo)')
+      expect(container!.querySelector('[data-attendance-punch-zone]')?.textContent?.trim())
+        .toBe('Punch zone: 4/15/2026, 9:18:00 AM (+08:00 · Asia/Shanghai)')
+      expect(container!.querySelector('[data-report-card="records"]')?.textContent).not.toMatch(/utc|gmt/i)
+    })
+
+    it('shows no second punch line when the punch has the day\'s offset, and keeps another place as a note', async () => {
+      installRecords([tokyoDay], undefined, 'Asia/Seoul')
+      await mountReports()
+      findButton(container!, 'Details').click()
+      await flushUi()
+      expect(container!.querySelector('[data-attendance-punch-zone]')).toBeNull()
+      expect(container!.querySelector('.attendance__timeline-item small')?.textContent?.trim()).toBe('terminal · +09:00 · Asia/Seoul')
+    })
+
+    it('gives each clock its own offset for a night shift across a clock change', async () => {
+      installRecords([
+        day('2026-10-31', 'America/New_York', '2026-11-01T03:00:00.000Z', '2026-11-01T11:00:00.000Z'),
+        day('2026-07-07', 'America/New_York', '2026-07-07T13:00:00.000Z', '2026-07-07T22:00:00.000Z'),
+      ], async () => companyRules('America/New_York'))
+      await mountReports()
+      expect(sentence()).toMatch(/^Times below are in the company timezone: America\/New_York · 2 of 2/)
+      expect(punchCell(0).textContent).toContain('23:00 / 06:00')
+      expect(zoneLabel(0)).toBe('-04:00 · America/New_York / -05:00 · America/New_York')
+      expect(zoneLabel(1)).toBeNull()
+      expect(punchCell(1).title).toBe('7/7/2026, 9:00:00 AM (-04:00 · America/New_York) / 7/7/2026, 6:00:00 PM (-04:00 · America/New_York)')
+    })
+
+    it.each([
+      ['not set', () => companyRules('UTC'), "The company timezone is not set yet. Times below use each record's attendance timezone."],
+      ['not readable', () => jsonResponse(503, { ok: false }), "The company timezone could not be read. Times below use each record's attendance timezone."],
+      ['for another organization', () => companyRules('Asia/Shanghai', 'org-other'), "The company timezone could not be read. Times below use each record's attendance timezone."],
+    ])('names the zone on every day when the company zone is %s', async (label, answer, expected) => {
+      if (label === 'for another organization') authMockState.sessionOrgId = 'default'
+      installRecords([tokyoDay, day('2026-04-14', 'Asia/Shanghai', '2026-04-14T01:00:00.000Z', null)], async () => answer())
+      await mountReports()
+      expect(sentence()).toContain(expected)
+      expect([zoneLabel(0), zoneLabel(1)]).toEqual(['+09:00 · Asia/Tokyo', '+08:00 · Asia/Shanghai'])
+      expect(punchCell(0).textContent).toContain('10:18 / 18:42')
+    })
+
+    it('shows the day\'s own time at once while the company zone is read, and reads again on reload only after a failure', async () => {
+      let release!: (value: Response) => void
+      let answer: () => Promise<Response> = () => new Promise(resolve => { release = resolve })
+      installRecords([tokyoDay], () => answer())
+      await mountReports()
+      expect(punchCell(0).textContent).toContain('10:18 / 18:42')
+      expect(zoneLabel(0)).toBeNull()
+      expect(sentence()).toContain('Records timezone context: +09:00 · Asia/Tokyo')
+      release(jsonResponse(503, { ok: false }))
+      await flushUi(12)
+      expect(sentence()).toContain('could not be read')
+
+      const reads = () => vi.mocked(apiFetch).mock.calls.filter(([url]) => String(url).includes('/api/attendance/rules/me')).length
+      const reload = () => container!.querySelector<HTMLButtonElement>('.attendance__filters > button.attendance__btn')!.click()
+      answer = async () => companyRules('Asia/Tokyo')
+      const before = reads()
+      reload()
+      await flushUi(12)
+      expect(reads()).toBe(before + 1)
+      expect(sentence()).toContain('Times below are in the company timezone: +09:00 · Asia/Tokyo')
+      expect(container!.textContent).toContain('Counted in the company timezone: +09:00 · Asia/Tokyo')
+      reload()
+      await flushUi(12)
+      expect(reads()).toBe(before + 1)
+    })
+
+    it('reads a company zone that failed again on the next page', async () => {
+      let answer = () => jsonResponse(503, { ok: false })
+      installRecords(Array.from({ length: 21 }, (_, index) => ({ ...tokyoDay, id: `record-${index}` })), async () => answer())
+      await mountReports()
+      expect(sentence()).toContain('could not be read')
+      answer = () => companyRules('Asia/Shanghai')
+      container!.querySelector<HTMLButtonElement>('[data-report-card="records"] .attendance__pagination button:last-of-type')!.click()
+      await flushUi(12)
+      expect(sentence()).toContain('Times below are in the company timezone: +08:00 · Asia/Shanghai')
+    })
+
+    it.each([
+      ['Asia/Shanghai', 'Times in the company timezone: +08:00 · Asia/Shanghai'],
+      ['Asia/Tokyo', 'Records timezone context: +09:00 · Asia/Tokyo'],
+    ])('names the company zone in the page message only when no listed day has another (%s)', async (timezone, expected) => {
+      installRecords(Array.from({ length: 21 }, (_, index) => ({ ...tokyoDay, id: `record-${index}`, workday_context: { timezone } })))
+      await mountReports()
+      container!.querySelector<HTMLButtonElement>('[data-report-card="records"] .attendance__pagination button:last-of-type')!.click()
+      await flushUi(12)
+      expect(container!.querySelector('.attendance__status')?.textContent?.trim()).toBe(`Records page 2/2 loaded. · ${expected}`)
+    })
+
+    it.each([
+      ['Asia/Shanghai', 'Asia/Tokyo', '10:18', '+09:00 · Asia/Tokyo'],
+      ['Asia/Shanghai', 'Asia/Taipei', '09:18', null],
+      ['UTC', 'Asia/Tokyo', '10:18', '+09:00 · Asia/Tokyo'],
+    ])(
+      'keeps today\'s punches in the zone of the day (company %s, day %s)', async (company, timezone, clock, label) => {
+        const base = vi.mocked(apiFetch).getMockImplementation()!
+        vi.mocked(apiFetch).mockImplementation(async (input, init) => String(input).includes('/api/attendance/records?')
+          ? jsonResponse(200, { ok: true, data: { items: [{ ...tokyoDay, status: 'normal', workday_context: { timezone } }], total: 1 } })
+          : String(input).includes('/api/attendance/rules/me') ? companyRules(company) : base(input, init))
+        app = createApp(AttendanceView, { mode: 'overview' })
+        app.mount(container!)
+        await flushUi()
+        expect(container!.querySelector('[data-testid="attendance-hero-timeline"]')?.textContent).toContain(clock)
+        expect(container!.querySelector('[data-attendance-hero-timeline-zone]')?.textContent ?? null)
+          .toBe(label && `Punch times in ${label}`)
+      })
+
+    it('shows the employee\'s own decision trace in the company zone', async () => {
+      const base = vi.mocked(apiFetch).getMockImplementation()!
+      let zoneRead: Promise<Response> | null = null
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => zoneRead && String(input).includes('/api/attendance/rules/me')
+        ? zoneRead
+        : String(input).startsWith('/api/attendance/decision-trace?')
+          ? jsonResponse(200, { ok: true, data: {
+            category: 'today_status', reasonCode: 'late', confidence: 'partial',
+            conclusion: { workDate: '2026-04-15', status: 'late', isWorkday: true, workMinutes: 480, lateMinutes: 12, earlyLeaveMinutes: 0 },
+            basis: [{ source: { kind: 'record', ref: 'attendance_records' }, version: { posture: 'snapshot_frozen', asOf: '2026-04-15T10:00:00.000Z' } }],
+          } })
+          : base(input, init))
+      deviceZone.value = 'America/New_York'
+      const openTrace = async () => {
+        app = createApp(AttendanceView, { mode: 'overview' })
+        app.mount(container!)
+        await flushUi()
+        container!.querySelector<HTMLButtonElement>('[data-decision-trace-self-load]')!.click()
+        await flushUi()
+      }
+      const text = () => container!.querySelector('[data-attendance-decision-trace]')?.textContent
+      await openTrace()
+      expect(text()).toContain('4/15/2026, 6:00:00 PM (+08:00 · Asia/Shanghai)')
+
+      // While the zone is read there is no time, and after a failure the device zone is named.
+      app!.unmount()
+      let release!: (value: Response) => void
+      zoneRead = new Promise(resolve => { release = resolve })
+      await openTrace()
+      expect(text()).toContain('…')
+      expect(text()).not.toContain('4/15/2026,')
+      release(jsonResponse(503, { ok: false }))
+      await flushUi(12)
+      expect(text()).toContain('4/15/2026, 6:00:00 AM (-04:00 · America/New_York)')
+    })
   })
 
   // ---- Employee-overview task-first design-lock (RATIFIED 2026-07-21) ----
