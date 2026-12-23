@@ -429,6 +429,86 @@ describe('company-zone request times (owner ruling 2026-12-17)', () => {
     expect(text('[data-attendance-request-time]')).toBe('申请时间 · 2026/12/13 10:00:00 (+09:00 · 东京) – 2026/12/13 19:00:00 (+09:00 · 东京)')
     expect(root.querySelector('article')!.textContent).not.toMatch(/utc|gmt|\.000Z/i)
   })
+
+  describe('other display zones of the organization', () => {
+    const plain = (selector: string) => root.querySelector(selector)?.textContent?.replace(/\s/g, ' ') ?? null
+    const otherZones = () => plain('[data-attendance-other-zones]')
+    const tokyoRequest = { ...timed, metadata: { timezoneContextV1: { timezone: 'Asia/Tokyo' } } }
+    const inZone = (zone: string, displayTimezones?: string[], orgId = 'org-a') => () =>
+      reply({ orgId, attendanceTimeContext: context(zone), ...(displayTimezones ? { displayTimezones } : {}) })
+
+    it('without a list: no new element, and the same requests as with one', async () => {
+      await open(tokyoRequest, inZone('Asia/Shanghai'))
+      const lines = () => Array.from(root.querySelector('article')!.children).map(node => node.tagName)
+      const without = lines()
+      const reads = send.mock.calls.map(call => String(call[0]))
+      expect(root.querySelector('[data-attendance-other-zones]')).toBeNull()
+      app.unmount()
+      send.mockClear()
+      await open(tokyoRequest, inZone('Asia/Shanghai', ['Asia/Tokyo']))
+      expect(otherZones()).not.toBeNull()
+      expect(lines()).toHaveLength(without.length + 1)
+      expect(send.mock.calls.map(call => String(call[0]))).toEqual(reads)
+    })
+
+    it.each([
+      ['Asia/Shanghai', ['Asia/Tokyo', 'America/New_York', 'Europe/London'],
+        '其他时区：东京 12/13 10:00 – 19:00 · 纽约 12/12 20:00 – 12/13 05:00 · 伦敦 12/13 01:00 – 10:00',
+        'Other zones: Tokyo 12/13, 10:00 AM – 7:00 PM · New York 12/12, 8:00 PM – 12/13, 5:00 AM · London 12/13, 1:00 AM – 10:00 AM'],
+      ['America/New_York', ['Europe/London', 'Asia/Kolkata'],
+        '其他时区：伦敦 12/13 01:00 – 10:00 · 加尔各答 12/13 06:30 – 15:30',
+        'Other zones: London 12/13, 1:00 AM – 10:00 AM · Kolkata 12/13, 6:30 AM – 3:30 PM'],
+    ])('company %s: the line follows the request zone, in both languages', async (company, listed, inZh, inEn) => {
+      await open(tokyoRequest, inZone(company, listed))
+      expect(otherZones()).toBe(inZh)
+      expect(root.querySelector('[data-attendance-request-zone]')?.nextElementSibling).toBe(root.querySelector('[data-attendance-other-zones]'))
+      zh.value = false
+      await nextTick()
+      expect(otherZones()).toBe(inEn)
+    })
+
+    it.each([
+      ['the company zone is refused', () => reply({ code: 'FORBIDDEN' }, 403)],
+      ['another organization answered', inZone('Asia/Shanghai', ['Asia/Tokyo'], 'org-b')],
+      ['the company zone is not set', inZone('UTC', ['Asia/Tokyo'])],
+    ])('shows nothing when %s, because the main time is not the company time', async (_name, rulesMe) => {
+      deviceZone = 'America/New_York'
+      await open(timed, rulesMe)
+      expect(text('[data-attendance-request-time]')).toContain('(-05:00 · 纽约)')
+      expect(otherZones()).toBeNull()
+    })
+
+    it('shows nothing while the company zone is loading', async () => {
+      route.query = { requestId: 'b' }
+      let release!: (value: Response) => void
+      const rulesMe = new Promise<Response>(resolve => { release = resolve })
+      send.mockImplementation(async path => String(path).startsWith('/api/attendance/rules/me') ? rulesMe : reply({ request: timed }))
+      mount()
+      await rendered()
+      await vi.waitFor(() => expect(text('[data-attendance-request-time]')).toBe('申请时间 · … – …'))
+      expect(otherZones()).toBeNull()
+      release(inZone('Asia/Shanghai', ['Asia/Tokyo'])())
+      await vi.waitFor(() => expect(otherZones()).toBe('其他时区：东京 10:00 – 19:00'))
+    })
+
+    it('a trip keeps its destination block and shows the listed zones too', async () => {
+      route.query = { requestId: 'b' }
+      const trip = { destinationTimezone: 'Asia/Tokyo', userId: 'employee-a', startAt: timed.requested_in_at, endAt: timed.requested_out_at }
+      send.mockImplementation(async path => {
+        const url = String(path)
+        if (url.startsWith('/api/attendance/rules/me')) return inZone('Asia/Shanghai', ['Asia/Tokyo'])()
+        const request = { ...timed, request_type: 'business_trip' }
+        if (url.includes('/business-trip-requests/')) return reply({ request, businessTrip: { requestId: 'b', orgId: 'org-a', ...trip } })
+        return reply({ request })
+      })
+      mount()
+      await rendered()
+      await vi.waitFor(() => expect(root.querySelectorAll('[data-attendance-zone-secondary]')).toHaveLength(2))
+      expect(text('[data-attendance-zone-secondary]')).toBe('目的地时间 2026/12/13 10:00:00（+09:00 · 东京）')
+      expect(otherZones()).toBe('其他时区：东京 10:00 – 19:00')
+      expect(root.querySelectorAll('[data-attendance-other-zones]')).toHaveLength(1)
+    })
+  })
 })
 
 describe('cancel-round stamps in the company zone (owner ruling 2026-12-17)', () => {
