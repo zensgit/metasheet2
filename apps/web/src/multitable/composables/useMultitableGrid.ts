@@ -1777,7 +1777,8 @@ export function useMultitableGrid(opts: {
     }
   }
 
-  async function deleteRecord(recordId: string): Promise<boolean> {
+  /** `version`: the one the user saw when confirming. A page read since then can hold a newer one, or no such row. */
+  async function deleteRecord(recordId: string, version?: number): Promise<boolean> {
     const writeIdentity = readGridWriteIdentity()
     const checkSession = captureWriteGuard(writeIdentity)
     error.value = null
@@ -1786,7 +1787,7 @@ export function useMultitableGrid(opts: {
     try {
       const row = rows.value.find((r) => r.id === recordId)
       checkSession()
-      await client.deleteRecord(recordId, row?.version)
+      await client.deleteRecord(recordId, version ?? row?.version)
       if (!isWriteIdentityCurrent(writeIdentity)) return false
       await loadViewData(page.value.offset)
       return isWriteIdentityCurrent(writeIdentity)
