@@ -1398,6 +1398,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'plugins/plugin-integration-core/lib/connection-call-admission.cjs#isCallConnectionEnabled',
   },
   {
+    key: 'INTEGRATION_CONNECTION_SHARING_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS C2a — tenant sharing of approved automation reads. Default OFF, exact literal 'true' only. When OFF the plugin refuses new grants with 403 and ignores existing grants. The owner or an integration admin can still revoke them. When ON only the connection owner can grant access. An authorized caller must opt in and supply the current grant ID to read as the owner. Existing core callers do not opt in. The automation call switch remains independent.",
+    source: 'plugins/plugin-integration-core/lib/connection-share-store.cjs#isConnectionSharingEnabled',
+  },
+  {
     key: 'ENABLE_SCHEDULER_LEADER_LOCK',
     type: 'boolean',
     activationValue: 'true',
