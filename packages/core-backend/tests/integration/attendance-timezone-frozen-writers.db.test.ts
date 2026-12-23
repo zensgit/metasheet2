@@ -933,6 +933,7 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     const employee = await employeeUser()
     const day = '2026-06-16'
     const zone = 'America/New_York'
+    await grantImportRole()
     await mustSaveDefault(zone, at(shift(day, -1), '23:30'))
     expect((await punch(employee.token, 'check_in', at(day, '13:05'))).status).toBe(200)
     expect((await punch(employee.token, 'check_out', at(day, '21:50'))).status).toBe(200)
@@ -987,12 +988,7 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
     // The async path re-checks full-import authority from durable grants: attendance
     // namespace admission plus a role that carries attendance:import.
-    const importRole = 'frozen_writer_importer_' + randomUUID()
-    await live.pool.query("INSERT INTO roles (id,name) VALUES ($1,'frozen writer importer')", [importRole])
-    await live.pool.query("INSERT INTO role_permissions (role_id,permission_code) VALUES ($1,'attendance:import')", [importRole])
-    await live.pool.query('INSERT INTO user_roles (user_id,role_id) VALUES ($1,$2)', [admin.userId, importRole])
-    await live.pool.query(`INSERT INTO user_namespace_admissions (user_id,namespace,enabled,source)
-      VALUES ($1,'attendance',true,'test_fixture') ON CONFLICT DO NOTHING`, [admin.userId])
+    await grantImportRole()
     const job = await importCommitAsync(employee.userId, day, { in: '08:50', out: '18:05' })
     expect(job.status, JSON.stringify(job)).toBe('completed')
     const { record } = await recordOn(employee.userId, day)
@@ -1683,14 +1679,18 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
       commitToken: prepared.json.data.commitToken, ...body,
     })
   }
-  // A queued job with no W4C-3a contract version run through the plugin's handler, as in C29.
-  async function nullVersionJob(body: Record<string, unknown>) {
+  // The import right as a role, which a queued import checks again.
+  async function grantImportRole() {
     const importRole = 'frozen_writer_importer_' + randomUUID()
     await live.pool.query("INSERT INTO roles (id,name) VALUES ($1,'frozen writer importer')", [importRole])
     await live.pool.query("INSERT INTO role_permissions (role_id,permission_code) VALUES ($1,'attendance:import')", [importRole])
     await live.pool.query('INSERT INTO user_roles (user_id,role_id) VALUES ($1,$2)', [admin.userId, importRole])
     await live.pool.query(`INSERT INTO user_namespace_admissions (user_id,namespace,enabled,source)
       VALUES ($1,'attendance',true,'test_fixture') ON CONFLICT DO NOTHING`, [admin.userId])
+  }
+  // A queued job with no W4C-3a contract version run through the plugin's handler, as in C29.
+  async function nullVersionJob(body: Record<string, unknown>) {
+    await grantImportRole()
     expect(importJobHandler, 'the plugin registered its import job handler').toEqual(expect.any(Function))
     const jobId = randomUUID()
     const idempotencyKey = 'frozen-writers-null-version-' + randomUUID()
