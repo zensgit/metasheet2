@@ -423,6 +423,9 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       const source = idFromCreate(await createBound(stack, name, { kind: 'new' }))
       const holder = new Client({ connectionString: process.env.DATABASE_URL })
       await holder.connect()
+      // With the writer fence on, the edit waits for the copy by design. This is about the row locks alone.
+      const fence = process.env.MULTITABLE_ENABLE_WRITER_FENCE
+      delete process.env.MULTITABLE_ENABLE_WRITER_FENCE
       try {
         // The holder's lock on the parent stops the copy after its version check and before its INSERT. The edit locks
         // the sheet row, then the source row; the INSERT needs the sheet row: a copy that held the source row here
@@ -439,6 +442,7 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         expect((await row(idFromCreate(copied)))!.data[phys(stack, 'totalQuantity')]).toBe(3)
         expect((await row(source))!.data[phys(stack, 'totalQuantity')]).toBe(9)
       } finally {
+        if (fence !== undefined) process.env.MULTITABLE_ENABLE_WRITER_FENCE = fence
         await holder.query('ROLLBACK')
         await holder.end()
       }

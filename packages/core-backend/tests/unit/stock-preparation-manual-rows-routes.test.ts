@@ -391,7 +391,7 @@ describe('C — 新增: POST /sheets/:sheetId/manual-rows', () => {
     const res = await createRow(S.PREG, minimal(S.PREG, Object.fromEntries(quantities.map((id) => [id, value]))))
     expect(res.status, JSON.stringify(res.body)).toBe(422)
     expect(res.body.error.code).toBe('VALIDATION_ERROR')
-    expect(res.body.error.fieldErrors).toEqual({ [quantities[0]]: 'Raw Quantity 必须是数字', [quantities[1]]: 'Total Quantity 必须是数字' })
+    expect(res.body.error.fieldErrors).toEqual({ [quantities[0]]: 'Raw Quantity 必须是数字 / must be a number', [quantities[1]]: 'Total Quantity 必须是数字 / must be a number' })
     expect(recordsOf(S.PREG)).toEqual([])
   })
 
@@ -638,7 +638,7 @@ describe('Y — 复制为新行: POST /records/:recordId/manual-copy', () => {
     const source = fake.addRecord(S.PREG, 'rec_mrb2_copy_text_quantity', { ...SOURCE_CELLS, totalQuantity: 'unknown' }, null)
     const res = await copyRow(source.id)
     expect(res.status, JSON.stringify(res.body)).toBe(422)
-    expect(res.body.error.fieldErrors).toEqual({ [ph(S.PREG, 'totalQuantity')]: 'Total Quantity 必须是数字' })
+    expect(res.body.error.fieldErrors).toEqual({ [ph(S.PREG, 'totalQuantity')]: 'Total Quantity 必须是数字 / must be a number' })
     expect(recordsOf(S.PREG).map((r) => r.id)).toEqual([source.id])
   })
 
@@ -741,8 +741,25 @@ describe('E — 修改: PATCH /records/:recordId/manual-fields', () => {
     const before = structuredClone(row)
     const res = await http().patch(`/api/multitable/records/${row.id}/manual-fields`).type('json').send(`{"data":{"${ph(S.PREG, logical)}":${json}}}`)
     expect(res.status, JSON.stringify(res.body)).toBe(422)
-    expect(res.body.error.fieldErrors).toEqual({ [ph(S.PREG, logical)]: `${name} 必须是数字` })
+    expect(res.body.error.fieldErrors).toEqual({ [ph(S.PREG, logical)]: `${name} 必须是数字 / must be a number` })
     expect(fake.records.get(row.id)).toEqual(before)
+  })
+
+  it('E-04d a column hidden from the actor is refused 403, never named in a message about its value', async () => {
+    const row = manualRow(S.PREG, 'rec_mrb2_edit_quantity_hidden')
+    fake.fieldPermissions.push({ sheetId: S.PREG.sheetId, fieldId: ph(S.PREG, 'rawQuantity'), userId: WRITER.id, visible: false, readOnly: false })
+    const res = await editRow(row.id, { [ph(S.PREG, 'rawQuantity')]: 'unknown' })
+    expect(res.status, JSON.stringify(res.body)).toBe(403)
+    expect(JSON.stringify(res.body)).not.toContain('Raw Quantity')
+  })
+
+  it('E-04e a quantity column turned into text still takes numbers only, written as text', async () => {
+    const sheet = fake.addSheet('TEXTQUANTITY', { objectId: P(43) })
+    sheet.fields.find((field) => field.id === ph(sheet, 'rawQuantity'))!.type = 'string'
+    const row = manualRow(sheet, 'rec_mrb2_edit_quantity_text')
+    expect((await editRow(row.id, { [ph(sheet, 'rawQuantity')]: 'unknown' })).status).toBe(422)
+    const res = await editRow(row.id, { [ph(sheet, 'rawQuantity')]: '3' })
+    expect(res.status, JSON.stringify(res.body)).toBe(200)
   })
 
   it('E-04c 用量 can still be cleared, and a text 总用量 already stored can be corrected', async () => {

@@ -1009,8 +1009,8 @@ export function manualRowCopyParentPair(input: {
 
 /**
  * 用量 and 总用量 take a finite number on the three manual-row routes. The web and the pull both write numbers, so text
- * that looks like one is refused too. A blank value is left to the `required` / not-clearable rules. The message is zh,
- * shown as-is by the web.
+ * that looks like one is refused too, except in a column an admin has turned into text, where text is all it can hold.
+ * A blank value is left to the `required` / not-clearable rules. The web shows the message as-is, in either language.
  */
 export function manualRowQuantityErrors(
   sheet: ManualRowsSheet,
@@ -1019,9 +1019,10 @@ export function manualRowQuantityErrors(
 ): FieldValidationError[] {
   const { rawQuantity, totalQuantity } = sheet.derived.byLogical
   return fields
-    .filter(({ id, type }) => (id === rawQuantity || id === totalQuantity) && type === 'number'
-      && hasOwn(data, id) && !isClearingManualRowValue(data[id]) && !Number.isFinite(data[id]))
-    .map(({ id, name }) => ({ fieldId: id, fieldName: name, rule: 'number', message: `${name} 必须是数字` }))
+    .filter(({ id, type }) => (id === rawQuantity || id === totalQuantity)
+      && hasOwn(data, id) && !isClearingManualRowValue(data[id])
+      && !Number.isFinite(type === 'number' || typeof data[id] !== 'string' ? data[id] : Number(data[id])))
+    .map(({ id, name }) => ({ fieldId: id, fieldName: name, rule: 'number', message: `${name} 必须是数字 / must be a number` }))
 }
 
 /** The validation a manual-row create runs: `required` dropped from componentSourceId / path, added to 名称. */

@@ -23597,14 +23597,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
       }
       const fieldNameById = new Map(fields.map((field) => [field.id, field.name]))
-      const fieldErrors = Object.fromEntries([
-        ...sheet.derived.notClearable
-          .filter((fid) => Object.prototype.hasOwnProperty.call(changes, fid) && isClearingManualRowValue(changes[fid]))
-          .map((fid) => [fid, `${fieldNameById.get(fid) ?? fid} is required`]),
-        ...manualRowQuantityErrors(sheet, fields, changes).map(({ fieldId, message }) => [fieldId, message]),
-      ])
-      if (Object.keys(fieldErrors).length > 0) {
-        return res.status(422).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Record validation failed', fieldErrors } })
+      const clearedFieldErrors = Object.fromEntries(sheet.derived.notClearable
+        .filter((fid) => Object.prototype.hasOwnProperty.call(changes, fid) && isClearingManualRowValue(changes[fid]))
+        .map((fid) => [fid, `${fieldNameById.get(fid) ?? fid} is required`]))
+      if (Object.keys(clearedFieldErrors).length > 0) {
+        return res.status(422).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Record validation failed', fieldErrors: clearedFieldErrors } })
       }
 
       const patchContext = await buildRecordPatchContext(req, query, sheetId, access, capabilities)
@@ -23635,6 +23632,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       )
       if (cellUnreadableFieldIds.length > 0) {
         return sendForbidden(res, `Field(s) not writable for this user${manualRowSubmittedIdSuffix(cellUnreadableFieldIds, submittedFieldIds)}`)
+      }
+      // After the permission checks: the message names the column.
+      const quantityErrors = Object.fromEntries(manualRowQuantityErrors(sheet, fields, changes).map(({ fieldId, message }) => [fieldId, message]))
+      if (Object.keys(quantityErrors).length > 0) {
+        return res.status(422).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Record validation failed', fieldErrors: quantityErrors } })
       }
       // Rules P3 and P4 on the submitted pair (a half pair or a value that is not text: 400; a name without a 图号:
       // 422) — facts of the request alone. P5 needs the row and is decided in the transaction (below).
