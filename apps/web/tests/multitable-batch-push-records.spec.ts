@@ -11,7 +11,7 @@ import {
   type BatchPushReviewRecord,
 } from '../src/multitable/utils/batch-push-review'
 
-interface Row { id: string; label: string; data: Record<string, unknown>; changed: boolean }
+interface Row { id: string; label: string; data: Record<string, unknown>; changed: boolean; missing?: boolean }
 interface Field { id: string; name: string; type: string }
 
 const names: Record<string, string> = { 'user-wang': '王芳', 'user-li': '李娜' }
@@ -155,6 +155,15 @@ describe('batch push record details', () => {
     expect(input.value).toBe('')
     expect(document.querySelector('[data-testid="batch-push-match-count"]')?.textContent).toContain('Matched 2 / 2')
     expect(document.querySelector('[data-testid="batch-push-no-match"]')).toBeNull()
+  })
+
+  it('marks a deleted record as deleted, not as changed', async () => {
+    mount([{ ...row('r1', {}, true), missing: true }, row('r2', { city: 'South' }, true)])
+    await open()
+    const marks = () => ['r1', 'r2'].map(id => document.querySelector(`[data-record-id="${id}"] .batch-push-changed-mark`)?.textContent)
+    expect(marks()).toEqual(['Deleted', 'Changed'])
+    ;[...document.querySelectorAll('button')].find(button => button.textContent === 'Vertical')!.click(); await nextTick()
+    expect(marks()).toEqual(['Deleted', 'Changed'])
   })
 
   it('filters columns from the whole group and says which columns are hidden', async () => {

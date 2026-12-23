@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { __resetResolvedDirectoryNamesForTests, resolvedUserNames } from '../src/approvals/directoryResolve'
 import { useLocale } from '../src/composables/useLocale'
 import type { MetaField } from '../src/multitable/types'
-import type { MultitableApiClient } from '../src/multitable/api/client'
+import { MultitableApiClient } from '../src/multitable/api/client'
 import type { BatchPushPage, BatchPushPlan, BatchPushSummary } from '../src/multitable/api/batch-push'
 import { resetBusinessTimezone } from '../src/multitable/utils/business-timezone'
 
@@ -15,7 +15,7 @@ vi.mock('../src/multitable/components/MetaRecordApprovalSubmitDialog.vue', () =>
 import MetaBatchPush from '../src/multitable/components/MetaBatchPush.vue'
 
 const field = { id: 'project', name: 'Project', type: 'string' as const }
-function plan(): BatchPushPlan { return { id: 'plan', sheetId: 'sheet', groupFieldIds: ['project'], fields: [field], groups: ['A', 'B'].map((value, position) => ({ id: value, position, values: [value], records: [{ id: 'row-' + value, label: value, data: { project: value }, changed: false }], instanceId: null, status: 'draft', errorCode: null, hasRequest: false })) } }
+function plan(): BatchPushPlan { return { id: 'plan', sheetId: 'sheet', groupFieldIds: ['project'], fields: [field], groups: ['A', 'B'].map((value, position) => ({ id: value, position, revision: 'seen-' + value, values: [value], records: [{ id: 'row-' + value, label: value, data: { project: value }, changed: false }], instanceId: null, status: 'draft', errorCode: null, hasRequest: false })) } }
 let app: ReturnType<typeof createApp> | undefined
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setTimeout(resolve, 0)) }
 function button(label: string) { const result = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label); if (!result) throw new Error('Missing button ' + label); return result }
@@ -75,7 +75,7 @@ describe('batch push selection and recovery', () => {
     await dialog.previewBatch(body)
     expect(client.previewBatchRoute).toHaveBeenCalledWith('plan', ['A', 'B'], { ...body, definitionId: 'published-definition' })
     await dialog.submitBatch(body)
-    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'A', { ...body, definitionId: 'published-definition' })
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'A', { ...body, definitionId: 'published-definition' }, 'seen-A')
   })
   it('rejects an unloaded form and discards late form loads instead of changing the submitted definition', async () => {
     const { client } = setup()
@@ -140,7 +140,7 @@ describe('batch push selection and recovery', () => {
     expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
     await click('Retry prepared groups (1)')
     expect(client.sendBatchPushGroup).toHaveBeenCalledTimes(1)
-    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'B', undefined)
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'B', undefined, 'seen-B')
     await click('Back to batch history')
     expect(document.querySelector('.batch-push-history-item')?.textContent).toContain('2/2 groups sent')
     expect(client.listBatchPushPage).toHaveBeenCalledTimes(1)
@@ -182,6 +182,98 @@ describe('batch push selection and recovery', () => {
     await click('Choose workflow and push (1 groups)'); await click('Send form')
     expect(client.sendBatchPushGroup.mock.calls.map(call => call[1])).toEqual(['B'])
     expect(document.querySelector('[data-group-id="A"]')?.textContent).toContain('Reload this group')
+  })
+  it('sends the revision the user reviewed, not one that arrives while the groups are being sent', async () => {
+    const { client, setSaved } = setup()
+    await click('Push selected records (2)'); await click('Preview batches'); await click('Choose workflow and push (2 groups)')
+    const refreshedElsewhere = plan(); refreshedElsewhere.groups[0].instanceId = 'instance-A'; refreshedElsewhere.groups[1].revision = 'newer-B'
+    setSaved(refreshedElsewhere)
+    client.sendBatchPushGroup.mockResolvedValueOnce(refreshedElsewhere)
+    client.sendBatchPushGroup.mockRejectedValueOnce(new Error('Records changed. Reload this group.'))
+    await click('Send form')
+    expect(client.sendBatchPushGroup.mock.calls.map(call => [call[1], (call as unknown[])[3]])).toEqual([['A', 'seen-A'], ['B', 'seen-B']])
+    // The refused group offers the reload its message asks for. Sending it again uses what is shown now.
+    const group = document.querySelector('[data-group-id="B"]')!
+    expect(group.textContent).toContain('Records changed. Reload this group.')
+    await click('Reload and preview this group')
+    expect(client.refreshBatchPushGroup).toHaveBeenCalledWith('plan', 'B')
+    await click('Choose workflow and push (1 groups)'); await click('Send form')
+    expect((client.sendBatchPushGroup.mock.calls.at(-1) as unknown[])[3]).toBe('newer-B')
+  })
+  it('puts the reviewed revision in the request and leaves it out when the server gave none', async () => {
+    const fetchFn = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ ok: true, data: plan() })))
+    const client = new MultitableApiClient({ fetchFn: fetchFn as unknown as typeof fetch })
+    const request = { templateId: 'template', definitionId: 'published', formData: {} }
+    await client.sendBatchPushGroup('plan', 'A', request, 'seen-A')
+    await client.sendBatchPushGroup('plan', 'A', undefined, 'seen-A')
+    await client.sendBatchPushGroup('plan', 'A')
+    expect(fetchFn.mock.calls.map(call => JSON.parse(String(call[1]?.body)))).toEqual([{ ...request, revision: 'seen-A' }, { revision: 'seen-A' }, {}])
+  })
+  it('opens a batch with a deleted record, marks only its group and still sends the others', async () => {
+    const { client, setSaved } = setup()
+    const saved = plan()
+    saved.groups[0].instanceId = 'already-created'; saved.groups[0].status = 'pending'
+    saved.groups.push({ ...plan().groups[1], id: 'C', position: 2, values: ['C'], revision: 'seen-C', errorCode: 'BATCH_SUBMIT_FAILED', hasRequest: true,
+      records: [{ id: 'row-C', label: '3', data: {}, changed: true, missing: true }] })
+    setSaved(saved)
+    await click('Batch history')
+    document.querySelector<HTMLButtonElement>('.batch-push-history-item')!.click(); await flush()
+    const text = (id: string) => document.querySelector(`[data-group-id="${id}"]`)!.textContent!
+    expect(document.querySelector('[data-group-id="A"] a')?.getAttribute('href')).toBe('/approvals/already-created')
+    expect(text('C')).toContain('A record in this group was deleted, so the group cannot be sent.')
+    expect(text('C')).not.toContain('Reload')
+    expect(text('C')).not.toContain('Retry it')
+    expect(text('B')).not.toContain('was deleted')
+    expect(document.body.textContent).not.toContain('Retry prepared groups')
+    useLocale().setLocale('zh-CN'); await nextTick()
+    expect(text('C')).toContain('本组有记录已被删除，不能下推。')
+    useLocale().setLocale('en'); await nextTick()
+    await click('Choose workflow and push (1 groups)'); await click('Send form')
+    expect(client.sendBatchPushGroup.mock.calls.map(call => call[1])).toEqual(['B'])
+  })
+  it('drops the message about a deleted record once refreshed data shows the record again', async () => {
+    const { client, setSaved } = setup()
+    await click('Push selected records (2)'); await click('Preview batches'); await click('Choose workflow and push (2 groups)')
+    // Row B is deleted between the preview and the confirmation. Group A fails for another reason.
+    const deleted = plan(); deleted.groups[1].records = [{ id: 'row-B', label: '2', data: {}, changed: true, missing: true }]
+    setSaved(deleted)
+    client.sendBatchPushGroup.mockRejectedValueOnce(new Error('Workflow input is incomplete.'))
+    client.sendBatchPushGroup.mockRejectedValueOnce(Object.assign(new Error('A record in this group was deleted, so the group cannot be sent.'), { status: 409, code: 'BATCH_RECORD_DELETED' }))
+    await click('Send form')
+    const text = (id: string) => document.querySelector(`[data-group-id="${id}"]`)!.textContent!
+    expect(text('B')).toContain('A record in this group was deleted')
+    // The record is restored elsewhere, one version higher.
+    const restored = plan(); restored.groups[1].records[0].changed = true
+    setSaved(restored)
+    await click('Refresh status')
+    expect(text('B')).not.toContain('deleted')
+    expect(document.querySelector('[data-group-id="B"] [role="alert"]')).toBeNull()
+    expect(text('B')).toContain('Some records changed. Reload this group')
+    // Only that message goes. Another failure stays until its group is reloaded or sent.
+    expect(document.querySelector('[data-group-id="A"] [role="alert"]')?.textContent).toBe('Workflow input is incomplete.')
+  })
+  it('gives the refusal of a changed or deleted group in the user\u2019s language, chosen by its code', async () => {
+    // The server writes both sentences in Chinese only.
+    const answers = [
+      ['BATCH_SOURCE_CHANGED', '记录已变化，请重新读取本组并确认后重试', 'The records changed. Reload this group and check it before sending again.', '记录已变化，请重新读取本组并确认后重试。'],
+      ['BATCH_RECORD_DELETED', '本组有记录已被删除，不能下推。请恢复记录后刷新状态，或重新选择记录建立批次',
+        'A record in this group was deleted, so the group cannot be sent. Restore the record and refresh the status, or select records for a new batch.',
+        '本组有记录已被删除，不能下推。请恢复记录后刷新状态，或重新选择记录建立批次。'],
+    ]
+    const request = { templateId: 'template', definitionId: 'published', formData: {} }
+    for (const [code, message, en, zh] of answers) {
+      for (const isZh of [false, true]) {
+        const fetchFn = vi.fn(async () => new Response(JSON.stringify({ ok: false, error: { code, message } }), { status: 409 }))
+        const client = new MultitableApiClient({ fetchFn: fetchFn as unknown as typeof fetch, isZh })
+        for (const call of [() => client.sendBatchPushGroup('plan', 'A', request, 'seen-A'), () => client.previewBatchRoute('plan', ['A'], request), () => client.refreshBatchPushGroup('plan', 'A')]) {
+          const error = await call().then(() => null, (reason: unknown) => reason as Error & { status?: number; code?: string })
+          expect([error?.status, error?.code, error?.message]).toEqual([409, code, isZh ? zh : en])
+        }
+      }
+    }
+    // Another refusal of the same routes keeps the sentence the server sent.
+    const other = new MultitableApiClient({ fetchFn: (async () => new Response(JSON.stringify({ ok: false, error: { code: 'BATCH_OWNER_CHANGED', message: '本组负责人已变化' } }), { status: 409 })) as unknown as typeof fetch })
+    await expect(other.sendBatchPushGroup('plan', 'A')).rejects.toThrow('本组负责人已变化')
   })
 })
 

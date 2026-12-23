@@ -62,7 +62,7 @@
             <tr v-for="record in shownRecords" :key="record.id" :class="{ 'is-changed': record.changed }" :data-record-id="record.id">
               <th class="is-rowhead" scope="row">
                 {{ rowNumber(record) }}
-                <span v-if="record.changed" class="batch-push-changed-mark">{{ tr('已变化', 'Changed') }}</span>
+                <span v-if="record.changed" class="batch-push-changed-mark">{{ record.missing ? tr('已删除', 'Deleted') : tr('已变化', 'Changed') }}</span>
               </th>
               <td v-for="(field, index) in shownFields" :key="field.id" :class="{ 'is-hit': isHit(record, field), 'is-first': index === 0 }">{{ cellText(record, field) }}</td>
             </tr>
@@ -74,7 +74,7 @@
               <th scope="col">{{ tr('字段', 'Field') }}</th>
               <th v-for="record in shownRecords" :key="record.id" scope="col" :class="{ 'is-changed': record.changed }" :data-record-id="record.id">
                 {{ rowNumber(record) }}<template v-if="titleField"> · {{ cellText(record, titleField) }}</template>
-                <span v-if="record.changed" class="batch-push-changed-mark">{{ tr('已变化', 'Changed') }}</span>
+                <span v-if="record.changed" class="batch-push-changed-mark">{{ record.missing ? tr('已删除', 'Deleted') : tr('已变化', 'Changed') }}</span>
               </th>
             </tr>
           </thead>
@@ -110,7 +110,7 @@ import {
 
 const props = defineProps<{
   fields: BatchPushReviewField[]
-  records: Array<{ id: string; data: Record<string, unknown>; changed: boolean }>
+  records: Array<{ id: string; data: Record<string, unknown>; changed: boolean; missing?: boolean }>
   formatValue: BatchPushFormatValue
   /** Set while the dialog is maximized so the table is no longer capped at 260px. */
   fill?: boolean
