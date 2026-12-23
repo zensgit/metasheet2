@@ -1032,7 +1032,7 @@
 
 <script setup lang="ts">
 import { copyText } from '../../utils/clipboard'
-import { isGatewayInterferenceError } from '../../utils/networkErrors'
+import { isWriteRefused } from '../../utils/networkErrors'
 import { ref, shallowRef, reactive, computed, inject, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { RouterLink, useRouter, isNavigationFailure, NavigationFailureType, routeLocationKey } from 'vue-router'
 import { AppRouteNames } from '../../router/types'
@@ -3938,8 +3938,13 @@ async function onHierarchyReparentRecord(payload: {
 async function onAddRecord() {
   if (!ensureCanCreateRecord()) return
   const generation = rowsOwnerGeneration.value
+  const identity = grid.captureWriteIdentity()
   const newRecordId = await grid.createRecord()
-  if (generation !== rowsOwnerGeneration.value) return
+  if (generation !== rowsOwnerGeneration.value) {
+    // The record exists but the page could not be read again: say so, or the user adds another one.
+    if (newRecordId && grid.isWriteIdentityCurrent(identity)) showSuccess(fmtRowsPasted(1, isZh.value))
+    return
+  }
   if (newRecordId) {
     await resolveDeepLink(newRecordId)
     return
@@ -4069,12 +4074,6 @@ function carriedParentOf(recordId: string): ManualRowDestination | undefined {
 let rowsNavigation = 0
 watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value], () => { rowsNavigation++ }, { flush: 'sync' })
 
-/** Only an answer of this server says that a row was not added. No answer (status 0), or one a gateway rewrote, does not. */
-function isRowRefused(error: any): boolean {
-  return typeof error?.status === 'number' && error.status >= 400 && error.status < 500 && error.status !== 408
-    && !isGatewayInterferenceError(error)
-}
-
 function takeRows(recordIds: string[]): CopiedRows | null {
   const sheetId = workbench.activeSheetId.value
   if (!sheetId || !recordIds.length) return null
@@ -4143,7 +4142,7 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
           ? manualRowLabel('parent.selectChild', isZh.value)
           : error?.message ?? wb('toast.pasteRowsFailed', isZh.value)
         // The server refused this row (gone, no permission, invalid): the others are still worth adding.
-        if (isRowRefused(error)) failed.push(id)
+        if (isWriteRefused(error)) failed.push(id)
         else {
           // No clear answer: the row may have been added. It is not offered again, and the rest waits for the user.
           unknown = 1
@@ -4163,11 +4162,12 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
     else if (unknown) rowClipboard.value = null
   }
   const report = left.length || unknown ? fmtRowsPastePartial(done, left.length, unknown, reason, isZh.value) : null
-  if (isCurrent() && (done || unknown)) await grid.loadViewData(grid.page.value.offset)
+  // Also after leaving and coming back: the page shown may have been read before these rows were added.
+  if (operation.isCurrent() && (done || unknown)) await grid.loadViewData(grid.page.value.offset)
+  if (!isSameUser()) return
   if (report) return showError(report)
-  if (!isCurrent()) return
   showSuccess(fmtRowsPasted(done, isZh.value))
-  if (created.length === 1) await resolveDeepLink(created[0], { isCurrentOpen: isCurrent })
+  if (created.length === 1 && isCurrent()) await resolveDeepLink(created[0], { isCurrentOpen: isCurrent })
 }
 
 async function onDeleteMenuRows(recordIds: string[], selected = recordIds.length) {
@@ -4375,7 +4375,7 @@ async function onManualCopyRecord(recordId?: string | null, expectedParent?: Man
     if (!operation.isCurrent()) return
     showError(error?.code === 'STALE_MANUAL_ROW_PARENT'
       ? manualRowLabel('parent.selectChild', isZh.value)
-      : error?.message ?? manualRowLabel('toast.copyFailed', isZh.value))
+      : `${isWriteRefused(error) ? '' : `${metaCoreLabel('grid.copyUnconfirmed', isZh.value)} `}${error?.message ?? manualRowLabel('toast.copyFailed', isZh.value)}`)
   } finally {
     rowCopyPending.value = false
   }

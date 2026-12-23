@@ -87,7 +87,7 @@ export type MetaCoreLabelKey =
   | 'grid.errorLoadViewData'
   | 'grid.errorEditRowBlocked' | 'grid.errorDeleteRowBlocked'
   | 'grid.errorContextRequired'
-  | 'grid.errorCreateRecord' | 'grid.errorDeleteRecord' | 'grid.errorDuplicateRecord'
+  | 'grid.copyUnconfirmed' | 'grid.errorCreateRecord' | 'grid.errorDeleteRecord' | 'grid.errorDuplicateRecord'
   | 'grid.errorCellUpdatedElsewhere' | 'grid.errorPatchCell' | 'grid.errorSessionChanged'
   | 'grid.errorRecordVersionUnavailable' | 'grid.errorPatchFailed'
   // --- MetaCellEditor static (T3A2) ---
@@ -298,6 +298,10 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
     zh: '该行不允许删除记录。',
   },
   'grid.errorContextRequired': { en: 'sheetId or viewId is required', zh: '需要 sheetId 或 viewId' },
+  'grid.copyUnconfirmed': {
+    en: 'It is not certain whether the row was added. Check the sheet before copying it again.',
+    zh: '不确定这一行是否已新增，请先在表中核对，避免重复。',
+  },
   'grid.errorCreateRecord': { en: 'Failed to create record', zh: '创建记录失败' },
   'grid.errorDeleteRecord': { en: 'Failed to delete record', zh: '删除记录失败' },
   'grid.errorDuplicateRecord': { en: 'Failed to duplicate record', zh: '复制记录失败' },

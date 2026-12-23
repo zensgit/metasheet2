@@ -1879,8 +1879,9 @@ const range = useGridRangeSelection({
   // Range copies do not require an inline editor; the planner checks field types and structural locks.
   copyValue: (row, field) => cellDisplayValue(row, field.id),
   copyMatrix: async matrix => {
+    const turn = rowCopyTurn
     const copied = await copyGridText(matrix)
-    if (copied) retireCopiedRows()
+    if (copied) retireCopiedRows(turn)
     return copied
   },
   canWrite: (recordId, field) => !isRowLocked(recordId) && resolveRowActions(recordId).canEdit
@@ -2288,16 +2289,18 @@ async function copyContextRows(recordIds: string[]) {
   else contextClipboardStatus.value = copied ? 'grid.contextRowsCopiedText' : 'grid.contextClipboardError'
 }
 
-/** A later cell or range copy is what the user means to paste next: the waiting rows go. */
-function retireCopiedRows() {
+/** A later cell or range copy is what the user means to paste next: the waiting rows go, unless they were copied after it (`turn`). */
+function retireCopiedRows(turn: number) {
   Object.assign(rowsOnClipboard, { text: null, waiting: false })
+  if (turn !== rowCopyTurn) return
   if (props.pasteRowCount) emit('copy-rows', [])
 }
 
 async function copyContextCell(row: MetaRecord, field: MetaField) {
   const sequence = ++clipboardSequence
+  const turn = rowCopyTurn
   const copied = await copyGridText([[clipboardCellValue(row, field)]])
-  if (copied) retireCopiedRows()
+  if (copied) retireCopiedRows(turn)
   if (sequence === clipboardSequence) contextClipboardStatus.value = copied ? 'grid.contextCopied' : 'grid.contextClipboardError'
 }
 
@@ -2740,7 +2743,8 @@ function onGridPaste(e: ClipboardEvent) {
   if (!canStartPaste('native')) return
   // Copied rows never spill their first column into the focused cell; the workbench asks before it adds them.
   // A cell chosen with the menu's 「粘贴」 and the range mode keep their own meaning.
-  if (props.contextMenuEnabled && !cellPasteIntent.value && !range.enabled.value && !range.hasPendingPaste() && isCopiedRowsText(text)) {
+  // Also while this sheet's permissions are still loading and the row menu is off.
+  if (!cellPasteIntent.value && !range.enabled.value && !range.hasPendingPaste() && isCopiedRowsText(text)) {
     recopy = null
     cancelContextClipboard()
     if (props.canCopyAsNewRow && props.pasteRowCount && rowsOnClipboard.waiting) emit('paste-rows', 'keyboard')

@@ -39,7 +39,7 @@ import { MultitableApiClient } from '../src/multitable/api/client'
 const showErrorSpy = vi.fn()
 const showSuccessSpy = vi.fn()
 const captured: Record<string, Record<string, unknown> | null> = {}
-let capturedGridOptions: { resolveManualCellWrite?: (recordId: string, fieldId: string) => ManualCellWrite | null } | null = null
+let capturedGridOptions: { onRowsOwnerChanged?: () => void; resolveManualCellWrite?: (recordId: string, fieldId: string) => ManualCellWrite | null } | null = null
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -1974,6 +1974,13 @@ describe('W-11 the create entry (the real toolbar and grid, fed the workbench\'s
     expect(note()).toBeNull()
   })
 
+  it('a record created while the page cannot be read again is still reported', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.createRecord.mockImplementationOnce(async () => { capturedGridOptions!.onRowsOwnerChanged!(); return 'rec_new' })
+    await (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
+    expect(showSuccessSpy.mock.calls.map(call => call[0])).toEqual(['已新增 1 行'])
+  })
+
   it('a grid that could not load has no footer: the toolbar keeps the entry', async () => {
     const saved = { rows: gridMock.rows.value, loadError: gridMock.loadError }
     try {
@@ -2444,6 +2451,33 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
     expect(showErrorSpy).toHaveBeenCalledWith('已新增 1 行，1 行未新增。')
     expect(pasteCount()).toBe(1)
+  })
+
+  it('a last row added while the user left and came back is reported and shown', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a'])
+    let finish!: (value: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const running = pasteRows()
+    await flushUi()
+    const view = workbenchMock.activeViewId.value
+    workbenchMock.activeViewId.value = 'view_other'
+    workbenchMock.activeViewId.value = view
+    await flushUi()
+    gridMock.loadViewData.mockClear()
+    finish({ record: { id: 'a2', version: 1, data: {} } })
+    await running
+    expect(gridMock.loadViewData).toHaveBeenCalled()
+    expect(showSuccessSpy.mock.calls.map(call => call[0])).toEqual(['已新增 1 行'])
+  })
+
+  it.each([[0, true], [502, true], [404, false]])('「复制为新行」 of one row, status %s: warns that the row may exist: %s', async (status, warns) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    workbenchMock.client.copyAsManualRow.mockRejectedValueOnce(refusal(status, '原因'))
+    await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    expect(showErrorSpy).toHaveBeenCalledWith(warns ? '不确定这一行是否已新增，请先在表中核对，避免重复。 原因' : '原因')
   })
 
   it('a one-step copy that ends after the account changed leaves nothing behind for the next user', async () => {

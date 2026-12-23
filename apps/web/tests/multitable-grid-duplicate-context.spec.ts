@@ -479,6 +479,39 @@ describe('row clipboard', () => {
     expect(on.onPasteRows.mock.calls).toEqual([['keyboard']])
   })
 
+  it('copied rows never land in a cell of a sheet whose row menu is not ready yet', async () => {
+    stubClipboard()
+    const onPatchCell = vi.fn()
+    const state = ref<Record<string, unknown>>({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1 })
+    const root = mountGrid(() => ({ ...state.value, onPatchCell }))
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    state.value = { contextMenuEnabled: false, canCopyAsNewRow: false, pasteRowCount: 0 }
+    await nextTick()
+    cellOf(dataRows(root)[1]).click()
+    await nextTick()
+    pasteText(root, 'Alpha\tA')
+    expect(onPatchCell).not.toHaveBeenCalled()
+  })
+
+  it('a slow cell copy that ends after a newer row copy keeps the newer rows', async () => {
+    let finish!: () => void
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: () => new Promise<void>(resolve => { finish = resolve }) } })
+    const onCopyRows = vi.fn()
+    const fields = ref([TITLE_FIELD, KIND_FIELD])
+    const root = mountGrid(() => ({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, visibleFields: fields.value, onCopyRows }))
+    await openRowMenu(cellOf(dataRows(root)[0]))
+    await choose('Copy cell')
+    fields.value = []
+    await nextTick()
+    await openRowMenu(rowHeader(dataRows(root)[1]))
+    await choose('Copy row')
+    finish()
+    await new Promise(resolve => setTimeout(resolve))
+    expect(onCopyRows.mock.calls).toEqual([[['r2']]])
+  })
+
   it('covers ticked rows of a collapsed group', async () => {
     const onCopyAsNewRows = vi.fn()
     const collapsed = ref<string[]>([])
