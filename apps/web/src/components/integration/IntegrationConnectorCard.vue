@@ -92,6 +92,14 @@
         @click="emit('test')"
       >{{ testing ? bi('测试中…', 'Testing…') : bi('测试连接', 'Test connection') }}</button>
       <button
+        v-if="isSqlKind"
+        type="button"
+        class="connector-card__button"
+        :data-testid="`connector-card-read-setup-${system.id}`"
+        :disabled="busy"
+        @click="emit('configureRead')"
+      >{{ bi('设置读取', 'Set up a read') }}</button>
+      <button
         type="button"
         class="connector-card__button"
         :data-testid="`connector-card-rename-${system.id}`"
@@ -166,6 +174,7 @@ const emit = defineEmits<{
   enable: []
   delete: []
   rename: [name: string]
+  configureRead: []
 }>()
 
 const busy = computed(() => Boolean(props.testing || props.acting))
