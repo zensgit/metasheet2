@@ -218,7 +218,7 @@ function mountHarness(
       grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed })
       // Same call sequence as MultitableWorkbench.vue onToggleSort (header click) / onUpdateSort / onClearFilters.
       function onToggleSort(fieldId: string) {
-        const ex = grid.sortRules.value.find((r) => r.fieldId === fieldId)
+        const ex = grid.appliedSortRules.value.find((r) => r.fieldId === fieldId)
         if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
         else if (ex.direction === 'asc') grid.addSortRule({ fieldId, direction: 'desc' })
         else grid.removeSortRule(fieldId)
@@ -240,7 +240,7 @@ function mountHarness(
           onClearFilters, onApplySortFilter: grid.applySortFilter,
         }),
         h(MetaGridTable, {
-          rows: grid.rows.value, visibleFields: FIELDS, sortRules: grid.sortRules.value, loading: false,
+          rows: grid.rows.value, visibleFields: FIELDS, sortRules: grid.appliedSortRules.value, loading: false,
           currentPage: 1, totalPages: 1, startIndex: 0, canEdit: true, searchText: '', rowDensity: 'normal',
           enableMultiSelect: false,
           onToggleSort,
@@ -864,6 +864,102 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     expect(grid().sortRules.value).toEqual([])
     expect(grid().filterRules.value).toHaveLength(2)
     expect(grid().sortFilterDirty.value).toBe(true)
+  })
+
+  it('the header shows the sort the rows were read with, and a click goes on from there', async () => {
+    const server = makeServer()
+    const { container, grid } = mountHarness(server)
+    await flush()
+    const shown = headerArrows(container)
+    const applied = grid().appliedFilter.value
+    grid().addSortRule({ fieldId: 'fld_qty', direction: 'desc' })
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'K' })
+    await grid().loadViewData(0)
+    await flush()
+    expect(headerArrows(container)).toEqual(shown)
+    expect(grid().appliedFilter.value).toEqual(applied)
+    expect(applied!.fieldIds).toEqual(['fld_proj'])
+    grid().applySortFilter()
+    await flush()
+    expect(headerArrows(container)).toEqual(['▼', '▲', '▼'])
+    expect(grid().appliedFilter.value!.fieldIds).toEqual(['fld_proj', 'fld_key'])
+  })
+
+  it('an edit staged by one account is not taken over by the next one reading the same view', async () => {
+    const signIn = (sub: string) => localStorage.setItem('auth_token', `test.${btoa(JSON.stringify({ sub }))}.test`)
+    signIn('user-a')
+    try {
+      const server = makeServer()
+      const { grid } = mountHarness(server)
+      await flush()
+      grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'A only' })
+      signIn('user-b')
+      await grid().loadViewData(0)
+      await flush()
+      expect(grid().filterRules.value).toHaveLength(1)
+      expect(grid().sortFilterDirty.value).toBe(false)
+      expect(server.updateView).not.toHaveBeenCalled()
+    } finally { localStorage.removeItem('auth_token') }
+  })
+
+  it.each(['reload', '应用'])('an edit staged on a personal config never reaches the shared view after a reset (%s)', async (next) => {
+    const server = makeServer()
+    let personal = true
+    const { grid } = mountHarness(server, 'view_all', () => personal)
+    await flush()
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'private' })
+    personal = false
+    if (next === 'reload') await grid().loadViewData(0)
+    else grid().applySortFilter()
+    await flush()
+    expect(grid().filterRules.value).toHaveLength(1)
+    expect(grid().sortFilterDirty.value).toBe(false)
+    expect(server.updateView).not.toHaveBeenCalled()
+  })
+
+  it('an 应用 that is refused gives way to the stored rules, also when another read lands instead of its own', async () => {
+    const server = makeServer()
+    const onFailed = vi.fn()
+    const { container, grid } = mountHarness(server, 'view_all', undefined, onFailed)
+    await flush()
+    const shown = headerArrows(container)
+    server.heldUpdateViews.add('view_all')
+    removeAllSorts(grid())
+    grid().applySortFilter()
+    await flush()
+    const search = grid().loadViewData(0)
+    server.failUpdate()
+    await search
+    await flush()
+    expect(onFailed).toHaveBeenCalledTimes(1)
+    expect(grid().sortRules.value).toHaveLength(3)
+    expect(grid().sortFilterDirty.value).toBe(false)
+    expect(headerArrows(container)).toEqual(shown)
+  })
+
+  it('undoing an 应用 whose write is still out stays staged when a read overtakes that write', async () => {
+    vi.useFakeTimers()
+    const server = makeServer()
+    const { grid } = mountHarness(server)
+    await flush()
+    const stored = [...grid().sortRules.value]
+    server.heldUpdateViews.add('view_all')
+    removeAllSorts(grid())
+    grid().applySortFilter()
+    await flush()
+    for (const rule of stored) grid().addSortRule(rule)
+    const search = grid().loadViewData(0)
+    await vi.advanceTimersByTimeAsync(SORT_FILTER_WRITE_WAIT_MS)
+    await search
+    expect(grid().sortFilterDirty.value).toBe(true)
+    server.heldUpdateViews.clear()
+    server.landUpdate()
+    await flush()
+    expect(server.store.view_all.sortInfo).toEqual({ rules: [] })
+    grid().applySortFilter()
+    await flush()
+    expect(server.store.view_all.sortInfo).toEqual(viewA().sortInfo)
+    expect(grid().sortFilterDirty.value).toBe(false)
   })
 
   it('discardUnappliedSortFilterEdits (视图管理 save / revert): the reload re-syncs from the saved view and PATCHes nothing', async () => {

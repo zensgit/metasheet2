@@ -579,7 +579,7 @@
           :key="rowsOwnerGeneration"
           ref="gridTableRef"
           :capture-realtime-owner="captureRealtimeOwner"
-          :rows="grid.rows.value" :visible-fields="scopedGridFields" :sort-rules="grid.sortRules.value"
+          :rows="grid.rows.value" :visible-fields="scopedGridFields" :sort-rules="appliedSortRules"
           :loading="grid.loading.value" :current-page="grid.currentPage.value" :total-pages="grid.totalPages.value"
           :start-index="pageStartIndex" :selected-record-id="selectedRecordId" :can-edit="effectiveRowActions.canEdit"
           :can-delete="gridAllowsAnyDelete" :can-bulk-edit="effectiveRowActions.canEdit" :can-bulk-restore="effectiveRowActions.canEdit" :can-create="canCreateRecordByHand" :frozen-left-column-ids="activeFrozenLeftColumnIds" :frozen-top-row-count="activeFrozenTopRowCount" :aggregation-config="activeAggregationConfig" :aggregates="aggregateValues" :aggregate-too-large="aggregateTooLarge" :aggregate-groups="aggregateGroups" :field-read-only-ids="readOnlyFieldIds" :column-widths="activeColumnWidths" :collapsed-group-keys="activeCollapsedGroupKeys"
@@ -1579,6 +1579,8 @@ function refetchAfterReset(viewId: string) {
   return async () => {
     const sheetId = workbench.activeSheetId.value
     if (sheetId) await workbench.loadSheetMeta(sheetId, { viewId })
+    // Edits staged on the personal config must not reach the shared view.
+    grid.discardUnappliedSortFilterEdits()
     await grid.reloadCurrentPage()
   }
 }
@@ -2883,13 +2885,15 @@ const visibleCommentPresenceRecordIds = computed(() => {
   }
   return nextIds
 })
+// The sort and filter the rows on screen were read with; the toolbar's own may be staged, not applied.
+const appliedSortRules = computed(() => grid.appliedSortRules?.value ?? grid.sortRules.value)
 const structuralRealtimeFieldIds = computed(() => {
   const next = new Set<string>()
-  for (const rule of grid.sortRules.value) {
+  for (const rule of appliedSortRules.value) {
     if (rule.fieldId) next.add(rule.fieldId)
   }
-  for (const rule of grid.filterRules.value) {
-    if (rule.fieldId) next.add(rule.fieldId)
+  for (const fieldId of grid.appliedFilter?.value?.fieldIds ?? grid.filterRules.value.map(rule => rule.fieldId)) {
+    if (fieldId) next.add(fieldId)
   }
   for (const fieldId of grid.groupFieldIds.value) next.add(fieldId)
   return [...next]
@@ -3797,7 +3801,8 @@ async function onMentionPopoverSelect(payload: { rowId: string; fieldId: string 
 }
 
 function onToggleSort(fieldId: string) {
-  const ex = grid.sortRules.value.find((r) => r.fieldId === fieldId)
+  // The next step from the arrow the header shows.
+  const ex = appliedSortRules.value.find((r) => r.fieldId === fieldId)
   if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
   else if (ex.direction === 'asc') grid.addSortRule({ fieldId, direction: 'desc' })
   else grid.removeSortRule(fieldId)
@@ -5736,6 +5741,10 @@ watch(
   },
   { immediate: true },
 )
+// A newly applied filter (or someone else's, once read) changes the totals too. null: another view, watched above.
+watch(() => grid.appliedFilter?.value?.key ?? null, (key, previous) => {
+  if (key !== null && previous !== null) void loadAggregates()
+})
 
 // A5: full-column scale stats. Fetch min/max/count over the WHOLE filtered + permission-masked column for
 // every auto-range numeric data-bar/color-scale field, so the gradient/bar denominator is correct across
@@ -5774,18 +5783,12 @@ async function loadScaleStats() {
 // persistSortFilter, so the loading true→false edge fires AFTER the filter is persisted and the grid
 // filter refs agree with it. View-switch / search / pagination / scale-rule edits all flow through here.
 //
-// CRUCIAL: the draft filter refs are part of the dedup KEY (so the post-apply fetch isn't deduped against a
-// pre-apply one) but are NOT watch SOURCES. A draft edit (e.g. onSetConjunction mutates filterConjunction
-// with no apply) must NOT trigger a fetch — the server still has the OLD persisted filter, and worse, firing
-// would advance lastScaleStatsKey to the draft key and then SUPPRESS the real post-apply fetch (stale stats).
-// So the handler runs only on idle-safe triggers, and computes/compares the full key (reading the filter
-// refs) INSIDE the handler — draft edits can neither trigger nor advance lastScaleStatsKey.
+// The key holds the filter the rows were READ with (grid.appliedFilter), never the toolbar's: a staged edit is not on
+// the server yet, so keying on it would file the old filter's bounds under the new one and skip the fetch after 应用.
 const scaleStatsKey = () => JSON.stringify([
   workbench.activeSheetId.value,
   workbench.activeViewId.value,
-  grid.filterConjunction.value,
-  grid.filterRules.value,
-  grid.filterGroups.value,
+  grid.appliedFilter?.value?.key ?? null,
   searchText.value,
   grid.viewerFilterParam?.value ?? null,
   manualRowsOnly.value,
@@ -5810,8 +5813,8 @@ watch(
       lastScaleStatsKey = ''
     }
     // Pure decision (unit-tested in multitable-cf-scale): skip while loading, skip on unchanged key,
-    // otherwise fetch + adopt the new key. The key reads the live (possibly-draft) filter refs, but this
-    // handler only runs on idle-safe triggers, so a draft edit can neither fetch nor advance lastScaleStatsKey.
+    // otherwise fetch + adopt the new key. The key holds the applied filter, so a staged edit can
+    // neither fetch nor advance lastScaleStatsKey.
     const decision = decideScaleStatsRefetch({ loading: grid.loading.value, key: scaleStatsKey(), lastKey: lastScaleStatsKey })
     if (!decision.fetch) return
     lastScaleStatsKey = decision.key

@@ -360,9 +360,10 @@ function setup(opts: { personal?: boolean; extraView?: boolean } = {}) {
   }
 }
 
-// What the workbench currently hands the (stubbed) grid table as sortRules.
-const gridSortRules = (root: HTMLElement) =>
-  JSON.parse((root.querySelector('[data-stub-MetaGridTable]') as HTMLElement).getAttribute('data-sort-rules') ?? 'null')
+// The toolbar's sort rules, staged edits included. (The grid table is handed the applied ones.)
+const gridSortRules = (root: HTMLElement) => JSON.parse(JSON.stringify(
+  (root.querySelector('.meta-toolbar') as HTMLElement & { __vueParentComponent: { props: { sortRules: unknown } } }).__vueParentComponent.props.sortRules,
+))
 // Remove every rule from the toolbar's sort panel — staged, NOT applied (MetaToolbar remove-sort → grid.removeSortRule).
 async function stageRemoveAllSorts(root: HTMLElement) {
   sortTrigger(root).click()
