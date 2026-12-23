@@ -267,6 +267,26 @@ describe('a preview', () => {
       expect(JSON.stringify(recorded)).not.toContain('SENTINEL')
     })
 
+    it.each(['authority', 'the branch switch'])('says nothing of a conversion that failed in the branch once %s is gone', async (what) => {
+      actions = [found, branch([lookup, shape([{ sourceField: 'code', targetField: 'n', transform: [{ fn: 'toNumber' }] }], { fromStep: 'local' })])]
+      expect(await preview()).toMatchObject({ reason: 'transform_failed', steps: { length: 3 } })
+      reads = []
+      let checks = 0
+      const { readAuthority } = deps()
+      const result = await preview(undefined, {
+        readAuthority: async (binding) => {
+          if (++checks < 3) return readAuthority(binding)
+          if (what === 'authority') return { ok: false, reason: 'principal_unauthorized' }
+          vi.stubEnv('INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED', 'false')
+          return readAuthority(binding)
+        },
+      })
+      expect(reads).toHaveLength(2)
+      expect(result.steps).toEqual([])
+      expect(result).not.toHaveProperty('failed')
+      expect(result).not.toHaveProperty('branches')
+    })
+
     it('never sends a read with the branch switch off, including earlier top-level reads', async () => {
       vi.stubEnv('INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED', 'TRUE')
       actions = [found, branch([lookup])]

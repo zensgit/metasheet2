@@ -761,6 +761,21 @@ describe('transform_records rule editor', () => {
       expect(blockText(container, 'callConnection:choose_read:1')).toContain('请选择')
     })
 
+    it('saves a new rule that reads only in a branch switched off while scheduled reads are off, and clears its conditions', async () => {
+      bothOn()
+      flagState.integrationAutomationBranchSteps = true
+      flagState.integrationAutomationCallConnectionSchedule = false
+      const saved = vi.fn()
+      const only = { type: 'condition_branch' as const, config: { branches: [{ key: 'a', conditions: { conjunction: 'AND', conditions: [] }, actions: [{ type: 'call_connection', config: storedCall() }] }] } }
+      try {
+        const { container } = mountEditor({ rule: { ...rule({ actions: [only] }), id: undefined } as never, onSave: saved })
+        await flush()
+        expect(await save(container, saved)).toMatchObject({ enabled: false, conditions: null })
+      } finally {
+        flagState.integrationAutomationCallConnectionSchedule = true
+      }
+    })
+
     it('blocks deletion or a cross-branch reference without changing the stored reference', async () => {
       bothOn()
       flagState.integrationAutomationBranchSteps = true

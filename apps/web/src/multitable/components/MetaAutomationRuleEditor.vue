@@ -7077,14 +7077,14 @@ function buildPayload(): Partial<AutomationRule> {
   // removed sends an explicit `null` — the clearing the server allows. Other rules keep the omit-when-empty payload.
   if (
     payload.conditions === undefined
-    && actions.some((action) => action.type === RUN_INTEGRATION_JOB_ACTION_TYPE || action.type === CALL_CONNECTION_ACTION_TYPE)
+    && (draftCarriesCallConnection.value || actions.some((action) => action.type === RUN_INTEGRATION_JOB_ACTION_TYPE))
   ) {
     (payload as Record<string, unknown>).conditions = null
   }
   // The server switches a new rule on unless told otherwise, and refuses to enable one that can only be previewed.
-  if (!props.rule?.id && actions.some(({ type, config }) => (
-    type === CALL_CONNECTION_ACTION_TYPE && (!scheduledReadsEnabled.value || isPlainRecord(config.rowInput))
-  ))) payload.enabled = false
+  if (!props.rule?.id && draftCarriesCallConnection.value && (
+    !scheduledReadsEnabled.value || actions.some(({ type, config }) => type === CALL_CONNECTION_ACTION_TYPE && isPlainRecord(config.rowInput))
+  )) payload.enabled = false
   return payload
 }
 

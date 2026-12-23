@@ -682,7 +682,18 @@ describe('where the action may stand', () => {
       expect(service.queryFn.mock.calls.some(([sql]) => /first_retry_attempted_at = NOW/.test(String(sql)))).toBe(false)
       vi.stubEnv(BRANCH_FLAG, 'true')
       await h.patch({ enabled: true }, COLLEAGUE)
+      h.seed(saved({ onError: 'continue' }))
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'false')
+      expect(await retry()).toMatchObject({ status: 409, code: 'STEP_ON_ERROR_DISABLED' })
+      h.seed(saved())
       expect(await retry()).toMatchObject({ execution: { id: 'axe_2' } })
+    })
+
+    it('a rule that stays off can be renamed by anyone who may edit it, like one with a top-level read', async () => {
+      const h = makeService()
+      h.seed({ ...saved(), enabled: false })
+      await h.patch({ name: 'renamed' }, OUTSIDER)
+      expect(await refusal(h, h.patch({ enabled: true }, OUTSIDER))).toMatch(/^CALL_CONNECTION_USER_UNAUTHORIZED: /)
     })
   })
 

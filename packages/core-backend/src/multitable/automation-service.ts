@@ -2819,12 +2819,10 @@ export class AutomationService {
     // iPaaS S3-a1: likewise for call_connection — whatever this PATCH touches, an ENABLED rule is left behind only by
     // a user who may use its connection operations themself. An edit of the actions asks that of a disabled rule too:
     // it was just described with the CREATOR's access, and the answer goes back to this user.
-    const branchSteps = carriesBranchSteps(resultingShape)
-    const disablingOnly = input.enabled === false && Object.keys(updates).length === 1
     const enabledAfterWrite = input.enabled ?? (boundRule.enabled !== false)
-    if (nextActionShapeForConditions || enabledAfterWrite || (branchSteps && !disablingOnly)) {
+    if (nextActionShapeForConditions || enabledAfterWrite) {
       const refusal = await gateCallConnectionActor(authoringActorId, resultingShape, this.callConnectionReadDeps('save'), boundRule.created_by)
-        ?? ((input.enabled === true || branchSteps) && !nextActionShapeForConditions
+        ?? (input.enabled === true && !nextActionShapeForConditions
           ? await gateCallConnectionEnable({ sheetId: boundRule.sheet_id, shape: resultingShape }, this.queryFn)
           : null)
       if (refusal) throw new AutomationRuleValidationError(refusal.message, refusal.code)
