@@ -13599,9 +13599,16 @@ function resolveShiftOverrideFromMappings(shiftMappings, facts, fieldValues, use
   return null
 }
 
-// On a frozen day a mapping that names the zone the day would have today gives the day's frozen zone.
-function pinFrozenMappingZone(shiftOverride, currentTimezone, frozenTimezone) {
-  if (!frozenTimezone || shiftOverride?.timezone !== currentTimezone) return shiftOverride
+// Two names of one zone, such as US/Eastern and America/New_York.
+function isSameTimezone(left, right) {
+  if (!left || !right) return false
+  const zone = (timeZone) => new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions().timeZone
+  try { return left === right || zone(left) === zone(right) } catch { return false }
+}
+
+// On a frozen day a mapping that names the company's zone of today, its default rule's, gives the frozen zone.
+function pinFrozenMappingZone(shiftOverride, companyTimezone, frozenTimezone) {
+  if (!frozenTimezone || !isSameTimezone(shiftOverride?.timezone, companyTimezone)) return shiftOverride
   return { ...shiftOverride, timezone: frozenTimezone }
 }
 
@@ -16540,7 +16547,8 @@ async function resolveImportRowWorkDateAttribution(options) {
     )
   }
   if (resolution.kind === 'resolved') {
-    if (String(resolution.workDate) !== String(workDate)) {
+    // On a frozen day the row's text can name the day with a time or a zone suffix: compare the day.
+    if (String(resolution.workDate) !== String(frozenDayZones ? normalizeDateOnly(workDate) ?? workDate : workDate)) {
       throw new HttpError(
         422,
         'WORK_DATE_ATTRIBUTION_MISMATCH',
@@ -30708,8 +30716,10 @@ module.exports = {
 	          // A frozen day keeps its frozen zone; everything else is today's. New objects: the shared rule is
 	          // never changed in place.
 	          const rowDay = writtenDay(workDate)
-	          const frozenTimezones = scopeFrozenTimezones
-	            ?? await readFrozenTimezones(trx, { orgId, days: [{ userId: rowUserId, workDate: rowDay }] })
+	          // An upload is scanned again: a row that is now on a day the first scan did not see reads its own too.
+	          const frozenTimezones = scopeFrozenTimezones && scopeDays.has(`${rowUserId}:${workDate}`)
+	            ? scopeFrozenTimezones
+	            : await readFrozenTimezones(trx, { orgId, days: [{ userId: rowUserId, workDate: rowDay }] })
 	          const frozenTimezone = frozenTimezones.get(`${rowUserId}:${rowDay}`)
 	          const context = frozenTimezone
 	            ? { ...resolvedContext, rule: { ...resolvedContext.rule, timezone: frozenTimezone } }
@@ -30748,7 +30758,7 @@ module.exports = {
 	            baseFacts,
 	            fieldValues,
 	            baseUserGroups
-	          ), resolvedContext.rule.timezone, frozenTimezone)
+	          ), baseRule.timezone, frozenTimezone)
 
 	          const shiftRange = resolveShiftTimeRange(shiftNameRaw)
 	          const baseRuleForMetrics = shiftRange ? { ...context.rule, ...shiftRange } : context.rule
@@ -44660,7 +44670,7 @@ module.exports = {
               baseFacts,
               fieldValues,
               baseUserGroups
-            ), resolvedContext.rule.timezone, frozenTimezone)
+            ), baseRule.timezone, frozenTimezone)
 
             const shiftRange = resolveShiftTimeRange(shiftNameRaw)
             const baseRuleForMetrics = shiftRange ? { ...context.rule, ...shiftRange } : context.rule
@@ -45156,7 +45166,9 @@ module.exports = {
 	            },
 	          })
 	        } catch (error) {
-	          if (error instanceof HttpError) {
+	          // The same request may have been committed since the lookup above, before the day was frozen.
+	          const isFrozenZoneRefusal = Boolean(idempotencyKey) && error?.code === 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'
+	          if (error instanceof HttpError && !isFrozenZoneRefusal) {
 	            res.status(error.status).json(attendanceHttpErrorBody(error))
 	            return
 	          }
@@ -45199,9 +45211,10 @@ module.exports = {
           const isConcurrentUploadCleanupRace = Boolean(idempotencyKey)
             && hasCsvUploadSource
             && String(error?.code ?? '') === 'ENOENT'
-          if ((isIdempotencyUnique || isConcurrentUploadCleanupRace) && await hasImportBatchIdempotencyColumn(db)) {
+          if ((isIdempotencyUnique || isConcurrentUploadCleanupRace || isFrozenZoneRefusal) && await hasImportBatchIdempotencyColumn(db)) {
             try {
-              for (let attempt = 0; attempt < 4; attempt += 1) {
+              const attempts = isFrozenZoneRefusal ? 1 : 4
+              for (let attempt = 0; attempt < attempts; attempt += 1) {
 	                const existing = await loadIdempotentImportBatch(
 	                  db,
 	                  orgId,
@@ -45235,13 +45248,17 @@ module.exports = {
                   })
                   return
                 }
-                if (attempt < 3) {
+                if (attempt < attempts - 1) {
                   await new Promise((resolve) => setTimeout(resolve, 25))
                 }
               }
             } catch (_error) {
               // Fall through to generic error response.
             }
+          }
+          if (error instanceof HttpError) {
+            res.status(error.status).json(attendanceHttpErrorBody(error))
+            return
           }
           logger.error('Attendance import commit failed', error)
           res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to import attendance' } })
