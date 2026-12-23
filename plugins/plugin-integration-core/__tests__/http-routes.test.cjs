@@ -4484,8 +4484,9 @@ const K3_READ_CONFIG = {
   readPath: '/K3API/Material/GetDetail', readMethod: 'POST', operations: ['read'], keyField: 'FNumber', containerPaths: ['Data'],
 }
 
-// Every route that builds a source adapter names the requester as the operator — the user who sent the request,
-// never the pipeline's creator and never a value from the request. One case per call site.
+// Every route that may read rows of a multitable sheet through a source adapter names the requester as the operator:
+// the user who sent the request, never the pipeline's creator and never a value from the request. The pipeline run
+// and dry run are checked below, the source preflight in its own suite.
 const operatorSites = {
   async 'read-source probe'() {
     return sourceAdapterDeps({}, (routes) => invoke(routes, 'POST', '/api/integration/external-systems/:id/read-source-probe', {

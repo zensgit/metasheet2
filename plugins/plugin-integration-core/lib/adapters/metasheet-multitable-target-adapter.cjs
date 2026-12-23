@@ -944,8 +944,8 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       // PR-6: the C6 planner calls `test()` FIRST in both phases (dry-run: before the source read and the token
       // mint; apply: right after the token is consumed, before any row), and nothing catches it — so a governed
       // sheet is refused HERE as one typed 409 (no token minted; at apply no row written). A refusal thrown from
-      // insertRows / updateRows would instead be caught per row and become dead letters. `test()` is not told
-      // which object the plan writes, so it probes EVERY configured object (fail closed). Throwing, not
+      // insertRows / updateRows would instead be caught per row and become dead letters. `test()` probes
+      // EVERY configured object, not only the one the plan writes (fail closed). Throwing, not
       // `success: false`, keeps the code (success:false would collapse into 422 C6_WRITE_TARGET_TEST_FAILED).
       if (ready) {
         for (const objectConfig of Object.values(objects)) {

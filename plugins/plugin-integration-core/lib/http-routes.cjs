@@ -9252,8 +9252,8 @@ function requireStockPreparationAudit() {
         operatorId: requestPrincipal(req),
       })
       // W-2: hand the runner's own fence the run this route already claimed under, so the two guards
-      // share ONE operation. Attached only when ARMED — a dormant deployment passes the runner the
-      // exact object it passed before, with no extra key of any kind.
+      // share ONE operation. Attached only when ARMED — the object a dormant deployment passes the
+      // runner carries no marker.
       if (b2aTrialRegistry) pipelineRunInput[B2A_AUTHORIZED_RUN_ID] = pipelineRunB2aRunId
       // R-wave (finding 4): THE GOVERNED WRITE SURFACE. This route is a live write, and the marker
       // says so with authority: it is attached only HERE, only after `requireAccess(req, 'write')`
@@ -9262,8 +9262,8 @@ function requireStockPreparationAudit() {
       // what closes the cross-plugin door (`index.cjs` strips the marker off that input).
       //
       // ARMED-ONLY, exactly like the run marker one line above and for the same reason: the fence it
-      // feeds is armed-scoped, and a dormant deployment must hand the runner the object it always
-      // handed it — no extra key, not even one that is ignored.
+      // feeds is armed-scoped, and a dormant deployment must hand the runner no marker, not even one
+      // that is ignored.
       if (b2aTrialRegistry) pipelineRunInput[C6_WRITE_LIFECYCLE_CONTEXT] = true
       return governedEntry ? runner.runPipeline(pipelineRunInput, governedEntry) : runner.runPipeline(pipelineRunInput)
     }

@@ -1,10 +1,11 @@
 /**
  * Reading a sheet through the integration plugin needs the operator's own right to read the whole sheet (real DB).
  *
- * Everything is real but the registries: the plugin context the host builds for plugin-integration-core, the staging
- * source adapter over it, and for the end-to-end cases the pipeline runner, the multitable target adapter and the
- * plugin's registered routes. Every refusal has a twin that reads the same sheet, so a refusal is never a sheet
- * nobody can read. Runs only with DATABASE_URL.
+ * Everything is real but the registries, the watermark and dead-letter stores and the token storage: the plugin
+ * context the host builds for plugin-integration-core, the staging source adapter over it, and for the end-to-end
+ * cases the pipeline runner, the multitable target adapter and the plugin's registered routes. Where one change
+ * decides (a grant, the row switch, a formula column, a hidden target column), the same sheet is also read without
+ * it. Runs only with DATABASE_URL.
  */
 import { createRequire } from 'node:module'
 import path from 'node:path'

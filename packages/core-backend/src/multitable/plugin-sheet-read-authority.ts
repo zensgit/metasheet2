@@ -8,7 +8,7 @@ import { evaluateWebhookOwnerSheetAccess } from './webhook-delivery-authority'
  * May this user read the WHOLE sheet: every row and every column that the sheet shows at all?
  *
  * The plugin records API reads as the plugin and has no user. A plugin that hands rows to a user, or moves them for
- * one, asks this first. Composed from the readers the request paths use; every answer comes from the database, never
+ * one, should ask this first. Composed from the readers the request paths use; every answer comes from the database, never
  * from a token. One column the user may not read refuses the sheet, administrators included; a sheet with row
  * restrictions is refused for everyone but administrators. `null` is the only refusal: it never says why, and a
  * check that fails is a refusal.
