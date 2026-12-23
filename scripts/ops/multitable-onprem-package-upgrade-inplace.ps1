@@ -480,8 +480,9 @@ function Get-Pm2ScheduledTask {
       $found = @(Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop | Where-Object { $null -ne $_ -and $_.TaskName -eq $TaskName })
       break
     } catch {
-      # "No such task" is an answer. Told by the error's id / category: its text is localized.
-      if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*' -or $_.CategoryInfo.Category -eq 'ObjectNotFound') {
+      # "No such task" is an answer. Told by the error's id alone: its text is localized, and a failing
+      # provider reports category ObjectNotFound too (HRESULT 0x80070002).
+      if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') {
         return $null
       }
       if ($attempt -lt 3) {
@@ -1012,7 +1013,8 @@ function Start-Pm2ScheduledTaskWhenIdle {
     returns success, so the health polling would then judge whatever is still
     running. The state is re-read by name every $PollMilliseconds.
     Throws PM2_SCHEDULED_TASK_STILL_RUNNING (an R67 gate: exit 23, flag kept)
-    when it is still Running after $IdleTimeoutSec, and
+    when it is still Running after $IdleTimeoutSec (or its state could not be
+    read again by then), and
     PM2_SCHEDULED_TASK_START_FAILED (as before) when the scheduler refuses.
   #>
   param(
@@ -1029,10 +1031,15 @@ function Start-Pm2ScheduledTaskWhenIdle {
     $deadline = (Get-Date).AddSeconds($IdleTimeoutSec)
     while ($state -eq 'Running') {
       if ((Get-Date) -ge $deadline) {
-        throw (Register-RestartGateFailure -Code 'PM2_SCHEDULED_TASK_STILL_RUNNING' -ExitCode 23 -Detail "scheduled task '$taskPath$taskName' is still Running after ${IdleTimeoutSec}s; a start now would start nothing and read as success. The task was NOT started.")
+        $unread = if ($script:Pm2TaskLookupError) { " (as last read; the last query failed: $($script:Pm2TaskLookupError))" } else { '' }
+        throw (Register-RestartGateFailure -Code 'PM2_SCHEDULED_TASK_STILL_RUNNING' -ExitCode 23 -Detail "scheduled task '$taskPath$taskName' is still Running after ${IdleTimeoutSec}s${unread}; a start now would start nothing and read as success. The task was NOT started.")
       }
       Start-Sleep -Milliseconds $PollMilliseconds
       $current = Get-Pm2ScheduledTask -TaskName $taskName
+      if ($script:Pm2TaskLookupError) {
+        # Not known to have left Running: keep waiting, up to the deadline.
+        continue
+      }
       $state = if ($null -eq $current) { '' } else { [string]$current.State }
     }
     Write-Info "scheduled task '$taskPath$taskName' left Running (state: $(if ($state) { $state } else { 'unknown' }))."

@@ -1142,13 +1142,16 @@ function mkLongTempDir(prefix) {
 //                  backend the task's pm2-runtime starts would print).
 //   taskState:     R67 -- the State the task reports ('Ready' by default). 'Running'
 //                  stays Running for the first runningPolls state reads, then 'Ready'.
+//   failAfter:     every query after the first failAfter ones fails.
 //   backendRoot:   R67 round 1 -- a successful start also starts <backendRoot>'s fake
 //                  backend (the new process the task's pm2-runtime would start).
 // "No such task" the way the real cmdlet says it: by error id and category (the text is localized).
 const STUB_NO_SUCH_TASK =
   "  Write-Error -ErrorId 'CmdletizationQuery_NotFound_TaskName' -Category ObjectNotFound -Message \"No MSFT_ScheduledTask objects found with property 'TaskName' equal to '$TaskName'.\""
+// A query that fails. The category is the same as above: a failing provider reports it too.
+const STUB_QUERY_FAILS = "Write-Error -ErrorId 'HRESULT 0x80070002' -Category ObjectNotFound -Message 'STUB_SCHEDULER_BUSY'"
 
-function scheduledTaskStubSource({ taskName = 'MetaSheet-PM2', taskPath = '\\', taskPresent, extraTasks = [], startBehavior = 'start-runtime', runtimeStartedMarker = null, taskLogPath, strayDaemonMarkerPath = null, pluginLogPath = null, taskState = 'Ready', runningPolls = 0, backendRoot = null }) {
+function scheduledTaskStubSource({ taskName = 'MetaSheet-PM2', taskPath = '\\', taskPresent, extraTasks = [], startBehavior = 'start-runtime', runtimeStartedMarker = null, taskLogPath, strayDaemonMarkerPath = null, pluginLogPath = null, taskState = 'Ready', runningPolls = 0, failAfter = null, backendRoot = null }) {
   const sawDaemonLine = strayDaemonMarkerPath
     ? `  Add-Content -LiteralPath ${psSingleQuote(taskLogPath)} -Value ('start-saw-daemon=' + $(if (Test-Path -LiteralPath ${psSingleQuote(strayDaemonMarkerPath)}) { 'yes' } else { 'no' }))`
     : ''
@@ -1170,10 +1173,12 @@ function scheduledTaskStubSource({ taskName = 'MetaSheet-PM2', taskPath = '\\', 
   return [
     `$global:StubScheduledTasks = @(${taskTable.join(', ')})`,
     `$global:StubTaskRunningPolls = ${Number(runningPolls)}`,
+    '$global:StubTaskQueriesSeen = 0',
     'function global:Get-ScheduledTask {',
     '  [CmdletBinding()]',
     '  param([string]$TaskName)',
     `  Add-Content -LiteralPath ${psSingleQuote(taskLogPath)} -Value ('get ' + $TaskName)`,
+    ...(failAfter === null ? [] : [`  $global:StubTaskQueriesSeen += 1; if ($global:StubTaskQueriesSeen -gt ${Number(failAfter)}) { ${STUB_QUERY_FAILS}; return }`]),
     // R67: a Running task leaves Running after runningPolls reads (the first read is the lookup).
     "  if ($global:StubTaskRunningPolls -le 0) { foreach ($t in $global:StubScheduledTasks) { if ($t.State -eq 'Running') { $t.State = 'Ready' } } } else { $global:StubTaskRunningPolls -= 1 }",
     '  $hits = @($global:StubScheduledTasks | Where-Object { $_.TaskName -like $TaskName })',
@@ -1243,7 +1248,7 @@ test('Resolve-Pm2Home: -Pm2Home beats PM2_HOME beats the auto-detected .pm2-runt
         '  param([string]$TaskName)',
         '  $global:StubTaskQueries += 1',
         '  if ($global:StubTaskPresent -and $global:StubTaskQueryFailures -le 0 -and $TaskName -eq \'MetaSheet-PM2\') { return [pscustomobject]@{ TaskName = $TaskName } }',
-        '  if ($global:StubTaskQueryFailures -gt 0) { $global:StubTaskQueryFailures -= 1; throw \'STUB_SCHEDULER_BUSY\' }',
+        '  if ($global:StubTaskQueryFailures -gt 0) { $global:StubTaskQueryFailures -= 1; ' + STUB_QUERY_FAILS + '; return }',
         STUB_NO_SUCH_TASK,
         '}',
         '',
@@ -1722,6 +1727,7 @@ test('R67 restart gates: no pm2 pipe means no pm2 command at all (the task inste
       { label: 'RESTART_NOT_FOUND_EXIT_0', pipe: 'true', task: true, pm2: { restartOutput: '[PM2][ERROR] Process or Namespace metasheet-backend not found' } },
       { label: 'TASK_STILL_RUNNING', pipe: 'false', task: true, taskState: 'Running', runningPolls: 1000 },
       { label: 'TASK_LEAVES_RUNNING', pipe: 'false', task: true, taskState: 'Running', runningPolls: 1 },
+      { label: 'TASK_STATE_UNREADABLE', pipe: 'false', task: true, taskState: 'Running', runningPolls: 1000, failAfter: 1 },
       { label: 'NOT_WINDOWS', machinePipe: false, pipe: 'false', task: true },
       // R67 round 1 (#6412 finding 1): something already listens on the backend port.
       { label: 'PORT_BUSY', pipe: 'true', task: true, port: 'busy' },
@@ -1737,7 +1743,7 @@ test('R67 restart gates: no pm2 pipe means no pm2 command at all (the task inste
       const stub = writePm2Stub(dir, c.pm2Log, null, { pluginLogPath: null, ...(c.pm2 || {}) })
       const harness = [
         dotSourcePrelude(scratch),
-        scheduledTaskStubSource({ taskPresent: c.task, runtimeStartedMarker: c.started, taskLogPath: c.taskLog, taskState: c.taskState || 'Ready', runningPolls: c.runningPolls || 0 }),
+        scheduledTaskStubSource({ taskPresent: c.task, runtimeStartedMarker: c.started, taskLogPath: c.taskLog, taskState: c.taskState || 'Ready', runningPolls: c.runningPolls || 0, failAfter: c.failAfter ?? null }),
         `function global:Test-Pm2UsesMachinePipe { return ${c.machinePipe === false ? '$false' : '$true'} }`,
         'function global:Test-Pm2DaemonPipePresent {',
         "  param([string]$PipeName = 'rpc.sock')",
@@ -1825,6 +1831,10 @@ test('R67 restart gates: no pm2 pipe means no pm2 command at all (the task inste
       assert.deepEqual(r(label).pm2, ['PROBE', 'list', 'restart'], label)
       assert.deepEqual(r(label).starts, [], label)
     }
+    // A Running task whose state cannot be read again has not been seen to leave Running: no start.
+    assert.match(r('TASK_STATE_UNREADABLE').outcome, /^THREW PM2_SCHEDULED_TASK_STILL_RUNNING: .*the last query failed: STUB_SCHEDULER_BUSY.*The task was NOT started\./, r('TASK_STATE_UNREADABLE').stdout)
+    assert.equal(r('TASK_STATE_UNREADABLE').exit, '23 PM2_SCHEDULED_TASK_STILL_RUNNING')
+    assert.deepEqual(r('TASK_STATE_UNREADABLE').starts, [])
     // b. RESTART RESULT: exit code AND output; a spawned daemon is named, never killed.
     assert.match(r('RESTART_SPAWNED').outcome, /^THREW PM2_RESTART_RESULT_FAILED: pm2 restart metasheet-backend --update-env did not restart it: pm2 printed 'Spawning PM2 daemon' .*Stray pm2 daemon pid\(s\): 4242\. It was NOT killed: remove it by pid/)
     assert.match(r('RESTART_SPAWNED_NO_PID').outcome, /^THREW PM2_RESTART_RESULT_FAILED: .*No node process running pm2\\lib\\Daemon\.js that started after T0 was found/)
