@@ -616,6 +616,14 @@ export function pasteRowsLimit(limit: number, isZh: boolean): string {
 export function rowsPasted(n: number, isZh: boolean): string {
   return isZh ? `已新增 ${n} 行` : `Added ${n} row${n === 1 ? '' : 's'}`
 }
+/** Goes before the result of a paste that ended after the user moved to another sheet. */
+export function rowsPastedElsewhere(sheetName: string, isZh: boolean): string {
+  return isZh ? `「${sheetName}」：` : `"${sheetName}": `
+}
+/** Goes after the result while sort/filter edits wait to be applied: the sheet is not read again until then. */
+export function rowsPastedNotShown(isZh: boolean): string {
+  return isZh ? '（表中暂未刷新，请先应用筛选/排序更改再核对）' : ' (The sheet is not refreshed yet: apply your filter/sort changes before checking it.)'
+}
 export function rowsPastePartial(done: number, left: number, unknown: number, reason: string | null, isZh: boolean): string {
   const parts = isZh
     ? [`已新增 ${done} 行`, left ? `${left} 行未新增` : '', unknown ? `${unknown} 行结果不明，请先在表中核对，避免重复` : '']

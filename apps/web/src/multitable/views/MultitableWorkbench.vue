@@ -1007,6 +1007,7 @@
     />
     <RecoveryArchiveModal
       v-if="showRecoveryArchive || workbench.activeSheetId.value"
+      :key="demandDateSessionEpoch"
       :visible="showRecoveryArchive"
       :sheet-id="workbench.activeSheetId.value"
       :sheet-name="activeSheetExportName"
@@ -1024,8 +1025,7 @@
       :resume-job="recoveryArchiveResumeJobWire"
       :cancel-job="recoveryArchiveCancelJobWire"
       @close="showRecoveryArchive = false"
-      @executed="onRecoveryArchiveExecuted"
-      @refresh="onRecoveryArchiveChanged"
+      v-on="recoveryRefreshEvents"
     />
   </div>
 </template>
@@ -1066,6 +1066,8 @@ import {
   pasteRowsConfirm as fmtPasteRowsConfirm,
   pasteRowsLimit as fmtPasteRowsLimit,
   rowsPasted as fmtRowsPasted,
+  rowsPastedElsewhere as fmtRowsPastedElsewhere,
+  rowsPastedNotShown as fmtRowsPastedNotShown,
   rowsPastePartial as fmtRowsPastePartial,
   deleteRowsConfirm as fmtDeleteRowsConfirm,
   recordNotFound as fmtRecordNotFound,
@@ -1558,12 +1560,45 @@ const recoveryArchiveCancelJobWire = (
   sheetId: string,
   jobId: string,
 ): Promise<RecoveryArchiveJobSnapshot> => workbench.client.cancelRecoveryArchiveJob(sheetId, jobId)
-async function onRecoveryArchiveExecuted(): Promise<void> {
-  await grid.reloadCurrentPage()
-  showSuccess(isZh.value ? '归档恢复已完成。' : 'Archive recovery completed.')
-}
-async function onRecoveryArchiveChanged(): Promise<void> {
-  await grid.reloadCurrentPage()
+
+// A page read installs its offset only when it finishes. One later read covers
+// all recovery changes that arrived while the user was navigating.
+const recoveryPageBusy = computed(() => grid.loading.value || grid.loadingMore?.value)
+let pendingRecoveryRefresh: (() => boolean) | null = null
+watch([workbench.activeSheetId, workbench.activeViewId, rowsOwnerGeneration, demandDateSessionEpoch], () => {
+  pendingRecoveryRefresh = null
+}, { flush: 'sync' })
+watch(recoveryPageBusy, (busy) => {
+  if (busy || !pendingRecoveryRefresh) return
+  const isCurrent = pendingRecoveryRefresh
+  pendingRecoveryRefresh = null
+  if (isCurrent() && !grid.sortFilterDirty.value) void grid.reloadCurrentPage()
+}, { flush: 'sync' })
+// Bind the events to the rendered modal. Its previous props can still emit
+// between navigation (or an account switch) and the next Vue render.
+const recoveryRefreshEvents = computed(() => {
+  const sheetId = workbench.activeSheetId.value
+  const session = captureBaseSession()
+  const epoch = demandDateSessionEpoch.value
+  const isCurrent = () => !!sheetId && sheetId === workbench.activeSheetId.value
+    && epoch === demandDateSessionEpoch.value && session()
+  return {
+    executed: () => refreshAfterRecovery(true, isCurrent),
+    refresh: () => refreshAfterRecovery(false, isCurrent),
+  }
+})
+function refreshAfterRecovery(completed: boolean, isCurrent: () => boolean) {
+  if (!isCurrent()) return
+  // reloadCurrentPage would also PATCH the toolbar's staged sort/filter rules.
+  const staged = grid.sortFilterDirty.value
+  if (completed) {
+    const message = isZh.value ? '归档恢复已完成。' : 'Archive recovery completed.'
+    showSuccess(message + (staged ? fmtRowsPastedNotShown(isZh.value) : ''))
+  }
+  pendingRecoveryRefresh = null
+  if (staged) return
+  if (recoveryPageBusy.value) pendingRecoveryRefresh = isCurrent
+  else void grid.reloadCurrentPage()
 }
 
 // Slice 3: per-view personal-toggle click + "reset to shared". Reset deletes the actor's own personal-config
@@ -2048,6 +2083,7 @@ watch(saveTemplateIncludeBatch, () => {
   probeSaveTemplateBatch(workbench.activeSheetId.value)
 })
 watch(demandDateSessionEpoch, () => {
+  showRecoveryArchive.value = false
   pendingBatchSetupSheetId.value = null
   batchSetupSawSheet.value = false
   batchSetupNotice.value = ''
@@ -4118,6 +4154,8 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
   }
   if (ask && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, clip.parents.size > 0, isZh.value))) return
   rowCopyPending.value = true
+  // Read now: after a move to another base its sheets replace this list.
+  const sheetName = workbench.sheets.value.find(sheet => sheet.id === clip.sheetId)?.name ?? clip.sheetId
   const params = { sheetId: clip.sheetId }
   const failed: string[] = []
   const created: string[] = []
@@ -4162,12 +4200,28 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
     else if (unknown) rowClipboard.value = null
   }
   const report = left.length || unknown ? fmtRowsPastePartial(done, left.length, unknown, reason, isZh.value) : null
-  // Also after leaving and coming back: the page shown may have been read before these rows were added.
-  if (operation.isCurrent() && (done || unknown)) await grid.loadViewData(grid.page.value.offset)
-  if (!isSameUser()) return
-  if (report) return showError(report)
-  showSuccess(fmtRowsPasted(done, isZh.value))
+  // The user may be on another sheet by now: name the one that received the rows.
+  const here = clip.sheetId === workbench.activeSheetId.value
+  const before = here ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)
+  const after = here && (done || unknown) && grid.sortFilterDirty.value ? fmtRowsPastedNotShown(isZh.value) : ''
+  // Said before the refresh, which can wait on a slow page: a user who sees no result may paste again.
+  if (report) showError(before + report + after)
+  else showSuccess(before + fmtRowsPasted(done, isZh.value) + after)
+  if (done || unknown) await refreshAfterPaste(operation.isCurrent)
+  if (report || !isSameUser()) return
   if (created.length === 1 && isCurrent()) await resolveDeepLink(created[0], { isCurrentOpen: isCurrent })
+}
+
+/** Also after leaving and coming back: the page shown may have been read before the rows were added. */
+async function refreshAfterPaste(isCurrent: () => boolean) {
+  // A page the user has just asked for arrives first; reading the old one now would replace it.
+  if (grid.loading.value) {
+    await new Promise<void>((resolve) => {
+      const stop = watch(grid.loading, (loading) => { if (!loading) { stop(); resolve() } }, { flush: 'sync' })
+    })
+  }
+  // A read saves staged sort/filter edits to the view. They wait for the user's 「应用」, which reads the rows as well.
+  if (isCurrent() && !grid.sortFilterDirty.value) await grid.loadViewData(grid.page.value.offset)
 }
 
 async function onDeleteMenuRows(recordIds: string[], selected = recordIds.length) {
