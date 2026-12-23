@@ -275,6 +275,7 @@ node __tests__/read-source-probe-runtime.test.cjs
 node __tests__/read-source-config-store.test.cjs
 node __tests__/read-source-config-migration.test.cjs
 node __tests__/read-source-read-runtime.test.cjs
+node __tests__/read-source-sql-config.test.cjs
 node __tests__/read-source-resolver-evaluator.test.cjs
 node __tests__/read-source-composition-config.test.cjs
 node __tests__/read-source-composition-config-store.test.cjs
