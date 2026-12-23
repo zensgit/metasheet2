@@ -26,7 +26,7 @@ describe('bounded recovery archive view mutation companion', () => {
     expect(checkViewMutationLedger(actual, ledger)).toEqual([])
     expect(actual.filter(site => site.kind === 'mutation')).toHaveLength(17)
     expect(actual.filter(site => site.kind === 'mutation').reduce((sum, site) => sum + site.count, 0)).toBe(18)
-    expect(actual.filter(site => site.kind === 'caller')).toHaveLength(44)
+    expect(actual.filter(site => site.kind === 'caller')).toHaveLength(45)
   })
 
   it('includes actual finite config restore, Kysely backfill and new-sheet copy', () => {
@@ -39,6 +39,7 @@ describe('bounded recovery archive view mutation companion', () => {
 
   it('keeps each known inherited leaf and template fallback distinct', () => {
     const calls = actual.filter(site => site.file === 'routes/univer-meta.ts' && site.kind === 'caller')
+    expect(calls.filter(site => site.operation.endsWith('#insertFreshSheetDefaultView'))).toHaveLength(1)
     expect(calls.filter(site => site.operation.endsWith('#applyConfigRevert'))).toHaveLength(2)
     expect(calls.filter(site => site.operation.endsWith('#dropViewCascade'))).toHaveLength(2)
     expect(calls.filter(site => site.operation.endsWith('#dropFieldCascade'))).toHaveLength(2)

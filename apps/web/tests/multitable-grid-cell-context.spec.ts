@@ -6,6 +6,7 @@ import type { MetaField, MetaRecord } from '../src/multitable/types'
 
 const title: MetaField = { id: 'title', name: 'Title', type: 'string' }
 const note: MetaField = { id: 'note', name: 'Note', type: 'string' }
+let dateNow: { mockRestore: () => void } | undefined
 const readText = vi.fn(async () => 'pasted')
 const writeText = vi.fn(async (_text: string) => undefined)
 let originalClipboard: PropertyDescriptor | undefined
@@ -29,6 +30,8 @@ afterEach(() => {
   if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
   else Reflect.deleteProperty(navigator, 'clipboard')
   vi.unstubAllEnvs()
+  dateNow?.mockRestore()
+  dateNow = undefined
   useLocale().setLocale('en')
 })
 
@@ -904,7 +907,9 @@ describe('MetaGridTable cell context menu', () => {
     expect(commitRange).not.toHaveBeenCalled()
   })
 
-  it.each(['ContextMenu', 'F10'])('opens from the focused cell with %s and returns focus on Escape', async key => {
+  it.each([['ContextMenu', false], ['F10', false], ['F10', true]])('opens from the focused cell with %s and returns focus on Escape (within one millisecond: %s)', async (key, sameMoment) => {
+    // Vue drops a listener attached in the millisecond of an event that a listener further in has already seen.
+    if (sameMoment) dateNow = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
     const { grid, cell, patch } = await mountGrid()
     grid.focus()
     cell(1, 1).click()
