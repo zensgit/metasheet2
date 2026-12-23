@@ -33,7 +33,7 @@ export interface TransformFieldMapping {
 }
 export interface TransformRecordsConfig {
   stepKey: string
-  onError?: 'stop' | 'continue'
+  onError?: 'continue'
   source: { fromStep: string; withRow?: true }
   mapping: { dialect: typeof TRANSFORM_RECORDS_DIALECT; fieldMappings: TransformFieldMapping[] }
   output: { columns: string[] }
@@ -150,7 +150,7 @@ export function parseTransformRecordsConfig(config: unknown, path: string): { co
   return {
     config: {
       stepKey: config.stepKey,
-      ...(config.onError !== undefined ? { onError: config.onError } : {}),
+      ...(config.onError === 'continue' ? { onError: 'continue' as const } : {}),
       source: { fromStep: source.fromStep, ...(source.withRow === true ? { withRow: true as const } : {}) },
       mapping: { dialect: TRANSFORM_RECORDS_DIALECT, fieldMappings: mappings },
       output: { columns },

@@ -29,7 +29,7 @@ export const isStepOnError = (value: unknown): value is StepOnError => value ===
 
 export interface TransformRecordsConfig {
   stepKey: string
-  onError?: StepOnError
+  onError?: 'continue'
   /** `withRow`: the picked row's declared columns stand beside the source step's on every row (S4-d). */
   source: { fromStep: string; withRow?: true }
   mapping: { dialect: typeof TRANSFORM_RECORDS_DIALECT; fieldMappings: TransformFieldMapping[] }
@@ -143,7 +143,7 @@ export function parseTransformRecordsConfig(config: unknown, path: string): { co
   return {
     config: {
       stepKey: config.stepKey,
-      ...(config.onError !== undefined ? { onError: config.onError as StepOnError } : {}),
+      ...(config.onError === 'continue' ? { onError: 'continue' as const } : {}),
       source: { fromStep: source.fromStep, ...(source.withRow === true ? { withRow: true as const } : {}) },
       mapping: { dialect: TRANSFORM_RECORDS_DIALECT, fieldMappings: mappings },
       output: { columns },

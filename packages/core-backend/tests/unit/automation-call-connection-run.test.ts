@@ -300,6 +300,33 @@ describe('a rule', () => {
       expect(reads).toHaveLength(1)
     })
 
+    it('goes on for exactly these reasons', () => {
+      expect(Object.keys(STEP_OUTPUT_REASON_CONTINUABLE).filter((reason) => continuesAfterFailure(keepOn(), reason)).sort()).toEqual([
+        'input_unresolved', 'output_not_scalar', 'output_too_large', 'row_cap_reached', 'source_error', 'source_incomplete', 'timeout', 'transform_failed',
+      ])
+    })
+
+    it('a conversion that breaks lets the next read run', async () => {
+      const broken = { loadTransformRecord: async () => { throw new Error('gone') } } as Partial<AutomationDeps>
+      expect((await fire([list(), shaped({ onError: 'continue' }), action(stamped())], 'live', broken)).steps)
+        .toEqual(['success', 'failed failed(transform_failed)', 'success'])
+    })
+
+    it('a rule that keeps a job per action records the skipped ones as skipped', async () => {
+      failFirst()
+      const jobs: string[] = []
+      const lifecycle = {
+        onStart: async () => {},
+        onSettled: async (index: number, _action: unknown, result: { status: string }) => { jobs.push(`${index} ${result.status}`) },
+        onSkipped: async (index: number) => { jobs.push(`${index} skipped`) },
+      }
+      const branch = { type: 'condition_branch', config: { branches: [], defaultBranch: { key: 'd', actions: [click] } } }
+      const rule = { id: 'atr_1', sheetId: SHEET, createdBy: CREATOR, name: 'r', enabled: true, executionMode: 'workflow_job_v1', trigger: { type: 'schedule.cron', config: {} }, actions: [keepOn(), branch, click, action(stamped())] } as unknown as AutomationRule
+      const execution = await executor().execute(rule, { _triggeredBy: 'schedule' }, (() => lifecycle) as never)
+      expect(jobs).toEqual(['0 failed', '1 skipped', '2 skipped', '3 success'])
+      expect(execution.status).toBe('failed')
+    })
+
     it('every reason is sorted, and a reason nobody knows stops the rule', () => {
       expect(Object.keys(STEP_OUTPUT_REASON_CONTINUABLE).sort()).toEqual(Object.keys(STEP_OUTPUT_REASON_OUTCOME).sort())
       for (const reason of ['toString', 'new_reason', undefined, 1]) expect(continuesAfterFailure(keepOn(), reason)).toBe(false)

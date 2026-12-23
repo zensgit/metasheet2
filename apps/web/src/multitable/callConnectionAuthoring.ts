@@ -64,7 +64,8 @@ const PLAN_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
 
 export interface CallConnectionRequest {
   stepKey?: string
-  onError?: 'stop' | 'continue'
+  /** An explicit `stop` is accepted and not kept: it says what leaving it out says. */
+  onError?: 'continue'
   /** Columns of the row a person picks for a preview: name to field id. */
   rowInput?: { columns: Record<string, string>; writeBack?: Record<string, string> }
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null }
@@ -215,7 +216,7 @@ export function checkCallConnectionRequest(
   return {
     request: {
       ...(config.stepKey !== undefined ? { stepKey: config.stepKey as string } : {}),
-      ...(config.onError !== undefined ? { onError: config.onError as 'stop' | 'continue' } : {}),
+      ...(config.onError === 'continue' ? { onError: 'continue' as const } : {}),
       ...(rowInput !== undefined ? { rowInput: copyRowInput(rowInput as { columns: Record<string, string>; writeBack?: Record<string, string> }) } : {}),
       operation: { kind: 'read_source_config', configId: operation.configId as string, workspaceId: workspaceId as string | null },
       inputs: {

@@ -443,7 +443,8 @@ describe('a rule that reads from a picked row', () => {
       vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', value)
       const h = makeService()
       expect(await refusal(h, h.create(body([onError('continue')], off)))).toMatch(/^STEP_ON_ERROR_DISABLED: /)
-      await h.create(body([onError('stop')], off))
+      const rule = await h.create(body([onError('stop')], off))
+      expect(JSON.stringify(h.rules.get(rule.id)), 'an explicit stop is what every rule says already').not.toContain('onError')
       const convert = shape({ fromStep: 'found' }, 'name') as { type: string; config: Record<string, unknown> }
       expect(await refusal(h, h.create(body([call('cfg_list', { stepKey: 'found' }), { ...convert, config: { ...convert.config, onError: 'continue' } }] as Action[], off)))).toMatch(/^STEP_ON_ERROR_DISABLED: /)
     })

@@ -8,7 +8,7 @@
  */
 import type { ConnectionCallDescription } from '../core/connection-call-port'
 import { isValidIanaTimeZone } from './automation-timezone'
-import { isStepOnError, ON_ERROR_MESSAGE, TRANSFORM_RECORDS_ACTION_TYPE, type StepOnError, type TransformRecordsConfig } from './automation-transform-records'
+import { isStepOnError, ON_ERROR_MESSAGE, TRANSFORM_RECORDS_ACTION_TYPE, type TransformRecordsConfig } from './automation-transform-records'
 import { parseCronExpression } from './automation-scheduler'
 import {
   deriveStepOutputPlan,
@@ -102,7 +102,7 @@ export interface CallConnectionRowInput {
 export interface CallConnectionConfig {
   stepKey?: string
   /** `continue`: when this read fails, the reads and conversions after it still run. Absent: the rule stops. */
-  onError?: StepOnError
+  onError?: 'continue'
   /** Preview only (S4-d): columns of the row a person picks on the rule's sheet, name to field id. First read only. */
   rowInput?: CallConnectionRowInput
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null; contentKey: string }
@@ -192,7 +192,7 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
   return {
     request: {
       ...(config.stepKey !== undefined ? { stepKey: config.stepKey as string } : {}),
-      ...(config.onError !== undefined ? { onError: config.onError as StepOnError } : {}),
+      ...(config.onError === 'continue' ? { onError: 'continue' as const } : {}),
       ...(rowInput !== undefined ? { rowInput: copyRowInput(rowInput as unknown as CallConnectionRowInput) } : {}),
       operation: { kind: 'read_source_config', configId: operation.configId, workspaceId: workspaceId as string | null },
       inputs: {
