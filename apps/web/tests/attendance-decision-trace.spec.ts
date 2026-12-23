@@ -432,6 +432,37 @@ describe('deriveAttendanceDecisionTraceDisplay — posture copy doors (zh + en l
   })
 })
 
+describe('deriveAttendanceDecisionTraceDisplay — times', () => {
+  function compTime(expiresAt: string | null) {
+    return parseAttendanceDecisionTraceResponse({
+      category: 'comp_time_balance',
+      conclusion: {
+        summary: { grantedMinutes: 300, remainingMinutes: 180, exhaustedMinutes: 120, expiredMinutes: 0 },
+        lots: [{ sourceResolution: 'mapped', reasonCode: 'overtime_conversion', grantedAt: '2026-06-01T00:00:00.000Z', expiresAt }],
+        events: [{ eventType: 'grant', deltaMinutes: 300, occurredAt: '2026-06-02T00:00:00.000Z' }],
+      },
+      basis: [{
+        source: { kind: 'audit', ref: 'attendance_record_result_edits' },
+        version: { posture: 'snapshot_frozen', asOf: '2026-06-03T00:00:00.000Z' },
+        auditRef: { kind: 'result_edit', at: '2026-06-04T00:00:00.000Z' },
+      }],
+      confidence: 'partial',
+    })!
+  }
+
+  it('gives every instant to the host page formatter', () => {
+    const display = deriveAttendanceDecisionTraceDisplay(compTime('2026-12-01T00:00:00.000Z'), trZh, value => `[${value}]`)
+    expect(display.lots?.[0]).toMatchObject({ grantedAtLabel: '[2026-06-01T00:00:00.000Z]', expiresAtLabel: '[2026-12-01T00:00:00.000Z]' })
+    expect(display.events?.[0]?.atLabel).toBe('[2026-06-02T00:00:00.000Z]')
+    expect(display.basis[0]).toMatchObject({ asOfLabel: '[2026-06-03T00:00:00.000Z]', audit: { atLabel: '[2026-06-04T00:00:00.000Z]' } })
+  })
+
+  it('keeps a date a date, whatever the formatter or the device zone', () => {
+    expect(deriveAttendanceDecisionTraceDisplay(compTime('2026-12-31'), trZh, value => `[${value}]`).lots?.[0]?.expiresAtLabel).toBe('2026-12-31')
+    expect(deriveAttendanceDecisionTraceDisplay(compTime('2026-12-31'), trZh).lots?.[0]?.expiresAtLabel).toBe('2026-12-31')
+  })
+})
+
 describe('deriveAttendanceDecisionTraceDisplay — category matrix', () => {
   it('confidence=undeterminable sets the whole-trace fail-closed flag with the verbatim label', () => {
     const parsed = parseAttendanceDecisionTraceResponse(todayStatusUndeterminableFixture()) as AttendanceDecisionTraceParsed

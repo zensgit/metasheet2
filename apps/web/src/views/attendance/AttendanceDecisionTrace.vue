@@ -251,6 +251,7 @@ import { computed } from 'vue'
 import {
   deriveAttendanceDecisionTraceDisplay,
   type AttendanceDecisionTraceParsed,
+  type AttendanceTraceInstantFormatter,
   type TranslateFn,
 } from './attendanceDecisionTrace'
 import type {
@@ -265,10 +266,13 @@ const props = withDefaults(
     loadState: AttendanceDecisionTraceLoadState
     errorKind?: AttendanceDecisionTraceErrorKind | null
     trace?: AttendanceDecisionTraceParsed | null
+    /** The host page's instant formatter (company zone, labeled). */
+    formatInstant?: AttendanceTraceInstantFormatter
   }>(),
   {
     errorKind: null,
     trace: null,
+    formatInstant: undefined,
   },
 )
 
@@ -277,7 +281,7 @@ const emit = defineEmits<{ (event: 'reload'): void }>()
 const tr = computed(() => props.tr)
 
 const display = computed(() =>
-  props.trace ? deriveAttendanceDecisionTraceDisplay(props.trace, props.tr) : null,
+  props.trace ? deriveAttendanceDecisionTraceDisplay(props.trace, props.tr, props.formatInstant) : null,
 )
 
 // Error copy is values-free (closed error-kind set → fixed copy; no server message echo).
