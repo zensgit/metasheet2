@@ -60,6 +60,7 @@
         <div class="attendance-ew__hero-top">
           <div class="attendance__hero-clock">
             <p class="attendance-ew__hero-timezone" data-attendance-hero-timezone>{{ heroClockTimezone }}</p>
+            <p v-if="heroLocalTime" class="attendance-ew__hero-timezone" data-attendance-hero-local-time>{{ heroLocalTime }}</p>
             <span
               class="attendance__hero-time"
               :class="{ 'attendance__hero-time--unavailable': !/^\d{2}:\d{2}:\d{2}$/.test(heroClockTime) }"
@@ -597,6 +598,9 @@ const props = defineProps<{
   heroClockTime: string
   heroClockDate: string
   heroClockTimezone?: string
+  // Owner ruling 2026-12-17: the viewer's device time (`当地 09:05（东京）`), only when its offset
+  // differs from the company zone; empty hides it.
+  heroLocalTime?: string
   punching: boolean
   // Punch button release (fix/attendance-punch-button-release, 2026-08-21):
   // display-only — never used to disable anything. `punching` alone still
