@@ -78,10 +78,12 @@ export function bindRecoveryArchiveOwnedCleanup(options: {
           [generationId, identity.workspaceId, identity.baseId, identity.sheetId])
           const keyRow = key.rows[0] as Record<string, unknown> | undefined
           if (key.rows.length !== 1 || !keyRow || !['active', 'retiring'].includes(String(keyRow.state))) refuseOwnedCleanup()
+          // Keep the key -> sheet -> generation order, but never queue behind an OFF
+          // writer that may need the canonical fence held by this transaction.
           const sheet = await query(`SELECT recovery_writer_state AS state,recovery_writer_owner_kind AS kind,
             recovery_writer_owner_id AS id,recovery_writer_owner_fence::text AS fence,recovery_writer_lease_until::text AS lease,
             recovery_writer_updated_at::text AS updated,recovery_writer_lease_until<=clock_timestamp() AS expired
-            FROM public.meta_sheets WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, [identity.sheetId])
+            FROM public.meta_sheets WHERE id=$1 AND deleted_at IS NULL FOR UPDATE NOWAIT`, [identity.sheetId])
           if (sheet.rows.length !== 1) refuseOwnedCleanup()
           const rows = await query(`SELECT generation_id::text,workspace_id,base_id,sheet_id,key_id,state,build_status,coverage_status,
             owner_kind,owner_id,owner_fence::text,source_vector_hash,anchor_operation_id::text,anchor_seq::text,

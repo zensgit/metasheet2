@@ -202,3 +202,115 @@ test('personal completion, concurrent mode change and revoked assignment', async
     expect(finished.assignees.every(a => a.completedAt !== null)).toBe(true)
   })
 })
+
+test('pending deadline filters keep local days, intersect search and survive a detail round trip', async ({ page, browserName }, info) => {
+  // Keep the viewer away from midnight, but let time advance between Vue's
+  // capture handler and the router click. A frozen event clock forces a reload.
+  const now = Date.now()
+  const localTime = (now + 8 * 3_600_000) % 86_400_000
+  if (localTime >= 86_400_000 - 120_000) await page.clock.install({ time: now - 120_000 })
+  const local = await page.evaluate(() => {
+    const date = new Date()
+    return { year: date.getFullYear(), month: date.getMonth(), day: date.getDate(), weekday: date.getDay(), offset: date.getTimezoneOffset() }
+  })
+  expect(local.offset).toBe(-480)
+  const dateAt = (n: number) => new Date(Date.UTC(local.year, local.month, local.day + n)).toISOString().slice(0, 10)
+  const monday = 1 - (local.weekday || 7)
+  const prefix = '日程验收'
+  const viewer = account(`signin_${browserName}`).id
+  const assign = async (label: string, day?: number, dueTime?: string) => {
+    const { id } = await apiAs<{ id: string }>('member_b', 'POST', '/api/tasks', {
+      title: prefix + ' ' + label, assignees: [viewer], completionMode: 'all',
+      ...(day === undefined ? {} : { dueDate: dateAt(day), timeZone: 'UTC', dueTime: dueTime ?? null }),
+    })
+    return '/tasks/' + id
+  }
+
+  // All-day UTC ends tomorrow in Shanghai. Yesterday at 16:00 UTC is already due at local midnight.
+  const today = await assign('复核资料', 0)
+  const midnight = await assign('交接', -1, '16:00')
+  const tomorrow = await assign('复核明细', 1)
+  const lastSun = await assign('上周日', monday - 1)
+  const mon = await assign('周一', monday)
+  const sun = await assign('周日', monday + 6)
+  const nextMon = await assign('下周一', monday + 7)
+  const undated = await assign('待定')
+  const all = [today, midnight, tomorrow, lastSun, mon, sun, nextMon, undated]
+  const todayRows = [today, midnight, ...(monday === 0 ? [mon] : []), ...(monday === -6 ? [sun] : [])]
+
+  await page.goto('/todo')
+  const list = page.getByTestId('todo-center')
+  const filter = list.getByTestId('todo-due-filter')
+  const source = list.getByTestId('todo-filter-task')
+  const search = list.getByTestId('todo-search')
+  const sort = list.getByTestId('todo-sort')
+  const links = list.getByTestId('todo-center-item')
+  async function check(rows: string[]) {
+    await expect(source.locator('span')).toHaveText(String(rows.length))
+    await expect.poll(() => links.evaluateAll(nodes => nodes.map(n => n.getAttribute('href')).sort())).toEqual([...rows].sort())
+  }
+
+  await expect(filter).toHaveValue('all')
+  await expect(filter.locator('option[value="date"]')).toHaveCount(1)
+  await source.click()
+  await sort.selectOption('due')
+  await search.fill(prefix)
+  await check(all)
+  await filter.selectOption('date')
+  const chosen = list.getByTestId('todo-due-date')
+  await chosen.fill(dateAt(0).replace(/-/g, ''))
+  await expect(chosen).toHaveValue(dateAt(0))
+  await check(todayRows)
+  await chosen.fill('2027-02-29')
+  await chosen.press('Enter')
+  await expect(chosen).toHaveAttribute('aria-invalid', 'true')
+  await expect(links).toHaveCount(0)
+  await chosen.press('Escape')
+  await expect(chosen).toHaveValue(dateAt(0))
+  await check(todayRows)
+  const desktop = page.viewportSize()!
+  await page.setViewportSize({ width: 375, height: 740 })
+  await chosen.click()
+  const popup = page.locator('[data-ms-date-popup]')
+  await expect(popup).toBeInViewport({ ratio: 1 })
+  await expect(chosen).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath('tasks-fullstack-todo-due-calendar.png') })
+  await popup.locator(`[data-date="${dateAt(0)}"]`).click()
+  await expect(chosen).toBeFocused()
+  await page.setViewportSize(desktop)
+  await chosen.clear()
+  await expect(filter).toHaveValue('all')
+  await check(all)
+  await filter.selectOption('tomorrow')
+  await check([tomorrow, ...(monday === -5 ? [sun] : []), ...(monday === -6 ? [nextMon] : [])])
+  await filter.selectOption('week')
+  await check([today, midnight, mon, sun, ...(monday === -6 ? [] : [tomorrow])])
+  await filter.selectOption('overdue')
+  await check([lastSun, midnight, ...(monday < 0 ? [mon] : [])])
+  await filter.selectOption('today')
+  await check(todayRows)
+  await page.screenshot({ path: info.outputPath('tasks-fullstack-todo-due.png'), fullPage: true })
+  const narrowed = prefix + ' 复核'
+  await search.fill(narrowed)
+  await check([today])
+  await links.click()
+  await expect(page.getByTestId('tasks-detail-title')).toHaveText(narrowed + '资料')
+  const back = page.getByTestId('tasks-detail-back-link')
+  await expect(back).toHaveAttribute('href', '/todo')
+  await back.click()
+  await expect(page).toHaveURL(/\/todo$/)
+  await expect(source).toHaveAttribute('aria-pressed', 'true')
+  await expect(sort).toHaveValue('due')
+  await expect(filter).toHaveValue('today')
+  await expect(search).toHaveValue(narrowed)
+  await check([today])
+  await filter.selectOption('all')
+  await expect(search).toHaveValue(narrowed)
+  await check([today, tomorrow])
+  await search.fill(prefix)
+  await check(all)
+  await list.getByTestId('todo-search-clear').click()
+  await expect(search).toHaveValue('')
+  await expect(filter).toHaveValue('all')
+  await expect(list.locator(`a[href="${undated}"]`)).toHaveCount(1)
+})

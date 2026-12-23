@@ -649,6 +649,28 @@ describe('Time Machine D5 owner routes', () => {
     expect(cancel).toHaveBeenCalledWith(context, JOB_ID)
   })
 
+  it('reports only a confirmed cancellation lock conflict as retryable', async () => {
+    const url = `/api/multitable/sheets/${SHEET_ID}/recovery-archive/jobs/${JOB_ID}/cancel`
+    cancel.mockRejectedValueOnce(new RecoveryArchiveRestoreJobError('RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY'))
+    const busy = await request(pinned.url()).post(url).send({})
+    expect(busy.status).toBe(409)
+    expect(busy.body).toEqual({
+      ok: false,
+      error: {
+        code: 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY',
+        message: 'The sheet is busy. Retry cancellation after pending writes finish.',
+      },
+    })
+
+    cancel.mockRejectedValueOnce(Object.assign(new Error('unrelated failure'), { code: '55P03' }))
+    const failed = await request(pinned.url()).post(url).send({})
+    expect(failed.status).toBe(500)
+    expect(failed.body).toEqual({
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', message: 'Archive recovery request failed.' },
+    })
+  })
+
   it('existence-hides owner mismatch with a fixed values-free response', async () => {
     read.mockRejectedValue(new RecoveryArchiveRestoreJobError(
       'RECOVERY_ARCHIVE_RESTORE_JOB_NOT_FOUND',

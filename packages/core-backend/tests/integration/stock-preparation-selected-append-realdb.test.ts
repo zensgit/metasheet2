@@ -19,6 +19,7 @@ import { down as removeProtectedSpecInvalidation } from '../../src/db/migrations
 import { down as dropReductionReceipts } from '../../src/db/migrations/zzzz20261221100000_stock_prep_selected_reduction_receipt'
 import type { MultitableProvisioningObjectDescriptor } from '../../src/multitable/contracts'
 import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
+import { prepareArchiveWriterBlockCleanupTransaction } from '../../src/multitable/recovery-archive-writer-block'
 import { claimPluginObjectScope, isSheetOwnedByProject } from '../../src/multitable/plugin-scope'
 import { assertPluginWriteFence, resolvePluginWriteFence } from '../../src/multitable/plugin-write-fence'
 import { ensureObject, ensureObjectDefaultView, ensureView, findObjectSheet, getObjectField, getObjectFieldId, getObjectSheetId, getObjectViewId, patchObjectFieldProperty,
@@ -628,6 +629,54 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
     } finally {
       vi.unstubAllEnvs()
       await other.end()
+    }
+  })
+
+  it.each(['false', 'true'])('keeps the dispatch row shared but leaves the cleanup fence available with the writer off (archive=%s)', async (archive) => {
+    const { input } = await world('supplement')
+    const { db, host } = selectionStores(true)
+    const scope = { ...input, actorId: randomUUID() }
+    await seedOperator(scope.tenantId, scope.actorId)
+    const cleanup = new Client({ connectionString: isolatedDatabase(), ssl: false, connectionTimeoutMillis: 5000 })
+    await cleanup.connect()
+    const probe = async (held: boolean) => {
+      await cleanup.query('BEGIN')
+      try {
+        // A waiting canonical fence must fail the test, even if the row would also be busy.
+        await cleanup.query("SET LOCAL statement_timeout = '2s'")
+        await cleanup.query('SET LOCAL lock_timeout = 0')
+        await prepareArchiveWriterBlockCleanupTransaction(on(cleanup), scope.sheetId)
+        if (held) {
+          // SHARE admits another SHARE, unlike UPDATE, but conflicts with NO KEY UPDATE, unlike KEY SHARE.
+          await cleanup.query('SAVEPOINT lock_mode')
+          const shared = await cleanup.query('SELECT id FROM public.meta_sheets WHERE id=$1 FOR SHARE NOWAIT', [scope.sheetId])
+          expect(shared.rows).toEqual([{ id: scope.sheetId }])
+          await expect(cleanup.query('SELECT id FROM public.meta_sheets WHERE id=$1 FOR NO KEY UPDATE NOWAIT', [scope.sheetId]))
+            .rejects.toMatchObject({ code: '55P03' })
+          await cleanup.query('ROLLBACK TO SAVEPOINT lock_mode')
+        }
+        const lock = cleanup.query('SELECT id FROM public.meta_sheets WHERE id=$1 FOR UPDATE NOWAIT', [scope.sheetId])
+        if (held) await expect(lock).rejects.toMatchObject({ code: '55P03' })
+        else expect((await lock).rows).toEqual([{ id: scope.sheetId }])
+      } finally {
+        await cleanup.query('ROLLBACK')
+      }
+    }
+    try {
+      vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', archive)
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'false')
+      await db.transaction(async (tx: object) => {
+        await host.lockWriteLeaseWithin(tx, input)
+        const observed = await host.readProjectWithin(tx, scope, async () => {
+          await probe(true)
+          return scope.sheetId
+        })
+        expect(observed).toBe(scope.sheetId)
+      })
+      await probe(false)
+    } finally {
+      vi.unstubAllEnvs()
+      await cleanup.end()
     }
   })
 
