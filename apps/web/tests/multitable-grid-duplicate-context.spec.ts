@@ -1,5 +1,4 @@
-// A right-click never creates a row. The selected row header's explicit
-// menu action is separate from the initial gesture.
+// A right-click never creates a row; only an explicit menu command does.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'
 import ContextMenu from '../src/components/ContextMenu.vue'
@@ -187,72 +186,434 @@ it('moves context menu focus across enabled items and preserves Escape and outsi
   expect(copyItem()).toBeNull()
 })
 
-describe('copy selected record from the row header', () => {
-  it('offers a distinct prefill action when enabled for the selected row', async () => {
-    useLocale().setLocale('zh-CN')
-    const onDuplicateRecord = vi.fn()
-    const onPrefillManualRow = vi.fn()
-    const root = mountGrid({ selectedRecordId: 'r1', canCopySelectedRecord: true, canPrefillManualRow: true, onDuplicateRecord, onPrefillManualRow })
-    expect(rightClick(rowHeader(dataRows(root)[0]))).toBe(true)
-    await nextTick()
-    const items = [...document.querySelectorAll<HTMLButtonElement>('.context-menu [role="menuitem"]')]
-    expect(items.map(item => item.textContent?.trim())).toEqual(['复制为新行', '带入新增表单'])
-    expect(onPrefillManualRow).not.toHaveBeenCalled()
-    items[1].click()
-    expect(onPrefillManualRow).toHaveBeenCalledOnce()
-    expect(onPrefillManualRow).toHaveBeenCalledWith('r1')
-    expect(onDuplicateRecord).not.toHaveBeenCalled()
+const menuText = () => rowMenuItems().map(item => item.textContent?.trim())
+const cellOf = (row: HTMLElement) => row.querySelector<HTMLElement>('td:last-child')!
+async function openRowMenu(target: HTMLElement) {
+  expect(rightClick(target)).toBe(true)
+  await nextTick()
+}
+async function choose(label: string) {
+  rowMenuItems().find(item => item.textContent?.trim() === label)!.click()
+  await nextTick()
+}
+/** The system clipboard: `ok` false is a browser that refuses the write. */
+function stubClipboard(ok = true) {
+  const writeText = vi.fn(() => ok ? Promise.resolve() : Promise.reject(new Error('denied')))
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+  return writeText
+}
+function pasteText(root: HTMLElement, text: string) {
+  const event = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', { value: { getData: () => text } })
+  root.querySelector('.meta-grid')!.dispatchEvent(event)
+}
+
+describe('row commands act on the row under the pointer (owner 2026-12-22)', () => {
+  const handlers = () => ({
+    onCopyAsNewRow: vi.fn(), onPrefillManualRow: vi.fn(), onCopyManualSibling: vi.fn(), onAddManualChild: vi.fn(),
+    onDeleteRows: vi.fn(), onSelectRecord: vi.fn(), onCreateRecord: vi.fn(), onPatchCell: vi.fn(),
   })
 
-  it.each(['flat', 'grouped'])('offers one explicit action on the selected %s row', async variant => {
+  it.each([['flat', {}], ['grouped', { groupField: KIND_FIELD }]])('%s: a row nobody selected offers every manual-row command on its number, and its cells offer cell commands only', async (_label, extra) => {
     useLocale().setLocale('zh-CN')
-    const onCopySelectedRecord = vi.fn()
-    const onSelectionChange = vi.fn()
-    const selectedRecordId = ref<string | null>(null)
+    const on = handlers()
+    const root = mountGrid({
+      contextMenuEnabled: true, selectedRecordId: 'r1', canCopyAsNewRow: true, canPrefillManualRow: true,
+      canCopyManualSibling: true, canAddManualChild: true, canDelete: false, canComment: false, ...on, ...extra,
+    })
+    const row = dataRows(root)[1]
+    const rowItems = ['打开记录', '复制此行', '复制为新行', '复制为同级人工行', '在此组件下新增子件', '带入新增表单']
+    await openRowMenu(cellOf(row))
+    expect(menuText()).toEqual(['复制单元格', '粘贴', '编辑单元格'])
+    for (const [label, handler] of [
+      ['复制为新行', on.onCopyAsNewRow], ['复制为同级人工行', on.onCopyManualSibling],
+      ['在此组件下新增子件', on.onAddManualChild], ['带入新增表单', on.onPrefillManualRow],
+    ] as const) {
+      await openRowMenu(rowHeader(row))
+      expect(menuText()).toEqual(rowItems)
+      expect(handler).not.toHaveBeenCalled()
+      await choose(label)
+      expect(handler.mock.calls).toEqual([['r2']])
+    }
+    for (const untouched of [on.onSelectRecord, on.onCreateRecord, on.onPatchCell, on.onDeleteRows]) expect(untouched).not.toHaveBeenCalled()
+  })
+
+  it('a reader gets reading commands only', async () => {
+    const root = mountGrid({ contextMenuEnabled: true, canEdit: false, canDelete: false, canComment: false, pasteRowCount: 2 })
+    await openRowMenu(cellOf(dataRows(root)[0]))
+    expect(menuText()).toEqual(['Copy cell'])
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    expect(menuText()).toEqual(['Open record', 'Copy row'])
+  })
+
+  it('delete covers the checked rows only when the menu row is one of them, and skips undeletable rows', async () => {
+    const onDeleteRows = vi.fn()
+    const root = mountGrid({
+      contextMenuEnabled: true, enableMultiSelect: true, canDelete: true, canComment: false, onDeleteRows,
+      rows: [...ROWS, { id: 'r3', version: 1, data: { title: 'Gamma', kind: 'C' } }, { id: 'r4', version: 1, data: { title: 'Delta', kind: 'D' } }],
+      rowActionOverrides: { r2: { canEdit: true, canDelete: false, canComment: false } },
+    })
+    for (const index of [0, 1, 2]) dataRows(root)[index].querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+    await nextTick()
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Delete the deletable selected rows (2 of 3)')
+    await openRowMenu(rowHeader(dataRows(root)[3]))
+    await choose('Delete row')
+    expect(onDeleteRows.mock.calls).toEqual([[['r1', 'r3'], 3], [['r4'], 1]])
+  })
+})
+
+const SIBLING_LABEL = 'Copy as a manual sibling row'
+const CHILD_LABEL = 'Add a child to this component'
+const SIBLING_REASON = 'This row has no usable parent component.'
+const CHILD_REASON = 'This row has no drawing number or name, so it cannot be a parent.'
+
+function menuItemByLabel(label: string) {
+  return rowMenuItems().find(item => item.querySelector('.context-menu-label')?.textContent === label) ?? null
+}
+
+type MenuApplicability = (recordId: string) => {
+  sibling: { applicable: boolean; reason?: string | null }
+  child: { applicable: boolean; reason?: string | null }
+}
+
+function applicable(recordId: string) {
+  if (recordId === 'r2') {
+    return {
+      sibling: { applicable: false, reason: SIBLING_REASON },
+      child: { applicable: false, reason: CHILD_REASON },
+    }
+  }
+  return {
+    sibling: { applicable: true, reason: null },
+    child: { applicable: true, reason: null },
+  }
+}
+
+describe('manual row commands explain a row they cannot use (owner 2026-12-22)', () => {
+  function mountCommands(extra: Record<string, unknown> = {}) {
+    const on = {
+      onCopyManualSibling: vi.fn(),
+      onAddManualChild: vi.fn(),
+    }
+    const state = vi.fn(applicable)
+    const root = mountGrid({
+      contextMenuEnabled: true,
+      selectedRecordId: 'r1',
+      canCopyManualSibling: true,
+      canAddManualChild: true,
+      canDelete: false,
+      canComment: false,
+      manualRowMenuApplicability: state,
+      ...on,
+      ...extra,
+    })
+    return { root, on, state }
+  }
+
+  it('an applicable row emits each command once', async () => {
+    const { root, on, state } = mountCommands({ selectedRecordId: 'r2' })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    expect(state.mock.calls.every(([id]) => id === 'r1')).toBe(true)
+    const sibling = menuItemByLabel(SIBLING_LABEL)!
+    expect(sibling.disabled).toBe(false)
+    expect(sibling.querySelector('.context-menu-hint')).toBeNull()
+    sibling.click()
+    await nextTick()
+    expect(on.onCopyManualSibling.mock.calls).toEqual([['r1']])
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    menuItemByLabel(CHILD_LABEL)!.click()
+    await nextTick()
+    expect(on.onAddManualChild.mock.calls).toEqual([['r1']])
+    expect(on.onCopyManualSibling).toHaveBeenCalledTimes(1)
+  })
+
+  it('an inapplicable row shows the reason and ignores click and Enter', async () => {
+    const { root, on } = mountCommands()
+    await openRowMenu(rowHeader(dataRows(root)[1]))
+    for (const [label, reason] of [[SIBLING_LABEL, SIBLING_REASON], [CHILD_LABEL, CHILD_REASON]] as const) {
+      const item = menuItemByLabel(label)!
+      expect(item.disabled).toBe(true)
+      expect(item.getAttribute('aria-disabled')).toBe('true')
+      const hint = item.querySelector('.context-menu-hint')
+      expect(hint?.textContent).toBe(reason)
+      expect(item.getAttribute('aria-describedby')).toBe(hint?.id)
+      item.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      item.click()
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      item.dispatchEvent(enter)
+      expect(enter.defaultPrevented).toBe(true)
+    }
+    expect(on.onCopyManualSibling).not.toHaveBeenCalled()
+    expect(on.onAddManualChild).not.toHaveBeenCalled()
+  })
+
+  it('keeps both commands out of the menu when the sheet cannot offer them', async () => {
+    const state = vi.fn(applicable)
+    const root = mountGrid({
+      contextMenuEnabled: true,
+      canCopyManualSibling: false,
+      canAddManualChild: false,
+      canDelete: false,
+      canComment: false,
+      manualRowMenuApplicability: state,
+    })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await openRowMenu(rowHeader(dataRows(root)[1]))
+    expect(menuText()).toEqual(['Open record', 'Copy row'])
+    expect(state).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['flat row number', {}, (root: HTMLElement) => rowHeader(dataRows(root)[1])],
+    ['grouped row number', { groupField: KIND_FIELD }, (root: HTMLElement) => rowHeader(dataRows(root)[1])],
+  ])('judges the %s under the pointer when another row is selected', async (_label, extra, targetOf) => {
+    const { root, state } = mountCommands(extra)
+    await openRowMenu(targetOf(root))
+    expect(state.mock.calls.length).toBeGreaterThan(0)
+    expect(state.mock.calls.length).toBeLessThanOrEqual(4)
+    expect(state.mock.calls.every(([id]) => id === 'r2')).toBe(true)
+    const sibling = menuItemByLabel(SIBLING_LABEL)!
+    expect(sibling.disabled).toBe(true)
+    expect(sibling.querySelector('.context-menu-hint')?.textContent).toBe(SIBLING_REASON)
+    expect(menuItemByLabel(CHILD_LABEL)!.querySelector('.context-menu-hint')?.textContent).toBe(CHILD_REASON)
+  })
+})
+
+describe('row clipboard', () => {
+  it('copies the checked rows in table order, by id and as spreadsheet text', async () => {
+    const writeText = stubClipboard()
+    const onCopyRows = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, onCopyRows })
+    for (const index of [1, 0]) dataRows(root)[index].querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+    await nextTick()
+    await openRowMenu(rowHeader(dataRows(root)[1]))
+    expect(menuText()).toEqual(['Copy selected rows (2)', 'Copy as new rows (2)'])
+    await choose('Copy selected rows (2)')
+    await vi.waitFor(() => expect(root.textContent).toContain('Paste as new rows'))
+    expect(onCopyRows.mock.calls).toEqual([[['r1', 'r2']]])
+    expect(writeText.mock.calls).toEqual([['Alpha\tA\nBeta\tB']])
+  })
+
+  it('on the checkbox of a checked row, copies all checked rows as new rows in one step', async () => {
+    const onCopyAsNewRows = vi.fn()
+    const onCopyAsNewRow = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, onCopyAsNewRow, onCopyAsNewRows })
+    const box = (index: number) => dataRows(root)[index].querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    box(0).click(); await nextTick()
+    await openRowMenu(box(0))
+    expect(menuText()).toContain('Copy row')
+    await choose('Copy as new row')
+    expect(onCopyAsNewRow.mock.calls).toEqual([['r1']])
+    box(1).click(); await nextTick()
+    await openRowMenu(box(0))
+    await choose('Copy as new rows (2)')
+    expect(onCopyAsNewRows.mock.calls).toEqual([[['r1', 'r2']]])
+    expect(onCopyAsNewRow).toHaveBeenCalledTimes(1)
+  })
+
+  it('copies more than 1000 cells of whole rows (the range limit is not theirs)', async () => {
+    const writeText = stubClipboard()
+    const onCopyRows = vi.fn()
+    const visibleFields = Array.from({ length: 1100 }, (_, i): MetaField => ({ id: `f${i}`, name: `F${i}`, type: 'string' }))
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, visibleFields, onCopyRows })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Paste as new rows'))
+    expect(onCopyRows.mock.calls).toEqual([[['r1']]])
+    expect((writeText.mock.calls as unknown as string[][])[0][0].split('\t')).toHaveLength(1100)
+  })
+
+  it('copying a cell afterwards withdraws the waiting rows', async () => {
+    stubClipboard()
+    const onCopyRows = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, onCopyRows })
+    await openRowMenu(cellOf(dataRows(root)[0]))
+    await choose('Copy cell')
+    await vi.waitFor(() => expect(onCopyRows.mock.calls).toEqual([[[]]]))
+  })
+
+  // The system clipboard still holds the rows, so Ctrl+V must not write them into the focused cell.
+  it.each(['a remount', 'a failed cell copy', 'a failed copy of other rows'])('still recognizes copied rows after %s', async (what) => {
+    stubClipboard()
+    const on = { onCopyRows: vi.fn(), onPasteRows: vi.fn(), onPatchCell: vi.fn() }
+    const props = { contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, ...on }
+    let root = mountGrid(props)
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    if (what === 'a remount') {
+      app!.unmount(); container!.remove()
+      root = mountGrid(props)
+    } else {
+      stubClipboard(false)
+      const rows = what.endsWith('rows')
+      await openRowMenu(rows ? rowHeader(dataRows(root)[1]) : cellOf(dataRows(root)[1]))
+      await choose(rows ? 'Copy row' : 'Copy cell')
+      await vi.waitFor(() => expect(root.textContent).toContain(rows ? 'Rows copied for this sheet' : 'Could not copy'))
+    }
+    root.querySelector<HTMLElement>('.meta-grid')!.focus()
+    cellOf(dataRows(root)[1]).click()
+    await nextTick()
+    pasteText(root, 'Alpha\tA')
+    expect(on.onPatchCell).not.toHaveBeenCalled()
+    // After a failed copy of OTHER rows the text is not that of the waiting rows: nothing is added either.
+    expect(on.onPasteRows).toHaveBeenCalledTimes(what.endsWith('rows') ? 0 : 1)
+    expect(on.onCopyRows.mock.calls).not.toContainEqual([[]])
+  })
+
+  it('a cell paste still waiting for Ctrl+V does not receive rows copied after it', async () => {
+    stubClipboard()
+    const on = { onPasteRows: vi.fn(), onPatchCell: vi.fn() }
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, ...on })
+    await openRowMenu(cellOf(dataRows(root)[1]))
+    await choose('Paste')
+    await vi.waitFor(() => expect(root.textContent).toContain('to paste here'))
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    cellOf(dataRows(root)[1]).click()
+    await nextTick()
+    pasteText(root, 'Alpha\tA')
+    expect(on.onPatchCell).not.toHaveBeenCalled()
+    expect(on.onPasteRows.mock.calls).toEqual([['keyboard']])
+  })
+
+  it('copied rows never land in a cell of a sheet whose row menu is not ready yet', async () => {
+    stubClipboard()
+    const onPatchCell = vi.fn()
+    const state = ref<Record<string, unknown>>({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1 })
+    const root = mountGrid(() => ({ ...state.value, onPatchCell }))
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    state.value = { contextMenuEnabled: false, canCopyAsNewRow: false, pasteRowCount: 0 }
+    await nextTick()
+    cellOf(dataRows(root)[1]).click()
+    await nextTick()
+    pasteText(root, 'Alpha\tA')
+    expect(onPatchCell).not.toHaveBeenCalled()
+  })
+
+  it('a slow cell copy that ends after a newer row copy keeps the newer rows', async () => {
+    let finish!: () => void
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: () => new Promise<void>(resolve => { finish = resolve }) } })
+    const onCopyRows = vi.fn()
+    const fields = ref([TITLE_FIELD, KIND_FIELD])
+    const root = mountGrid(() => ({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, visibleFields: fields.value, onCopyRows }))
+    await openRowMenu(cellOf(dataRows(root)[0]))
+    await choose('Copy cell')
+    fields.value = []
+    await nextTick()
+    await openRowMenu(rowHeader(dataRows(root)[1]))
+    await choose('Copy row')
+    finish()
+    await new Promise(resolve => setTimeout(resolve))
+    expect(onCopyRows.mock.calls).toEqual([[['r2']]])
+  })
+
+  it('covers ticked rows of a collapsed group', async () => {
+    const onCopyAsNewRows = vi.fn()
+    const collapsed = ref<string[]>([])
     const root = mountGrid(() => ({
-      selectedRecordId: selectedRecordId.value, canCopySelectedRecord: true, canCreate: true, enableMultiSelect: false,
-      onSelectRecord: (recordId: string) => { selectedRecordId.value = recordId },
-      onSelectionChange, onCopySelectedRecord, ...(variant === 'grouped' ? { groupField: KIND_FIELD } : {}),
+      contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, groupField: KIND_FIELD, collapsedGroupKeys: collapsed.value, onCopyAsNewRows,
     }))
-    const [first, selected] = dataRows(root)
-    const rowSelection = variant === 'grouped' ? rowHeader(selected) : selected.querySelector<HTMLElement>('td:last-child')!
-    rowSelection.click()
+    root.querySelector<HTMLInputElement>('thead input[type="checkbox"]')!.click()
+    collapsed.value = [root.querySelectorAll<HTMLElement>('.meta-grid__group-header')[1].dataset.groupPath!]
     await nextTick()
-    expect(selectedRecordId.value).toBe('r2')
-    expect(rightClick(rowHeader(first))).toBe(false)
-    expect(rightClick(selected.querySelector<HTMLElement>('td:last-child')!)).toBe(false)
-    expect(rightClick(rowHeader(selected))).toBe(true)
-    await nextTick()
-    expect(copyItem()?.textContent?.trim()).toBe('复制为新行')
-    expect(document.querySelectorAll('.context-menu [role="menuitem"]')).toHaveLength(1)
-    expect(onCopySelectedRecord).not.toHaveBeenCalled()
-    expect(onSelectionChange).not.toHaveBeenCalled()
-    copyItem()?.click()
-    await nextTick()
-    expect(onCopySelectedRecord).toHaveBeenCalledTimes(1)
-    expect(onCopySelectedRecord).toHaveBeenCalledWith('r2')
-    expect(copyItem()).toBeNull()
+    expect(dataRows(root)).toHaveLength(1)
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy as new rows (2)')
+    expect(onCopyAsNewRows.mock.calls).toEqual([[['r1', 'r2']]])
   })
 
-  it('leaves the native menu when there is no selection or the view disallows a copy', async () => {
-    const selectedRecordId = ref<string | null>(null)
-    const canCopySelectedRecord = ref(true)
-    const onCopySelectedRecord = vi.fn()
-    const root = mountGrid(() => ({ selectedRecordId: selectedRecordId.value, canCopySelectedRecord: canCopySelectedRecord.value, onCopySelectedRecord }))
-    const header = rowHeader(dataRows(root)[0])
-    expect(rightClick(header)).toBe(false)
-    selectedRecordId.value = 'r1'
-    canCopySelectedRecord.value = false
-    await nextTick()
-    expect(rightClick(header)).toBe(false)
-    expect(copyItem()).toBeNull()
-    expect(onCopySelectedRecord).not.toHaveBeenCalled()
+  it('copies a row with every column hidden for this sheet only', async () => {
+    const writeText = stubClipboard()
+    const onCopyRows = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, visibleFields: [], onCopyRows })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied for this sheet'))
+    expect(onCopyRows.mock.calls).toEqual([[['r1']]])
+    expect(writeText).not.toHaveBeenCalled()
   })
 
-  it('supports keyboard opening and cancels on Escape or when the selected record changes', async () => {
+  it('keeps the ticks when scrolling appends rows, and clears them on any other change of the rows', async () => {
+    const rows = ref(ROWS)
+    const onSelectionChange = vi.fn()
+    const root = mountGrid(() => ({ rows: rows.value, enableMultiSelect: true, onSelectionChange }))
+    const ticked = () => dataRows(root).map(row => row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked)
+    dataRows(root)[0].querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+    await nextTick()
+    rows.value = [...ROWS, { id: 'r3', version: 1, data: { title: 'Gamma', kind: 'C' } }]
+    await nextTick()
+    expect(ticked()).toEqual([true, false, false])
+    expect(onSelectionChange.mock.calls).toEqual([[['r1']], [['r1']]])
+    rows.value = [rows.value[1], rows.value[0], rows.value[2]]
+    await nextTick()
+    expect(ticked()).toEqual([false, false, false])
+  })
+
+  it('a row that can only be copied can be ticked', () => {
+    const readOnly = { canEdit: false, canDelete: false, enableMultiSelect: true }
+    const box = (root: HTMLElement) => dataRows(root)[0].querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(box(mountGrid({ ...readOnly, canCopyAsNewRow: true })).disabled).toBe(false)
+    app!.unmount(); container!.remove()
+    expect(box(mountGrid(readOnly)).disabled).toBe(true)
+  })
+
+  it('still fills the row clipboard when the browser refuses the system clipboard', async () => {
+    stubClipboard(false)
+    const onCopyRows = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, onCopyRows })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied for this sheet'))
+    expect(onCopyRows.mock.calls).toEqual([[['r1']]])
+  })
+
+  it('offers the paste only with waiting rows and the right to add', async () => {
+    const state = ref<Record<string, unknown>>({ canCopyAsNewRow: true, pasteRowCount: 0 })
+    const onPasteRows = vi.fn()
+    const root = mountGrid(() => ({ contextMenuEnabled: true, onPasteRows, ...state.value }))
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    expect(menuText().join()).not.toContain('Paste as new rows')
+    state.value = { canCopyAsNewRow: false, pasteRowCount: 2 }
+    await nextTick()
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    expect(menuText().join()).not.toContain('Paste as new rows')
+    state.value = { canCopyAsNewRow: true, pasteRowCount: 2 }
+    await nextTick()
+    await openRowMenu(rowHeader(dataRows(root)[1]))
+    await choose('Paste as new rows (2)')
+    expect(onPasteRows.mock.calls).toEqual([['menu']])
+  })
+
+  it.each([[true, 1], [false, 0]])('Ctrl+V of copied rows never overwrites the focused cell (may add: %s)', async (canCopyAsNewRow, pastes) => {
+    stubClipboard()
+    const onPasteRows = vi.fn()
+    const onPatchCell = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow, pasteRowCount: 1, onPasteRows, onPatchCell })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    cellOf(dataRows(root)[1]).click()
+    await nextTick()
+    pasteText(root, 'Alpha\tA\r\n')
+    expect(onPasteRows.mock.calls).toEqual(pastes ? [['keyboard']] : [])
+    expect(onPatchCell).not.toHaveBeenCalled()
+
+    pasteText(root, 'Other')
+    expect(onPatchCell).toHaveBeenCalledWith('r2', 'kind', 'Other', 1)
+    expect(onPasteRows).toHaveBeenCalledTimes(pastes)
+  })
+})
+
+describe('row menu lifecycle', () => {
+  it('supports keyboard opening and closes on Escape or when the selected record changes', async () => {
     const selectedRecordId = ref('r1')
-    const onCopySelectedRecord = vi.fn()
-    const root = mountGrid(() => ({ selectedRecordId: selectedRecordId.value, canCopySelectedRecord: true, onCopySelectedRecord }))
+    const onCopyAsNewRow = vi.fn()
+    const root = mountGrid(() => ({ selectedRecordId: selectedRecordId.value, canCopyAsNewRow: true, onCopyAsNewRow }))
     const grid = root.querySelector<HTMLElement>('.meta-grid')!
     grid.focus()
     grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
@@ -264,14 +625,13 @@ describe('copy selected record from the row header', () => {
     expect(copyItem()).toBeNull()
     expect(document.activeElement).toBe(grid)
 
-    expect(rightClick(rowHeader(dataRows(root)[0]))).toBe(true)
-    await nextTick()
+    await openRowMenu(rowHeader(dataRows(root)[0]))
     expect(copyItem()).not.toBeNull()
     selectedRecordId.value = 'r2'
     await nextTick()
     await nextTick()
     expect(copyItem()).toBeNull()
-    expect(onCopySelectedRecord).not.toHaveBeenCalled()
+    expect(onCopyAsNewRow).not.toHaveBeenCalled()
   })
 })
 
@@ -280,66 +640,22 @@ describe('opt-in row context actions', () => {
     const onSelectRecord = vi.fn()
     const onExpandRecord = vi.fn()
     const onOpenComments = vi.fn()
-    const onCopySelectedRecord = vi.fn()
-    const onCreateRecord = vi.fn()
-    const onPatchCell = vi.fn()
     const root = mountGrid({
-      contextMenuEnabled: true,
-      canCreate: true,
-      canComment: true,
-      canCopySelectedRecord: true,
+      contextMenuEnabled: true, canComment: true, canDelete: false,
       rowActionOverrides: { r1: { canEdit: true, canDelete: false, canComment: false } },
-      onSelectRecord, onExpandRecord, onOpenComments, onCopySelectedRecord, onCreateRecord, onPatchCell,
+      onSelectRecord, onExpandRecord, onOpenComments,
       ...(variant === 'grouped' ? { groupField: KIND_FIELD } : {}),
     })
     const [denied, allowed] = dataRows(root)
-
-    expect(rightClick(rowHeader(allowed))).toBe(true)
-    await nextTick()
-    expect(rowMenuItems().map(item => item.textContent?.trim())).toEqual(['Open record', 'Open comments'])
-    expect(onSelectRecord).not.toHaveBeenCalled()
-    expect(onExpandRecord).not.toHaveBeenCalled()
-    expect(onOpenComments).not.toHaveBeenCalled()
-    rowMenuItems()[1].click()
+    await openRowMenu(rowHeader(allowed))
+    expect(menuText()).toEqual(['Open record', 'Open comments', 'Copy row'])
+    await choose('Open comments')
     expect(onOpenComments.mock.calls).toEqual([['r2']])
-    await nextTick()
-
-    expect(rightClick(rowHeader(denied))).toBe(true)
-    await nextTick()
-    expect(rowMenuItems().map(item => item.textContent?.trim())).toEqual(['Open record'])
-    rowMenuItems()[0].click()
+    await openRowMenu(rowHeader(denied))
+    expect(menuText()).toEqual(['Open record', 'Copy row'])
+    await choose('Open record')
     expect(onExpandRecord.mock.calls).toEqual([['r1']])
     expect(onSelectRecord).not.toHaveBeenCalled()
-    expect(onCopySelectedRecord).not.toHaveBeenCalled()
-    expect(onCreateRecord).not.toHaveBeenCalled()
-    expect(onPatchCell).not.toHaveBeenCalled()
-  })
-
-  it('keeps copying and prefilling explicit and scoped to the selected row', async () => {
-    useLocale().setLocale('zh-CN')
-    const onCopySelectedRecord = vi.fn()
-    const onPrefillManualRow = vi.fn()
-    const root = mountGrid({
-      contextMenuEnabled: true, selectedRecordId: 'r2', canComment: true,
-      canCopySelectedRecord: true, canPrefillManualRow: true, onCopySelectedRecord, onPrefillManualRow,
-    })
-    const [, selected] = dataRows(root)
-    const selectedHeader = rowHeader(selected)
-    expect(rightClick(selectedHeader)).toBe(true)
-    await nextTick()
-    expect(rowMenuItems().map(item => item.textContent?.trim())).toEqual(['打开记录', '打开评论', '复制为新行', '带入新增表单'])
-    expect(onCopySelectedRecord).not.toHaveBeenCalled()
-    expect(onPrefillManualRow).not.toHaveBeenCalled()
-    rowMenuItems()[2].click()
-    expect(onCopySelectedRecord.mock.calls).toEqual([['r2']])
-    expect(onPrefillManualRow).not.toHaveBeenCalled()
-    await nextTick()
-
-    expect(rightClick(selectedHeader)).toBe(true)
-    await nextTick()
-    rowMenuItems()[3].click()
-    expect(onPrefillManualRow.mock.calls).toEqual([['r2']])
-    expect(onCopySelectedRecord).toHaveBeenCalledOnce()
   })
 
   it('focuses the first action when a second row retargets the open menu', async () => {
@@ -364,18 +680,20 @@ describe('opt-in row context actions', () => {
     expect(onExpandRecord.mock.calls).toEqual([['r2']])
   })
 
-  it('leaves right click on the row header’s existing button to the browser', async () => {
+  it.each([['flat', {}], ['grouped', { groupField: KIND_FIELD }]])('%s: a right click on the checkbox or on a row-header button opens the row menu and activates neither', async (_label, extra) => {
     const onExpandRecord = vi.fn()
-    const root = mountGrid({ contextMenuEnabled: true, onExpandRecord })
-    const header = rowHeader(dataRows(root)[0])
-    expect(rightClick(header)).toBe(true)
-    await nextTick()
-    expect(rowMenuItems()).not.toHaveLength(0)
-
-    const button = header.querySelector<HTMLButtonElement>('[data-test="grid-open-record"]')!
-    expect(rightClick(button)).toBe(false)
-    await nextTick()
-    expect(rowMenuItems()).toHaveLength(0)
+    const onSelectionChange = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, enableMultiSelect: true, canDelete: false, canComment: false, onExpandRecord, onSelectionChange, ...extra })
+    const row = dataRows(root)[0]
+    for (const target of [
+      row.querySelector<HTMLElement>('input[type="checkbox"]')!,
+      row.querySelector<HTMLElement>('.meta-grid__check-col')!,
+      row.querySelector<HTMLElement>('[data-test="grid-open-record"]')!,
+    ]) {
+      await openRowMenu(target)
+      expect(menuText()).toEqual(['Open record', 'Copy row'])
+    }
     expect(onExpandRecord).not.toHaveBeenCalled()
+    expect(onSelectionChange).not.toHaveBeenCalled()
   })
 })
