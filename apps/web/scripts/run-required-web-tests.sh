@@ -1732,6 +1732,8 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `IntegrationWorkbenchView`. Each matches exactly one file under apps/web/tests, and a substring
 # check in BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# iPaaS SQL read panel (2026-12-23): `IntegrationSqlReadConfigPanel.spec.ts`, a full file name at its
+# case-insensitive position after `IntegrationRunDetail`; no token contains it or is contained in it.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1950,6 +1952,7 @@ exec npx vitest run \
   IntegrationK3WiseSetupView \
   IntegrationPipelineRunSection \
   IntegrationRunDetail \
+  IntegrationSqlReadConfigPanel.spec.ts \
   IntegrationStockPrepPanel \
   integrationWorkbenchSectionLanding \
   IntegrationWorkbenchView \

@@ -180,14 +180,9 @@ function readSourceConfig({ systemId = 'syn-bom-source-b1', object = TABLE_NAME 
     requiredKind: 'data-source:sql-readonly',
     object,
     mode: 'list_page',
-    // sql-readonly 适配器不发 HTTP，readPath/readMethod 只是配置契约的必填项（S1 形状），
-    // 适配器从不读它们；给一个安全的相对路径占位。
-    readPath: '/readonly/scenario-b-synthetic-bom',
-    readMethod: 'POST',
+    // sql-readonly 的配置形状没有 readPath/readMethod/containerPaths：保存时带上任何一个都会被拒。
+    // 适配器不产生 raw 载荷（它的行只存在于 records 平面），feeder 因此走 rowSource:'adapter_records'。
     operations: ['read'],
-    // 适配器不产生 raw 载荷（它的行只存在于 records 平面），feeder 因此走 rowSource:'adapter_records'；
-    // containerPaths 仍是配置契约的必填项。
-    containerPaths: ['Rows'],
     fieldMap: FIELD_MAP.map((entry) => ({ ...entry })),
   }
 }
