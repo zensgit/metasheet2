@@ -462,6 +462,23 @@ describe('row clipboard', () => {
     expect(on.onCopyRows.mock.calls).not.toContainEqual([[]])
   })
 
+  it('a cell paste still waiting for Ctrl+V does not receive rows copied after it', async () => {
+    stubClipboard()
+    const on = { onPasteRows: vi.fn(), onPatchCell: vi.fn() }
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, ...on })
+    await openRowMenu(cellOf(dataRows(root)[1]))
+    await choose('Paste')
+    await vi.waitFor(() => expect(root.textContent).toContain('to paste here'))
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    cellOf(dataRows(root)[1]).click()
+    await nextTick()
+    pasteText(root, 'Alpha\tA')
+    expect(on.onPatchCell).not.toHaveBeenCalled()
+    expect(on.onPasteRows.mock.calls).toEqual([['keyboard']])
+  })
+
   it('covers ticked rows of a collapsed group', async () => {
     const onCopyAsNewRows = vi.fn()
     const collapsed = ref<string[]>([])

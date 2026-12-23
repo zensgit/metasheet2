@@ -1904,6 +1904,7 @@ const contextClipboardStatus = ref<MetaCoreLabelKey | null>(null)
 const cellPasteIntent = shallowRef<CellPasteIntent | null>(null)
 let recopy: { copied: boolean; target?: CellPasteTarget | (() => boolean) } | null = null
 let clipboardSequence = 0
+let rowCopyTurn = 0
 const NATIVE_CONTEXT_TARGET = 'input, textarea, button, a, select, [contenteditable]:not([contenteditable="false"])'
 // The row's own controls (checkbox, lock, expand, comments) have no useful browser menu: a right-click there means the row.
 const NATIVE_ROW_CONTEXT_TARGET = 'input:not([type="checkbox"]), textarea, a, select, [contenteditable]:not([contenteditable="false"])'
@@ -2273,9 +2274,15 @@ async function copyContextRows(recordIds: string[]) {
   // Whole rows are never pasted back over cells, so the range limit (1000 cells: 25 rows of 40 columns) is not theirs.
   // With every column hidden there is no text to copy; the rows still wait.
   rowsOnClipboard.waiting = false
+  const turn = ++rowCopyTurn
   const copied = props.visibleFields.length > 0 && await copyGridText(matrix, Infinity)
   // After a failed copy the system clipboard may still hold the rows of an earlier one: keep recognizing that text.
-  if (copied) Object.assign(rowsOnClipboard, { text: serializeClipboardMatrix(matrix, Infinity), waiting: true })
+  if (copied) {
+    Object.assign(rowsOnClipboard, { text: serializeClipboardMatrix(matrix, Infinity), waiting: turn === rowCopyTurn })
+    // A cell chosen with 「粘贴」 before this copy was meant for the earlier clipboard, not for these rows.
+    cellPasteIntent.value = null
+    range.clearPendingPaste()
+  }
   if (sequence !== clipboardSequence) return
   if (props.canCopyAsNewRow) contextClipboardStatus.value = copied ? 'grid.contextRowsCopied' : 'grid.contextRowsCopiedInApp'
   else contextClipboardStatus.value = copied ? 'grid.contextRowsCopiedText' : 'grid.contextClipboardError'
