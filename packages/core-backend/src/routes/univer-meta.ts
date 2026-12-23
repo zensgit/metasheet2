@@ -22669,15 +22669,16 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // transaction checks the link once more.)
       const now = await query('SELECT version FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, sheetId])
       let stale = Number((now.rows[0] as { version?: unknown } | undefined)?.version) !== Number(sourceRow.version)
-      if (expected) {
+      if (expected === null) {
+        // Whatever the version: a page can hold a row's newest version with cells read before it.
+        stale ||= carriesParent
+      } else if (expected) {
         stale ||= (data[parent.code] ?? '') !== expected.code || data[parent.name] !== expected.name || (!expected.code && !sourceLink)
       }
-      if (seenVersion === undefined) {
-        stale ||= expected === null && carriesParent
-      } else if (seenVersion !== Number(sourceRow.version)) {
+      if (seenVersion !== undefined && seenVersion !== Number(sourceRow.version) && expected !== null) {
         // The row changed since. Without a parent then and now it can still be copied, and so can a PLM row with the
         // same pair: its parent IS the pair. A manual row's parent is a link the pair does not identify.
-        stale ||= expected === null ? carriesParent : !expected || isManualSupplementRow({
+        stale ||= !expected || isManualSupplementRow({
           objectId: sheet.hostObjectId, createdBy: sourceRow.created_by, recordId, key: normalizeJson(sourceRow.data)[sheet.derived.key],
         })
       }

@@ -705,7 +705,7 @@
         :open-comments="showComments"
         @comments-visible="onCommentsVisible"
         @close="onCloseDrawer" @delete="onDeleteRecord" @duplicate="onDuplicateRecord(selectedRecordId)" @patch="onDrawerPatch"
-        @manual-copy="onManualCopyRecord(selectedRecordId, selectedRecordId ? copiedParentOf(selectedRecordId) : undefined)"
+        @manual-copy="onInspectorManualCopy"
         @bom-relations="onBomRelations"
         @edit-manual-parent="openManualParentDialog"
         @copy-link="onCopyRecordLink"
@@ -4069,7 +4069,8 @@ const pasteRowCount = computed(() => (
 type CopiedParent = { expectedVersion: number; expectedParent?: ManualRowDestination | null }
 /**
  * What this user sees of the row's parent now. The version tells the server whether the row changed since; the parent
- * (null: none) is named where the page shows it, so that a changed row whose parent is still the same can be copied.
+ * (null: both cells are empty) is named where the page shows it, so that a changed row whose parent is still the same
+ * can be copied.
  */
 function copiedParentOf(recordId: string): CopiedParent | undefined {
   const version = drawerRecordById(recordId)?.version
@@ -4077,9 +4078,10 @@ function copiedParentOf(recordId: string): CopiedParent | undefined {
   const { sibling } = manualRowMenuApplicability(recordId)
   if (sibling.applicable) return { expectedVersion: version, expectedParent: sibling.parent }
   const ids = manualRowParentFieldIds.value
-  const known = manualShortcutsAvailable.value && ids && pageRowFor(recordId)
-    && [ids.code, ids.name].every(id => effectiveFieldPermissions.value[id]?.visible !== false)
-  return known ? { expectedVersion: version, expectedParent: null } : { expectedVersion: version }
+  const row = pageRowFor(recordId)
+  const none = manualShortcutsAvailable.value && ids && row
+    && [ids.code, ids.name].every(id => effectiveFieldPermissions.value[id]?.visible !== false && !String(row.data[id] ?? '').trim())
+  return none ? { expectedVersion: version, expectedParent: null } : { expectedVersion: version }
 }
 
 // Any move to another sheet or view ends a running paste, also when the user has come back since.
@@ -4151,9 +4153,9 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
         done++
         if (record?.id) created.push(record.id)
       } catch (error: any) {
-        reason ??= error?.code === 'STALE_MANUAL_ROW_PARENT'
-          ? manualRowLabel('parent.changed', isZh.value)
-          : error?.message ?? wb('toast.pasteRowsFailed', isZh.value)
+        // Such a row must be copied again, so that is said before the reason of any other row.
+        if (error?.code === 'STALE_MANUAL_ROW_PARENT') reason = manualRowLabel('parent.changed', isZh.value)
+        else reason ??= error?.message ?? wb('toast.pasteRowsFailed', isZh.value)
         // The server refused this row (gone, no permission, invalid): the others are still worth adding.
         if (isWriteRefused(error)) failed.push(id)
         else {
@@ -4381,6 +4383,12 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
 // row's own key, 项目号 and 有效. Asks first — like 复制, it adds a row to this sheet.
+/** From the drawer. A parent without a 图号 is not named: a restored row keeps its name but no longer its link. */
+async function onInspectorManualCopy(): Promise<void> {
+  const copied = selectedRecordId.value ? copiedParentOf(selectedRecordId.value) : undefined
+  await onManualCopyRecord(selectedRecordId.value, copied?.expectedParent?.code.trim() === '' ? { expectedVersion: copied.expectedVersion } : copied)
+}
+
 async function onManualCopyRecord(recordId?: string | null, copied?: CopiedParent): Promise<void> {
   const sourceId = recordId ?? selectedRecordId.value
   if (!sourceId) return

@@ -472,9 +472,10 @@ describe('YP — 复制为新行: the parent pair is carried whole or not at all
     const PAIR = { code: 'SYN-PARENT', name: 'Synthetic parent' }
     const paired = { ...SOURCE, parentComponentCode: PAIR.code, parentComponentName: PAIR.name }
     const seen = (record: FakeRecord) => Number(record.version)
-    it('unchanged: copied, whatever the client could or could not say about the parent', async () => {
+    it('unchanged: copied, also when the client could not name the parent; not when it saw empty cells', async () => {
       const source = plmRow(S.PREG, 'version-same', paired)
-      for (const said of [PAIR, null, undefined]) {
+      expect((await copyRow(source.id, null, seen(source))).status).toBe(409)
+      for (const said of [PAIR, undefined]) {
         const res = await copyRow(source.id, said, seen(source))
         expect(res.status, JSON.stringify([said, res.body])).toBe(200)
         expectCarried(fake.records.get(res.body.data.record.id)!, S.PREG, PAIR.code, PAIR.name)

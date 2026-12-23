@@ -2591,6 +2591,16 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     ])
   })
 
+  it('a parent changed since is said first: that row must be copied again', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a', 'b'])
+    workbenchMock.client.copyAsManualRow.mockRejectedValueOnce(refusal(404, '源行已删除'))
+      .mockRejectedValueOnce(refusal(409, 'changed', 'STALE_MANUAL_ROW_PARENT'))
+    await pasteRows()
+    expect(showErrorSpy.mock.calls.at(-1)![0]).toContain(manualRowLabel('parent.changed', true))
+  })
+
   it('shows the checkboxes to someone who may only copy, also while a copy runs', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mount('grid', withBlock(BLOCK, { canEditRecord: false, canDeleteRecord: false }))
