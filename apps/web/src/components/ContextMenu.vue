@@ -25,8 +25,6 @@
             class="context-menu-item"
             :class="{ disabled: item.disabled, 'context-menu-item--hint': !!item.hint }"
             @click="handleItemClick(item)"
-            @keydown.enter="handleDisabledItemKey($event, item)"
-            @keydown.space="handleDisabledItemKey($event, item)"
           >
             <span v-if="item.icon" class="context-menu-icon">{{ item.icon }}</span>
             <span class="context-menu-label">{{ item.label }}</span>
@@ -99,12 +97,6 @@ function menuHintId(item: MenuItem, index: number): string {
   return `context-menu-hint-${item.id ?? index}`
 }
 
-function handleDisabledItemKey(event: KeyboardEvent, item: MenuItem) {
-  if (!item.disabled) return
-  event.preventDefault()
-  event.stopPropagation()
-}
-
 function handleItemClick(item: MenuItem) {
   if (item.disabled) return
 
@@ -127,7 +119,14 @@ function handleClickOutside(event: MouseEvent) {
   }
 }
 
+// The menu's only key listener: with a second one on the items, Vue drops this one for an event in the millisecond the
+// menu was rendered, and Escape would close the menu without giving the focus back.
 function handleNavigation(event: KeyboardEvent) {
+  if ((event.key === 'Enter' || event.key === ' ') && (event.target as Element).closest('button[role="menuitem"]:disabled')) {
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
   if (event.altKey || event.ctrlKey || event.metaKey) return
   const menu = menuRef.value
   if (!menu?.contains(document.activeElement)) return
