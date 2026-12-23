@@ -1434,6 +1434,10 @@ export interface AutomationRulesTable {
   // A6-1 opt-in flag: NULL/'legacy' = legacy execution path (no job rows);
   // 'workflow_job_v1' = persist one C1 job per action.
   execution_mode: string | null
+  // AOI-18: the verified organization of the session that last saved the rule's actions; it counts only while
+  // mirror_saved_at = updated_at. NULL = none recorded.
+  mirror_saved_org_id: string | null
+  mirror_saved_at: NullableTimestamp
 }
 
 /** A6-1 persistent WorkflowJob rows — opt-in linear job plane (additive to executions). */

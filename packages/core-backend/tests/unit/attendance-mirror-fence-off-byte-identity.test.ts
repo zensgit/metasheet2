@@ -402,6 +402,9 @@ describe('AOI-13 mirror fence — byte identity where the fence does not apply',
 //   R2  switch on, a request that meets no derived-shape sheet id: equal to the capture.
 //   R3  switch on, a request that meets a derived-shape sheet id no plugin registered: the same response, and
 //       exactly ONE more statement, the registry read of the fence, asked about the derived-shape id only.
+// AOI-18 judges the view of a run about a record for its caller, so with the switch on R2 and R3 count that too: a run
+// that stores no sheet is shown without its texts and its record's values (`aoi18Body`), and a run that is shown adds the
+// reads of its sheet (`aoi18ViewReads`).
 
 const RUNS_BASELINE_PATH = join(__dirname, '..', 'fixtures', 'attendance-mirror-fence-off-runs-api.json')
 const RUNS_CAPTURE_TARGET = CAPTURE_TARGET ? `${CAPTURE_TARGET.replace(/\.json$/, '')}.runs-api.json` : undefined
@@ -494,7 +497,11 @@ function answerRoute(_channel: string, sql: string, params: unknown[]): unknown[
   if (text.startsWith('select "id", "name" from "meta_sheets"')) {
     return params.filter((id) => id === DERIVED || id === PLAIN).map((id) => ({ id, name: `synthetic sheet ${String(id).slice(0, 5)}` }))
   }
-  // Jobs, rules, approval bridges, the retry marker and the registry: no row.
+  // AOI-18, switch on only: the current fields of the two sheets.
+  if (text === AOI17_FIELDS_SQL && (params[0] === DERIVED || params[0] === PLAIN)) {
+    return [{ id: 'fld_a', name: 'synthetic field', type: 'string', property: {}, order: 0 }]
+  }
+  // Jobs, rules, approval bridges, the retry marker, the registry and deleted fields: no row.
   return []
 }
 
@@ -581,6 +588,25 @@ async function observeRoute(routeCase: (typeof ROUTE_CASES)[number]): Promise<Ro
   }
 }
 
+/** AOI-18, switch on: the captured body as it is shown then. Only `axe_aoi13_n1` differs: it is about a record and stores no
+ *  sheet, so nothing says whose values it holds. */
+function aoi18Body(captured: string): unknown {
+  const body = JSON.parse(captured) as Record<string, unknown> & { executions?: Array<Record<string, unknown>> }
+  const shown = (run: Record<string, unknown>) => run.id !== 'axe_aoi13_n1' ? run : {
+    ...run,
+    textWithheld: true,
+    ...(run.triggerEvent ? { triggerEvent: { ...(run.triggerEvent as Record<string, unknown>), data: {} } } : {}),
+  }
+  return body.executions ? { ...body, executions: body.executions.map(shown) } : shown(body)
+}
+
+/** AOI-18, switch on: the reads of a view that shows `axe_aoi13_m1`, besides the registry read: its sheet's current
+ *  fields and the deleted ones. `axe_aoi13_p1` stores an event without a record and adds none. */
+const AOI18_DELETED_FIELDS_SQL = "SELECT DISTINCT entity_id, before->>'type' AS type FROM meta_config_revisions WHERE sheet_id = $1 AND entity_type = 'field' AND action = 'delete'"
+const aoi18ViewReads = (routeCase: RouteScenario) => /^(list|detail):/.test(routeCase.key)
+  ? [{ params: [DERIVED], sql: AOI17_FIELDS_SQL }, { params: [DERIVED], sql: AOI18_DELETED_FIELDS_SQL }]
+  : []
+
 describe('AOI-13 mirror fence — the automation runs API where the fence does not apply', () => {
   beforeAll(async () => {
     routeState.answer = answerRoute
@@ -633,30 +659,41 @@ describe('AOI-13 mirror fence — the automation runs API where the fence does n
     }
   }, 120_000)
 
-  it.skipIf(Boolean(RUNS_CAPTURE_TARGET))('R2 switch on, no derived-shape sheet id met: equal to the capture, no statement added', async () => {
+  it.skipIf(Boolean(RUNS_CAPTURE_TARGET))('R2 switch on, no derived-shape sheet id met: equal to the capture, no statement added; a run about a record without a sheet keeps no text (AOI-18)', async () => {
     const untouched = ROUTE_CASES.filter((routeCase) => routeCase.meets === 'ordinary')
     expect(untouched.length).toBeGreaterThan(0)
+    let changed = 0
     for (const routeCase of untouched) {
       setSwitch('true')
-      const observed = await observeRoute(routeCase)
-      expect(JSON.stringify(observed), routeCase.caseKey).toBe(JSON.stringify(runsBaseline[routeCase.caseKey]))
+      const { body, ...observed } = await observeRoute(routeCase)
+      const { body: capturedBody, ...expected } = runsBaseline[routeCase.caseKey]
+      expect(JSON.stringify(observed), routeCase.caseKey).toBe(JSON.stringify(expected))
+      if (capturedBody.includes('axe_aoi13_n1')) {
+        expect(JSON.parse(body), routeCase.caseKey).toEqual(aoi18Body(capturedBody))
+        changed += 1
+      } else {
+        expect(body, routeCase.caseKey).toBe(capturedBody)
+      }
     }
+    // The list and the detail that show that run, each with and without a session organization.
+    expect(changed).toBe(4)
   }, 120_000)
 
-  it.skipIf(Boolean(RUNS_CAPTURE_TARGET))('R3 switch on, derived-shape sheet without a registry row: the same response; exactly one registry read added', async () => {
+  it.skipIf(Boolean(RUNS_CAPTURE_TARGET))('R3 switch on, derived-shape sheet without a registry row: the same response; one registry read added, and for a run about a record that is shown its view\'s reads (AOI-18)', async () => {
     const candidates = ROUTE_CASES.filter((routeCase) => routeCase.meets === 'derived')
     expect(new Set(candidates.map((routeCase) => routeCase.key.slice(0, routeCase.key.indexOf(':'))))).toEqual(new Set(['list', 'detail', 'retry', 'resume']))
     for (const routeCase of candidates) {
       setSwitch('true')
       const observed = await observeRoute(routeCase)
       const expected = runsBaseline[routeCase.caseKey]
-      expect({ status: observed.status, contentType: observed.contentType, body: observed.body }, routeCase.caseKey)
-        .toEqual({ status: expected.status, contentType: expected.contentType, body: expected.body })
+      expect({ status: observed.status, contentType: observed.contentType, body: JSON.parse(observed.body) as unknown }, routeCase.caseKey)
+        .toEqual({ status: expected.status, contentType: expected.contentType, body: aoi18Body(expected.body) })
+      const viewReads = aoi18ViewReads(routeCase)
       const added = observed.statements.filter(isMirrorRegistryRead)
-      expect(added, routeCase.caseKey).toHaveLength(1)
-      expect(added[0].params[0], routeCase.caseKey).toEqual([DERIVED])
+      expect(added, routeCase.caseKey).toHaveLength(viewReads.length > 0 ? 2 : 1)
+      for (const statement of added) expect(statement.params[0], routeCase.caseKey).toEqual([DERIVED])
       const rest = observed.statements.filter((statement) => !isMirrorRegistryRead(statement))
-      expect(JSON.stringify(rest), routeCase.caseKey).toBe(JSON.stringify(expected.statements))
+      expect(JSON.stringify(aoi17AddedStatements(expected.statements, rest)), routeCase.caseKey).toBe(JSON.stringify(viewReads))
     }
   }, 120_000)
 })

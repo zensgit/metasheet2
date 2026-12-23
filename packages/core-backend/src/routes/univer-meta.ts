@@ -410,6 +410,7 @@ import {
 } from '../multitable/loaders'
 import { currentSheetMetadataEntry } from '../multitable/stock-preparation-metadata-cache'
 import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts, type AttendanceMirrorVerdict } from '../multitable/attendance-mirror-access'
+import { withholdGroupMessage, withholdPersonMessage } from '../multitable/automation-mirror-values'
 import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { parseAggregations, aggregateField, groupRowsByFields, isNumericFieldType, type AggregateGroupBucket, type AggregationFn } from '../multitable/aggregation-helpers'
 import { ensureLegacyBase as ensureLegacyBaseShared } from '../multitable/provisioning'
@@ -537,6 +538,7 @@ import {
   preflightAutomationWebhookTargets,
   preflightDingTalkAutomationCreate,
   serializeAutomationRule,
+  type AutomationRuleSaver,
 } from '../multitable/automation-service'
 import { CALL_CONNECTION_FORBIDDEN_CODES } from '../multitable/automation-call-connection-save'
 import { withAutomationEventId } from '../multitable/automation-event-dedup'
@@ -3966,6 +3968,33 @@ function attendanceMirrorReadingOrgIds(
 }
 
 /**
+ * AOI-18 — the last argument of a rule save under ATTENDANCE_SESSION_ORG_ENFORCE_V1: the session's organization, the
+ * verified claim only, for the service to record on the rule. With the switch off, no argument.
+ */
+function automationRuleSaverOf(req: Request): [saver?: AutomationRuleSaver] {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return []
+  return [{ organizationId: attendanceMirrorReadingOrgIds(req, undefined).sessionOrgId ?? null }]
+}
+
+/**
+ * AOI-18 — the messages the rules of `sheetId` sent, as this session may read them: under enforcement a message about a
+ * record keeps its texts only for an organization that reads the sheet's texts (`resolveAttendanceMirrorCallerView`). A
+ * message without a record holds no record's values and stays. Switch off, or no message about a record: as given, no
+ * statement.
+ */
+async function automationMessagesForCaller<T extends { recordId?: string }>(
+  req: Request,
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  messages: T[],
+  withhold: (message: T) => T,
+): Promise<T[]> {
+  if (!readAttendanceSessionOrgEnforceFlagV1() || !messages.some((message) => message.recordId)) return messages
+  const { texts } = await resolveAttendanceMirrorCallerView(query, sheetId, attendanceMirrorReadingOrgIds(req, undefined).sessionOrgId, req)
+  return texts ? messages : messages.map((message) => (message.recordId ? withhold(message) : message))
+}
+
+/**
  * AOI-15 — the formula taint check under the attendance mirror fence. With ATTENDANCE_SESSION_ORG_ENFORCE_V1 exactly
  * on, a foreign sheet that is an attendance mirror the session's organization may not read counts as UNREADABLE and
  * CROSS-BASE here: its readable-field set is emptied and `crossBase` is set, so every field of it masks and the
@@ -4748,6 +4777,52 @@ export async function resolveAttendanceMirrorWithheldFieldIds(
 ): Promise<Set<string>> {
   const walk = await resolveAttendanceMirrorSourceWalkForRequest(owner, query, [sheetId], new Map([[sheetId, fields]]))
   return attendanceMirrorWithheldIn(walk.sources.get(sheetId), walk.verdicts, sessionOrgId)
+}
+
+/** AOI-18 — the fields deleted from a sheet, with the type each had when it was deleted. */
+const ATTENDANCE_MIRROR_DELETED_FIELDS_SQL = `SELECT DISTINCT entity_id, before->>'type' AS type FROM meta_config_revisions
+     WHERE sheet_id = $1 AND entity_type = 'field' AND action = 'delete'`
+
+/**
+ * AOI-18 — what a session's organization reads of the stored runs and the sent messages of the rules on `sheetId`:
+ *   - `allowed`: the sheet's current fields whose values it may read, for the stored event of a run;
+ *   - `texts`: whether it reads the texts a run made from a record (errors, step results, messages). A text cannot be
+ *     judged field by field, so only when no field of the sheet is withheld from it, the deleted ones included, each
+ *     with what it read when it was deleted (`resolveAttendanceMirrorGoneFieldSources`): a text can be older than the
+ *     deletion.
+ * Neither on a mirror it may not read, nor on a sheet without fields. `sessionOrgId` is the verified claim only, as at
+ * the gates. For a caller that has read the switch as on. Statements: the registry read when the sheet's id has a
+ * mirror's shape and the field list; with a lookup, rollup or formula field the walk of
+ * `resolveAttendanceMirrorWithheldFieldIds` (once per `owner`); when that withholds nothing, the deleted fields, and for
+ * a deleted lookup, rollup or formula field what it read. A failed read propagates.
+ */
+export async function resolveAttendanceMirrorCallerView(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  sessionOrgId: string | undefined,
+  owner?: object,
+): Promise<{ allowed: Set<string>; texts: boolean }> {
+  const own = (await loadAttendanceMirrorVerdicts(query, [sheetId])).get(sheetId)
+  if (!isAttendanceMirrorReadable(own, sessionOrgId)) return { allowed: new Set(), texts: false }
+  const fields: AttendanceMirrorSourceField[] = await loadFieldsForSheetShared(query, sheetId)
+  if (fields.length === 0) return { allowed: new Set(), texts: false }
+  const withheld = fields.some((field) => ATTENDANCE_MIRROR_RECREATE_CHECKED_TYPES.has(field.type))
+    ? await resolveAttendanceMirrorWithheldFieldIds(query, sheetId, fields, sessionOrgId, owner)
+    : new Set<string>()
+  const current = new Set(fields.map((field) => field.id))
+  const allowed = new Set([...current].filter((fieldId) => !withheld.has(fieldId)))
+  if (withheld.size > 0) return { allowed, texts: false }
+  const deleted = (await query(ATTENDANCE_MIRROR_DELETED_FIELDS_SQL, [sheetId])).rows as Array<{ entity_id?: unknown; type?: unknown }>
+  const limits: AttendanceMirrorGoneLimits = { memo: new Map(), budget: ATTENDANCE_MIRROR_WALK_SHEET_CAP }
+  const sources = new Map<string, ReadonlySet<string>>()
+  for (const row of deleted) {
+    const fieldId = String(row.entity_id)
+    if (current.has(fieldId) || sources.has(fieldId)) continue
+    if (typeof row.type === 'string' && !ATTENDANCE_MIRROR_RECREATE_CHECKED_TYPES.has(mapFieldType(row.type))) continue
+    sources.set(fieldId, await resolveAttendanceMirrorGoneFieldSources(query, sheetId, fields, fieldId, limits))
+  }
+  const verdicts = await loadAttendanceMirrorVerdicts(query, [...sources.values()].flatMap((read) => [...read]))
+  return { allowed, texts: attendanceMirrorWithheldIn(sources, verdicts, sessionOrgId).size === 0 }
 }
 
 /**
@@ -25065,7 +25140,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const input = await preflightDingTalkAutomationCreate(pool.query.bind(pool), sheetId, parsed)
       // #4b: `input` also carries the action tree, so condition_branch conditions are field-checked too.
       await preflightAutomationConditionFields(pool.query.bind(pool), sheetId, input.conditions, input)
-      const rule = await automationService.createRule(sheetId, input)
+      const rule = await automationService.createRule(sheetId, input, ...automationRuleSaverOf(req))
 
       return res.json({
         ok: true,
@@ -25137,7 +25212,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         actionConfig: preflight.effectiveActionConfig ?? input.actionConfig,
       })
 
-      const updated = await automationService.updateRule(ruleId, sheetId, input, access.userId)
+      const updated = await automationService.updateRule(ruleId, sheetId, input, access.userId, ...automationRuleSaverOf(req))
       if (!updated) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Automation rule not found' } })
       }
@@ -25214,9 +25289,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (status === null) {
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'status must be one of success, failed, skipped, outcome_unknown' } })
       }
-      const deliveries = status
+      const sent = status
         ? await listAutomationDingTalkPersonDeliveries(pool.query.bind(pool), ruleId, limit, { status })
         : await listAutomationDingTalkPersonDeliveries(pool.query.bind(pool), ruleId, limit)
+      const deliveries = await automationMessagesForCaller(req, pool.query.bind(pool), sheetId, sent, withholdPersonMessage)
       return res.json({ ok: true, data: { deliveries } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)
@@ -25248,7 +25324,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const limit = parseDingTalkAutomationDeliveryLimit(req.query.limit)
-      const deliveries = await listAutomationDingTalkGroupDeliveries(pool.query.bind(pool), ruleId, limit)
+      const sent = await listAutomationDingTalkGroupDeliveries(pool.query.bind(pool), ruleId, limit)
+      const deliveries = await automationMessagesForCaller(req, pool.query.bind(pool), sheetId, sent, withholdGroupMessage)
       return res.json({ ok: true, data: { deliveries } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)

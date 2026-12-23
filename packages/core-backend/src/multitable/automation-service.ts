@@ -82,6 +82,19 @@ import {
   type AutomationConditionField,
   type ConditionGroup,
 } from './automation-conditions'
+// AOI-18 — values that come from an attendance mirror: the switch, and what a run of a rule may hand on.
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
+import {
+  CONDITION_FIELD_UNAVAILABLE_AFTER_APPROVAL_MESSAGE,
+  CONDITION_FIELD_UNAVAILABLE_MESSAGE,
+  isRecordEvent,
+  resolveRuleMirrorScope,
+  ruleNamesWithheldField,
+  scopeRecordData,
+  scopeRuleEvent,
+  type RuleMirrorScope,
+  type ScopedRun,
+} from './automation-mirror-values'
 import { AutomationExecutor, AUTOMATION_NO_RECIPIENTS_ERROR, normalizeNotificationRecipients, TARGET_RECORD_MISSING_SKIP_REASON, type AutomationRule as ExecutorRule, type AutomationExecution, type AutomationDeps, type ExecutionContext, type ActionJobLifecycle, type AutomationStepResult, type AutomationDispatchMode, type CrossBaseWriteTarget } from './automation-executor'
 // F9c: the save-time recipient gate resolves the SAME roster as the execution path and the button
 // route (one resolver, zero drift) — see assertNotificationRecipientsAtSave.
@@ -1571,6 +1584,35 @@ export interface UpdateRuleInput {
   executionMode?: string | null
 }
 
+/** AOI-18 — the session that saves a rule: its verified organization, if it has one. Never a part of the request's input. */
+export interface AutomationRuleSaver {
+  organizationId?: string | null
+}
+
+/** AOI-18 — the arguments after the event with which a caller hands executeRule the scope it has read; none without one. */
+type ReadyScopeArguments = [retryMeta?: undefined, dispatchMode?: undefined, executionIdentity?: undefined, readyScope?: RuleMirrorScope]
+
+/**
+ * AOI-18 — the organization recorded on a rule after an update, for the statement that writes the update. `orgId` is the
+ * saving session's verified organization, `version` the expression that sets `updated_at`. A recorded organization counts
+ * only while `mirror_saved_at` equals `updated_at`; the conditions here read the row as it was before the update:
+ *   - a save of the actions the rule runs records `orgId`, unless another organization's counts now: then that one is
+ *     cleared, and the next such save records;
+ *   - any other edit keeps the recorded organization when it is `orgId`, and clears it when it is another's;
+ *   - a session without an organization clears it, and so does an edit that puts an action to work it does not save (the
+ *     caller passes null for both).
+ */
+function recordedOrganizationOfUpdate(orgId: string | null, savesActions: boolean, version: unknown): Record<string, unknown> {
+  if (orgId === null) return { mirror_saved_org_id: null, mirror_saved_at: null }
+  const counts = savesActions
+    ? sql`(mirror_saved_at = updated_at AND mirror_saved_org_id <> ${orgId}::text) IS NOT TRUE`
+    : sql`(mirror_saved_at = updated_at AND mirror_saved_org_id = ${orgId}::text) IS TRUE`
+  return {
+    mirror_saved_org_id: sql`CASE WHEN ${counts} THEN ${orgId}::text END`,
+    mirror_saved_at: sql`CASE WHEN ${counts} THEN ${version} END`,
+  }
+}
+
 /**
  * Convert a legacy DB rule to the executor rule format.
  * Exported for test parity: the retry RULE_CHANGED guard fingerprints `toExecutorRule(rule).actions`,
@@ -1850,7 +1892,10 @@ export class AutomationService {
         }
         // Date-reminder rules scan → claim → fire per due record; other schedule rules execute once.
         if (rule.trigger.type === 'schedule.date_field') {
-          await this.evaluateDateReminders(rule)
+          // AOI-18: under enforcement the scan runs the rule as it is stored, not this timer's copy of it: the
+          // organization recorded on a rule belongs to one version of the row.
+          if (readAttendanceSessionOrgEnforceFlagV1()) await this.runDateReminderScanNow(rule.id)
+          else await this.evaluateDateReminders(rule)
         } else {
           await this.executeRule(rule, { _triggeredBy: 'schedule' })
         }
@@ -1943,8 +1988,12 @@ export class AutomationService {
 
   /**
    * Create a new automation rule persisted to PostgreSQL.
+   *
+   * AOI-18: `saver` is the session that saves the rule; `organizationId` its verified organization. Under
+   * ATTENDANCE_SESSION_ORG_ENFORCE_V1 it is recorded on the row (see `recordedOrganizationOfUpdate`). It is no part of
+   * `input`, of the returned rule or of a run's rule snapshot.
    */
-  async createRule(sheetId: string, input: CreateRuleInput): Promise<AutomationRule> {
+  async createRule(sheetId: string, input: CreateRuleInput, saver?: AutomationRuleSaver): Promise<AutomationRule> {
     if (!VALID_TRIGGER_TYPES.has(input.triggerType)) {
       throw new AutomationRuleValidationError(`Invalid trigger_type: ${input.triggerType}`)
     }
@@ -2161,10 +2210,12 @@ export class AutomationService {
       actions: actions ? JSON.stringify(actions) : null,
       execution_mode: executionMode,
     }
+    // AOI-18: now() is the default of `updated_at` too, so the two times are equal in the inserted row.
+    const savedByOrgId = readAttendanceSessionOrgEnforceFlagV1() ? saver?.organizationId?.trim() : undefined
 
     await this.db
       .insertInto('automation_rules')
-      .values(row as never)
+      .values((savedByOrgId ? { ...row, mirror_saved_org_id: savedByOrgId, mirror_saved_at: sql`now()` } : row) as never)
       .execute()
 
     const rule: AutomationRule = {
@@ -2254,9 +2305,10 @@ export class AutomationService {
     sheetId: string,
     input: UpdateRuleInput,
     authoringActorId?: string | null,
+    saver?: AutomationRuleSaver,
   ): Promise<AutomationRule | null> {
     for (let attempt = 1; ; attempt += 1) {
-      const outcome = await this.updateRuleOnce(ruleId, sheetId, input, authoringActorId)
+      const outcome = await this.updateRuleOnce(ruleId, sheetId, input, authoringActorId, saver)
       if (outcome !== RULE_WRITE_LOST_RACE) return outcome
       if (attempt >= RULE_WRITE_MAX_ATTEMPTS) throw new AutomationRuleValidationError(AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE)
     }
@@ -2268,6 +2320,7 @@ export class AutomationService {
     sheetId: string,
     input: UpdateRuleInput,
     authoringActorId?: string | null,
+    saver?: AutomationRuleSaver,
   ): Promise<AutomationRule | null | typeof RULE_WRITE_LOST_RACE> {
     if (input.triggerType !== undefined && !VALID_TRIGGER_TYPES.has(input.triggerType)) {
       throw new AutomationRuleValidationError(`Invalid trigger_type: ${input.triggerType}`)
@@ -2833,6 +2886,17 @@ export class AutomationService {
     // F1: the row version moves strictly forward with every write, in the statement that writes it (see updateRule).
     const stampedAt = new Date().toISOString()
     updates.updated_at = sql`GREATEST(${stampedAt}::timestamptz, date_trunc('milliseconds', updated_at) + interval '1 millisecond')`
+    // AOI-18: the organization recorded on the rule, in the same statement and on the same version. Under enforcement both
+    // columns are always written, so no edit leaves an organization standing beside a change it did not save.
+    if (readAttendanceSessionOrgEnforceFlagV1()) {
+      const pairIsTheActionSet = !(resultingShape.actions && resultingShape.actions.length > 0)
+      const savesActions = (Array.isArray(input.actions) && input.actions.length > 0)
+        || (input.actionType !== undefined && input.actionConfig !== undefined && pairIsTheActionSet)
+      // The list of actions is emptied: the rule runs its older single action again, whoever saved that one.
+      const restoresPair = pairIsTheActionSet && !savesActions && (boundRule.actions?.length ?? 0) > 0
+      const orgId = restoresPair ? null : saver?.organizationId?.trim() || null
+      Object.assign(updates, recordedOrganizationOfUpdate(orgId, savesActions, updates.updated_at))
+    }
 
     const result = await this.db
       .updateTable('automation_rules')
@@ -3209,12 +3273,19 @@ export class AutomationService {
     `.execute(this.db)
 
     let fired = 0
+    // AOI-18: what this version of the rule may hand on, read once per scan.
+    let scope: RuleMirrorScope | undefined
     for (const rec of candidates.rows) {
       const data: Record<string, unknown> =
         typeof rec.data === 'string' ? (JSON.parse(rec.data) as Record<string, unknown>) : (rec.data ?? {})
       const occurrence = computeDateReminderOccurrence(data[dateFieldId], config, { floating })
       if (!occurrence) continue
       if (!isDateReminderDue(occurrence, nowMs, scanWindowMs, ruleFloorMs)) continue
+
+      // AOI-18: read on the first due record and before its claim. A failed read ends the scan with nothing used up, and
+      // the next tick scans again.
+      if (!scope && readAttendanceSessionOrgEnforceFlagV1()) scope = await resolveRuleMirrorScope(this.queryFn, rule)
+      const readyScope: ReadyScopeArguments = scope ? [undefined, undefined, undefined, scope] : []
 
       // Claim-then-fire: insert the dedup row; fire ONLY if WE won the insert (at-most-once).
       const claim = await sql<{ record_id: string }>`
@@ -3231,7 +3302,7 @@ export class AutomationService {
         sheetId: rule.sheetId,
         occurrenceTs: occurrence,
         _triggeredBy: 'date_reminder',
-      })
+      }, ...readyScope)
       fired += 1
     }
     if (fired > 0) {
@@ -4631,7 +4702,27 @@ export class AutomationService {
   }
 
   /**
+   * AOI-18 — what a run about a record is handed: the event with the values the organization recorded on the rule may
+   * read, or the reason it stops before its first action (its trigger or a condition names a field it may not read; the
+   * check itself failed). Never throws: the callers above have used the event up by now, so a failed check is a failed run
+   * that can be retried, and never a run on values nobody checked.
+   */
+  private async scopeRun(rule: ExecutorRule, triggerEvent: unknown, readyScope?: RuleMirrorScope): Promise<ScopedRun> {
+    try {
+      const scope = readyScope ?? await resolveRuleMirrorScope(this.queryFn, rule)
+      if (ruleNamesWithheldField(rule, scope.withheld)) return { contextEvent: {}, stop: 'skipped' }
+      return { contextEvent: scopeRuleEvent(triggerEvent, scope.allowed) }
+    } catch {
+      return { contextEvent: {}, stop: 'failed' }
+    }
+  }
+
+  /**
    * Execute a rule via the V1 executor and log the result.
+   *
+   * AOI-18: under ATTENDANCE_SESSION_ORG_ENFORCE_V1 a live run about a record is handed what `scopeRun` gives it. The one
+   * point every new run passes; `readyScope` is the scope of a caller that has read it already. The stored run and the
+   * job lifecycle (what a wait stores) keep the event as it came.
    */
   async executeRule(
     rule: ExecutorRule,
@@ -4639,7 +4730,11 @@ export class AutomationService {
     retryMeta?: { rerunOfExecutionId: string; initiatedBy: string; rootExecutionId?: string },
     dispatchMode: AutomationDispatchMode = 'live',
     executionIdentity?: { rootExecutionId?: string; ledgerKind?: ExecutionLedgerKind },
+    readyScope?: RuleMirrorScope,
   ): Promise<AutomationExecution> {
+    const scoped = dispatchMode === 'live' && readAttendanceSessionOrgEnforceFlagV1() && isRecordEvent(triggerEvent)
+      ? await this.scopeRun(rule, triggerEvent, readyScope)
+      : undefined
     const persistJobs = rule.executionMode === 'workflow_job_v1'
     const rootExecutionId = executionIdentity?.rootExecutionId ?? retryMeta?.rootExecutionId
     // A6-1: ONLY opted-in rules ('workflow_job_v1') get a per-action job lifecycle. Legacy rules
@@ -4665,6 +4760,7 @@ export class AutomationService {
       rootExecutionId,
       dispatchMode,
       executionIdentity?.ledgerKind ?? 'execution',
+      ...(scoped ? [scoped] : []),
     )
     if (retryMeta) {
       // A5: stamp retry provenance onto the NEW execution before persistence.
@@ -4929,6 +5025,16 @@ export class AutomationService {
     if (branchSteps && unattendedRefusal) {
       return { status: 409, code: 'CALL_CONNECTION_RULE_NOT_RUNNABLE', message: unattendedRefusal.message }
     }
+    // AOI-18: what the rule, as it is saved now, may hand on of the stored event. After the gates above and before the
+    // one-shot marker: neither a refusal nor a failed read (it throws, and the route answers) uses anything up.
+    let readyScope: [dispatchMode?: undefined, executionIdentity?: undefined, readyScope?: RuleMirrorScope] = []
+    if (readAttendanceSessionOrgEnforceFlagV1() && isRecordEvent(original.triggerEvent)) {
+      const scope = await resolveRuleMirrorScope(this.queryFn, execRule)
+      if (ruleNamesWithheldField(execRule, scope.withheld)) {
+        return { status: 409, code: 'CONDITION_FIELD_UNAVAILABLE', message: CONDITION_FIELD_UNAVAILABLE_MESSAGE }
+      }
+      readyScope = [undefined, undefined, scope]
+    }
     const firstRetryAttempt = await claimFirstAutomationRetryAttempt(this.queryFn, rootExecutionId)
     const isGenuinelyFirstRetry = firstRetryAttempt && original.rerunOfExecutionId == null
     const retryLedgerFamilies = retryLedgerFamiliesForActions(execRule.actions)
@@ -4947,7 +5053,7 @@ export class AutomationService {
       rerunOfExecutionId: original.id,
       initiatedBy,
       rootExecutionId,
-    })
+    }, ...readyScope)
     return { execution }
   }
 
@@ -5093,6 +5199,16 @@ export class AutomationService {
     if (!execution) {
       return { status: 409, code: 'EXECUTION_GONE', message: 'Suspended execution record is missing; cannot resume' }
     }
+    // AOI-18: what the rule, as it is saved now, may hand on of the record and the stored event. Before the claim, like
+    // every other gate here: a refusal and a failed read leave the token pending. The whole rule is judged, not only the
+    // steps that are left.
+    let scope: RuleMirrorScope | undefined
+    if (readAttendanceSessionOrgEnforceFlagV1() && suspension.recordId) {
+      scope = await resolveRuleMirrorScope(this.queryFn, execRule)
+      if (ruleNamesWithheldField(execRule, scope.withheld)) {
+        return { status: 409, code: 'CONDITION_FIELD_UNAVAILABLE', message: CONDITION_FIELD_UNAVAILABLE_MESSAGE }
+      }
+    }
     // Single-use claim (D8) — the LAST gate; a concurrent resume loses here. After the claim the tail
     // runs and ANY failure settles the execution to a terminal `failed` (continueExecution catches it),
     // never a 500 with the token consumed and the tail unrun.
@@ -5108,10 +5224,10 @@ export class AutomationService {
       ruleId: execRule.id,
       sheetId: execRule.sheetId,
       recordId: suspension.recordId ?? '',
-      recordData,
+      recordData: scope ? scopeRecordData(recordData, scope.allowed) : recordData,
       ruleCreatedBy: execRule.createdBy,
       actorId: ((triggerEvent as Record<string, unknown>)?.actorId as string) ?? null,
-      triggerEvent,
+      triggerEvent: scope ? scopeRuleEvent(triggerEvent, scope.allowed) : triggerEvent,
     }
     const lineageIds = (await this.collectExecutionLineage(execution)).map((item) => item.id)
     const rootExecutionId = suspension.rootExecutionId ?? lineageIds.at(-1) ?? execution.id
@@ -5273,11 +5389,29 @@ export class AutomationService {
       }
       recordData = (row.data as Record<string, unknown>) ?? {}
     }
+    // AOI-18: what the rule, as it is saved now, may hand on. Read before the write-back: a failed read, which throws as the
+    // record read above does, has written and sent nothing. The completion is claimed by then: with durable delivery it is
+    // leased and continues when it is delivered again after the lease; without it the run stays running, as after a failed
+    // read of the record.
+    const scope = readAttendanceSessionOrgEnforceFlagV1() && bridge.recordId
+      ? await resolveRuleMirrorScope(this.queryFn, execRule)
+      : undefined
 
     // W7-1: declared approval-result backwrite to the SOURCE record (fixed mapping, values from the
     // event, through the lock guard). Best-effort — a locked/missing record logs + skips rather than
     // crashing the resume, so the automation's remaining actions still run.
     const backwritten = await this.tryWriteApprovalResultBack(bridge, startApprovalConfig, event, result)
+    // AOI-18: the approval's result is on the record; the steps after it do not run while the rule's trigger or a condition
+    // names a field it may not read. Otherwise they get the allowed fields, and below the result just written.
+    if (scope && ruleNamesWithheldField(execRule, scope.withheld)) {
+      await this.failApprovalBridgeExecution(execution, bridge, CONDITION_FIELD_UNAVAILABLE_AFTER_APPROVAL_MESSAGE, {
+        ...result,
+        status: 'failed',
+        error: CONDITION_FIELD_UNAVAILABLE_AFTER_APPROVAL_MESSAGE,
+      })
+      return
+    }
+    if (scope) recordData = scopeRecordData(recordData, scope.allowed)
     // W7-1a: merge the backwrite into the resume snapshot so the TAIL actions (send_webhook /
     // update_record / ...) see the just-written result, not the pre-approval record.
     if (backwritten) recordData = { ...recordData, ...backwritten }
@@ -5291,7 +5425,7 @@ export class AutomationService {
       recordData,
       ruleCreatedBy: execRule.createdBy,
       actorId: event.actor?.id ?? event.requester.id ?? null,
-      triggerEvent,
+      triggerEvent: scope ? scopeRuleEvent(triggerEvent, scope.allowed) : triggerEvent,
       // #4196: the bridge carries the lineage root; carry it onto the resumed context so Class-A actions
       // in the approval-resumed tail claim on the same root.
       rootExecutionId: bridge.rootExecutionId,

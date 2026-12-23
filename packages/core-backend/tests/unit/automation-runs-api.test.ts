@@ -21,12 +21,22 @@ import { usePinnedServer } from '../utils/pinned-server'
 
 // AOI-13 — the runs API's mirror fence reads the plugin registry on the main pool, only with the attendance
 // session-organization switch exactly on. The enforcement cases at the end answer that read here; every other case
-// runs with the switch off and never reaches the pool.
-const fenceState = vi.hoisted(() => ({ registryRows: [] as Array<Record<string, string>>, registryReads: [] as unknown[][] }))
+// runs with the switch off and never reaches the pool. AOI-18: a view of a run that may be shown also reads the sheet's
+// fields and its deleted fields (there are none here).
+const fenceState = vi.hoisted(() => ({
+  registryRows: [] as Array<Record<string, string>>,
+  registryReads: [] as unknown[][],
+  fieldIds: {} as Record<string, string[]>,
+}))
 vi.mock('../../src/integration/db/connection-pool', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/integration/db/connection-pool')>()
   const realPool = actual.poolManager.get()
   const query = async (sql: string, params: unknown[] = []) => {
+    if (sql.startsWith('SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1')) {
+      const fields = (fenceState.fieldIds[String(params[0])] ?? []).map((id, order) => ({ id, name: id, type: 'string', property: {}, order }))
+      return { rows: fields, rowCount: fields.length }
+    }
+    if (sql.startsWith("SELECT DISTINCT entity_id, before->>'type' AS type FROM meta_config_revisions")) return { rows: [], rowCount: 0 }
     if (sql !== ATTENDANCE_MIRROR_REGISTRY_SQL) throw new Error(`unexpected pool statement: ${sql}`)
     fenceState.registryReads.push(params)
     const asked = new Set(params[0] as string[])
@@ -572,6 +582,7 @@ describe('AOI-13 — the attendance mirror fence on the runs API (switch on)', (
     vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
     fenceState.registryRows = [{ sheet_id: MIRROR, project_id: PROJECT, object_id: OBJECT }]
     fenceState.registryReads = []
+    fenceState.fieldIds = { [MIRROR]: ['fld_name'], 'sheet-a': ['fld_title'] }
   })
   afterEach(() => {
     vi.unstubAllEnvs()

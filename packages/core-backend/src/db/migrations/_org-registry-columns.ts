@@ -120,5 +120,7 @@ export const MO_A2A_ORGANIZATION_ID_TABLES: readonly string[] = Object.freeze(
  * when the backfill runs.
  */
 export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, string>> = Object.freeze({
+  // The verified organization of a session, so one that exists (AOI-18).
+  'automation_rules.mirror_saved_org_id': 'zzzz20261224090000_automation_rules_mirror_saved_org.ts',
   'integration_stock_prep_rule_plan.tenant_id': 'zzzz20261224100000_stock_prep_rule_plans.ts',
 })

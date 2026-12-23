@@ -8,13 +8,16 @@ import { z } from 'zod'
 import { db } from '../db/db'
 import { Logger } from '../core/logger'
 import { query } from '../db/pg'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { authService } from '../auth/AuthService'
 import { apiTokenBearer, StrictCredentialChainError } from '../auth/strict-credential-chain'
 import { classifyVerifiedSessionPayload } from '../auth/strict-dingtalk-entry'
 import { authenticate } from '../middleware/auth'
 import { ApiTokenService } from '../multitable/api-token-service'
 import { ALL_API_TOKEN_SCOPES } from '../multitable/api-tokens'
+import { withholdGroupMessage } from '../multitable/automation-mirror-values'
 import { DingTalkGroupDestinationService } from '../multitable/dingtalk-group-destination-service'
+import type { DingTalkGroupDelivery } from '../multitable/dingtalk-group-destinations'
 import { toDingTalkGroupDestinationResponse } from '../multitable/dingtalk-group-destination-response'
 import { resolveSheetCapabilitiesForUser } from '../multitable/sheet-capabilities'
 import { loadSheetLiveness, type SheetLiveness } from '../multitable/sheet-liveness'
@@ -293,6 +296,42 @@ function toDeliveryListItem(delivery: WebhookDelivery) {
     deliveredAt: delivery.deliveredAt,
     nextRetryAt: delivery.nextRetryAt,
   }
+}
+
+/**
+ * AOI-18 — the messages sent to one group, as this session may read them. A group is used by the rules of its own sheet
+ * (`groupSheetId`), or when it is a person's or an organization's, by rules of any sheet: a message about a record is then
+ * judged by the sheet of the rule that sent it, each sheet once, for the session's organization (the verified claim only).
+ * It keeps its texts only for an organization that reads that sheet's texts (`resolveAttendanceMirrorCallerView`); one
+ * whose rule is gone keeps none. A message without a record stays. The caller has read the switch as on.
+ */
+async function groupMessagesForCaller(
+  req: Request,
+  groupSheetId: string | undefined,
+  messages: DingTalkGroupDelivery[],
+): Promise<DingTalkGroupDelivery[]> {
+  const ofRecords = messages.filter((message) => message.recordId)
+  if (ofRecords.length === 0) return messages
+  const sheetByRule = new Map<string, string>()
+  const ruleIds = groupSheetId ? [] : [...new Set(ofRecords.flatMap((message) => message.automationRuleId ?? []))]
+  if (ruleIds.length > 0) {
+    const rules = await query<{ id: string; sheet_id: string }>('SELECT id, sheet_id FROM automation_rules WHERE id = ANY($1::text[])', [ruleIds])
+    for (const rule of rules.rows) sheetByRule.set(rule.id, rule.sheet_id)
+  }
+  // Loaded on first use, as in webhook-delivery-authority.ts: the source walk lives in the multitable route module.
+  const { resolveAttendanceMirrorCallerView } = await import('./univer-meta')
+  const sessionOrgId = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined
+  const textsBySheet = new Map<string, boolean>()
+  const shown: DingTalkGroupDelivery[] = []
+  for (const message of messages) {
+    const sheetId = groupSheetId ?? sheetByRule.get(message.automationRuleId ?? '')
+    if (message.recordId && sheetId && !textsBySheet.has(sheetId)) {
+      textsBySheet.set(sheetId, (await resolveAttendanceMirrorCallerView(query, sheetId, sessionOrgId, req)).texts)
+    }
+    const readable = !message.recordId || (sheetId !== undefined && textsBySheet.get(sheetId) === true)
+    shown.push(readable ? message : withholdGroupMessage(message))
+  }
+  return shown
 }
 
 function getUserId(req: Request): string {
@@ -739,7 +778,15 @@ export function apiTokensRouter(): Router {
       return
     }
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200)
-    const deliveries = await dingTalkGroupDestinationService.listDeliveries(req.params.id, limit)
+    let deliveries = await dingTalkGroupDestinationService.listDeliveries(req.params.id, limit)
+    if (readAttendanceSessionOrgEnforceFlagV1()) {
+      try {
+        deliveries = await groupMessagesForCaller(req, destination.sheetId, deliveries)
+      } catch {
+        res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to list DingTalk group deliveries' } })
+        return
+      }
+    }
     res.json({ ok: true, data: { deliveries } })
   })
 

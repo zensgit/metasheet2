@@ -16,6 +16,8 @@ import {
   type ExecutionLedgerKind,
 } from './automation-execution-ledger'
 import { deriveActionKey } from './automation-action-idempotency'
+import { CONDITION_FIELD_UNAVAILABLE_REASON, FIELD_SCOPE_UNAVAILABLE_MESSAGE, type ScopedRun } from './automation-mirror-values'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 // R-69 1b-ii — run_integration_job: fenced heartbeat job lease, port registry, live authority, config vocabulary.
 import {
   DEFAULT_JOB_LEASE_TTL_MS,
@@ -2126,6 +2128,10 @@ export class AutomationExecutor {
   /**
    * Execute a rule against a trigger event.
    * Returns an execution record with step results.
+   *
+   * AOI-18: `scoped` is what the run is handed under ATTENDANCE_SESSION_ORG_ENFORCE_V1 (see automation-mirror-values.ts):
+   * the event its conditions, templates and actions read, or the reason it stops before its first action. The execution
+   * stores `triggerEvent` as it came.
    */
   async execute(
     rule: AutomationRule,
@@ -2134,6 +2140,7 @@ export class AutomationExecutor {
     rootExecutionId?: string,
     dispatchMode: AutomationDispatchMode = 'live',
     ledgerKind: ExecutionLedgerKind = 'execution',
+    scoped?: ScopedRun,
   ): Promise<AutomationExecution> {
     const executionId = `axe_${randomUUID()}`
     // A6-1: opt-in rules get a per-action job lifecycle bound to this executionId. The factory
@@ -2162,8 +2169,24 @@ export class AutomationExecutor {
     // job row/action side effect. If this write fails, no action has run yet.
     if (jobLifecycle?.onExecutionStarted) await jobLifecycle.onExecutionStarted(execution)
 
+    if (scoped?.stop) {
+      const failed = scoped.stop === 'failed'
+      execution.status = scoped.stop
+      execution.steps = rule.actions.map((action, index): AutomationStepResult => {
+        if (!failed) return { actionType: action.type, status: 'skipped', durationMs: 0, output: { reason: CONDITION_FIELD_UNAVAILABLE_REASON } }
+        return index === 0
+          ? { actionType: action.type, status: 'failed', error: FIELD_SCOPE_UNAVAILABLE_MESSAGE, durationMs: 0 }
+          : { actionType: action.type, status: 'skipped', durationMs: 0 }
+      })
+      if (failed) execution.error = FIELD_SCOPE_UNAVAILABLE_MESSAGE
+      execution.duration = Date.now() - startTime
+      execution.finishedAt = new Date().toISOString()
+      return execution
+    }
+
     // Build execution context from trigger event
-    const payload = triggerEvent as Record<string, unknown>
+    const contextEvent = scoped ? scoped.contextEvent : triggerEvent
+    const payload = contextEvent as Record<string, unknown>
     const context: ExecutionContext = {
       executionId,
       ruleId: rule.id,
@@ -2172,7 +2195,7 @@ export class AutomationExecutor {
       recordData: (payload?.data as Record<string, unknown>) ?? (payload?.changes as Record<string, unknown>) ?? {},
       ruleCreatedBy: rule.createdBy,
       actorId: (payload?.actorId as string) ?? null,
-      triggerEvent,
+      triggerEvent: contextEvent,
       // #4196: the lineage root. A retry threads the original execution's root in; a first run has no
       // parent, so it defaults to its own id. Class-A claims key on this (retry of the same action → dup).
       rootExecutionId: rootExecutionId ?? executionId,
@@ -3203,7 +3226,11 @@ export class AutomationExecutor {
     if (action.type === 'send_dingtalk_group_message' && result.status === 'failed') {
       let failureAlert: Record<string, unknown>
       try {
-        failureAlert = await this.notifyRuleCreatorOfDingTalkGroupFailure(result, context)
+        failureAlert = await this.notifyRuleCreatorOfDingTalkGroupFailure(
+          result,
+          context,
+          ...(readAttendanceSessionOrgEnforceFlagV1() ? [action.config] : []),
+        )
       } catch (error) {
         failureAlert = {
           status: 'failed',
@@ -3263,18 +3290,31 @@ export class AutomationExecutor {
     return { actionType, status: 'failed', error: HUMAN_WRITE_LOCK_AUTOMATION_REFUSAL }
   }
 
+  /**
+   * AOI-18: the notice goes to the person who created the rule, whichever organization saved it last. When fields of the
+   * record name the group, the step's error can repeat what they hold, so under ATTENDANCE_SESSION_ORG_ENFORCE_V1 the
+   * caller hands over the action's config and the notice names those fields instead; the error stays on the run, whose
+   * views are judged for their caller.
+   */
   private async notifyRuleCreatorOfDingTalkGroupFailure(
     failedStep: AutomationStepResult,
     context: ExecutionContext,
+    groupConfig?: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const ruleCreatorId = typeof context.ruleCreatedBy === 'string' ? context.ruleCreatedBy.trim() : ''
+    const groupFieldPaths = groupConfig
+      ? normalizeRecipientFieldPaths(groupConfig.destinationIdFieldPath, groupConfig.destinationIdFieldPaths)
+      : []
+    const error = groupFieldPaths.length > 0
+      ? `The group of this message is named by the record (${groupFieldPaths.map((path) => `record.${path}`).join(', ')}). The run of the rule holds the error.`
+      : failedStep.error ?? 'Unknown DingTalk group delivery failure'
     const subject = 'MetaSheet DingTalk group delivery failed'
     const content = [
       'A DingTalk group automation message failed.',
       `Rule: ${context.ruleId}`,
       `Sheet: ${context.sheetId}`,
       context.recordId ? `Record: ${context.recordId}` : '',
-      `Error: ${redactDingTalkFailureAlertText(failedStep.error ?? 'Unknown DingTalk group delivery failure')}`,
+      `Error: ${redactDingTalkFailureAlertText(error)}`,
     ].filter(Boolean).join('\n')
 
     if (!ruleCreatorId) {
