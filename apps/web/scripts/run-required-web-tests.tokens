@@ -181,6 +181,7 @@ attendanceApprovalWorkspace
 attendanceAudienceChipField.spec.ts
 attendanceBusinessTripRequestCard
 attendanceCapabilityUnavailable
+attendanceCompanyZoneDisplay.spec.ts
 attendanceCurrentTimeContext
 attendanceDayTimeContext
 attendanceDefaultRulePreflight.spec.ts
@@ -769,6 +770,7 @@ useAttendanceAdminImportWorkflow.spec.ts
 useAttendanceAdminProvisioning
 useAttendanceAdminRailNavigation
 useAttendanceAdminUsers
+useAttendanceCompanyTimezone.spec.ts
 useAttendanceRequestTimezone
 useAutoSumTotal
 useDingTalkPersonRecipientStatus
