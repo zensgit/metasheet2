@@ -170,7 +170,7 @@ describe('Manual supplementary row grid filter', () => {
     expect(toggle(root)).toBeNull()
   })
 
-  it('combines search and the viewer filter without persisting draft view filters', async () => {
+  it('combines search and the viewer filter; a draft view filter stays staged and is not persisted', async () => {
     const server = makeServer()
     const { grid } = await mountGrid(server)
     grid.setSearchQuery('Assembly')
@@ -181,7 +181,12 @@ describe('Manual supplementary row grid filter', () => {
     expect(url.searchParams.get('manualRowsOnly')).toBe('true')
     expect(url.searchParams.get('search')).toBe('Assembly')
     expect(url.searchParams.get('viewerFilter')).toBe(grid.viewerFilterParam.value)
-    expect(grid.filterRules.value).toEqual([])
+    const draft = [{ fieldId: TITLE.id, operator: 'contains', value: 'draft' }]
+    expect(grid.filterRules.value).toEqual(draft)
+    expect(grid.sortFilterDirty.value).toBe(true)
+    await grid.setManualRowsOnly(false)
+    expect(grid.filterRules.value).toEqual(draft)
+    expect(grid.sortFilterDirty.value).toBe(true)
     expect(server.requests.every(({ method }) => method === 'GET')).toBe(true)
   })
 

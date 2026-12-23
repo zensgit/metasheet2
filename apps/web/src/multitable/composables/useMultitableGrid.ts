@@ -2690,7 +2690,6 @@ export function useMultitableGrid(opts: {
   function setManualRowsOnly(enabled: boolean): Promise<void> {
     if (enabled === manualRowsOnly.value || !opts.sheetId.value) return Promise.resolve()
     resetManualRowsScope(enabled)
-    if (sortFilterDirty.value) discardUnappliedSortFilterEdits()
     return loadViewData(0)
   }
 
