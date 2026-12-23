@@ -1007,6 +1007,7 @@
     />
     <RecoveryArchiveModal
       v-if="showRecoveryArchive || workbench.activeSheetId.value"
+      :key="demandDateSessionEpoch"
       :visible="showRecoveryArchive"
       :sheet-id="workbench.activeSheetId.value"
       :sheet-name="activeSheetExportName"
@@ -1024,8 +1025,7 @@
       :resume-job="recoveryArchiveResumeJobWire"
       :cancel-job="recoveryArchiveCancelJobWire"
       @close="showRecoveryArchive = false"
-      @executed="onRecoveryArchiveExecuted"
-      @refresh="onRecoveryArchiveChanged"
+      v-on="recoveryRefreshEvents"
     />
   </div>
 </template>
@@ -1560,12 +1560,45 @@ const recoveryArchiveCancelJobWire = (
   sheetId: string,
   jobId: string,
 ): Promise<RecoveryArchiveJobSnapshot> => workbench.client.cancelRecoveryArchiveJob(sheetId, jobId)
-async function onRecoveryArchiveExecuted(): Promise<void> {
-  await grid.reloadCurrentPage()
-  showSuccess(isZh.value ? '归档恢复已完成。' : 'Archive recovery completed.')
-}
-async function onRecoveryArchiveChanged(): Promise<void> {
-  await grid.reloadCurrentPage()
+
+// A page read installs its offset only when it finishes. One later read covers
+// all recovery changes that arrived while the user was navigating.
+const recoveryPageBusy = computed(() => grid.loading.value || grid.loadingMore?.value)
+let pendingRecoveryRefresh: (() => boolean) | null = null
+watch([workbench.activeSheetId, workbench.activeViewId, rowsOwnerGeneration, demandDateSessionEpoch], () => {
+  pendingRecoveryRefresh = null
+}, { flush: 'sync' })
+watch(recoveryPageBusy, (busy) => {
+  if (busy || !pendingRecoveryRefresh) return
+  const isCurrent = pendingRecoveryRefresh
+  pendingRecoveryRefresh = null
+  if (isCurrent() && !grid.sortFilterDirty.value) void grid.reloadCurrentPage()
+}, { flush: 'sync' })
+// Bind the events to the rendered modal. Its previous props can still emit
+// between navigation (or an account switch) and the next Vue render.
+const recoveryRefreshEvents = computed(() => {
+  const sheetId = workbench.activeSheetId.value
+  const session = captureBaseSession()
+  const epoch = demandDateSessionEpoch.value
+  const isCurrent = () => !!sheetId && sheetId === workbench.activeSheetId.value
+    && epoch === demandDateSessionEpoch.value && session()
+  return {
+    executed: () => refreshAfterRecovery(true, isCurrent),
+    refresh: () => refreshAfterRecovery(false, isCurrent),
+  }
+})
+function refreshAfterRecovery(completed: boolean, isCurrent: () => boolean) {
+  if (!isCurrent()) return
+  // reloadCurrentPage would also PATCH the toolbar's staged sort/filter rules.
+  const staged = grid.sortFilterDirty.value
+  if (completed) {
+    const message = isZh.value ? '归档恢复已完成。' : 'Archive recovery completed.'
+    showSuccess(message + (staged ? fmtRowsPastedNotShown(isZh.value) : ''))
+  }
+  pendingRecoveryRefresh = null
+  if (staged) return
+  if (recoveryPageBusy.value) pendingRecoveryRefresh = isCurrent
+  else void grid.reloadCurrentPage()
 }
 
 // Slice 3: per-view personal-toggle click + "reset to shared". Reset deletes the actor's own personal-config
@@ -2050,6 +2083,7 @@ watch(saveTemplateIncludeBatch, () => {
   probeSaveTemplateBatch(workbench.activeSheetId.value)
 })
 watch(demandDateSessionEpoch, () => {
+  showRecoveryArchive.value = false
   pendingBatchSetupSheetId.value = null
   batchSetupSawSheet.value = false
   batchSetupNotice.value = ''
