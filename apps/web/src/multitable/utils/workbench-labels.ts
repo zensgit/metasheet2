@@ -627,7 +627,7 @@ export function pasteRowsConfirm(n: number, manual: boolean, isZh: boolean): str
       ? `将在本表新增 ${n} 行，带入可以复制的内容（进度与回复、PLM 身份列不复制），父组件能带上的一并带上。确定吗？`
       : `Add ${rows} to this sheet with the values that can be copied (not progress, replies or PLM identity), and the parent component where it can be kept?`
   }
-  return isZh ? `将在本表新增 ${n} 行，内容与复制的行相同。确定吗？` : `Add ${rows} to this sheet from the copied rows?`
+  return isZh ? `将根据复制的行在本表新增 ${n} 行，带入可以复制的内容。确定吗？` : `Add ${rows} to this sheet from the copied rows?`
 }
 export function pasteRowsLimit(limit: number, isZh: boolean): string {
   return isZh ? `一次最多新增 ${limit} 行，请减少勾选后重试。` : `Add at most ${limit} rows at a time. Tick fewer rows and try again.`

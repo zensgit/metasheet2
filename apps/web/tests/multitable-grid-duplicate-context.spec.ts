@@ -684,30 +684,34 @@ describe('row clipboard', () => {
     await vi.waitFor(() => expect(writeText.mock.calls).toEqual([['—']]))
   })
 
-  it('an empty copied row of one column is not pasted over cells', async () => {
-    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
-    stubClipboard()
-    const on = { onPasteRows: vi.fn(), commitRange: vi.fn(async () => undefined) }
-    const rows: MetaRecord[] = [{ id: 'r1', version: 1, data: { who: [] } }, { id: 'r2', version: 1, data: { who: ['p1'] } }]
-    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, visibleFields: [{ id: 'who', name: 'Who', type: 'person' }], rows, ...on })
+  it.each([
+    ['', true, '""'], ['', false, '""'], ['Alpha', true, 'Alpha'], ['Alpha', false, 'Alpha'],
+  ] as const)('a copied row of one column (%j) is not pasted over cells (range mode: %s)', async (value, enabled, text) => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', String(enabled))
+    const writeText = stubClipboard()
+    const on = { onPasteRows: vi.fn(), onPatchCell: vi.fn(), commitRange: vi.fn(async () => undefined) }
+    const rows: MetaRecord[] = [{ id: 'r1', version: 1, data: { title: value } }, { id: 'r2', version: 1, data: { title: 'Beta' } }]
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, visibleFields: [TITLE_FIELD], rows, ...on })
     await openRowMenu(rowHeader(dataRows(root)[0]))
     await choose('Copy row')
     await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
     cellOf(dataRows(root)[1]).click()
     await nextTick()
-    pasteText(root, '""')
+    expect(writeText.mock.calls).toEqual([[text]])
+    pasteText(root, text)
     await new Promise(resolve => setTimeout(resolve))
     expect(on.commitRange).not.toHaveBeenCalled()
+    expect(on.onPatchCell).not.toHaveBeenCalled()
     expect(on.onPasteRows.mock.calls).toEqual([['keyboard']])
   })
 
   const AT: MetaField = { id: 'at', name: 'At', type: 'dateTime' }
   const TIMED: MetaRecord[] = [
-    { id: 'r1', version: 1, data: { title: 'Alpha', at: '2026-12-24T01:00:30.500Z' } },
+    { id: 'r1', version: 1, data: { title: 'Alpha', at: '2026-12-24T01:00:00.000Z' } },
     { id: 'r2', version: 4, data: { title: 'Beta', at: null } },
   ]
-  // The spreadsheet text is a wall clock without seconds or a zone. Cells still get the exact time.
-  it.each([true, false])('an explicit Paste of copied rows into cells keeps the exact time (range mode: %s)', async (enabled) => {
+  // The copied text is what the grid shows: a wall clock in the zone of the field, to the minute.
+  it.each([true, false])('an explicit Paste of copied rows into cells reads the date-time back (range mode: %s)', async (enabled) => {
     vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', String(enabled))
     const writeText = stubClipboard()
     Object.assign(navigator.clipboard, { readText: async () => (writeText.mock.calls as unknown as string[][])[0][0] })
@@ -725,10 +729,10 @@ describe('row clipboard', () => {
       await vi.waitFor(() => expect(on.commitRange).toHaveBeenCalledTimes(1))
       const changes = (on.commitRange.mock.calls as unknown as { fieldId: string; value: unknown }[][][])[0][0]
       expect(changes.map(change => change.fieldId)).toEqual(['title', 'at'])
-      expect(new Date(changes[1].value as string | number).toISOString()).toBe('2026-12-24T01:00:30.500Z')
+      expect(new Date(changes[1].value as string | number).toISOString()).toBe('2026-12-24T01:00:00.000Z')
     } else {
       await vi.waitFor(() => expect(on.onPatchCell).toHaveBeenCalledTimes(1))
-      expect(new Date(on.onPatchCell.mock.calls[0][2] as string | number).toISOString()).toBe('2026-12-24T01:00:30.500Z')
+      expect(new Date(on.onPatchCell.mock.calls[0][2] as string | number).toISOString()).toBe('2026-12-24T01:00:00.000Z')
     }
     expect(on.onPasteRows).not.toHaveBeenCalled()
   })

@@ -556,7 +556,7 @@ import { reactive } from 'vue'
 const gridClipboard = reactive({ sequence: 0, pending: false, uncertain: false })
 // What the last successful row copy put on the system clipboard, kept over a remount so that text is never pasted into
 // a cell. `waiting`: the rows the workbench holds are the rows of this text. Compared only, never shown.
-const rowsOnClipboard: { text: string | null; cells: string; waiting: boolean } = { text: null, cells: '', waiting: false }
+const rowsOnClipboard: { text: string | null; waiting: boolean } = { text: null, waiting: false }
 </script>
 
 <script setup lang="ts">
@@ -1882,7 +1882,6 @@ const range = useGridRangeSelection({
     const value = cellDisplayValue(row, field.id)
     return isEmptyCellValue(value) ? '' : value
   },
-  cellText: text => cellTextOfCopiedRows(text),
   copyMatrix: async matrix => {
     const turn = rowCopyTurn
     const copied = await copyGridText(matrix)
@@ -2280,19 +2279,10 @@ function clipboardRowText(row: MetaRecord, field: MetaField): unknown {
     ? clipboardDisplayText(row, field, value) : clipboardCellValue(row, field)
 }
 
-function isLastRowCopy(text: string): boolean {
+/** Text of the last row copy. It only says what the clipboard holds: the rows to add are kept by id. */
+function isCopiedRowsText(text: string): boolean {
   const plain = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\n$/, '')
   return rowsOnClipboard.text !== null && plain(text) === plain(rowsOnClipboard.text)
-}
-
-/** Text of the last row copy. One plain value (no tab or line break) stays a cell paste, but one empty value would only clear cells. */
-function isCopiedRowsText(text: string): boolean {
-  return isLastRowCopy(text) && /[\t\n]|^""$/.test(rowsOnClipboard.text!)
-}
-
-/** Copied rows put into cells with an explicit 「粘贴」 keep their exact values: the text above has no seconds or time zone. */
-function cellTextOfCopiedRows(text: string): string {
-  return isLastRowCopy(text) ? rowsOnClipboard.cells : text
 }
 
 /** The rows go to the row clipboard by id and, as the visible columns' text, to the system clipboard. */
@@ -2300,7 +2290,6 @@ async function copyContextRows(recordIds: string[]) {
   const rows = recordIds.flatMap(id => filteredRows.value.find(row => row.id === id) ?? [])
   if (!rows.length) return
   const matrix = rows.map(row => props.visibleFields.map(field => clipboardRowText(row, field)))
-  const cells = rows.map(row => props.visibleFields.map(field => clipboardCellValue(row, field)))
   const [earlierCell, earlierRange] = [cellPasteIntent.value?.target, range.pasteTurn()]
   emit('copy-rows', rows.map(row => row.id))
   const sequence = ++clipboardSequence
@@ -2311,9 +2300,7 @@ async function copyContextRows(recordIds: string[]) {
   const copied = props.visibleFields.length > 0 && await copyGridText(matrix, Infinity)
   // After a failed copy the system clipboard may still hold the rows of an earlier one: keep recognizing that text.
   if (copied) {
-    Object.assign(rowsOnClipboard, {
-      text: serializeClipboardMatrix(matrix, Infinity), cells: serializeClipboardMatrix(cells, Infinity), waiting: turn === rowCopyTurn,
-    })
+    Object.assign(rowsOnClipboard, { text: serializeClipboardMatrix(matrix, Infinity), waiting: turn === rowCopyTurn })
     // A cell chosen with 「粘贴」 before this copy was meant for the earlier clipboard, not for these rows.
     if (cellPasteIntent.value?.target === earlierCell) cellPasteIntent.value = null
     if (range.pasteTurn() === earlierRange) range.clearPendingPaste()
@@ -2349,7 +2336,7 @@ function applyContextPaste(target: CellPasteTarget, text: string) {
     rejectContextPaste()
   } else if (text === '') {
     contextClipboardStatus.value = 'grid.contextClipboardEmpty'
-  } else if (!pasteCellText(cell.row, cell.field, cellTextOfCopiedRows(text))) {
+  } else if (!pasteCellText(cell.row, cell.field, text)) {
     contextClipboardStatus.value = 'grid.contextPasteInvalid'
   }
 }
@@ -2636,7 +2623,7 @@ function copyFocusedCell() {
 // inside the value) is kept as typed, minus one trailing line break.
 function singleCellClipboardText(text: string): string {
   try {
-    return parseClipboardMatrix(text)[0]?.[0] ?? ''
+    return parseClipboardMatrix(text, Infinity)[0]?.[0] ?? ''
   } catch {
     return text.replace(/\r?\n$/, '')
   }
