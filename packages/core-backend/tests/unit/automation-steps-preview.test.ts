@@ -20,6 +20,7 @@ import type { ConnectionCallPort } from '../../src/core/connection-call-port'
 import { readPickedRow, type PickedRowDependencies } from '../../src/integration/automation-picked-row'
 import { runStepsPreview, type StepsPreviewDeps, type StepsPreviewLogEntry } from '../../src/integration/automation-steps-preview'
 import { loadTransformRecord } from '../../src/integration/transform-engine-loader'
+import { runningConnectionRunCount } from '../../src/multitable/automation-call-connection-run'
 import { activeStepOutputExecutionCount } from '../../src/multitable/automation-step-outputs'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
@@ -192,8 +193,44 @@ describe('checks between the steps', () => {
     const client = new AbortController()
     answer = () => { (who === 'client' ? client : shutdown).abort(); return new Promise(() => {}) }
     expect(await refusal(preview({ recordId: 'rec_1' }, { clientSignal: client.signal }))).toBe(who === 'client' ? 'STEPS_PREVIEW_CANCELLED' : 'STEPS_PREVIEW_INACTIVE')
-    expect(activeStepOutputExecutionCount()).toBe(0)
+    expect([activeStepOutputExecutionCount(), runningConnectionRunCount()]).toEqual([0, 0])
     expect(recorded).toHaveLength(1)
+  })
+
+  it.each(['client', 'shutdown'])('%s gone while a check, the row or the engine hangs: does not wait for it', async (who) => {
+    const never = () => new Promise<never>(() => {})
+    const gone = (client: AbortController) => { (who === 'client' ? client : shutdown).abort() }
+    const hangs: Array<(client: AbortController) => Partial<StepsPreviewDeps>> = [
+      (client) => ({ readRow: () => { gone(client); return never() } }),
+      (client) => ({ loadTransformRecord: () => { gone(client); return never() } }),
+      (client) => {
+        let count = 0
+        const { transaction } = deps()
+        return { transaction: (work) => { count += 1; if (count !== 2) return transaction(work); setTimeout(() => gone(client), 0); return never() } }
+      },
+    ]
+    for (const hang of hangs) {
+      shutdown = new AbortController()
+      const client = new AbortController()
+      const tracked: unknown[] = []
+      const work = preview({ recordId: 'rec_1' }, { clientSignal: client.signal, track: (task) => { tracked.push(task) }, ...hang(client) })
+      expect(await refusal(work)).toBe(who === 'client' ? 'STEPS_PREVIEW_CANCELLED' : 'STEPS_PREVIEW_INACTIVE')
+      expect(tracked, 'shutdown waits for it').toHaveLength(1)
+      expect([activeStepOutputExecutionCount(), runningConnectionRunCount()]).toEqual([0, 0])
+    }
+  })
+
+  it('a row this person may no longer see when the rows are ready withholds them all', async () => {
+    let asked = 0
+    const result = await preview({ recordId: 'rec_1' }, { readRow: async () => ((asked += 1) === 1 ? { item: 'A-1', note: 'SENTINEL-ROW' } : null) })
+    expect(result.reason).toBe('row_unavailable')
+    expect(JSON.stringify(result)).not.toContain('SENTINEL')
+    expect(reads).toHaveLength(1)
+  })
+
+  it('a stored transform whose row and source share a column name is refused, not silently mixed', async () => {
+    actions = [byRow({ rowInput: { columns: { item: 'fld_item', code: 'fld_code' } } }), shape([{ sourceField: 'code', targetField: 'c' }], { fromStep: 'found', withRow: true })]
+    expect(await preview({ recordId: 'rec_1' }, { readRow: async () => ({ item: 'A-1', code: 'B' }) })).toMatchObject({ reason: 'config_invalid' })
   })
 })
 

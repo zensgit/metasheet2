@@ -150,7 +150,12 @@ async function rowInputError(
   const { rows } = await query('SELECT id, type FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, fieldIds])
   const types = new Map((rows as Array<{ id: string; type: string }>).map(({ id, type }) => [id, type]))
   const wrong = Object.entries(columns).find(([, fieldId]) => !PICKED_ROW_FIELD_TYPES.has(types.get(fieldId) ?? ''))
-  return wrong ? `${requests[0].path}.rowInput.columns.${wrong[0]} must be a plain text, number, date or choice field of this sheet` : null
+  if (wrong) return `${requests[0].path}.rowInput.columns.${wrong[0]} must be a plain text, number, date or choice field of this sheet`
+  const ticked = requests.find(({ request: { inputs: { key } } }) => {
+    const column = key === undefined ? null : rowReferenceColumn(key)
+    return column !== null && types.get(columns[column]) === 'boolean'
+  })
+  return ticked ? `${ticked.path}.inputs.key cannot use a checkbox field: yes or no is not a key to look up` : null
 }
 
 export interface StampedCallConnectionShape {

@@ -1203,6 +1203,9 @@ export function createAutomationRoutes(
     const sheetId = typeof req.params.sheetId === 'string' ? req.params.sheetId.trim() : ''
     const ruleId = typeof req.params.ruleId === 'string' ? req.params.ruleId.trim() : ''
     if (!sheetId || !ruleId) return refuse('INPUT')
+    // Listening before the first wait: a page closed during it must not still cause a read.
+    const controller = new AbortController()
+    res.on('close', () => { if (!res.writableEnded) controller.abort() })
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
@@ -1211,6 +1214,7 @@ export function createAutomationRoutes(
     } catch {
       return refuse('UNAVAILABLE')
     }
+    if (controller.signal.aborted) return undefined
     const svc = resolve()
     if (!svc) return refuse('UNAVAILABLE')
     const actorId = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
@@ -1218,9 +1222,6 @@ export function createAutomationRoutes(
     const tenantId = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
     if (!actorId || !tenantId) return refuse('DENIED')
 
-    const controller = new AbortController()
-    const onClose = () => { if (!res.writableEnded) controller.abort() }
-    res.on('close', onClose)
     try {
       const result = await svc.previewSteps({ actorId, tenantId, sheetId, ruleId }, req.body, {
         clientSignal: controller.signal,
@@ -1230,8 +1231,6 @@ export function createAutomationRoutes(
     } catch (error) {
       if (res.writableEnded || res.destroyed) return undefined
       return refuse(error instanceof StepsPreviewError ? error.previewCode : 'UNAVAILABLE')
-    } finally {
-      res.off('close', onClose)
     }
   })
 

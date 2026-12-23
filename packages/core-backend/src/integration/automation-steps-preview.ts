@@ -111,17 +111,33 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
     if (deps.clientSignal?.aborted) fail('CANCELLED')
   }
   const signal = deps.clientSignal ? AbortSignal.any([deps.shutdownSignal, deps.clientSignal]) : deps.shutdownSignal
+  /** Awaits `start()`, but gives up as soon as either side is gone; shutdown still waits for what was started. */
+  const untilStopped = async <T>(start: () => Promise<T>): Promise<T> => {
+    throwIfStopped()
+    // Started a tick later, so that a stop while it starts is heard too.
+    const task = Promise.resolve().then(start)
+    let onAbort = () => {}
+    const stopped = new Promise<void>((resolve) => {
+      onAbort = () => { deps.track(task); resolve() }
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      const value = await Promise.race([task, stopped])
+      throwIfStopped()
+      return value as T
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
 
   const admit = async <T>(work: (trx: Queryable) => Promise<T>): Promise<T> => {
     throwIfStopped()
     if (!enabled()) fail('DISABLED')
     try {
-      const result = await deps.transaction(async (trx) => {
+      return await untilStopped(() => deps.transaction(async (trx) => {
         await admitPreviewOnTransaction(trx, scope, refuseRunPrincipal)
         return work(trx)
-      })
-      throwIfStopped()
-      return result
+      }))
     } catch (error) {
       if (error instanceof StepsPreviewError) throw error
       const code = syntheticPreviewErrorCode(error)
@@ -153,6 +169,7 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
   const inputOf = (step: { config: unknown; index: number }) => ({
     config: step.config, executionId, sheetId: scope.sheetId, ruleCreatedBy: scope.actorId, stepPath: String(step.index), origin: 'steps_preview' as const,
   })
+  const pickRow = async () => (rowInput && recordId !== undefined ? untilStopped(() => deps.readRow(recordId, rowInput.columns)) : undefined)
   const runSteps = async () => {
     for (const step of chosen) {
       let output: StepOutput
@@ -160,7 +177,7 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
         await checkpoint()
         output = await runCallConnectionStep(inputOf(step), runDeps)
       } else {
-        const turned = await runTransformRecordsStep({ config: step.config, executionId, stepPath: String(step.index), deliver: runDeps.deliver }, deps.loadTransformRecord)
+        const turned = await untilStopped(() => runTransformRecordsStep({ config: step.config, executionId, stepPath: String(step.index), deliver: runDeps.deliver }, deps.loadTransformRecord))
         output = turned.output
         failed = turned.failed
       }
@@ -168,8 +185,10 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
       steps.push({ index: step.index, type: step.type, output })
       if (output.outcome !== 'completed') { stopped = output.reason; return }
     }
-    // Once more before the rows are handed out: still the owner's rule, and still reads this person may make.
+    // Once more before the rows are handed out: still the owner's rule, a row this person may still see (its values can
+    // be among the results), and still reads they may make.
     await checkpoint()
+    if (await pickRow() === null) { stopped = 'row_unavailable'; return }
     for (const step of chosen) {
       if (step.type !== CALL_CONNECTION_ACTION_TYPE) continue
       stopped = await recheckCallConnectionStep(inputOf(step), runDeps)
@@ -180,7 +199,7 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
 
   let refusal: StepsPreviewError | null = null
   try {
-    const row = rowInput && recordId !== undefined ? await deps.readRow(recordId, rowInput.columns) : undefined
+    const row = await pickRow()
     if (row === null) stopped = 'row_unavailable'
     else await withCallConnectionOutputs(executionId, all, runSteps, row)
   } catch (error) {
