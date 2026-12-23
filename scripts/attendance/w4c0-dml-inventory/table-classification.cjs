@@ -129,6 +129,8 @@ const TABLE_BUCKETS = Object.freeze({
   // Governed timezone settings are rule inputs, not frozen calculation/result truth.
   attendance_timezone_policies: 'reference',
   attendance_employee_timezone_overrides: 'reference',
+  // Display only, never a rule input.
+  attendance_display_timezones: 'reference',
   // Append-only configuration audit cannot mint attendance evidence or claim an operation.
   attendance_timezone_policy_audit: 'operational',
 

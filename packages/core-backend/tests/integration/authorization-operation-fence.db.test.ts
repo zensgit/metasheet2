@@ -6,6 +6,7 @@ import { AUTHORIZATION_INPUT_STATEMENTS, withAuthorizationInputTransaction } fro
 import type { AuthorizationInputTransactionRunner } from '../../src/rbac/authorization-input-lock'
 import { AUTHORIZATION_OPERATION_FENCE_TABLES, assertAuthorizationOperationReadReady, assertAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
 import { installStockPrepHandoffRecordGuard } from '../../src/db/migrations/zzzz20261211123500_create_stock_prep_row_handoffs'
+import * as directorySourcesCaseFold from '../../src/db/migrations/zzzz20261223090000_org_directory_sources_case_fold'
 
 const url = process.env.PERMISSION_COMMAND_FENCE_DATABASE_URL
 if (url) {
@@ -222,7 +223,15 @@ suite('authorization operation table fence on a migrated synthetic database', ()
           AND NOT tgisinternal AND tgname = ANY($1::text[]) ORDER BY tgname`,
       [['00_di_source_autocreate', '00_di_triple_change', 'di_source_reclaim', 'di_sync_enable', 'dsr_first_sync', 'dsr_pin_source', 'dsr_source_fixed']])
       expect(triggers.rows).toHaveLength(7)
+      // The full migration ends after the case-fold repair (zzzz20261223090000); its down restores the merged MO-A1a
+      // shape byte for byte, which the fence accepts as well.
       await assertAuthorizationOperationSchema(query)
+      await other.query('SAVEPOINT merged_shape')
+      const single = { connect: async () => Object.assign(other, { release: () => undefined }), end: async () => undefined }
+      await directorySourcesCaseFold.down(new Kysely<unknown>({ dialect: new PostgresDialect({ pool: single as never }) }))
+      await assertAuthorizationOperationSchema(query)
+      await other.query('ROLLBACK TO SAVEPOINT merged_shape')
+      await other.query('ALTER TABLE public.directory_integrations DROP CONSTRAINT di_source_live_fk, DROP CONSTRAINT di_source_fk, DROP COLUMN source_provider, DROP COLUMN source_tenant_key')
       await other.query(`DROP TRIGGER "00_di_source_autocreate" ON public.directory_integrations;
         DROP TRIGGER "00_di_triple_change" ON public.directory_integrations;
         DROP TRIGGER di_sync_enable ON public.directory_integrations;
@@ -231,7 +240,7 @@ suite('authorization operation table fence on a migrated synthetic database', ()
         DROP TRIGGER dsr_source_fixed ON public.directory_sync_runs;
         DROP TRIGGER dsr_first_sync ON public.directory_sync_runs;
         ALTER TABLE public.directory_sync_runs DROP CONSTRAINT dsr_source_live_fk;
-        ALTER TABLE public.directory_integrations DROP CONSTRAINT di_source_live_fk, DROP CONSTRAINT di_source_fk, DROP COLUMN source_live;
+        ALTER TABLE public.directory_integrations DROP COLUMN source_live;
         ALTER TABLE public.directory_sync_runs DROP COLUMN source_run_live, DROP COLUMN source_tenant_key,
           DROP COLUMN source_provider, DROP COLUMN source_org_id;
         DROP FUNCTION public.mo_di_source_autocreate(), public.mo_di_triple_change(), public.mo_di_sync_enable(),
