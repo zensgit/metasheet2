@@ -270,6 +270,7 @@ integrationErrorCodeLabels
 IntegrationK3WiseSetupView
 IntegrationPipelineRunSection
 IntegrationRunDetail
+IntegrationSqlReadConfigPanel.spec.ts
 IntegrationStockPrepPanel
 IntegrationWorkbenchView
 lineDerivation
