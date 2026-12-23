@@ -58,16 +58,21 @@ import {
   DataSourceConfig as _DataSourceConfig
 } from './BaseAdapter'
 import { startSchemaDetailBudget } from './schema-detail-budget'
-import { calendarDateToUtc } from './calendar-date'
+import { bindCalendarDates, calendarDateToUtc } from './calendar-date'
 
 interface MySQLTypeCastField {
   type: string
   string(): string | null | undefined
 }
 
-/** mysql2's dateStrings: true for every date type, or a list of the types to leave as text. */
-function answersDateAsText(dateStrings: unknown): boolean {
-  return Array.isArray(dateStrings) ? dateStrings.includes('DATE') : Boolean(dateStrings)
+/**
+ * Whether the source's own options leave DATE to the driver's default reading. `dateStrings` (true, or a
+ * list of types) already gives the day as text, and `typeCast` other than true is the source's own.
+ */
+function readsDateByDefault(options: Record<string, unknown> | undefined): boolean {
+  const { dateStrings, typeCast } = options ?? {}
+  if (typeCast !== undefined && typeCast !== true) return false
+  return Array.isArray(dateStrings) ? !dateStrings.includes('DATE') : !dateStrings
 }
 
 /**
@@ -233,9 +238,8 @@ export class MySQLAdapter extends BaseDataAdapter {
         queueLimit: 0,
         enableKeepAlive: true,
         keepAliveInitialDelay: 0,
-        // A source configured with dateStrings already gets the calendar day as text.
-        ...(answersDateAsText(this.config.options?.dateStrings) ? {} : { typeCast: castMySQLCalendarDate }),
-        ...this.config.options
+        ...this.config.options,
+        ...(readsDateByDefault(this.config.options) ? { typeCast: castMySQLCalendarDate } : {})
       })
 
       // Test connection
@@ -296,7 +300,7 @@ export class MySQLAdapter extends BaseDataAdapter {
     }
 
     try {
-      const [rows, fields] = await this.pool.execute(sql, params) as [unknown[], MySQLFieldPacket[]]
+      const [rows, fields] = await this.pool.execute(sql, bindCalendarDates(params)) as [unknown[], MySQLFieldPacket[]]
 
       return {
         data: rows as T[],
@@ -684,7 +688,7 @@ export class MySQLAdapter extends BaseDataAdapter {
     const connection = await this.pool.getConnection()
 
     try {
-      const stream = connection.execute(sql, params).stream()
+      const stream = connection.execute(sql, bindCalendarDates(params)).stream()
 
       for await (const row of stream) {
         yield row as T

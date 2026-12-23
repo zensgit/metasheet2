@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DataSourceConfig } from '../../src/data-adapters/BaseAdapter'
-import { calendarDateToUtc } from '../../src/data-adapters/calendar-date'
+import { bindCalendarDates, calendarDateToUtc } from '../../src/data-adapters/calendar-date'
 import { MySQLAdapter, castMySQLCalendarDate } from '../../src/data-adapters/MySQLAdapter'
 import { PostgresAdapter, externalPgTypes } from '../../src/data-adapters/PostgresAdapter'
 
@@ -60,6 +60,32 @@ describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('calendar dates o
     expect(next).not.toHaveBeenCalled()
     expect(castMySQLCalendarDate(field('DATETIME', 'unread'), next)).toBe('driver')
   })
+
+  it('writes or filters on a date it read as the same day, through every statement of both adapters', async () => {
+    const day = parse(1082, '2026-12-23') as Date
+    const moment = new Date('2026-12-23T00:00:00.000Z')
+    const params = [day, [day], moment, 'text', null] as never
+    const bound = ['2026-12-23', ['2026-12-23'], moment, 'text', null]
+    const seen: unknown[] = []
+    const run = async (_sql: string, values: unknown) => { seen.push(values); return { rows: [] } }
+
+    const postgres = new PostgresAdapter({ connection: {}, options: {} } as never)
+    Object.assign(postgres, { connected: true, pool: { query: run, connect: async () => ({ query: run, release: () => undefined }) } })
+    await postgres.query('SELECT 1', params)
+    for await (const _row of postgres.stream('SELECT 1', params)) { /* no rows */ }
+
+    const execute = (_sql: string, values: unknown) => {
+      seen.push(values)
+      return Object.assign(Promise.resolve([[], []]), { stream: async function * () { /* no rows */ } })
+    }
+    const mysqlAdapter = new MySQLAdapter({ connection: {}, options: {} } as never)
+    Object.assign(mysqlAdapter, { connected: true, pool: { execute, getConnection: async () => ({ execute, release: () => undefined }) } })
+    await mysqlAdapter.query('SELECT 1', params as unknown[])
+    for await (const _row of mysqlAdapter.stream('SELECT 1', params as unknown[])) { /* no rows */ }
+
+    expect(seen).toEqual([bound, bound, bound, bound])
+    expect(bindCalendarDates(undefined)).toBeUndefined()
+  })
 })
 
 describe('calendarDateToUtc', () => {
@@ -88,16 +114,18 @@ describe('adapter wiring', () => {
     expect(pg.types.getTypeParser(1082, 'text')).toBe(before)
   })
 
+  const ownCast = () => null
   it.each([
-    [undefined, true], [false, true], [['DATETIME'], true], [true, false], [['DATE'], false],
-  ])('with dateStrings %j the MySQL cast is installed: %s', async (dateStrings, installed) => {
+    [{}, true], [{ dateStrings: false }, true], [{ dateStrings: ['DATETIME'] }, true], [{ typeCast: true }, true],
+    [{ dateStrings: true }, false], [{ dateStrings: ['DATE'] }, false], [{ typeCast: false }, false], [{ typeCast: ownCast }, false],
+  ] as Array<[Record<string, unknown>, boolean]>)('with options %o the MySQL cast is installed: %s', async (options, installed) => {
     const seen: Array<Record<string, unknown>> = []
     const spy = vi.spyOn(mysql, 'createPool').mockImplementation((config) => {
       seen.push(config)
       return { getConnection: async () => ({ ping: async () => undefined, release: () => undefined }), end: async () => undefined }
     })
-    await new MySQLAdapter(cfg('mysql', dateStrings === undefined ? {} : { dateStrings })).connect()
+    await new MySQLAdapter(cfg('mysql', options)).connect()
     spy.mockRestore()
-    expect(seen[0].typeCast).toBe(installed ? castMySQLCalendarDate : undefined)
+    expect(seen[0].typeCast).toBe(installed ? castMySQLCalendarDate : options.typeCast)
   })
 })

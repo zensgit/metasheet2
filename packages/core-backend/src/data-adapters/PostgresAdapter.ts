@@ -21,7 +21,7 @@ import {
 } from './BaseAdapter'
 import type { Transaction } from './BaseAdapter'
 import { startSchemaDetailBudget } from './schema-detail-budget'
-import { calendarDateToUtc } from './calendar-date'
+import { bindCalendarDates, calendarDateToUtc } from './calendar-date'
 
 // Dynamic pg import
 let pg: typeof import('pg') | null = null
@@ -177,7 +177,7 @@ export class PostgresAdapter extends BaseDataAdapter {
     }
 
     try {
-      const result = await this.pool.query(sql, params)
+      const result = await this.pool.query(sql, bindCalendarDates(params))
 
       return {
         data: result.rows as T[],
@@ -560,7 +560,7 @@ export class PostgresAdapter extends BaseDataAdapter {
       // Execute query and yield results one by one
       // Note: pg doesn't support true streaming in standard mode
       // For true streaming, use pg-cursor or pg-query-stream
-      const result = await client.query(sql, params)
+      const result = await client.query(sql, bindCalendarDates(params))
 
       for (const row of result.rows) {
         yield row as T
