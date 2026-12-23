@@ -40,7 +40,9 @@ const ownBase = require(path.join(LIB, 'stock-preparation-own-base.cjs'))
 const { buildProjectTargetBinding } = require(path.join(LIB, 'stock-preparation-project-targets.cjs'))
 const { resolveTargetFieldIds } = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
 
-const { createMetaSheetMultitableTargetAdapter, createMetaSheetMultitableWriteSource, MULTITABLE_WRITE_PROFILE } = adapterLib
+const { withReadableTarget } = require('./support/sheet-read-authority-kit.cjs')
+const { createMetaSheetMultitableTargetAdapter, MULTITABLE_WRITE_PROFILE } = adapterLib
+const createMetaSheetMultitableWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource)
 
 const tests = []
 const test = (name, fn) => tests.push([name, fn])

@@ -8,13 +8,18 @@ const {
 } = require(path.join(__dirname, '..', 'lib', 'contracts.cjs'))
 const {
   createMetaSheetStagingSourceAdapter,
+  createMetaSheetStagingSourceAdapterFactory,
 } = require(path.join(__dirname, '..', 'lib', 'adapters', 'metasheet-staging-source-adapter.cjs'))
+const { createAdapterRegistry } = require(path.join(__dirname, '..', 'lib', 'contracts.cjs'))
+const { OPERATOR_ID: operatorId, sheetReadPort, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
 
-function createContext({ rows = [], provisioning = null } = {}) {
+const ALL_COLUMNS = ['code', 'name', 'quantity', 'fld_code', 'fld_name', 'fld_quantity']
+
+function createContext({ rows = [], provisioning = null, port = sheetReadPort({ readableFieldIds: ALL_COLUMNS }) } = {}) {
   const calls = []
   return {
     calls,
-    context: {
+    context: withSheetReadPort({
       api: {
         multitable: {
           records: {
@@ -28,7 +33,7 @@ function createContext({ rows = [], provisioning = null } = {}) {
           ...(provisioning ? { provisioning } : {}),
         },
       },
-    },
+    }, port),
   }
 }
 
@@ -67,6 +72,7 @@ async function main() {
   const adapter = createMetaSheetStagingSourceAdapter({
     system: createSystem(),
     context,
+    operatorId,
   })
 
   const test = await adapter.testConnection()
@@ -161,6 +167,7 @@ async function main() {
   const physicalAdapter = createMetaSheetStagingSourceAdapter({
     system: createSystem({ projectId: 'default:integration-core' }),
     context: physicalContext,
+    operatorId,
   })
   const physicalRows = await physicalAdapter.read({ object: 'standard_materials', limit: 10 })
   assert.equal(physicalRows.records[0].code, 'MAT-003')
@@ -194,6 +201,7 @@ async function main() {
         { id: 'r5', sheetId: 'sheet_materials', version: 1, data: { fld_code: 'MAT-005' } },
       ],
     }).context,
+    operatorId,
   })
   const explicitMapRows = await explicitMapAdapter.read({ object: 'standard_materials', limit: 1 })
   assert.equal(explicitMapRows.records[0].code, 'MAT-005', 'explicit fieldIdMap works without provisioning API')
@@ -222,7 +230,134 @@ async function main() {
   console.log('✓ metasheet-staging-source-adapter: read-only multitable source tests passed')
 }
 
-main().catch((err) => {
+// ── Reading a sheet needs the operator's own right to read all of it ─────────────────────────────
+
+const ROWS = [
+  { id: 'r1', sheetId: 'sheet_materials', version: 1, data: { fld_code: 'MAT-001', fld_name: 'Bolt' } },
+  { id: 'r2', sheetId: 'sheet_materials', version: 1, data: { fld_code: 'MAT-002', fld_name: 'Nut' } },
+  { id: 'r3', sheetId: 'sheet_materials', version: 1, data: { fld_code: 'MAT-003', fld_name: 'Pin' } },
+]
+const READABLE = { readableFieldIds: ['fld_code', 'fld_name', 'fld_quantity'] }
+const FIELD_ID_MAP = { code: 'fld_code', name: 'fld_name', quantity: 'fld_quantity' }
+
+function readWorld({ port = sheetReadPort(READABLE), rows = ROWS, object = {}, ...deps } = {}) {
+  const { context, calls } = createContext({ rows, port })
+  const system = createSystem()
+  Object.assign(system.config.objects.standard_materials, { fieldIdMap: FIELD_ID_MAP }, object)
+  const adapter = createMetaSheetStagingSourceAdapter({ system, context, operatorId, ...deps })
+  return { calls, port, read: (input = {}) => adapter.read({ object: 'standard_materials', limit: 10, ...input }) }
+}
+
+async function refusal(promise) {
+  const outcome = await promise.then((value) => ({ value }), (error) => ({ error }))
+  assert.ok(outcome.error, `expected a refusal, got ${JSON.stringify(outcome.value && outcome.value.records)}`)
+  const { error } = outcome
+  assert.ok(error instanceof AdapterValidationError, String(error))
+  assert.equal(error.status, 403)
+  assert.equal(error.code, 'FORBIDDEN')
+  assert.match(error.message, /permission denied/)
+  for (const named of ['sheet_materials', 'standard_materials', 'fld_']) {
+    assert.equal(JSON.stringify([error.message, error.details]).includes(named), false, `the refusal names ${named}`)
+  }
+  return error
+}
+
+const readTests = {
+  async 'a host without the read authority: refused, no row query'() {
+    for (const port of [null, {}]) {
+      const world = readWorld({ port })
+      await refusal(world.read())
+      assert.deepEqual(world.calls, [])
+    }
+  },
+  async 'no operator: refused, the authority is not asked and no row is queried'() {
+    for (const operator of [undefined, null, '', '   ', 42]) {
+      const world = readWorld({ operatorId: operator })
+      await refusal(world.read())
+      assert.deepEqual(world.port.calls, [])
+      assert.deepEqual(world.calls, [])
+    }
+  },
+  async 'the authority answers no: refused, no row query'() {
+    const world = readWorld({ port: sheetReadPort(null) })
+    await refusal(world.read())
+    assert.deepEqual(world.calls, [])
+  },
+  async 'the authority fails, or answers something else than a field list: the same refusal'() {
+    const denied = await refusal(readWorld({ port: sheetReadPort(null) }).read())
+    for (const answer of [() => { throw new Error('host text') }, true, {}, { readableFieldIds: 'fld_code' }]) {
+      const world = readWorld({ port: sheetReadPort(answer) })
+      const error = await refusal(world.read())
+      assert.equal(error.message, denied.message)
+      assert.deepEqual(error.details, denied.details)
+      assert.deepEqual(world.calls, [])
+    }
+  },
+  async 'allowed: asked for this operator and this sheet, and the row query is unchanged'() {
+    const world = readWorld()
+    const page = await world.read({ filters: { fld_code: 'MAT-001' } })
+    assert.deepEqual(world.port.calls, [{ userId: operatorId, sheetId: 'sheet_materials' }])
+    assert.deepEqual(world.calls, [['queryRecords', { sheetId: 'sheet_materials', filters: { fld_code: 'MAT-001' }, limit: 10, offset: 0 }]])
+    assert.equal(page.records[0].code, 'MAT-001')
+  },
+  async 'asked again for every page: a right removed after page 1 refuses page 2 before its query'() {
+    const world = readWorld({ port: sheetReadPort((_input, call) => (call === 1 ? READABLE : null)) })
+    const first = await world.read({ limit: 1 })
+    assert.equal(first.records.length, 1)
+    await refusal(world.read({ limit: 1, cursor: first.nextCursor }))
+    assert.equal(world.calls.length, 1, 'page 2 was not queried')
+  },
+  async 'a filter on a field outside the readable set: refused before the row query'() {
+    for (const field of ['fld_hidden', 'code']) {
+      const world = readWorld()
+      await refusal(world.read({ filters: { [field]: 'x' } }))
+      assert.deepEqual(world.calls, [])
+    }
+  },
+  async 'a hidden column the config names: the read is refused, by alias and by declared field'() {
+    const hiddenName = sheetReadPort({ readableFieldIds: ['fld_code'] })
+    await refusal(readWorld({ port: hiddenName }).read())
+    // Declared under its own stored id, with no alias.
+    await refusal(readWorld({ port: hiddenName, object: { fieldIdMap: { code: 'fld_code' }, fieldDetails: [{ id: 'code' }, { id: 'fld_name' }] } }).read())
+    await refusal(readWorld({ port: hiddenName, object: { fieldIdMap: { code: 'fld_code', fld_name: 'fld_name' }, fieldDetails: [{ id: 'code' }] } }).read())
+  },
+  async 'a hidden column the config does not name: left out, the read goes on'() {
+    const rows = [{ id: 'r1', sheetId: 'sheet_materials', version: 1, data: { fld_code: 'MAT-001', fld_other: 'not for this reader' } }]
+    const page = await readWorld({ rows }).read()
+    assert.deepEqual(page.records, [{ fld_code: 'MAT-001', code: 'MAT-001', _metaRecordId: 'r1', _metaRecordVersion: 1, _metaSheetId: 'sheet_materials' }])
+  },
+  async 'a row that carries no data object yields only its record fields'() {
+    const page = await readWorld({ rows: [{ id: 'r1', sheetId: 'sheet_materials', version: 1, fld_other: 'not for this reader' }] }).read()
+    assert.deepEqual(page.records, [{ _metaRecordId: 'r1', _metaRecordVersion: 1, _metaSheetId: 'sheet_materials' }])
+  },
+  async 'the registry factory takes the operator from the per-call deps'() {
+    const { context, calls } = createContext({ rows: ROWS, port: sheetReadPort(READABLE) })
+    const registry = createAdapterRegistry().registerAdapter('metasheet:staging', createMetaSheetStagingSourceAdapterFactory({ context }))
+    const system = createSystem()
+    system.config.objects.standard_materials.fieldIdMap = FIELD_ID_MAP
+    const read = (deps) => registry.createAdapter(system, deps).read({ object: 'standard_materials', limit: 10 })
+    assert.equal((await read({ principal: 'u_creator', operatorId })).records.length, 3)
+    assert.deepEqual(context.services.multitableSheetReadAuthority.calls, [{ userId: operatorId, sheetId: 'sheet_materials' }])
+    await refusal(read({ principal: 'u_creator' }))
+    assert.equal(calls.length, 1)
+  },
+}
+
+async function runReadTests() {
+  let failed = 0
+  for (const [name, run] of Object.entries(readTests)) {
+    try {
+      await run()
+      console.log(`  ✓ ${name}`)
+    } catch (error) {
+      failed += 1
+      console.error(`  ✗ ${name}\n${error && error.stack}`)
+    }
+  }
+  if (failed > 0) throw new Error(`${failed} sheet read test(s) failed`)
+}
+
+main().then(runReadTests).catch((err) => {
   console.error('✗ metasheet-staging-source-adapter FAILED')
   console.error(err)
   process.exit(1)

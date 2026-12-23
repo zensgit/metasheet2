@@ -71,6 +71,9 @@ const { createDb } = require(path.join(PLUGIN_LIB, 'db.cjs')) as any
 const adapterLib = require(path.join(PLUGIN_LIB, 'adapters/metasheet-multitable-target-adapter.cjs')) as any
 const { dryRunExternalWrite, applyExternalWrite } = require(path.join(PLUGIN_LIB, 'external-write-dry-run.cjs')) as any
 const { createMultitableFeedbackWriter, createErpFeedbackWriter } = require(path.join(PLUGIN_LIB, 'erp-feedback.cjs')) as any
+// These cases are about governed sheets: the write source runs for an operator who may read the target sheet.
+const { withReadableTarget } = require(path.join(REPO_ROOT, 'plugins/plugin-integration-core/__tests__/support/sheet-read-authority-kit.cjs')) as any
+const createWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource)
 const probeLib = require(path.join(PLUGIN_LIB, 'stock-preparation-governed-sheet-probe.cjs')) as any
 const continuationStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-continuation-store.cjs')) as any
 const projectTargetStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-project-target-store.cjs')) as any
@@ -364,7 +367,7 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
         sourceSystem: { id: 'src_s6', kind: 'data-source:sql-readonly' },
         targetSystem: { id: st.system.id, kind: 'metasheet:multitable', config: { dataSourceId: 'mt_s6', object: 'main', keyFields: ['idempotencyKey'], writableFields: ['material'] } },
         sourceAdapter: { async read() { return { records: [{ k: st.record('c6').idempotencyKey, m: 'M-C6' }], done: true, nextCursor: null } } },
-        dataSourceWrites: adapterLib.createMetaSheetMultitableWriteSource({ system: st.system, context: { api: { multitable: st.multitable } }, governedSheetProbe }),
+        dataSourceWrites: createWriteSource({ system: st.system, context: { api: { multitable: st.multitable } }, governedSheetProbe }),
         targetWriteProfile: adapterLib.MULTITABLE_WRITE_PROFILE,
         tokenStore: st.pluginContext.storage,
         dryRunUser: 'owner_s6',
@@ -544,7 +547,7 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
         const upsert = await s.adapter(s.probe, sys).upsert({ object: 'main', records: [{ ...rec, material: 'M-D2-UPSERT', [MACHINE]: null }] })
         const afterUpsert = await rowOf(s, ids, rec.idempotencyKey)
         await writeback(s, ids, row0!.id, SEEDED)
-        const c6 = await adapterLib.createMetaSheetMultitableWriteSource({ system: sys, context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe })
+        const c6 = await createWriteSource({ system: sys, context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe })
           .updateRows('mt', 'main', [{ ...rec, material: 'M-D2-C6', [MACHINE]: null }], { keyFields: ['idempotencyKey'] })
         const afterC6 = await rowOf(s, ids, rec.idempotencyKey)
         await writeback(s, ids, row0!.id, SEEDED)
@@ -556,7 +559,7 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
         const afterRace = await rowOf(s, ids, rec.idempotencyKey)
         await writeback(s, ids, row0!.id, SEEDED)
         // (a) the same race through the C6 write-source's updateRows.
-        const c6Raced = await settle(adapterLib.createMetaSheetMultitableWriteSource({ system: sys, context: racing(s, ids, rec.idempotencyKey), governedSheetProbe: s.probe })
+        const c6Raced = await settle(createWriteSource({ system: sys, context: racing(s, ids, rec.idempotencyKey), governedSheetProbe: s.probe })
           .updateRows('mt', 'main', [{ ...rec, material: 'M-D2-C6-RACE' }], { keyFields: ['idempotencyKey'] }))
         const afterC6Race = await rowOf(s, ids, rec.idempotencyKey)
         observed[label] = {
@@ -667,7 +670,7 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
         ['rawUpsert', () => upsertWith(reg, rawSys(reg), 'main', [{ ...rec, material: 'M-A2', [ids[MACHINE]]: null }])],
         ['nsRawUpsert', () => upsertWith(reg, nsSys(reg, ids), reg.objectId, [{ ...rec, material: 'M-A3', [ids[MACHINE]]: null }])],
         ['nsAliasUpsert', () => upsertWith(reg, nsSys(reg, ids), reg.objectId, [{ ...rec, material: 'M-A4', confirmDate: null }])],
-        ['aliasC6', () => adapterLib.createMetaSheetMultitableWriteSource({ system: aliasSys(reg, ids), context: { api: { multitable: reg.multitable } }, governedSheetProbe: reg.probe }).updateRows('mt', 'main', [{ ...rec, material: 'M-C1', confirmDate: null }], { keyFields: ['idempotencyKey'] })],
+        ['aliasC6', () => createWriteSource({ system: aliasSys(reg, ids), context: { api: { multitable: reg.multitable } }, governedSheetProbe: reg.probe }).updateRows('mt', 'main', [{ ...rec, material: 'M-C1', confirmDate: null }], { keyFields: ['idempotencyKey'] })],
       ]
       for (const [label, run] of legs) {
         await stamp(reg, ids, row0.id, SEEDED)
@@ -680,7 +683,7 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
       const created = reg.record('d2r2-new')
       await upsertWith(reg, aliasSys(reg, ids), 'main', [{ ...created, confirmDate: '2026-12-01' }])
       await upsertWith(reg, rawSys(reg), 'main', [{ ...reg.record('d2r2-new-raw'), [ids[MACHINE]]: '2026-12-02' }])
-      await adapterLib.createMetaSheetMultitableWriteSource({ system: aliasSys(reg, ids), context: { api: { multitable: reg.multitable } }, governedSheetProbe: reg.probe })
+      await createWriteSource({ system: aliasSys(reg, ids), context: { api: { multitable: reg.multitable } }, governedSheetProbe: reg.probe })
         .insertRows('mt', 'main', [{ ...reg.record('d2r2-new-c6'), confirmDate: '2026-12-03' }], { keyFields: ['idempotencyKey'] })
       const fbNewKey = reg.record('d2r2-new-fb').idempotencyKey
       await createMultitableFeedbackWriter({ context: { api: { multitable: reg.multitable } }, governedSheetProbe: reg.probe })
@@ -715,7 +718,7 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
       await loose.registry.create({ tenantId: loose.tenantId, projectNo: loose.projectNo, sheetId: loose.sheetId, objectId: strayObject, createdBy: 'syn' })
       const before = await sheetState(loose.sheetId)
       const refused = await settle(upsertWith(loose, rawSys(loose), 'main', [{ ...lrec, material: 'M-M1', [lids[MACHINE]]: null }]))
-      const refusedC6 = await settle(adapterLib.createMetaSheetMultitableWriteSource({ system: rawSys(loose), context: { api: { multitable: loose.multitable } }, governedSheetProbe: loose.probe }).test())
+      const refusedC6 = await settle(createWriteSource({ system: rawSys(loose), context: { api: { multitable: loose.multitable } }, governedSheetProbe: loose.probe }).test())
       const lafter = (await rowBy(loose, lids, lrec.idempotencyKey))!
       observed.mismatch = {
         upsert: refused.ok ? 'written' : `${refused.error.status}:${refused.error.code}:${refused.error.details && refused.error.details.reason}`,
@@ -751,7 +754,7 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
         ] },
         targetSystem: { id: reg.system.id, kind: 'metasheet:multitable', config: { dataSourceId: 'mt_s6', object: 'main', keyFields: ['idempotencyKey'], writableFields: ['material', 'confirmDate'] } },
         sourceAdapter: { async read() { return { records: [{ k: rec.idempotencyKey, m: current.material, d: '2026-12-31' }], done: true, nextCursor: null } } },
-        dataSourceWrites: adapterLib.createMetaSheetMultitableWriteSource({ system: aliasSys(reg, ids), context: { api: { multitable: reg.multitable } }, governedSheetProbe: reg.probe }),
+        dataSourceWrites: createWriteSource({ system: aliasSys(reg, ids), context: { api: { multitable: reg.multitable } }, governedSheetProbe: reg.probe }),
       })
       const dry1 = await dryRunExternalWrite(churnInput())
       const dry2 = await dryRunExternalWrite(churnInput())
@@ -829,7 +832,7 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
       const legs: Record<string, unknown> = {}
       const upsert = await settle(s.adapter(s.probe, withMachine).upsert({ object: 'main', records: [{ ...rec, material: 'M-PORT-UPSERT', confirmDate: null }] }))
       legs.upsert = { ok: upsert.ok, date: await dateNow(), material: await materialNow() }
-      const c6 = await settle(adapterLib.createMetaSheetMultitableWriteSource({ system: withMachine, context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe })
+      const c6 = await settle(createWriteSource({ system: withMachine, context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe })
         .updateRows('mt', 'main', [{ ...rec, material: 'M-PORT-C6', confirmDate: null }], { keyFields: ['idempotencyKey'] }))
       legs.c6 = { ok: c6.ok, date: await dateNow(), material: await materialNow() }
       const first = await createMultitableFeedbackWriter({ context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe })

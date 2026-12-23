@@ -8,6 +8,8 @@ const { createDeadLetterStore } = require(path.join(__dirname, '..', 'lib', 'dea
 const { createWatermarkStore } = require(path.join(__dirname, '..', 'lib', 'watermark.cjs'))
 const { createRunLogger } = require(path.join(__dirname, '..', 'lib', 'run-log.cjs'))
 const { createDataSourceSqlReadonlySourceAdapterFactory } = require(path.join(__dirname, '..', 'lib', 'adapters', 'data-source-sql-readonly-source-adapter.cjs'))
+const { createMetaSheetStagingSourceAdapterFactory } = require(path.join(__dirname, '..', 'lib', 'adapters', 'metasheet-staging-source-adapter.cjs'))
+const { sheetReadPort, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
 const { createDataSourceSqlWriteGatedTargetAdapterFactory } = require(path.join(__dirname, '..', 'lib', 'adapters', 'data-source-sql-write-gated-target-adapter.cjs'))
 
 const WATERMARK_CURSOR_PREFIX = 'dswm1:'
@@ -411,6 +413,102 @@ function createDataSourceWriteGatedTargetHarness({ createdBy = 'owner-7' } = {})
     clock: (() => { let tick = 0; return () => tick++ * 25 })(),
   })
   return { db, facadeCalls, runner }
+}
+
+// A run reads its source sheet with the right of the user who asked for the run. Real staging adapter, real adapter
+// registry; the read authority is a stand-in for the host's.
+function createStagingRunHarness({ port, rows = [{ code: 'M-1' }, { code: 'M-2' }, { code: 'M-3' }] } = {}) {
+  const db = createMockDb()
+  const queries = []
+  const written = []
+  const deps = { source: [], target: [] }
+  const context = withSheetReadPort({ api: { multitable: { records: {
+    async queryRecords(input) {
+      queries.push(input)
+      return rows.slice(input.offset, input.offset + input.limit).map((data, index) => ({ id: `rec_${input.offset + index}`, version: 1, data }))
+    },
+  } } } }, port)
+  const staging = createMetaSheetStagingSourceAdapterFactory({ context })
+  const systems = {
+    source_1: { id: 'source_1', name: 'staging', kind: 'metasheet:staging', role: 'source', config: { objects: { materials: { sheetId: 'sheet_src', fields: ['code'] } } } },
+    target_1: { id: 'target_1', name: 'ERP mock', kind: 'mock-target', role: 'target', config: {} },
+  }
+  const load = async (input) => systems[input.id]
+  const adapterRegistry = createAdapterRegistry()
+    .registerAdapter('metasheet:staging', (input) => {
+      const { system: _system, logger: _logger, ...rest } = input
+      deps.source.push(rest)
+      return staging(input)
+    })
+    .registerAdapter('mock-target', (input) => {
+      const { system: _system, logger: _logger, ...rest } = input
+      deps.target.push(rest)
+      return {
+        async testConnection() { return { ok: true } },
+        async listObjects() { return [] },
+        async getSchema() { return { fields: [] } },
+        async read() { return createReadResult({ records: [] }) },
+        async upsert(batch) {
+          written.push(...batch.records)
+          return createUpsertResult({ written: batch.records.length, skipped: 0, results: [] })
+        },
+      }
+    })
+  const pipelineRegistry = createPipelineRegistry({
+    id: 'pipe_1', tenantId: 'tenant_1', workspaceId: null, projectId: 'project_1', createdBy: 'u_creator', mode: 'full', status: 'active',
+    sourceSystemId: 'source_1', sourceObject: 'materials', targetSystemId: 'target_1', targetObject: 'BD_MATERIAL',
+    idempotencyKeyFields: ['code'], options: { batchSize: 2 }, fieldMappings: [{ sourceField: 'code', targetField: 'FNumber' }],
+  }, db)
+  const runner = createPipelineRunner({
+    pipelineRegistry,
+    externalSystemRegistry: { getExternalSystem: load, getExternalSystemForAdapter: load },
+    adapterRegistry,
+    deadLetterStore: createDeadLetterStore({ db }),
+    watermarkStore: createWatermarkStore({ db }),
+    runLogger: createRunLogger({ pipelineRegistry }),
+  })
+  const run = (extra = {}) => runner.runPipeline({ tenantId: 'tenant_1', pipelineId: 'pipe_1', mode: 'full', triggeredBy: 'api', ...extra })
+  return { run, db, deps, queries, written, port }
+}
+
+async function assertRunRefused(harness, input, name) {
+  const outcome = await harness.run(input).then(() => null, (error) => error)
+  assert.ok(outcome, `${name}: expected the run to be refused`)
+  assert.match(outcome.details.cause, /permission denied/, name)
+  const runs = harness.db.tables.get('integration_runs')
+  assert.equal(runs.length, 1, name)
+  assert.equal(runs[0].status, 'failed', `${name}: the run row is closed as failed`)
+}
+
+async function testRunReadsWithTheRequestersRight() {
+  const allow = () => sheetReadPort({ readableFieldIds: ['code'] })
+
+  const asked = createStagingRunHarness({ port: allow() })
+  await asked.run({ runAs: 'user', operatorId: 'u_requester' })
+  assert.deepEqual(asked.deps.source, [{ role: 'source', principal: 'u_creator', operatorId: 'u_requester' }], 'the source adapter gets the requester; its principal is still the creator')
+  assert.deepEqual(asked.deps.target, [{ role: 'target', principal: 'u_creator' }], 'the target adapter gets no operator')
+  assert.deepEqual(asked.port.calls, [{ userId: 'u_requester', sheetId: 'sheet_src' }, { userId: 'u_requester', sheetId: 'sheet_src' }], 'asked once per page')
+  assert.equal(asked.written.length, 3)
+
+  // Only a run made for a user carries an operator.
+  for (const [name, input] of [
+    ['a service run that names an operator', { runAs: 'service', operatorId: 'u_requester' }],
+    ['a run of unstated kind that names an operator', { operatorId: 'u_requester' }],
+    ['a user run without an operator', { runAs: 'user' }],
+  ]) {
+    const harness = createStagingRunHarness({ port: allow() })
+    await assertRunRefused(harness, input, name)
+    assert.deepEqual(harness.deps.source, [{ role: 'source', principal: 'u_creator' }], `${name}: no operator key`)
+    assert.deepEqual([harness.port.calls, harness.queries, harness.written], [[], [], []], `${name}: nothing asked, read or written`)
+  }
+
+  const creatorOnly = createStagingRunHarness({ port: sheetReadPort(({ userId }) => (userId === 'u_creator' ? { readableFieldIds: ['code'] } : null)) })
+  await assertRunRefused(creatorOnly, { runAs: 'user', operatorId: 'u_requester' }, 'the creator may read, the requester may not')
+  assert.deepEqual([creatorOnly.queries, creatorOnly.written], [[], []])
+
+  const removed = createStagingRunHarness({ port: sheetReadPort((_input, call) => (call === 1 ? { readableFieldIds: ['code'] } : null)) })
+  await assertRunRefused(removed, { runAs: 'user', operatorId: 'u_requester' }, 'the right is removed after page 1')
+  assert.equal(removed.queries.length, 1, 'page 2 was not queried')
 }
 
 async function main() {
@@ -2159,6 +2257,8 @@ async function main() {
     assert.doesNotMatch(inactiveThrown.message, /retest/i, 'inactive must NOT tell the operator to retest (a test will not reactivate it)')
     assert.equal(inactiveThrown.details.status, 'inactive', 'details preserve inactive status')
   }
+
+  await testRunReadsWithTheRequestersRight()
 
   console.log('✓ pipeline-runner: cleanse/idempotency/incremental E2E tests passed')
   console.log('✓ pipeline-runner: DF-N2-2b provenance write tests passed (14-20)')

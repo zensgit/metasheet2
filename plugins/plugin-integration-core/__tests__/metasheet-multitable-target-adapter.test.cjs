@@ -8,10 +8,12 @@ const {
 } = require(path.join(__dirname, '..', 'lib', 'contracts.cjs'))
 const {
   createMetaSheetMultitableTargetAdapter,
-  createMetaSheetMultitableWriteSource,
+  createMetaSheetMultitableWriteSource: createWriteSource,
   MULTITABLE_WRITE_PROFILE,
   __internals,
 } = require(path.join(__dirname, '..', 'lib', 'adapters', 'metasheet-multitable-target-adapter.cjs'))
+const { OPERATOR_ID, sheetReadPort, withReadableTarget, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
+const createMetaSheetMultitableWriteSource = withReadableTarget(createWriteSource)
 const {
   dryRunExternalWrite,
   applyExternalWrite,
@@ -299,6 +301,38 @@ async function testMultitableUnmappedFieldRoundTrips() {
   assert.equal(dry2.counts.update, 0)
 }
 
+// The C6 plan compares source rows with stored rows, so building it reads the target sheet: `test()` — the first
+// call of both phases — asks for the operator's right to read the pipeline's own target sheet.
+async function testWriteSourceAsksForTheTargetSheet() {
+  const system = createSystem()
+  system.config.objects.unrelated = { name: 'Unrelated', sheetId: 'sheet_unrelated', keyFields: ['code'], fieldDetails: [{ id: 'code' }] }
+  const build = ({ port = sheetReadPort({ readableFieldIds: [] }), ...rest } = {}) => {
+    const { context, calls } = createContext({ existing: [] })
+    return { port, calls, source: createWriteSource({ system, context: withSheetReadPort(context, port), operatorId: OPERATOR_ID, targetObject: 'approved_materials', ...rest }) }
+  }
+
+  const onlyTarget = build({ port: sheetReadPort(({ sheetId }) => (sheetId === 'sheet_approved_materials' ? { readableFieldIds: [] } : null)) })
+  assert.deepEqual(await onlyTarget.source.test('mt', 'owner-1'), { success: true, capabilityState: { ownSheetTarget: true, externalWrite: false } })
+  assert.deepEqual(onlyTarget.port.calls, [{ userId: OPERATOR_ID, sheetId: 'sheet_approved_materials' }], 'asked once, for the target object only')
+
+  for (const [name, options] of [
+    ['the authority answers no', { port: sheetReadPort(null) }],
+    ['the authority fails', { port: sheetReadPort(() => { throw new Error('host text') }) }],
+    ['no authority', { port: null }],
+    ['no operator', { operatorId: undefined }],
+  ]) {
+    const { source, calls } = build(options)
+    await assert.rejects(() => source.test('mt', 'owner-1'), (error) => {
+      assert.equal(error.status, 403, name)
+      assert.equal(error.code, 'FORBIDDEN', name)
+      assert.match(error.message, /permission denied/, name)
+      return true
+    }, name)
+    assert.deepEqual(calls, [], `${name}: no records call`)
+  }
+  await assert.rejects(() => build({ targetObject: undefined }).source.test('mt', 'owner-1'), undefined, 'a write source that does not know its target object is refused')
+}
+
 async function main() {
   const { context, calls, rows } = createContext({
     existing: [
@@ -514,6 +548,7 @@ async function main() {
     fld_objectType: 'material',
   })
 
+  await testWriteSourceAsksForTheTargetSheet()
   await testMultitableWriteSourceRidesC6Lifecycle()
   await testMultitableAmbiguousKeyHolds()
   await testMultitableUnmappedFieldRoundTrips()
