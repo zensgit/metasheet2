@@ -31,6 +31,8 @@ const isFilled = (value) => (value !== null && typeof value === 'object' ? Objec
 function carriesMaterial(key, value) {
   if (key === 'headers' || key === 'apiKeyHeader' || key === 'query') return isFilled(value)
   if (typeof value === 'string') return /path$/i.test(key) && value.includes('?')
+  // `objects: { orders: '/orders' }` is short for a `path`.
+  if (key === 'objects' && isObject(value) && Object.values(value).some((path) => typeof path === 'string' && path.includes('?'))) return true
   return value !== null && typeof value === 'object' && Object.entries(value).some(([name, child]) => carriesMaterial(name, child))
 }
 
