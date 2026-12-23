@@ -57,7 +57,7 @@ function main() {
   }
 
   for (const badPath of [
-    'https://invalid.example/orders', '//invalid.example/orders', '/sample/../orders',
+    'https://invalid.example/orders', '//invalid.example/orders', '/sample/../orders', '/sample/./orders',
     '/sample/%2e%2e/orders', '/sample\\orders', '/sample/orders?full=true', '/sample/orders#top',
   ]) {
     const manifest = valid()
@@ -94,8 +94,10 @@ function main() {
     badHealthPath.connection.healthPath = '//invalid.example/health'
     expectInvalid(badHealthPath, 'manifest.connection.healthPath')
     const badVersion = valid()
-    badVersion.version = 0
-    expectInvalid(badVersion, 'manifest.version')
+    for (const version of [0, 1.5, 2 ** 53]) {
+      badVersion.version = version
+      expectInvalid(badVersion, 'manifest.version')
+    }
   }
 
   {
@@ -133,6 +135,27 @@ function main() {
     expectInvalid(missingKey, 'manifest.operations[1].keyField')
   }
 
+  for (const [key, value] of [['maxRetries', 2], ['maxWaitMs', 10000], ['minIntervalMs', 1000]]) {
+    const manifest = valid()
+    manifest.rateLimit[key] = value
+    validateConnectorManifest(manifest)
+    manifest.rateLimit[key] = -1
+    expectInvalid(manifest, `manifest.rateLimit.${key}`)
+  }
+  for (const headerName of ['Host', 'content-length', 'Transfer-Encoding', 'X Key', '']) {
+    const manifest = valid()
+    manifest.connection.auth = { type: 'api_key', headerName }
+    expectInvalid(manifest, 'manifest.connection.auth.headerName')
+    manifest.connection.auth.headerName = 'X_API-KEY'
+    validateConnectorManifest(manifest)
+  }
+  for (const keyField of ['__proto__', 'constructor', 'a b', 'a&b']) {
+    const manifest = valid()
+    manifest.operations[1].keyField = keyField
+    expectInvalid(manifest, 'manifest.operations[1].keyField')
+    manifest.operations[1].keyField = 'order-id'
+    validateConnectorManifest(manifest)
+  }
   for (const [key, value] of [['maxRetries', 3], ['maxWaitMs', 10001], ['minIntervalMs', 1001]]) {
     const manifest = valid()
     manifest.rateLimit[key] = value

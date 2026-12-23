@@ -8,6 +8,8 @@ const {
 const CODE = 'CONNECTOR_MANIFEST_INVALID'
 const AUTH_TYPES = new Set(['none', 'bearer', 'api_key', 'basic'])
 const FORBIDDEN_NAMES = new Set(['__proto__', 'prototype', 'constructor'])
+// Set by the transport itself; a key sent under one of these names breaks or redirects the request.
+const TRANSPORT_HEADERS = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'expect', 'keep-alive', 'te', 'trailer', 'upgrade'])
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key)
 
 function invalid(path) {
@@ -59,13 +61,19 @@ function containerPath(value, path, nullable = false) {
   if (typeof value !== 'string' || value !== value.trim() || !isValidContainerPath(value)) invalid(path)
 }
 
+/** `.` segments are refused too: the request would go to another path than the one written here. */
+function requestPath(value, path) {
+  if (typeof value !== 'string' || value !== value.trim() || !isSafeRelativeReadPath(value)
+    || value.split('/').includes('.')) invalid(path)
+}
+
 function validateConnectorManifest(input) {
   object(input, 'manifest', [
     'manifestVersion', 'id', 'version', 'label', 'sample', 'connection', 'rateLimit', 'operations',
   ])
   if (input.manifestVersion !== 1) invalid('manifest.manifestVersion')
   if (typeof input.id !== 'string' || !/^[a-z][a-z0-9-]{1,47}$/.test(input.id)) invalid('manifest.id')
-  if (!Number.isInteger(input.version) || input.version < 1) invalid('manifest.version')
+  if (!Number.isSafeInteger(input.version) || input.version < 1) invalid('manifest.version')
   label(input.label, 'manifest.label')
   if (typeof input.sample !== 'boolean') invalid('manifest.sample')
 
@@ -75,7 +83,8 @@ function validateConnectorManifest(input) {
   if (!AUTH_TYPES.has(input.connection.auth.type)) invalid('manifest.connection.auth.type')
   if (input.connection.auth.type === 'api_key') {
     if (typeof input.connection.auth.headerName !== 'string'
-      || !/^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(input.connection.auth.headerName)) {
+      || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(input.connection.auth.headerName)
+      || TRANSPORT_HEADERS.has(input.connection.auth.headerName.toLowerCase())) {
       invalid('manifest.connection.auth.headerName')
     }
   } else if (hasOwn(input.connection.auth, 'headerName')) {
@@ -83,9 +92,7 @@ function validateConnectorManifest(input) {
   }
   if (hasOwn(input.connection, 'healthPath')) {
     const value = input.connection.healthPath
-    if (typeof value !== 'string' || value !== value.trim() || !isSafeRelativeReadPath(value)) {
-      invalid('manifest.connection.healthPath')
-    }
+    requestPath(value, 'manifest.connection.healthPath')
   }
 
   object(input.rateLimit, 'manifest.rateLimit', ['maxRetries', 'maxWaitMs', 'minIntervalMs'])
@@ -107,11 +114,11 @@ function validateConnectorManifest(input) {
     label(operation.label, `${path}.label`)
     if (!['list_page', 'single_record'].includes(operation.mode)) invalid(`${path}.mode`)
     if (operation.method !== 'GET') invalid(`${path}.method`)
-    if (typeof operation.path !== 'string' || operation.path !== operation.path.trim()
-      || !isSafeRelativeReadPath(operation.path)) invalid(`${path}.path`)
+    requestPath(operation.path, `${path}.path`)
     if (operation.mode === 'single_record') {
       if (typeof operation.keyField !== 'string'
-        || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(operation.keyField)) invalid(`${path}.keyField`)
+        || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(operation.keyField)
+        || FORBIDDEN_NAMES.has(operation.keyField)) invalid(`${path}.keyField`)
     } else if (operation.keyField !== null) {
       invalid(`${path}.keyField`)
     }
@@ -133,8 +140,9 @@ function validateConnectorManifest(input) {
     })
   })
 
-  if (Buffer.byteLength(JSON.stringify(input), 'utf8') > 64 * 1024) invalid('manifest')
-  return deepFreeze(JSON.parse(JSON.stringify(input)))
+  const text = JSON.stringify(input)
+  if (Buffer.byteLength(text, 'utf8') > 64 * 1024) invalid('manifest')
+  return deepFreeze(JSON.parse(text))
 }
 
 function deepFreeze(value) {

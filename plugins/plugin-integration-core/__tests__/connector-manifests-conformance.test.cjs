@@ -35,9 +35,14 @@ function deriveRows(operation, response) {
   const container = atPath(response, operation.containerPath)
   const records = operation.mode === 'list_page' ? container : [container]
   assert.ok(Array.isArray(records), `${operation.id}: response container has the wrong shape`)
-  return records.map((record) => Object.fromEntries(
-    operation.fields.map((field) => [field.target, atPath(record, field.source)]),
-  ))
+  for (const declared of Object.values(operation.completeness)) {
+    assert.ok(declared === null || atPath(response, declared) !== undefined, `${operation.id}: the response lacks a declared completeness path`)
+  }
+  return records.map((record) => Object.fromEntries(operation.fields.map((field) => {
+    const value = atPath(record, field.source)
+    assert.equal(typeof value, field.type, `${operation.id}: ${field.target} has another type than declared`)
+    return [field.target, value]
+  })))
 }
 
 function checkFixture(manifest, fixture) {
@@ -78,7 +83,7 @@ function main() {
   assert.deepEqual(files, [...CONNECTOR_MANIFEST_FILES].sort())
   const manifests = listConnectorManifests({ includeSamples: true })
   assert.equal(manifests.length, files.length, 'an invalid indexed manifest must fail this suite')
-  assert.deepEqual(listConnectorManifests(), [], 'sample manifests must be absent from the default catalog')
+  assert.ok(listConnectorManifests().every((manifest) => !manifest.sample), 'sample manifests must be absent from the default catalog')
   assert.ok(manifests.some((manifest) => manifest.id === 'sample-rest' && manifest.sample === true))
 
   const fixtures = {}
@@ -112,6 +117,15 @@ function main() {
       /fixture request differs/,
       'a request mismatch must be red',
     )
+  }
+
+  for (const [change, expected] of [
+    [(operation) => { operation.completeness.donePath = 'data.dnoe' }, /completeness path/],
+    [(operation) => { operation.fields[0].type = 'number' }, /another type/],
+  ]) {
+    const [operation] = JSON.parse(JSON.stringify(manifests.find((manifest) => manifest.id === 'sample-rest').operations))
+    change(operation)
+    assert.throws(() => deriveRows(operation, fixtures['sample-rest'].operations[0].response), expected)
   }
 
   console.log('connector-manifests-conformance.test.cjs OK')
