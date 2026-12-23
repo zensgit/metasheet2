@@ -69,8 +69,22 @@ vi.mock('../src/stores/featureFlags', () => ({
 }))
 
 const mockCanAct = ref(false)
+// Company-zone display (2026-12-17): `null` keeps every older test on the no-attendance:read path.
+const mockApprovalAccess = ref<{ isAdmin: boolean; permissions: string[] } | null>(null)
 vi.mock('../src/approvals/permissions', () => ({
-  useApprovalPermissions: () => ({ canAct: mockCanAct }),
+  useApprovalPermissions: () => ({ canAct: mockCanAct, permissions: mockApprovalAccess }),
+}))
+const { apiFetchMock, mockDeviceZone } = vi.hoisted(() => ({
+  apiFetchMock: vi.fn(),
+  mockDeviceZone: { value: 'Asia/Shanghai' as string | null },
+}))
+vi.mock('../src/utils/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/utils/api')>()
+  return { ...actual, apiFetch: (...args: Parameters<typeof actual.apiFetch>) => apiFetchMock(...args) }
+})
+vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/views/attendance/attendanceCompanyZoneDisplay')>(),
+  readDeviceTimezone: () => mockDeviceZone.value,
 }))
 
 // member-display-identity (2026-08-19): defaults to "nothing resolves" — this file's raw-id-shaped
@@ -95,12 +109,14 @@ vi.mock('../src/approvals/api', () => ({
 // call count is a direct proxy for "did the panel instance remount". See the
 // `:key="route.params.id"` describe block below, which asserts on it directly.
 const createApprovalCommentsClientSpy = vi.fn()
+// Company-zone display (2026-12-17): the comment list the panel shows; empty unless a test sets it.
+const mockCommentsList = vi.hoisted(() => ({ value: [] as Array<Record<string, unknown>> }))
 vi.mock('../src/approvals/approvalCommentsClient', () => ({
   createApprovalCommentsClient: (...args: unknown[]) => {
     createApprovalCommentsClientSpy(...args)
     return {
       truncated: { value: false },
-      listComments: vi.fn().mockResolvedValue({ comments: [] }),
+      listComments: vi.fn().mockImplementation(async () => ({ comments: mockCommentsList.value })),
       createComment: vi.fn().mockRejectedValue(new Error('not exercised in this spec')),
       updateComment: vi.fn().mockRejectedValue(new Error('not exercised in this spec')),
       deleteComment: vi.fn().mockRejectedValue(new Error('not exercised in this spec')),
@@ -385,8 +401,14 @@ function recordTableRows(container: HTMLElement): HTMLElement[] {
 
 // O-8 / F8-1: the approval member surfaces follow the shell locale (useLocale); this suite asserts
 // their zh-CN copy, so pin zh-CN before every test (a describe that needs English sets it itself).
-beforeEach(() => {
+beforeEach(async () => {
   useLocale().setLocale('zh-CN')
+  mockApprovalAccess.value = null
+  mockDeviceZone.value = 'Asia/Shanghai'
+  mockCommentsList.value = []
+  const actual = await vi.importActual<typeof import('../src/utils/api')>('../src/utils/api')
+  apiFetchMock.mockReset()
+  apiFetchMock.mockImplementation((...args: Parameters<typeof actual.apiFetch>) => actual.apiFetch(...args))
 })
 
 describe('ApprovalDetailView — UI-6 detail tab anchors + audit-derived record table', () => {
@@ -1564,13 +1586,407 @@ describe('ApprovalDetailView — T4b form user (人员) values render names, nev
     }
   }
 
-  it('an attendance-sourced instance shows the requested punch time as a zone-labelled local time, never the raw UTC string', async () => {
+  it('an attendance-sourced instance without attendance:read shows the punch time in the labeled device zone, never GMT or the raw string', async () => {
+    mockDeviceZone.value = 'Asia/Tokyo'
     mockActiveApproval.value = baseInstance({ workflowKey: 'attendance.request', formSchema: null, formSnapshot: attendanceSnapshot() })
     await mountView()
 
-    expect(formValue('requestedInAt')).toBe(formatApprovalInstant(ATTENDANCE_IN, 'zh-CN'))
-    expect(formValue('requestedOutAt')).toBe('-')
+    expect(formValue('开始／申请上班时间')).toBe('2026/12/5 10:00:00 (+09:00 · 东京)')
+    expect(formValue('结束／申请下班时间')).toBe('-')
+    expect(formValue('requestedInAt')).toBeUndefined()
+    // Nothing was read, so nothing failed: the sentence only names the zone in use.
+    expect(container!.querySelector('[data-attendance-company-zone-hint]')?.textContent?.trim()).toBe('以下时间按本机时区 +09:00 · 东京 显示')
     expect(container!.textContent).not.toContain(ATTENDANCE_IN)
+    expect(container!.textContent).not.toMatch(/GMT|UTC/)
+    expect(apiFetchMock.mock.calls.filter((call) => String(call[0]).includes('/api/attendance/'))).toEqual([])
+  })
+
+  it('an attendance-sourced instance with attendance:read shows the punch time and process stamps in the company zone', async () => {
+    mockDeviceZone.value = 'Asia/Tokyo'
+    mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+    apiFetchMock.mockImplementation(async (path: string) => String(path).startsWith('/api/attendance/rules/me')
+      ? new Response(JSON.stringify({ ok: true, data: { orgId: 'org_att', attendanceTimeContext: {
+        resolvedForInstant: '2026-12-05T01:00:00.000Z', effectiveTimezone: 'Asia/Shanghai', timezoneSource: 'system_default',
+        mode: 'default_only', policyVersion: 1, referenceId: 'rule-a', version: 1, currentLocalDate: '2026-12-05', nextEffectiveBoundary: null,
+      } } }), { status: 200 })
+      : new Response('{}', { status: 404 }))
+    mockActiveApproval.value = baseInstance({ workflowKey: 'attendance.request', formSchema: null,
+      formSnapshot: { ...attendanceSnapshot(), orgId: 'org_att' }, createdAt: '2026-12-05T02:00:00.000Z' })
+    await mountView()
+    await vi.waitFor(() => expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)'))
+
+    expect(apiFetchMock).toHaveBeenCalledWith('/api/attendance/rules/me', expect.objectContaining({ omitHeaders: expect.arrayContaining(['x-tenant-id']) }))
+    expect(container!.querySelector('[data-attendance-company-zone-hint]')?.textContent?.trim()).toBe('以下时间为公司时区 +08:00 · 北京')
+    expect(container!.textContent).toContain('2026/12/5 10:00:00 (+08:00 · 北京)')
+    expect(container!.textContent).not.toMatch(/GMT|UTC/)
+  })
+
+  it('an attendance-sourced instance from another organization falls back to the labeled device zone', async () => {
+    mockDeviceZone.value = 'Asia/Tokyo'
+    mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+    apiFetchMock.mockImplementation(async () => new Response(JSON.stringify({ ok: true, data: { orgId: 'org_other', attendanceTimeContext: {
+      resolvedForInstant: '2026-12-05T01:00:00.000Z', effectiveTimezone: 'Asia/Shanghai', timezoneSource: 'system_default',
+      mode: 'default_only', policyVersion: 1, referenceId: 'rule-a', version: 1, currentLocalDate: '2026-12-05', nextEffectiveBoundary: null,
+    } } }), { status: 200 }))
+    mockActiveApproval.value = baseInstance({ workflowKey: 'attendance.request', formSchema: null,
+      formSnapshot: { ...attendanceSnapshot(), orgId: 'org_att' } })
+    await mountView()
+    await vi.waitFor(() => expect(container!.querySelector('[data-attendance-company-zone-hint]')?.textContent?.trim()).toBe('公司时区未能读取，以下时间按本机时区显示'))
+    expect(formValue('开始／申请上班时间')).toBe('2026/12/5 10:00:00 (+09:00 · 东京)')
+  })
+
+  // ---------------------------------------------------------------------------------------------
+  // Company-zone display, round 2 (owner ruling 2026-12-17): comment times, the request's own zone
+  // and no device-zone flash while the company zone is loading.
+  // ---------------------------------------------------------------------------------------------
+  const SHANGHAI_RULES_ME = { orgId: 'org_att', attendanceTimeContext: {
+    resolvedForInstant: '2026-12-05T01:00:00.000Z', effectiveTimezone: 'Asia/Shanghai', timezoneSource: 'system_default',
+    mode: 'default_only', policyVersion: 1, referenceId: 'rule-a', version: 1, currentLocalDate: '2026-12-05', nextEffectiveBoundary: null,
+  } }
+  const okJson = (data: unknown) => new Response(JSON.stringify({ ok: true, data }), { status: 200 })
+  function attendanceRequestRow(timezone: string | null, orgId = 'org_att') {
+    return { request: { id: 'req_att_1', org_id: orgId, request_type: 'missed_check_in', status: 'pending',
+      requested_in_at: ATTENDANCE_IN, requested_out_at: null,
+      metadata: timezone ? { timezoneContextV1: { timezone } } : {} } }
+  }
+  function serveAttendance(requestReply: () => Response | Promise<Response>) {
+    apiFetchMock.mockImplementation(async (path: string) => {
+      const url = String(path)
+      if (url.startsWith('/api/attendance/rules/me')) return okJson(SHANGHAI_RULES_ME)
+      if (url.startsWith('/api/attendance/requests/')) return requestReply()
+      return new Response('{}', { status: 404 })
+    })
+  }
+  function attendanceInstance(overrides: Record<string, unknown> = {}) {
+    return baseInstance({ workflowKey: 'attendance.request', formSchema: null,
+      formSnapshot: { ...attendanceSnapshot(), orgId: 'org_att' }, createdAt: '2026-12-05T02:00:00.000Z', ...overrides })
+  }
+  const COMMENT_AT = '2026-12-05T02:30:00.000Z'
+  function comment(): Record<string, unknown> {
+    return { id: 'c1', containerId: 'apv_1', targetId: 'apv_1', mentions: [], authorId: 'u_reviewer', content: '已核对',
+      resolved: false, createdAt: COMMENT_AT, deleted: false }
+  }
+  async function openComments() {
+    q(container!, 'approval-detail-tab-comments')!.click()
+    await flushUi(12)
+  }
+  const commentTimes = () => Array.from(container!.querySelectorAll('.meta-comments-drawer__time')).map((el) => el.textContent?.trim())
+
+  it('M1: comment times on an attendance-sourced page use the company zone with its label', async () => {
+    mockDeviceZone.value = 'America/New_York'
+    mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+    mockCommentsList.value = [comment()]
+    serveAttendance(() => okJson(attendanceRequestRow(null)))
+    mockActiveApproval.value = attendanceInstance()
+    await mountView()
+    await vi.waitFor(() => expect(container!.querySelector('[data-attendance-company-zone-hint]')?.textContent?.trim()).toBe('以下时间为公司时区 +08:00 · 北京'))
+    await openComments()
+
+    await vi.waitFor(() => expect(commentTimes()).toEqual(['2026/12/5 10:30:00 (+08:00 · 北京)']))
+    expect(container!.textContent).not.toMatch(/GMT|UTC/)
+  })
+
+  it('M1: comment times on a non-attendance page keep the shared browser-local rendering', async () => {
+    mockCommentsList.value = [comment()]
+    mockActiveApproval.value = baseInstance({ workflowKey: 'platform.generic' })
+    await mountView()
+    await openComments()
+
+    await vi.waitFor(() => expect(commentTimes()).toEqual([new Date(COMMENT_AT).toLocaleString()]))
+  })
+
+  it('M3: a request saved in another zone shows its own zone under the requested times', async () => {
+    mockDeviceZone.value = 'America/New_York'
+    mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+    serveAttendance(() => okJson(attendanceRequestRow('Asia/Tokyo')))
+    mockActiveApproval.value = attendanceInstance()
+    await mountView()
+
+    await vi.waitFor(() => expect(container!.querySelector('[data-attendance-request-zone]')?.textContent?.trim())
+      .toBe('申请时区 2026/12/5 10:00:00（+09:00 · 东京）'))
+    expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)')
+    expect(apiFetchMock).toHaveBeenCalledWith('/api/attendance/requests/req_att_1')
+  })
+
+  it('M3: English copy for the request zone', async () => {
+    useLocale().setLocale('en')
+    mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+    serveAttendance(() => okJson(attendanceRequestRow('Asia/Tokyo')))
+    mockActiveApproval.value = attendanceInstance()
+    try {
+      await mountView()
+      await vi.waitFor(() => expect(container!.querySelector('[data-attendance-request-zone]')?.textContent?.trim())
+        .toBe('Request zone: 12/5/2026, 10:00:00 AM (+09:00 · Asia/Tokyo)'))
+    } finally {
+      useLocale().setLocale('zh-CN')
+    }
+  })
+
+  it.each([
+    ['a same-offset zone (Taipei)', () => okJson(attendanceRequestRow('Asia/Taipei'))],
+    ['an older request without a zone', () => okJson(attendanceRequestRow(null))],
+    ['a 403', () => new Response(JSON.stringify({ ok: false, error: { code: 'FORBIDDEN' } }), { status: 403 })],
+    ['another organization', () => okJson(attendanceRequestRow('Asia/Tokyo', 'org_other'))],
+    ['a malformed body', () => new Response('not json', { status: 200 })],
+    ['a throw', () => Promise.reject(new Error('network'))],
+  ])('M3: no request-zone line for %s, and the page still renders', async (_name, reply) => {
+    mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+    serveAttendance(reply)
+    mockActiveApproval.value = attendanceInstance()
+    await mountView()
+    await vi.waitFor(() => expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)'))
+    await vi.waitFor(() => expect(apiFetchMock.mock.calls.some((call) => String(call[0]).startsWith('/api/attendance/requests/'))).toBe(true))
+    await flushUi(6)
+
+    expect(container!.querySelector('[data-attendance-request-zone]')).toBeNull()
+  })
+
+  it('M3: no request read without attendance read', async () => {
+    mockApprovalAccess.value = null
+    serveAttendance(() => okJson(attendanceRequestRow('Asia/Tokyo')))
+    mockActiveApproval.value = attendanceInstance()
+    await mountView()
+
+    expect(container!.querySelector('[data-attendance-request-zone]')).toBeNull()
+    expect(apiFetchMock.mock.calls.filter((call) => String(call[0]).startsWith('/api/attendance/requests/'))).toEqual([])
+  })
+
+  describe('zone lines directly under the requested times', () => {
+    const REQUESTED_OUT = '2026-12-05T10:00:00.000Z'
+    const LISTED = ['Asia/Tokyo', 'America/New_York']
+    const inOrder = { attendanceRequestId: 'req_att_1', workDate: '2026-12-05', requestType: 'missed_check_in',
+      requestedInAt: ATTENDANCE_IN, requestedOutAt: REQUESTED_OUT, reason: '忘记打卡', minutes: 30, orgId: 'org_att' }
+    // JSONB returns its own key order (shorter keys first), not the order the server wrote.
+    const jsonbOrder = { orgId: 'org_att', reason: '忘记打卡', minutes: 30, workDate: '2026-12-05', requestType: 'missed_check_in',
+      requestedOutAt: REQUESTED_OUT, requestedInAt: ATTENDANCE_IN, attendanceRequestId: 'req_att_1' }
+    const plain = (node: Element | null | undefined) => node?.textContent?.replace(/\s/g, ' ') ?? null
+    const otherZones = () => plain(container!.querySelector('[data-attendance-other-zones]'))
+    const snapshotLabels = () => Array.from(container!.querySelector('.approval-detail__snapshot')!.children).map(node =>
+      node.matches('[data-attendance-request-zone]') ? 'request zone' : node.matches('[data-attendance-other-zones]') ? 'other zones'
+        : node.querySelector('.approval-detail__label')?.textContent?.trim())
+    const attendanceReads = () => apiFetchMock.mock.calls.map((call) => String(call[0])).filter((url) => url.startsWith('/api/attendance/'))
+    async function openRequest(formSnapshot: Record<string, unknown>, displayTimezones?: string[], requestZone: string | null = 'Asia/Tokyo') {
+      mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+      apiFetchMock.mockClear()
+      apiFetchMock.mockImplementation(async (path: string) => {
+        const url = String(path)
+        if (url.startsWith('/api/attendance/rules/me')) return okJson({ ...SHANGHAI_RULES_ME, ...(displayTimezones ? { displayTimezones } : {}) })
+        if (url.startsWith('/api/attendance/requests/')) return okJson(attendanceRequestRow(requestZone))
+        return new Response('{}', { status: 404 })
+      })
+      mockActiveApproval.value = attendanceInstance({ formSnapshot })
+      await mountView()
+      await vi.waitFor(() => expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)'))
+      await vi.waitFor(() => expect(attendanceReads()).toHaveLength(2))
+      await flushUi(12)
+    }
+
+    it.each([
+      ['as written', inOrder, ['attendanceRequestId', 'workDate', 'requestType', '开始／申请上班时间', '结束／申请下班时间', 'request zone', 'other zones', 'reason', 'minutes', 'orgId']],
+      ['as JSONB returns them', jsonbOrder, ['orgId', 'reason', 'minutes', 'workDate', 'requestType', '结束／申请下班时间', '开始／申请上班时间', 'request zone', 'other zones', 'attendanceRequestId']],
+    ])('request zone, then other zones, whatever comes after: keys %s', async (_name, snapshot, order) => {
+      await openRequest(snapshot, LISTED)
+      expect(snapshotLabels()).toEqual(order)
+      expect(plain(container!.querySelector('[data-attendance-request-zone]'))).toBe('申请时区 2026/12/5 10:00:00 – 2026/12/5 19:00:00（+09:00 · 东京）')
+      expect(otherZones()).toBe('其他时区：东京 12/05 10:00 – 19:00 · 纽约 12/04 20:00 – 12/05 05:00')
+    })
+
+    it('without a list: no new element, the same field rows and the same requests as with one', async () => {
+      await openRequest(inOrder)
+      expect(container!.querySelector('[data-attendance-other-zones]')).toBeNull()
+      const without = snapshotLabels()
+      const fields = container!.querySelectorAll('.approval-detail__field').length
+      const reads = attendanceReads()
+      app!.unmount()
+      container!.remove()
+      await openRequest(inOrder, LISTED)
+      expect(snapshotLabels().filter((label) => label !== 'other zones')).toEqual(without)
+      expect(snapshotLabels()).toHaveLength(without.length + 1)
+      expect(container!.querySelectorAll('.approval-detail__field')).toHaveLength(fields)
+      expect(attendanceReads()).toEqual(reads)
+    })
+
+    it('a request with one end shows that end, in English too', async () => {
+      useLocale().setLocale('en')
+      try {
+        mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+        apiFetchMock.mockImplementation(async (path: string) => String(path).startsWith('/api/attendance/rules/me')
+          ? okJson({ ...rulesMeIn('America/New_York'), displayTimezones: ['Europe/London', 'Asia/Kolkata'] }) : new Response('{}', { status: 404 }))
+        mockActiveApproval.value = attendanceInstance({ formSnapshot: { ...inOrder, requestedInAt: '2026-07-06T13:00:00.000Z', requestedOutAt: null } })
+        await mountView()
+        await vi.waitFor(() => expect(otherZones()).toBe('Other zones: London 2:00 PM · Kolkata 6:30 PM'))
+        expect(snapshotLabels().slice(3, 6)).toEqual(['Start / requested in', 'End / requested out', 'other zones'])
+      } finally {
+        useLocale().setLocale('zh-CN')
+      }
+    })
+
+    it('the copied summary does not carry the zones', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText } })
+      const copied: string[] = []
+      for (const listed of [undefined, LISTED]) {
+        await openRequest(inOrder, listed)
+        q(container!, 'approval-copy-summary-button')!.click()
+        await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(copied.length + 1))
+        copied.push(String(writeText.mock.calls.at(-1)![0]))
+        if (listed) break
+        app!.unmount()
+        container!.remove()
+      }
+      expect(copied[1]).toBe(copied[0])
+      expect(copied[0]).toContain('2026/12/5 10:00:00 (+08:00 · 北京)')
+    })
+
+    it.each([
+      ['another organization answered', () => okJson({ ...SHANGHAI_RULES_ME, orgId: 'org_other', displayTimezones: LISTED })],
+      ['the company zone is not set', () => okJson({ ...rulesMeIn('UTC'), displayTimezones: LISTED })],
+      ['the read failed', () => new Response('{}', { status: 503 })],
+    ])('no listed zones when %s, because the times are this device\'s', async (_name, answer) => {
+      mockDeviceZone.value = 'Asia/Tokyo'
+      serveRulesMe(answer)
+      mockActiveApproval.value = attendanceInstance({ formSnapshot: inOrder })
+      await mountView()
+      await vi.waitFor(() => expect(formValue('开始／申请上班时间')).toBe('2026/12/5 10:00:00 (+09:00 · 东京)'))
+      expect(container!.querySelector('[data-attendance-other-zones]')).toBeNull()
+    })
+  })
+
+  it('S2: shows a placeholder, never the device zone, while the company zone is loading', async () => {
+    mockDeviceZone.value = 'Asia/Tokyo'
+    mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+    let release!: (value: Response) => void
+    const rulesMe = new Promise<Response>((resolve) => { release = resolve })
+    apiFetchMock.mockImplementation(async (path: string) => {
+      const url = String(path)
+      if (url.startsWith('/api/attendance/rules/me')) return rulesMe
+      if (url.startsWith('/api/attendance/requests/')) return okJson(attendanceRequestRow(null))
+      return new Response('{}', { status: 404 })
+    })
+    mockActiveApproval.value = attendanceInstance()
+    await mountView()
+
+    expect(formValue('开始／申请上班时间')).toBe('…')
+    expect(container!.textContent).not.toContain('东京')
+    expect(container!.textContent).not.toContain('(+09:00')
+    expect(container!.querySelector('[data-attendance-company-zone-hint]')).toBeNull()
+
+    release(okJson(SHANGHAI_RULES_ME))
+    await vi.waitFor(() => expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)'))
+    expect(container!.textContent).not.toContain('东京')
+  })
+
+  const zoneHint = () => container!.querySelector('[data-attendance-company-zone-hint]')?.textContent?.trim()
+  const rulesMeCalls = () => apiFetchMock.mock.calls.filter((call) => String(call[0]).startsWith('/api/attendance/rules/me'))
+  const rulesMeIn = (zone: string) => ({ ...SHANGHAI_RULES_ME, attendanceTimeContext: { ...SHANGHAI_RULES_ME.attendanceTimeContext, effectiveTimezone: zone,
+    currentLocalDate: new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date(SHANGHAI_RULES_ME.attendanceTimeContext.resolvedForInstant)) } })
+  function serveRulesMe(reply: () => Response) {
+    mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+    apiFetchMock.mockImplementation(async (path: string) => String(path).startsWith('/api/attendance/rules/me')
+      ? reply() : new Response('{}', { status: 404 }))
+  }
+
+  it('a default rule saved as UTC is a company zone that is not set: labeled device times, and the page says so', async () => {
+    mockDeviceZone.value = 'Asia/Tokyo'
+    serveRulesMe(() => okJson(rulesMeIn('UTC')))
+    mockActiveApproval.value = attendanceInstance()
+    await mountView()
+    await vi.waitFor(() => expect(zoneHint()).toBe('公司时区尚未设置，以下时间按本机时区显示'))
+    expect(formValue('开始／申请上班时间')).toBe('2026/12/5 10:00:00 (+09:00 · 东京)')
+    expect(container!.textContent).not.toContain('+00:00')
+  })
+
+  it('a company without a saved default rule: not set until an administrator saves one and the page is opened again', async () => {
+    const noRule = () => new Response(JSON.stringify({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } }), { status: 422 })
+    const signIn = (tenantId: string) => window.localStorage.setItem('auth_token', `x.${btoa(JSON.stringify({ sub: 'u_reviewer', tenantId }))}.x`)
+    const reopen = async (tenantId: string, reply: () => Response) => {
+      app?.unmount()
+      container?.remove()
+      signIn(tenantId)
+      serveRulesMe(reply)
+      await mountView()
+      await flushUi(12)
+    }
+    mockDeviceZone.value = 'Asia/Tokyo'
+    mockActiveApproval.value = attendanceInstance()
+    try {
+      // Signed for another organization, the answer says nothing about this approval's company.
+      await reopen('org_other', noRule)
+      expect(zoneHint()).toBe('公司时区未能读取，以下时间按本机时区显示')
+
+      await reopen('org_att', noRule)
+      expect(zoneHint()).toBe('公司时区尚未设置，以下时间按本机时区显示')
+      expect(formValue('开始／申请上班时间')).toBe('2026/12/5 10:00:00 (+09:00 · 东京)')
+      const reads = rulesMeCalls().length
+      mockActiveApproval.value = attendanceInstance()
+      await flushUi(12)
+      expect(rulesMeCalls()).toHaveLength(reads)
+
+      await reopen('org_att', () => okJson(SHANGHAI_RULES_ME))
+      expect(zoneHint()).toBe('以下时间为公司时区 +08:00 · 北京')
+      expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)')
+    } finally {
+      window.localStorage.removeItem('auth_token')
+    }
+  })
+
+  it('a New York company: a July request keeps its summer offset and the sentence names the city only', async () => {
+    mockDeviceZone.value = 'Asia/Kolkata'
+    serveRulesMe(() => okJson(rulesMeIn('America/New_York')))
+    mockActiveApproval.value = attendanceInstance({ createdAt: '2026-12-05T02:00:00.000Z',
+      formSnapshot: { ...attendanceSnapshot(), orgId: 'org_att', requestedInAt: '2026-07-06T13:00:00.000Z' } })
+    await mountView()
+    await vi.waitFor(() => expect(formValue('开始／申请上班时间')).toBe('2026/7/6 09:00:00 (-04:00 · 纽约)'))
+    expect(container!.textContent).toContain('2026/12/4 21:00:00 (-05:00 · 纽约)')
+    expect(zoneHint()).toBe('以下时间为公司时区 纽约')
+  })
+
+  // Moscow moved from +04:00 to +03:00 for good in 2014, so the offset depends on the instant used.
+  it.each([
+    ['the requested time', { requestedInAt: '2013-07-06T06:00:00.000Z' }, '2026-12-05T02:00:00.000Z', '以下时间为公司时区 +04:00 · 莫斯科'],
+    ['the end when there is no start', { requestedInAt: null, requestedOutAt: '2013-07-06T06:00:00.000Z' }, '2026-12-05T02:00:00.000Z', '以下时间为公司时区 +04:00 · 莫斯科'],
+    ['the created time without a requested one', { requestedInAt: null, requestedOutAt: null }, '2013-07-06T06:00:00.000Z', '以下时间为公司时区 +04:00 · 莫斯科'],
+  ])('the page sentence takes its offset from %s, not from today', async (_name, times, createdAt, sentence) => {
+    serveRulesMe(() => okJson(rulesMeIn('Europe/Moscow')))
+    mockActiveApproval.value = attendanceInstance({ createdAt, formSnapshot: { ...attendanceSnapshot(), orgId: 'org_att', ...times } })
+    await mountView()
+    await vi.waitFor(() => expect(zoneHint()).toBe(sentence))
+  })
+
+  it('reloading the approval reads the zone again after a failed read, and stops once it is known', async () => {
+    mockDeviceZone.value = 'Asia/Tokyo'
+    const answers = [() => new Response('{}', { status: 503 }), () => new Response('{}', { status: 503 }), () => okJson(SHANGHAI_RULES_ME)]
+    serveRulesMe(() => answers.shift()!())
+    mockActiveApproval.value = attendanceInstance()
+    await mountView()
+    await vi.waitFor(() => expect(zoneHint()).toBe('公司时区未能读取，以下时间按本机时区显示'))
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(1)
+
+    // Every reload publishes a new object in the store.
+    mockActiveApproval.value = attendanceInstance()
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(2)
+    mockActiveApproval.value = attendanceInstance()
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(3)
+    expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)')
+    mockActiveApproval.value = attendanceInstance()
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(3)
+  })
+
+  it('an approval of another organization after a failed read sends one read, not two', async () => {
+    serveRulesMe(() => new Response('{}', { status: 503 }))
+    mockActiveApproval.value = attendanceInstance()
+    await mountView()
+    await vi.waitFor(() => expect(zoneHint()).toBe('公司时区未能读取，以下时间按本机时区显示'))
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(1)
+
+    mockActiveApproval.value = { ...attendanceInstance(), formSnapshot: { ...attendanceSnapshot(), orgId: 'org-b' } }
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(2)
   })
 
   it('the same snapshot keys on a non-attendance instance keep their raw rendering', async () => {

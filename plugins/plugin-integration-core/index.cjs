@@ -126,6 +126,7 @@ let stopYidaReconciliationRuntime = null
 // R-69 1b-ii: the unbind of the IntegrationRunPort registered with the host (null when the host did not offer
 // the capability — only plugin-integration-core receives it — or before activate).
 let unbindIntegrationRunPort = null
+let unbindConnectionCallPort = null
 
 function buildCapabilityStatus() {
   return {
@@ -701,6 +702,16 @@ module.exports = {
       }))
     }
 
+    // iPaaS S1-b: ConnectionCallPort (plugin → host), over the same governed entries. Default OFF: the service
+    // reads INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED before every call.
+    const connectionCall = context.services && context.services.connectionCall
+    if (connectionCall && typeof connectionCall.register === 'function' && integrationRoutes.governedEntries) {
+      const { createConnectionCallPort } = require('./lib/connection-call-service.cjs')
+      unbindConnectionCallPort = connectionCall.register(createConnectionCallPort({
+        governedEntries: integrationRoutes.governedEntries,
+      }))
+    }
+
     logger.info(`[${PLUGIN_ID}] activated (${PLUGIN_PHASE}). routes=${registeredRoutes.length}`)
     // Only the host receives these actual factories. Never publish them, their
     // authority/permit, or complete material on buildCommunicationApi().
@@ -806,6 +817,11 @@ module.exports = {
       const unbind = unbindIntegrationRunPort
       unbindIntegrationRunPort = null
       try { unbind() } catch { /* the host's owner-scoped cleanup is the backstop */ }
+    }
+    if (unbindConnectionCallPort) {
+      const unbind = unbindConnectionCallPort
+      unbindConnectionCallPort = null
+      try { unbind() } catch { /* as above */ }
     }
     // Latch the private runtimes before the legacy read drain's first await. A stopped
     // owner request retains actual pending work, so observe its rejection now
