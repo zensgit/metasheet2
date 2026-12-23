@@ -61,6 +61,7 @@ export type RecoveryArchiveRestoreJobErrorCode =
   | 'RECOVERY_ARCHIVE_RESTORE_JOB_NOT_CLAIMABLE'
   | 'RECOVERY_ARCHIVE_RESTORE_JOB_LEASE_LOST'
   | 'RECOVERY_ARCHIVE_RESTORE_JOB_BLOCK_LOST'
+  | 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY'
   | 'RECOVERY_ARCHIVE_RESTORE_JOB_CHUNK_INVALID'
   | 'RECOVERY_ARCHIVE_RESTORE_JOB_CHUNK_APPLY_INVALID'
   | 'RECOVERY_ARCHIVE_RESTORE_JOB_NOT_COMPLETE'
@@ -1381,7 +1382,9 @@ export async function cancelRecoveryArchiveRestoreJob(
       candidate.sheetId,
       candidate.keyId,
     )
-    await lockRestoreJobBlock(query, candidate)
+    if (!await lockCleanupJobBlock(query, candidate, 'cancel')) {
+      throw new RecoveryArchiveRestoreJobError('RECOVERY_ARCHIVE_RESTORE_JOB_BLOCK_LOST')
+    }
     const job = await lockJobRow(query, identity.jobId, identity.sheetId)
     if (!jobIdentityMatches(job, identity)) notFound()
     if (!(await input.recheckAuthority(query))) {
@@ -1460,8 +1463,17 @@ export async function sweepExpiredRecoveryArchiveRestoreJobs(
         terminalOperationId: null,
         replayHorizonMs: horizonMs,
       })
-      await releaseRestoreJobBlockIfOwned(query, candidate)
+      // Only a genuine owner mismatch permits terminalizing without releasing.
+      // A locked matching row must abort the job and token writes together.
+      if (await lockCleanupJobBlock(query, candidate, 'sweep')) {
+        await releaseRestoreJobBlock(query, candidate)
+      }
       return true
+    }).catch((error: unknown) => {
+      // The transaction must roll back first. Defer only this candidate's sheet
+      // contention, never an unrelated lock error or a failed rollback.
+      if (error instanceof CleanupSheetBusy) return false
+      throw error
     })
     if (terminalized) swept += 1
   }
@@ -1713,19 +1725,47 @@ async function lockRestoreJobBlock(
   }
 }
 
+class CleanupSheetBusy extends RecoveryArchiveRestoreJobError {
+  constructor() {
+    super('RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY')
+  }
+}
+
+// Cleanup runs across flag transitions. A dispatch with the fence disabled can
+// hold a shared sheet row lock before acquiring the same canonical fence.
+// NOWAIT breaks that cycle without changing the lock order of ordinary writers.
+async function lockCleanupJobBlock(
+  query: RecoveryArchiveRestoreJobQuery,
+  expected: { jobId: string; sheetId: string; blockFence: string },
+  mode: 'cancel' | 'sweep',
+): Promise<boolean> {
+  const result = await query(
+    `SELECT id
+       FROM public.meta_sheets
+      WHERE id = $1
+        AND recovery_writer_state = 'archiving'
+        AND recovery_writer_owner_kind = 'restore_job'
+        AND recovery_writer_owner_id = $2
+        AND recovery_writer_owner_fence = $3::bigint
+        AND ($4::boolean OR recovery_writer_lease_until > clock_timestamp())
+      FOR UPDATE NOWAIT`,
+    [expected.sheetId, expected.jobId, expected.blockFence, mode === 'sweep'],
+  ).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === '55P03') {
+      throw new CleanupSheetBusy()
+    }
+    throw error
+  })
+  if (result.rows.length > 1) {
+    throw new RecoveryArchiveRestoreJobError('RECOVERY_ARCHIVE_RESTORE_JOB_PERSISTENCE_INVALID')
+  }
+  return result.rows.length === 1
+}
+
 async function releaseRestoreJobBlock(
   query: RecoveryArchiveRestoreJobQuery,
   expected: { jobId: string; sheetId: string; blockFence: string },
 ): Promise<void> {
-  if (!(await releaseRestoreJobBlockIfOwned(query, expected))) {
-    throw new RecoveryArchiveRestoreJobError('RECOVERY_ARCHIVE_RESTORE_JOB_BLOCK_LOST')
-  }
-}
-
-async function releaseRestoreJobBlockIfOwned(
-  query: RecoveryArchiveRestoreJobQuery,
-  expected: { jobId: string; sheetId: string; blockFence: string },
-): Promise<boolean> {
   const result = await query(
     `UPDATE public.meta_sheets
         SET recovery_writer_state = NULL,
@@ -1740,7 +1780,9 @@ async function releaseRestoreJobBlockIfOwned(
         AND recovery_writer_owner_fence = $3::bigint`,
     [expected.sheetId, expected.jobId, expected.blockFence],
   )
-  return rowCount(result) === 1
+  if (rowCount(result) !== 1) {
+    throw new RecoveryArchiveRestoreJobError('RECOVERY_ARCHIVE_RESTORE_JOB_BLOCK_LOST')
+  }
 }
 
 async function lockJobRow(
