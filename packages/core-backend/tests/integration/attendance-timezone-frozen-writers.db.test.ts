@@ -662,9 +662,10 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
   caseIt('C40 a row that names its frozen day with a zone suffix is not refused for a punch of that day', async () => {
     // The company stays in Asia/Tokyo. The day's 09:00-18:00 shift was saved without a timezone (UTC); read in the
     // frozen Asia/Tokyo it contains 03:00Z. The importer keeps this spelling as the row's text and writes the day.
-    const employee = await employeeUser()
+    const [employee, open] = [await employeeUser(), await employeeUser()]
     const day = '2026-05-14'
     await assignZonelessShift(employee.userId, day, day)
+    await assignZonelessShift(open.userId, day, day)
     await mustSaveDefault('Asia/Tokyo', at(shift(day, -1), '20:00'))
     expect((await punch(employee.token, 'check_in', at(day, '00:00'))).status).toBe(200)
     expect((await punch(employee.token, 'check_out', at(day, '09:00'))).status).toBe(200)
@@ -677,6 +678,9 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     })
     expect(committed.status, committed.raw).toBe(200)
     expect(await stored()).toEqual([[day, 'Asia/Tokyo', at(day, '03:00'), at(day, '08:00')]])
+    // On a day that is not frozen the text is compared, as before: 10:00Z lies in the shift in UTC.
+    const unfrozen = await commitBody({ rows: [{ userId: open.userId, workDate: `${day} 00:00:00+08`, fields: { firstInAt: at(day, '10:00') } }] })
+    expect([unfrozen.status, codeOf(unfrozen)], unfrozen.raw).toEqual([422, 'WORK_DATE_ATTRIBUTION_MISMATCH'])
     await expectHealthy(employee, day, 'Asia/Tokyo', 'Asia/Tokyo')
   })
 

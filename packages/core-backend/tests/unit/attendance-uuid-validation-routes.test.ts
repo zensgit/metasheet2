@@ -2877,7 +2877,7 @@ describe('attendance UUID route validation', () => {
     // Read to admit the importer and for the rows; the import then writes the day that was checked, so not once more.
     expect(db.query.mock.calls.filter(([sql]) => String(sql).includes('FROM attendance_scheduler_scopes'))).toHaveLength(2)
     // One read of the frozen zones for the whole import.
-    expect(db.query.mock.calls.filter(([sql]) => String(sql).includes('timezone FROM attendance_timezone_context_companions'))).toHaveLength(1)
+    expect(db.query.mock.calls.filter(([sql]) => String(sql).includes('FROM attendance_timezone_context_companions\n    WHERE org_id=$1 AND (user_id,work_date) IN'))).toHaveLength(1)
     expect(res.statusCode).toBe(200)
     expect(res.body).toMatchObject({
       ok: true,
@@ -3278,7 +3278,7 @@ describe('attendance UUID route validation', () => {
     // Read to admit the importer and for the rows; the import then writes the day that was checked, so not once more.
     expect(db.query.mock.calls.filter(([sql]) => String(sql).includes('FROM attendance_scheduler_scopes'))).toHaveLength(2)
     // One read of the frozen zones for the whole import.
-    expect(db.query.mock.calls.filter(([sql]) => String(sql).includes('timezone FROM attendance_timezone_context_companions'))).toHaveLength(1)
+    expect(db.query.mock.calls.filter(([sql]) => String(sql).includes('FROM attendance_timezone_context_companions\n    WHERE org_id=$1 AND (user_id,work_date) IN'))).toHaveLength(1)
     expect(res.statusCode).toBe(200)
     expect(res.body).toMatchObject({
       ok: true,
