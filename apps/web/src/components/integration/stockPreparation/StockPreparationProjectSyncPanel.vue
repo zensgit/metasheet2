@@ -4,8 +4,8 @@
       <h3 class="sp-sync__title">{{ bi('项目接入', 'Bring a project in') }}</h3>
       <p class="sp-sync__lede" data-testid="stock-prep-project-sync-lede">
         {{ bi(
-          '填一个项目号,点同步 —— 这个项目的 BOM 就会从 PLM 读过来,写进我们的多维表。碰到拿不准的行,系统会停下来先问您,不会自己猜。',
-          'Type a project number and press sync: this project’s BOM is read from PLM and written into our multitable. Where a row is uncertain the system stops and asks you rather than guessing.',
+          '输入项目号后，先从 PLM 查询物料。新项目找到可拉取的物料后，系统会建立项目备料表并试算，供您确认写入。',
+          'Enter a project number to look up its materials in PLM. For a new project with available materials, the system creates its preparation table and previews the changes for you to confirm.',
         ) }}
       </p>
     </header>
@@ -40,7 +40,7 @@
         :disabled="!canSubmit"
         @click="onRun"
       >
-        {{ busy && !targetPrompt ? bi(...runningLabel) : bi(...runLabel) }}
+        {{ targetPrompt ? bi('等待确认', 'Awaiting confirmation') : checkingSource ? bi('正在查询 PLM…', 'Checking PLM…') : busy ? bi(...runningLabel) : bi(...runLabel) }}
       </button>
       <!-- R-11: a control the caller cannot exercise is ABSENT, and the reason is said in words.
            R-33 (2026-10-08) moved the pull to the 拉取人员 (`stock-prep:pull`): a floor operator
@@ -129,11 +129,9 @@
       {{ dryRunProgressText }}
     </p>
 
-    <!-- 一个项目一张备料表 (S2, R-36) — THE QUESTION THE PROJECT-SHEET FLOW IS WAITING ON. Rendered only
-         while `runStockPreparationProjectPull` (projectTarget.ts) has asked and nobody has answered:
-         create the sheet (absent), pull again (active), or write what the preview showed (a sheet this
-         run just created). With the server's switch off the flow never asks, so this never renders.
-         No 「撤销新建」 anywhere: declining after the create leaves the sheet (「还没拉过」). -->
+    <p v-if="checkingSource && !homePull" class="sp-sync__hint" role="status" data-testid="stock-prep-project-sync-source-status">
+      {{ bi('正在查询 PLM，核对项目和可拉取的物料…', 'Checking the project and its materials in PLM…') }}
+    </p>
     <div
       v-if="targetPrompt"
       ref="confirmationEl"
@@ -162,29 +160,6 @@
           </button>
         </div>
       </template>
-      <template v-else-if="targetPrompt.request.kind === 'create'">
-        <p class="sp-sync__target-line">
-          {{ bi(targetPlain('confirm_create').zh, targetPlain('confirm_create').en) }}
-          <strong data-testid="stock-prep-project-sync-target-prompt-project-no">{{ submittedProjectNo }}</strong>
-        </p>
-        <p class="sp-sync__hint">{{ bi(targetPlain('confirm_create').zhNext ?? '', targetPlain('confirm_create').enNext ?? '') }}</p>
-        <div class="sp-sync__target-actions">
-          <!-- The projectTarget.create control (manifest, PULL tier): the flow only asks a caller who
-               passes `canRunStockPrepProjectSync` AND whose sheet the server says `may.create`. -->
-          <button
-            type="button"
-            class="sp-sync__link"
-            data-testid="stock-prep-project-target-create"
-            @click="answerTargetPrompt(true)"
-          >{{ bi(targetPlain('confirm_create_action').zh, targetPlain('confirm_create_action').en) }}</button>
-          <button
-            type="button"
-            class="sp-sync__link"
-            data-testid="stock-prep-project-sync-target-prompt-cancel"
-            @click="answerTargetPrompt(false)"
-          >{{ bi(targetPlain('confirm_create_cancel').zh, targetPlain('confirm_create_cancel').en) }}</button>
-        </div>
-      </template>
       <template v-else-if="targetPrompt.request.kind === 'repull'">
         <p class="sp-sync__target-line" data-testid="stock-prep-project-sync-target-prompt-rows">
           {{ promptRowsText }}{{ bi(targetPlain('confirm_repull').zh, targetPlain('confirm_repull').en) }}
@@ -207,7 +182,7 @@
       </template>
       <template v-else>
         <p class="sp-sync__target-line" data-testid="stock-prep-project-sync-target-prompt-preview">
-          <strong v-if="sharedRetry?.projectNo === submittedProjectNo">{{ submittedProjectNo }}</strong>
+          <strong data-testid="stock-prep-project-sync-target-prompt-project-no">{{ submittedProjectNo }}</strong>
           {{ promptPreviewText }}
         </p>
         <!-- 批次标识 BI-3 (P-4): whether the create path's write will be recorded as a pull batch. Absent while the switch
@@ -707,8 +682,8 @@
         </dd>
         <dd>
           {{ bi(
-            '开启「一个项目一张备料表」的部署上,同步前先读这个项目的备料表状态(GET …/projects/:projectNo/target);没有表时经您确认由拉取人员新建(POST 同一路径,拉取人员档)。开关关着时这两步都不发生。',
-            'On a deployment with "one stock-preparation sheet per project" switched on, the run first reads this project’s sheet state (GET …/projects/:projectNo/target); with no sheet yet, a pull operator creates it after confirming (POST, same path, pull tier). With the switch off neither step happens.',
+            '开启「一个项目一张备料表」的部署上,同步前先读这个项目的备料表状态(GET …/projects/:projectNo/target);没有表时先查 PLM，找到可拉取物料后自动建表并试算(POST 同一路径,拉取人员档)。开关关着时这两步都不发生。',
+            'On a deployment with "one stock-preparation sheet per project" switched on, the run first reads this project’s sheet state (GET …/projects/:projectNo/target); without a sheet, it checks PLM for materials before creating the sheet and running a preview (POST, same path, pull tier). With the switch off neither step happens.',
           ) }}
         </dd>
       </dl>
@@ -1217,6 +1192,8 @@ interface TargetPrompt {
   ticket: StockPrepProjectSyncRunTicket
 }
 const targetPrompt = ref<TargetPrompt | null>(null)
+const checkingSource = ref(false)
+const pullPhase = computed(() => targetPrompt.value ? 'waiting' : checkingSource.value ? 'checking' : undefined)
 type TargetNotice = Exclude<StockPrepProjectPullOutcome, { kind: 'synced' }>
 const targetNotice = ref<TargetNotice | null>(null)
 /** The sheet as re-read after a project-sheet run (counts for the result line). */
@@ -1234,7 +1211,7 @@ function resolveTargetApi(): StockPreparationProjectTargetApi | null {
 }
 
 // A QUESTION BELONGS TO THE RUN THAT ASKED IT, AND SO TO ITS PROJECT, SCOPE AND SESSION (R78 known limitation a).
-// 「新建」, 「重新拉取」 and 「确认写入」 each continue that run's flow — a create, a pull, a write — for the project the
+// Re-pull, recreation and write confirmations each continue the flow for the project the
 // run started on. After the board has moved, a yes would write project A from project B's board, and nothing of it
 // would render there. So: a question asked by a run that is no longer current is answered no and never shown; any
 // invalidation answers an open question no (see `runGuard`); and a click counts as yes only if the run is still
@@ -1497,6 +1474,7 @@ function resetRunState(): void {
 // That includes a question the run is still waiting on and the trial's progress line: both are about the project
 // the board has left.
 const runGuard = createStockPrepProjectSyncRunGuard((cause) => {
+  checkingSource.value = false
   resetRunState()
   sharedRetry.value = null
   if (targetPrompt.value) answerTargetPrompt(false)
@@ -1642,6 +1620,8 @@ async function onRun() {
       targetApi: resolveTargetApi(),
       canPull: canRun.value,
       isCurrent: () => canRun.value && runGuard.isCurrent(ticket),
+      onCheckingSource: () => { if (runGuard.isCurrent(ticket)) checkingSource.value = true },
+      onSourceChecked: () => { if (runGuard.isCurrent(ticket)) checkingSource.value = false },
       sharedRetry: {
         deletionId: sharedRetry.value?.projectNo === target ? sharedRetry.value.deletionId
           : props.projectNo === target ? props.pendingSharedRecreation ?? null : null,
@@ -1904,7 +1884,7 @@ const suspendedHoldCount = computed<number | null>(() => {
  * without this the parent would need its own second copy of `onRun`'s logic to drive a resync, and
  * two copies is how the two eventually disagree about what "同步" does. PR-7: and the bar's 「核对」.
  */
-defineExpose({ run: onRun, runFromHome, runSettlementCheck })
+defineExpose({ run: onRun, runFromHome, runSettlementCheck, pullPhase })
 
 /** Every planned step, with its result once it has one. Steps not reached are still listed. */
 const stepRows = computed(() => STOCK_PREPARATION_PROJECT_SYNC_STEPS.map((descriptor) => {

@@ -20,7 +20,7 @@
           <path v-if="canPull" d="M12 4v16M4 12h16" />
           <path v-else d="M3 6h7l2 3h9v10H3zM3 11h18" />
         </svg>
-        {{ pullingProjectNo ? bi('拉取中…', 'Pulling…') : canPull ? bi('拉取项目', 'Pull project') : bi('按项目号打开', 'Open by number') }}
+        {{ pullingProjectNo ? pullButtonLabel : canPull ? bi('拉取项目', 'Pull project') : bi('按项目号打开', 'Open by number') }}
       </button>
     </header>
     <p
@@ -29,7 +29,7 @@ v-if="searchHint || (pullError && !dismissedFeedback)" ref="pullFeedback" tabind
     <p
 v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-banner" role="status"
       data-testid="stock-prep-home-pull-status">
-      {{ pullNotice || bi(`正在拉取项目 ${pullingProjectNo}…`, `Pulling project ${pullingProjectNo}…`) }}
+      {{ pullNotice || pullStatusLabel }}
     </p>
 
     <p
@@ -142,7 +142,7 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
           data-empty-state="filter_empty"
         >
           {{ searchTerm && !searchMatches.length && canPull
-            ? bi('没有匹配的项目。核对完整项目号后点击「＋ 拉取项目」，或清除筛选查看全部项目。', 'No matching project. Check the full number and click Pull project, or clear the filters to see all projects.')
+            ? bi('当前列表没有匹配的项目。输入完整项目号后点「＋ 拉取项目」查询 PLM，或清除筛选查看全部项目。', 'No matching project. Enter the full number and select Pull project to check PLM, or clear filters to see all projects.')
             : searchTerm || pullOnly
             ? bi('当前列表中没有匹配的项目。清除筛选后可以查看全部项目。', 'No matches in this list. Clear filters to see all projects.')
             : bi('这一类现在一个项目都没有。选择「全部」查看其他项目。', 'Nothing is in this group right now. Select All to see other projects.') }}
@@ -207,7 +207,7 @@ v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeed
               data-testid="stock-prep-home-pull-project" :disabled="!!pullingProjectNo"
               :aria-label="bi(`拉取项目 ${card.projectNo}`, `Pull project ${card.projectNo}`)"
               @click="requestPull(card.projectNo)"
-            >{{ pullingProjectNo === card.projectNo ? bi('拉取中…', 'Pulling…') : bi('拉取', 'Pull') }}</button>
+            >{{ pullingProjectNo === card.projectNo ? pullButtonLabel : bi('拉取', 'Pull') }}</button>
             <button
               v-if="showsOpenButton(card)"
               type="button"
@@ -546,6 +546,7 @@ const props = withDefaults(
      */
     canPull?: boolean
     pullingProjectNo?: string
+    pullPhase?: 'checking' | 'waiting'
     pullError?: string
     pullNotice?: string
     /** The PULL rail has a separate access predicate from running a project sync. */
@@ -624,6 +625,14 @@ const emit = defineEmits<{
 
 const { locale } = useLocale()
 
+const pullButtonLabel = computed(() => props.pullPhase === 'waiting' ? bi('等待确认', 'Awaiting confirmation')
+  : props.pullPhase === 'checking' ? bi('正在查询 PLM…', 'Checking PLM…') : bi('拉取中…', 'Pulling…'))
+const pullStatusLabel = computed(() => {
+  const project = props.pullingProjectNo
+  if (props.pullPhase === 'waiting') return bi(`项目 ${project} 等待确认，请核对下方提示。`, `Project ${project} is awaiting confirmation. Review the prompt below.`)
+  if (props.pullPhase === 'checking') return bi(`正在查询 PLM，核对项目 ${project} 的物料…`, `Checking PLM for materials in project ${project}…`)
+  return bi(`正在拉取项目 ${project}…`, `Pulling project ${project}…`)
+})
 function bi(zh: string, en: string): string {
   return locale.value === 'zh-CN' ? zh : en
 }
@@ -697,8 +706,8 @@ const EMPTY_STATE_TEXT: Record<string, { title: [string, string]; hint: [string,
   no_projects: {
     title: ['这里还没有您的项目', 'There is nothing here for you yet'],
     hint: [
-      '备料从"把项目从 PLM 拉进来"开始。知道项目号就可以自己拉。',
-      'Stock preparation starts by pulling a project in from PLM — if you know the number you can pull it in yourself.',
+      '输入完整项目号，点击「拉取项目」查询 PLM。新项目找到可拉取物料后会自动建表，试算后由您确认写入。',
+      'Enter the full project number and select Pull project to check PLM. For a new project with available materials, the system creates its table and previews the changes for your confirmation.',
     ],
   },
   nothing_today: {

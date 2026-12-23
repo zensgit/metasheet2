@@ -1361,7 +1361,6 @@ describe('项目备料页 — the operator project board', () => {
       button!.click()
       await flush()
     }
-    await press('stock-prep-project-target-create')
     await press('stock-prep-project-sync-target-prompt-confirm')
     expect(targetApi.create).toHaveBeenCalledOnce()
     expect(root.querySelector(rulesToggle)?.getAttribute('aria-expanded')).toBe('false')
@@ -2819,6 +2818,9 @@ describe('项目备料页 — the operator project board', () => {
     expect(onSelectProjectNo).not.toHaveBeenCalled()
     expect(root.querySelector('[data-testid="stock-prep-project-sync-project-no"]')).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-sync-target-prompt-preview"]')?.textContent).toContain('3')
+    expect(root.querySelector('[data-testid="stock-prep-home-pull-status"]')?.textContent).toContain('等待确认')
+    expect(pull.textContent).toContain('等待确认')
+    expect(pull.disabled).toBe(true)
     root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-target-prompt-confirm"]')!.click()
     await flush()
     expect(syncApi.apply).toHaveBeenCalledTimes(1)

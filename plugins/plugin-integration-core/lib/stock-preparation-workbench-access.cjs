@@ -246,14 +246,12 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: 'stock-prep-project-target-status',
   }),
   Object.freeze({
-    // CREATE the project's sheet — the named R-11 exception (R-35): PULL tier, frozen template, empty
-    // body. Its control is the 「新建备料表并拉取」 confirmation on the pull panel, which is itself
-    // rendered only for the PULL tier (`canRunStockPrepProjectSync`).
+    // First pull checks PLM before provisioning the frozen template. Same pull permission.
     capability: 'projectTarget.create',
     code: STOCK_PREP_PULL,
     method: 'POST',
     path: '/api/integration/stock-preparation/projects/:projectNo/target',
-    control: 'stock-prep-project-target-create',
+    control: 'stock-prep-project-sync-run',
   }),
   Object.freeze({
     capability: 'projectTarget.sharedRecreationStatus',

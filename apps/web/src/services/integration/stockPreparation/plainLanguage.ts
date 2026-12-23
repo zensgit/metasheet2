@@ -1539,8 +1539,8 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   STOCK_PREPARATION_PROJECT_ABSENT: Object.freeze({
     zh: '这个项目还没有自己的备料表,所以这一步没有做,什么都没有改动。',
     en: 'This project does not have its own stock-preparation sheet yet, so nothing was done and nothing changed.',
-    zhNext: '备料表由拉取人员新建:有拉取权限的人按「从PLM拉取数据」时,系统会先问是否为它新建一张表。没有拉取权限请联系拉取人员。',
-    enNext: 'A pull operator creates the sheet: when someone with pull permission presses 从PLM拉取数据, the system first asks whether to create one. Without that permission, contact a pull operator.',
+    zhNext: '首次拉取会先查询 PLM，找到可拉取的物料后自动建表。写入明细前会请您确认。',
+    enNext: 'The first pull checks PLM and creates the sheet only when materials are found. You can review the rows before writing.',
   }),
   // S4 fix round 1: archiving stops the PULL, the decisions and the handoff — it does NOT freeze the
   // grid (grants are untouched; 「打开(已归档)」 still deep-links to the fill view), so no sentence may
@@ -1550,6 +1550,30 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     en: 'This project’s stock-preparation sheet is archived, so it can no longer be pulled into and its decisions and handoff are paused; this step was not done and nothing changed.',
     zhNext: '表本身还在,有这张表权限的人仍可以打开并照常填写。要恢复拉取和裁决,请联系拉取人员恢复这张表;不会新建第二张表。',
     enNext: 'The sheet itself is still there, and anyone with access to it can still open it and fill it in. To pull or decide again, ask a pull operator to restore it; a second sheet is never created.',
+  }),
+  STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND: Object.freeze({
+    zh: 'PLM 中未找到该项目，请核对完整项目号。',
+    en: 'Project not found in PLM. Check the full project number.',
+    zhNext: '未创建备料表。修改项目号后可重新拉取。',
+    enNext: 'No sheet was created. Correct the number and try again.',
+  }),
+  STOCK_PREPARATION_PLM_PROJECT_EMPTY: Object.freeze({
+    zh: 'PLM 中的项目没有可拉取的物料。请在物料就绪后再拉取。',
+    en: 'This PLM project has no materials to pull. Try again when the materials are ready.',
+    zhNext: '未创建备料表。请核对项目的物料清单。',
+    enNext: 'No sheet was created. Check the project BOM.',
+  }),
+  STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED: Object.freeze({
+    zh: '没有查询该 PLM 项目的权限。',
+    en: 'You do not have permission to check this PLM project.',
+    zhNext: '未创建备料表。请联系管理员核对数据源权限。',
+    enNext: 'No sheet was created. Ask an administrator to check source permissions.',
+  }),
+  STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED: Object.freeze({
+    zh: '暂时无法查询 PLM，请稍后重试。',
+    en: 'PLM could not be checked. Please try again later.',
+    zhNext: '未创建备料表。若多次失败，请联系管理员核对数据源。',
+    enNext: 'No sheet was created. If this persists, ask an administrator to check the source.',
   }),
   STOCK_PREPARATION_PROJECT_TARGET_LIMIT: Object.freeze({
     zh: '这家工厂的项目备料表已经到上限(含已归档的),这次没有新建。',
@@ -3908,8 +3932,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   PLAN_PROJECT_SHEET_ABSENT: Object.freeze({
     zh: '这个项目还没有自己的备料表,所以没有试算',
     en: 'This project does not have its own stock-preparation sheet yet, so nothing was planned',
-    zhNext: '再按一次「从PLM拉取数据」:系统会先问是否为它新建一张表,确认后再试算。什么都没有改动。',
-    enNext: 'Press 从PLM拉取数据 again: the system first asks whether to create the sheet, then plans. Nothing was changed.',
+    zhNext: '首次拉取会先查询 PLM，找到可拉取的物料后自动建表。写入明细前会请您确认。',
+    enNext: 'The first pull checks PLM and creates the sheet only when materials are found. You can review the rows before writing.',
   }),
   PLAN_PROJECT_SHEET_ARCHIVED: Object.freeze({
     zh: '这个项目的备料表已经归档,不能再拉取',
@@ -4726,8 +4750,8 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
     en: 'This project’s stock-preparation sheet is archived: it can no longer be pulled into, and its decisions and handoff are paused; it can still be opened and filled in as usual.',
   }),
   absent_can_create: Object.freeze({
-    zh: '按「从PLM拉取数据」时,系统会先问您是否为它新建一张备料表。',
-    en: 'When you press 从PLM拉取数据, the system first asks whether to create a stock-preparation sheet for it.',
+    zh: '首次拉取会先查询 PLM，找到可拉取的物料后自动建表。写入明细前会请您确认。',
+    en: 'The first pull checks PLM and creates the sheet only when materials are found. You can review the rows before writing.',
   }),
   contact_puller_create: Object.freeze({
     zh: '这个项目还没建表,请联系拉取人员。',
@@ -4743,14 +4767,6 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
     zh: '您可以恢复这张表,恢复后可以重新拉取、确认裁决和通知下一步;在那之前表里也照样可以打开和填写。',
     en: 'You can restore this sheet; after that it can be pulled into again and its decisions and handoff resume. Until then it can still be opened and filled in.',
   }),
-  confirm_create: Object.freeze({
-    zh: '将为这个项目号新建一张备料表:',
-    en: 'A new stock-preparation sheet will be created for this project number:',
-    zhNext: '新表是空的;建好后先试算,告诉您「将写入多少行」,您确认后才写入。中途不写的话表会留着(状态「还没拉过」),不会自动删除。',
-    enNext: 'The new sheet starts empty. It is planned first, showing how many rows would be written, and nothing is written until you confirm. If you stop there the sheet stays ("not pulled yet"); it is never deleted automatically.',
-  }),
-  confirm_create_action: Object.freeze({ zh: '新建备料表并拉取', en: 'Create the sheet and pull' }),
-  confirm_create_cancel: Object.freeze({ zh: '先不建', en: 'Not now' }),
   cancelled_recreate_shared: Object.freeze({
     zh: '已取消重建。项目号仍处于删除状态。', en: 'Recreation was cancelled. The project number is still deleted.',
   }),
@@ -4759,10 +4775,6 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
     en: 'The recreation status could not be verified. This manual pull has stopped.',
     zhNext: '请核对项目号和当前租户，再从 PLM 拉取。',
     enNext: 'Check the project number and current tenant, then pull from PLM again.',
-  }),
-  cancelled_create: Object.freeze({
-    zh: '没有新建,什么都没有改动。',
-    en: 'Nothing was created, and nothing changed.',
   }),
   confirm_repull: Object.freeze({
     zh: '重新拉取只更新从 PLM 来的列,您填的列保留,PLM 已删掉的行会标成无效。',
@@ -4832,8 +4844,8 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
   home_one_sheet_per_project: Object.freeze({
     zh: '每个项目一张备料表。',
     en: 'One stock-preparation sheet per project.',
-    zhNext: '从列表上方按项目号打开。还没建表的项目，由拉取人员首次拉取时建表。',
-    enNext: 'Open a project by number above the list. A pull operator creates its sheet on the first pull.',
+    zhNext: '首次拉取时先查 PLM，找到可拉取的物料后自动建表。核对预览后再确认写入。',
+    enNext: 'The first pull checks PLM for materials before creating the sheet. Review the preview before writing.',
   }),
   // 备料分批拉取第一期 step 3 PR B (register R-53 / R-54) — the pilot line on 项目备料页 (ADMIN only). The
   // enable is SET-ONCE: no sentence here offers a way back, because there is none in the product (a mistaken

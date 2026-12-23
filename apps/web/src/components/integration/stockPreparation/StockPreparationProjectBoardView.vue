@@ -75,9 +75,10 @@
            panel's own status line, one shared `stockPrepPosture` call. -->
       <span
         v-if="board" class="sp-board__posture"
-        :class="`sp-board__posture--${posture.tone}`"
+        :class="`sp-board__posture--${syncPanelEl?.pullPhase === 'waiting' ? 'warning' : posture.tone}`"
         data-testid="stock-prep-project-board-posture"
-      >{{ bi(posture.zh, posture.en) }}</span>
+      >{{ syncPanelEl?.pullPhase === 'waiting' ? bi('等待确认', 'Awaiting confirmation')
+        : syncPanelEl?.pullPhase === 'checking' ? bi('正在查询 PLM', 'Checking PLM') : bi(posture.zh, posture.en) }}</span>
     </h2>
 
     <!-- P0-2 (§2.3 寄生): `?projectNo=` empty renders the task-oriented home page, right here inside
@@ -94,6 +95,7 @@
       :memory="recentProjects"
       :can-pull="canRunPull"
       :pulling-project-no="pullingProjectNo"
+      :pull-phase="syncPanelEl?.pullPhase"
       :pull-error="pullError"
       :pull-notice="pullNotice"
       :can-open-refresh-queue="canOpenRefreshQueue"
@@ -1474,8 +1476,8 @@ const emptyPlain = computed<StockPrepPlainEntry | null>(() => {
     return {
       zh: `这个项目号在您这里还没有数据。`,
       en: 'There is no data for this project number here yet.',
-      zhNext: '可以直接用下面的「从PLM拉取数据」把它拉进来。如果号码是打错的,改一下再打开。',
-      enNext: 'Use 从PLM拉取数据 just below to pull it in. If the number was a typo, correct it and open again.',
+      zhNext: '点击下面的「从PLM拉取数据」查询项目。新项目找到可拉取的物料后，会自动建表并试算，供您确认写入。',
+      enNext: 'Use 从PLM拉取数据 below to check PLM. For a new project with available materials, the table is created and changes are previewed for confirmation.',
     }
   }
   return {

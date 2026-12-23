@@ -821,6 +821,21 @@ describe('工作台首页拉取', () => {
     } finally { unmount() }
   })
 
+  it.each([
+    ['checking', '正在查询 PLM'],
+    ['waiting', '等待确认'],
+  ] as const)('names the %s phase above the list and on the active row', (pullPhase, label) => {
+    const { root, unmount, rowPull, submit } = mountSearch({ pullingProjectNo: PROJECT_NO, pullPhase })
+    try {
+      const status = root.querySelector('[data-testid="stock-prep-home-pull-status"]')
+      expect(status?.textContent).toContain(PROJECT_NO)
+      expect(status?.textContent).toContain(label)
+      expect(submit.textContent).toContain(label)
+      expect(rowPull?.textContent).toContain(label)
+      expect(submit.disabled).toBe(true)
+    } finally { unmount() }
+  })
+
   it('prevents both attempts to start another pull while a pull is pending', () => {
     const { unmount, rowPull, search, submit, onPullProject } = mountSearch({ pullingProjectNo: PROJECT_NO })
     try {
@@ -1508,7 +1523,8 @@ describe('预读失败静默 (G3) + 空态三值互不共享文案 (P0-2)', () =
     // The default (no prop / true) keeps today's words, so parents without a principal are unchanged.
     const can = mountIsolated(StockPreparationOperatorHome, { directory: emptyDirectory(), directoryLoaded: true })
     const canEmpty = can.root.querySelector('[data-testid="stock-prep-operator-home-empty"]') as HTMLElement
-    expect(canEmpty.textContent).toContain('自己拉')
+    expect(canEmpty.textContent).toContain('查询 PLM')
+    expect(canEmpty.textContent).toContain('试算后由您确认写入')
     expect((canEmpty.querySelector('.sp-home__link') as HTMLElement).textContent).toContain('输入项目号')
     expect(can.root.querySelector('[data-testid="stock-prep-home-quick-open"]')?.textContent).toContain('拉取项目')
     expect((can.root.querySelector('.sp-home__quick-open-title') as HTMLElement).textContent).toContain('拉一个新项目')

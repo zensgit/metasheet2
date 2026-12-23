@@ -19,15 +19,13 @@
 //
 //   probe the sheet ─┬─ disabled (switch off, 404) ─────────────────────────▶ the old four-step run
 //                    ├─ unreadable (anything else) ────────────────────────▶ STOP, say so, offer 重试
-//                    ├─ absent  ─ (pull tier?) ─ confirm 「新建」 ─ CREATE ─▶ preview ─ confirm ─ write
+//                    ├─ absent  ─ (pull tier?) ─ check PLM ─ CREATE ─▶ preview ─ confirm ─ write
 //                    ├─ active  ─ (pull tier?) ─ confirm 「重新拉取」 ──────▶ the old four-step run
 //                    └─ archived ──────────────────────────────────────────▶ stop; a puller may
 //                                    「恢复并重新拉取」 (S4): type the number → RESTORE → run again
 //
-//   CREATE COMES BEFORE THE PREVIEW (Q4). With the switch on, a dry run against an unregistered
-//   project is refused 409 ABSENT, so the sheet must exist first. Declining the preview leaves the
-//   new sheet in place (「还没拉过」) — there is no 「撤销新建」; an empty sheet nobody needs is archived
-//   by a puller (S4).
+//   The pull-specific create checks the bound PLM source before provisioning. The normal preview
+//   still runs against the registered sheet and requires confirmation before writing material rows.
 //
 // ARCHIVE / RESTORE (S4, ADR §6, register R-38) — `changeStockPreparationProjectTargetLifecycle`. 归档
 // 代替删除 (Q2): archiving changes the server's registry row only; the sheet, its rows and its grants
@@ -92,6 +90,10 @@ export const STOCK_PREP_PROJECT_TARGET_ERROR_CODES: readonly string[] = Object.f
   STOCK_PREP_PROJECT_SHEETS_DISABLED_CODE,
   'STOCK_PREPARATION_PROJECT_ABSENT',
   'STOCK_PREPARATION_PROJECT_ARCHIVED',
+  'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND',
+  'STOCK_PREPARATION_PLM_PROJECT_EMPTY',
+  'STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED',
+  'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED',
   'STOCK_PREPARATION_PROJECT_TARGET_LIMIT',
   STOCK_PREP_PROJECT_TARGET_EXISTS_CODE,
   'STOCK_PREPARATION_PROJECT_NO_REQUIRED',
@@ -644,7 +646,7 @@ export interface StockPreparationProjectTargetApi {
   get(projectNo: string, ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetState>
   /** Recheck the active project and the host's view access on an explicit operator click. */
   readVerifiedTodo?(projectNo: string, boundSheetId: string, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
-  create(projectNo: string): Promise<StockPrepProjectTargetCreated>
+  create(projectNo: string, purpose?: 'pull'): Promise<StockPrepProjectTargetCreated>
   list(ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetList>
   sharedRecreation?(projectNo: string, deletionId?: string): Promise<SharedRecreationState>
   /** S4 (R-38). Optional so an older test double still type-checks; the real client has both. */
@@ -778,14 +780,15 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
         return null
       }
     },
-    async create(projectNo: string) {
+    async create(projectNo: string, purpose?: 'pull') {
       const route = 'POST …/projects/:projectNo/target'
-      // An EMPTY body (the server's closed allowlist) and NO query: the tenant is the authenticated
-      // principal's, and a write carries no steering field.
-      const response = await apiFetch(`${TARGET_BASE}/projects/${encodeURIComponent(projectNo)}/target`, {
+      // Older servers reject this selector. Never retry a pull with the source-free repair body.
+      // Match the preview's tenant/workspace source binding. Repairs still use the unscoped write URL.
+      const url = purpose === 'pull' ? targetUrl(projectNo) : `${TARGET_BASE}/projects/${encodeURIComponent(projectNo)}/target`
+      const response = await apiFetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify(purpose === 'pull' ? { purpose } : {}),
       })
       return readEnvelope(response, route, clampStockPrepProjectTargetCreated)
     },
@@ -923,7 +926,6 @@ export async function probeStockPreparationProjectTarget(
 
 /** What the page must ask the operator, in the order the flow asks it. */
 export type StockPrepProjectTargetConfirmRequest =
-  | { kind: 'create' }
   | { kind: 'recreate_shared' }
   | { kind: 'repull'; rowCount: number | null; activeRowCount: number | null; rowCountBounded: boolean | null }
   // 批次标识 BI-3 (P-4): the dry run's pull-batch preview, for the write prompt's one batch line (`null` / absent: none).
@@ -939,7 +941,7 @@ export type StockPrepProjectPullOutcome =
     after: StockPrepProjectTargetState | null
   }
   /** The operator said no before anything was created or pulled. */
-  | { kind: 'cancelled'; stage: 'create' | 'repull' | 'recreate_shared' }
+  | { kind: 'cancelled'; stage: 'repull' | 'recreate_shared' }
   | { kind: 'shared_recreation_unavailable'; code: string | null }
   /** No sheet yet, and this caller cannot create one. */
   | { kind: 'contact_puller' }
@@ -959,6 +961,8 @@ export interface StockPrepProjectPullDeps {
   confirm: (request: StockPrepProjectTargetConfirmRequest) => Promise<boolean>
   /** May this caller pull (and so create)? The PULL-tier mirror; the server re-checks. */
   canPull: boolean
+  onCheckingSource?: () => void
+  onSourceChecked?: () => void
   /** Check again before starting a fresh preview after the asynchronous recreation. */
   isCurrent?: () => boolean
   /** A previously confirmed recreation whose manual import has not finished on this panel. */
@@ -1044,11 +1048,11 @@ export async function runStockPreparationProjectPull(
 
   if (state.status === 'absent') {
     if (!state.may.create) return { kind: 'contact_puller' }
-    if ((await deps.confirm({ kind: 'create' })) !== true) return { kind: 'cancelled', stage: 'create' }
-    // CREATE FIRST (Q4). The preview below is a dry run, and a dry run needs the registered sheet.
+    if (deps.isCurrent?.() === false) return { kind: 'probe_failed', status: 0, code: null }
+    deps.onCheckingSource?.()
     let createdSheet = false
     try {
-      const created = await api.create(projectNo)
+      const created = await api.create(projectNo, 'pull')
       createdSheet = created.created
     } catch (error) {
       const code = projectTargetErrorCode(error)
@@ -1057,7 +1061,10 @@ export async function runStockPreparationProjectPull(
         return { kind: 'create_refused', status: projectTargetErrorStatus(error), code }
       }
       // EXISTS: a colleague's create won the race — it is this project's one sheet; carry on.
+    } finally {
+      deps.onSourceChecked?.()
     }
+    if (deps.isCurrent?.() === false) return { kind: 'probe_failed', status: 0, code: null }
     const report = await deps.runSync({ projectSheet: true, confirmWrite: (planned, ctx) => deps.confirm({ kind: 'write', planned, pullBatch: ctx?.pullBatch ?? null }) })
     return { kind: 'synced', mode: 'created', createdSheet, report, after: await rereadCounts(api, projectNo) }
   }

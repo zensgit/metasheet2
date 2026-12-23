@@ -12,7 +12,7 @@ import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vu
 //              WRITE_NOT_CONFIRMED, verdict not_written; absent hook → the run is unchanged.
 //   PT-CODES   every project-sheet refusal code has its own two-line sentence; the dry-run classifier
 //              sorts them BY CODE; the copy never says 「覆盖」 or 「撤销新建」.
-//   PT-PANEL   the pull panel's DOM: create prompt → create → preview prompt → write; the re-pull
+//   PT-PANEL   the pull panel's DOM: PLM check → create → preview prompt → write; the re-pull
 //              prompt carries the bounded row count; archived / refused / declined each say who acts
 //              next; with the switch off the panel runs exactly as before (no prompt, no create).
 //   PT-BOARD   项目备料页's sheet-state line (absent / active / archived), 「直接打开」 with the
@@ -405,7 +405,7 @@ describe('PT-TODO — verify the registered project’s pending view for an oper
 })
 
 describe('PT-CLIENT — the three project-sheet routes', () => {
-  it('get / create / list: paths, verbs, an EMPTY create body and no query on the write', async () => {
+  it('get / create / list: scoped PLM check and independent empty-body repair', async () => {
     h.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
       if (path.includes('/project-targets')) return ok({ count: 1, limit: 200, items: [{ projectNo: PROJECT, status: 'active', sheetId: SHEET, rowCount: 3, activeRowCount: 3, countsBounded: false }] })
       if (init?.method === 'POST') return ok({ projectNo: PROJECT, status: 'active', created: true, sheetId: SHEET, objectId: 'x', viewId: FILL_VIEW, todoViewId: TODO_VIEW }, 201)
@@ -423,6 +423,10 @@ describe('PT-CLIENT — the three project-sheet routes', () => {
     expect(calls[0]).toEqual([`/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`, 'GET', null])
     expect(calls[1]).toEqual([`/api/integration/stock-preparation/projects/${PROJECT}/target`, 'POST', '{}'])
     expect(calls[2]).toEqual(['/api/integration/stock-preparation/project-targets?tenantId=tenant-syn&workspaceId=workspace-syn', 'GET', null])
+    await api.create(PROJECT, 'pull')
+    expect(h.apiFetch).toHaveBeenLastCalledWith(
+      calls[0][0], expect.objectContaining({ method: 'POST', body: JSON.stringify({ purpose: 'pull' }) }),
+    )
   })
 
   it('the switch-off 404 is recognised as DISABLED; a 2xx that is not a state is malformed, never a state', async () => {
@@ -488,12 +492,13 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     }
   }
 
-  it('ABSENT: confirm 「新建」 → CREATE → dry run → preview confirm → write — the create precedes the preview (Q4)', async () => {
+  it('ABSENT: check PLM during creation, then preview before any write', async () => {
     const log: string[] = []
     const { deps: d } = deps(log, [ABSENT(), targetState({ rowCount: 6, activeRowCount: 6 })])
     const outcome = await runStockPreparationProjectPull(d, PROJECT)
     expect(outcome.kind).toBe('synced')
-    expect(log).toEqual(['target.get', 'confirm:create', 'target.create', 'dryRun', 'confirm:write', 'apply', 'archive', 'target.get'])
+    expect(log).toEqual(['target.get', 'target.create', 'dryRun', 'confirm:write', 'apply', 'archive', 'target.get'])
+    expect(d.targetApi.create).toHaveBeenCalledWith(PROJECT, 'pull')
     expect(log.indexOf('target.create')).toBeLessThan(log.indexOf('dryRun'))
     if (outcome.kind === 'synced') {
       expect(outcome.mode).toBe('created')
@@ -503,18 +508,37 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     }
   })
 
-  it('ABSENT, 「先不建」: nothing created, nothing planned', async () => {
+  it.each([
+    [404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND'],
+    [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY'],
+    [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+    [403, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED'],
+    [400, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID'],
+  ] as const)('source check stops before planning, no fallback to blank creation (%s)', async (status, code) => {
     const log: string[] = []
-    const { deps: d } = deps(log, [ABSENT()], { create: false })
-    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'cancelled', stage: 'create' })
-    expect(log).toEqual(['target.get', 'confirm:create'])
+    const { deps: d } = deps(log, [ABSENT()], {}, true, async () => {
+      throw new StockPreparationProjectTargetCallError(status, 'POST', { code })
+    })
+    const result = await runStockPreparationProjectPull({
+      ...d, onCheckingSource: () => log.push('checking'), onSourceChecked: () => log.push('checked'),
+    }, PROJECT)
+    expect(result).toEqual({ kind: 'create_refused', status, code })
+    expect(log).toEqual(['target.get', 'checking', 'target.create', 'checked'])
+    expect(d.targetApi.create).toHaveBeenCalledWith(PROJECT, 'pull')
+  })
+
+  it('does not initiate a source read after losing the active session', async () => {
+    const log: string[] = []
+    const { deps: d } = deps(log, [ABSENT()])
+    await runStockPreparationProjectPull({ ...d, isCurrent: () => false }, PROJECT)
+    expect(log).toEqual(['target.get'])
   })
 
   it('ABSENT, the preview declined: the sheet stays (no undo), nothing written, verdict not_written', async () => {
     const log: string[] = []
     const { deps: d } = deps(log, [ABSENT(), targetState({ rowCount: 0, activeRowCount: 0 })], { write: false })
     const outcome = await runStockPreparationProjectPull(d, PROJECT)
-    expect(log).toEqual(['target.get', 'confirm:create', 'target.create', 'dryRun', 'confirm:write', 'target.get'])
+    expect(log).toEqual(['target.get', 'target.create', 'dryRun', 'confirm:write', 'target.get'])
     expect(outcome.kind).toBe('synced')
     if (outcome.kind === 'synced') {
       expect(outcome.report.verdict).toBe('not_written')
@@ -721,15 +745,10 @@ describe('PT-PANEL — the pull panel', () => {
     return { root, onTarget }
   }
 
-  it('absent → 「新建备料表并拉取」 → create → preview → 「确认写入」 → imported, and the result line says how many rows the sheet holds now', async () => {
+  it('absent → check source and create → preview → 「确认写入」 → imported, and the result line says how many rows the sheet holds now', async () => {
     const log: string[] = []
     const { root, onTarget } = mountPanel(log, [ABSENT(), targetState({ rowCount: 6, activeRowCount: 5 })])
     await typeAndRun(root)
-    const prompt = testid(root, 'stock-prep-project-sync-target-prompt')
-    expect(prompt?.dataset.prompt).toBe('create')
-    expect(testid(root, 'stock-prep-project-sync-target-prompt-project-no')?.textContent).toBe(PROJECT)
-    expect(log).toEqual(['target.get'])
-    await press(root, 'stock-prep-project-target-create')
     expect(testid(root, 'stock-prep-project-sync-target-prompt')?.dataset.prompt).toBe('write')
     expect(testid(root, 'stock-prep-project-sync-target-prompt-preview')?.textContent).toContain('将写入 6 行')
     expect(log).toEqual(['target.get', 'target.create', 'dryRun'])
@@ -741,23 +760,21 @@ describe('PT-PANEL — the pull panel', () => {
     expect(onTarget).toHaveBeenCalledTimes(1)
   })
 
-  it('absent → 「先不建」: nothing created, nothing planned, and the panel says so', async () => {
+  it('missing project reports the source result without a create prompt or a dry run', async () => {
     const log: string[] = []
-    const { root } = mountPanel(log, [ABSENT()])
+    const { root } = mountPanel(log, [ABSENT()], { create: async () => {
+      throw new StockPreparationProjectTargetCallError(404, 'POST', { code: 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND' })
+    } })
     await typeAndRun(root)
-    await press(root, 'stock-prep-project-sync-target-prompt-cancel')
-    expect(log).toEqual(['target.get'])
-    const notice = testid(root, 'stock-prep-project-sync-target-notice')
-    expect(notice?.dataset.notice).toBe('cancelled')
-    expect(notice?.textContent).toContain('没有新建,什么都没有改动。')
-    expect(testid(root, 'stock-prep-project-sync-verdict')).toBeNull()
+    expect(log).toEqual(['target.get', 'target.create'])
+    expect(testid(root, 'stock-prep-project-sync-target-prompt')).toBeNull()
+    expect(testid(root, 'stock-prep-project-sync-target-notice')?.textContent).toContain('PLM 中未找到该项目')
   })
 
   it('the preview declined: verdict not_written, no apply, the sheet stays (no undo control anywhere)', async () => {
     const log: string[] = []
     const { root } = mountPanel(log, [ABSENT(), targetState({ rowCount: 0, activeRowCount: 0 })])
     await typeAndRun(root)
-    await press(root, 'stock-prep-project-target-create')
     await press(root, 'stock-prep-project-sync-target-prompt-cancel')
     expect(log).not.toContain('apply')
     expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('not_written')
@@ -792,7 +809,6 @@ describe('PT-PANEL — the pull panel', () => {
     const limitLog: string[] = []
     const limited = mountPanel(limitLog, [ABSENT()], { create: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_LIMIT' }) } })
     await typeAndRun(limited.root)
-    await press(limited.root, 'stock-prep-project-target-create')
     const refusal = testid(limited.root, 'stock-prep-project-sync-target-notice')
     expect(refusal?.dataset.notice).toBe('create_refused')
     expect(refusal?.textContent).toContain(STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_PROJECT_TARGET_LIMIT.zh)
@@ -1172,7 +1188,7 @@ describe('PT-ALIGN — rendered project-sheet controls equal granted capabilitie
     expect(JSON.stringify(pick(STOCK_PREP_WORKBENCH_CAPABILITIES))).toBe(JSON.stringify(server))
     expect(server.map((row: { control: string }) => row.control)).toEqual([
       'stock-prep-project-target-status',
-      'stock-prep-project-target-create',
+      'stock-prep-project-sync-run',
       'stock-prep-project-target-list',
     ])
   })
@@ -1195,7 +1211,7 @@ describe('PT-ALIGN — rendered project-sheet controls equal granted capabilitie
       root = mount(StockPreparationProjectSyncPanel as Component, { scope: SCOPE, api: syncDouble([]), targetApi: gatedTargetApi(ABSENT()) })
       await nextTick()
       if (testid(root, 'stock-prep-project-sync-run')) await typeAndRun(root)
-      expect(testid(root, 'stock-prep-project-target-create') !== null, `${actor.name}: create`).toBe(granted.includes('projectTarget.create'))
+      expect(testid(root, 'stock-prep-project-sync-run') !== null, `${actor.name}: create`).toBe(granted.includes('projectTarget.create'))
       unmountAll()
 
       routeBoardApi()
@@ -1261,7 +1277,6 @@ describe('PT-PB — the write prompt carries the pull-batch preview (BI-3)', () 
 
   async function reachWritePrompt(root: HTMLElement): Promise<void> {
     await typeAndRun(root)
-    await press(root, 'stock-prep-project-target-create')
     expect(testid(root, 'stock-prep-project-sync-target-prompt')?.dataset.prompt).toBe('write')
   }
 
