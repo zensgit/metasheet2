@@ -1021,7 +1021,7 @@ export function manualRowQuantityErrors(
   return fields
     .filter(({ id, type }) => (id === rawQuantity || id === totalQuantity)
       && hasOwn(data, id) && !isClearingManualRowValue(data[id])
-      && !Number.isFinite(type === 'number' || typeof data[id] !== 'string' ? data[id] : Number(data[id])))
+      && !Number.isFinite((type === 'string' || type === 'longText') && typeof data[id] === 'string' ? Number(data[id]) : data[id]))
     .map(({ id, name }) => ({ fieldId: id, fieldName: name, rule: 'number', message: `${name} 必须是数字 / must be a number` }))
 }
 

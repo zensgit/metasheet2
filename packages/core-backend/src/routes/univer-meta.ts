@@ -23633,8 +23633,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (cellUnreadableFieldIds.length > 0) {
         return sendForbidden(res, `Field(s) not writable for this user${manualRowSubmittedIdSuffix(cellUnreadableFieldIds, submittedFieldIds)}`)
       }
-      // After the permission checks: the message names the column.
-      const quantityErrors = Object.fromEntries(manualRowQuantityErrors(sheet, fields, changes).map(({ fieldId, message }) => [fieldId, message]))
+      // After the permission checks, and on the fields they were made with: the message names the column.
+      const quantityErrors = Object.fromEntries(manualRowQuantityErrors(sheet, patchContext.fields, changes).map(({ fieldId, message }) => [fieldId, message]))
       if (Object.keys(quantityErrors).length > 0) {
         return res.status(422).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Record validation failed', fieldErrors: quantityErrors } })
       }
