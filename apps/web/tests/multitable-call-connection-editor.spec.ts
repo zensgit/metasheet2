@@ -224,6 +224,9 @@ async function save(container: ParentNode, saved: ReturnType<typeof vi.fn>) {
   return saved.mock.calls[0][0] as Record<string, unknown>
 }
 
+// Several cases mount the whole editor more than once.
+vi.setConfig({ testTimeout: 20000 })
+
 describe('call_connection rule editor', () => {
   beforeEach(() => {
     flagState.integrationAutomationCallConnection = false
