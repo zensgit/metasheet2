@@ -1286,6 +1286,105 @@ describe('项目备料页 — the operator project board', () => {
     ...todoTarget, sheetId: 'syn-sheet-rebuilt', viewId: 'syn-fill-rebuilt', todoViewId: 'syn-todo-rebuilt',
   }
 
+  const rulesCard = '[data-testid="stock-prep-project-material-rules"]'
+  const rulesToggle = '[data-testid="stock-prep-project-material-rules-toggle"]'
+
+  it('reads this project’s sheet rules only after opening, and keeps the editor when collapsed', async () => {
+    const fallback = h.apiFetch.getMockImplementation()!
+    const registration = { projectNo: PROJECT_NO, sheetId: SHEET_ID, targetId: 'syn-target', status: 'active', version: 2 }
+    const reads: string[] = []
+    h.apiFetch.mockImplementation(async (url: string, options?: RequestInit) => {
+      const path = url.split('?')[0]
+      if (path.endsWith('/project-targets')) {
+        reads.push('list')
+        return ok({ count: 1, limit: 200, items: [registration] })
+      }
+      if (path.endsWith('/material-change-rules')) {
+        expect(options?.method ?? 'GET').toBe('GET')
+        expect(path).toContain('/projects/' + PROJECT_NO + '/')
+        reads.push('rules')
+        return ok({ ...registration, may: { set: false }, rules: { active: { preset: 'std', name: '标准设备', overrides: {} }, saved: [] } })
+      }
+      return fallback(url, options)
+    })
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget) } })
+    const toggle = root.querySelector<HTMLButtonElement>(rulesToggle)!
+    const card = root.querySelector(rulesCard)!
+    expect(card.textContent).toContain('未单独设置时可使用「标准设备」')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(reads).toEqual([])
+    toggle.click()
+    await vi.waitFor(() => expect(card.textContent).toContain('订单方案 v2'))
+    expect(reads).toEqual(['list', 'rules'])
+    expect(card.querySelector('[data-testid="stock-prep-project-material-change-rules-set"]')).toBeNull()
+    toggle.click()
+    await nextTick()
+    expect(root.querySelector<HTMLElement>('#stock-prep-board-material-rules')?.style.display).toBe('none')
+    toggle.click()
+    await nextTick()
+    expect(reads).toEqual(['list', 'rules'])
+  })
+
+  it.each(['absent', 'unavailable', 'archived', 'floor'])('does not read sheet rules or offer changes for %s', async reason => {
+    if (reason === 'floor') h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    const target = reason === 'unavailable' ? null : { ...todoTarget, status: reason === 'floor' ? 'active' : reason }
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(target) } })
+    expect(root.querySelector(rulesToggle)).toBeNull()
+    const card = root.querySelector(rulesCard)
+    if (reason === 'floor') expect(card).toBeNull()
+    else if (reason === 'archived') expect(card?.textContent).toContain('项目表已归档')
+    else expect(card?.textContent).toContain('首次拉取可使用默认的「标准设备」')
+    expect(h.apiFetch.mock.calls.some(([url]) => url.includes('material-change-rules'))).toBe(false)
+  })
+
+  it('shows optional settings after the first pull registers the project table without reading any rules', async () => {
+    let created = false
+    const absent = { ...todoTarget, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
+      may: { create: true, archive: false, restore: false } }
+    const targetApi = {
+      get: vi.fn(async () => created ? todoTarget : absent),
+      create: vi.fn(async () => { created = true; return { ...todoTarget, created: true } }),
+    }
+    routeApi({ board: () => created ? ok(boardPayload()) : notFound('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') })
+    const root = await mountBoard({ projectTargetApi: targetApi, syncApi: syncApiDouble() })
+    expect(root.querySelector(rulesCard)?.textContent).toContain('首次拉取可使用默认的「标准设备」')
+    expect(root.querySelector(rulesToggle)).toBeNull()
+    await runPullPanel(root)
+    const press = async (id: string) => {
+      const button = root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+      expect(button, id).not.toBeNull()
+      button!.click()
+      await flush()
+    }
+    await press('stock-prep-project-target-create')
+    await press('stock-prep-project-sync-target-prompt-confirm')
+    expect(targetApi.create).toHaveBeenCalledOnce()
+    expect(root.querySelector(rulesToggle)?.getAttribute('aria-expanded')).toBe('false')
+    expect(h.apiFetch.mock.calls.some(([url]) => url.includes('material-change-rules'))).toBe(false)
+  })
+
+  it('withdraws a rules read when the workspace changes, even for the same project number', async () => {
+    const fallback = h.apiFetch.getMockImplementation()!
+    let finish!: (value: Response) => void
+    h.apiFetch.mockImplementation((url: string, options?: RequestInit) => url.split('?')[0].endsWith('/project-targets')
+      ? new Promise<Response>(resolve => { finish = resolve }) : fallback(url, options))
+    const scope = ref(SCOPE)
+    const targetApi = { get: vi.fn().mockResolvedValue(todoTarget) }
+    app = createApp(() => createElement(StockPreparationProjectBoardView, {
+      scope: scope.value, projectNo: PROJECT_NO, projectTargetApi: targetApi,
+    }))
+    app.mount(container!)
+    await flush()
+    container!.querySelector<HTMLButtonElement>(rulesToggle)!.click()
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    scope.value = { ...SCOPE, workspaceId: 'another-workspace' }
+    await nextTick()
+    finish(ok({ count: 1, limit: 200, items: [{ sheetId: SHEET_ID, projectNo: PROJECT_NO, status: 'active' }] }))
+    await flush()
+    expect(container!.querySelector('[data-testid="material-rules-settings"]')).toBeNull()
+    expect(h.apiFetch.mock.calls.some(([url]) => url.includes('/material-change-rules'))).toBe(false)
+  })
+
   it.each(['current', 'cancelled', 'archived', 'workspace changed', 'pull revoked'])(
     'opens only the requested registered batch list after the board and target are ready (%s)', async mode => {
       let resolveTarget!: (target: typeof todoTarget) => void

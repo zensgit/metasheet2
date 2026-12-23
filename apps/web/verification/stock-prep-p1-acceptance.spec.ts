@@ -9,6 +9,7 @@ import {
   STOCK_PREP_HARNESS,
   installStockPrepRoutes,
   openStockPrepHarness,
+  openStockPrepNavigation,
   primaryFilledButtonCount,
   type StockPrepRouteLog,
 } from './stock-prep-fixtures'
@@ -172,7 +173,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
         if (location.pathname === harness) localStorage.setItem('auth_token', 'synthetic-browser-session')
       }, STOCK_PREP_HARNESS)
       await page.goto(`${STOCK_PREP_HARNESS}?actor=platform&scenario=ready&tab=project-board&projectNo=${SYN_PROJECT_A}`)
-      await expect(page.getByTestId('stock-prep-tabs')).toBeVisible()
+      await expect(page.getByTestId('stock-prep-navigation-toggle')).toBeVisible()
       await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
       await expect(page.getByTestId('stock-prep-session-expired')).toHaveCount(0)
       await page.getByTestId('stock-prep-project-delete-open').click()
@@ -195,6 +196,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
   test('P1-01 rail 仍是一个 tablist、条目 testid 原名、三组齐全,深度工具默认收起(display:none 且不在 Tab 序)', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready' })
 
+    await expect(page.getByTestId('stock-prep-tabs')).toBeHidden()
+    await openStockPrepNavigation(page)
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
     await expect(rail).toHaveAttribute('role', 'tablist')
     await expect(rail).toHaveAttribute('aria-orientation', 'vertical')
@@ -279,6 +282,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // the tablist AT ALL — a native `<button>` has an implicit role that presentation-on-a-wrapper
     // cannot suppress, so it had to move OUT rather than be re-wrapped.
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready' })
+    await openStockPrepNavigation(page)
     const tablist = page.locator('[data-testid="stock-prep-tabs"]')
 
     // ---- 折叠内 tab 不可达 first, so the roving order below is asserted against the SAME collapsed
@@ -320,6 +324,14 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     await page.keyboard.press('Enter')
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'project-query')
     await expect(page.locator('[data-testid="stock-prep-tab-project-query"]')).toHaveAttribute('aria-selected', 'true')
+    const toggle = page.getByTestId('stock-prep-navigation-toggle')
+    await expect(toggle).toBeFocused()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await toggle.press('ArrowDown')
+    await expect(page.getByTestId('stock-prep-tab-project-query')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(toggle).toBeFocused()
+    await openStockPrepNavigation(page)
 
     // ---- 深度工具's disclosure IS NOT PART OF THE TAB WIDGET, behaviourally and not only in the ARIA
     //      tree. It is the next stop in the tab order after the rail's single roving stop, so a reader

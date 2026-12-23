@@ -3,12 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '../src/utils/api'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import {
-  createMaterialRulesApi, MaterialRulesHistoryChangedError, parseMaterialChangeRules, type MaterialChangeRules,
+  createMaterialRulesApi, MaterialRulesHistoryChangedError, parseMaterialChangeRules, sameRules, type MaterialChangeRules,
 } from '../src/services/integration/stockPreparation/materialChangeRules'
 import {
   allowedLevels, defaultPlan, dispositionChangeTypes, levels, presetIds,
 } from '../src/services/integration/stockPreparation/materialDisposition'
 
+import { actionChoices, manualChoices } from '../src/services/integration/stockPreparation/materialRuleOptions'
 vi.mock('../src/utils/api', () => ({ apiFetch: vi.fn() }))
 const fetch = vi.mocked(apiFetch)
 const require = createRequire(import.meta.url)
@@ -23,6 +24,22 @@ const revision = (): MaterialChangeRules => ({
   active: { ...defaultPlan('spare'), overrides: { version_changed: 'must' } },
   saved: [{ ...defaultPlan('custom'), name: 'Version check', overrides: { version_changed: 'warn' } }],
 })
+it('preserves each allowed action and manual instruction across both readers and rejects unknown choices', () => {
+  for (const [group, choices] of Object.entries({ actions: actionChoices, manual: manualChoices })) {
+    for (const [key, values] of Object.entries(choices)) {
+      for (const value of [...values, 'invalid']) {
+        const rules = { active: { ...defaultPlan('std'), [group]: { [key]: value } }, saved: [] }
+        const accepted = value !== 'invalid'
+        expect(plugin.parseMaterialChangeRules(rules)).toEqual(accepted ? rules : null)
+        if (accepted) {
+          expect(parseMaterialChangeRules(rules)).toEqual(rules)
+          expect(sameRules(empty(), rules)).toBe(false)
+        } else expect(() => parseMaterialChangeRules(rules)).toThrow('Invalid material change rules')
+      }
+    }
+  }
+})
+
 const data = () => ({
   projectNo: project, targetId: 'target-a', sheetId: 'sheet-a', status: 'active',
   may: { set: true }, version: 7, rules: empty(),

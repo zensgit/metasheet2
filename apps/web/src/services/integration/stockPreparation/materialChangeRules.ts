@@ -1,4 +1,5 @@
 import type { IntegrationScope } from '../workbench'
+import { samePreferences } from './materialRuleOptions'
 import { parseStockPreparationConfirmResponse } from './confirmApi'
 import { defaultPlan, dispositionChangeTypes, parsePlan, presetIds, type DispositionPlan } from './materialDisposition'
 import { postPrivateDecision, readPrivatePage } from './privateRead'
@@ -82,7 +83,7 @@ function state(data: unknown, projectNo: string): MaterialRulesState {
 }
 
 function samePlan(a: DispositionPlan, b: DispositionPlan) {
-  return a.name === b.name && a.preset === b.preset
+  return a.name === b.name && a.preset === b.preset && samePreferences(a, b)
     && dispositionChangeTypes.every(key => a.overrides[key] === b.overrides[key])
 }
 

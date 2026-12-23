@@ -16,6 +16,7 @@ describe('registered stock preparation contracts', () => {
     [project + 'target/material-change-rules', 'get', ['tenantId', 'workspaceId', 'history']],
     [project + 'target/material-change-rules', 'post', ['tenantId', 'workspaceId']],
     [project + 'refresh/deferred-summary', 'get', ['tenantId']],
+    [project + 'refresh/change-plans/current', 'get', ['tenantId', 'recordCursor', 'recordLimit', 'receipt', 'quantityReview']],
     [project + 'refresh/change-plans/dispatch-selected', 'post', []],
     [project + 'refresh/executions/{executionId}/confirmed-changes', 'get', ['tenantId', 'recordCursor']],
   ] as const)('publishes %s %s with its accepted selectors', (path, method, keys) => {
@@ -24,6 +25,59 @@ describe('registered stock preparation contracts', () => {
     expect(op.security).toEqual([{ bearerAuth: [] }])
     expect(op.responses['200'].headers['Cache-Control'].schema.enum).toEqual(['private, no-store'])
     expect(Boolean(op.requestBody)).toBe(method === 'post')
+  })
+
+  it('permits legacy plans and only the documented non-empty action and manual-field choices', () => {
+    const plan = spec.components.schemas.StockPrepMaterialDispositionPlan
+    expect(plan.required).toEqual(['preset', 'name', 'overrides'])
+    expect(plan.additionalProperties).toBe(false)
+    const choices = {
+      actions: {
+        quantity_increase: ['choose', 'update', 'supplement', 'independent'],
+        quantity_decrease: ['choose', 'update'],
+        added: ['choose', 'append'],
+        spec_changed: ['choose', 'update', 'independent'],
+        material_changed: ['choose', 'update', 'independent'],
+        designer_changed: ['must', 'warn', 'log'],
+        remark_changed: ['must', 'warn', 'log'],
+      },
+      manual: {
+        lead_days: ['keep', 'clear', 'reconfirm'],
+        purchase_reply: ['keep', 'clear', 'reconfirm'],
+        arrival_date: ['keep', 'recalculate', 'reconfirm'],
+        warehouse_status: ['keep', 'initialize', 'reconfirm'],
+        owner: ['keep', 'reassign'],
+      },
+    }
+    for (const [name, fields] of Object.entries(choices)) {
+      const group = plan.properties[name]
+      expect(group).toMatchObject({ type: 'object', minProperties: 1, additionalProperties: false })
+      expect(group.properties).toEqual(Object.fromEntries(Object.entries(fields).map(([key, values]) =>
+        [key, { type: 'string', enum: values }])))
+    }
+  })
+
+  it('distinguishes the optional, nullable historical rules from the latest quantity review', () => {
+    type Schemas = components['schemas']
+    type Page = Schemas['StockPrepCurrentChangePlan']
+    type Result = paths['/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/current']['get']['responses'][200]['content']['application/json']['data']
+    expectTypeOf<Result>().toEqualTypeOf<Page | Schemas['StockPrepLatestQuantityReview']>()
+    expectTypeOf<Page['materialRulesAtReceipt']>().toEqualTypeOf<{
+      version: number
+      active: Schemas['StockPrepMaterialDispositionPlan']
+    } | null | undefined>()
+    const page = spec.components.schemas.StockPrepCurrentChangePlan
+    expect(page.required).not.toContain('materialRulesAtReceipt')
+    expect(page.properties.materialRulesAtReceipt).toMatchObject({
+      nullable: true, additionalProperties: false, required: ['version', 'active'],
+      properties: { version: { minimum: 0 }, active: { $ref: '#/components/schemas/StockPrepMaterialDispositionPlan' } },
+    })
+    const op = spec.paths[project + 'refresh/change-plans/current'].get
+    expect(op.parameters.find((p: { name: string }) => p.name === 'quantityReview').schema.enum).toEqual(['latest'])
+    expect(op.responses['200'].content['application/json'].schema.properties.data.oneOf).toEqual([
+      { $ref: '#/components/schemas/StockPrepCurrentChangePlan' },
+      { $ref: '#/components/schemas/StockPrepLatestQuantityReview' },
+    ])
   })
 
   it('types dispatch choices, confirmation values and the optional execution-check control', () => {

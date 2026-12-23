@@ -823,14 +823,16 @@ describe('StockPreparationWorkspace shell', () => {
     expect(endpoint.textContent).not.toMatch(/· GET/)
   })
 
-  it('keeps a single workbench title and puts the home instructions and boundaries in named help', async () => {
+  it('lets the home own its title and keeps instructions and boundaries in named help', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     const root = await mountShell()
     const panel = root.querySelector('[data-testid="stock-prep-panel"]')!
     expect(panel.getAttribute('data-active')).toBe('home')
-    expect(root.querySelectorAll('h1')).toHaveLength(1)
-    expect(root.querySelector('h1')?.textContent).toBe('备料工作台')
-    expect(root.querySelector('.ms-page-header__subtitle')).toBeNull()
+    const header = root.querySelector('[data-testid="stock-prep-workbench-header"]')!
+    expect(header.querySelector('h1, h2')).toBeNull()
+    expect(header.querySelector('[data-testid="stock-prep-standalone-brand"]')?.textContent).toContain('MetaSheet')
+    expect(header.querySelector('[data-testid="stock-prep-navigation-toggle"]')?.textContent).toContain('项目备料')
+    expect(header.querySelector('[data-testid="stock-prep-project-context"]')).toBeNull()
     expect(panel.querySelector('.stock-prep__panel-title')).toBeNull()
     expect(panel.querySelector('.stock-prep__panel-desc')).toBeNull()
     const trigger = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-workbench-help"]')!
@@ -849,10 +851,41 @@ describe('StockPreparationWorkspace shell', () => {
     expect(boundary.querySelector('[data-testid="stock-prep-boundary-tech"]')?.textContent).toContain('K3 Save / Submit / Audit')
   })
 
+  it('carries the verified project label into its queue and clears it when returning home', async () => {
+    h.route.query = { projectNo: 'SYN-OPEN' }
+    h.apiFetch.mockImplementation(async (url: string) => {
+      const path = String(url)
+      const data = path.includes('/projects/SYN-OPEN/board')
+        ? { tenantId: 'default', projectNo: 'SYN-OPEN', projectName: '合成测试项目', pulledRowCount: 0, activePulledRowCount: 0 }
+        : path.includes('/operator/projects')
+          ? { tenantId: 'default', projects: [], directoryReady: true, ledgerReady: true }
+          : {}
+      return new Response(JSON.stringify({ ok: true, data }), { status: 200 })
+    })
+    const root = await mountShell()
+    const context = () => root.querySelector('[data-testid="stock-prep-project-context"]')
+    await waitForSelector(root, '[data-testid="stock-prep-project-context"] small')
+    expect(context()?.querySelector('strong')?.textContent).toBe('合成测试项目')
+    expect(context()?.querySelector('small')?.textContent).toBe('SYN-OPEN')
+    const navigate = async (key: string) => {
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-navigation-toggle"]')!.click()
+      await nextTick()
+      root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-tab-${key}"]`)!.click()
+      await flushUi()
+    }
+    await navigate('refresh-queue')
+    expect(context()?.textContent).toContain('合成测试项目')
+    await navigate('home')
+    expect(context()).toBeNull()
+  })
+
   it('returns focus after Escape, native cancellation and close without navigating or reloading the project', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
-    h.route.query = { projectNo: 'SAMPLE' }
+    h.route.query = { projectNo: 'SAMPLE', projectName: 'UNTRUSTED' }
     const root = await mountShell()
+    const context = root.querySelector('[data-testid="stock-prep-project-context"]')!
+    expect(context.textContent).toContain('SAMPLE')
+    expect(context.textContent).not.toContain('UNTRUSTED')
     const trigger = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-workbench-help"]')!
     const dialog = root.querySelector<HTMLDialogElement>('[data-testid="stock-prep-workbench-help-dialog"]')!
     const close = dialog.querySelector<HTMLButtonElement>('[data-testid="stock-prep-workbench-help-close"]')!

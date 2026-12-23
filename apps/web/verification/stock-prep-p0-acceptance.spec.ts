@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test'
 import {
   SYN_PROJECT_A,
   SYN_PROJECT_B,
+  clickStockPrepTab,
   openStockPrepHarness,
   primaryFilledButtonCount,
   type StockPrepRouteLog,
@@ -98,14 +99,14 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     expect(firstRead, '第一次队列读带的是 A 的项目号').toContain(`projectNo=${SYN_PROJECT_A}`)
 
     // 换一个号:回首页(清掉状态位)→ 用兜底输入框打开另一个项目 → 再进队列。
-    await page.locator('[data-testid="stock-prep-tab-home"]').click()
+    await clickStockPrepTab(page, 'home')
     await expect(page.locator('[data-testid="stock-prep-operator-home"]')).toBeVisible()
     await page.getByTestId('stock-prep-home-quick-open').click()
     await page.locator('[data-testid="stock-prep-project-board-input"]').fill(SYN_PROJECT_B)
     await page.locator('[data-testid="stock-prep-project-board-open"]').click()
     await expect(page.locator('[data-testid="stock-prep-project-board-title"]')).toContainText(SYN_PROJECT_B)
 
-    await page.locator('[data-testid="stock-prep-tab-confirmation-queue"]').click()
+    await clickStockPrepTab(page, 'confirmation-queue')
     await expect(page.locator('[data-testid="stock-prep-confirmation-project-input"]')).toHaveValue(SYN_PROJECT_B)
 
     // ...「队列跟着变」的后半:再读一次,读的必须是 B。断言的是发出去的查询串,不是输入框的值 ——

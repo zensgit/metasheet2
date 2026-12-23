@@ -2961,14 +2961,18 @@ export interface StockPrepOpenOptions {
   routes?: StockPrepRouteOptions
 }
 
-/**
- * Install the fixture world, open the harness, and wait until the shell has actually painted a
- * panel. Returns the live route log.
- *
- * The wait is on the RAIL rather than on a timer: `stock-prep-tabs` renders unconditionally (the
- * D2 landing hold suspends the panel, never the rail), so it is the earliest honest "the shell is
- * up" signal, and every spec below then waits on whichever panel it is about.
- */
+export async function openStockPrepNavigation(page: Page): Promise<void> {
+  const toggle = page.getByTestId('stock-prep-navigation-toggle')
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
+  await page.getByTestId('stock-prep-tabs').waitFor({ state: 'visible' })
+}
+
+export async function clickStockPrepTab(page: Page, key: string): Promise<void> {
+  await openStockPrepNavigation(page)
+  await page.getByTestId('stock-prep-tab-' + key).click()
+}
+
+/** Install the fixture world, then wait for the navigation to mount even during the D2 landing hold. */
 export async function openStockPrepHarness(
   page: Page,
   options: StockPrepOpenOptions,

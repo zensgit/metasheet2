@@ -13010,6 +13010,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the private change plan and available receipt rules
+         * @description Requires the pull role. Reads are audited. Use quantityReview=latest with only the optional tenantId for the latest quantity review instead of a paginated change plan.
+         */
+        get: operations["readStockPreparationCurrentChangePlan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/dispatch-selected": {
         parameters: {
             query?: never;
@@ -29070,6 +29090,36 @@ export interface components {
                 /** @enum {string} */
                 missing_path_key?: "must";
             };
+            /** @description Suggested actions only. They do not authorize execution or review. */
+            actions?: {
+                /** @enum {string} */
+                quantity_increase?: "choose" | "update" | "supplement" | "independent";
+                /** @enum {string} */
+                quantity_decrease?: "choose" | "update";
+                /** @enum {string} */
+                added?: "choose" | "append";
+                /** @enum {string} */
+                spec_changed?: "choose" | "update" | "independent";
+                /** @enum {string} */
+                material_changed?: "choose" | "update" | "independent";
+                /** @enum {string} */
+                designer_changed?: "must" | "warn" | "log";
+                /** @enum {string} */
+                remark_changed?: "must" | "warn" | "log";
+            };
+            /** @description Suggested handling of manually entered fields. */
+            manual?: {
+                /** @enum {string} */
+                lead_days?: "keep" | "clear" | "reconfirm";
+                /** @enum {string} */
+                purchase_reply?: "keep" | "clear" | "reconfirm";
+                /** @enum {string} */
+                arrival_date?: "keep" | "recalculate" | "reconfirm";
+                /** @enum {string} */
+                warehouse_status?: "keep" | "initialize" | "reconfirm";
+                /** @enum {string} */
+                owner?: "keep" | "reassign";
+            };
         };
         StockPrepMaterialChangeRules: {
             active: components["schemas"]["StockPrepMaterialDispositionPlan"];
@@ -29116,6 +29166,59 @@ export interface components {
             history: {
                 version: number;
                 active: components["schemas"]["StockPrepMaterialDispositionPlan"];
+            }[];
+        };
+        StockPrepCurrentChangePlan: {
+            refresh: {
+                [key: string]: unknown;
+            };
+            proposal: {
+                blocked: string | null;
+                records: {
+                    [key: string]: unknown;
+                }[];
+                recordPage: {
+                    index: number;
+                    count: number;
+                    size: number;
+                    next: number | null;
+                };
+            } & {
+                [key: string]: unknown;
+            };
+            current: {
+                confirmed: {
+                    [key: string]: unknown;
+                } | null;
+                written: {
+                    [key: string]: unknown;
+                } | null;
+            };
+            readReceipt: {
+                [key: string]: unknown;
+            } | null;
+            materialRulesBinding?: {
+                projectNo: string;
+                targetId: string;
+                sheetId: string;
+                version: number;
+                /** @enum {string} */
+                status: "active" | "archived";
+            };
+            /** @description Historical rules at receipt. An unbound page may omit this field. A missing or null snapshot requires manual review and must not be inferred from current settings. */
+            materialRulesAtReceipt?: {
+                version: number;
+                active: components["schemas"]["StockPrepMaterialDispositionPlan"];
+            } | null;
+        };
+        StockPrepLatestQuantityReview: {
+            registeredTarget?: {
+                projectNo: string;
+                sheetId: string;
+                registrationId: string;
+            };
+            rows: {
+                [key: string]: unknown;
             }[];
         };
         StockPrepDeferredSummary: {
@@ -34796,6 +34899,65 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    readStockPreparationCurrentChangePlan: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                recordCursor?: number;
+                recordLimit?: number;
+                receipt?: string;
+                quantityReview?: "latest";
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current plan page or the latest quantity review for this registration */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepCurrentChangePlan"] | components["schemas"]["StockPrepLatestQuantityReview"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector combination */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Read receipts or the change plan store are unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             503: components["responses"]["ServiceUnavailable"];
         };

@@ -170,6 +170,32 @@
       </button>
     </section>
 
+    <section v-if="openedProjectNo && canOpenRefreshQueue" class="sp-board__rules" data-testid="stock-prep-project-material-rules">
+      <div class="sp-board__rules-head">
+        <div>
+          <strong>{{ bi('物料变更规则', 'Material change rules') }}</strong>
+          <p v-if="projectTargetHomeGeneration === homeGeneration && projectTarget?.status === 'archived'">{{ bi('项目表已归档。', 'This project table is archived.') }}</p>
+          <p v-else-if="rulesSheetId">
+            {{ bi('未单独设置时可使用「标准设备」。保存的规则用于本表后续的变更确认。',
+              'Standard equipment is the default when no custom rules are set. Saved rules apply to future change confirmations for this table.') }}
+          </p>
+          <p v-else>
+            {{ bi('首次拉取可使用默认的「标准设备」。登记项目备料表后，可按项目调整规则。',
+              'The first pull can use the Standard equipment default. You can adjust the rules once the project table is registered.') }}
+          </p>
+        </div>
+        <button v-if="rulesSheetId" type="button" class="sp-board__rules-toggle"
+          data-testid="stock-prep-project-material-rules-toggle" :aria-expanded="rulesExpanded"
+          aria-controls="stock-prep-board-material-rules" @click="toggleProjectRules">
+          {{ rulesExpanded ? bi('收起规则', 'Hide rules') : bi('查看规则', 'View rules') }}
+        </button>
+      </div>
+      <div v-if="rulesSheetId" id="stock-prep-board-material-rules" v-show="rulesExpanded">
+        <MetaMaterialChangeRules v-if="rulesVisited" :sheet-id="rulesSheetId" :expected-project-no="openedProjectNo"
+          :scope="scope" :is-zh="locale === 'zh-CN'" inline />
+      </div>
+    </section>
+
     <section v-if="board" class="sp-board__actions" data-testid="stock-prep-project-board-actions">
       <!-- 从PLM拉取 lives ABOVE, outside `v-if="board"` — see the section that renders it. It is
            ONE instance either way: mounting a second copy here would give the operator two panels
@@ -906,7 +932,7 @@ import StockPreparationProjectBatches from './StockPreparationProjectBatches.vue
 // project's rows — because a transient per-project filter turned out to need changes across the
 // multitable view model and ACL layers, and promising a filter we did not build would be worse than
 // the honest sentence.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -1057,6 +1083,8 @@ const emit = defineEmits<{
   (e: 'refresh-changed', stanza: StockPrepRefreshStanza | null): void
 }>()
 
+const MetaMaterialChangeRules = defineAsyncComponent(() => import('../../../multitable/components/MetaMaterialChangeRules.vue'))
+
 const { locale } = useLocale()
 const auth = useAuth()
 
@@ -1104,6 +1132,18 @@ const projectTitleEl = ref<HTMLElement | null>(null)
 const quickOpen = ref(false)
 let quickOpenTrigger: HTMLElement | null = null
 const directory = ref<StockPreparationOperatorDirectory | null>(null)
+// The shell may display only the name matching its current number, never the full directory.
+defineExpose({
+  projectNameFor(no: string): string {
+    if (!no) return ''
+    const current = board.value
+    if (current?.projectNo === no && current.tenantId === props.scope.tenantId
+      && typeof current.projectName === 'string' && current.projectName.trim()) return current.projectName.trim()
+    if (!directory.value || (props.scope.tenantId && directory.value.tenantId !== props.scope.tenantId)) return ''
+    const matches = directoryProjects.value.filter(project => project.projectNo === no)
+    return matches.length === 1 && typeof matches[0].projectName === 'string' ? matches[0].projectName.trim() : ''
+  },
+})
 const projectDeleteSucceeded = ref(false)
 let directoryGeneration = 0
 const homeGeneration = ref(0)
@@ -2472,6 +2512,28 @@ const blockLegacyFillTarget = computed(() =>
   || (boardBeforeTargetRecheck.value !== null && boardBeforeTargetRecheck.value === board.value))
 const projectTargetFillTarget = computed(() => projectTargetHomeGeneration.value === homeGeneration.value
   && targetRecheck.value !== 'checking' ? stockPrepProjectTargetFillTarget(projectTarget.value) : null)
+// The target read belongs to this board generation. The editor rechecks the project and registration on open.
+const rulesSheetId = computed(() => {
+  const target = projectTarget.value
+  if (!canOpenRefreshQueue.value || !openedProjectNo.value || projectTargetHomeGeneration.value !== homeGeneration.value
+    || (board.value?.projectNo !== openedProjectNo.value && !syncReport.value?.imported)
+    || (targetRecheck.value !== 'idle' && targetRecheck.value !== 'active')
+    || target?.status !== 'active' || !isStockPreparationDispatchLocatorHandle(target.sheetId)) return null
+  return target.sheetId
+})
+const rulesExpanded = ref(false)
+const rulesVisited = ref(false)
+watch([openedProjectNo, homeGeneration, rulesSheetId, targetRecheckRevision], () => {
+  rulesExpanded.value = false
+  rulesVisited.value = false
+}, { flush: 'sync' })
+function toggleProjectRules(): void {
+  if (checkBoardSession() || !rulesSheetId.value || !canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())) return
+  rulesExpanded.value = !rulesExpanded.value
+  // Keep this table's draft while collapsed. A different project, session or registration starts closed.
+  if (rulesExpanded.value) rulesVisited.value = true
+}
+
 const registeredTodoTarget = computed(() => {
   const state = projectTarget.value
   const projectNo = openedProjectNo.value
@@ -3122,6 +3184,19 @@ onMounted(async () => {
   border-color: var(--sp-accent, var(--ms-color-primary));
   color: var(--sp-accent, var(--ms-color-primary));
 }
+
+.sp-board__rules {
+  padding: 12px 16px; border: 1px solid var(--ms-border-light, #e3e9f1); border-radius: 8px;
+  background: var(--ms-bg-card, #fff); color: var(--ms-text-1, #19283d); min-width: 0;
+}
+.sp-board__rules-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }
+.sp-board__rules-head p { margin: 2px 0 0; font-size: 13px; line-height: 1.55; color: var(--ms-text-2, #596b82); }
+.sp-board__rules-toggle {
+  padding: 5px 12px; border: 1px solid var(--ms-border-light, #e3e9f1); border-radius: 6px;
+  color: var(--sp-accent, #245dce); background: var(--ms-bg-card, #fff); font: inherit; font-weight: 550; cursor: pointer;
+}
+.sp-board__rules-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.sp-board__rules :deep(.mt-material-rules) { margin-top: 14px; }
 
 .sp-board__next-step {
   display: flex;

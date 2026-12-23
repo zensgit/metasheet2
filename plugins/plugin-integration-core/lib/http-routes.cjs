@@ -1,4 +1,5 @@
 'use strict'
+const { parseRulesAtReceipt } = require('./stock-preparation-material-change-rules.cjs')
 
 const crypto = require('node:crypto')
 
@@ -16696,6 +16697,19 @@ function requireStockPreparationAudit() {
         // the read. Preserve every manual review field and receipt, but withdraw stale advice.
         if (current && current.targetId === pinned.targetId && current.sheetId === pinned.sheetId
           && current.status === pinned.status && current.version === pinned.version) {
+          let materialRulesAtReceipt = null
+          if (pinned.targetId === ctx.registrationId && selectedDispatchArchiveAvailable(ctx)
+            && typeof selectedDispatch.readReceiptRules === 'function' && page.proposal.blocked === null
+            && !page.current.confirmed && !page.current.written) {
+            try {
+              materialRulesAtReceipt = parseRulesAtReceipt(await selectedDispatch.readReceiptRules(ctx, page))
+            } catch {
+              // A missing or unreadable historical receipt leaves the proposal available for manual review.
+            }
+            await recheckDeferredAccess(req, ctx)
+            assertCurrentChangeDecisionPrincipal(req, ctx)
+            if (!selectedDispatchArchiveAvailable(ctx)) materialRulesAtReceipt = null
+          }
           if (pinned.status === 'active' && ctx.registrationId && page.proposal.blocked === null
             && typeof selectedDispatch?.execute === 'function' && typeof selectedDispatch.describe === 'function') {
             let offer
@@ -16706,6 +16720,8 @@ function requireStockPreparationAudit() {
               // Missing evidence disables dispatch without taking down the manual review.
             }
             await recheckDeferredAccess(req, ctx)
+            assertCurrentChangeDecisionPrincipal(req, ctx)
+            if (!selectedDispatchArchiveAvailable(ctx)) materialRulesAtReceipt = null
             const linked = offer?.linkedHoldIds === undefined ? [] : offer.linkedHoldIds
             const reviews = page.proposal.recordPage.index === 0 && !page.current.confirmed && !page.current.written
               && !page.proposal.structureHoldOpen && !page.proposal.runbookHoldOpen
@@ -16718,11 +16734,11 @@ function requireStockPreparationAudit() {
               if (new Set(ids).size === ids.length && ids.every(id => visible.has(id) && allowed.has(id))) {
                 const selectedDispatch = { holds: offer.holds, ...(linked.length ? { linkedHoldIds: linked } : {}),
                   ...(reviews.length ? { restoredQuantityReviews: reviews } : {}) }
-                return sendOk(res, { ...page, materialRulesBinding: pinned, selectedDispatch })
+                return sendOk(res, { ...page, materialRulesBinding: pinned, materialRulesAtReceipt, selectedDispatch })
               }
             }
           }
-          return sendOk(res, { ...page, materialRulesBinding: pinned })
+          return sendOk(res, { ...page, materialRulesBinding: pinned, materialRulesAtReceipt })
         }
         const records = page.proposal.records.map(record => ({ ...record, dispositionCheck: 'manual' }))
         return sendOk(res, { ...page, proposal: { ...page.proposal, records } })

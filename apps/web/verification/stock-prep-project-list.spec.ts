@@ -1,6 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 import {
+  installStockPrepRoutes,
   openStockPrepHarness,
+  STOCK_PREP_HARNESS,
+  SYN_TENANT_ID,
   SYN_PROJECT_A,
   SYN_PROJECT_B,
   SYN_PROJECT_B_NAME,
@@ -8,6 +11,57 @@ import {
 } from './stock-prep-fixtures'
 
 const home = 'stock-prep-operator-home'
+
+test('按登记表核对项目状态、有效明细、更新日期及导出前预览', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1350, height: 780 })
+  const log = await installStockPrepRoutes(page, 'ready')
+  const projects = ['自动装配线', '包装输送线', '升降平台'].map((projectName, index) => ({
+    projectName, projectNo: ['XM-26128', 'XM-26121', 'XM-26109'][index],
+    projectId: null, projectStatus: 'active', lastSyncRunId: null,
+    snapshotBatchCount: 2, openExceptionCount: 0, heldLineCount: 0, readyLineCount: 0,
+    sources: ['pull_target'], pendingDecisionCount: Number(index === 0),
+    lastChangedFromPlmAt: ['2026-12-14T10:15:00Z', '2026-12-13T16:30:00Z', '2026-12-12T08:00:00Z'][index],
+    lastChangedFromPlmBounded: false, archived: false, pulledRowCount: [8, 2, 3][index],
+    refreshBlocked: null, openRefreshHoldCount: 0, pendingReviewCount: 0, missingComponentsCount: 0,
+  }))
+  const items = projects.map(({ projectNo, pulledRowCount }, index) => ({
+    projectNo, sheetId: `syn-sheet-${index}`, status: 'active', rowCount: pulledRowCount, activeRowCount: pulledRowCount,
+    countsBounded: false, procurementOpenCount: Number(index === 1), warehouseOpenCount: 0,
+  }))
+  await page.route(url => url.pathname.endsWith('/stock-preparation/operator/projects'), route => {
+    expect(route.request().method()).toBe('GET')
+    return route.fulfill({ json: { ok: true, data: {
+      tenantId: SYN_TENANT_ID, directoryReady: true, ledgerReady: true, projectCount: 3, pendingProjectCount: 1,
+      projects, pullTargetReady: true, directoryMayBeIncomplete: false, pullTargetScanCapped: false,
+    } } })
+  })
+  await page.route(url => url.pathname.endsWith('/stock-preparation/project-targets'), route => {
+    expect(route.request().method()).toBe('GET')
+    return route.fulfill({ json: { ok: true, data: { items, count: items.length, limit: 200 } } })
+  })
+  await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&tab=home`)
+  const rows = page.getByTestId(home + '-card')
+  await expect(rows).toHaveCount(3)
+  await expect(page.getByTestId(home + '-card-rows')).toHaveText(['8 行', '2 行', '3 行'])
+  await expect(page.getByTestId(home + '-card-badge')).toHaveText(['待确认', '待填写', '可导出'])
+  await expect(page.getByTestId(home + '-card-action')).toHaveText(['去确认', '继续填写', '导出预览'])
+  await expect(page.getByTestId('stock-prep-home-quick-open')).toHaveText('拉取项目')
+  await expectNoHorizontalOverflow(page)
+  await page.screenshot({ path: testInfo.outputPath('workbench-projects.png') })
+  await page.getByTestId(home + '-filter-fill').click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('包装输送线')
+  await page.getByTestId(home + '-filter-ready').click()
+  await expect(rows).toHaveCount(1)
+  await rows.getByTestId(home + '-card-action').click()
+  await expect(page.getByRole('dialog', { name: '导出预览' })).toContainText('升降平台')
+  await page.keyboard.press('Escape')
+  await page.getByTestId(home + '-filter-all').click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expectNoHorizontalOverflow(page)
+  await page.screenshot({ path: testInfo.outputPath('workbench-projects-mobile.png') })
+  expectNoUnmockedRoutes(log)
+})
 
 function expectNoUnmockedRoutes(log: StockPrepRouteLog): void {
   expect(log.unmocked, '项目列表和看板的所有请求都应由合成数据覆盖').toEqual([])
@@ -50,7 +104,8 @@ test('桌面项目列表按名称与状态筛选、清空，再由行主操作�
 
   // Project B has no known progress. It must stay out of the blocked group.
   const blocked = page.getByTestId(home + '-filter-blocked')
-  await blocked.click()
+  await expect(blocked).toHaveCount(0)
+  await page.getByTestId(home + '-filter-fill').click()
   await expect(rows).toHaveCount(0)
   await pending.click()
   await expect(pending).toHaveAttribute('aria-pressed', 'true')

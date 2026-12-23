@@ -46,6 +46,10 @@
       <button v-if="caps.canManageViews.value && canConfigureCurrentView" class="mt-workbench__mgr-btn" @click="showViewManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.views" /></el-icon> {{ wb('toolbar.views', isZh) }}</button>
       <button v-if="canOpenWorkflowDesigner" class="mt-workbench__mgr-btn" @click="openWorkflowDesigner()"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon> {{ wb('toolbar.workflow', isZh) }}</button>
       <button v-if="caps.canManageAutomation.value" class="mt-workbench__mgr-btn" @click="showAutomationManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.automations" /></el-icon> {{ wb('toolbar.automations', isZh) }}</button>
+      <MetaMaterialChangeRules
+        v-if="assistantCanReadSheet && workbench.activeSheetId.value"
+        :key="workbench.activeSheetId.value" :sheet-id="workbench.activeSheetId.value" :is-zh="isZh"
+      />
       <button v-if="canConfigureWorkflowLinks" class="mt-workbench__mgr-btn" data-testid="workflow-links-open" @click="showWorkflowLinks = true">
         <el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon>
         {{ isZh ? '表设置 · 关联流程' : 'Sheet settings · Linked workflows' }}
@@ -1221,6 +1225,7 @@ import MetaBulkEditDialog from '../components/MetaBulkEditDialog.vue'
 import MetaBulkFillDialog from '../components/MetaBulkFillDialog.vue'
 import MetaBatchPush from '../components/MetaBatchPush.vue'
 import MetaWorkflowLinks from '../components/MetaWorkflowLinks.vue'
+import MetaMaterialChangeRules from '../components/MetaMaterialChangeRules.vue'
 import MetaLinkedWorkflowStart from '../components/MetaLinkedWorkflowStart.vue'
 import MetaMentionPopover from '../components/MetaMentionPopover.vue'
 import MetaDashboardView from '../components/MetaDashboardView.vue'

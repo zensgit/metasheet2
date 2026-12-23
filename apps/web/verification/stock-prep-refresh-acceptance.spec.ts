@@ -11,6 +11,7 @@ import {
   SYN_REGISTERED_TODO_VIEW_ID,
   SYN_RENEWED_INCREMENT_RECORD_ID,
   SYN_TENANT_ID,
+  clickStockPrepTab,
   openStockPrepHarness,
   type StockPrepRouteLog,
   type StockPrepRouteOptions,
@@ -461,7 +462,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
         const keepPath = queuePath + `/holds/${previous.id}/keep`
         await Promise.all([waitFor('POST', keepPath), rows.first().getByTestId('stock-prep-refresh-defer-record').click()])
         await expect(rows.first().getByTestId('stock-prep-refresh-defer-record')).toHaveText('已暂缓')
-        await page.getByTestId('stock-prep-tab-project-board').click()
+        await clickStockPrepTab(page, 'project-board')
         const batches = page.getByTestId('stock-prep-project-batches-open')
         const loadReceived = page.getByTestId('stock-prep-received-lines-load')
         if (restore === 'retry-archive') {
@@ -546,7 +547,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
           await expect(rows.last().getByTestId('stock-prep-refresh-review-after-deferral')).toHaveCount(0)
         }
 
-        await page.getByTestId('stock-prep-tab-project-board').click()
+        await clickStockPrepTab(page, 'project-board')
         if (await batches.getAttribute('aria-expanded') !== 'true') await batches.click()
         await picker.selectOption({ label: '第 3 批' })
         await loadReceived.click()
@@ -563,7 +564,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
         const expectedWrites = [confirmPath, jobsPath, keepPath, jobsPath]
         if (restore === 'retry-archive') expectedWrites.push(jobsPath)
         if (restore) {
-          await page.getByTestId('stock-prep-tab-refresh-queue').click()
+          await clickStockPrepTab(page, 'refresh-queue')
           await expect(rows).toHaveCount(1)
           await proposal.getByTestId('stock-prep-refresh-change-plan-ack').locator('input').check()
           await proposal.getByTestId('stock-prep-refresh-change-plan-typed-project-no').fill(SYN_PROJECT_A)
@@ -599,7 +600,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(page.getByTestId('stock-prep-project-sync-open-refresh-queue')).toHaveCount(0)
 
     const [current] = await Promise.all([
-      waitFor('GET', queuePath + '/change-plans/current'), page.getByTestId('stock-prep-tab-refresh-queue').click(),
+      waitFor('GET', queuePath + '/change-plans/current'), clickStockPrepTab(page, 'refresh-queue'),
     ])
     expect((await current.json()).data).toMatchObject({
       refresh: { status: 'confirmed_pending_execution' },
@@ -640,7 +641,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     }] } })
     await expect(defer).toBeDisabled()
 
-    await page.getByTestId('stock-prep-tab-project-board').click()
+    await clickStockPrepTab(page, 'project-board')
     const [job] = await Promise.all([waitFor('GET', jobsPath), page.getByTestId('stock-prep-project-sync-run').click()])
     const { result } = (await job.json()).data
     expect(result).toMatchObject({ status: 'suspended', dryRunToken: null, refreshHold: { holdCount: 1 } })
@@ -1054,7 +1055,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(row.getByTestId('stock-prep-selected-reduction-summary')).toContainText('核对基准 6 件 · 需减 1 件')
     await expect(hold.getByTestId('stock-prep-refresh-review-after-deferral')).toHaveCount(0)
 
-    await page.getByTestId('stock-prep-tab-project-board').click()
+    await clickStockPrepTab(page, 'project-board')
     const [job] = await Promise.all([waitForRead(jobsPath), page.getByTestId('stock-prep-project-sync-run').click()])
     expect((await job.json()).data.result).toMatchObject({
       status: 'suspended', canApply: false, dryRunToken: null, refreshHold: { holdCount: 1 },
@@ -1545,7 +1546,6 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     const queue = page.getByTestId('stock-prep-project-sync-open-refresh-queue')
     const plan = page.getByTestId('stock-prep-refresh-change-plan-proposal')
     const draft = plan.getByTestId('stock-prep-selected-dispatch')
-    const board = page.getByTestId('stock-prep-tab-project-board')
     const repull = page.getByTestId('stock-prep-project-sync-target-prompt')
     const preview = async () => {
       await page.getByTestId('stock-prep-project-sync-run').click()
@@ -1590,14 +1590,14 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(draft.getByTestId('stock-prep-selected-dispatch-submit')).toBeDisabled()
     await draft.getByRole('button', { name: '关闭' }).click()
 
-    await board.click()
+    await clickStockPrepTab(page, 'project-board')
     await preview()
     const same = await openQueue()
     expect(same.holdSetFingerprint).toBe(initial.holdSetFingerprint)
     expect(same.page.holds).toMatchObject([{ id: previous.id, previouslyKept: true }])
     await expect(page.getByTestId('stock-prep-refresh-deferred-toggle')).toBeVisible()
 
-    await board.click()
+    await clickStockPrepTab(page, 'project-board')
     const eighth = await preview()
     expect(eighth.refreshHold.holdCount).toBe(1)
     expect(eighth).not.toHaveProperty('alreadyCoveredByDispatch')
@@ -1612,7 +1612,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(plan.getByTestId('stock-prep-selected-specification-review')).toBeVisible()
     await expect(draft).toHaveCount(0)
 
-    await board.click()
+    await clickStockPrepTab(page, 'project-board')
     await page.getByTestId('stock-prep-project-batches-open').click()
     const picker = page.getByTestId('stock-prep-project-batches-select')
     const received = page.getByTestId('stock-prep-received-lines')
@@ -1901,7 +1901,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expectNewRow()
 
     await page.goBack()
-    await page.getByTestId('stock-prep-tab-project-board').click()
+    await clickStockPrepTab(page, 'project-board')
     await page.getByTestId('stock-prep-project-batches-open').click()
     const picker = page.getByTestId('stock-prep-project-batches-select')
     const overview = page.getByTestId('stock-prep-project-batches-detail-open')
@@ -2076,7 +2076,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
         mode: 'supplement', comparisonBasisBatchVersion: 8, comparisonQuantity: 7, dispatchedQuantity: 1 }] },
     ])
 
-    const [returned] = await Promise.all([waitFor(project + '/refresh/holds'), page.getByTestId('stock-prep-tab-refresh-queue').click()])
+    const [returned] = await Promise.all([waitFor(project + '/refresh/holds'), clickStockPrepTab(page, 'refresh-queue')])
     expect((await returned.json()).data.page.holds).toEqual(before.page.holds)
     await expect(page.getByTestId('stock-prep-refresh-project')).toHaveText(SYN_PROJECT_A)
     await expect(openReview).toBeEnabled()
@@ -2214,7 +2214,6 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     )
     const plan = page.getByTestId('stock-prep-refresh-change-plan-proposal')
     const choices = plan.getByTestId('stock-prep-selected-dispatch-choice')
-    const board = page.getByTestId('stock-prep-tab-project-board')
     const preview = async () => {
       await page.getByTestId('stock-prep-project-sync-run').click()
       const [job] = await Promise.all([waitFor('GET', jobs),
@@ -2245,7 +2244,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     })
     await expect(page.getByText('已暂缓 · 仍待确认', { exact: true })).toBeVisible()
 
-    await board.click()
+    await clickStockPrepTab(page, 'project-board')
     await preview()
     const next = await openQueue()
     const renewed = next.holds.page.holds[0]
@@ -2296,7 +2295,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(page.getByTestId('stock-prep-refresh-notice')).toContainText('新增数量 1')
     await openVerifiedRow(page.getByTestId('stock-prep-dispatched-todo'))
     await page.goBack()
-    await board.click()
+    await clickStockPrepTab(page, 'project-board')
     await page.getByTestId('stock-prep-project-batches-open').click()
     const picker = page.getByTestId('stock-prep-project-batches-select')
     const loadBatch = async (version: 11 | 12) => {
@@ -2628,7 +2627,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(quantityLevels).toHaveText(Array(4).fill('必须确认'))
 
     const openOrder = async (projectNo: string) => {
-      await page.getByTestId('stock-prep-tab-home').click()
+      await clickStockPrepTab(page, 'home')
       const card = page.locator(`[data-testid="stock-prep-operator-home-card"][data-project-no="${projectNo}"]`)
       await card.getByTestId('stock-prep-operator-home-pull-action').click()
       await expect(page.getByTestId('stock-prep-refresh-project')).toHaveText(projectNo)
@@ -2727,7 +2726,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(fieldLevel('源版本')).toHaveText('必须确认')
     await expect(fieldLevel('总用量')).toHaveText('必须确认')
 
-    await page.getByTestId('stock-prep-tab-project-board').click()
+    await clickStockPrepTab(page, 'project-board')
     expect(await loadTenthBatch()).toEqual(before)
     expect(log.calls.filter(call => call.method !== 'GET').map(call => [call.method, call.path])).toEqual([
       ['POST', jobs], ['POST', rules],
@@ -2813,8 +2812,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     expect((await accepted.json()).data).toEqual({ kept: true, holdId: first.id })
     await expect(page.getByTestId('stock-prep-refresh-notice')).toContainText('已列入暂缓清单')
 
-    const board = page.getByTestId('stock-prep-tab-project-board')
-    await board.click()
+    await clickStockPrepTab(page, 'project-board')
     await preview()
     const next = await openQueue()
     expect(next.id).not.toBe(first.id)
@@ -2825,7 +2823,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(proposal.getByTestId('stock-prep-refresh-defer-record')).toBeEnabled()
     await expect(proposal.getByTestId('stock-prep-refresh-change-plan-records')).toContainText('SYN-V3')
 
-    await board.click()
+    await clickStockPrepTab(page, 'project-board')
     await page.getByTestId('stock-prep-project-batches-open').click()
     const newestRaw = await loadBatch(3)
     expect(newestRaw.standaloneDeferrals).toBeUndefined()
@@ -2851,7 +2849,6 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     const log = await openStockPrepHarness(page, {
       actor: 'puller', scenario: 'governedMixedReview', tab: 'home', routes: { overlappingArchivedProjects: true },
     })
-    const home = page.getByTestId('stock-prep-tab-home')
     const board = page.getByTestId('stock-prep-project-board')
     const openBatches = page.getByTestId('stock-prep-project-batches-open')
     const picker = page.getByTestId('stock-prep-project-batches-select')
@@ -2922,7 +2919,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     }
 
     const initial = await verifyA()
-    await home.click()
+    await clickStockPrepTab(page, 'home')
     await openProject(SYN_PROJECT_B)
     const current = await readBatch(batchB, batchA, secondLine)
     expect(current.standaloneDeferrals).toBeUndefined()
@@ -2933,7 +2930,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(deferFilter).toHaveCount(0)
     await expect(locate).toHaveCount(0)
 
-    await home.click()
+    await clickStockPrepTab(page, 'home')
     expect(await verifyA()).toEqual(initial)
     expect(log.calls.filter(call => call.path.endsWith('/received-lines')).map(call => call.path))
       .toEqual([rawPath(batchA), rawPath(batchB), rawPath(batchA)])
@@ -3032,7 +3029,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     })
     const [holds] = await Promise.all([
       waitFor(`/api/integration/stock-preparation/projects/${SYN_PROJECT_A}/refresh/holds`),
-      page.getByTestId('stock-prep-tab-refresh-queue').click(),
+      clickStockPrepTab(page, 'refresh-queue'),
     ])
     expect((await holds.json()).data.page.holds).toMatchObject([{ id: 'syn-hold-content-0002', status: 'open', previouslyKept: true }])
     expect(log.calls.filter(call => call.method !== 'GET').map(call => [call.method, call.path]))
@@ -3417,7 +3414,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     expect(log.count('GET', '/refresh/holds')).toBe(2)
     expect(log.count('GET', '/refresh/change-plans/current')).toBe(2)
 
-    await page.getByTestId('stock-prep-tab-project-board').click()
+    await clickStockPrepTab(page, 'project-board')
     await page.getByTestId('stock-prep-project-batches-open').click()
     await page.getByTestId('stock-prep-project-batches-select').selectOption('syn-batch-0003')
     const [history] = await Promise.all([
@@ -3547,7 +3544,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(childCard.getByTestId(deferredBadgeId)).toHaveCount(0)
 
     const openProjectQueue = async (projectNo: string) => {
-      await page.getByTestId('stock-prep-tab-home').click()
+      await clickStockPrepTab(page, 'home')
       const card = page.locator(`[data-testid="stock-prep-operator-home-card"][data-project-no="${projectNo}"]`)
       const [holdsResponse] = await Promise.all([
         page.waitForResponse(reply => new URL(reply.url()).pathname.endsWith(`/projects/${projectNo}/refresh/holds`)),
@@ -3729,7 +3726,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(page.locator('[data-testid="stock-prep-project-sync-check"]')).toHaveCount(0)
     await expect(page.locator('[data-testid="stock-prep-rail-count-refresh-queue"]')).toHaveCount(0)
     // The tab is there for a puller — and says 未启用 for this project.
-    await page.locator('[data-testid="stock-prep-tab-refresh-queue"]').click()
+    await clickStockPrepTab(page, 'refresh-queue')
     await expect(page.locator('[data-testid="stock-prep-refresh-queue"]')).toHaveAttribute('data-refresh-rendering', 'not_governed')
     // PR-9 dormancy tripwire: a not-governed project never reads the change plan.
     expect(log.calls.some((call) => call.path.includes('/change-plans/') || call.path.includes('/change-reviews/'))).toBe(false)
@@ -4046,7 +4043,7 @@ test.describe('BOM 归档快照与实际下发', () => {
     expect((await accepted.json()).data).toEqual({ kept: true, holdId: id })
     await expect(page.getByTestId('stock-prep-refresh-notice')).toContainText('已列入暂缓清单')
 
-    await page.getByTestId('stock-prep-tab-project-board').click()
+    await clickStockPrepTab(page, 'project-board')
     const archived = await openBatch()
     expect(archived).toEqual({
       ...original, standaloneDeferrals: [{ snapshotLineId: 'syn-line-0003', deferredAt }],
@@ -4473,7 +4470,7 @@ test.describe('批次下发回执与待填写', () => {
     })
     await expect(history.getByRole('cell').nth(4)).toHaveText('1 片')
 
-    const [returned] = await Promise.all([waitFor(refresh + '/holds'), page.getByTestId('stock-prep-tab-refresh-queue').click()])
+    const [returned] = await Promise.all([waitFor(refresh + '/holds'), clickStockPrepTab(page, 'refresh-queue')])
     expect(returned.ok()).toBe(true)
     const latest = (await returned.json()).data
     expect(latest).toMatchObject({ refresh: { status: 'complete' }, page: { holds: [] } })
@@ -4557,7 +4554,7 @@ test.describe('批次下发回执与待填写', () => {
         comparisonQuantity: null, receivedQuantity: 6, dispatchedQuantity: 6 },
     ] })
 
-    const [returned] = await Promise.all([waitFor(refresh + '/holds'), page.getByTestId('stock-prep-tab-refresh-queue').click()])
+    const [returned] = await Promise.all([waitFor(refresh + '/holds'), clickStockPrepTab(page, 'refresh-queue')])
     expect((await returned.json()).data.page.holds).toMatchObject([keptHold])
     await checkSibling()
     await expect(problem).toHaveCount(0)
@@ -4694,7 +4691,7 @@ test.describe('批次下发回执与待填写', () => {
       } } })
     })
 
-    await page.getByTestId('stock-prep-tab-project-board').click()
+    await clickStockPrepTab(page, 'project-board')
     await page.getByTestId('stock-prep-project-batches-open').click()
     await page.getByTestId('stock-prep-project-batches-select').selectOption(batch.snapshotBatchId)
     await page.getByTestId('stock-prep-received-lines-load').click()

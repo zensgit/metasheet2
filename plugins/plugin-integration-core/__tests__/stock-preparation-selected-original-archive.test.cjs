@@ -94,9 +94,11 @@ async function fixture(named = false) {
 
 for (const named of [false, true]) test(`only a verified standard MVP persist anchors the original write (named=${named})`, async () => {
   const f = await fixture(named)
+  Object.assign(f.registry, { material_change_rules_version: 0, material_change_rules: null })
   assert.equal((await f.read()).ok, false)
   assert.deepEqual(await f.capture(), { ok: true })
   assert.equal(f.rows.length, 1)
+  assert.deepEqual(f.rows[0].material_rules_at_receipt, { version: 0, active: { preset: 'std', name: '标准设备', overrides: {} } })
   assert.equal(f.rows[0].payload.includes('private-operator'), false)
   assert.equal((await f.capture()).ok, false)
   f.state.settled_execution_id = 'newer'
@@ -161,12 +163,14 @@ test('the first committed write can anchor its standard archive by current parit
 
 test('an exact standard replay repairs a missing receipt without writing a second physical batch', async () => {
   const f = await fixture()
+  Object.assign(f.registry, { material_change_rules_version: 0, material_change_rules: null })
   assert.equal((await f.read()).ok, false)
   f.input.result = await persistStockPreparationSyncRun(f.input.persistInput)
   assert.deepEqual({ persisted: f.input.result.persisted, mode: f.input.result.mode, created: f.input.result.created }, {
     persisted: false, mode: 'skipped_existing', created: { batch: 0, lines: 0, run: 0 },
   })
   assert.deepEqual(await f.capture(), { ok: true })
+  assert.equal(f.rows[0].material_rules_at_receipt, null)
   assert.equal(f.rows.length, 1)
   assert.equal((await f.read()).originalSource.snapshotBatchId, f.input.persistInput.snapshotBatchId)
   assert.equal(f.stored(BATCH_OBJECT_ID).length, 1)

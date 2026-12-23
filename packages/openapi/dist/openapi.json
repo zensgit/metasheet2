@@ -22567,6 +22567,116 @@
                 ]
               }
             }
+          },
+          "actions": {
+            "type": "object",
+            "description": "Suggested actions only. They do not authorize execution or review.",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "quantity_increase": {
+                "type": "string",
+                "enum": [
+                  "choose",
+                  "update",
+                  "supplement",
+                  "independent"
+                ]
+              },
+              "quantity_decrease": {
+                "type": "string",
+                "enum": [
+                  "choose",
+                  "update"
+                ]
+              },
+              "added": {
+                "type": "string",
+                "enum": [
+                  "choose",
+                  "append"
+                ]
+              },
+              "spec_changed": {
+                "type": "string",
+                "enum": [
+                  "choose",
+                  "update",
+                  "independent"
+                ]
+              },
+              "material_changed": {
+                "type": "string",
+                "enum": [
+                  "choose",
+                  "update",
+                  "independent"
+                ]
+              },
+              "designer_changed": {
+                "type": "string",
+                "enum": [
+                  "must",
+                  "warn",
+                  "log"
+                ]
+              },
+              "remark_changed": {
+                "type": "string",
+                "enum": [
+                  "must",
+                  "warn",
+                  "log"
+                ]
+              }
+            }
+          },
+          "manual": {
+            "type": "object",
+            "description": "Suggested handling of manually entered fields.",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "lead_days": {
+                "type": "string",
+                "enum": [
+                  "keep",
+                  "clear",
+                  "reconfirm"
+                ]
+              },
+              "purchase_reply": {
+                "type": "string",
+                "enum": [
+                  "keep",
+                  "clear",
+                  "reconfirm"
+                ]
+              },
+              "arrival_date": {
+                "type": "string",
+                "enum": [
+                  "keep",
+                  "recalculate",
+                  "reconfirm"
+                ]
+              },
+              "warehouse_status": {
+                "type": "string",
+                "enum": [
+                  "keep",
+                  "initialize",
+                  "reconfirm"
+                ]
+              },
+              "owner": {
+                "type": "string",
+                "enum": [
+                  "keep",
+                  "reassign"
+                ]
+              }
+            }
           }
         }
       },
@@ -22778,6 +22888,187 @@
               }
             },
             "maxItems": 10
+          }
+        }
+      },
+      "StockPrepCurrentChangePlan": {
+        "type": "object",
+        "required": [
+          "refresh",
+          "proposal",
+          "current",
+          "readReceipt"
+        ],
+        "properties": {
+          "refresh": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "proposal": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "blocked",
+              "records",
+              "recordPage"
+            ],
+            "properties": {
+              "blocked": {
+                "type": "string",
+                "nullable": true
+              },
+              "records": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "recordPage": {
+                "type": "object",
+                "required": [
+                  "index",
+                  "count",
+                  "size",
+                  "next"
+                ],
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200
+                  },
+                  "next": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "nullable": true
+                  }
+                }
+              }
+            }
+          },
+          "current": {
+            "type": "object",
+            "required": [
+              "confirmed",
+              "written"
+            ],
+            "properties": {
+              "confirmed": {
+                "type": "object",
+                "nullable": true,
+                "additionalProperties": true
+              },
+              "written": {
+                "type": "object",
+                "nullable": true,
+                "additionalProperties": true
+              }
+            }
+          },
+          "readReceipt": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": true
+          },
+          "materialRulesBinding": {
+            "type": "object",
+            "required": [
+              "projectNo",
+              "targetId",
+              "sheetId",
+              "version",
+              "status"
+            ],
+            "properties": {
+              "projectNo": {
+                "type": "string",
+                "minLength": 1
+              },
+              "targetId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sheetId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "archived"
+                ]
+              }
+            }
+          },
+          "materialRulesAtReceipt": {
+            "type": "object",
+            "nullable": true,
+            "description": "Historical rules at receipt. An unbound page may omit this field. A missing or null snapshot requires manual review and must not be inferred from current settings.",
+            "additionalProperties": false,
+            "required": [
+              "version",
+              "active"
+            ],
+            "properties": {
+              "version": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "active": {
+                "$ref": "#/components/schemas/StockPrepMaterialDispositionPlan"
+              }
+            }
+          }
+        }
+      },
+      "StockPrepLatestQuantityReview": {
+        "type": "object",
+        "required": [
+          "rows"
+        ],
+        "properties": {
+          "registeredTarget": {
+            "type": "object",
+            "required": [
+              "projectNo",
+              "sheetId",
+              "registrationId"
+            ],
+            "properties": {
+              "projectNo": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sheetId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "registrationId": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
           }
         }
       },
@@ -49714,6 +50005,141 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/current": {
+      "get": {
+        "operationId": "readStockPreparationCurrentChangePlan",
+        "summary": "Read the private change plan and available receipt rules",
+        "description": "Requires the pull role. Reads are audited. Use quantityReview=latest with only the optional tenantId for the latest quantity review instead of a paginated change plan.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectNo",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "tenantId",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "recordCursor",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            }
+          },
+          {
+            "in": "query",
+            "name": "recordLimit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "in": "query",
+            "name": "receipt",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          },
+          {
+            "in": "query",
+            "name": "quantityReview",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "latest"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current plan page or the latest quantity review for this registration",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/StockPrepCurrentChangePlan"
+                        },
+                        {
+                          "$ref": "#/components/schemas/StockPrepLatestQuantityReview"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or selector combination"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "501": {
+            "description": "Read receipts or the change plan store are unavailable"
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"

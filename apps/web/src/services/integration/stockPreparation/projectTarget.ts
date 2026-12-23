@@ -645,7 +645,7 @@ export interface StockPreparationProjectTargetApi {
   /** Recheck the active project and the host's view access on an explicit operator click. */
   readVerifiedTodo?(projectNo: string, boundSheetId: string, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
   create(projectNo: string): Promise<StockPrepProjectTargetCreated>
-  list(): Promise<StockPrepProjectTargetList>
+  list(ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetList>
   sharedRecreation?(projectNo: string, deletionId?: string): Promise<SharedRecreationState>
   /** S4 (R-38). Optional so an older test double still type-checks; the real client has both. */
   archive?(projectNo: string, confirmProjectNo: string): Promise<StockPrepProjectTargetLifecycleResult>
@@ -789,9 +789,22 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
       })
       return readEnvelope(response, route, clampStockPrepProjectTargetCreated)
     },
-    async list() {
+    async list(ownerCurrent?: () => boolean) {
       const route = 'GET …/project-targets'
-      const response = await apiFetch(`${TARGET_BASE}/project-targets${suffix}`)
+      const url = `${TARGET_BASE}/project-targets${suffix}`
+      if (ownerCurrent) return readPrivatePage(url, response => readEnvelope(response, route, raw => {
+        // A reverse lookup needs the entire registry. The ordinary directory display tolerates omitted rows.
+        // The server returns its actual row count and the tenant's allowed registration count, not a cursor.
+        if (!isRecord(raw) || !Array.isArray(raw.items) || raw.count !== raw.items.length
+          || !Number.isSafeInteger(raw.limit) || typeof raw.limit !== 'number' || raw.limit < 1
+          || raw.items.length > raw.limit || raw.items.length > 500) return null
+        if (raw.items.some(row => !isRecord(row) || !(row.sheetId === null || handleOf(row.sheetId) === row.sheetId)
+          || typeof row.projectNo !== 'string' || !row.projectNo.trim())) return null
+        const list = clampStockPrepProjectTargetList(raw)
+        return list && list.count === raw.count && new Set(list.items.map(row => row.projectNo)).size === list.count
+          ? list : null
+      }), 'Project registry session changed', ownerCurrent)
+      const response = await apiFetch(url)
       return readEnvelope(response, route, clampStockPrepProjectTargetList)
     },
     // S4: the body is the server's closed allowlist `{ confirmProjectNo }` and there is NO query —

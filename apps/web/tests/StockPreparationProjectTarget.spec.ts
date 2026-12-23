@@ -1064,7 +1064,8 @@ describe('PT-HOME / PT-QUERY — 今天要处理 and 项目查询', () => {
     const line = testid(root, 'stock-prep-project-target-list')
     expect(line?.textContent).toContain('每个项目一张备料表')
     expect(line?.textContent).toContain('已经有 1 个项目建了表')
-    expect(testid(root, 'stock-prep-operator-home-card-rows')?.textContent).toContain('表里现在共 8 行(有效 7 行)')
+    expect(testid(root, 'stock-prep-operator-home-card-rows')?.textContent?.trim()).toBe('7 行')
+    expect(testid(root, 'stock-prep-operator-home-card-rows')?.getAttribute('title')).toContain('表里现在共 8 行(有效 7 行)')
     expect(testid(root, 'stock-prep-operator-home-quick-open-hint')?.textContent).toContain(STOCK_PREP_PROJECT_TARGET_PLAIN.home_one_sheet_per_project.zhNext!)
   })
 

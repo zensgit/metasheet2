@@ -1,12 +1,29 @@
 <template>
   <PageShell width="wide" class="stock-prep">
-    <PageHeader class="stock-prep__header" :title="bi('备料工作台', 'Stock Preparation')">
-      <template #actions>
+    <header class="stock-prep__header" data-testid="stock-prep-workbench-header">
+      <div class="stock-prep__bar">
+        <div class="stock-prep__brand" data-testid="stock-prep-standalone-brand">
+          <span aria-hidden="true">M</span>MetaSheet
+        </div>
+        <StockPreparationRail
+          v-if="!expired"
+          :groups="railGroups"
+          :active-key="effectiveKey"
+          :counts="railCounts"
+          @click.capture="guardInteraction"
+          @select="handleRailSelect"
+        />
+        <div v-if="headingNo" class="stock-prep__project" data-testid="stock-prep-project-context">
+          <span aria-hidden="true">/</span>
+          <strong>{{ headingName || headingNo }}</strong>
+          <small v-if="headingName">{{ headingNo }}</small>
+        </div>
         <button
           ref="helpButton"
           type="button"
           class="stock-prep__help-button"
           data-testid="stock-prep-workbench-help"
+          :aria-label="bi('备料帮助', 'Stock preparation help')"
           aria-haspopup="dialog"
           aria-controls="stock-prep-workbench-help-dialog"
           @click="openHelp"
@@ -15,10 +32,10 @@
             <circle cx="12" cy="12" r="9" />
             <path d="M9 9a3 3 0 1 1 4 2.83c-1 .4-1 1-1 2M12 17h.01" />
           </svg>
-          {{ bi('备料帮助', 'Help') }}
+          {{ bi('帮助', 'Help') }}
         </button>
-      </template>
-    </PageHeader>
+      </div>
+    </header>
 
     <!-- Keep the help contents mounted. Opening them neither changes tabs nor reloads a project. -->
     <dialog
@@ -80,23 +97,11 @@
       </section>
     </dialog>
 
-    <!-- P1-1 (设计稿 §2.2 / D3=A): the horizontal strip became a GROUPED LEFT RAIL. It is the same
-         tablist under the same testids — see StockPreparationRail.vue's header — so what moved is the
-         direction and the grouping, not the navigation contract. The FILTERED list is still computed
-         here (`visibleViews`), because permission decisions belong beside the predicates and not
-         inside a presentational component. -->
     <p v-if="expired" role="alert" data-testid="stock-prep-session-expired">
       {{ bi('登录状态已变化，已关闭原项目。', 'Your session changed. The previous project was closed.') }}
       <button type="button" @click="restartWorkspace">{{ bi('重新进入备料工作台', 'Reopen workbench') }}</button>
     </p>
     <div v-else class="stock-prep__layout" @click.capture="guardInteraction" @submit.capture="guardInteraction">
-      <StockPreparationRail
-        :groups="railGroups"
-        :active-key="effectiveKey"
-        :counts="railCounts"
-        @select="handleRailSelect"
-      />
-
       <div class="stock-prep__content">
     <!--
       D2=A, THE HELD LANDING. For a workbench-admin the landing depends on ONE read — the existing
@@ -156,6 +161,7 @@
         :review-key="stockReviewKey" :scope="scope" @open-project="handleProjectNoSelect"
       />
       <StockPreparationProjectBoardView
+        ref="projectBoard"
         v-else-if="effectiveKey === 'home' || effectiveKey === 'project-board'"
         :scope="scope"
         :project-no="effectiveKey === 'home' ? '' : selectedProjectNo"
@@ -329,7 +335,6 @@ import { useLocale } from '../../../composables/useLocale'
 import { AppRouteNames } from '../../../router/types'
 import { getDefaultIntegrationScope } from '../../../services/integration/workbench'
 import PageShell from '../../layout/PageShell.vue'
-import PageHeader from '../../layout/PageHeader.vue'
 import StockPreparationProjectWorkspaceView from './StockPreparationProjectWorkspaceView.vue'
 import StockPreparationSnapshotDiffView from './StockPreparationSnapshotDiffView.vue'
 import StockPreparationMappingConfirmView from './StockPreparationMappingConfirmView.vue'
@@ -1125,6 +1130,24 @@ watch(selectedProjectNo, () => {
 // deep link never paints the landing first.
 activeKey.value = tabFromQuery()
 
+const projectBoard = ref<InstanceType<typeof StockPreparationProjectBoardView> | null>(null)
+const headingNo = computed(() => {
+  if (expired.value || landingPending.value || stockReviewKey.value) return ''
+  if (!visibleViews.value.some(view => view.key === 'project-board')) return ''
+  const tab = effectiveKey.value
+  return tab === 'project-board' || tab === 'refresh-queue' || tab === 'confirmation-queue'
+    ? selectedProjectNo.value.trim()
+    : ''
+})
+// A queue replaces the board component. Carry across its verified label only while the
+// same project remains selected and accessible. A direct link cannot supply its own name.
+const headingName = ref('')
+watch([headingNo, projectBoard, () => projectBoard.value?.projectNameFor?.(headingNo.value)],
+  ([no, source, name], [previousNo]) => {
+    if (!no || no !== previousNo) headingName.value = ''
+    if (no && source) headingName.value = name ?? ''
+  }, { flush: 'sync' })
+
 // D2's one read, fired during setup for the same reason: the landing hold is shortest when the
 // request starts before the first paint rather than in `onMounted` after it.
 if (sessionCurrent()) void readDeploymentPosture()
@@ -1505,6 +1528,8 @@ function effectLabel(view: StockPreparationViewTab): string {
 </script>
 
 <style scoped>
+.ms-page-shell.stock-prep { padding: 0; }
+
 .stock-prep {
   --ms-text-1: #19283d;
   --ms-text-2: #596b82;
@@ -1518,7 +1543,7 @@ function effectLabel(view: StockPreparationViewTab): string {
   box-sizing: border-box;
   /* .app-main is the flex space left after the wrapping application navigation. */
   min-height: 100%;
-  padding: 0 clamp(12px, 2vw, 28px) 24px;
+  font: 14px/1.55 system-ui, "Microsoft YaHei", sans-serif;
   background: var(--ms-bg-page);
   color: var(--ms-text-1);
 }
@@ -1542,14 +1567,96 @@ function effectLabel(view: StockPreparationViewTab): string {
 }
 
 .stock-prep__header {
-  margin: 0 0 18px;
-  padding: 12px 0;
+  background: var(--ms-bg-card);
   border-bottom: 1px solid var(--ms-border-light);
 }
 
-.stock-prep__header :deep(.ms-page-header__title) {
-  font-size: clamp(18px, 2vw, 22px);
-  line-height: 1.4;
+.stock-prep__bar,
+.stock-prep__layout {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1440px;
+  margin-inline: auto;
+}
+
+.stock-prep__bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 54px;
+  padding: 9px clamp(14px, 2vw, 24px);
+}
+
+.stock-prep__brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-size: 16px;
+  font-weight: 680;
+  letter-spacing: -.35px;
+}
+
+.stock-prep__brand span {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: linear-gradient(145deg, #518bff, #1542b7);
+  color: white;
+  font-size: 16px;
+  font-weight: 750;
+}
+
+.stock-prep__brand::after {
+  content: '';
+  height: 20px;
+  margin-left: 8px;
+  border-right: 1px solid var(--ms-border-light);
+}
+
+/* The full application already provides the brand immediately above this workspace. */
+.app-nav ~ .app-main .stock-prep__brand {
+  display: none;
+}
+
+.stock-prep__project {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stock-prep__project span,
+.stock-prep__project small {
+  color: var(--ms-text-2);
+}
+
+.stock-prep__project strong { font-weight: 650; }
+.stock-prep__project small { font-size: 12px; }
+.stock-prep__bar > button {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+@media (min-width: 641px) {
+  .stock-prep__bar {
+    min-height: 70px;
+    gap: 16px;
+    padding-inline: clamp(14px, 3.2vw, 34px);
+  }
+  .stock-prep__brand { font-size: 21px; gap: 10px; }
+  .stock-prep__brand span { width: 34px; height: 34px; border-radius: 9px; font-size: 21px; }
+  .stock-prep__brand::after { height: 26px; margin-left: 10px; }
+  .stock-prep__project,
+  .stock-prep__bar :deep(.sp-rail__trigger) { font-size: 17px; }
+  .stock-prep__project small { font-size: 14px; }
+  .stock-prep__bar > button { font-size: 15px; }
+
+  .app-nav ~ .app-main .stock-prep__bar { min-height: 54px; }
 }
 
 .stock-prep__help-button {
@@ -1653,25 +1760,23 @@ function effectLabel(view: StockPreparationViewTab): string {
   }
 }
 
-/* 左栏 + 右侧内容。窄屏(<900px)折成上下两段 —— DOM 不变,rail 仍是同一个 tablist。
-   容器无条件渲染:R11 记的是 ApprovalCenterView 那次把分栏容器做成有条件的 no-op div 的事故。 */
 .stock-prep__layout {
-  display: grid;
-  grid-template-columns: clamp(164px, 15vw, 196px) minmax(0, 1fr);
-  gap: clamp(16px, 2vw, 28px);
-  align-items: start;
+  padding: 22px clamp(14px, 3.2vw, 34px) 24px;
 }
 
-@media (max-width: 899px) {
-  .stock-prep__header {
-    margin-bottom: 8px;
-    padding: 8px 0;
+@media (max-width: 640px) {
+  .stock-prep__layout { padding: 16px 14px 24px; }
+  .stock-prep__bar { flex-wrap: wrap; gap: 4px 8px; }
+  .stock-prep__brand { font-size: 14px; gap: 6px; }
+  .stock-prep__brand::after { margin-left: 4px; }
+  .stock-prep__bar > button { padding-inline: 4px; }
+  .stock-prep__project {
+    order: 1;
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    gap: 2px 8px;
   }
-
-  .stock-prep__layout {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-  }
+  .stock-prep__project span { display: none; }
 }
 
 .stock-prep__content {

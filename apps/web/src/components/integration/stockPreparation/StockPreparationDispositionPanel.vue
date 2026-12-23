@@ -1,8 +1,8 @@
 <template>
-  <section v-if="changedRows.length" class="disposition" :aria-label="bi('处置试算', 'Disposition preview')">
+  <section v-if="settingsOnly || changedRows.length" class="disposition" :aria-label="settingsOnly ? bi('订单规则方案', 'Order rule plans') : bi('处置试算', 'Disposition preview')">
     <div class="heading">
       <div>
-        <span class="muted">{{ paused ? bi('本地方案 · 已暂停分级', 'Local plan · suggestions paused') : bi('当前处置方式 · 本次预览', 'Current plan · preview only') }}</span>
+        <span class="muted">{{ settingsOnly ? bi('当前方案', 'Current plan') : paused ? bi('本地方案 · 已暂停分级', 'Local plan · suggestions paused') : bi('当前处置方式 · 本次预览', 'Current plan · preview only') }}</span>
         <strong class="current-name">{{ planLabel(current) }}</strong>
       </div>
       <button v-if="!paused" ref="moreButton" type="button" :aria-expanded="open" :disabled="saving" @click="toggleOpen">
@@ -16,7 +16,7 @@
       <div v-if="latest" role="status" class="comparison">
         <h4>{{ bi('本单最新方案', 'Latest order plan') }} v{{ latest.version }} · {{ planLabel(latest.rules.active) }}</h4>
         <p class="muted">{{ bi('仅核对本地已应用方案与最新方案。不会合并、覆盖或下发。', 'Review the applied local plan and latest plan. No changes are merged, overwritten or dispatched.') }}</p>
-        <table v-if="fieldDifferences.length">
+        <table v-if="fieldDifferences.length || optionDifferences.length">
           <thead><tr>
             <th scope="col">{{ bi('变化', 'Change') }}</th>
             <th scope="col">{{ bi('本地', 'Local') }}</th>
@@ -25,13 +25,18 @@
           <tbody><tr v-for="diff in fieldDifferences" :key="diff.type">
             <th scope="row">{{ changeLabel(diff.type) }}</th>
             <td>{{ levelLabel(diff.local) }}</td><td>{{ levelLabel(diff.remote) }}</td>
+          </tr>
+          <tr v-for="diff in optionDifferences" :key="diff.key">
+            <th scope="row">{{ bi(...optionNames[diff.key]) }}</th>
+            <td>{{ choiceNames[diff.before][isZh ? 0 : 1] }}</td>
+            <td>{{ choiceNames[diff.after][isZh ? 0 : 1] }}</td>
           </tr></tbody>
         </table>
         <p v-else>{{ bi('两个方案的字段处置方式相同。', 'The field settings are identical.') }}</p>
         <p v-if="copiesDiffer" class="muted">{{ bi('两边的副本列表也有变化。重读后只保留本单最新副本。', 'Saved copies differ. Reloading keeps only the latest order copies.') }}</p>
       </div>
     </div>
-    <ul v-else-if="filterOptions.length" class="totals filters" :aria-label="bi('按分级筛选本页物料', 'Filter materials on this page by level')">
+    <ul v-else-if="!settingsOnly && filterOptions.length" class="totals filters" :aria-label="bi('按分级筛选本页物料', 'Filter materials on this page by level')">
       <li v-for="option in filterOptions" :key="option.level" :data-level="option.level">
         <button
           type="button" :data-testid="`stock-prep-material-filter-${option.level}`"
@@ -40,7 +45,7 @@
         >{{ option.label }} <b>{{ option.count }}</b></button>
       </li>
     </ul>
-    <ul v-else class="totals" :aria-label="bi('本页分级统计', 'Preview counts on this page')">
+    <ul v-else-if="!settingsOnly" class="totals" :aria-label="bi('本页分级统计', 'Preview counts on this page')">
       <li v-for="level in levels" :key="level" :data-level="level">
         {{ levelLabel(level) }} <b>{{ counts[level] }}</b>
       </li>
@@ -48,7 +53,7 @@
 
     <div v-if="open && !paused" class="picker" :inert="saving || undefined" @keydown.esc.stop="closeAndFocus">
       <fieldset>
-        <legend>{{ bi('选择方案试算', 'Choose a plan to compare') }}</legend>
+        <legend>{{ settingsOnly ? bi('选择规则方案', 'Choose a rule plan') : bi('选择方案试算', 'Choose a plan to compare') }}</legend>
         <div class="choices">
           <button
             v-for="(option, index) in options" :key="index" type="button"
@@ -65,7 +70,7 @@
         @choose="chooseHistory"
         @reload="emit('reloadOrder')"
       />
-      <div class="comparison">
+      <div v-if="!settingsOnly" class="comparison">
         <h4>{{ bi('本页级别变化', 'Level changes on this page') }}</h4>
         <p class="muted">
           {{ bi('当前', 'Current') }} · {{ planLabel(current) }} →
@@ -134,8 +139,9 @@
             @input="rename"
           >
         </label>
+        <h4>{{ bi('哪些变化需要关注', 'Fields to monitor') }}</h4>
         <div class="fields">
-          <label v-for="type in dispositionChangeTypes" :key="type">
+          <label v-for="type in visibleFields" :key="type">
             <span>{{ changeLabel(type) }}</span>
             <select v-if="manualFields?.includes(type)" disabled>
               <option value="must">{{ bi('人工维护 · 必须确认', 'Operator entry · must confirm') }}</option>
@@ -149,7 +155,12 @@
             </select>
           </label>
         </div>
-        <p class="muted">{{ bi('本项目预览最多可复用 20 个副本。', 'You can reuse up to 20 copies in this project preview.') }}</p>
+        <details v-if="settingsOnly && lockedFields.length" class="protected-fields">
+          <summary>{{ bi('始终需要人工确认', 'Always reviewed manually') }} · {{ lockedFields.length }}</summary>
+          <p>{{ lockedFields.map(changeLabel).join(bi('、', ', ')) }}</p>
+        </details>
+        <StockPreparationRulePreferences :plan="candidate" :is-zh="isZh" @change="editPreferences" />
+        <p class="muted">{{ settingsOnly ? bi('本订单最多可保存 20 个副本。', 'Save up to 20 copies per order.') : bi('本项目预览最多可复用 20 个副本。', 'You can reuse up to 20 copies in this project preview.') }}</p>
         <button type="button" :disabled="copyCount >= maxSaved" @click="stageCopy">
           {{ bi('另存为可复用方案', 'Save as reusable plan') }}
         </button>
@@ -162,9 +173,9 @@
           : bi('应用后可在本页复用。取消试算会移除这些副本。', 'Apply these copies to reuse them on this page. Cancelling the trial removes them.') }}</p>
       </div>
       <div class="actions">
-        <button type="button" @click="closeAndFocus">{{ bi('取消试算', 'Cancel trial') }}</button>
+        <button type="button" @click="closeAndFocus">{{ settingsOnly ? bi('取消', 'Cancel') : bi('取消试算', 'Cancel trial') }}</button>
         <button type="button" class="apply" :disabled="!hasUnappliedTrial" @click="apply">
-          {{ bi('应用到本项目预览', 'Use in this project preview') }}
+          {{ settingsOnly ? bi('采用此方案', 'Use this plan') : bi('应用到本项目预览', 'Use in this project preview') }}
         </button>
       </div>
     </div>
@@ -189,6 +200,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import StockPreparationDispositionHistory from './StockPreparationDispositionHistory.vue'
+import StockPreparationRulePreferences from './StockPreparationRulePreferences.vue'
+import { choiceNames, optionNames, preferenceDifferences } from '../../../services/integration/stockPreparation/materialRuleOptions'
 import type { MaterialRulesHistoryEntry, MaterialRulesState } from '../../../services/integration/stockPreparation/materialChangeRules'
 import {
   allowedLevels, configuredLevel, defaultPlan, dispositionChangeTypes, evaluateDisposition, levels, parsePlan, presetIds, previewDispositionLevel,
@@ -204,6 +217,7 @@ interface Configuration {
 }
 const props = defineProps<{
   rows: readonly DispositionRow[]
+  settingsOnly?: boolean
   isZh: boolean
   scopeKey: string
   configuration?: Configuration
@@ -232,6 +246,10 @@ const englishNames: Record<PresetId, string> = {
 const bi = (zh: string, en: string) => props.isZh ? zh : en
 const levelLabel = (level: DispositionLevel) => bi(...dispositionLevelLabels[level])
 const changeLabel = (type: DispositionChangeType) => bi(...materialChangeLabels[type])
+const lockedFields = computed(() => dispositionChangeTypes.filter(type =>
+  allowedLevels(type).length === 1 || props.manualFields?.includes(type)))
+const visibleFields = computed(() => props.settingsOnly
+  ? dispositionChangeTypes.filter(type => !lockedFields.value.includes(type)) : dispositionChangeTypes)
 
 function displayName(plan: DispositionPlan) {
   const builtin = presets.find(p => p.preset === plan.preset)!
@@ -244,18 +262,21 @@ function planLabel(plan: DispositionPlan) {
   if (alias && alias.preset !== plan.preset) {
     return name + bi('（基于' + builtin.name + '）', ' (based on ' + englishNames[plan.preset] + ')')
   }
-  const adjusted = alias && dispositionChangeTypes.some(type => configuredLevel(plan, type) !== configuredLevel(builtin, type))
+  const adjusted = alias && !samePlan(plan, { ...builtin, name: plan.name })
   return adjusted ? `${name}${bi('（已调整）', ' (adjusted)')}` : name
 }
 function samePlan(a: DispositionPlan, b: DispositionPlan) {
   return a.preset === b.preset && a.name === b.name
+    && !preferenceDifferences(a, b).length
     && dispositionChangeTypes.every(type => configuredLevel(a, type) === configuredLevel(b, type))
 }
 function copy(plan: DispositionPlan): DispositionPlan {
-  return { ...plan, overrides: { ...plan.overrides } }
+  return { ...plan, overrides: { ...plan.overrides },
+    ...(plan.actions && { actions: { ...plan.actions } }), ...(plan.manual && { manual: { ...plan.manual } }) }
 }
 
 const current = ref(defaultPlan('std'))
+const optionDifferences = computed(() => props.latest ? preferenceDifferences(current.value, props.latest.rules.active) : [])
 const candidate = ref(defaultPlan('std'))
 const selected = ref(defaultPlan('std'))
 const historyVersion = ref<number | null>(null)
@@ -417,6 +438,11 @@ function rename(event: Event) {
   candidate.value.name = (event.target as HTMLInputElement).value
   feedback.value = ''
 }
+function editPreferences(plan: DispositionPlan) {
+  historyVersion.value = null
+  candidate.value = plan
+  feedback.value = ''
+}
 function editLevel(type: DispositionChangeType, event: Event) {
   const value = (event.target as HTMLSelectElement).value as DispositionLevel
   if (!allowedLevels(type).includes(value)) return
@@ -530,6 +556,9 @@ button:disabled { opacity: .55; cursor: default; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 8px 16px; }
 .editor label { display: grid; gap: 4px; }
 .editor .name { max-width: 24rem; }
+.protected-fields { color: var(--ms-text-2); font-size: .875rem; }
+.protected-fields summary { cursor: pointer; padding-block: 6px; }
+.protected-fields p { line-height: 1.65; }
 .editor :is(select, input) { min-width: 0; max-width: 100%; }
 .actions { justify-content: flex-end; }
 .save-order { border-top: 1px solid var(--ms-border-light); padding-top: 10px; }

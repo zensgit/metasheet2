@@ -769,6 +769,71 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
   })
 })
 
+describe('工作台列表底部', () => {
+  beforeEach(() => {
+    h.locale = 'zh-CN'
+    clearStockPrepHiddenProjects(SCOPE)
+  })
+
+  it('keeps both disclosures with the live project total through filtering, without opening a sheet', async () => {
+    const onOpenMultitable = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE,
+      directory: { ...directoryWith({ projectName: '测试项目' }), fillTarget: { sheetId: 'sheet_x', viewId: 'view_x' } },
+      directoryLoaded: true,
+      projectTargets: { count: 0, items: [], overview: { status: 'absent' } },
+      onOpenMultitable,
+    })
+    try {
+      const footer = root.querySelector('[data-testid="stock-prep-home-footer"]')!
+      const count = footer.querySelector('[role="status"]')!
+      expect(count.textContent).toBe('共 1 个项目')
+      const [sheets, help] = footer.querySelectorAll('details')
+      expect([...footer.querySelectorAll('summary')].map(node => node.textContent)).toEqual(['备料表与项目总览', '列表说明'])
+      expect(sheets.open || help.open).toBe(false)
+      const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+      search.value = 'no-matching-project'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      expect(count.textContent).toContain('共 0 个项目')
+      expect(count.textContent).toContain('已筛选')
+      sheets.querySelector('summary')!.click()
+      expect(sheets.open).toBe(true)
+      expect(sheets.querySelector('[data-testid="stock-prep-project-target-list"]')).not.toBeNull()
+      expect(sheets.querySelector('[data-testid="stock-prep-project-overview-ensure"]')).toBeNull()
+      expect(sheets.querySelector('[data-testid="stock-prep-project-overview-refresh"]')).toBeNull()
+      expect(onOpenMultitable).not.toHaveBeenCalled()
+      sheets.querySelector<HTMLButtonElement>('[data-testid="stock-prep-operator-home-open-multitable"]')!.click()
+      expect(onOpenMultitable).toHaveBeenCalledTimes(1)
+      help.querySelector('summary')!.click()
+      expect(help.open).toBe(true)
+      expect(help.textContent).toContain('移除不会删除任何数据')
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-operator-home-clear-search"]')!.click()
+      await nextTick()
+      expect(count.textContent).toBe('共 1 个项目')
+      expect(help.open).toBe(true)
+      expect(sheets.open).toBe(true)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('keeps list help available when neither a project nor a sheet is available', () => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, directory: emptyDirectory(), directoryLoaded: true,
+    })
+    try {
+      const footer = root.querySelector('[data-testid="stock-prep-home-footer"]')!
+      expect(footer.querySelector('[data-testid="stock-prep-home-project-total"]')).toBeNull()
+      expect(footer.querySelectorAll('summary')).toHaveLength(1)
+      expect(footer.querySelector('summary')?.textContent).toBe('列表说明')
+      expect(footer.querySelector('[data-testid="stock-prep-operator-home-open-multitable"]')).toBeNull()
+    } finally {
+      unmount()
+    }
+  })
+})
+
 describe('打开备料多维表 — 首页那一个入口', () => {
   // WHY THE HOME PAGE CARRIES IT. 项目备料页 has had this button since it shipped, but it needs a
   // project number in hand and 404s without one — so before anything was pulled, nothing on the
@@ -1377,7 +1442,7 @@ describe('预读失败静默 (G3) + 空态三值互不共享文案 (P0-2)', () =
       directoryLoaded: true,
     })
     try {
-      const chip = root.querySelector('[data-testid="stock-prep-operator-home-filter-not_pulled"]') as HTMLButtonElement
+      const chip = root.querySelector('[data-testid="stock-prep-operator-home-filter-fill"]') as HTMLButtonElement
       expect(chip.textContent).toContain('0')
       chip.click()
       await nextTick()
