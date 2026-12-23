@@ -93,6 +93,7 @@ import MetaBatchPushRecords from './MetaBatchPushRecords.vue'
 import MetaRecordApprovalSubmitDialog from './MetaRecordApprovalSubmitDialog.vue'
 import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
+import type { BatchPushReviewField } from '../utils/batch-push-review'
 import { dateTimeValueToUtcMs, formatDateTimeInZone, resolveDateTimeTimezone } from '../utils/business-timezone'
 
 const props = defineProps<{ sheetId: string; fields: MetaField[]; sheetFields?: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number }>()
@@ -146,7 +147,7 @@ const retryIds = computed(() => chosen.value.filter(group => group.hasRequest).m
 const sentCount = computed(() => plan.value?.groups.filter(group => group.instanceId).length ?? 0)
 const allUnsentSelected = computed(() => !!plan.value?.groups.filter(group => !group.instanceId).length && plan.value.groups.every(group => group.instanceId || selectedGroups.value.includes(group.id)))
 // The server sends a stored field type, which can be an older spelling, and no settings. The open sheet has both.
-const planFields = computed(() => plan.value?.fields.map(field => {
+const planFields = computed<BatchPushReviewField[]>(() => plan.value?.fields.map(field => {
   const known = (props.sheetFields ?? props.fields).find(item => item.id === field.id)
   return known ? { ...field, type: known.type, property: known.property } : field
 }) ?? [])

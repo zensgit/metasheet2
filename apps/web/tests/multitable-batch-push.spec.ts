@@ -451,11 +451,11 @@ describe('batch push record review', () => {
     expect(client.sendBatchPushGroup.mock.calls.map(call => [call[1], call[2]])).toEqual([['A', request], ['B', request]])
   })
 
-  const WHEN = { city: { id: 'city', name: 'City', type: 'string' }, when: { id: 'when', name: 'When', type: 'date_time' } }
+  const WHEN = { city: { id: 'city', name: 'City', type: 'string' }, when: { id: 'when', name: 'When' } }
   const EARLY = '2026-12-24T00:00:30.000Z'
   const LATE = '2026-12-24T00:00:45.000Z'
-  function timedPlan(groups: string[][], groupFieldIds: string[]): BatchPushPlan {
-    return { id: 'plan', sheetId: 'sheet', groupFieldIds, fields: [WHEN.city, WHEN.when, { id: 'by', name: 'By', type: 'created_by' }], groups: groups.map((times, position) => ({
+  function timedPlan(groups: string[][], groupFieldIds: string[], type = 'dateTime'): BatchPushPlan {
+    return { id: 'plan', sheetId: 'sheet', groupFieldIds, fields: [WHEN.city, { ...WHEN.when, type }, { id: 'by', name: 'By', type: 'created_by' }], groups: groups.map((times, position) => ({
       id: 'G' + position, position, values: groupFieldIds.length ? [times[0]] : [],
       records: times.map((when, index) => ({ id: `r${position}${index}`, label: '', data: { city: 'North', when }, changed: false })),
       instanceId: null, status: 'draft', errorCode: null, hasRequest: false,
@@ -469,7 +469,7 @@ describe('batch push record review', () => {
     resetBusinessTimezone()
     const { props, setSaved } = setup()
     Object.assign(props, { sheetFields: sheetFields() })
-    setSaved(timedPlan([[EARLY, LATE]], []))
+    setSaved(timedPlan([[EARLY, LATE]], [], 'date_time'))
     await click('Push selected records (2)')
     await click('Preview batches')
     await openDetails('G0')
