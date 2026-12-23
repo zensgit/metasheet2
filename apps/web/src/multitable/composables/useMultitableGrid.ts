@@ -2,7 +2,7 @@ import { ref, shallowRef, computed, watch, type Ref, type ComputedRef, type Watc
 import { useLocale } from '../../composables/useLocale'
 import { getAuthPrincipalKey, parseJwtPayload, readStoredToken } from '../../composables/authPrincipal'
 import { authHeaders } from '../../utils/api'
-import { GATEWAY_INTERFERENCE } from '../../utils/networkErrors'
+import { GATEWAY_INTERFERENCE, isWriteRefused } from '../../utils/networkErrors'
 import type {
   MetaCapabilityOrigin,
   LinkedRecordSummary,
@@ -1666,7 +1666,8 @@ export function useMultitableGrid(opts: {
       return record?.id ?? null
     } catch (e: any) {
       if (!isWriteIdentityCurrent(writeIdentity)) return null
-      error.value = e.message ?? fallback('grid.errorDuplicateRecord')
+      const message = e.message ?? fallback('grid.errorDuplicateRecord')
+      error.value = isWriteRefused(e) ? message : `${fallback('grid.copyUnconfirmed')} ${message}`
       return null
     }
   }
