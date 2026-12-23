@@ -876,8 +876,12 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'K' })
     await grid().loadViewData(0)
     await flush()
+    // The toolbar replaces a rule in place (onUpdateSort).
+    grid().sortRules.value[0] = { fieldId: 'fld_proj', direction: 'desc' }
+    await flush()
     expect(headerArrows(container)).toEqual(shown)
     expect(grid().appliedFilter.value).toEqual(applied)
+    grid().sortRules.value[0] = { fieldId: 'fld_proj', direction: 'asc' }
     expect(applied!.fieldIds).toEqual(['fld_proj'])
     grid().applySortFilter()
     await flush()
@@ -917,6 +921,64 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     expect(server.updateView).not.toHaveBeenCalled()
   })
 
+  it('leaving personal mode drops what was staged in it at once, also when nothing was ever saved there', async () => {
+    const server = makeServer()
+    const personal = ref(false)
+    const { grid } = mountHarness(server, 'view_all', () => personal.value)
+    await flush()
+    personal.value = true
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'private' })
+    // A context refresh finds no saved override: back in shared mode, without a read of the rows.
+    personal.value = false
+    expect(grid().filterRules.value).toHaveLength(1)
+    expect(grid().sortFilterDirty.value).toBe(false)
+    grid().addSortRule({ fieldId: 'fld_qty', direction: 'desc' })
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView).toHaveBeenCalledTimes(1)
+    expect(Object.keys(server.updateView.mock.calls[0][1] as object)).toEqual(['sortInfo'])
+  })
+
+  it('a personal write still waiting when the view goes back to shared is not sent to it', async () => {
+    const server = makeServer()
+    const personal = ref(true)
+    vi.spyOn(server.client, 'getPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
+    let land!: () => void
+    const put = vi.spyOn(server.client, 'putPersonalViewConfig').mockReturnValueOnce(new Promise((resolve) => { land = () => resolve({} as never) }))
+    const onFailed = vi.fn()
+    const { grid } = mountHarness(server, 'view_all', () => personal.value, onFailed)
+    await flush()
+    removeAllSorts(grid())
+    grid().applySortFilter()
+    await flush()
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'private' })
+    grid().applySortFilter()
+    await flush()
+    personal.value = false
+    land()
+    await flush()
+    expect(put).toHaveBeenCalledTimes(1)
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(onFailed).toHaveBeenCalledTimes(1)
+  })
+
+  it('another account whose read fails does not see the edits staged before it', async () => {
+    const signIn = (sub: string) => localStorage.setItem('auth_token', `test.${btoa(JSON.stringify({ sub }))}.test`)
+    signIn('user-a')
+    try {
+      const server = makeServer()
+      const { grid } = mountHarness(server)
+      await flush()
+      grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'A only' })
+      signIn('user-b')
+      server.failingLoads.add('view_all')
+      await grid().loadViewData(0)
+      await flush()
+      expect(grid().filterRules.value).toEqual([])
+      expect(grid().sortFilterDirty.value).toBe(false)
+    } finally { localStorage.removeItem('auth_token') }
+  })
+
   it('an 应用 that is refused gives way to the stored rules, also when another read lands instead of its own', async () => {
     const server = makeServer()
     const onFailed = vi.fn()
@@ -937,7 +999,7 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     expect(headerArrows(container)).toEqual(shown)
   })
 
-  it('undoing an 应用 whose write is still out stays staged when a read overtakes that write', async () => {
+  it.each(['after', 'before'])('undoing an 应用 stays staged when a read overtakes its write, which lands %s that read', async (lands) => {
     vi.useFakeTimers()
     const server = makeServer()
     const { grid } = mountHarness(server)
@@ -948,13 +1010,19 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     grid().applySortFilter()
     await flush()
     for (const rule of stored) grid().addSortRule(rule)
+    const old = JSON.parse(JSON.stringify(server.store.view_all))
+    let answer!: () => void
+    server.loadView.mockImplementationOnce(() => new Promise((resolve) => {
+      answer = () => resolve({ fields: FIELDS, rows: [], view: old, page: { offset: 0, limit: 50, total: 0, hasMore: false } } as never)
+    }))
     const search = grid().loadViewData(0)
     await vi.advanceTimersByTimeAsync(SORT_FILTER_WRITE_WAIT_MS)
+    server.heldUpdateViews.clear()
+    if (lands === 'before') { server.landUpdate(); await flush() }
+    answer()
     await search
     expect(grid().sortFilterDirty.value).toBe(true)
-    server.heldUpdateViews.clear()
-    server.landUpdate()
-    await flush()
+    if (lands === 'after') { server.landUpdate(); await flush() }
     expect(server.store.view_all.sortInfo).toEqual({ rules: [] })
     grid().applySortFilter()
     await flush()

@@ -1578,9 +1578,10 @@ const canResetToShared = computed(() =>
 function refetchAfterReset(viewId: string) {
   return async () => {
     const sheetId = workbench.activeSheetId.value
+    // The toolbar still holds the personal rules: nothing made from them is saved until the shared ones are read.
+    if (workbench.activeViewId.value === viewId) grid.discardUnappliedSortFilterEdits()
     if (sheetId) await workbench.loadSheetMeta(sheetId, { viewId })
-    // Edits staged on the personal config must not reach the shared view.
-    grid.discardUnappliedSortFilterEdits()
+    if (workbench.activeViewId.value !== viewId) return
     await grid.reloadCurrentPage()
   }
 }
@@ -5741,9 +5742,15 @@ watch(
   },
   { immediate: true },
 )
-// A newly applied filter (or someone else's, once read) changes the totals too. null: another view, watched above.
-watch(() => grid.appliedFilter?.value?.key ?? null, (key, previous) => {
-  if (key !== null && previous !== null) void loadAggregates()
+// A newly applied filter (or someone else's, once read) changes the totals too. Entering a view already loads them
+// (above); its first read does so again only if the filter is not the one the view had when last seen.
+const seenFilterKeys = new Map<string, string>()
+watch(() => grid.appliedFilter?.value?.key ?? null, (key) => {
+  if (key === null) return
+  const viewId = workbench.activeViewId.value
+  const seen = seenFilterKeys.get(viewId)
+  seenFilterKeys.set(viewId, key)
+  if (seen !== undefined && seen !== key) void loadAggregates()
 })
 
 // A5: full-column scale stats. Fetch min/max/count over the WHOLE filtered + permission-masked column for
