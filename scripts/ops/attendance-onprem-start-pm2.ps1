@@ -288,8 +288,20 @@ function Invoke-Pm2Inspection {
   # Windows PowerShell 5.1 turns redirected native stderr into NativeCommandError.
   # Inspection may report an absent app this way. Keep its exit code for the caller.
   $ErrorActionPreference = 'Continue'
-  $output = & $command @Arguments 2>$null
-  $exitCode = $LASTEXITCODE
+  # PM2 writes UTF-8. Decoded with a Chinese console code page (936), an odd
+  # number of Chinese characters swallows the closing quote and breaks the JSON.
+  # A host without a usable console keeps its own encoding.
+  $previousEncoding = $null
+  try {
+    $previousEncoding = [Console]::OutputEncoding
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+  } catch { }
+  try {
+    $output = & $command @Arguments 2>$null
+    $exitCode = $LASTEXITCODE
+  } finally {
+    if ($null -ne $previousEncoding) { try { [Console]::OutputEncoding = $previousEncoding } catch { } }
+  }
   return [pscustomobject]@{ ExitCode = $exitCode; Output = $output }
 }
 
@@ -363,7 +375,8 @@ try {
     if ($exitCode -eq 3) {
       throw ("PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 settings conflict (names that differ only in case cannot be merged: $text); " +
         'the existing PM2 definition was not changed by this check. To recover, make sure app.env holds every setting the app needs, ' +
-        "then in PowerShell, not Git Bash, run 'pm2 delete $AppName' and start it again with attendance-onprem-start-pm2.ps1")
+        "then in PowerShell, not Git Bash, run 'pm2 delete $AppName' (use node_modules\.bin\pm2.cmd under the install root if it exists) " +
+        'and start it again with attendance-onprem-start-pm2.ps1 and the same -RootDir and -EnvFile as this run')
     }
     if ($exitCode -ne 0) { throw "$failure; $unchanged" }
   }

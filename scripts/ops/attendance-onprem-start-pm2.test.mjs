@@ -476,10 +476,41 @@ function assertListRefused(run, reason) {
 
 test(`${shellLabel}: an unreadable jlist reports a parse failure and never replaces the app`, { timeout: TEST_TIMEOUT_MS * 3 }, (t) => {
   const fixture = createFixture(t)
-  for (const stdout of ['[{ this is not json', '{"name":"metasheet-backend"}', '']) {
+  for (const stdout of ['[{"name":"metasheet-backend","pm2_env":{"DATABASE_URL":"synthetic-secret"', '{"name":"synthetic-secret"}', '']) {
     fs.rmSync(fixture.logPath, { force: true })
     writeFakeConfig(fixture, { jlist: nativeOk(stdout) })
-    assertListRefused(runStartPm2(fixture), 'PM2listparsefailed')
+    const run = runStartPm2(fixture)
+    assertListRefused(run, 'PM2listparsefailed')
+    assert.doesNotMatch(run.output, /synthetic-secret/)
+  }
+})
+
+test(`${shellLabel}: a failed jlist with an app that describe reports still deletes it and starts it again`, { timeout: TEST_TIMEOUT_MS }, (t) => {
+  const fixture = createFixture(t, {
+    jlist: nativeFailure('[PM2][ERROR] daemon inspect failed'),
+    describe: nativeOk(''),
+  })
+  const run = runStartPm2(fixture)
+  assertReady(run)
+  assert.deepEqual(run.verbs, ['jlist', 'describe', 'delete', 'start', 'save'])
+  assert.match(run.output, /deleting existing pm2 app definition to retire sensitive\/test-only env keys/)
+})
+
+test(`${shellLabel}: Chinese values in the PM2 list are readable on a code page 936 console`, { timeout: TEST_TIMEOUT_MS * 2 }, (t) => {
+  const fixture = createFixture(t)
+  const wrapper = path.join(fixture.root, 'console-936.ps1')
+  writeUtf8(wrapper, `param([string]$RootDir)
+[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(936)
+& '${startScriptPath.replaceAll("'", "''")}' -RootDir $RootDir
+if ([Console]::OutputEncoding.CodePage -ne 936) { throw 'the console encoding was not restored' }
+`)
+  // One and three characters break the JSON under 936; two only garble it.
+  for (const value of ['\u738b', '\u738b\u5c0f', '\u738b\u5c0f\u660e']) {
+    fs.rmSync(fixture.logPath, { force: true })
+    writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(matchingApp(fixture.root, { NOTE: value, LAST: '1' }))) })
+    const run = runStartPm2(fixture, [], wrapper)
+    assertReady(run)
+    assert.deepEqual(run.verbs, ['jlist', 'restart', 'save'])
   }
 })
 
