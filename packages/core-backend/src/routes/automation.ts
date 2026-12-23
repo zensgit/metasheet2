@@ -42,12 +42,13 @@ import { readPickedRow } from '../integration/automation-picked-row'
 import {
   offerRowWriteBack,
   parseConfirmation,
-  readRowVersion,
+  readRowState,
   RowWriteBackError,
   writeRowBack,
   type RowWriteBackCode,
   type RowWriteBackConfirmation,
   type RowWriteBackDeps,
+  type RowState,
 } from '../integration/automation-row-writeback'
 import { isRowWriteBackEnabled } from '../multitable/automation-call-connection'
 import { StepsPreviewError, type StepsPreviewCode, type StepsPreviewResult } from '../integration/automation-steps-preview'
@@ -1287,27 +1288,31 @@ export function createAutomationRoutes(
 
   router.post('/sheets/:sheetId/automations/:ruleId/steps-preview', stepsPreviewRateLimiter, async (req: Request, res: Response) => {
     const recordId = (req.body as { recordId?: unknown } | undefined)?.recordId
-    let recordVersion: number | null = null
-    return answerWithStepsPreview(req, res, req.body, async ({ writeBack, ...preview }, { sheetId, ruleId }) => {
-      if (!writeBack || typeof recordId !== 'string' || recordVersion === null) return { preview }
-      const offer = await offerRowWriteBack(req, { sheetId, ruleId, recordId, recordVersion }, { ...preview, writeBack }, await rowWriteBackDeps(req, sheetId))
+    let row: RowState | null = null
+    return answerWithStepsPreview(req, res, req.body, async ({ writeBack, rowFields, ...preview }, { sheetId, ruleId }) => {
+      if (!writeBack || typeof recordId !== 'string' || row === null) return { preview }
+      const offer = await offerRowWriteBack(req, { sheetId, ruleId, recordId, row }, { ...preview, writeBack, rowFields }, await rowWriteBackDeps(req, sheetId))
       return { preview: { ...preview, writeBack: offer } }
     }, async (sheetId) => {
       // Before the read, so that any later change to the row fails the write.
       if (isRowWriteBackEnabled() && typeof recordId === 'string') {
         const pool = poolManager.get()
-        recordVersion = await readRowVersion(pool.query.bind(pool), sheetId, recordId)
+        row = await readRowState(pool.query.bind(pool), sheetId, recordId)
       }
     })
   })
 
   // iPaaS step 2 (R-115 ②): a person confirms the write a preview offered. Reads the external system once more and
   // writes only what comes to the same digest (integration/automation-row-writeback.ts).
-  router.post('/sheets/:sheetId/automations/:ruleId/steps-preview/write-back', stepsPreviewRateLimiter, async (req: Request, res: Response) => {
+  router.post('/sheets/:sheetId/automations/:ruleId/steps-preview/write-back', (_req, res, next) => {
+    // Before the limiter: a switched-off confirmation must not use up the previews' allowance.
+    if (isRowWriteBackEnabled()) return next()
+    res.set('Cache-Control', 'no-store')
+    return res.status(404).json({ ok: false, error: { code: 'ROW_WRITEBACK_DISABLED', message: ROW_WRITEBACK_REFUSALS.DISABLED.message } })
+  }, stepsPreviewRateLimiter, async (req: Request, res: Response) => {
     res.set('Cache-Control', 'no-store')
     const refuse = (code: RowWriteBackCode) => res.status(ROW_WRITEBACK_REFUSALS[code].status)
       .json({ ok: false, error: { code: `ROW_WRITEBACK_${code}`, message: ROW_WRITEBACK_REFUSALS[code].message } })
-    if (!isRowWriteBackEnabled()) return refuse('DISABLED')
     let confirmation: RowWriteBackConfirmation
     try {
       confirmation = parseConfirmation(req.body)

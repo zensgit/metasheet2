@@ -862,8 +862,8 @@ export interface AutomationStepsPreviewResult {
 }
 
 export type AutomationRowWriteBackOffer =
-  | { ready: true; recordVersion: number; digest: string; changes: Array<{ fieldId: string; column: string; value: unknown; current: unknown }> }
-  | { ready: false; reason: string }
+  | { ready: true; recordVersion: number; digest: string; row: Array<{ fieldId: string; value: unknown }>; changes: Array<{ fieldId: string; column: string; value: unknown; current: unknown }> }
+  | { ready: false; reason: string; fieldIds?: string[] }
 
 export interface AutomationIntegrationPreviewRequest {
   planId: string

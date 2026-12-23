@@ -949,6 +949,7 @@
       :client="workbench.client"
       :views="workbench.views.value"
       :can-open-ding-talk-group-settings="true"
+      @records-changed="grid.reloadCurrentPage()"
       @close="showAutomationManager = false"
       @open-dingtalk-groups="openApiTokenManager('dingtalk-groups')"
     />

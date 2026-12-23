@@ -146,6 +146,8 @@ function addRowColumn(): void {
 function removeRowColumn(index: number): void {
   cfg.ccRowColumns?.splice(index, 1)
   appliedRowNames.splice(index, 1)
+  // Without a picked row there is nothing to write back to: gone from the screen as it will be from the rule.
+  if (rowColumns.value.length === 0) cfg.ccWriteBack = []
 }
 
 /** Runs when the author has finished the name (left the box or pressed Enter), never on what is typed on the way. */

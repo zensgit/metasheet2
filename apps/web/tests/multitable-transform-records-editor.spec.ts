@@ -722,6 +722,16 @@ describe('transform_records rule editor', () => {
       expect(sent.actions[0].config.rowInput).toEqual({ columns: { item: 'fld_name' }, writeBack: { fld_flag: 'qty' } })
     })
 
+    it('goes from the screen with the last picked-row column', async () => {
+      bothOn()
+      flagState.integrationAutomationRowWriteBack = true
+      const { container } = mountEditor({ rule: byRow({ fld_flag: 'qty' }) })
+      await flush()
+      ;(ccPanel(container).querySelector('[data-field="callConnectionRowRemove"]') as HTMLButtonElement).click()
+      await flush()
+      expect(section(container)).toBeNull()
+    })
+
     it('a loaded one is kept, and can be removed, while the deployment has it off', async () => {
       bothOn()
       const saved = vi.fn()

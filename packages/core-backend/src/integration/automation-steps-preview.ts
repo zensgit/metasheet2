@@ -62,6 +62,8 @@ export interface StepsPreviewResult {
   failed?: { rows: number[]; fields: string[] }
   /** Field id to result column, as the rule that ran says; only for a completed preview while write-back is on. */
   writeBack?: Record<string, string>
+  /** With `writeBack`: the fields the rule takes from the picked row, by which a person knows it. */
+  rowFields?: string[]
 }
 
 export type StepsPreviewLogEntry = Readonly<{
@@ -228,6 +230,6 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
     steps,
     ...(reason === 'ok' && delivered ? { columns: [...delivered.columns], rows: delivered.rows.map((row) => ({ ...row })) } : {}),
     ...(failed ? { failed } : {}),
-    ...(reason === 'ok' && delivered && rowInput?.writeBack && isRowWriteBackEnabled() ? { writeBack: { ...rowInput.writeBack } } : {}),
+    ...(reason === 'ok' && delivered && rowInput?.writeBack && isRowWriteBackEnabled() ? { writeBack: { ...rowInput.writeBack }, rowFields: Object.values(rowInput.columns) } : {}),
   }
 }

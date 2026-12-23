@@ -58,6 +58,8 @@
         <div v-if="offer" class="meta-steps-preview__write" data-steps-preview-write="true">
           <template v-if="offer.ready">
             <strong>{{ t('writeTitle') }}</strong>
+            <p data-steps-preview-row="true">{{ offer.row.map(({ fieldId, value }) => `${fieldName(fieldId)}：${display(value)}`).join('；') }}</p>
+            <p v-if="sameName" class="meta-steps-preview__error" role="alert" data-steps-preview-same-name="true">{{ t('sameName') }}</p>
             <table class="meta-steps-preview__table" data-steps-preview-changes="true">
               <thead><tr><th>{{ t('field') }}</th><th>{{ t('before') }}</th><th>{{ t('after') }}</th></tr></thead>
               <tbody>
@@ -68,7 +70,7 @@
             </table>
             <MtButton data-steps-preview-confirm="true" :disabled="writing" @click="confirm">{{ t(writing ? 'writing' : 'confirm') }}</MtButton>
           </template>
-          <p v-else data-steps-preview-write-refused="true">{{ t(offer.reason === 'not_one_row' ? 'notOneRow' : 'notWritable') }}</p>
+          <p v-else data-steps-preview-write-refused="true">{{ refusedText(offer) }}</p>
         </div>
         <p v-if="!written" class="meta-steps-preview__note">{{ t('notSaved') }}</p>
       </template>
@@ -86,6 +88,9 @@ import type { AutomationRule } from '../types'
 import { MtButton } from '../ui'
 
 const props = defineProps<{ visible: boolean; sheetId: string; rules: AutomationRule[]; client?: MultitableApiClient; fields?: ReadonlyArray<{ id: string; name: string }> }>()
+
+/** A confirmation was answered, whatever the answer: the sheet on screen may be out of date. */
+const emit = defineEmits<{ (e: 'records-changed'): void }>()
 
 const { isZh } = useLocale()
 const flags = useFeatureFlags()
@@ -113,7 +118,8 @@ const LABELS = {
   writing: ['正在重新读取并写入…', 'Reading again and writing…'],
   written: ['已写入这一行。', 'The row was written.'],
   notOneRow: ['读到的结果不是正好一条，不能写回。', 'The result is not exactly one row, so it cannot be written.'],
-  notWritable: ['你不能修改要写入的字段，所以不能写回。', 'You may not edit a field this writes to.'],
+  notWritable: ['你不能修改这一行，或其中要写入的字段，所以不能写回。', 'You may not edit this row, or a field this writes to.'],
+  sameName: ['还有别的行显示同样的名称，写入前请核对是不是这一行。', 'Another row has the same name. Check that this is the right one before you write.'],
   notSaved: ['结果只显示在这里，关闭后就没有了。', 'The result is shown here only and is gone when you close this.'],
 } as const
 const t = (key: keyof typeof LABELS) => LABELS[key][isZh.value ? 0 : 1]
@@ -192,6 +198,17 @@ function failedText({ rows, fields }: { rows: number[]; fields: string[] }): str
     : `Rows that could not be converted: ${shown}${more ? ` and ${rows.length - 10} more` : ''}; columns: ${fields.join(', ')}`
 }
 const offer = computed(() => (written.value || writeError.value ? null : result.value?.writeBack ?? null))
+/** Rows are listed by one field only, so two of them can look alike. */
+const sameName = computed(() => {
+  const chosen = records.value.find(({ id }) => id === recordId.value)
+  return chosen !== undefined && records.value.some(({ id, display: label }) => id !== chosen.id && label === chosen.display)
+})
+function refusedText({ reason, fieldIds = [] }: { reason: string; fieldIds?: string[] }): string {
+  if (reason === 'not_one_row') return t('notOneRow')
+  if (reason !== 'wrong_kind') return t('notWritable')
+  const names = fieldIds.map(fieldName).join(isZh.value ? '、' : ', ')
+  return isZh.value ? `读到的值和字段类型对不上，不能写回：${names}。请先在规则里加转换步骤。` : `These fields do not take the kind of value that was read: ${names}. Add a convert step to the rule.`
+}
 const fieldName = (id: string) => props.fields?.find((field) => field.id === id)?.name ?? id
 const display = (value: unknown): string => (value === null || value === undefined ? '' : String(value))
 
@@ -269,6 +286,8 @@ async function confirm() {
     writeError.value = (known ?? ['不确定有没有写入。请先看这一行，再决定是否重试。', 'It is not known whether the row was written. Look at the row before you try again.'])[isZh.value ? 0 : 1]
   } finally {
     if (ticket === writeTicket) writing.value = false
+    // The sheet leaves out live updates that are this person's own.
+    emit('records-changed')
   }
 }
 

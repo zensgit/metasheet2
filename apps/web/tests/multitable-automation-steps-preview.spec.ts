@@ -28,6 +28,7 @@ let writes: string[]
 let posts: Array<{ url: string; body: unknown; signal?: AbortSignal | null }>
 let answer: () => Promise<Response> | Response
 let listed: string[]
+let changed = 0
 let listAnswer: () => Response
 let state: { visible: boolean; rules: unknown[] }
 
@@ -48,7 +49,7 @@ async function mount(chosen: unknown[] = rules) {
   }
   const client = new MultitableApiClient({ fetchFn: fetchFn as never })
   state = reactive({ visible: true, rules: chosen })
-  app = createApp({ render: () => h(MetaAutomationStepsPreview, { visible: state.visible, sheetId: 'sheet_1', rules: state.rules as never, fields: NAMED, client }) })
+  app = createApp({ render: () => h(MetaAutomationStepsPreview, { visible: state.visible, sheetId: 'sheet_1', rules: state.rules as never, fields: NAMED, client, onRecordsChanged: () => { changed += 1 } }) })
   app.mount(root)
   await flush()
 }
@@ -59,8 +60,8 @@ async function previewed() {
   expect(root.textContent).toContain(SENTINEL)
 }
 
-const OFFER = { ready: true, recordVersion: 7, digest: 'd'.repeat(64), changes: [{ fieldId: 'fld_qty', column: 'qty', value: 5, current: 3 }] }
-const NAMED = [{ id: 'fld_qty', name: '数量' }]
+const OFFER = { ready: true, recordVersion: 7, digest: 'd'.repeat(64), row: [{ fieldId: 'fld_item', value: 'A-1' }], changes: [{ fieldId: 'fld_qty', column: 'qty', value: 5, current: 3 }] }
+const NAMED = [{ id: 'fld_qty', name: '数量' }, { id: 'fld_item', name: '物料' }]
 async function offered(writeBack: object = OFFER) {
   answer = () => json(200, { ok: true, preview: { ...OK, writeBack } })
   await previewed()
@@ -70,6 +71,9 @@ describe('writing the result back', () => {
   it('shows the field by name with both values, and sends only the row, its version and the digest', async () => {
     await offered()
     expect(el('changes')!.textContent).toContain('数量35')
+    expect(el('row')!.textContent).toContain('物料：A-1')
+    expect(el('same-name')).toBeNull()
+    expect(changed).toBe(0)
     answer = () => json(200, { ok: true, written: { recordVersion: 8 } })
     await click('confirm')
     expect(posts).toHaveLength(2)
@@ -77,6 +81,13 @@ describe('writing the result back', () => {
     expect(posts[1].body).toEqual({ recordId: 'rec_1', recordVersion: 7, digest: OFFER.digest })
     expect(el('written')).not.toBeNull()
     expect(el('confirm')).toBeNull()
+    expect(changed, 'the sheet is asked to reload').toBe(1)
+  })
+
+  it('warns when another row is listed under the same name', async () => {
+    listAnswer = () => json(200, { ok: true, data: { records: [{ id: 'rec_1', display: 'Item 1' }, { id: 'rec_2', display: 'Item 1' }], displayMap: {}, page: {} } })
+    await offered()
+    expect(el('same-name')).not.toBeNull()
   })
 
   it('two clicks send one request', async () => {
@@ -92,7 +103,7 @@ describe('writing the result back', () => {
     expect(el('written')).not.toBeNull()
   })
 
-  it.each([[{ ready: false, reason: 'not_one_row' }, '不是正好一条'], [{ ready: false, reason: 'not_writable' }, '不能修改']])('%j offers no button', async (writeBack, text) => {
+  it.each([[{ ready: false, reason: 'not_one_row' }, '不是正好一条'], [{ ready: false, reason: 'not_writable' }, '不能修改'], [{ ready: false, reason: 'wrong_kind', fieldIds: ['fld_qty'] }, '数量']])('%j offers no button', async (writeBack, text) => {
     await offered(writeBack)
     expect(el('confirm')).toBeNull()
     expect(el('write-refused')!.textContent).toContain(text)
@@ -109,6 +120,7 @@ describe('writing the result back', () => {
     await click('confirm')
     expect(el('write-error')!.textContent).toContain(text)
     expect(el('confirm')).toBeNull()
+    expect(changed, 'the person is told to look at the row, so it has to be up to date').toBe(1)
   })
 
   it('an answer that comes after another row was chosen is not shown for it', async () => {
@@ -130,6 +142,7 @@ beforeEach(() => {
   root = document.body.appendChild(document.createElement('div'))
   writes = []
   posts = []
+  changed = 0
   listed = []
   answer = () => json(200, { ok: true, preview: OK })
   listAnswer = () => json(200, { ok: true, data: { records: [{ id: 'rec_1', display: 'Item 1' }], displayMap: {}, page: {} } })
