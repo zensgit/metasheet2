@@ -79,6 +79,12 @@ async function createOnlyNeverTouchesAnExistingRow() {
   db.failInsert = other
   await assert.rejects(registry.upsertExternalSystem(http({ createOnly: true, name: 'raced' })), (error) => error === other)
 
+  // A rename onto a taken name is the same answer.
+  const { updateRow } = db
+  db.updateRow = async () => { throw Object.assign(new Error('unique'), { code: '23505', constraint: 'uniq_integration_external_systems_scope_name' }) }
+  await assert.rejects(registry.upsertExternalSystem(http({ id: rows[0].id, name: 'taken' })), conflict('EXTERNAL_SYSTEM_NAME_CONFLICT'))
+  db.updateRow = updateRow
+
   for (const bad of [{ createOnly: 'true' }, { createOnly: 1 }, { createOnly: null }, { createOnly: true, id: 'sys_1' }]) {
     await assert.rejects(registry.upsertExternalSystem(http(bad)), ExternalSystemValidationError)
   }
@@ -140,6 +146,78 @@ async function partialWriteKeepsWhatItOmits() {
   assert.equal(rows[0].project_id, null)
 }
 
+async function aSaveNeverUndoesAnother() {
+  // `between` runs after a save has read the row and before it writes.
+  const interleave = (h, between) => {
+    const { updateRow } = h.db
+    h.db.updateRow = async (...args) => {
+      h.db.updateRow = updateRow
+      await between()
+      return updateRow(...args)
+    }
+  }
+  const minimal = { tenantId: T, name: 'orders', kind: 'http', role: 'source' }
+  const h = harness()
+  const { id } = await h.registry.upsertExternalSystem(http())
+  interleave(h, () => h.registry.upsertExternalSystem({
+    ...minimal, id, status: 'inactive', projectId: 'p1', lastTestedAt: '2026-12-01T00:00:00.000Z', capabilities: { read: true },
+  }))
+  await h.registry.upsertExternalSystem({ ...minimal, id, name: 'renamed' })
+  const [row] = h.rows
+  assert.deepEqual([row.name, row.status, row.project_id, row.last_tested_at, row.capabilities],
+    ['renamed', 'inactive', 'p1', '2026-12-01T00:00:00.000Z', { read: true }])
+  interleave(h, () => h.registry.upsertExternalSystem({ ...minimal, id, config: { baseUrl: 'https://two.example.test' } }))
+  await h.registry.upsertExternalSystem({ ...minimal, id, status: 'active' })
+  assert.equal(row.config.baseUrl, 'https://two.example.test')
+
+  // A test that started on an active system does not re-enable one disabled meanwhile.
+  row.status = 'inactive'
+  await assert.rejects(h.registry.upsertExternalSystem({ ...minimal, id, status: 'active', expectedStatus: 'active' }),
+    conflict('EXTERNAL_SYSTEM_CHANGED_MEANWHILE'))
+  assert.equal(row.status, 'inactive')
+
+  // The one re-point of a migrated row is one, also when two arrive together.
+  const m = harness()
+  m.rows.push({
+    id: 'legacy', tenant_id: T, workspace_id: null, project_id: null, name: 'legacy', kind: 'data-source:sql-readonly',
+    role: 'source', status: 'active', config: { dataSourceId: 'ds_1' }, capabilities: {}, connection_id: 'ds_1',
+    legacy_connection_fallback_eligible: true,
+  })
+  const repoint = (target) => sql({ id: 'legacy', name: 'legacy', connectionId: target, config: { dataSourceId: target } })
+  interleave(m, () => m.registry.upsertExternalSystem(repoint('ds_2')))
+  await assert.rejects(m.registry.upsertExternalSystem(repoint('ds_3')), conflict('EXTERNAL_SYSTEM_CHANGED_MEANWHILE'))
+  assert.equal(m.rows[0].connection_id, 'ds_2')
+
+  // The same for a row that gets its first connection.
+  Object.assign(m.rows[0], { connection_id: null, legacy_connection_fallback_eligible: false })
+  interleave(m, () => m.registry.upsertExternalSystem(repoint('ds_2')))
+  await assert.rejects(m.registry.upsertExternalSystem(repoint('ds_3')), conflict('EXTERNAL_SYSTEM_CHANGED_MEANWHILE'))
+  assert.equal(m.rows[0].connection_id, 'ds_2')
+
+  interleave(m, async () => { m.rows.length = 0 })
+  await assert.rejects(m.registry.upsertExternalSystem(sql({ id: 'legacy', name: 'legacy', connectionId: 'ds_2' })),
+    (error) => error.name === 'ExternalSystemNotFoundError')
+}
+
+async function aPlaceholderIsNeverStored() {
+  const { rows, registry } = harness()
+  const refused = (error) => error instanceof ExternalSystemValidationError && error.code === 'EXTERNAL_SYSTEM_CONFIG_REDACTED'
+  const config = { authorityCode: 'plain-authority', list: [{ appKey: 'plain-one', label: 'a' }, { appKey: 'plain-two', label: 'b' }] }
+  const created = await registry.upsertExternalSystem(http({ config }))
+  // A copy: the new row has nothing the placeholder could stand for.
+  await assert.rejects(registry.upsertExternalSystem(http({ name: 'copy', createOnly: true, config: created.config })), refused)
+  // An edited list: its hidden items can no longer be told apart.
+  const edited = JSON.parse(JSON.stringify(created.config))
+  edited.list[0].label = 'changed'
+  await assert.rejects(registry.upsertExternalSystem(http({ id: created.id, config: edited })), refused)
+  assert.equal(rows.length, 1)
+  assert.deepEqual(rows[0].config, config)
+  // A row that already holds one from before stays editable.
+  rows[0].config = { authorityCode: '[redacted]', baseUrl: 'https://one.example.test' }
+  await registry.upsertExternalSystem(http({ id: created.id, config: { authorityCode: '[redacted]', baseUrl: 'https://two.example.test' } }))
+  assert.equal(rows[0].config.baseUrl, 'https://two.example.test')
+}
+
 async function publicConfigHidesCredentialsAndSurvivesARoundTrip() {
   const { rows, registry } = harness()
   const config = {
@@ -177,6 +255,8 @@ async function main() {
   await sqlConnectionIsFixed()
   await partialWriteKeepsWhatItOmits()
   await publicConfigHidesCredentialsAndSurvivesARoundTrip()
+  await aSaveNeverUndoesAnother()
+  await aPlaceholderIsNeverStored()
   console.log('✓ external-systems write rules: create-only, fixed SQL connection, partial writes, config projection')
 }
 
