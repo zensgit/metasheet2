@@ -16,7 +16,7 @@ const crypto = require('node:crypto')
 // restarts and removes the account set from anything that might leak.
 const INSTANCE_DIGEST_KEY = crypto.randomBytes(32)
 const { hasUnresolvedRedaction, projectPublicConfig, restoreRedactedConfig } = require('./external-system-config-projection.cjs')
-const { REBIND_REQUIRED_CODE, unstatedAuthMaterial } = require('./external-system-rebind.cjs')
+const { REBIND_REQUIRED_CODE, movesOrigin, unstatedAuthMaterial } = require('./external-system-rebind.cjs')
 const { pinLockProtocolIsolation } = require('./external-system-pointer-lock.cjs')
 
 const TABLE = 'integration_external_systems'
@@ -1017,7 +1017,10 @@ function createExternalSystemRegistry({
       }
       // An address and the secret for it belong together: neither lands beside one somebody else just saved.
       if (normalized.kind === 'http' && (input.config !== undefined || input.credentials !== undefined)) {
-        guard.credentials_encrypted = existing.credentials_encrypted ?? null
+        guard.config = existing.config ?? null
+        if (movesOrigin(existing.config, updateRow.config ?? existing.config)) {
+          guard.credentials_encrypted = existing.credentials_encrypted ?? null
+        }
       }
       if (input.expectedStatus !== undefined) guard.status = input.expectedStatus
       if (input.projectId === undefined) delete updateRow.project_id

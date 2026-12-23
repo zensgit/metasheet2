@@ -25,13 +25,13 @@ function httpOrigin(config) {
   }
 }
 
-/** Stored config keys the adapter takes request headers or query values from, where a secret can live. */
-function materialKeys(config) {
-  if (!isObject(config)) return []
-  const keys = ['headers', 'apiKeyHeader'].filter((key) => isSet(config[key]))
-  const objects = isObject(config.objects) || Array.isArray(config.objects) ? Object.values(config.objects) : []
-  if (objects.some((object) => isObject(object) && (isSet(object.headers) || isSet(object.query)))) keys.push('objects')
-  return keys
+const isFilled = (value) => (value !== null && typeof value === 'object' ? Object.keys(value).length > 0 : isSet(value))
+
+/** Request headers, fixed query values, or a path with a query of its own, at any depth. */
+function carriesMaterial(key, value) {
+  if (key === 'headers' || key === 'apiKeyHeader' || key === 'query') return isFilled(value)
+  if (typeof value === 'string') return /path$/i.test(key) && value.includes('?')
+  return value !== null && typeof value === 'object' && Object.entries(value).some(([name, child]) => carriesMaterial(name, child))
 }
 
 /** A form that echoes the public projection stands for the stored secret, so it states nothing. */
@@ -40,14 +40,21 @@ function holdsRedaction(value) {
   return value !== null && typeof value === 'object' && Object.values(value).some(holdsRedaction)
 }
 
+/** Compared as it will be read back: a `__proto__` key in the payload must not stand in for the address. */
+function movesOrigin(storedConfig, nextConfig) {
+  return httpOrigin(storedConfig) !== httpOrigin(nextConfig && JSON.parse(JSON.stringify(nextConfig)))
+}
+
 /**
  * What an update still has to state, or [] when it may go ahead. `sentConfig` is the config as the caller sent it,
  * before redacted values are replaced by the stored ones; `nextConfig` is what would be stored.
  */
 function unstatedAuthMaterial({ kind, storedConfig, sentConfig, nextConfig, credentialsStored, credentialsSent }) {
-  if (kind !== 'http' || httpOrigin(storedConfig) === httpOrigin(nextConfig)) return []
-  const missing = materialKeys(storedConfig).filter((key) => !has(sentConfig, key) || holdsRedaction(sentConfig[key]))
+  if (kind !== 'http' || !movesOrigin(storedConfig, nextConfig)) return []
+  const missing = Object.keys(storedConfig || {})
+    .filter((key) => carriesMaterial(key, storedConfig[key]))
+    .filter((key) => !has(sentConfig, key) || holdsRedaction(sentConfig[key]))
   return credentialsStored && !credentialsSent ? ['credentials', ...missing] : missing
 }
 
-module.exports = { REBIND_REQUIRED_CODE, httpOrigin, unstatedAuthMaterial }
+module.exports = { REBIND_REQUIRED_CODE, httpOrigin, movesOrigin, unstatedAuthMaterial }

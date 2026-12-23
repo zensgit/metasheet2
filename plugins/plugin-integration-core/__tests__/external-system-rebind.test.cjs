@@ -3,6 +3,7 @@
 // A connection that moves to another origin takes no stored secret with it.
 
 const assert = require('node:assert/strict')
+const { isDeepStrictEqual } = require('node:util')
 const path = require('node:path')
 const lib = (name) => require(path.join(__dirname, '..', 'lib', name))
 const { createExternalSystemRegistry } = lib('external-systems.cjs')
@@ -14,7 +15,7 @@ const TWO = 'https://two.example.test/api/'
 
 function harness() {
   const rows = []
-  const matches = (row, where) => Object.entries(where).every(([key, value]) => (row[key] ?? null) === (value ?? null))
+  const matches = (row, where) => Object.entries(where).every(([key, value]) => isDeepStrictEqual(row[key] ?? null, value ?? null))
   const db = {
     async selectOne(_table, where) {
       const row = rows.find((candidate) => matches(candidate, where))
@@ -24,7 +25,7 @@ function harness() {
     async insertOne(_table, row) { rows.push(structuredClone(row)); return [row] },
     async updateRow(_table, set, where) {
       const row = rows.find((candidate) => matches(candidate, where))
-      return row ? [Object.assign(row, structuredClone(set))] : []
+      return row ? [Object.assign(row, JSON.parse(JSON.stringify(set)))] : []
     },
     async deleteRows() { return [] },
     async countRows() { return 0 },
@@ -107,15 +108,23 @@ async function secretsInTheConfigCountToo() {
   await both.refused({ config: { baseUrl: TWO, headers: {}, apiKeyHeader: 'X-Key' } }, ['credentials'])
   await both.update({ config: { baseUrl: TWO, headers: {}, apiKeyHeader: 'X-Key' }, credentials: { apiKey: 'second' } })
 
-  for (const carrier of [{ headers: { 'X-Auth': 'topsecret' } }, { query: { sig: 'topsecret' } }]) {
+  const carriers = [{ headers: { 'X-Auth': 'topsecret' } }, { query: { sig: 'topsecret' } }, { path: '/orders?sig=topsecret' }, { upsertPath: '/save?sig=topsecret' }]
+  for (const carrier of carriers) {
     const s = await stored({ baseUrl: ONE, objects: { orders: { path: '/orders', ...carrier } } })
     await s.refused({ config: { baseUrl: TWO } }, ['objects'])
     await s.update({ config: { baseUrl: TWO, objects: { orders: { path: '/orders' } } } })
   }
 }
 
+async function aPrototypeKeyDoesNotStandInForTheAddress() {
+  const s = await stored({ baseUrl: ONE }, { bearerToken: 'first' })
+  await s.refused({ config: JSON.parse(`{"baseUrl":null,"url":"${TWO}","__proto__":{"baseUrl":"${ONE}"}}`) }, ['credentials'])
+  const t = await stored({ url: ONE }, { bearerToken: 'first' })
+  await t.refused({ config: JSON.parse(`{"url":"${TWO}","__proto__":{"baseUrl":"${ONE}"}}`) }, ['credentials'])
+}
+
 async function nothingStoredNothingToState() {
-  const s = await stored({ baseUrl: ONE, objects: { orders: { path: '/orders' } } })
+  const s = await stored({ baseUrl: ONE, headers: {}, healthPath: '/ping', objects: { orders: { path: '/orders', query: {} } } })
   await s.update({ config: { baseUrl: TWO } })
   assert.equal(s.row.config.baseUrl, TWO)
 }
@@ -130,19 +139,29 @@ async function otherKindsAreUntouched() {
 }
 
 async function twoSavesNeverMixASecretWithAnotherAddress() {
-  const moved = { config: { baseUrl: TWO }, credentials: { bearerToken: 'second' } }
-  for (const late of [{ config: { timeoutMs: 5000 } }, { credentials: { bearerToken: 'third' } }]) {
-    const s = await stored({ baseUrl: ONE }, { bearerToken: 'first' })
+  const race = async (credentials, first, late) => {
+    const s = await stored({ baseUrl: ONE }, credentials)
     const { updateRow } = s.db
     s.db.updateRow = async (...args) => {
       s.db.updateRow = updateRow
-      await s.update(moved)
+      await s.update(first)
       return updateRow(...args)
     }
-    await assert.rejects(s.update(late), { code: 'EXTERNAL_SYSTEM_CHANGED_MEANWHILE' })
-    assert.equal(s.row.config.baseUrl, TWO)
-    assert.match(Buffer.from(s.row.credentials_encrypted.slice(4), 'base64').toString(), /second/)
+    return { ...s, late: s.update(late) }
   }
+  const lost = { code: 'EXTERNAL_SYSTEM_CHANGED_MEANWHILE' }
+  const old = { bearerToken: 'first' }
+  const rotate = { credentials: { bearerToken: 'for-one' } }
+
+  await assert.rejects((await race(old, { config: { baseUrl: TWO }, credentials: { bearerToken: 'for-two' } }, { config: { timeoutMs: 5000 } })).late, lost)
+  await assert.rejects((await race(old, { config: { baseUrl: TWO }, credentials: { bearerToken: 'for-two' } }, rotate)).late, lost)
+  // No ciphertext on either side of the move: only the address tells the two apart.
+  await assert.rejects((await race(null, { config: { baseUrl: TWO }, credentials: null }, rotate)).late, lost)
+  await assert.rejects((await race(null, rotate, { config: { baseUrl: TWO } })).late, lost)
+
+  const both = await race(old, rotate, { config: { timeoutMs: 5000 } })
+  await both.late
+  assert.equal(both.row.config.timeoutMs, 5000, 'a new secret and an unrelated setting do not get in each other\'s way')
 }
 
 async function theOriginIsTheOneTheAdapterDials() {
@@ -173,6 +192,7 @@ async function main() {
   await sameOriginNeedsNothing()
   await anotherOriginNeedsTheSecretAgain()
   await secretsInTheConfigCountToo()
+  await aPrototypeKeyDoesNotStandInForTheAddress()
   await nothingStoredNothingToState()
   await otherKindsAreUntouched()
   await twoSavesNeverMixASecretWithAnotherAddress()
