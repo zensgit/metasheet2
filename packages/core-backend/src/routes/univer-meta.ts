@@ -401,7 +401,7 @@ import {
   type MultitableViewConfig as SharedMultitableViewConfig,
 } from '../multitable/loaders'
 import { currentSheetMetadataEntry } from '../multitable/stock-preparation-metadata-cache'
-import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts } from '../multitable/attendance-mirror-access'
+import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts, type AttendanceMirrorVerdict } from '../multitable/attendance-mirror-access'
 import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { parseAggregations, aggregateField, groupRowsByFields, isNumericFieldType, type AggregateGroupBucket, type AggregationFn } from '../multitable/aggregation-helpers'
 import { ensureLegacyBase as ensureLegacyBaseShared } from '../multitable/provisioning'
@@ -568,6 +568,7 @@ import {
 } from '../multitable/auto-number-service'
 import {
   acquireCanonicalSheetFence,
+  acquireCanonicalSheetFencesInOrder,
   assertNoActiveWriterBlock,
   fenceWriterEntry,
   isWriterFenceEnabled,
@@ -1923,7 +1924,11 @@ async function resolveRelationAggregation(
   // criteria over an unreadable field is a side-channel — the match count would leak it).
   const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
   const sourceBaseId = sourceSheet?.baseId ?? null
-  const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, [foreignSheetId], authorityAccess)
+  // AOI-17: under enforcement the map also withholds a target or criteria field whose values come from a mirror the
+  // reading organization may not read. Both callers skip such a formula before they get here (the taint pass seals
+  // it), when that pass resolves the same foreign sheet from the same field rows; this check holds when it does not.
+  const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, [foreignSheetId], authorityAccess,
+    new Map([[foreignSheetId, new Set([call.targetFieldId, call.criteria.fieldId])]]))
   if (shouldMaskForeignField(readability, foreignSheetId, call.targetFieldId, false)) return unavailable
   if (shouldMaskForeignField(readability, foreignSheetId, call.criteria.fieldId, false)) return unavailable
 
@@ -3851,8 +3856,12 @@ async function recalcPatchedSource(
  * foreign sheet's subject-scoped field_permissions), mirroring the export/view derivation.
  * `crossBase` = foreign base_id ≠ source base_id (null vs non-null counts as cross-base;
  * both null / equal counts as same-base). Decided ONCE per foreign sheet, never per record.
+ * `mirrorWithheldFieldIds` (AOI-17, only under ATTENDANCE_SESSION_ORG_ENFORCE_V1) = the foreign fields whose values come
+ * from an attendance mirror the session's organization may not read, directly or through further sheets
+ * (`resolveAttendanceMirrorSourceWalk`); `shouldMaskForeignField` masks them unconditionally. `readFieldIds` (AOI-17):
+ * the foreign fields the caller reads on each sheet; only those are judged (every field of a sheet it does not name).
  */
-type ForeignFieldReadability = { readableFieldIds: Set<string>; crossBase: boolean }
+type ForeignFieldReadability = { readableFieldIds: Set<string>; crossBase: boolean; mirrorWithheldFieldIds?: Set<string> }
 
 async function resolveForeignFieldReadability(
   req: Request | undefined,
@@ -3860,12 +3869,14 @@ async function resolveForeignFieldReadability(
   sourceBaseId: string | null,
   foreignSheetIds: Iterable<string>,
   authorityAccess?: ResolvedRequestAccess,
+  readFieldIds?: AttendanceMirrorDemand,
 ): Promise<Map<string, ForeignFieldReadability>> {
   const out = new Map<string, ForeignFieldReadability>()
   const unique = Array.from(new Set(Array.from(foreignSheetIds).filter(Boolean)))
   if (unique.length === 0) return out
   const access = authorityAccess ?? (req ? await resolveRequestAccess(req) : null)
   if (!access) throw new Error('RECOVERY_READ_AUTHORITY_UNAVAILABLE')
+  const loadedForeignFields = new Map<string, AttendanceMirrorSourceField[]>()
   for (const foreignSheetId of unique) {
     const [foreignSheet, foreignFields, capabilities, fieldScopeMap] = await Promise.all([
       loadSheetRowShared(query, foreignSheetId),
@@ -3897,6 +3908,19 @@ async function resolveForeignFieldReadability(
       }
     }
     out.set(foreignSheetId, { readableFieldIds, crossBase })
+    loadedForeignFields.set(foreignSheetId, foreignFields as AttendanceMirrorSourceField[])
+  }
+  // AOI-17: under enforcement, the foreign fields whose values come from a mirror the session's organization may not
+  // read, through any further sheets. Switch off: no statement, the map exactly as above.
+  if (readAttendanceSessionOrgEnforceFlagV1()) {
+    const walk = await resolveAttendanceMirrorSourceWalkForRequest(attendanceMirrorWalkOwnerOf(req, authorityAccess), query, [...out.keys()], loadedForeignFields, readFieldIds)
+    if (walk.sources.size > 0) {
+      const orgId = attendanceMirrorReadingOrgIds(req, authorityAccess).hydrationOrgId
+      for (const [foreignSheetId, entry] of out) {
+        const withheld = attendanceMirrorWithheldIn(walk.sources.get(foreignSheetId), walk.verdicts, orgId)
+        if (withheld.size > 0) out.set(foreignSheetId, { ...entry, mirrorWithheldFieldIds: withheld })
+      }
+    }
   }
   return out
 }
@@ -3907,6 +3931,25 @@ async function resolveForeignFieldReadability(
  * the stand-in itself is not changed.
  */
 const attendanceMirrorHydrationOrgByWriterContext = new WeakMap<Request, string>()
+
+/**
+ * AOI-15/17 — the organizations the mirror fence judges a read with, from the verified claim only: `sessionOrgId` is the
+ * explicit authority's `authenticatedTenantId`, else the request's `authenticatedTenantId`, trimmed; `hydrationOrgId`
+ * is that, or for a sheet copy's recompute (no claim, no authority) the organization of the access that hydrated it.
+ * Never a header, the query, the body or the user object.
+ */
+function attendanceMirrorReadingOrgIds(
+  req: Request | undefined,
+  authorityAccess: ResolvedRequestAccess | undefined,
+): { sessionOrgId: string | undefined; hydrationOrgId: string | undefined } {
+  const sessionOrgId = authorityAccess
+    ? authorityAccess.authenticatedTenantId
+    : (typeof req?.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined)
+  const hydrationOrgId = sessionOrgId === undefined && !authorityAccess && req
+    ? attendanceMirrorHydrationOrgByWriterContext.get(req)
+    : sessionOrgId
+  return { sessionOrgId, hydrationOrgId }
+}
 
 /**
  * AOI-15 — the formula taint check under the attendance mirror fence. With ATTENDANCE_SESSION_ORG_ENFORCE_V1 exactly
@@ -3935,12 +3978,7 @@ async function sealFencedAttendanceMirrorReadability(
   const sealedForRelation = new Set<string>()
   const verdicts = await loadAttendanceMirrorVerdicts(query, [...readability.keys(), ...relationSheetIds])
   if (verdicts.size === 0) return sealedForRelation
-  const sessionOrgId = authorityAccess
-    ? authorityAccess.authenticatedTenantId
-    : (typeof req?.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined)
-  const hydrationOrgId = sessionOrgId === undefined && !authorityAccess && req
-    ? attendanceMirrorHydrationOrgByWriterContext.get(req)
-    : sessionOrgId
+  const { sessionOrgId, hydrationOrgId } = attendanceMirrorReadingOrgIds(req, authorityAccess)
   for (const [foreignSheetId, verdict] of verdicts) {
     if (!isAttendanceMirrorReadable(verdict, sessionOrgId)) sealedForRelation.add(foreignSheetId)
     if (!isAttendanceMirrorReadable(verdict, hydrationOrgId) && readability.has(foreignSheetId)) {
@@ -3965,6 +4003,8 @@ function shouldMaskForeignField(
   if (!foreignSheetId) return false
   const entry = readability.get(foreignSheetId)
   if (!entry) return false
+  // AOI-17: a field whose values come from a mirror the session may not read masks whatever the opt-out or the base.
+  if (entry.mirrorWithheldFieldIds?.has(targetFieldId)) return true
   if (entry.readableFieldIds.has(targetFieldId)) return false // actor can read it → flows normally
   // Unreadable foreign field: cross-base masks unconditionally; same-base masks unless opted out.
   if (entry.crossBase) return true
@@ -4058,6 +4098,7 @@ async function classifyFormulaTaint(
   // AOI-15: the relation-aggregation formulas of this sheet outside the candidate set, by foreign sheet. Read only by
   // the attendance mirror seal, so a candidate formula over one of them carries the seal's taint.
   const outsideRelAggSheetByField = new Map<string, string>()
+  const outsideRelAggByField = new Map<string, { call: RelationAggregationCall; foreignSheetId: string | null }>()
   for (const f of fields) {
     if (f.type !== 'formula' || candidateFormulaFieldIds.has(f.id)) continue
     const expr = formulaExpressionOf(f)
@@ -4066,17 +4107,23 @@ async function classifyFormulaTaint(
     if (!call) continue
     const linkField = fields.find((lf) => lf.id === call.linkFieldId && lf.type === 'link')
     const foreignSheetId = linkField ? parseLinkFieldConfig(linkField.property)?.foreignSheetId ?? null : null
-    if (foreignSheetId) outsideRelAggSheetByField.set(f.id, foreignSheetId)
+    if (foreignSheetId) {
+      outsideRelAggSheetByField.set(f.id, foreignSheetId)
+      outsideRelAggByField.set(f.id, { call, foreignSheetId })
+    }
   }
   const relationSheetIds = [...new Set(outsideRelAggSheetByField.values())]
 
   // No computed fields AND no relation-aggregation formulas → nothing a formula could taint-leak.
   let sealedForRelation: Set<string> | undefined
+  let outsideMirrorWithheldFieldIds: Set<string> | undefined
   if (computedConfigById.size === 0 && relAggByField.size === 0) {
     if (relationSheetIds.length === 0) return new Set()
     // AOI-15: unless such a formula reads a mirror the seal refuses (switch off, or no derived-shape sheet: no statement).
     sealedForRelation = await sealFencedAttendanceMirrorReadability(req, query, new Map(), authorityAccess, relationSheetIds)
-    if (sealedForRelation.size === 0) return new Set()
+    // AOI-17: or reads a field another sheet withholds as a mirror's (switch off: no statement).
+    outsideMirrorWithheldFieldIds = await resolveAttendanceMirrorWithheldRelationAggregations(req, query, outsideRelAggByField, new Map(), authorityAccess)
+    if (sealedForRelation.size === 0 && outsideMirrorWithheldFieldIds.size === 0) return new Set()
   }
 
   // All in-sheet dependency edges (field_id depends_on depends_on_field_id, same sheet).
@@ -4118,9 +4165,20 @@ async function classifyFormulaTaint(
   for (const { foreignSheetId } of relAggByField.values()) {
     if (foreignSheetId) foreignSheetIds.add(foreignSheetId)
   }
-  const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, foreignSheetIds, authorityAccess)
+  // AOI-17: the foreign fields read below — targets and rollup filters, relation targets and criteria (the formulas
+  // outside the candidates too, judged against this map when it holds their sheet).
+  const readFieldIds = new Map<string, Set<string>>()
+  for (const cfg of computedConfigById.values()) {
+    addAttendanceMirrorDemand(readFieldIds, cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId,
+      [cfg.targetFieldId, ...('aggregation' in cfg ? (cfg.filters ?? []).map((filter) => filter.fieldId) : [])])
+  }
+  for (const { call, foreignSheetId } of [...relAggByField.values(), ...outsideRelAggByField.values()]) {
+    addAttendanceMirrorDemand(readFieldIds, foreignSheetId, [call.targetFieldId, call.criteria.fieldId])
+  }
+  const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, foreignSheetIds, authorityAccess, readFieldIds)
   // (In the early branch above no foreign sheet was collected, so the map is empty and the seal there is the whole seal.)
   sealedForRelation ??= await sealFencedAttendanceMirrorReadability(req, query, readability, authorityAccess, relationSheetIds)
+  outsideMirrorWithheldFieldIds ??= await resolveAttendanceMirrorWithheldRelationAggregations(req, query, outsideRelAggByField, readability, authorityAccess)
 
   // AOI-15: the relation-aggregation formulas of this sheet, candidate or not, that read a mirror sealed for them. Each is
   // tainted itself (below) and counts as a masked dependency in the walk, so the formulas over it are tainted too.
@@ -4133,12 +4191,23 @@ async function classifyFormulaTaint(
       if (sealedForRelation.has(foreignSheetId)) sealedRelAggFieldIds.add(fieldId)
     }
   }
+  // AOI-17: likewise those whose target or criteria field the foreign sheet withholds as a mirror's.
+  for (const fieldId of outsideMirrorWithheldFieldIds) sealedRelAggFieldIds.add(fieldId)
+  for (const [fieldId, { call, foreignSheetId }] of relAggByField) {
+    const withheld = foreignSheetId ? readability.get(foreignSheetId)?.mirrorWithheldFieldIds : undefined
+    if (withheld && (withheld.has(call.targetFieldId) || withheld.has(call.criteria.fieldId))) sealedRelAggFieldIds.add(fieldId)
+  }
 
   // A computed (lookup/rollup) field is "masked" iff its foreign target field is masked.
+  // AOI-17: or a rollup filter reads a field its sheet withholds as a mirror's (the hydration masks that rollup too).
   const maskedComputedFieldIds = new Set<string>()
   for (const [fieldId, cfg] of computedConfigById.entries()) {
     const fs = cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId
-    if (shouldMaskForeignField(readability, fs, cfg.targetFieldId, cfg.skipForeignFieldMasking)) {
+    const mirrorWithheld = fs ? readability.get(fs)?.mirrorWithheldFieldIds : undefined
+    if (
+      shouldMaskForeignField(readability, fs, cfg.targetFieldId, cfg.skipForeignFieldMasking) ||
+      (mirrorWithheld !== undefined && 'aggregation' in cfg && (cfg.filters ?? []).some((filter) => mirrorWithheld.has(filter.fieldId)))
+    ) {
       maskedComputedFieldIds.add(fieldId)
     }
   }
@@ -4235,97 +4304,530 @@ function attendanceMirrorForeignSheetByField(fields: ReadonlyArray<AttendanceMir
   return out
 }
 
+/** AOI-17 — the most sheets one source walk loads besides the sheets it starts from. A walk that would load more stops
+ *  there, and a field reading a sheet it did not load counts as reading a mirror nobody may read (fails closed). */
+const ATTENDANCE_MIRROR_WALK_SHEET_CAP = 64
+/** AOI-17 — starts the source of a field that reads a sheet the walk did not load (past the cap), or a gone field whose
+ *  reads are not known (`attendanceMirrorUnloadedSource`). Never readable. */
+const ATTENDANCE_MIRROR_WALK_UNLOADED = '\u0000unloaded'
+
+/** AOI-17 — that source for the field `fieldId` of `sheetId`: it names both, so a field edit that swaps one read past the
+ *  cap for another is seen as one (`isAttendanceMirrorFieldEditRefused` compares the sources before and after). */
+function attendanceMirrorUnloadedSource(sheetId: string, fieldId: string): string {
+  return ATTENDANCE_MIRROR_WALK_UNLOADED + JSON.stringify([sheetId, fieldId])
+}
+
+/** AOI-17 — what one field reads on another sheet (or on its own): the sheet and the fields it reads there. */
+type AttendanceMirrorEdge = { foreignSheetId: string; readFieldIds: string[] }
+
 /**
- * AOI-16 — pure. For each field of `fields`, the sheets of `verdictSheetIds` it reads: its own foreign sheet (a lookup,
- * a rollup, a relation-aggregation formula), and for a formula also those of every field it depends on through the
- * same-sheet edges `classifyFormulaTaint` walks (the dependency rows ∪ the references of each expression), directly or
- * through other formulas. Fields that read none are absent.
+ * AOI-17 — pure. The cross-sheet reads of `fields`, on the sheet `attendanceMirrorForeignSheetByField` resolves: a
+ * lookup reads its target field, a rollup its target and its filter fields, a relation-aggregation formula its target
+ * and its criteria field. Fields that read no other sheet are absent.
  */
-function attendanceMirrorSourcesByField(
-  fields: ReadonlyArray<AttendanceMirrorSourceField>,
-  dependencyRows: readonly unknown[],
-  foreignSheetByField: ReadonlyMap<string, string>,
-  verdictSheetIds: ReadonlySet<string>,
-): Map<string, Set<string>> {
-  const seeds = new Map<string, string>()
-  for (const [fieldId, foreignSheetId] of foreignSheetByField) {
-    if (verdictSheetIds.has(foreignSheetId)) seeds.set(fieldId, foreignSheetId)
+function attendanceMirrorEdgesByField(fields: ReadonlyArray<AttendanceMirrorSourceField>): Map<string, AttendanceMirrorEdge> {
+  const foreignSheetByField = attendanceMirrorForeignSheetByField(fields)
+  const out = new Map<string, AttendanceMirrorEdge>()
+  for (const field of fields) {
+    const foreignSheetId = foreignSheetByField.get(field.id)
+    if (!foreignSheetId) continue
+    const readFieldIds: string[] = []
+    if (field.type === 'lookup') {
+      const cfg = parseLookupFieldConfig(field.property)
+      if (cfg) readFieldIds.push(cfg.targetFieldId)
+    } else if (field.type === 'rollup') {
+      const cfg = parseRollupFieldConfig(field.property)
+      if (cfg) {
+        readFieldIds.push(cfg.targetFieldId)
+        for (const filter of cfg.filters ?? []) readFieldIds.push(filter.fieldId)
+      }
+    } else {
+      const expression = formulaExpressionOf(field)
+      const call = expression ? parseRelationAggregationCall(expression) : null
+      if (call) readFieldIds.push(call.targetFieldId, call.criteria.fieldId)
+    }
+    out.set(field.id, { foreignSheetId, readFieldIds: readFieldIds.filter((id) => typeof id === 'string' && id.length > 0) })
   }
-  const formulaFieldIds = new Set(fields.filter((field) => field.type === 'formula').map((field) => field.id))
-  const dependsOn = new Map<string, Set<string>>()
+  return out
+}
+
+/** AOI-17 — pure. Dependency rows, by the field they belong to. */
+function attendanceMirrorDependencyRowsByField(dependencyRows: readonly unknown[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>()
   for (const raw of dependencyRows as Array<{ field_id?: unknown; depends_on_field_id?: unknown } | null | undefined>) {
     const fieldId = typeof raw?.field_id === 'string' ? raw.field_id : ''
     const dep = typeof raw?.depends_on_field_id === 'string' ? raw.depends_on_field_id : ''
     if (!fieldId || !dep) continue
+    const deps = out.get(fieldId) ?? new Set<string>()
+    deps.add(dep)
+    out.set(fieldId, deps)
+  }
+  return out
+}
+
+/**
+ * AOI-17 — pure. What a formula reads on its own sheet: its dependency rows ∪ the references of its expression, the edges
+ * `classifyFormulaTaint` walks. A formula whose expression was emptied keeps its rows and its stored values, so the rows
+ * count without an expression too. Nothing for a field of another type (one retyped away from formula keeps its rows
+ * until rewritten). The one definition of these edges: `attendanceMirrorSheetSources` and `attendanceMirrorDemandClosure`
+ * both use it, so a formula reads the same fields whether a walk starts from its sheet or reaches it from another.
+ */
+function attendanceMirrorFormulaReads(field: AttendanceMirrorSourceField, rowsByField: ReadonlyMap<string, ReadonlySet<string>>): Set<string> {
+  if (field.type !== 'formula') return new Set()
+  const reads = new Set<string>(rowsByField.get(field.id) ?? [])
+  const expression = formulaExpressionOf(field)
+  if (expression) for (const ref of multitableFormulaEngine.extractFieldReferences(expression)) reads.add(ref)
+  return reads
+}
+
+/**
+ * AOI-17 — pure. The sources of each field of the sheet `sheetId` (its `fields`): the mirrors (`verdictSheetIds`) its
+ * values come from. A field that reads another sheet adds that sheet when it is a mirror, an unloaded source when it
+ * is in `unloadedSheetIds`, and the sources of the fields it reads there (`foreignSources`). A field that reads its own
+ * sheet, and a formula (`attendanceMirrorFormulaReads`), add the sources of the fields they read on the sheet,
+ * directly or through others; a field it reads on its own sheet that is not among `fields` adds `foreignSources` of it (an undelete's gone fields). Fields with none are absent.
+ */
+function attendanceMirrorSheetSources(
+  sheetId: string,
+  fields: ReadonlyArray<AttendanceMirrorSourceField>,
+  dependencyRows: readonly unknown[],
+  foreignSources: (foreignSheetId: string, fieldId: string) => ReadonlySet<string> | undefined,
+  verdictSheetIds: ReadonlySet<string>,
+  unloadedSheetIds: ReadonlySet<string>,
+): Map<string, Set<string>> {
+  const dependsOn = new Map<string, Set<string>>()
+  const addDependency = (fieldId: string, dep: string) => {
     const deps = dependsOn.get(fieldId) ?? new Set<string>()
     deps.add(dep)
     dependsOn.set(fieldId, deps)
   }
-  for (const field of fields) {
-    if (field.type !== 'formula') continue
-    const expression = formulaExpressionOf(field)
-    if (!expression) continue
-    const deps = dependsOn.get(field.id) ?? new Set<string>()
-    for (const ref of multitableFormulaEngine.extractFieldReferences(expression)) deps.add(ref)
-    dependsOn.set(field.id, deps)
+  const rowsByField = attendanceMirrorDependencyRowsByField(dependencyRows)
+  for (const field of fields) for (const read of attendanceMirrorFormulaReads(field, rowsByField)) addDependency(field.id, read)
+  const seeds = new Map<string, Set<string>>()
+  const fieldIds = new Set(fields.map((field) => field.id))
+  for (const [fieldId, edge] of attendanceMirrorEdgesByField(fields)) {
+    const own = new Set<string>()
+    if (verdictSheetIds.has(edge.foreignSheetId)) own.add(edge.foreignSheetId)
+    if (edge.foreignSheetId === sheetId) {
+      for (const read of edge.readFieldIds) {
+        addDependency(fieldId, read)
+        if (!fieldIds.has(read)) for (const source of foreignSources(sheetId, read) ?? []) own.add(source)
+      }
+    } else {
+      if (unloadedSheetIds.has(edge.foreignSheetId)) {
+        for (const read of edge.readFieldIds.length > 0 ? edge.readFieldIds : ['']) own.add(attendanceMirrorUnloadedSource(edge.foreignSheetId, read))
+      }
+      for (const read of edge.readFieldIds) for (const source of foreignSources(edge.foreignSheetId, read) ?? []) own.add(source)
+    }
+    if (own.size > 0) seeds.set(fieldId, own)
   }
   const out = new Map<string, Set<string>>()
   for (const field of fields) {
-    const sources = new Set<string>()
-    const own = seeds.get(field.id)
-    if (own) sources.add(own)
-    if (formulaFieldIds.has(field.id)) {
-      const stack = [field.id]
-      const visited = new Set<string>()
-      while (stack.length > 0) {
-        const current = stack.pop() as string
-        if (visited.has(current)) continue
-        visited.add(current)
-        for (const dep of dependsOn.get(current) ?? []) {
-          const seed = seeds.get(dep)
-          if (seed) sources.add(seed)
-          if (formulaFieldIds.has(dep)) stack.push(dep)
-        }
-      }
+    const sources = new Set<string>(seeds.get(field.id) ?? [])
+    const stack = [...(dependsOn.get(field.id) ?? [])]
+    const visited = new Set<string>([field.id])
+    while (stack.length > 0) {
+      const current = stack.pop() as string
+      if (visited.has(current)) continue
+      visited.add(current)
+      for (const source of seeds.get(current) ?? []) sources.add(source)
+      for (const dep of dependsOn.get(current) ?? []) stack.push(dep)
     }
     if (sources.size > 0) out.set(field.id, sources)
   }
   return out
 }
 
+/** AOI-17 — the result of `resolveAttendanceMirrorSourceWalk`. */
+type AttendanceMirrorSourceWalk = {
+  verdicts: ReadonlyMap<string, AttendanceMirrorVerdict>
+  /** Sheet → field → the mirrors (or unloaded sources) its values come from; sheets and fields with none absent. */
+  sources: Map<string, Map<string, Set<string>>>
+  /** The sheets reached but not loaded (past the cap). */
+  unloadedSheetIds: ReadonlySet<string>
+  /** The dependency rows the walk read, by sheet. */
+  dependencyRows: Map<string, readonly unknown[]>
+}
+
+const sameAttendanceMirrorSources = (a: Map<string, Set<string>> | undefined, b: Map<string, Set<string>>) => {
+  if ((a?.size ?? 0) !== b.size) return false
+  for (const [fieldId, sources] of b) {
+    const prior = a?.get(fieldId)
+    if (!prior || prior.size !== sources.size) return false
+    for (const source of sources) if (!prior.has(source)) return false
+  }
+  return true
+}
+
+/** AOI-17 — the sheets a walk reached, their field lists, and the registry verdicts about the sheets read. */
+type AttendanceMirrorSourceGraph = {
+  verdicts: ReadonlyMap<string, AttendanceMirrorVerdict>
+  fieldsBySheet: Map<string, ReadonlyArray<AttendanceMirrorSourceField>>
+  unloadedSheetIds: ReadonlySet<string>
+  /** Dependency rows read so far, by sheet (by the walk, then by `solveAttendanceMirrorSources`). */
+  dependencyRows: Map<string, readonly unknown[]>
+}
+
 /**
- * AOI-16 — the fields of `fields` (the fields of `sheetId`) whose values come from an attendance mirror the session's
- * organization may not read: a lookup or rollup over such a mirror, a relation-aggregation formula over it, and every
- * formula of the sheet that depends on one of those. A field that reads several mirrors is withheld when any one of
- * them is not readable. `sessionOrgId` is the verified claim only, as at the gates. Switch off, or no
- * derived-shape sheet among the foreign sheets the fields read: no statement and an empty set. Otherwise the fence's
- * one registry statement, and the sheet's dependency rows only when a verdict came back and the sheet has a formula.
+ * AOI-17 — the fields a walk asks about, by the sheet it starts from: those named (absent: every field of the sheet).
  */
-export async function resolveAttendanceMirrorWithheldFieldIds(
-  query: AttendanceMirrorSourceQueryFn,
-  sheetId: string,
+type AttendanceMirrorDemand = ReadonlyMap<string, ReadonlySet<string>>
+
+/** AOI-17 — adds to `demand` the fields of `sheetId` a caller reads (nothing without a sheet). */
+function addAttendanceMirrorDemand(demand: Map<string, Set<string>>, sheetId: string | null | undefined, fieldIds: ReadonlyArray<string | null | undefined>): void {
+  if (!sheetId) return
+  const ids = demand.get(sheetId) ?? new Set<string>()
+  for (const id of fieldIds) if (typeof id === 'string' && id.length > 0) ids.add(id)
+  demand.set(sheetId, ids)
+}
+
+/**
+ * AOI-17 — pure. The fields of a sheet (its `fields` and `dependencyRows`) a walk judges when it is asked about `asked`:
+ * those fields and what the formulas among them read there (`attendanceMirrorFormulaReads`), transitively. Every field
+ * when `asked` is `'all'`. (What a lookup, rollup
+ * or relation-aggregation formula reads on its own sheet is asked of that sheet by the walk, like any other read.)
+ */
+function attendanceMirrorDemandClosure(
   fields: ReadonlyArray<AttendanceMirrorSourceField>,
-  sessionOrgId: string | undefined,
-): Promise<Set<string>> {
+  asked: ReadonlySet<string> | 'all',
+  dependencyRows: readonly unknown[],
+): ReadonlyArray<AttendanceMirrorSourceField> {
+  if (asked === 'all') return fields
+  const byId = new Map(fields.map((field) => [field.id, field] as const))
+  const rowsByField = attendanceMirrorDependencyRowsByField(dependencyRows)
+  const judged = new Set<string>()
+  const stack = [...asked]
+  while (stack.length > 0) {
+    const fieldId = stack.pop() as string
+    const field = byId.get(fieldId)
+    if (!field || judged.has(fieldId)) continue
+    judged.add(fieldId)
+    stack.push(...attendanceMirrorFormulaReads(field, rowsByField))
+  }
+  return fields.filter((field) => judged.has(field.id))
+}
+
+/**
+ * AOI-17 — the sheets the judged fields of `roots` read through lookups, rollups (and their filters) and
+ * relation-aggregation formulas (and their criteria), however many sheets away, each sheet once: a sheet that reads
+ * itself, and sheets that read each other, are loaded once. Only what the judged fields read is followed: on a root,
+ * the fields `demand` names for it (every field when it names none) and what they read on that sheet; on every other
+ * sheet, the fields read there and what they read on it (`attendanceMirrorDemandClosure`). Other fields of a sheet
+ * reached are not followed. Plain links are not followed: a link carries record ids, not values. `loadedFields` are
+ * field lists the caller already holds; `alsoRead` are sheets the caller's fields read besides those (loaded like roots
+ * and asked about in the registry statement). Switch off: no statement, null. Under enforcement: the field list of
+ * each sheet reached that `loadedFields` does not hold, breadth first, at most ATTENDANCE_MIRROR_WALK_SHEET_CAP of them
+ * besides `roots` and `alsoRead`, the dependency rows of each sheet asked about by field where a formula is judged, then
+ * the fence's one registry statement over the sheets read (none when no derived-shape id).
+ */
+async function loadAttendanceMirrorSourceGraph(
+  query: AttendanceMirrorSourceQueryFn,
+  roots: readonly string[],
+  loadedFields: ReadonlyMap<string, ReadonlyArray<AttendanceMirrorSourceField>>,
+  alsoRead: readonly string[] = [],
+  demand: AttendanceMirrorDemand = new Map(),
+): Promise<AttendanceMirrorSourceGraph | null> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return null
+  const uncapped = new Set([...roots, ...alsoRead])
+  const fieldsBySheet = new Map<string, ReadonlyArray<AttendanceMirrorSourceField>>()
+  const unloadedSheetIds = new Set<string>()
+  const readSheetIds: string[] = [...alsoRead]
+  // Per sheet: the fields asked about ('all' for a root without a demand), and the fields whose reads were followed.
+  const asked = new Map<string, Set<string> | 'all'>()
+  const followed = new Map<string, Set<string>>()
+  const dependencyRows = new Map<string, readonly unknown[]>()
+  const queue: string[] = []
+  const ask = (sheetId: string, fieldIds: Iterable<string> | 'all') => {
+    const prior = asked.get(sheetId)
+    if (prior === 'all') return
+    let grew = prior === undefined
+    if (fieldIds === 'all') {
+      asked.set(sheetId, 'all')
+      grew = true
+    } else {
+      const ids = prior ?? new Set<string>()
+      for (const id of fieldIds) {
+        if (ids.has(id)) continue
+        ids.add(id)
+        grew = true
+      }
+      asked.set(sheetId, ids)
+    }
+    if (grew && !queue.includes(sheetId)) queue.push(sheetId)
+  }
+  for (const sheetId of uncapped) ask(sheetId, demand.get(sheetId) ?? 'all')
+  let loadedBeyondRoots = 0
+  while (queue.length > 0) {
+    const sheetId = queue.shift() as string
+    if (unloadedSheetIds.has(sheetId)) continue
+    let fields = fieldsBySheet.get(sheetId) ?? loadedFields.get(sheetId)
+    if (!fields) {
+      if (!uncapped.has(sheetId)) {
+        if (loadedBeyondRoots >= ATTENDANCE_MIRROR_WALK_SHEET_CAP) {
+          unloadedSheetIds.add(sheetId)
+          continue
+        }
+        loadedBeyondRoots += 1
+      }
+      fields = (await loadFieldsForSheetShared(query as unknown as QueryFn, sheetId)) as AttendanceMirrorSourceField[]
+    }
+    fieldsBySheet.set(sheetId, fields)
+    const edges = attendanceMirrorEdgesByField(fields)
+    const done = followed.get(sheetId) ?? new Set<string>()
+    followed.set(sheetId, done)
+    const askedHere = asked.get(sheetId) ?? new Set<string>()
+    let judged = attendanceMirrorDemandClosure(fields, askedHere, dependencyRows.get(sheetId) ?? [])
+    if (askedHere !== 'all' && !dependencyRows.has(sheetId) && judged.some((field) => field.type === 'formula')) {
+      const rows = (await query(ATTENDANCE_MIRROR_DEPENDENCY_SQL, [sheetId])).rows
+      dependencyRows.set(sheetId, rows)
+      judged = attendanceMirrorDemandClosure(fields, askedHere, rows)
+    }
+    for (const field of judged) {
+      const edge = edges.get(field.id)
+      if (!edge || done.has(field.id)) continue
+      done.add(field.id)
+      readSheetIds.push(edge.foreignSheetId)
+      ask(edge.foreignSheetId, edge.readFieldIds)
+    }
+  }
+  const verdicts = await loadAttendanceMirrorVerdicts(query, [...new Set(readSheetIds)])
+  return { verdicts, fieldsBySheet, unloadedSheetIds, dependencyRows }
+}
+
+/**
+ * AOI-17 — the sources of the fields of every sheet of `graph`, solved to a fixed point (sources only grow, each within
+ * a finite set, so it ends). `override` replaces one sheet's fields and dependency rows (a field edit's before or
+ * after state). `gone`: the sources of fields of other sheets that are gone, read as those of the fields still there
+ * (an undelete's states before). Statements: the dependency rows of each sheet that has a formula and a field with a
+ * source, not read before (none when the graph reached no mirror and no unloaded sheet, and `gone` is empty).
+ */
+async function solveAttendanceMirrorSources(
+  query: AttendanceMirrorSourceQueryFn,
+  graph: AttendanceMirrorSourceGraph,
+  override?: { sheetId: string; fields: ReadonlyArray<AttendanceMirrorSourceField>; dependencyRows: readonly unknown[] },
+  gone?: AttendanceMirrorGoneSources,
+): Promise<Map<string, Map<string, Set<string>>>> {
+  const sources = new Map<string, Map<string, Set<string>>>()
+  if (graph.verdicts.size === 0 && graph.unloadedSheetIds.size === 0 && !gone?.size) return sources
+  const fieldsBySheet = new Map(graph.fieldsBySheet)
+  if (override) fieldsBySheet.set(override.sheetId, override.fields)
+  const rowsOf = (sheetId: string) => (override && override.sheetId === sheetId ? override.dependencyRows : graph.dependencyRows.get(sheetId))
+  const verdictSheetIds = new Set(graph.verdicts.keys())
+  const foreignSources = (foreignSheetId: string, fieldId: string) => sources.get(foreignSheetId)?.get(fieldId) ?? gone?.get(foreignSheetId)?.get(fieldId)
+  for (;;) {
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const [sheetId, fields] of fieldsBySheet) {
+        const next = attendanceMirrorSheetSources(sheetId, fields, rowsOf(sheetId) ?? [], foreignSources, verdictSheetIds, graph.unloadedSheetIds)
+        if (!sameAttendanceMirrorSources(sources.get(sheetId), next)) {
+          if (next.size > 0) sources.set(sheetId, next)
+          else sources.delete(sheetId)
+          changed = true
+        }
+      }
+    }
+    const needRows = [...fieldsBySheet].filter(([sheetId, fields]) =>
+      rowsOf(sheetId) === undefined && sources.has(sheetId) && fields.some((field) => field.type === 'formula'))
+    if (needRows.length === 0) break
+    for (const [sheetId] of needRows) graph.dependencyRows.set(sheetId, (await query(ATTENDANCE_MIRROR_DEPENDENCY_SQL, [sheetId])).rows)
+  }
+  return sources
+}
+
+/**
+ * AOI-17 — `loadAttendanceMirrorSourceGraph` then `solveAttendanceMirrorSources`: the mirror sources of the fields of
+ * `roots` (those `demand` names for a root, or all of them) and of what they read, however many sheets away. Switch
+ * off: no statement and an empty walk.
+ */
+async function resolveAttendanceMirrorSourceWalk(
+  query: AttendanceMirrorSourceQueryFn,
+  roots: readonly string[],
+  loadedFields: ReadonlyMap<string, ReadonlyArray<AttendanceMirrorSourceField>>,
+  demand: AttendanceMirrorDemand = new Map(),
+): Promise<AttendanceMirrorSourceWalk> {
+  const graph = await loadAttendanceMirrorSourceGraph(query, roots, loadedFields, [], demand)
+  if (!graph) return { verdicts: new Map(), sources: new Map(), unloadedSheetIds: new Set(), dependencyRows: new Map() }
+  const sources = await solveAttendanceMirrorSources(query, graph)
+  return { verdicts: graph.verdicts, sources, unloadedSheetIds: graph.unloadedSheetIds, dependencyRows: graph.dependencyRows }
+}
+
+/**
+ * AOI-17 — the walks of one request, by the sheets they start from. A walk holds no organization: each caller applies
+ * its own. Keyed by the request object (or a recompute's stand-in request), so a walk lives as long as that object;
+ * calls without one walk each time.
+ */
+const attendanceMirrorWalksByRequest = new WeakMap<object, Map<string, Promise<AttendanceMirrorSourceWalk>>>()
+
+/** AOI-17 — the authorities a recovery recompute stands in with (`createRecoveryComputedHelpers`), each its own copy. */
+const attendanceMirrorRecoveryWalkOwners = new WeakSet<ResolvedRequestAccess>()
+
+/** AOI-17 — the owner of a caller's walks: its request, else the recovery recompute's authority; otherwise none. */
+function attendanceMirrorWalkOwnerOf(req: Request | undefined, authorityAccess: ResolvedRequestAccess | undefined): object | undefined {
+  if (req) return req
+  return authorityAccess && attendanceMirrorRecoveryWalkOwners.has(authorityAccess) ? authorityAccess : undefined
+}
+
+/**
+ * AOI-17 — `resolveAttendanceMirrorSourceWalk`, once per request, set of starting sheets and demand (a write that
+ * recomputes many records reads each walk once). Without an owner, a fresh walk. Not for the field edit refusal, which
+ * judges states the request is changing. The key is JSON: a demanded id may hold any character (a formula names it).
+ */
+export function resolveAttendanceMirrorSourceWalkForRequest(
+  owner: object | undefined,
+  query: AttendanceMirrorSourceQueryFn,
+  roots: readonly string[],
+  loadedFields: ReadonlyMap<string, ReadonlyArray<AttendanceMirrorSourceField>>,
+  demand: AttendanceMirrorDemand = new Map(),
+): Promise<AttendanceMirrorSourceWalk> {
+  if (!owner) return resolveAttendanceMirrorSourceWalk(query, roots, loadedFields, demand)
+  const rootKey = [...new Set(roots)].sort()
+  const demandKey = rootKey.map((sheetId) => {
+    const ids = demand.get(sheetId)
+    return [sheetId, ids ? [...ids].sort() : null]
+  })
+  const key = JSON.stringify(demandKey)
+  const walks = attendanceMirrorWalksByRequest.get(owner) ?? new Map<string, Promise<AttendanceMirrorSourceWalk>>()
+  attendanceMirrorWalksByRequest.set(owner, walks)
+  const known = walks.get(key)
+  if (known) return known
+  const walk = resolveAttendanceMirrorSourceWalk(query, roots, loadedFields, demand)
+  walks.set(key, walk)
+  walk.catch(() => walks.delete(key))
+  return walk
+}
+
+/** AOI-17 — pure. The fields of `sources` (one sheet's) of which a source is a mirror `orgId` may not read, or unloaded. */
+function attendanceMirrorWithheldIn(
+  sources: ReadonlyMap<string, ReadonlySet<string>> | undefined,
+  verdicts: ReadonlyMap<string, AttendanceMirrorVerdict>,
+  orgId: string | undefined,
+): Set<string> {
   const withheld = new Set<string>()
-  const foreignSheetByField = attendanceMirrorForeignSheetByField(fields)
-  if (foreignSheetByField.size === 0) return withheld
-  const verdicts = await loadAttendanceMirrorVerdicts(query, [...new Set(foreignSheetByField.values())])
-  if (verdicts.size === 0) return withheld
-  const dependencyRows = fields.some((field) => field.type === 'formula')
-    ? (await query(ATTENDANCE_MIRROR_DEPENDENCY_SQL, [sheetId])).rows
-    : []
-  const sources = attendanceMirrorSourcesByField(fields, dependencyRows, foreignSheetByField, new Set(verdicts.keys()))
-  for (const [fieldId, sheetIds] of sources) {
-    for (const mirrorSheetId of sheetIds) {
-      const verdict = verdicts.get(mirrorSheetId)
-      if (verdict && !isAttendanceMirrorReadable(verdict, sessionOrgId)) {
+  for (const [fieldId, sheetIds] of sources ?? []) {
+    for (const source of sheetIds) {
+      if (source.startsWith(ATTENDANCE_MIRROR_WALK_UNLOADED) || !isAttendanceMirrorReadable(verdicts.get(source), orgId)) {
         withheld.add(fieldId)
         break
       }
     }
   }
   return withheld
+}
+
+/**
+ * AOI-16/17 — the fields of `fields` (the fields of `sheetId`) whose values come from an attendance mirror the session's
+ * organization may not read: a lookup or rollup over such a mirror, a relation-aggregation formula over it, every
+ * formula of the sheet that depends on one of those, and (AOI-17) the same through any number of further sheets — a
+ * lookup, rollup or relation-aggregation formula whose target, filter or criteria field of another sheet is itself
+ * such a field there. A field that reads several mirrors is withheld when any one of them is not readable.
+ * `sessionOrgId` is the verified claim only, as at the gates. Switch off: no statement and an empty set. Otherwise the
+ * statements of `resolveAttendanceMirrorSourceWalk` from this sheet (once per `owner`, see
+ * `resolveAttendanceMirrorSourceWalkForRequest`).
+ */
+export async function resolveAttendanceMirrorWithheldFieldIds(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  fields: ReadonlyArray<AttendanceMirrorSourceField>,
+  sessionOrgId: string | undefined,
+  owner?: object,
+): Promise<Set<string>> {
+  const walk = await resolveAttendanceMirrorSourceWalkForRequest(owner, query, [sheetId], new Map([[sheetId, fields]]))
+  return attendanceMirrorWithheldIn(walk.sources.get(sheetId), walk.verdicts, sessionOrgId)
+}
+
+/**
+ * AOI-17 — under enforcement, removes from `ids` the fields of `sheetId` whose values come from an attendance mirror the
+ * reading organization may not read, directly or through further sheets. For every caller of `maskStoredRecordFieldIds`
+ * that projects stored values without hydrating lookups and rollups (a re-type can leave a value under a lookup key),
+ * and for display projections; the census in the AOI-17 unit suite lists them. `opts.fields`: all of the sheet's
+ * fields, when the caller has them (else they are read). The organization is the verified claim only:
+ * `opts.authorityAccess`'s for a caller with no request, else the request's; none (or empty) reads no mirror.
+ * Switch off: no statement, `ids` unchanged.
+ */
+async function withholdAttendanceMirrorFieldIds(
+  req: Request | undefined,
+  query: QueryFn,
+  sheetId: string,
+  ids: Set<string>,
+  opts: { fields?: ReadonlyArray<AttendanceMirrorSourceField>; authorityAccess?: ResolvedRequestAccess } = {},
+): Promise<void> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return
+  const { sessionOrgId } = attendanceMirrorReadingOrgIds(req, opts.authorityAccess)
+  const fields = opts.fields ?? (await loadFieldsForSheetShared(query, sheetId)) as AttendanceMirrorSourceField[]
+  const withheld = await resolveAttendanceMirrorWithheldFieldIds(query as unknown as AttendanceMirrorSourceQueryFn, sheetId, fields, sessionOrgId, req)
+  for (const fieldId of withheld) ids.delete(fieldId)
+}
+
+/** AOI-17 — the types of a saved AI shortcut's source fields that make `findAttendanceMirrorTracedShortcutSource` walk. */
+const ATTENDANCE_MIRROR_SHORTCUT_WALKED_TYPES = new Set(['lookup', 'rollup', 'formula', 'link'])
+
+/**
+ * AOI-17 — under enforcement, the first of a saved AI shortcut's sources (`sourceFieldIds`, fields of `sheetId`; one no
+ * longer among `fields` is skipped, as with the switch off) whose current definition the source walk traces to a sheet
+ * the fence judges (an attendance mirror, or a registered sheet that does not derive as one) or to a sheet it could not
+ * load, whatever the session's organization: a run over it is refused, so not even the owning organization's run writes
+ * such a value into a plain field. A source that reaches none of them answers as with the switch off. No statement when
+ * no remaining source is a lookup, rollup, formula or link; otherwise the statements of the walk from this sheet (once
+ * per `owner`). Switch off: no statement, null.
+ */
+export async function findAttendanceMirrorTracedShortcutSource(
+  owner: object | undefined,
+  query: QueryFn,
+  sheetId: string,
+  fields: ReadonlyArray<AttendanceMirrorSourceField>,
+  sourceFieldIds: readonly string[],
+): Promise<string | null> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return null
+  const typeById = new Map(fields.map((field) => [field.id, String(field.type)]))
+  const present = sourceFieldIds.filter((fieldId) => typeById.has(fieldId))
+  if (!present.some((fieldId) => ATTENDANCE_MIRROR_SHORTCUT_WALKED_TYPES.has(typeById.get(fieldId) ?? ''))) return null
+  const walk = await resolveAttendanceMirrorSourceWalkForRequest(owner, query as unknown as AttendanceMirrorSourceQueryFn, [sheetId], new Map([[sheetId, fields]]))
+  const sources = walk.sources.get(sheetId)
+  for (const fieldId of present) {
+    for (const source of sources?.get(fieldId) ?? []) {
+      if (source.startsWith(ATTENDANCE_MIRROR_WALK_UNLOADED) || walk.verdicts.get(source) !== undefined) return fieldId
+    }
+  }
+  return null
+}
+
+/**
+ * AOI-17 — under enforcement, the relation-aggregation formulas of `relationAggregations` whose target or criteria field
+ * is withheld from the session's organization on the sheet they read (through `readability` when it holds that sheet,
+ * else through a walk from it). Switch off, or none: no statement, an empty set.
+ */
+async function resolveAttendanceMirrorWithheldRelationAggregations(
+  req: Request | undefined,
+  query: QueryFn,
+  relationAggregations: ReadonlyMap<string, { call: RelationAggregationCall; foreignSheetId: string | null }>,
+  readability: ReadonlyMap<string, ForeignFieldReadability>,
+  authorityAccess: ResolvedRequestAccess | undefined,
+): Promise<Set<string>> {
+  const out = new Set<string>()
+  if (relationAggregations.size === 0 || !readAttendanceSessionOrgEnforceFlagV1()) return out
+  const unresolved = [...new Set([...relationAggregations.values()]
+    .map(({ foreignSheetId }) => foreignSheetId)
+    .filter((id): id is string => typeof id === 'string' && !readability.has(id)))]
+  const withheldBySheet = new Map<string, ReadonlySet<string>>()
+  for (const [foreignSheetId, entry] of readability) withheldBySheet.set(foreignSheetId, entry.mirrorWithheldFieldIds ?? new Set())
+  if (unresolved.length > 0) {
+    // Only the target and criteria fields these formulas read are judged.
+    const demand = new Map<string, Set<string>>()
+    for (const { call, foreignSheetId } of relationAggregations.values()) {
+      if (foreignSheetId && !readability.has(foreignSheetId)) addAttendanceMirrorDemand(demand, foreignSheetId, [call.targetFieldId, call.criteria.fieldId])
+    }
+    const walk = await resolveAttendanceMirrorSourceWalk(query as unknown as AttendanceMirrorSourceQueryFn, unresolved, new Map(), demand)
+    const { sessionOrgId } = attendanceMirrorReadingOrgIds(req, authorityAccess)
+    for (const foreignSheetId of unresolved) {
+      withheldBySheet.set(foreignSheetId, attendanceMirrorWithheldIn(walk.sources.get(foreignSheetId), walk.verdicts, sessionOrgId))
+    }
+  }
+  for (const [fieldId, { call, foreignSheetId }] of relationAggregations) {
+    const withheld = foreignSheetId ? withheldBySheet.get(foreignSheetId) : undefined
+    if (withheld && (withheld.has(call.targetFieldId) || withheld.has(call.criteria.fieldId))) out.add(fieldId)
+  }
+  return out
 }
 
 /** AOI-16 — a schema edit refused under enforcement (see `isAttendanceMirrorFieldEditRefused`). Answered 403 FORBIDDEN. */
@@ -4377,6 +4879,97 @@ function attendanceMirrorFieldsAtRevision(
   return [...state.values()]
 }
 
+/** AOI-17 — fields of other sheets that are gone, by sheet, each with the mirrors (or unloaded sources) it read when it
+ *  was deleted. */
+type AttendanceMirrorGoneSources = ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>>
+/** AOI-17 — one undelete check's gone fields resolved so far, and how many more it may resolve. */
+type AttendanceMirrorGoneLimits = { memo: Map<string, ReadonlySet<string>>; budget: number }
+
+/**
+ * AOI-17 — for the undelete check: the fields that `states` (the sheet `sheetId` as it was) read on the other sheets of
+ * `graph`, and what those read in turn (each sheet's demand closure, its own sheet included, the edges taken from the
+ * sheet's whole field list as `loadAttendanceMirrorSourceGraph` does), that are gone from their sheet, each with what it
+ * read when it was deleted (`resolveAttendanceMirrorGoneFieldSources`). Statements: none when nothing read is gone.
+ */
+async function resolveAttendanceMirrorGoneReads(
+  query: AttendanceMirrorSourceQueryFn,
+  graph: AttendanceMirrorSourceGraph,
+  sheetId: string,
+  states: ReadonlyArray<ReadonlyArray<AttendanceMirrorSourceField>>,
+  limits: AttendanceMirrorGoneLimits,
+): Promise<Map<string, Map<string, ReadonlySet<string>>>> {
+  const out = new Map<string, Map<string, ReadonlySet<string>>>()
+  const asked = new Map<string, Set<string>>()
+  // A sheet's field list, the fields judged on it, and its dependency rows as the walk read them.
+  const queue: Array<readonly [ReadonlyArray<AttendanceMirrorSourceField>, ReadonlySet<string> | 'all', readonly unknown[]]> = states.map((fields) => [fields, 'all', []] as const)
+  for (let next = queue.shift(); next; next = queue.shift()) {
+    const [fields, judged, rows] = next
+    const edges = attendanceMirrorEdgesByField(fields)
+    for (const judgedField of attendanceMirrorDemandClosure(fields, judged, rows)) {
+      const edge = edges.get(judgedField.id)
+      const target = edge ? graph.fieldsBySheet.get(edge.foreignSheetId) : undefined
+      if (!edge || edge.foreignSheetId === sheetId || !target) continue
+      const ids = asked.get(edge.foreignSheetId) ?? new Set<string>()
+      asked.set(edge.foreignSheetId, ids)
+      const fresh = edge.readFieldIds.filter((id) => !ids.has(id))
+      if (fresh.length === 0) continue
+      for (const fieldId of fresh) {
+        ids.add(fieldId)
+        if (target.some((field) => field.id === fieldId)) continue
+        const bySheet = out.get(edge.foreignSheetId) ?? new Map<string, ReadonlySet<string>>()
+        bySheet.set(fieldId, await resolveAttendanceMirrorGoneFieldSources(query, edge.foreignSheetId, target, fieldId, limits))
+        out.set(edge.foreignSheetId, bySheet)
+      }
+      queue.push([target, new Set(fresh), graph.dependencyRows.get(edge.foreignSheetId) ?? []] as const)
+    }
+  }
+  return out
+}
+
+/**
+ * AOI-17 — what the field `fieldId` of `sheetId`, gone now (`current` are the sheet's fields), read when it was deleted:
+ * the sheet as it was right after the field's latest delete revision (`attendanceMirrorFieldsAtRevision`) with the
+ * field's definition put back, walked from that sheet with only that field judged, the fields it read that are gone
+ * since counted the same way. The field's own unloaded source (never readable, and no field still there has it) when the
+ * sheet's history has no delete revision of the field, when the check has resolved ATTENDANCE_MIRROR_WALK_SHEET_CAP gone
+ * fields already, for a field met again while it is being resolved, and in place of every unloaded source that walk gives
+ * it: what lies past the cap may have changed since, so a field that names the same read now does not stand for it. So a gone field whose delete is not in its sheet's config history counts as unreadable,
+ * and an undelete that reads it is refused on any sheet. Statements: the sheet's field revisions, then that walk's
+ * (and those of the gone fields it reads).
+ */
+async function resolveAttendanceMirrorGoneFieldSources(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  current: ReadonlyArray<AttendanceMirrorSourceField>,
+  fieldId: string,
+  limits: AttendanceMirrorGoneLimits,
+): Promise<ReadonlySet<string>> {
+  const key = `${sheetId}\u0000${fieldId}`
+  const known = limits.memo.get(key)
+  if (known) return known
+  const ownUnloadedSource = attendanceMirrorUnloadedSource(sheetId, fieldId)
+  const unloaded: ReadonlySet<string> = new Set([ownUnloadedSource])
+  limits.memo.set(key, unloaded)
+  if (limits.budget <= 0) return unloaded
+  limits.budget -= 1
+  const revisions = (await query(ATTENDANCE_MIRROR_FIELD_REVISIONS_SQL, [sheetId])).rows as AttendanceMirrorFieldRevisionRow[]
+  const deleted = revisions.filter((row) => row?.action === 'delete' && row.entity_id === fieldId).pop()
+  const deletedId = deleted?.id
+  const def = normalizeJson(deleted?.before)
+  const atDeletion = typeof deletedId === 'string' ? attendanceMirrorFieldsAtRevision(current, revisions, deletedId) : null
+  if (!atDeletion || typeof def.type !== 'string') return unloaded
+  const fields = [...atDeletion.filter((field) => field.id !== fieldId), { id: fieldId, type: mapFieldType(def.type), property: def.property ?? {} }]
+  const graph = await loadAttendanceMirrorSourceGraph(query, [sheetId], new Map([[sheetId, fields]]), [], new Map([[sheetId, new Set([fieldId])]]))
+  if (!graph) return unloaded
+  const gone = await resolveAttendanceMirrorGoneReads(query, graph, sheetId, [fields], limits)
+  const read = new Set<string>()
+  for (const source of (await solveAttendanceMirrorSources(query, graph, undefined, gone)).get(sheetId)?.get(fieldId) ?? []) {
+    read.add(source.startsWith(ATTENDANCE_MIRROR_WALK_UNLOADED) ? ownUnloadedSource : source)
+  }
+  limits.memo.set(key, read)
+  return read
+}
+
 /**
  * AOI-16 — under enforcement, field schema edits read the mirror verdict. A field reads an attendance mirror when it is
  * a lookup or rollup over it, a relation-aggregation formula over it, or a formula over one of those. Refused, whoever
@@ -4389,9 +4982,17 @@ function attendanceMirrorFieldsAtRevision(
  * malformed registry row counts like a mirror. The caller holds the sheet's field edit fence
  * (`enterAttendanceMirrorFieldEditFence`) and asks before its first write of the edit.
  *
+ * AOI-17: what a field reads counts through further sheets (`resolveAttendanceMirrorSourceWalk`): a lookup of another
+ * sheet's field that reads a mirror reads that mirror too. And the drop (DELETE and un-create) of a field that reads a
+ * mirror is refused while a field of another sheet reads it (`isAttendanceMirrorFieldReadElsewhere`). For an undelete, a
+ * field of another sheet that a state before read and that is gone now counts with what it read when it was deleted
+ * (`resolveAttendanceMirrorGoneReads`): the undeleted field read those mirrors before and reads nothing of them after.
+ *
  * Switch off: no statement, false. Under enforcement: the sheet's fields (and for an undelete the field revisions of
- * the sheet), the fence's registry statement when a derived-shape foreign sheet is read, and the dependency rows when
- * a verdict came back.
+ * the sheet), then when a field reads another sheet the statements of the walk from the sheets read (their field
+ * lists, the fence's registry statement when a derived-shape sheet is reached, dependency rows), and the sheet's
+ * dependency rows when a mirror, an unloaded sheet or a gone field was reached; for the drop of a field that reads a mirror, the reader statements; for an
+ * undelete that read a field of another sheet that is gone, the statements of resolveAttendanceMirrorGoneFieldSources.
  */
 async function isAttendanceMirrorFieldEditRefused(
   query: AttendanceMirrorSourceQueryFn,
@@ -4431,18 +5032,35 @@ async function isAttendanceMirrorFieldEditRefused(
     after = [...current, recreated]
     checkedFieldIds = new Set([edit.fieldId])
   }
-  const foreignBefore = befores.map((fields) => attendanceMirrorForeignSheetByField(fields))
-  const foreignSheetIds = new Set(foreignBefore.flatMap((byField) => [...byField.values()]))
-  if (foreignSheetIds.size === 0) return false
-  const verdicts = await loadAttendanceMirrorVerdicts(query, [...foreignSheetIds])
-  if (verdicts.size === 0) return false
+  // AOI-17: what each field reads is judged through the walk, so a field reading a mirror through further sheets
+  // counts like one reading it directly.
+  const targetsOf = (fields: ReadonlyArray<AttendanceMirrorSourceField>) => [...attendanceMirrorEdgesByField(fields).values()].map((edge) => edge.foreignSheetId)
+  const beforeSheetIds = new Set(befores.flatMap(targetsOf))
+  if (beforeSheetIds.size === 0) return false
+  const readSheetIds = [...new Set([...beforeSheetIds, ...targetsOf(after)])]
+  // On each other sheet, only what this sheet's fields read there (in any of the states) is judged.
+  const demand = new Map<string, Set<string>>()
+  for (const fields of [...befores, after]) {
+    for (const edge of attendanceMirrorEdgesByField(fields).values()) {
+      if (edge.foreignSheetId !== sheetId) addAttendanceMirrorDemand(demand, edge.foreignSheetId, edge.readFieldIds)
+    }
+  }
+  const graph = await loadAttendanceMirrorSourceGraph(query, readSheetIds.filter((id) => id !== sheetId), new Map([[sheetId, current]]), readSheetIds, demand)
+  if (!graph) return false
+  // AOI-17: for an undelete, the gone fields of other sheets the states before read, with what they read when deleted.
+  const gone = edit.kind === 'recreate'
+    ? await resolveAttendanceMirrorGoneReads(query, graph, sheetId, befores, { memo: new Map(), budget: ATTENDANCE_MIRROR_WALK_SHEET_CAP })
+    : undefined
+  if (graph.verdicts.size === 0 && graph.unloadedSheetIds.size === 0 && !gone?.size) return false
   const dependencyRows = [...befores, after].some((fields) => fields.some((field) => field.type === 'formula'))
     ? (await query(ATTENDANCE_MIRROR_DEPENDENCY_SQL, [sheetId])).rows
     : []
-  const verdictSheetIds = new Set(verdicts.keys())
+  // Each state is solved with this sheet's fields in that state, so a sheet that reads this one back sees the same state.
+  const sourcesOf = async (fields: ReadonlyArray<AttendanceMirrorSourceField>, rows: readonly unknown[], goneSources?: AttendanceMirrorGoneSources) =>
+    (await solveAttendanceMirrorSources(query, graph, { sheetId, fields, dependencyRows: rows }, goneSources)).get(sheetId) ?? new Map<string, Set<string>>()
   const sourcesBefore = new Map<string, Set<string>>()
-  for (const [index, fields] of befores.entries()) {
-    for (const [fieldId, sheetIds] of attendanceMirrorSourcesByField(fields, dependencyRows, foreignBefore[index], verdictSheetIds)) {
+  for (const fields of befores) {
+    for (const [fieldId, sheetIds] of await sourcesOf(fields, dependencyRows, gone)) {
       const read = sourcesBefore.get(fieldId) ?? new Set<string>()
       for (const mirrorSheetId of sheetIds) read.add(mirrorSheetId)
       sourcesBefore.set(fieldId, read)
@@ -4451,13 +5069,96 @@ async function isAttendanceMirrorFieldEditRefused(
   const afterRows = replacedDependencyFieldIds.size === 0
     ? dependencyRows
     : (dependencyRows as Array<{ field_id?: unknown } | null | undefined>).filter((row) => !replacedDependencyFieldIds.has(String(row?.field_id ?? '')))
-  const sourcesAfter = attendanceMirrorSourcesByField(after, afterRows, attendanceMirrorForeignSheetByField(after), verdictSheetIds)
+  const sourcesAfter = await sourcesOf(after, afterRows)
   for (const field of after) {
     if (checkedFieldIds && !checkedFieldIds.has(field.id)) continue
     const read = sourcesBefore.get(field.id)
     if (!read) continue
     const still = sourcesAfter.get(field.id)
     for (const mirrorSheetId of read) if (!still?.has(mirrorSheetId)) return true
+  }
+  // AOI-17: the drop of a field that read a mirror, while a field of another sheet reads it — what that sheet stored from
+  // it would no longer trace back to the mirror. (A field of this sheet that keeps reading it is judged above.)
+  if (edit.kind === 'drop' && sourcesBefore.has(edit.fieldId) && await isAttendanceMirrorFieldReadElsewhere(query, sheetId, edit.fieldId)) return true
+  return false
+}
+
+/** AOI-17 — the sheets, other than `$1`, with a field whose definition names the field `$2` (the id as a JSON text
+ *  writes it: quotes, backslashes and control characters escaped), or whose definition is stored as a JSON string. Any
+ *  type: the loader reads the type case-blind, and `attendanceMirrorEdgesByField` decides which field reads it. */
+const ATTENDANCE_MIRROR_FIELD_READER_SHEETS_SQL = `SELECT DISTINCT sheet_id FROM meta_fields
+     WHERE sheet_id <> $1
+       AND (strpos(property::text, substr(to_jsonb($2::text)::text, 2, length(to_jsonb($2::text)::text) - 2)) > 0
+         OR jsonb_typeof(property) = 'string')`
+
+/** AOI-17 — key1 ('AT17') of the one two-int4 transaction advisory lock all sheets share for field edits of a link, lookup,
+ *  rollup or formula (`enterAttendanceMirrorFieldReadsLock`), second key 1. Registered as 'attendance-mirror-field-reads'
+ *  in ADVISORY_FIXED_KEY1_REGISTRY; two-int4 keys are a lock space apart from the one-key sheet fences. */
+export const ATTENDANCE_MIRROR_FIELD_READS_LOCK_KEY1 = 0x41543137
+
+/** AOI-17 — the field types an edit of which (the type before or after it) takes that lock. */
+const ATTENDANCE_MIRROR_FIELD_READS_LOCK_TYPES = new Set(['link', 'lookup', 'rollup', 'formula'])
+
+/**
+ * AOI-17 — under enforcement, a field edit whose field is a link, lookup, rollup or formula before or after it (`types`,
+ * as `mapFieldType` gives them) takes one transaction advisory lock shared by all sheets and holds it to commit. The
+ * caller holds the sheet's field edit fence (`enterAttendanceMirrorFieldEditFence`, and any other sheet fence it takes)
+ * and takes no row lock before this one, so the order is sheet fences, this lock, rows (a drop, an un-create or an
+ * undelete that enters a link writer fence plan takes it through `enterAttendanceMirrorFieldReadsLockAheadOfPlan`).
+ * Every such edit's check
+ * (`isAttendanceMirrorFieldEditRefused`) and write then run one after another, on reads made after the wait, whatever
+ * sheets they touch. Switch off, or none of those types: no statement.
+ */
+async function enterAttendanceMirrorFieldReadsLock(query: AttendanceMirrorSourceQueryFn, types: ReadonlyArray<string>): Promise<boolean> {
+  if (!readAttendanceSessionOrgEnforceFlagV1() || !types.some((type) => ATTENDANCE_MIRROR_FIELD_READS_LOCK_TYPES.has(type))) return false
+  await query('SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [ATTENDANCE_MIRROR_FIELD_READS_LOCK_KEY1, 1])
+  return true
+}
+
+/** AOI-17 — `enterAttendanceMirrorFieldReadsLock` for an edit of the field `fieldId` as it is now, its type read without a
+ *  row lock (the caller holds the sheet's field edit fence, which every edit of that field's type or property takes).
+ *  Switch off: no statement. */
+async function enterAttendanceMirrorFieldReadsLockForField(query: AttendanceMirrorSourceQueryFn, fieldId: string): Promise<boolean> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return false
+  const row = (await query('SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1', [fieldId])).rows[0] as { type?: unknown } | undefined
+  return row ? enterAttendanceMirrorFieldReadsLock(query, [mapFieldType(String(row.type))]) : false
+}
+
+/**
+ * AOI-17 — the field reads lock for a field drop, un-create or undelete that enters a link writer fence plan
+ * (`enterFieldLinkDropFencePlan`, `enterFieldLinkRestoreFencePlan`), which locks rows once it holds its sheet fences:
+ * under enforcement, the fences of `sheetIds` (the plan's sheets and the edited sheet) in sheet id order, the order the
+ * plan takes its own in (`acquireCanonicalSheetFencesInOrder`), so the plan and the edit fence after it take no new
+ * fence; then the lock for `edit.types`, or for the type of the field `edit.fieldId` as it is now, read under those
+ * fences (`enterAttendanceMirrorFieldReadsLockForField`). The plan's rows come after the lock. Returns whether it took
+ * the lock. Switch off: no statement.
+ */
+async function enterAttendanceMirrorFieldReadsLockAheadOfPlan(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetIds: readonly string[],
+  edit: { types: ReadonlyArray<string> } | { fieldId: string },
+): Promise<boolean> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return false
+  await acquireCanonicalSheetFencesInOrder(query as unknown as Parameters<typeof acquireCanonicalSheetFencesInOrder>[0], sheetIds)
+  return 'types' in edit ? enterAttendanceMirrorFieldReadsLock(query, edit.types) : enterAttendanceMirrorFieldReadsLockForField(query, edit.fieldId)
+}
+
+/**
+ * AOI-17 — whether a field of another sheet reads `fieldId` of `sheetId`: a lookup's or rollup's target, a rollup filter,
+ * a relation-aggregation formula's target or criteria (`attendanceMirrorEdgesByField`). One reverse hop: farther readers
+ * read through a direct one. Statements: the sheets with a field of any type whose definition names the field or is
+ * stored as a JSON string (`ATTENDANCE_MIRROR_FIELD_READER_SHEETS_SQL`), then the field list of each of them until one
+ * reads it.
+ */
+async function isAttendanceMirrorFieldReadElsewhere(query: AttendanceMirrorSourceQueryFn, sheetId: string, fieldId: string): Promise<boolean> {
+  const sheets = (await query(ATTENDANCE_MIRROR_FIELD_READER_SHEETS_SQL, [sheetId, fieldId])).rows as Array<{ sheet_id?: unknown } | null | undefined>
+  for (const row of sheets) {
+    const readerSheetId = typeof row?.sheet_id === 'string' ? row.sheet_id : ''
+    if (!readerSheetId) continue
+    const fields = (await loadFieldsForSheetShared(query as unknown as QueryFn, readerSheetId)) as AttendanceMirrorSourceField[]
+    for (const edge of attendanceMirrorEdgesByField(fields).values()) {
+      if (edge.foreignSheetId === sheetId && edge.readFieldIds.includes(fieldId)) return true
+    }
   }
   return false
 }
@@ -4475,7 +5176,9 @@ const ATTENDANCE_MIRROR_FIELD_ID_HISTORY_SQL = `SELECT 1 FROM meta_config_revisi
 /**
  * AOI-16 — under enforcement, the sheet's canonical write fence (`acquireCanonicalSheetFence`, transaction scoped),
  * taken by a field edit before it reads the fields it checks, whatever MULTITABLE_ENABLE_WRITER_FENCE says, so the
- * edits of one sheet are checked and written one after another. Switch off: no statement.
+ * edits of one sheet that take it are checked and written one after another: a DELETE, a type or property PATCH, an
+ * un-create, an undelete, and a create with a chosen id, of an auto-number field or of a link, lookup, rollup or formula
+ * field. Switch off: no statement.
  */
 async function enterAttendanceMirrorFieldEditFence(query: AttendanceMirrorSourceQueryFn, sheetId: string): Promise<void> {
   if (!readAttendanceSessionOrgEnforceFlagV1()) return
@@ -4566,7 +5269,7 @@ async function resolveDisplayFieldTaint(
   req: Request,
   query: QueryFn,
   sheetId: string,
-  fields: Array<{ id: string; type: string }>,
+  fields: Array<{ id: string; type: string; property?: unknown }>,
   candidateDisplayFieldIds: Set<string>,
   explicitDisplayFieldId: string | null,
 ): Promise<{ taintedExplicit: boolean; allowedDisplayFieldIds: Set<string> }> {
@@ -4578,6 +5281,9 @@ async function resolveDisplayFieldTaint(
   const tainted = await resolveTaintedFormulaFieldIds(req, query, sheetId, candidateFormulaIds)
   const allowedDisplayFieldIds = new Set(candidateDisplayFieldIds)
   for (const id of tainted) allowedDisplayFieldIds.delete(id)
+  // AOI-17: under enforcement, nor a field whose stored value comes from a mirror the session may not read (switch off:
+  // no statement, the same sets).
+  await withholdAttendanceMirrorFieldIds(req, query, sheetId, allowedDisplayFieldIds, { fields })
   return {
     taintedExplicit: explicitDisplayFieldId !== null && tainted.has(explicitDisplayFieldId),
     allowedDisplayFieldIds,
@@ -4658,12 +5364,23 @@ async function applyLookupRollup(
   // for the cross-base decision; load it once.
   const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
   const sourceBaseId = sourceSheet?.baseId ?? null
+  // AOI-17: the foreign fields the hydration reads: each lookup's and rollup's target, and the rollups' filter fields.
+  const hydrationReadFieldIds = new Map<string, Set<string>>()
+  for (const cfg of lookupConfigs.values()) {
+    if (cfg) addAttendanceMirrorDemand(hydrationReadFieldIds, cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId, [cfg.targetFieldId])
+  }
+  for (const cfg of rollupConfigs.values()) {
+    if (!cfg) continue
+    addAttendanceMirrorDemand(hydrationReadFieldIds, cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId,
+      [cfg.targetFieldId, ...(cfg.filters ?? []).map((filter) => filter.fieldId)])
+  }
   const foreignFieldReadability = await resolveForeignFieldReadability(
     req,
     query,
     sourceBaseId,
     Array.from(foreignIdsBySheet.keys()).filter((id) => readableForeignSheetIds.has(id)),
     authorityAccess,
+    hydrationReadFieldIds,
   )
 
   // #18 row-level read-deny (cross-record): when a FOREIGN sheet opts in (its
@@ -5950,9 +6667,12 @@ export function filterRecordDataByFieldIds(data: unknown, allowedFieldIds: Set<s
  * (`createRecordWriteHelpers(req, pool)`); every helper receives its query
  * function per-call from RecordWriteService, so the pool is not consumed here.
  */
-export function createRecoveryComputedHelpers(authorityAccess: ResolvedRequestAccess, requireComplete = false): Pick<RecordWriteHelpers,
+export function createRecoveryComputedHelpers(recoveryAccess: ResolvedRequestAccess, requireComplete = false): Pick<RecordWriteHelpers,
   'applyLookupRollup' | 'computeDependentLookupRollupRecords' | 'recalculateFormulaFields'> {
-  if (!authorityAccess.userId) throw new Error('RECOVERY_READ_AUTHORITY_UNAVAILABLE')
+  if (!recoveryAccess.userId) throw new Error('RECOVERY_READ_AUTHORITY_UNAVAILABLE')
+  // AOI-17: this recompute's own copy of the authority, the owner of its mirror source walks (read once per recompute).
+  const authorityAccess: ResolvedRequestAccess = { ...recoveryAccess }
+  attendanceMirrorRecoveryWalkOwners.add(authorityAccess)
   return {
     applyLookupRollup: (query, sheetId, fields, rows, links, values) =>
       applyLookupRollup(undefined, query, sheetId, fields, rows, links, values, authorityAccess),
@@ -6148,7 +6868,10 @@ export async function loadReadableRecordFieldIdsForAccess(
   capabilities: MultitableCapabilities,
 ): Promise<Set<string>> {
   const baseAllowed = await loadAllowedFieldIds(query, sheetId, access.userId, capabilities)
-  return maskStoredRecordFieldIds(undefined, query, sheetId, undefined, baseAllowed, access)
+  const readable = await maskStoredRecordFieldIds(undefined, query, sheetId, undefined, baseAllowed, access)
+  // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+  await withholdAttendanceMirrorFieldIds(undefined, query, sheetId, readable, { authorityAccess: access })
+  return readable
 }
 
 /**
@@ -6175,7 +6898,10 @@ async function buildHistoryAllowedFieldsBySheet(
     const baseAllowed = reveal
       ? await loadRevealedFieldIds(query, sheetId, capabilities)
       : await loadAllowedFieldIds(query, sheetId, userId, capabilities)
-    map.set(sheetId, await maskStoredRecordFieldIds(req, query, sheetId, undefined, baseAllowed))
+    const readable = await maskStoredRecordFieldIds(req, query, sheetId, undefined, baseAllowed)
+    // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+    await withholdAttendanceMirrorFieldIds(req, query, sheetId, readable)
+    map.set(sheetId, readable)
   }
   return map
 }
@@ -9228,6 +9954,8 @@ async function createManualSupplementRow(
     visiblePropertyFields,
     new Set(visiblePropertyFields.filter((field) => echoFieldPermissions[field.id]?.visible !== false).map((field) => field.id)),
   )
+  // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+  await withholdAttendanceMirrorFieldIds(req, query, input.sheetId, allowedFieldIds)
   return { id: result.recordId, version: result.version, data: filterRecordDataByFieldIds(result.data, allowedFieldIds) }
 }
 
@@ -9267,6 +9995,8 @@ async function buildManualRowCopyData(
     visible,
     new Set(visible.filter((field) => readPermissions[field.id]?.visible !== false).map((field) => field.id)),
   )
+  // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+  await withholdAttendanceMirrorFieldIds(req, query, input.sheetId, readableFieldIds)
   const sourceData: Record<string, unknown> = { ...input.sourceData }
   const relationalLinkFields = input.fields
     .map((field) => (field.type === 'link' ? { fieldId: field.id, cfg: parseLinkFieldConfig(field.property) } : null))
@@ -9353,6 +10083,8 @@ async function loadManualRowParentReadScope(
 ): Promise<{ readableFieldIds: Set<string>; deniedRecordIds: string[] }> {
   const fieldScopeMap = await loadFieldPermissionScopeMap(query, sheetId, access.userId)
   const readableFieldIds = await maskStoredRecordFieldIds(req, query, sheetId, fields, computeAllowedFieldIds(fields, capabilities, fieldScopeMap))
+  // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+  await withholdAttendanceMirrorFieldIds(req, query, sheetId, readableFieldIds)
   const deniedRecordIds = !access.isAdminRole && (await loadRowLevelReadDenyEnabled(query, sheetId))
     ? [...await loadDeniedRecordIds(query, sheetId, access.userId)]
     : []
@@ -9460,6 +10192,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   }
   router.use(stockPreparationRowHandoffsRouter({
     context: buildRecordPatchContext,
+    withhold: (req, query, sheetId, ids, fields) => withholdAttendanceMirrorFieldIds(req, query, sheetId, ids, { fields }),
     writeError: sendManualRowWriteError,
     writer: createManualRecordWriter,
   }))
@@ -12388,6 +13121,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // Field-mask: the SAME allowed-field chain as history detail (visible ∧ field_permissions, taint-dropped).
       const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowed)
 
       const visible: Array<{ recordId: string; version: number | null; data: Record<string, unknown> }> = []
       for (const id of liveIds) {
@@ -12479,6 +13214,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // omitted — the resolver defensively ignores non-formula ids. Cheap (one resolver call per
       // history request; snapshot capture is often null anyway).
       const allowedFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowedFieldIds)
+      // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowedFieldIds)
       const items = (await listRecordRevisions(pool.query.bind(pool), { sheetId, recordId, limit, offset }))
         .map((item) => redactRecordRevisionEntry(item, allowedFieldIds))
       // Enrich each revision's actor with a display name (name → email) so the history timeline can show
@@ -12930,7 +13667,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           // a recovery holds a durable block. (dropFieldCascade carries its own revision disposition.)
           // Flag-off ⇒ no-op / byte-identical. Flag-on FIELD un-create must enter the shared plan even
           // when preflight saw missing/non-link, so a late retype cannot sneak an unfenced target.
+          // AOI-17: under enforcement, the un-create of a link, lookup, rollup or formula field takes the field reads lock
+          // after the sheet fences and before the first row lock: ahead of the link fence plan's rows when it enters one
+          // (enterAttendanceMirrorFieldReadsLockAheadOfPlan), otherwise after the edit fence below.
+          let fieldReadsLocked = false
           if (fieldLinkDropFencePlan) {
+            fieldReadsLocked = await enterAttendanceMirrorFieldReadsLockAheadOfPlan(
+              query as unknown as AttendanceMirrorSourceQueryFn, [...fieldLinkDropFencePlan.participantSheetIds, sheetId], { fieldId: rev.entity_id })
             await enterFieldLinkDropFencePlan(query, fieldLinkDropFencePlan)
           } else if (rev.entity_type === 'field' && isWriterFenceEnabled()) {
             throw new LinkWriterFencePlanChangedError()
@@ -12939,6 +13682,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
           // AOI-16: under enforcement, a field un-create holds the sheet's field edit fence (enterAttendanceMirrorFieldEditFence).
           if (rev.entity_type === 'field') await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, sheetId)
+          if (rev.entity_type === 'field' && !fieldReadsLocked) await enterAttendanceMirrorFieldReadsLockForField(query as unknown as AttendanceMirrorSourceQueryFn, rev.entity_id)
           let fieldRow: any = null
           let viewRow: any = null
           if (rev.entity_type === 'field') {
@@ -13018,10 +13762,21 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             // undelete, `recreateFieldFromConfig` below re-materializes the field's cells across this sheet's
             // `meta_records`, so this txn is a record writer: take the canonical fence first, then refuse (409
             // in the outer catch) under an active recovery block. Flag-off ⇒ no-op / byte-identical.
-            if (fieldLinkFencePlan) await enterFieldLinkRestoreFencePlan(query, fieldLinkFencePlan)
-            else await fenceWriterEntry(query, sheetId)
+            // AOI-17: under enforcement, the undelete of a link, lookup, rollup or formula field (the type its delete revision
+            // holds) takes the field reads lock after the sheet fences and before the first row lock: ahead of the link fence
+            // plan's rows when it enters one (enterAttendanceMirrorFieldReadsLockAheadOfPlan), otherwise after the edit fence.
+            const undeleteTypes = [mapFieldType(String(before.type ?? 'string'))]
+            let fieldReadsLocked = false
+            if (fieldLinkFencePlan) {
+              fieldReadsLocked = await enterAttendanceMirrorFieldReadsLockAheadOfPlan(
+                query as unknown as AttendanceMirrorSourceQueryFn, [...fieldLinkFencePlan.participantSheetIds, undeleteSheetId], { types: undeleteTypes })
+              await enterFieldLinkRestoreFencePlan(query, fieldLinkFencePlan)
+            } else await fenceWriterEntry(query, sheetId)
             // AOI-16: under enforcement, a field undelete holds the sheet's field edit fence (enterAttendanceMirrorFieldEditFence).
             if (rev.entity_type === 'field') await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, undeleteSheetId)
+            if (rev.entity_type === 'field' && !fieldReadsLocked) {
+              await enterAttendanceMirrorFieldReadsLock(query as unknown as AttendanceMirrorSourceQueryFn, undeleteTypes)
+            }
             // U4-L5 id-occupied check (FOR UPDATE) — also the idempotency guard: undelete when the entity already exists → reject.
             const table = rev.entity_type === 'field' ? 'meta_fields' : 'meta_views'
             const occ = (await query(`SELECT 1 FROM ${table} WHERE id = $1 FOR UPDATE`, [rev.entity_id])) as any
@@ -15581,6 +16336,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // 关联字段缺目标表 fail-closed（create）。放在 §2a.2 墙之前、且不看 payload 是否显式带 foreign 键：
         // 这里判的是"落库后的结果状态"，所以 `POST {type:'link'}` 连 property 都不带也会被挡住。
         assertLinkFieldForeignSheetPresent(type, property)
+        // AOI-17: under enforcement, the create of a link, lookup, rollup or formula field, with an id in the body or
+        // without, holds the sheet's field edit fence and then the field reads lock (enterAttendanceMirrorFieldReadsLock),
+        // before the validation below reads other sheets and before any row lock. The type is the body's.
+        if (ATTENDANCE_MIRROR_FIELD_READS_LOCK_TYPES.has(type)) await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, sheetId)
+        await enterAttendanceMirrorFieldReadsLock(query as unknown as AttendanceMirrorSourceQueryFn, [type])
         const configError = await validateLookupRollupConfig(req, query, sheetId, type, property)
         if (configError) {
           throw new ValidationError(configError)
@@ -16011,6 +16771,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // The bump goes BEHIND the sheet row (meta_sheets FOR KEY SHARE first): a conversion to autoNumber inserts the
         // auto-number sequence row below, an FK child of meta_sheets, and that implicit KEY SHARE taken after the version
         // row would wait on a grant route holding meta_sheets FOR UPDATE that wants the version row next (40P01).
+        // AOI-17: under enforcement, a type or property edit of a field that is a link, lookup, rollup or formula before or
+        // after it takes the field reads lock (enterAttendanceMirrorFieldReadsLock): after the fence, before the version row
+        // below and the field-row locks after it. The type before is the read above, made under the fence.
+        if (parsed.data.type !== undefined || parsed.data.property !== undefined) {
+          await enterAttendanceMirrorFieldReadsLock(query as unknown as AttendanceMirrorSourceQueryFn, [currentType, nextType])
+        }
         if (fieldVisibilityTriggerWouldFire(validated.property, nextProperty)) await bumpSheetPermissionVersionBehindSheetRow(query, sheetId)
         const desiredOrder = parsed.data.order
         const configBatchId = randomUUID() // T9-R1: one batchId per request — the updated field + any shifted fields share it
@@ -16752,7 +17518,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // catch) if a recovery holds a durable block. Flag-off ⇒ no-op / byte-identical. Flag-on must enter
         // the shared plan even when preflight saw missing/non-link, so a late retype cannot sneak an
         // unfenced target via a source-only fence.
+        // AOI-17: under enforcement, the drop of a link, lookup, rollup or formula field takes the field reads lock after the
+        // sheet fences and before the first row lock: ahead of the link fence plan's rows when it enters one
+        // (enterAttendanceMirrorFieldReadsLockAheadOfPlan), otherwise after the read below.
+        let fieldReadsLocked = false
         if (fieldLinkDropFencePlan) {
+          fieldReadsLocked = await enterAttendanceMirrorFieldReadsLockAheadOfPlan(
+            query as unknown as AttendanceMirrorSourceQueryFn, [...fieldLinkDropFencePlan.participantSheetIds, sheetId], { fieldId })
           await enterFieldLinkDropFencePlan(query, fieldLinkDropFencePlan)
         } else if (isWriterFenceEnabled()) {
           throw new LinkWriterFencePlanChangedError()
@@ -16764,6 +17536,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const existing = await query('SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1', [fieldId])
         if ((existing as any).rows.length === 0) throw new NotFoundError(`Field not found: ${fieldId}`)
         const row = (existing as any).rows[0]
+        // Without a plan the lock comes here, before the check of its readers below; the type is the read above, made under
+        // the fence.
+        if (!fieldReadsLocked) await enterAttendanceMirrorFieldReadsLock(query as unknown as AttendanceMirrorSourceQueryFn, [mapFieldType(String(row.type))])
         // AOI-16: under enforcement, the drop of a link, lookup, rollup or formula field reads the mirror verdict
         // (isAttendanceMirrorFieldEditRefused), before the cascade's first write.
         if (ATTENDANCE_MIRROR_SOURCE_FIELD_TYPES.has(mapFieldType(String(row.type)))) {
@@ -18848,6 +19623,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const fieldScopeMap = await loadFieldPermissionScopeMap(pool.query.bind(pool), sheetId, access.userId)
       const selectionFieldPermissions = deriveFieldPermissions(visibleFields, capabilities, { hiddenFieldIds: [], fieldScopeMap })
       const selectableFieldIds = new Set(visibleFields.filter((field) => selectionFieldPermissions[field.id]?.visible !== false).map((field) => field.id))
+      // AOI-17: the filter and the search below compare stored values, no lookup or rollup hydrated: under enforcement, a
+      // field whose value comes from a mirror the session may not read is not one they may name, the same as a field the
+      // caller cannot see (a viewer filter on it is refused below, a saved filter on it is pruned). Switch off: no statement.
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, selectableFieldIds)
       // Viewer filter: same refusals as GET /view, gated by the same selection set this route prunes its stored
       // filter with; composed for this read only.
       if (viewerFilter.kind === 'invalid') {
@@ -18895,6 +19674,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         visibleFields,
         new Set(aggregateFieldTypeById.keys()),
       )
+      // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, maskedAggFieldIds)
       for (const id of [...aggregateFieldTypeById.keys()]) {
         if (!maskedAggFieldIds.has(id)) aggregateFieldTypeById.delete(id)
       }
@@ -18914,7 +19695,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const deniedIds = await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
         if (deniedIds.size > 0) rows = rows.filter((rec) => !deniedIds.has(rec.id))
       }
-      if (search) rows = rows.filter((rec) => recordMatchesSearch(rec, selectableFields, search))
+      if (search) {
+        // AOI-17: the search matches stored values too: `selectableFields` holds no field withheld above.
+        rows = rows.filter((rec) => recordMatchesSearch(rec, selectableFields, search))
+      }
       if (filterInfo) {
         const pruned = pruneFilterNode(filterInfo, (c) => filterFieldTypeById.has(c.fieldId) && selectableFieldIds.has(c.fieldId))
         if (pruned) {
@@ -20060,6 +20844,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // to leak).
       if (record) {
         readableFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, visibleFields, readableFieldIds)
+        // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+        await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, readableFieldIds)
       }
       const viewPermissions = resolved.view ? deriveViewPermissions([resolved.view], effectiveCapabilities, viewScopeMap) : {}
       // R-66 ① (plm-row-delete-guard.ts): an existing PLM row the actor could otherwise delete answers canDelete=false
@@ -20727,6 +21513,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         visibleFormFields,
         new Set(visibleFormFields.filter((field) => echoFieldPermissions[field.id]?.visible !== false).map((field) => field.id)),
       )
+      // AOI-17: under enforcement the reply (the stored row in edit mode; it hydrates no lookup or rollup) also leaves out
+      // the fields whose values come from a mirror the session's organization may not read. Switch off: no statement.
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), view.sheetId, readableEchoFieldIds, { fields })
 
       const relationalLinkFields = fields
         .map((field) => (field.type === 'link' ? { fieldId: field.id, cfg: parseLinkFieldConfig(field.property) } : null))
@@ -21048,6 +21837,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         undefined,
         fields,
       )
+      // AOI-17: under enforcement the echo (the stored row; it hydrates no lookup or rollup) also leaves out the fields
+      // whose values come from an attendance mirror the session's organization may not read. Switch off: no statement.
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, readableEchoFieldIds, { fields })
 
       const relationalLinkFields = fields
         .map((field) => (field.type === 'link' ? { fieldId: field.id, cfg: parseLinkFieldConfig(field.property) } : null))
@@ -21209,6 +22001,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         visiblePropertyFields,
         new Set(visiblePropertyFields.filter((field) => securityFieldPermissions[field.id]?.visible !== false).map((field) => field.id)),
       )
+      // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowedFieldIds)
 
       // Selection gate (#2044 parity): filter.*/sortField over a field the caller cannot read (denied,
       // statically hidden, or non-existent — all ∉ allowedFieldIds) is a value/ordering oracle that
@@ -23178,6 +23972,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const fieldScopeMap = await loadFieldPermissionScopeMap(pool.query.bind(pool), sheetId, access.userId)
       const allowedFieldIds = computeAllowedFieldIds(visibleFields, capabilities, fieldScopeMap)
       const visibleFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, visibleFields, allowedFieldIds)
+      // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, visibleFieldIds)
       // 2b-S2: records AND total are already deny-aware (excluded in SQL via excludeRecordIds above), so no
       // post-filter is needed here — both the row set and the count hide rule-denied / grant-denied trashed
       // records (LOCK-3 list-hide + LOCK-4 count-exclude). Field-read mask still applies to the survivors.

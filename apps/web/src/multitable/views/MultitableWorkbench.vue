@@ -1076,6 +1076,8 @@ import {
   fieldDeleteErrorMessage as fmtFieldDeleteErrorMessage,
   saveTplSource as fmtSaveTplSource,
   saveTplBatchFields as fmtSaveTplBatchFields,
+  limitedSheetAccessMessage,
+  type LimitedSheetAction,
 } from '../utils/workbench-labels'
 import {
   batchBindingFieldIds,
@@ -2607,53 +2609,24 @@ const assistantCanReadView = computed(() =>
   && !showDashboardView.value
   && !assistantFollowUpActive.value,
 )
-const limitedCapabilityLabels = computed(() => {
-  const labels: string[] = []
-  if (!caps.canCreateRecord.value) labels.push('record creation')
-  if (!caps.canEditRecord.value) labels.push('editing')
-  if (!caps.canDeleteRecord.value) labels.push('deletion')
-  if (!caps.canManageFields.value) labels.push('field changes')
-  if (!caps.canManageSheetAccess.value) labels.push('sheet access changes')
-  if (!caps.canManageViews.value) labels.push('view configuration')
-  return labels
+const limitedSheetActions = computed(() => {
+  const actions: LimitedSheetAction[] = []
+  if (!caps.canCreateRecord.value) actions.push('create')
+  if (!caps.canEditRecord.value) actions.push('edit')
+  if (!caps.canDeleteRecord.value) actions.push('delete')
+  if (!caps.canManageFields.value) actions.push('fields')
+  if (!caps.canManageSheetAccess.value) actions.push('access')
+  if (!caps.canManageViews.value) actions.push('views')
+  return actions
 })
 const capabilityOriginNotice = computed(() => {
   const origin = activeCapabilityOrigin.value
   if (!origin) return null
-
-  if (origin.source === 'admin') {
-    return {
-      source: origin.source,
-      title: 'Admin access',
-      message: 'This sheet is available through your administrator role.',
-    }
-  }
-
-  if (origin.source === 'global-rbac') {
-    return {
-      source: origin.source,
-      title: 'Workspace role access',
-      message: 'This sheet follows your workspace multitable permissions.',
-    }
-  }
-
-  if (origin.source === 'sheet-grant') {
-    return {
-      source: origin.source,
-      title: wb('access.sharedTitle', isZh.value),
-      message: wb('access.sharedMessage', isZh.value),
-    }
-  }
-
-  const limitedActions = limitedCapabilityLabels.value
-  const scopeMessage = limitedActions.length > 0
-    ? `${formatListWithAnd(limitedActions)} ${limitedActions.length === 1 ? 'is' : 'are'} limited on this sheet.`
-    : 'Some actions are intentionally limited on this sheet.'
-  return {
-    source: origin.source,
-    title: 'Restricted sheet access',
-    message: `This sheet narrows your workspace permissions. ${scopeMessage}`,
-  }
+  const notice = (title: string, message: string) => ({ source: origin.source, title, message })
+  if (origin.source === 'admin') return notice(wb('access.adminTitle', isZh.value), wb('access.adminMessage', isZh.value))
+  if (origin.source === 'global-rbac') return notice(wb('access.roleTitle', isZh.value), wb('access.roleMessage', isZh.value))
+  if (origin.source === 'sheet-grant') return notice(wb('access.sharedTitle', isZh.value), wb('access.sharedMessage', isZh.value))
+  return notice(wb('access.limitedTitle', isZh.value), limitedSheetAccessMessage(limitedSheetActions.value, isZh.value))
 })
 const visibleWorkbenchViews = computed(() =>
   workbench.views.value.filter((view) => effectiveViewPermissions.value[view.id]?.canAccess !== false),
@@ -3060,13 +3033,6 @@ function pushUniqueIds(target: string[], ids: string[]) {
   for (const id of ids) {
     if (!target.includes(id)) target.push(id)
   }
-}
-
-function formatListWithAnd(items: string[]): string {
-  if (items.length === 0) return ''
-  if (items.length === 1) return items[0]
-  if (items.length === 2) return `${items[0]} and ${items[1]}`
-  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`
 }
 
 function resetCommentInteractionState() {
