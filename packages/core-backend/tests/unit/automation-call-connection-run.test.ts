@@ -128,6 +128,7 @@ describe('one step', () => {
     ['a cell is not a scalar', 'output_not_scalar', () => answer([{ code: { a: 1 }, qty: 1 }])],
     ['more than 100 rows come back', 'output_too_large', () => answer(Array.from({ length: 101 }, () => ONE[0]))],
     ['more than 1 MiB comes back', 'output_too_large', () => answer([{ code: 'x'.repeat(1024 * 1024), qty: 1 }])],
+    ['one cell alone is past 1 MiB', 'output_too_large', () => answer([{ code: 'x'.repeat(1024 * 1024 + 1), qty: 1 }])],
   ])('fails after sending when %s: %s', async (_name, reason, produce) => {
     readAnswer = produce
     const output = await step()
@@ -147,6 +148,38 @@ describe('one step', () => {
     await expect(reads[0].checkpoint()).rejects.toThrow()
     release(answer(ONE))
     await tracked[0]
+  })
+
+  it.each([
+    ['the sheet check', { query: () => new Promise(() => {}) }],
+    ['the authority check', { readAuthority: () => new Promise(() => {}) }],
+  ])('the time limit covers %s', async (_name, extra) => {
+    expect(await step(undefined, { timeoutMs: 20, ...extra } as never)).toMatchObject({ reason: 'timeout' })
+    expect([descriptions, reads.length]).toEqual([0, 0])
+  })
+
+  it('an answer after the limit is late even if the timer could not fire', async () => {
+    readAnswer = () => {
+      const until = performance.now() + 40
+      while (performance.now() < until) { /* the event loop is blocked */ }
+      return answer(ONE)
+    }
+    expect(await step(undefined, { timeoutMs: 30 })).toMatchObject({ outcome: 'failed', reason: 'timeout' })
+    expect(reads).toHaveLength(1)
+  })
+
+  it('leaves nothing attached to the service\'s shutdown signal', async () => {
+    const { signal } = new AbortController()
+    const [added, removed] = [vi.spyOn(signal, 'addEventListener'), vi.spyOn(signal, 'removeEventListener')]
+    await step(undefined, { shutdownSignal: signal })
+    expect(added).toHaveBeenCalledTimes(1)
+    expect(removed.mock.calls.map(([, listener]) => listener)).toEqual(added.mock.calls.map(([, listener]) => listener))
+  })
+
+  it('a clock set back does not cost the step its result', async () => {
+    let now = 1_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => { now -= 1000; return now })
+    try { expect(await step()).toMatchObject({ reason: 'ok' }) } finally { clock.mockRestore() }
   })
 
   it('a shutdown stops it before and during the read', async () => {
@@ -203,7 +236,7 @@ describe('a rule', () => {
   it.each([
     ['a later step', [lookup('{{steps.list.output.first.code}}'), list()], 'not_started(input_unresolved)'],
     ['a step that does not exist', [lookup('{{steps.gone.output.count}}'), list()], 'not_started(input_unresolved)'],
-    ['itself', [list({ inputs: { key: '{{steps.list.output.count}}' } })], 'not_started(config_invalid)'],
+    ['itself', [list({ inputs: { key: '{{steps.list.output.count}}' } })], 'not_started(input_unresolved)'],
     ['a column it does not have', [lookup('{{steps.list.output.first.price}}'), list()], 'not_started(input_unresolved)'],
   ])('a stored rule that skipped the save gate cannot use %s', async (_name, actions, error) => {
     expect((await fire(actions)).steps[0]).toBe(`failed ${error}`)

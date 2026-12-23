@@ -295,6 +295,10 @@ function canonicalRows(rows: unknown, columns: readonly string[]): Array<Record<
   if (!list) fail('RUN_VALUE_INPUT')
   if (list.length > STEP_OUTPUT_MAX_ROWS) fail('RUN_VALUE_OUTPUT_TOO_LARGE')
   return list.map((row) => {
+    // One cell past the whole limit is a size refusal; the projection below would call it a malformed cell.
+    for (const cell of row && typeof row === 'object' ? Object.values(row) : []) {
+      if (typeof cell === 'string' && cell.length > STEP_OUTPUT_MAX_BYTES) fail('RUN_VALUE_OUTPUT_TOO_LARGE')
+    }
     const projected = projectRow(row, columns)
     const ordered: Record<string, RunValueScalar> = Object.create(null)
     for (const column of columns) ordered[column] = projected[column]

@@ -34,11 +34,10 @@ import {
   type CallConnectionBinding,
   type CallConnectionConfig,
 } from './automation-call-connection'
-import { anyAbortSignal } from './automation-job-lease'
 import { checkRunIntegrationJobRuleSheet } from './automation-run-integration-job-rule-sheet'
 import type { ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
 
-/** The configured read's own 5 s limit, plus 25 s for the checks and the connection around it. */
+/** The configured read's own 5 s limit, plus 25 s for the checks and the connection around it. Covers the whole step. */
 export const CALL_CONNECTION_STEP_TIMEOUT_MS = 30_000
 
 export interface CallConnectionRunInput {
@@ -113,7 +112,8 @@ function configIdOf(config: unknown): string {
 
 /** Never throws: every way to stop is a closed reason. */
 export async function runCallConnectionStep(input: CallConnectionRunInput, deps: CallConnectionRunDeps): Promise<StepOutput> {
-  const startedAt = Date.now()
+  // Monotonic: a corrected system clock must not make a duration negative.
+  const startedAt = performance.now()
   const settle = (reason: StepOutputReason, extra: Partial<StepOutput> = {}): StepOutput => buildStepOutput({
     outcome: STEP_OUTPUT_REASON_OUTCOME[reason],
     reason,
@@ -121,18 +121,70 @@ export async function runCallConnectionStep(input: CallConnectionRunInput, deps:
     counts: extra.counts ?? { rows: 0, columns: 0, bytes: 0 },
     capReached: extra.capReached ?? false,
     complete: reason === 'ok',
-    durationMs: Date.now() - startedAt,
+    durationMs: Math.round(performance.now() - startedAt),
     ...(extra.errorClass !== undefined ? { errorClass: extra.errorClass } : {}),
   })
   try {
-    return settle('ok', { counts: await readAndPublish(input, deps) })
+    return settle('ok', { counts: await withinTimeLimit(deps, (limit) => readAndPublish(input, deps, limit)) })
   } catch (error) {
     // Anything not refused by name below is a fault around the read; its text may hold values and is dropped.
     return error instanceof Stop ? settle(error.reason, error.extra) : settle('source_error')
   }
 }
 
-async function readAndPublish(input: CallConnectionRunInput, deps: CallConnectionRunDeps): Promise<StepOutput['counts']> {
+interface TimeLimit {
+  signal: AbortSignal
+  throwIfStopped(): void
+  /** Awaits `start()`, but gives up at the signal: a late answer is dropped, and shutdown still waits for it. */
+  untilStopped<T>(start: () => Promise<T>): Promise<T>
+}
+
+async function withinTimeLimit<T>(deps: CallConnectionRunDeps, run: (limit: TimeLimit) => Promise<T>): Promise<T> {
+  const { shutdownSignal } = deps
+  const timeoutMs = deps.timeoutMs ?? CALL_CONNECTION_STEP_TIMEOUT_MS
+  const deadline = performance.now() + timeoutMs
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  const timer = setTimeout(abort, timeoutMs)
+  shutdownSignal?.addEventListener('abort', abort, { once: true })
+  if (shutdownSignal?.aborted) abort()
+  const { signal } = controller
+  const stop = () => new Stop(shutdownSignal?.aborted ? 'shutdown' : 'timeout')
+  // The clock too: work that blocks the event loop holds the timer back.
+  const throwIfStopped = () => { if (signal.aborted || performance.now() >= deadline) throw stop() }
+  const untilStopped = async <R>(start: () => Promise<R>): Promise<R> => {
+    throwIfStopped()
+    const task = Promise.resolve().then(start)
+    let onAbort = () => {}
+    const stopped = new Promise<never>((_resolve, reject) => {
+      onAbort = () => {
+        deps.track(task)
+        reject(stop())
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      const value = await Promise.race([task, stopped])
+      throwIfStopped()
+      return value
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+  try {
+    return await run({ signal, throwIfStopped, untilStopped })
+  } finally {
+    clearTimeout(timer)
+    // The shutdown signal lives as long as the service; a step must not stay attached to it.
+    shutdownSignal?.removeEventListener('abort', abort)
+  }
+}
+
+async function readAndPublish(
+  input: CallConnectionRunInput,
+  deps: CallConnectionRunDeps,
+  { signal, throwIfStopped, untilStopped }: TimeLimit,
+): Promise<StepOutput['counts']> {
   if (!isCallConnectionActionEnabled()) throw new Stop('action_disabled')
   const config = parsePersistedCallConnectionConfig(input.config)
   const position = input.stepPath !== undefined && /^\d+$/.test(input.stepPath) ? Number(input.stepPath) : null
@@ -140,79 +192,51 @@ async function readAndPublish(input: CallConnectionRunInput, deps: CallConnectio
   if (usesStepOutputs(config) && !isAutomationStepOutputsEnabled()) throw new Stop('action_disabled')
   if (config.binding.principalId !== input.ruleCreatedBy) throw new Stop('principal_unauthorized')
 
-  const sheet = await checkRunIntegrationJobRuleSheet(deps.query, { sheetId: input.sheetId, tenantId: config.binding.tenantId })
+  const sheet = await untilStopped(() => checkRunIntegrationJobRuleSheet(deps.query, { sheetId: input.sheetId, tenantId: config.binding.tenantId }))
   if (sheet.ok === false) throw new Stop(sheet.refusal === 'unreadable' ? 'authority_unavailable' : 'rule_sheet_unregistered')
   const port = deps.port()
   if (!port) throw new Stop('port_inactive')
-  const authority = await deps.readAuthority(config.binding)
+  const authority = await untilStopped(() => deps.readAuthority(config.binding))
   if (authority.ok === false) throw new Stop(authority.reason)
 
   const store = stepOutputsForExecution({ runId: input.executionId, tenantId: config.binding.tenantId })
   const published = store && handles.get(store)
   // A named output with nowhere to go would let the rule read and then lose the answer.
-  if (config.stepKey !== undefined && !published) throw new Stop('config_invalid')
+  if (config.stepKey !== undefined && !published) throw new Stop(config.inputs.key?.includes('{{') ? 'input_unresolved' : 'config_invalid')
 
   const context = buildIntegrationRunPrincipalContext(authority.user, {})
   const { pageIndex } = config.inputs
-  const timeout = new AbortController()
-  const timer = setTimeout(() => timeout.abort(), deps.timeoutMs ?? CALL_CONNECTION_STEP_TIMEOUT_MS)
-  const signal = anyAbortSignal([...(deps.shutdownSignal ? [deps.shutdownSignal] : []), timeout.signal])
-  const stopReason = (): StepOutputReason => (deps.shutdownSignal?.aborted ? 'shutdown' : 'timeout')
-  const throwIfStopped = () => { if (signal.aborted) throw new Stop(stopReason()) }
-  /** A port promise, given up on at the signal. Its late answer is dropped, and shutdown still waits for it. */
-  const untilStopped = async (start: () => Promise<unknown>): Promise<unknown> => {
-    throwIfStopped()
-    const task = Promise.resolve().then(start)
-    let onAbort = () => {}
-    const stopped = new Promise<never>((_resolve, reject) => {
-      onAbort = () => {
-        deps.track(task)
-        reject(new Stop(stopReason()))
-      }
-      signal.addEventListener('abort', onAbort, { once: true })
+  const described = sanitizeConnectionCallDescription(await untilStopped(() => port.describeRead({
+    context,
+    operation: { ...config.operation },
+    ...(pageIndex !== undefined ? { inputs: { pageIndex } } : {}),
+  })))
+  if (described.ok === false) throw new Stop(described.reason)
+  if (
+    described.contentKey !== config.operation.contentKey || described.workspaceId !== config.operation.workspaceId
+    || described.systemId !== config.connection.systemId || described.rowSource !== config.rowSource
+    || !sameList(described.columns, config.output.columns)
+  ) throw new Stop('operation_changed')
+
+  const inputs = resolveInputs(config, position, input.executionId, store, published)
+  const result = sanitizeConnectionCallResult(await untilStopped(() => port.callRead({
+    context,
+    operation: { ...config.operation },
+    inputs,
+    rowSource: config.rowSource,
+    signal,
+    checkpoint: async () => throwIfStopped(),
+    automation: { executionId: input.executionId, stepPath: input.stepPath as string, origin: 'schedule' },
+  })))
+  if (result.reason !== 'ok' || !result.data) {
+    throw new Stop(result.reason === 'ok' ? 'source_error' : result.reason, {
+      capReached: result.capReached,
+      ...(result.errorClass !== undefined ? { errorClass: result.errorClass } : {}),
     })
-    try {
-      return await Promise.race([task, stopped])
-    } finally {
-      signal.removeEventListener('abort', onAbort)
-    }
   }
-
-  try {
-    const described = sanitizeConnectionCallDescription(await untilStopped(() => port.describeRead({
-      context,
-      operation: { ...config.operation },
-      ...(pageIndex !== undefined ? { inputs: { pageIndex } } : {}),
-    })))
-    if (described.ok === false) throw new Stop(described.reason)
-    if (
-      described.contentKey !== config.operation.contentKey || described.workspaceId !== config.operation.workspaceId
-      || described.systemId !== config.connection.systemId || described.rowSource !== config.rowSource
-      || !sameList(described.columns, config.output.columns)
-    ) throw new Stop('operation_changed')
-
-    const inputs = resolveInputs(config, position, input.executionId, store, published)
-    const result = sanitizeConnectionCallResult(await untilStopped(() => port.callRead({
-      context,
-      operation: { ...config.operation },
-      inputs,
-      rowSource: config.rowSource,
-      signal,
-      checkpoint: async () => throwIfStopped(),
-      automation: { executionId: input.executionId, stepPath: input.stepPath as string, origin: 'schedule' },
-    })))
-    if (result.reason !== 'ok' || !result.data) {
-      throw new Stop(result.reason === 'ok' ? 'source_error' : result.reason, {
-        capReached: result.capReached,
-        ...(result.errorClass !== undefined ? { errorClass: result.errorClass } : {}),
-      })
-    }
-    const { columns, rows } = result.data
-    if (!sameList(columns, config.output.columns)) throw new Stop('source_error')
-    return publish(config, rows, store, published)
-  } finally {
-    clearTimeout(timer)
-  }
+  const { columns, rows } = result.data
+  if (!sameList(columns, config.output.columns)) throw new Stop('source_error')
+  return publish(config, rows, store, published)
 }
 
 /** The business key as text or number, or `input_unresolved`; nothing has been sent yet. */
