@@ -36,9 +36,10 @@ test('已登记项目的三种物料规则可选，自定义方案仅保存到�
   let rules: MaterialChangeRules = { active: defaultPlan('std'), saved: [] }
   const readVersions: number[] = []
   // Keep the shared fixture's refusal for every other method, project and route.
-  await page.route(url => url.pathname === registryPath || url.pathname === rulesPath, async route => {
+  await page.route(url => url.pathname.startsWith('/api/integration/stock-preparation/'), async route => {
     const request = route.request()
     const url = new URL(request.url())
+    if (url.pathname !== registryPath && url.pathname !== rulesPath) return route.fallback()
     expect(url.searchParams.get('tenantId')).toBe(SYN_TENANT_ID)
     if (url.pathname === registryPath && request.method() === 'GET') {
       return route.fulfill({ json: { ok: true, data: { count: 2, limit: 200, items: [

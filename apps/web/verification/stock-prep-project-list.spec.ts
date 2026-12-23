@@ -28,14 +28,16 @@ test('按登记表核对项目状态、有效明细、更新日期及导出前�
     projectNo, sheetId: `syn-sheet-${index}`, status: 'active', rowCount: pulledRowCount, activeRowCount: pulledRowCount,
     countsBounded: false, procurementOpenCount: Number(index === 1), warehouseOpenCount: 0,
   }))
-  await page.route(url => url.pathname.endsWith('/stock-preparation/operator/projects'), route => {
+  await page.route(url => url.pathname.startsWith('/api/integration/stock-preparation/operator/projects'), route => {
+    if (new URL(route.request().url()).pathname !== '/api/integration/stock-preparation/operator/projects') return route.fallback()
     expect(route.request().method()).toBe('GET')
     return route.fulfill({ json: { ok: true, data: {
       tenantId: SYN_TENANT_ID, directoryReady: true, ledgerReady: true, projectCount: 3, pendingProjectCount: 1,
       projects, pullTargetReady: true, directoryMayBeIncomplete: false, pullTargetScanCapped: false,
     } } })
   })
-  await page.route(url => url.pathname.endsWith('/stock-preparation/project-targets'), route => {
+  await page.route(url => url.pathname.startsWith('/api/integration/stock-preparation/project-targets'), route => {
+    if (new URL(route.request().url()).pathname !== '/api/integration/stock-preparation/project-targets') return route.fallback()
     expect(route.request().method()).toBe('GET')
     return route.fulfill({ json: { ok: true, data: { items, count: items.length, limit: 200 } } })
   })

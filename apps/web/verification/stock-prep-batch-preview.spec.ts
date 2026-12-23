@@ -122,9 +122,12 @@ test('常规批次对照原项目物料，改原行预览与暂缓记录并列',
     [planPath, { ...plan, materialRulesBinding: binding, materialRulesAtReceipt: { version: 0, active } }],
     [rulesPath, { ...binding, may: { set: false }, rules: { active, saved: [] } }],
   ])
-  await page.route(url => answers.has(url.pathname) && !url.searchParams.has('history'), route => {
-    if (route.request().method() !== 'GET') return route.fallback()
-    return route.fulfill({ json: { ok: true, data: answers.get(new URL(route.request().url()).pathname) } })
+  await page.route(url => url.pathname.startsWith('/api/integration/stock-preparation/'), route => {
+    const url = new URL(route.request().url())
+    if (route.request().method() !== 'GET' || !answers.has(url.pathname) || url.searchParams.has('history')) {
+      return route.fallback()
+    }
+    return route.fulfill({ json: { ok: true, data: answers.get(url.pathname) } })
   })
   await page.reload()
   const section = page.getByTestId('stock-prep-refresh-change-plan-section')
