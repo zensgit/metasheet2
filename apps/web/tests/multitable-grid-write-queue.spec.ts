@@ -1285,18 +1285,20 @@ describe('grid writes stay bound to the session they were made in', () => {
     expect(server.sent).toHaveLength(2)
   })
 
-  it('keeps the older waiting baseline when the same account replaces a write after a token refresh', async () => {
+  it.each([
+    ['the row as it was', 1, 'a'], ['a newer row someone else saved', 2, 'elsewhere'],
+  ])('a write that replaces a waiting one after a token refresh and a load of %s is undone to what that row held', async (_row, version, held) => {
     const { grid, server, client } = await setup([r1()])
     const first = grid.patchCell('r1', 'f2', 'a-notes-2', 1)
     const replaced = grid.patchCell('r1', 'f1', 'a-title-2', 1)
     setGridSession('account-a', 2)
-    await replaceRows(grid, client, { ...r1(), data: { ...r1().data, f1: 'elsewhere' } })
-    const second = grid.patchCell('r1', 'f1', 'a-title-3', 1)
+    await replaceRows(grid, client, { ...r1(), version, data: { ...r1().data, f1: held } })
+    const second = grid.patchCell('r1', 'f1', 'a-title-3', version)
     expect(await replaced).toBe(CELL_WRITE_SUPERSEDED)
     await server.answerAll()
     expect(await first).toBeNull()
     expect(await second).toBeNull()
-    expect(grid.editHistory.value[1]).toMatchObject({ oldValue: 'a', newValue: 'a-title-3' })
+    expect(grid.editHistory.value[1]).toMatchObject({ oldValue: held, newValue: 'a-title-3' })
     expect(server.sent.map((change) => change.expectedVersion)).toEqual([1, 2])
   })
 
@@ -1398,17 +1400,17 @@ describe('grid writes stay bound to the session they were made in', () => {
     expect(grid.conflict.value).toBeNull()
   })
 
-  it('rolls a rejected replacement back to the older waiting baseline after a same-account replacing load', async () => {
+  it('rolls a rejected replacement back to the value of the newer row it was made on, not to the one before', async () => {
     const { grid, server, client } = await setup([r1()], { reject: (change) => change.value === 'a-title-3' })
     const first = grid.patchCell('r1', 'f2', 'a-notes-2', 1)
     const replaced = grid.patchCell('r1', 'f1', 'a-title-2', 1)
-    await replaceRows(grid, client, { ...r1(), data: { ...r1().data, f1: 'elsewhere' } })
-    const second = grid.patchCell('r1', 'f1', 'a-title-3', 1)
+    await replaceRows(grid, client, { ...r1(), version: 2, data: { ...r1().data, f1: 'elsewhere' } })
+    const second = grid.patchCell('r1', 'f1', 'a-title-3', 2)
     expect(await replaced).toBe(CELL_WRITE_SUPERSEDED)
     await server.answerAll()
     expect(await first).toBeNull()
     expect(await second).toMatchObject({ code: 'VALIDATION_ERROR' })
-    expect(row(grid).data.f1).toBe('a')
+    expect(row(grid).data.f1).toBe('elsewhere')
     expect(server.sent.map((change) => change.expectedVersion)).toEqual([1, 2])
   })
 
@@ -2737,6 +2739,29 @@ describe('grid writes stay bound to the session they were made in', () => {
     // The refused press changed nothing: its step is still the next one.
     expect(grid.historyIndex.value).toBe(0)
     expect(failed.mock.calls).toEqual([[sessionChangedMessage]])
+  })
+
+  it('an undo refused by the server does not read the record history under another account, which may see fewer fields', async () => {
+    const { grid, server, client, failed, edit, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    server.other('r1', { f1: 'theirs' })
+    // What an account that may not see f1 is told, answered once the first account is back.
+    let release = () => {}
+    const history = vi.spyOn(client, 'listRecordHistory').mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve([{ id: 'rev', sheetId: 'sheet_1', recordId: 'r1', version: 3, action: 'update', source: 'rest', actorId: 'u_2', changedFieldIds: [], patch: {}, snapshot: null, createdAt: '' }])
+    }))
+    const from = server.sent.length
+    const undo = grid.undo()
+    setGridSession('account-b')
+    await server.answerAll()
+    setGridSession('account-a')
+    release()
+    await server.answerAll()
+    await undo
+    expect(history).not.toHaveBeenCalled()
+    expect(sentSince(from)).toHaveLength(1)
+    expect(server.stored.get('r1')!.data.f1).toBe('theirs')
+    expect(failed).toHaveBeenCalledTimes(1)
   })
 
   it.each(['the sheet', 'the account'] as const)('an undo whose record history is still being read when %s changes is not sent again', async (what) => {

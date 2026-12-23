@@ -1955,8 +1955,11 @@ export function useMultitableGrid(opts: {
       const at = queue.waiting.findIndex((queued) => queued.fieldId === fieldId && !queued.replay)
       if (at >= 0) {
         // The newer write goes last, as if the older one had not been made: the undo history keeps the order of edits.
+        // It rolls back, and is undone, to what the older one would have been, unless a newer row was loaded between
+        // them: it was then made on what that row held, which someone else may have stored.
         const [older] = queue.waiting.splice(at, 1)
-        if (sameBinding(older.boundTo, rowsIdentityAtCall)) {
+        if (sameBinding(older.boundTo, rowsIdentityAtCall)
+          && (older.shownOn === row || (older.shownOn && row && row.version < older.shownOn.version))) {
           write.oldValue = older.oldValue
           write.oldLinkSummaries = older.oldLinkSummaries
         }
@@ -2047,8 +2050,10 @@ export function useMultitableGrid(opts: {
       } catch (e: any) {
         // The record moved for another reason than this history's own writes. The step still goes, from the version
         // the server named, when the record's history shows that nobody else wrote the cell; otherwise it is refused.
-        if (!replay || e?.code !== 'VERSION_CONFLICT' || typeof e.serverVersion !== 'number'
-          || !await cellUntouchedSince(sheetId, recordId, fieldId, expectedVersion, e.serverVersion).catch(() => false)) throw e
+        if (!replay || e?.code !== 'VERSION_CONFLICT' || typeof e.serverVersion !== 'number') throw e
+        // Another account may see fewer fields: a change of this one would then be missing from the history.
+        checkSession()
+        if (!await cellUntouchedSince(sheetId, recordId, fieldId, expectedVersion, e.serverVersion).catch(() => false)) throw e
         if (recordWriteQueues.get(recordId) !== turns) return CELL_WRITE_SUPERSEDED
         checkSession()
         if (replay.historyId !== historyId) throw new Error(fallback('grid.errorReplayNotDone'))
