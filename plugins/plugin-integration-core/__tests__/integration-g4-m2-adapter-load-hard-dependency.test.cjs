@@ -217,6 +217,16 @@ const ROUTE_DECRYPTING_DOC_MENTIONS = Object.freeze([
  */
 const ROUTE_PUBLIC_PROJECTION_FORMS = Object.freeze([
   {
+    exact: 'const publicSystem = await externalSystems.getExternalSystem(scope)',
+    count: 2,
+    why: 'iPaaS S1-b: the kind for the automation read fence, and the kind / status for describeRead. Neither builds an adapter; the read itself loads through the decrypting accessor.',
+  },
+  {
+    exact: 'const stored = await externalSystems.getExternalSystemAdapterConfig(scope)',
+    count: 1,
+    why: 'iPaaS S1-b: describeRead compares the server-stamped connection owner. Non-decrypting; no adapter.',
+  },
+  {
     exact: 'const sourceSystem = await externalSystems.getExternalSystem(scopedInput(req, { id: pipeline.sourceSystemId }))',
     count: 1,
     why: 'B2a: the source system KIND for the registration key. Contracted to precede any credential reload; the fence tests assert the decrypting accessor was called zero times on a refusal.',
