@@ -1559,6 +1559,18 @@ describe('IntegrationWorkbenchView', () => {
     expect(container.textContent).not.toContain('belongs to the tenant-wide scope')
   })
 
+  it('换了站点而没有重填认证信息时，给出中文说明，不上英文原文', async () => {
+    await mountWithEmptyInventory(() => new Response(
+      JSON.stringify({
+        ok: false,
+        error: { code: 'EXTERNAL_SYSTEM_CREDENTIAL_REBIND_REQUIRED', message: 'the address moves to another origin' },
+      }),
+      { status: 409, headers: { 'Content-Type': 'application/json' } },
+    ))
+    expect(container.textContent).toContain('原来的认证信息不会跟过去')
+    expect(container.textContent).not.toContain('the address moves to another origin')
+  })
+
   it('正控：其它 error code 照旧直出服务端 message，不被当成作用域不匹配', async () => {
     await mountWithEmptyInventory(() => new Response(
       JSON.stringify({

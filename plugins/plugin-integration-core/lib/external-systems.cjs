@@ -16,6 +16,7 @@ const crypto = require('node:crypto')
 // restarts and removes the account set from anything that might leak.
 const INSTANCE_DIGEST_KEY = crypto.randomBytes(32)
 const { hasUnresolvedRedaction, projectPublicConfig, restoreRedactedConfig } = require('./external-system-config-projection.cjs')
+const { REBIND_REQUIRED_CODE, unstatedAuthMaterial } = require('./external-system-rebind.cjs')
 const { pinLockProtocolIsolation } = require('./external-system-pointer-lock.cjs')
 
 const TABLE = 'integration_external_systems'
@@ -925,6 +926,20 @@ function createExternalSystemRegistry({
       // and `{ key: null }` remains the one explicit way to clear one.
       if (input.config === undefined) updateRow.config = existing.config
       else updateRow.config = await resolveUpdatedConfig(existing, updateRow.config, input)
+      const unstated = unstatedAuthMaterial({
+        kind: normalized.kind,
+        storedConfig: existing.config,
+        sentConfig: input.config,
+        nextConfig: updateRow.config,
+        credentialsStored: Boolean(existing.credentials_encrypted),
+        credentialsSent: input.credentials !== undefined,
+      })
+      if (unstated.length > 0) {
+        throw new ExternalSystemConflictError(
+          'the address moves to another origin; enter the authentication details again in the same request',
+          { id: existing.id, fields: unstated, code: REBIND_REQUIRED_CODE },
+        )
+      }
       if (input.capabilities === undefined) updateRow.capabilities = existing.capabilities
       assertLegacyBindingRepointCarriesCanonicalConnection(existing, normalized)
       // The other half of the same rule: a write that MOVES a rollback-eligible row's binding to a
@@ -999,6 +1014,10 @@ function createExternalSystemRegistry({
         if (existing.legacy_connection_fallback_eligible !== undefined) {
           guard.legacy_connection_fallback_eligible = existing.legacy_connection_fallback_eligible
         }
+      }
+      // An address and the secret for it belong together: neither lands beside one somebody else just saved.
+      if (normalized.kind === 'http' && (input.config !== undefined || input.credentials !== undefined)) {
+        guard.credentials_encrypted = existing.credentials_encrypted ?? null
       }
       if (input.expectedStatus !== undefined) guard.status = input.expectedStatus
       if (input.projectId === undefined) delete updateRow.project_id
