@@ -73,6 +73,7 @@ const { createBusinessTripService, getBusinessTripServerInstant } = require('./l
 const { lockAttendanceTimezoneOrg, AttendanceTimezonePolicyError } = require('./lib/attendance-timezone-policy-store.cjs')
 const { createBusinessTripRequestAdapter } = require('./lib/attendance-business-trip-request-adapter.cjs')
 const { attendanceRequestPartySql } = require('./lib/approval-inbox.cjs')
+const { loadCompanyTimezone } = require('./lib/attendance-company-timezone.cjs')
 const {
   parseAttendanceOrgResolutionShadowModeV1,
   SHADOW_MODE_SHADOW,
@@ -553,9 +554,9 @@ const DEFAULT_SETTINGS = {
   // 考勤统计通知订阅 (report digest subscription) — RD-1 LATENT config (design-lock
   // attendance-report-digest-subscription-design-lock-20260626). Default OFF; no scheduler producer
   // reads this until RD-3. Cadence defaults describe the opt-in preset only.
+  // No zone of its own: send time and period boundaries use the company timezone of each organization.
   attendanceReportDigestPolicy: {
     enabled: false,
-    timezone: 'Asia/Shanghai',
     channel: 'work_notification',
     cadences: {
       daily: { enabled: false, sendAt: '18:30', recipients: ['self'] },
@@ -566,9 +567,9 @@ const DEFAULT_SETTINGS = {
   // 补卡规则 (makeup punch policy) — MP-1 LATENT config
   // (design-lock attendance-makeup-punch-policy-design-lock-20260626). Default OFF; no request
   // path reads it until MP-2. This only round-trips the bounded org policy shape.
+  // No zone of its own: "today" and the submit window use the company timezone of the request's organization.
   makeupPunchPolicy: {
     enabled: false,
-    timezone: 'Asia/Shanghai',
     cycle: { type: 'calendar_month', startDay: 1 },
     quota: {
       maxRequestsPerCycle: 3,
@@ -14417,11 +14418,9 @@ function normalizeAttendanceReportDigestPolicySetting(raw) {
   const value = raw && typeof raw === 'object' ? raw : {}
   const fallback = DEFAULT_SETTINGS.attendanceReportDigestPolicy
   const channelRaw = typeof value.channel === 'string' ? value.channel.trim() : ''
-  const timezoneRaw = typeof value.timezone === 'string' ? value.timezone.trim() : ''
   const cadences = value.cadences && typeof value.cadences === 'object' ? value.cadences : {}
   return {
     enabled: parseBoolean(value.enabled, fallback.enabled),
-    timezone: isValidTimeZoneIdentifier(timezoneRaw) ? timezoneRaw : fallback.timezone,
     channel: ATTENDANCE_REPORT_DIGEST_CHANNELS.includes(channelRaw) ? channelRaw : fallback.channel,
     cadences: {
       daily: normalizeAttendanceReportDigestCadence(cadences.daily, fallback.cadences.daily),
@@ -14583,13 +14582,13 @@ function buildAttendanceReportDigestPayload(input = {}) {
   }
 }
 
-// RD-3 due-gating: weekday in the policy timezone, 1=Monday..7=Sunday (doc §3: weekly.weekday ∈ 1..7, 1=Monday).
+// RD-3 due-gating: weekday in the company timezone, 1=Monday..7=Sunday (doc §3: weekly.weekday ∈ 1..7, 1=Monday).
 // getWeekdayFromDateKey returns 0=Sunday..6=Saturday, so remap.
 function attendanceReportDigestLocalWeekdayMonday1(localDateKey) {
   return ((getWeekdayFromDateKey(localDateKey) + 6) % 7) + 1
 }
 
-// RD-3 due-gating: local wall-clock HH:mm in the policy timezone, for the `>= sendAt` window comparison.
+// RD-3 due-gating: local wall-clock HH:mm in the company timezone, for the `>= sendAt` window comparison.
 function attendanceReportDigestLocalTimeOfDay(now, timezone) {
   const date = now instanceof Date ? now : new Date(now)
   const zone = typeof timezone === 'string' && timezone.trim() ? timezone.trim() : 'UTC'
@@ -14598,13 +14597,12 @@ function attendanceReportDigestLocalTimeOfDay(now, timezone) {
 }
 
 // RD-3: which enabled cadences are DUE this tick. The scheduler is HOURLY, so this is NOT minute-equality —
-// it is anchor-matches-today AND localTimeOfDay(policy tz) >= cadence.sendAt. Per-period source_key gives
+// it is anchor-matches-today AND localTimeOfDay(company tz) >= cadence.sendAt. Per-period source_key gives
 // exactly-once across the repeated hourly ticks inside the window. Returns an ordered array of cadence names.
-function dueDigestCadences(policy, { now = new Date(), todayKey } = {}) {
+function dueDigestCadences(policy, { now = new Date(), todayKey, timezone } = {}) {
   const cadences = policy && typeof policy === 'object' && policy.cadences && typeof policy.cadences === 'object'
     ? policy.cadences
     : {}
-  const timezone = typeof policy?.timezone === 'string' && policy.timezone.trim() ? policy.timezone.trim() : 'UTC'
   const localDateKey = todayKey
     ? normalizeDateOnlyStrict(todayKey)
     : attendanceReportDigestLocalDateKey(now, timezone)
@@ -14730,12 +14728,8 @@ function normalizeMakeupPunchPolicySetting(raw) {
   const startDayRaw = Number(cycle.startDay)
   const maxRequestsRaw = Number(quota.maxRequestsPerCycle)
   const submitWindowDaysRaw = Number(submitWindow.days)
-  const timezoneRaw = typeof value.timezone === 'string' && value.timezone.trim()
-    ? value.timezone.trim()
-    : fallback.timezone
   return {
     enabled: parseBoolean(value.enabled, fallback.enabled),
-    timezone: isValidTimeZoneIdentifier(timezoneRaw) ? timezoneRaw : fallback.timezone,
     cycle: {
       type: cycle.type === 'calendar_month' ? cycle.type : fallback.cycle.type,
       startDay: Number.isInteger(startDayRaw) && startDayRaw >= 1 && startDayRaw <= 31
@@ -14969,7 +14963,7 @@ async function deriveMakeupAnomalyFacts(trx, { orgId, userId, workDate, enforceS
 }
 
 // 补卡规则 MP-2 §4.2: compute the calendar_month quota cycle [cycleStart, cycleEnd] (inclusive, local
-// YYYY-MM-DD) that the WORK DATE falls into — anchored on workDate in policy timezone, NOT submit time.
+// YYYY-MM-DD) that the WORK DATE falls into — anchored on workDate in the company timezone, NOT submit time.
 // startDay 1..31 is clamped to the month's last day on short months (Q3 ratified), so a startDay=31 policy
 // yields Jan 31..Feb 27, Feb 28..Mar 30, etc. Each date maps to exactly one cycle.
 function computeMakeupCycleWindow(policy, workDateLocal) {
@@ -14996,11 +14990,11 @@ function computeMakeupCycleWindow(policy, workDateLocal) {
 
 // 补卡规则 MP-3 §5: build the per-write policy snapshot persisted on the request metadata. Recomputed
 // fresh on every successful create/update; final approval audits THIS snapshot, never the current policy.
-function buildMakeupPunchPolicySnapshot(policy, { matchedAnomalyTypes, requestEvaluatedAt }) {
+function buildMakeupPunchPolicySnapshot(policy, { matchedAnomalyTypes, requestEvaluatedAt, timezone }) {
   return {
     version: 1,
     enabled: policy.enabled === true,
-    timezone: policy.timezone,
+    timezone,
     cycle: { type: policy.cycle.type, startDay: policy.cycle.startDay },
     quota: {
       maxRequestsPerCycle: policy.quota.maxRequestsPerCycle,
@@ -15015,8 +15009,9 @@ function buildMakeupPunchPolicySnapshot(policy, { matchedAnomalyTypes, requestEv
 }
 
 // 补卡规则 MP-2: the single create/update enforcement gate. Throws HttpError(422, MAKEUP_PUNCH_*) on the
-// first violation, else returns { matchedAnomalyTypes, requestEvaluatedAt } for the MP-3 snapshot (so the
-// type facts are derived exactly once). MUST run INSIDE the request transaction, after
+// first violation, else returns { matchedAnomalyTypes, requestEvaluatedAt, timezone } for the MP-3 snapshot (so
+// the type facts are derived exactly once, and the snapshot names the company timezone that was used).
+// MUST run INSIDE the request transaction, after
 // acquireAttendanceRequestLock, alongside the duplicate guard — quota counting + the eventual insert must
 // be consistent with the per-(org,user,workDate,requestType) lock. Only ever called when policy.enabled
 // and draft.requestType is one of the three makeup types.
@@ -15030,11 +15025,11 @@ function buildMakeupPunchPolicySnapshot(policy, { matchedAnomalyTypes, requestEv
 async function enforceMakeupPunchPolicy(trx, { policy, orgId, subjectUserId, requesterId, requestId, draft, enforceSessionOrg }) {
   void requesterId
   const requestEvaluatedAt = new Date()
-  const timezone = policy.timezone
+  const timezone = await loadCompanyTimezone(trx, orgId, isValidTimeZoneIdentifier)
   const workDate = draft.workDate
   const todayLocal = toWorkDate(requestEvaluatedAt, timezone)
 
-  // §4.3 future date: workDate must not be after today (policy-tz local).
+  // §4.3 future date: workDate must not be after today (company-tz local).
   if (workDate > todayLocal) {
     throw new HttpError(422, 'MAKEUP_PUNCH_FUTURE_DATE_UNSUPPORTED', 'Makeup punch cannot target a future work date')
   }
@@ -15089,7 +15084,7 @@ async function enforceMakeupPunchPolicy(trx, { policy, orgId, subjectUserId, req
     throw new HttpError(422, 'MAKEUP_PUNCH_QUOTA_EXCEEDED', 'Makeup punch quota for this cycle has been reached')
   }
 
-  return { matchedAnomalyTypes, requestEvaluatedAt }
+  return { matchedAnomalyTypes, requestEvaluatedAt, timezone }
 }
 
 // 异常结果编辑护栏 AE-1 (design-lock §3.3 / §9). Pure normalize of the bounded org policy: master switch +
@@ -18030,9 +18025,11 @@ async function runAttendanceReportDigestOnce(db, {
     return { ran: false, reason: 'disabled', cadences: [] }
   }
 
-  const timezone = policy.timezone
+  // The policy is one deployment-wide document; the zone belongs to this organization. A failed read fails the
+  // tick (the next one retries): a period produced early in another zone would hold its source_key for good.
+  const timezone = await loadCompanyTimezone(db, orgId, isValidTimeZoneIdentifier)
   const resolvedTodayKey = todayKey ? normalizeDateOnlyStrict(todayKey) : attendanceReportDigestLocalDateKey(now, timezone)
-  const dueCadences = dueDigestCadences(policy, { now, todayKey: resolvedTodayKey })
+  const dueCadences = dueDigestCadences(policy, { now, todayKey: resolvedTodayKey, timezone })
   if (dueCadences.length === 0) {
     return { ran: true, cadences: [] }
   }
@@ -25606,6 +25603,11 @@ module.exports = {
     LEAVE_DEDUCTION_INSUFFICIENT_MODES,
     normalizeLeaveBalanceDeductionPolicySetting,
   },
+  __attendanceMakeupPunchPolicyForTests: {
+    normalizeMakeupPunchPolicySetting,
+    enforceMakeupPunchPolicy,
+    buildMakeupPunchPolicySnapshot,
+  },
   __attendanceBonusPolicyForTests: {
     normalizeAttendanceBonusPolicySetting,
     resolveFullAttendanceEligible,
@@ -27881,6 +27883,7 @@ module.exports = {
       // 考勤统计通知订阅 RD-1 latent config. Default OFF; no producer reads it until RD-3.
       attendanceReportDigestPolicy: z.object({
         enabled: z.boolean().optional(),
+        // Deprecated: accepted from old clients, never stored, returned or used (the company timezone applies).
         timezone: z.string().refine(isValidTimeZoneIdentifier, { message: 'Invalid timezone' }).optional(),
         channel: z.enum(['work_notification', 'email_smtp']).optional(),
         cadences: z.object({
@@ -27903,6 +27906,7 @@ module.exports = {
       // Supplied invalid values fail the PUT with 400; omitted values resolve through DEFAULT_SETTINGS.
       makeupPunchPolicy: z.object({
         enabled: z.boolean().optional(),
+        // Deprecated: accepted from old clients, never stored, returned or used (the company timezone applies).
         timezone: z.string().min(1).refine(isValidTimeZoneIdentifier, { message: 'Invalid IANA timezone' }).optional(),
         cycle: z.object({
           type: z.enum(['calendar_month']).optional(),

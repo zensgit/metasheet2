@@ -23,7 +23,9 @@ import { getTimezoneOffsetMinutes } from '../../utils/timezones'
 import type { AttendanceCurrentTimeContext } from './attendanceCurrentTimeContext'
 import { parseAttendanceCurrentTimeContext } from './attendanceCurrentTimeContext'
 import { normalizeAttendanceTimeZone, formatAttendanceClockTime, formatAttendanceDateKey } from './attendanceDateTimePresentation'
-import { classifyAttendanceDefaultRule, isAttendanceDefaultRulePlaceholderTimezone } from './attendanceDefaultRuleSource'
+import {
+  classifyAttendanceDefaultRule, isAttendanceDefaultRulePlaceholderTimezone, type AttendanceDefaultRuleState,
+} from './attendanceDefaultRuleSource'
 import { formatAttendanceDecisionInstant } from './attendanceRequestDecisionTime'
 import { timezoneCityLabel } from '../../utils/timezoneCityLabels'
 import {
@@ -265,6 +267,41 @@ export function companyZoneStatusHint(zone: string | null | undefined, at: Date,
   if (!normalized) return null
   const label = pageZoneLabel(normalized, at, isZh)
   return isZh ? `时间按公司时区 ${label}` : `Times in the company timezone: ${label}`
+}
+
+/**
+ * The read-only company zone in a settings form whose rules are calculated in it: the zone as
+ * named on the pages, and one sentence. Only this organization's own saved default rule counts;
+ * a borrowed or built-in rule, or a UTC-like one, is not set. A rule that was not read, or that
+ * the page cannot tie to its organization, is never called "not set".
+ */
+export function companyZoneSetting(
+  rule: AttendanceDefaultRuleState | null,
+  loadFailed: boolean,
+  at: Date,
+  isZh: boolean,
+): { label: string | null, hint: string } {
+  if (!rule && !loadFailed) return { label: COMPANY_ZONE_LOADING_PLACEHOLDER, hint: '' }
+  if (!rule || rule.source === 'unconfirmed') {
+    return {
+      label: null,
+      hint: isZh ? '公司时区未能确认，请到「默认规则」查看。' : 'The company timezone could not be confirmed. Check it under Default rule.',
+    }
+  }
+  const zone = rule.source === 'stored' && !isAttendanceDefaultRulePlaceholderTimezone(rule.timezone)
+    ? normalizeAttendanceTimeZone(rule.timezone) : null
+  if (!zone) {
+    return {
+      label: null,
+      hint: isZh
+        ? '公司时区尚未设置，请在「默认规则」选择时区并保存。设置之前按系统的业务时区计算。'
+        : "The company timezone is not set yet. Choose a timezone under Default rule and save. Until then the system's business timezone applies.",
+    }
+  }
+  return {
+    label: pageZoneLabel(zone, at, isZh),
+    hint: isZh ? '按公司时区计算，在「默认规则」中修改。' : 'Calculated in the company timezone. Change it under Default rule.',
+  }
 }
 
 /** The display locale the company-zone texts are formatted in. */

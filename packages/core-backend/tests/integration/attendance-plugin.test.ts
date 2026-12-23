@@ -11007,7 +11007,6 @@ attendanceIntegrationDescribe(
       try {
         const full = {
           enabled: true,
-          timezone: 'America/Los_Angeles',
           channel: 'email_smtp',
           cadences: {
             daily: { enabled: true, sendAt: '18:30', recipients: ['self'] },
@@ -11017,7 +11016,10 @@ attendanceIntegrationDescribe(
         }
         // (1) full PUT → GET returns the complete latent shape — locks DEFAULT_SETTINGS + normalizeSettings
         // + zod + mergeSettings. No scheduler producer reads this policy until RD-3.
-        expect((await putSettings({ attendanceReportDigestPolicy: full })).status).toBe(200)
+        // The deprecated timezone of an old client is accepted, and neither answered nor stored.
+        const saved = await putSettings({ attendanceReportDigestPolicy: { ...full, timezone: 'America/Los_Angeles' } })
+        expect(saved.status).toBe(200)
+        expect((saved.body as { data?: Record<string, unknown> }).data?.attendanceReportDigestPolicy).toEqual(full)
         expect((await loadSettingsForTest(adminToken)).attendanceReportDigestPolicy).toEqual(full)
         // (2) top-level partial PUT preserves siblings.
         expect((await putSettings({ attendanceReportDigestPolicy: { enabled: false } })).status).toBe(200)
@@ -11057,7 +11059,6 @@ attendanceIntegrationDescribe(
       try {
         const full = {
           enabled: true,
-          timezone: 'Asia/Shanghai',
           cycle: { type: 'calendar_month', startDay: 15 },
           quota: { maxRequestsPerCycle: 5, countStatuses: ['pending', 'approved'], principal: 'self_service_user' },
           submitWindow: { unit: 'calendar_day', days: 14 },
@@ -11068,7 +11069,10 @@ attendanceIntegrationDescribe(
         }
 
         // (1) full PUT → GET returns the whole shape (DEFAULT_SETTINGS + normalizeSettings + zod + mergeSettings).
-        expect((await putSettings({ makeupPunchPolicy: full })).status).toBe(200)
+        // The deprecated timezone of an old client is accepted, and neither answered nor stored.
+        const saved = await putSettings({ makeupPunchPolicy: { ...full, timezone: 'America/Los_Angeles' } })
+        expect(saved.status).toBe(200)
+        expect((saved.body as { data?: Record<string, unknown> }).data?.makeupPunchPolicy).toEqual(full)
         expect((await loadSettingsForTest(adminToken)).makeupPunchPolicy).toEqual(full)
 
         // (2) top-level partial PUT preserves siblings.
@@ -18843,9 +18847,9 @@ attendanceIntegrationDescribe(
       return res.status
     }
 
+    // None of these organizations has a default rule unless a test seeds one, so the business timezone applies.
     function digestPolicy(opts: {
       enabled?: boolean
-      timezone?: string
       channel?: 'work_notification' | 'email_smtp'
       daily?: { enabled: boolean; sendAt?: string; recipients?: string[] }
       weekly?: { enabled: boolean; weekday?: number; sendAt?: string; recipients?: string[] }
@@ -18853,7 +18857,6 @@ attendanceIntegrationDescribe(
     }): Record<string, unknown> {
       return {
         enabled: opts.enabled ?? true,
-        timezone: opts.timezone ?? 'UTC',
         channel: opts.channel ?? 'work_notification',
         cadences: {
           daily: { enabled: opts.daily?.enabled ?? false, sendAt: opts.daily?.sendAt ?? '00:00', recipients: opts.daily?.recipients ?? ['self'] },
@@ -19446,7 +19449,7 @@ attendanceIntegrationDescribe(
       expect(adminToken).toBeTruthy()
       if (!adminToken) return
       const pool = new Pool({ connectionString: dbUrl })
-      // now (UTC) = 2026-06-15, which is a Monday. weekday(Mon=1) and dayOfMonth(15) are derived, not eyeballed.
+      // now = 2026-06-15 17:30 in the business timezone, which is a Monday. weekday(Mon=1) and dayOfMonth(15) are derived, not eyeballed.
       const now = new Date('2026-06-15T09:30:00.000Z')
       const todayKey = '2026-06-15'
       const matchingWeekday = weekdayMonday1(todayKey)
@@ -19468,7 +19471,7 @@ attendanceIntegrationDescribe(
         expect(resNotDue.cadences).toEqual([])
         expect((await fetchDeliveries(pool, org)).length).toBe(0)
 
-        // (b) Before sendAt: anchors match but local time (09:30) is before sendAt 23:00 → not due.
+        // (b) Before sendAt: anchors match but local time (17:30) is before sendAt 23:00 → not due.
         expect(await putDigestPolicy(adminToken, digestPolicy({
           enabled: true,
           weekly: { enabled: true, weekday: matchingWeekday, sendAt: '23:00' },
@@ -19508,6 +19511,67 @@ attendanceIntegrationDescribe(
         await pool.end().catch(() => undefined)
       }
     })
+
+    it('uses the company timezone of each organization, and sends once around both clock changes', async () => {
+      if (!baseUrl || !attendanceIntegrationDbUrl) throw new Error('Digest integration fixture unavailable')
+      const suffix = randomUUID()
+      const zones: Record<string, string | null> = {
+        [`digest-ny-${suffix}`]: 'America/New_York', [`digest-sh-${suffix}`]: 'Asia/Shanghai', [`digest-unset-${suffix}`]: null,
+      }
+      const orgs = Object.keys(zones)
+      const [newYork, shanghai, unset] = orgs
+      const token = await digestAdminToken(`digest-zone-admin-${suffix}`)
+      if (!token) throw new Error('Digest admin fixture unavailable')
+      const pool = new Pool({ connectionString: attendanceIntegrationDbUrl })
+      const users = orgs.map((_org, index) => `digest-zone-u${index}-${suffix}`)
+      const setDaily = async (sendAt: string) => {
+        // An old client still sends a zone. It must not move any organization.
+        expect(await putDigestPolicy(token, { ...digestPolicy({ daily: { enabled: true, sendAt } }), timezone: 'Asia/Shanghai' })).toBe(200)
+      }
+      /** Runs one tick for every organization; returns the periods created by it. */
+      const tick = async (instant: string) => {
+        const created: Record<string, string[]> = {}
+        for (const org of orgs) {
+          const before = new Set((await fetchDeliveries(pool, org)).map(row => row.source_key))
+          await withEnv('true', () => runDigest(pool, org, new Date(instant)))
+          created[org] = (await fetchDeliveries(pool, org)).filter(row => !before.has(row.source_key)).map(row => row.payload.period.from)
+        }
+        return created
+      }
+      try {
+        for (const [index, org] of orgs.entries()) {
+          await seedUser(pool, users[index]!, org)
+          if (zones[org]) {
+            await pool.query(`INSERT INTO attendance_rules (id,org_id,name,timezone,work_start_time,work_end_time,working_days,is_default)
+              VALUES ($1,$2,'digest zone',$3,'09:00','18:00','[1,2,3,4,5]'::jsonb,true)`, [randomUUID(), org, zones[org]])
+          }
+        }
+        await setDaily('08:00')
+        // Winter: 01:00Z is 09:00 on the 14th in Shanghai and 20:00 on the 13th in New York.
+        expect(await tick('2026-01-14T01:00:00Z')).toEqual({ [newYork!]: ['2026-01-12'], [shanghai!]: ['2026-01-13'], [unset!]: ['2026-01-13'] })
+        expect(await tick('2026-01-14T14:00:00Z')).toEqual({ [newYork!]: ['2026-01-13'], [shanghai!]: [], [unset!]: [] })
+        // Summer: 12:00Z is 08:00 in New York.
+        expect(await tick('2026-07-14T11:59:00Z')).toEqual({ [newYork!]: [], [shanghai!]: ['2026-07-13'], [unset!]: ['2026-07-13'] })
+        expect(await tick('2026-07-14T12:00:00Z')).toEqual({ [newYork!]: ['2026-07-13'], [shanghai!]: [], [unset!]: [] })
+
+        // 8 March 2026, New York: 02:30 does not exist. Due at 03:00, once.
+        await setDaily('02:30')
+        const spring = []
+        for (const instant of ['06:59', '07:00', '07:30', '08:00']) spring.push((await tick(`2026-03-08T${instant}:00Z`))[newYork!])
+        expect(spring).toEqual([[], ['2026-03-07'], [], []])
+
+        // 1 November 2026, New York: 01:30 comes at 05:30Z and again at 06:30Z. Sent at the first, once.
+        await setDaily('01:30')
+        const autumn = []
+        for (const instant of ['05:29', '05:30', '06:29', '06:30', '07:00']) autumn.push((await tick(`2026-11-01T${instant}:00Z`))[newYork!])
+        expect(autumn).toEqual([[], ['2026-10-31'], [], [], []])
+      } finally {
+        await putDigestPolicy(token, digestPolicy({ enabled: false })).catch(() => undefined)
+        await pool.query('DELETE FROM attendance_rules WHERE org_id = ANY($1::text[])', [orgs])
+        for (const org of orgs) await cleanupDigestOrg(pool, org, users)
+        await pool.end().catch(() => undefined)
+      }
+    }, 60_000)
   })
 
   describe('attendance report sync scheduled trigger (A2, design-lock #3623, RATIFIED owner-delegated 2026-07-05)', () => {

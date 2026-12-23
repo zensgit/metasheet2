@@ -31,6 +31,7 @@ const state = vi.hoisted(() => ({
   },
   execute: vi.fn(),
   update: vi.fn(),
+  query: vi.fn(),
 }))
 
 // The shared approval role set also reads the actor's stored role ids from the database. These
@@ -49,7 +50,7 @@ vi.mock('../../src/services/approval-actor-roles', async (importOriginal) => {
 
 vi.mock('../../src/db/pg', () => ({
   pool: {
-    query: vi.fn(async () => ({ rows: [], rowCount: 0 })),
+    query: state.query,
     connect: vi.fn(),
   },
 }))
@@ -86,6 +87,7 @@ describe('approval-card web terminal route seam', () => {
   let app: Express
 
   beforeEach(() => {
+    state.query.mockReset().mockResolvedValue({ rows: [{ timezone: 'America/New_York' }], rowCount: 1 })
     state.execute.mockReset().mockResolvedValue(state.actionOutcome)
     state.update.mockReset().mockResolvedValue({
       status: 'failed',
@@ -113,7 +115,34 @@ describe('approval-card web terminal route seam', () => {
     })
     expect(state.execute).toHaveBeenCalledTimes(1)
     expect(state.update).toHaveBeenCalledTimes(1)
-    expect(state.update).toHaveBeenCalledWith(state.actionOutcome)
-    expect(state.execute.mock.invocationCallOrder[0]).toBeLessThan(state.update.mock.invocationCallOrder[0])
+    // The company timezone of the approval's organization goes to the card, and not into the HTTP answer.
+    expect(state.update).toHaveBeenCalledWith(state.actionOutcome, undefined, 'America/New_York')
+    expect(state.query.mock.calls.filter(([sql]) => String(sql).includes('JOIN attendance_rules')).map(([, params]) => params))
+      .toEqual([['approval-1']])
+    expect(JSON.stringify(response.body)).not.toContain('America/New_York')
+    expect(state.execute.mock.invocationCallOrder[0]).toBeLessThan(state.query.mock.invocationCallOrder[0])
+    expect(state.query.mock.invocationCallOrder[0]).toBeLessThan(state.update.mock.invocationCallOrder[0])
+  })
+
+  it('keeps the decision and the card update when the company timezone cannot be read', async () => {
+    state.query.mockRejectedValue(new Error('READ_FAILED'))
+    pinned.setApp(app)
+    const response = await request(pinned.url())
+      .post(`/api/approval-card-deliveries/${state.actionOutcome.summary.deliveryId}/actions`)
+      .send({ decision: 'reject', comment: '材料不完整', t: 'a'.repeat(32) })
+    expect(response.status).toBe(200)
+    expect(state.update.mock.calls).toEqual([[state.actionOutcome, undefined, null]])
+  })
+
+  it('reads no company timezone for a card that shows no handled time', async () => {
+    const outcome = { ...state.actionOutcome, summary: { ...state.actionOutcome.summary, actedAction: 'approve' } }
+    state.execute.mockResolvedValue(outcome)
+    pinned.setApp(app)
+    const response = await request(pinned.url())
+      .post(`/api/approval-card-deliveries/${state.actionOutcome.summary.deliveryId}/actions`)
+      .send({ decision: 'approve', t: 'a'.repeat(32) })
+    expect(response.status).toBe(200)
+    expect(state.query.mock.calls.filter(([sql]) => String(sql).includes('JOIN attendance_rules'))).toEqual([])
+    expect(state.update.mock.calls).toEqual([[outcome, undefined, null]])
   })
 })

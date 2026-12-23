@@ -14,6 +14,7 @@ import { resolveAttendanceWallTime } from '../src/views/attendance/attendanceWal
 import {
   companyZoneCountHint,
   companyZonePageHint,
+  companyZoneSetting,
   companyZoneStatusHint,
   companyZoneUnsetHint,
   deviceLocalLine,
@@ -118,6 +119,9 @@ describe('attendance timezone labels never show the letters UTC or GMT', () => {
             companyZoneStatusHint(sample.zone, sample.instant, isZh),
             companyZoneCountHint(sample.zone, sample.instant, isZh),
             companyZoneUnsetHint(isZh),
+            ...(['stored', 'borrowed', 'builtin', 'unconfirmed'] as const).flatMap(source =>
+              Object.values(companyZoneSetting({ source, timezone: sample.zone }, false, sample.instant, isZh))),
+            companyZoneSetting(null, true, sample.instant, isZh).hint,
             deviceZonePageHint(other, sample.instant, isZh),
             formatAttendanceRowInstant(value, locale, 'org-a', { zone: sample.zone, orgId: 'org-a', state: 'ready' }, other),
             formatAttendanceRowInstant(value, locale, 'org-b', { zone: sample.zone, orgId: 'org-a', state: 'ready' }, other),

@@ -8,6 +8,7 @@ import {
   companyZoneFromDefaultRule,
   companyZoneFromRulesMe,
   companyZonePageHint,
+  companyZoneSetting,
   companyZoneStatusHint,
   companyZoneUnsetHint,
   deviceLocalLine,
@@ -211,6 +212,45 @@ describe('page hints', () => {
     expect(companyZoneStatusHint('Asia/Shanghai', at, false)).toBe('Times in the company timezone: +08:00 · Asia/Shanghai')
     expect(companyZoneStatusHint('UTC', at, true)).toBe('时间按公司时区 +00:00')
     expect(companyZoneStatusHint(null, at, true)).toBeNull()
+  })
+})
+
+describe('company zone in a settings form', () => {
+  const at = new Date('2026-12-13T01:00:00.000Z')
+  const stored = (timezone: string) => ({ source: 'stored' as const, timezone })
+  const notSet = {
+    zh: '公司时区尚未设置，请在「默认规则」选择时区并保存。设置之前按系统的业务时区计算。',
+    en: "The company timezone is not set yet. Choose a timezone under Default rule and save. Until then the system's business timezone applies.",
+  }
+  const unknown = {
+    zh: '公司时区未能确认，请到「默认规则」查看。',
+    en: 'The company timezone could not be confirmed. Check it under Default rule.',
+  }
+
+  it('names the saved zone as the pages do', () => {
+    expect(companyZoneSetting(stored('Asia/Shanghai'), false, at, true))
+      .toEqual({ label: '+08:00 · 北京', hint: '按公司时区计算，在「默认规则」中修改。' })
+    expect(companyZoneSetting(stored('America/New_York'), false, at, true).label).toBe('纽约')
+    expect(companyZoneSetting(stored('America/New_York'), false, at, false))
+      .toEqual({ label: 'America/New_York', hint: 'Calculated in the company timezone. Change it under Default rule.' })
+  })
+
+  it('says "not set" only when no zone was chosen for this organization', () => {
+    for (const rule of [
+      stored('UTC'), stored('Etc/GMT+5'), stored('Not/AZone'), stored(''),
+      { source: 'builtin' as const, timezone: 'UTC' }, { source: 'borrowed' as const, timezone: 'Asia/Tokyo' },
+    ]) {
+      expect(companyZoneSetting(rule, false, at, true)).toEqual({ label: null, hint: notSet.zh })
+      expect(companyZoneSetting(rule, false, at, false)).toEqual({ label: null, hint: notSet.en })
+    }
+  })
+
+  it('never calls a rule that was not read, or not tied to the organization, "not set"', () => {
+    for (const [rule, failed] of [[null, true], [{ source: 'unconfirmed' as const, timezone: 'UTC' }, false]] as const) {
+      expect(companyZoneSetting(rule, failed, at, true)).toEqual({ label: null, hint: unknown.zh })
+      expect(companyZoneSetting(rule, failed, at, false)).toEqual({ label: null, hint: unknown.en })
+    }
+    expect(companyZoneSetting(null, false, at, true)).toEqual({ label: '…', hint: '' })
   })
 })
 
