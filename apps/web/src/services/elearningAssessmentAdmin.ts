@@ -2,7 +2,7 @@ import { apiFetch } from '../utils/api'
 import {
   ElearningApiError,
   type ElearningCapabilities,
-  type ElearningQuestionType,
+  type ElearningExamQuestionType,
 } from './elearning'
 
 export const ELEARNING_ASSESSMENT_XLSX_MIME =
@@ -46,7 +46,7 @@ export interface ElearningAdminQuestionRevision {
   questionId: string
   questionRevisionId: string
   revision: number
-  questionType: ElearningQuestionType
+  questionType: ElearningExamQuestionType
   prompt: string
   options: ElearningAdminQuestionOption[]
   correctOptionIds: string[]
@@ -146,8 +146,8 @@ function requireIsoTimestamp(value: unknown, status: number): string {
   return text
 }
 
-function requireQuestionType(value: unknown, status: number): ElearningQuestionType {
-  if (value !== 'single_choice' && value !== 'multiple_choice' && value !== 'true_false') {
+function requireQuestionType(value: unknown, status: number): ElearningExamQuestionType {
+  if (value !== 'single_choice' && value !== 'multiple_choice' && value !== 'true_false' && value !== 'short_answer') {
     failShape(status)
   }
   return value
@@ -179,10 +179,11 @@ async function requestJson(
   path: string,
   expectedStatus: number,
   init: RequestInit,
+  send: typeof apiFetch = apiFetch,
 ): Promise<unknown> {
   let response: Response
   try {
-    response = await apiFetch(path, init)
+    response = await send(path, init)
   } catch {
     fail('network_error', 0)
   }
@@ -193,11 +194,11 @@ async function requestJson(
   return payload
 }
 
-function postJson(path: string, body: Record<string, unknown>): Promise<unknown> {
+function postJson(path: string, body: Record<string, unknown>, send: typeof apiFetch): Promise<unknown> {
   return requestJson(path, 201, {
     method: 'POST',
     body: JSON.stringify(body),
-  })
+  }, send)
 }
 
 function parseOption(value: unknown, status: number): ElearningAdminQuestionOption {
@@ -222,12 +223,14 @@ function parseQuestion(value: unknown, status: number): ElearningAdminQuestionRe
     'createdAt',
   ] as const
   if (!isPlainObject(value) || !exactKeys(value, keys)) failShape(status)
-  if (!Array.isArray(value.options) || value.options.length < 2 || value.options.length > 20) {
+  const questionType = requireQuestionType(value.questionType, status)
+  const manual = questionType === 'short_answer'
+  if (!Array.isArray(value.options) || value.options.length > 20 || (manual ? value.options.length !== 0 : value.options.length < 2)) {
     failShape(status)
   }
   const options = value.options.map((option) => parseOption(option, status))
   if (new Set(options.map((option) => option.id)).size !== options.length) failShape(status)
-  if (!Array.isArray(value.correctOptionIds) || value.correctOptionIds.length < 1) {
+  if (!Array.isArray(value.correctOptionIds) || (manual ? value.correctOptionIds.length !== 0 : value.correctOptionIds.length < 1)) {
     failShape(status)
   }
   const correctOptionIds = value.correctOptionIds.map((id) => requireText(id, status))
@@ -237,8 +240,7 @@ function parseQuestion(value: unknown, status: number): ElearningAdminQuestionRe
   ) {
     failShape(status)
   }
-  const questionType = requireQuestionType(value.questionType, status)
-  if (questionType !== 'multiple_choice' && correctOptionIds.length !== 1) failShape(status)
+  if (!manual && questionType !== 'multiple_choice' && correctOptionIds.length !== 1) failShape(status)
   return {
     questionId: requireUuid(value.questionId, status),
     questionRevisionId: requireUuid(value.questionRevisionId, status),
@@ -310,15 +312,35 @@ export function isElearningAssessmentAdminReady(value: ElearningCapabilities): b
   return value.enabled && value.capabilities.content && value.capabilities.assessment
 }
 
-export async function createElearningQuestionBank(title: string): Promise<{ bankId: string }> {
-  const payload = await postJson('/api/elearning/assessment/question-banks', { title })
+export async function createElearningQuestionBank(
+  title: string,
+  send: typeof apiFetch = apiFetch,
+): Promise<{ bankId: string }> {
+  const payload = await postJson('/api/elearning/assessment/question-banks', { title }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, ['bankId'])) failShape(201)
   return { bankId: requireUuid(payload.bankId, 201) }
+}
+
+export type ElearningBankQuestionInput = Pick<ElearningAdminQuestionRevision,
+  'questionType' | 'prompt' | 'points' | 'options' | 'correctOptionIds'>
+
+export async function createElearningBankQuestion(
+  bankId: string,
+  question: ElearningBankQuestionInput,
+  send: typeof apiFetch = apiFetch,
+): Promise<void> {
+  const id = encodeURIComponent(requireInputUuid(bankId))
+  const payload = await postJson(`/api/elearning/assessment/question-banks/${id}/questions`, { question }, send)
+  if (!isPlainObject(payload) || !exactKeys(payload, ['questionId', 'questionRevisionId', 'revision'])) failShape(201)
+  requireUuid(payload.questionId, 201)
+  requireUuid(payload.questionRevisionId, 201)
+  requireSafeInt(payload.revision, 201, 1)
 }
 
 export async function listElearningQuestionBanks(
   page = 1,
   pageSize = 50,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningQuestionBankListResult> {
   const query = new URLSearchParams({
     page: String(requirePage(page, PAGE_MAX)),
@@ -328,6 +350,7 @@ export async function listElearningQuestionBanks(
     `/api/elearning/assessment/question-banks?${query.toString()}`,
     200,
     { method: 'GET' },
+    send,
   )
   return parseBankList(payload, 200)
 }
@@ -336,6 +359,7 @@ export async function listElearningBankQuestions(
   bankId: string,
   page = 1,
   pageSize = ELEARNING_ASSESSMENT_ADMIN_PAGE_SIZE_MAX,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningQuestionBankQuestionsResult> {
   const query = new URLSearchParams({
     page: String(requirePage(page, PAGE_MAX)),
@@ -346,6 +370,7 @@ export async function listElearningBankQuestions(
     `/api/elearning/assessment/question-banks/${id}/questions?${query.toString()}`,
     200,
     { method: 'GET' },
+    send,
   )
   return parseBankQuestions(payload, 200)
 }
@@ -353,6 +378,7 @@ export async function listElearningBankQuestions(
 export async function importElearningQuestionBankXlsx(
   bankId: string,
   file: File,
+  send: typeof apiFetch = apiFetch,
 ): Promise<{ importedCount: number }> {
   const id = encodeURIComponent(requireInputUuid(bankId))
   const payload = await requestJson(
@@ -363,6 +389,7 @@ export async function importElearningQuestionBankXlsx(
       headers: { 'Content-Type': ELEARNING_ASSESSMENT_XLSX_MIME },
       body: file,
     },
+    send,
   )
   if (!isPlainObject(payload) || !exactKeys(payload, ['importedCount'])) failShape(201)
   return { importedCount: requireSafeInt(payload.importedCount, 201, 1) }
@@ -370,6 +397,7 @@ export async function importElearningQuestionBankXlsx(
 
 export async function publishElearningFixedPaper(
   input: ElearningFixedPaperPublishRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningFixedPaperResult> {
   const payload = await postJson('/api/elearning/assessment/papers', {
     title: input.title,
@@ -377,7 +405,7 @@ export async function publishElearningFixedPaper(
       questionRevisionId: item.questionRevisionId,
       points: item.points,
     })),
-  })
+  }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, [
     'paperId',
     'status',
@@ -397,6 +425,7 @@ export async function publishElearningFixedPaper(
 
 export async function publishElearningPaperExam(
   input: ElearningPaperExamPublishRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningPaperExamResult> {
   const payload = await postJson('/api/elearning/assessment/exams', {
     paperId: input.paperId,
@@ -409,7 +438,7 @@ export async function publishElearningPaperExam(
     shuffleQuestions: input.shuffleQuestions,
     shuffleOptions: input.shuffleOptions,
     disclosurePolicy: input.disclosurePolicy,
-  })
+  }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, [
     'examId',
     'paperId',

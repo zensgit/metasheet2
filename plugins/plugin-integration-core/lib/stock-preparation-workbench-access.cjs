@@ -256,6 +256,20 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: 'stock-prep-project-target-create',
   }),
   Object.freeze({
+    capability: 'projectTarget.sharedRecreationStatus',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/shared-recreation',
+    control: 'stock-prep-shared-recreation-status',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.sharedRecreate',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/shared-recreation',
+    control: 'stock-prep-shared-recreate',
+  }),
+  Object.freeze({
     // The tenant's registry rows (handles, enums, counts). OPERATE. Its control is the home page's
     // 「每个项目一张备料表」 line, which renders only when this list answered.
     capability: 'projectTarget.list',
@@ -363,6 +377,21 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     path: '/api/integration/stock-preparation/projects/:projectNo/target/manual-rows',
     control: 'stock-prep-project-manual-rows-set',
   }),
+  // Only the administrator can change a registered project's preview settings.
+  Object.freeze({
+    capability: 'projectTarget.materialChangeRulesRead',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
+    control: 'stock-prep-project-material-change-rules-status',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.materialChangeRulesSet',
+    code: STOCK_PREP_ADMIN,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
+    control: 'stock-prep-project-material-change-rules-set',
+  }),
   Object.freeze({
     // 批次标识 BI-1b (design §8.7; register R-65): the pull-batch STATUS read of one project sheet — whether its two batch
     // columns are present / locked / visible, its ledger state and its values-free row classes. ADMIN (the install it
@@ -455,6 +484,14 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     path: '/api/integration/stock-preparation/projects/:projectNo/refresh/holds',
     control: 'stock-prep-refresh-holds',
   }),
+  // A separate on-demand count on the home page. No private hold or review receipt.
+  Object.freeze({
+    capability: 'refresh.deferredSummary',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/deferred-summary',
+    control: 'stock-prep-home-deferred-summary',
+  }),
   Object.freeze({
     capability: 'refresh.evidence',
     code: STOCK_PREP_PULL,
@@ -509,6 +546,83 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: 'stock-prep-refresh-change-plan-confirm',
   }),
   Object.freeze({
+    capability: 'refresh.changePlanSelectionCheck',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/selection-check',
+    control: null,
+  }),
+  Object.freeze({
+    capability: 'refresh.changePlanPreflightReduction',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/preflight-reduction',
+    control: 'stock-prep-selected-reduction-preflight',
+  }),
+  Object.freeze({
+    capability: 'refresh.reductionHistory',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/reductions',
+    control: 'stock-prep-reduction-history-load',
+  }),
+  Object.freeze({
+    capability: 'refresh.changePlanRecoverMyReductions',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/recover-my-reductions',
+    control: 'stock-prep-reduction-recover-mine',
+  }),
+  Object.freeze({
+    capability: 'refresh.changePlanRecoverReduction',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/recover-reduction',
+    control: 'stock-prep-reduction-recover',
+  }),
+  Object.freeze({
+    capability: 'refresh.changePlanApplyReduction',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/apply-reduction',
+    control: 'stock-prep-selected-reduction-apply',
+  }),
+  Object.freeze({
+    capability: 'refresh.changePlanDispatchSelected',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/dispatch-selected',
+    control: 'stock-prep-selected-dispatch-submit',
+  }),
+  Object.freeze({
+    capability: 'refresh.projectSnapshotBatches',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/snapshot-batches',
+    control: 'stock-prep-project-batches-open',
+  }),
+  Object.freeze({
+    capability: 'refresh.snapshotChanges',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/changes',
+    control: 'stock-prep-batch-changes-load',
+  }),
+  Object.freeze({
+    capability: 'refresh.snapshotDispatchHistory',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/dispatch-history',
+    control: 'stock-prep-dispatch-history-load',
+  }),
+  Object.freeze({
+    capability: 'refresh.snapshotReceivedLines',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/received-lines',
+    control: 'stock-prep-received-lines-load',
+  }),
+  Object.freeze({
     capability: 'refresh.reviewComplete',
     code: STOCK_PREP_PULL,
     method: 'POST',
@@ -525,6 +639,14 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     method: 'GET',
     path: '/api/integration/stock-preparation/projects/:projectNo/refresh/executions',
     control: 'stock-prep-refresh-executions',
+  }),
+  // Execution history opens business values through a separate audited request.
+  Object.freeze({
+    capability: 'refresh.executionConfirmation',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/executions/:executionId/confirmed-changes',
+    control: 'stock-prep-execution-confirmation-open',
   }),
   Object.freeze({
     capability: 'refresh.recover',

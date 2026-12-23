@@ -552,6 +552,12 @@ function testReadPlanValidation() {
     StockPreparationBomExpansionError,
     'unsupported source kind rejected',
   )
+  for (const fields of [{ relationshipIdField: 'LineId' },
+    { relationshipIdField: 'LineId', relationshipConfigField: 'lineid' },
+    { relationshipIdField: plan.bomDetail.sortField, relationshipConfigField: 'LineConfig' }]) {
+    assert.throws(() => normalizeStockPreparationBomReadPlan({ ...plan, bomDetail: { ...plan.bomDetail, ...fields } }),
+      /two distinct dedicated source columns/)
+  }
   assert.throws(
     () => normalizeStockPreparationBomReadPlan({ ...plan, bomDetail: { ...plan.bomDetail, joins: ['DN_PDM_PartLibraryInfo'] } }),
     StockPreparationBomExpansionError,
@@ -624,6 +630,25 @@ async function testSpecAndCreateTimeAreDeclaredNotGuessed() {
   const evidenceJson = JSON.stringify(summarizeBomExpansionForEvidence(declared))
   assert.ok(!evidenceJson.includes('DN1200'), 'evidence hides 规格')
   assert.ok(!evidenceJson.includes('2026-08-30'), 'evidence hides the creation time')
+
+  // A unit has its own explicit column and is preserved exactly, including case.
+  const unitParts = [
+    { OBJ_ID: 'PART-A', IdentityNo: 'A-001', IdentityName: 'Assembly', Material: 'Steel', SysVer: 'V1', QtyUnit: 'mG' },
+    { OBJ_ID: 'PART-B', IdentityNo: 'B-001', IdentityName: 'Bolt', Material: 'Iron', SysVer: 'V1', QtyUnit: ' mG ' },
+  ]
+  const runUnits = readPlan => expandPlmProjectBom({ projectNo: 'P-001', readPlan,
+    sourceAdapter: createAdapter(baseData({ DN_PDM_PartLibraryInfo: unitParts })).adapter })
+  assert.ok((await runUnits(plan)).rows.every(row => !Object.hasOwn(row, 'designUnit')))
+  const unitPlan = { ...plan, part: { ...plan.part, designUnitField: 'QtyUnit' } }
+  const withUnits = await runUnits(unitPlan)
+  assert.equal(normalizeStockPreparationBomReadPlan(unitPlan).part.designUnitField, 'QtyUnit')
+  assert.equal(withUnits.rows.find(row => row.componentSourceId === 'PART-A').designUnit, 'mG')
+  assert.equal(withUnits.rows.find(row => row.componentSourceId === 'PART-B').designUnit, undefined)
+  assert.equal(JSON.stringify(summarizeBomExpansionForEvidence(withUnits)).includes('mG'), false)
+  for (const designUnitField of ['identityno', 'Quantity;DROP']) {
+    assert.throws(() => normalizeStockPreparationBomReadPlan({ ...unitPlan, part: { ...unitPlan.part, designUnitField } }),
+      StockPreparationBomExpansionError)
+  }
 
   // (5) The DECLARED batch rule survives plan normalization — it is the deployment's one
   //     configuration surface, so dropping it here would make the rule unreachable.

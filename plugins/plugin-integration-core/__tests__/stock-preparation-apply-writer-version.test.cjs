@@ -202,6 +202,47 @@ test('EV-1c an ADD that finds an existing row is patched exactly as before, what
 
 // ── EV-2 / EV-3 / EV-4 ─────────────────────────────────────────────────────────────────────────────────
 
+test('a specification write stops after a concurrent department completion', async () => {
+  const seed = [seedRow('A', 'rec_a', { componentSpec: 'M1' }), seedRow('B', 'rec_b')]
+  const host = createHost(seed)
+  host.hooks.insideHostWrite = async recordId => {
+    if (recordId === 'rec_a') commit(host, recordId, { warehouseDone: true, notes: 'synthetic completion note' })
+  }
+  const result = await apply(host, [updateDecision('A', { componentSpec: 'M2' }), updateDecision('B', { material: 'M-3' })], {
+    expectedRecords: expectedFor(seed),
+    protectCompletedSpecifications: true,
+  })
+  assert.equal(result.status, 'aborted')
+  assert.equal(result.abort.code, CHANGE_PLAN_STALE_CODE)
+  assert.equal(result.abort.error.details.reason, 'protected_spec_change')
+  assert.equal(result.counts.updated, 0)
+  assert.equal(patchesOf(host).length, 1, 'the version conflict is not retried for a protected specification')
+  assert.equal(host.rows[0].data.componentSpec, 'M1')
+  assert.equal(host.rows[0].data.warehouseDone, true)
+  assert.equal(host.rows[0].data.notes, 'synthetic completion note')
+  assert.deepEqual(host.rows[1], seed[1])
+})
+
+test('a department completion does not stop a retry that keeps the existing specification', async () => {
+  const seed = [seedRow('A', 'rec_a', { componentSpec: 'M1' })]
+  const host = createHost(seed)
+  host.hooks.beforeHostRead = async recordId => {
+    host.hooks.beforeHostRead = null
+    commit(host, recordId, { procurementDone: true, notes: 'synthetic completion note' })
+  }
+  const result = await apply(host, [updateDecision('A', { componentSpec: 'M1', material: 'M-3' })], {
+    expectedRecords: expectedFor(seed),
+    protectCompletedSpecifications: true,
+  })
+  assert.equal(result.status, 'succeeded')
+  assert.deepEqual(patchesOf(host).map(patch => patch.expectedVersion), [3, 4])
+  assert.equal(host.rows[0].data.componentSpec, 'M1')
+  assert.equal(host.rows[0].data.material, 'M-3')
+  assert.equal(host.rows[0].data.procurementDone, true)
+  assert.equal(host.rows[0].data.notes, 'synthetic completion note')
+})
+
+
 test('EV-2 a person\'s edit since the recompute => one re-read, one retry with the fresh version, the same patch, the person\'s value kept', async () => {
   const seed = [seedRow('A', 'rec_a'), seedRow('B', 'rec_b')]
   const host = createHost(seed)

@@ -71,14 +71,15 @@ components:
         evaluatedUsers: { type: integer, minimum: 0 }
         affectedUsers: { type: integer, minimum: 0 }
         conflictingUsers: { type: integer, minimum: 0 }
-        conflictCounts:
-          type: object
-          additionalProperties: false
-          required: [startedContext, tripContext, invalidTargetContext]
-          properties:
-            startedContext: { type: integer, minimum: 0 }
-            tripContext: { type: integer, minimum: 0 }
-            invalidTargetContext: { type: integer, minimum: 0 }
+        conflictCounts: { $ref: '#/components/schemas/AttendanceTimezoneConflictCounts' }
+    AttendanceTimezoneConflictCounts:
+      type: object
+      additionalProperties: false
+      required: [startedContext, tripContext, invalidTargetContext]
+      properties:
+        startedContext: { type: integer, minimum: 0 }
+        tripContext: { type: integer, minimum: 0 }
+        invalidTargetContext: { type: integer, minimum: 0 }
     AttendanceTimezonePolicyImpactResponse:
       type: object
       additionalProperties: false
@@ -386,8 +387,44 @@ components:
             matchesCurrent: { type: boolean, nullable: true }
         legacy:
           type: object
-          description: Present only for a legacy-governed capability of a registered provider; booleans and fixed strings only
+          description: Present only for a legacy-governed capability of a registered provider; absent for gated DingTalk notification. Booleans and fixed strings only
           additionalProperties: true
+    DirectoryIntegrationNotificationCapability:
+      type: object
+      additionalProperties: false
+      required: [enabled, governance, effective, reason, anchor]
+      description: DingTalk notification is gated and never includes legacy details
+      properties:
+        enabled: { type: boolean }
+        governance:
+          nullable: true
+          type: string
+          enum: [gated, unsupported]
+          description: Null when the provider is not registered
+        effective:
+          nullable: true
+          type: boolean
+          description: Set only where governance is gated; null means the stored state does not govern the capability
+        reason:
+          nullable: true
+          type: string
+          enum:
+            - switch_off
+            - schema_unavailable
+            - org_mismatch
+            - state_mismatch
+            - provider_not_registered
+            - unsupported
+            - implementation_missing
+            - not_enabled
+            - integration_inactive
+            - scope_changed
+        anchor:
+          type: object
+          required: [bound, matchesCurrent]
+          properties:
+            bound: { type: boolean }
+            matchesCurrent: { type: boolean, nullable: true }
     DirectoryIntegrationCapabilities:
       type: object
       required: [integrationId, provider, integrationStatus, revision, updatedAt, capabilities]
@@ -403,7 +440,212 @@ components:
           properties:
             directory: { $ref: '#/components/schemas/DirectoryIntegrationCapability' }
             login: { $ref: '#/components/schemas/DirectoryIntegrationCapability' }
-            notification: { $ref: '#/components/schemas/DirectoryIntegrationCapability' }
+            notification: { $ref: '#/components/schemas/DirectoryIntegrationNotificationCapability' }
+    DirectoryIntegrationCapabilitiesPatch:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, capabilities]
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 0
+          description: The revision the caller last read; zero while the integration has no capability row
+        capabilities:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          description: Only the capabilities named here are changed
+          properties:
+            directory: { type: boolean }
+            login: { type: boolean }
+            notification: { type: boolean }
+    DirectoryIntegrationCapabilitiesPatchRefusal:
+      type: object
+      required: [ok, error]
+      description: Values-free refusal of a capability change; fixed codes and capability names only.
+      properties:
+        ok: { type: boolean, enum: [false] }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - DIRECTORY_CAPABILITIES_STALE
+                - CAPABILITY_PROVIDER_NOT_REGISTERED
+                - CAPABILITY_GOVERNED_BY_LEGACY_PATH
+                - CAPABILITY_UNSUPPORTED
+                - CAPABILITY_IMPLEMENTATION_MISSING
+                - CAPABILITY_INTEGRATION_INACTIVE
+                - CAPABILITY_SCOPE_INCOMPLETE
+                - CAPABILITY_PRECONDITION_FAILED
+                - CAPABILITY_LOGIN_SCOPE_TAKEN
+            message: { type: string }
+            details:
+              type: object
+              description: Absent for DIRECTORY_CAPABILITIES_STALE
+              required: [capability]
+              properties:
+                capability:
+                  type: string
+                  enum: [directory, login, notification]
+                reason:
+                  type: string
+                  description: Fixed code of the failed precondition or gate; present only for CAPABILITY_PRECONDITION_FAILED
+    DirectoryIntegrationCapabilitiesPatchInvalid:
+      type: object
+      required: [ok, error]
+      description: Values-free rejection of a capability change body; field tokens only.
+      properties:
+        ok: { type: boolean, enum: [false] }
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              type: string
+              enum: [DIRECTORY_CAPABILITIES_INVALID_INPUT]
+            message: { type: string }
+            details:
+              type: object
+              required: [fields]
+              properties:
+                fields:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+                    enum:
+                      - body
+                      - expectedRevision
+                      - capabilities
+                      - capabilities.directory
+                      - capabilities.login
+                      - capabilities.notification
+                      - unknown_field
+    OrgProfileLogo:
+      type: string
+      nullable: true
+      description: PNG or JPEG data URL assembled by the server from the stored image, or null
+      pattern: '^data:image/(png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$'
+    OrgProfileMineItem:
+      type: object
+      required: [orgId, name, shortName, logo]
+      properties:
+        orgId: { type: string }
+        name: { type: string, nullable: true, description: Null while the organization has no profile }
+        shortName: { type: string, nullable: true }
+        logo: { $ref: '#/components/schemas/OrgProfileLogo' }
+    OrgProfileMine:
+      type: object
+      required: [currentOrgId, items]
+      properties:
+        currentOrgId:
+          type: string
+          nullable: true
+          description: The organization of the verified session token while the caller is an active member of it; otherwise null
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OrgProfileMineItem' }
+    AdminOrgProfile:
+      type: object
+      required: [orgId, name, shortName, version, suggestedName, logo]
+      properties:
+        orgId: { type: string, description: The session organization }
+        name: { type: string, nullable: true }
+        shortName: { type: string, nullable: true }
+        version: { type: integer, minimum: 0, description: Zero while the organization has no profile }
+        logo: { $ref: '#/components/schemas/OrgProfileLogo' }
+        suggestedName:
+          type: string
+          nullable: true
+          description: The enterprise name of this organization's active DingTalk directory integration, when there is exactly one valid one
+    AdminOrgProfileWrite:
+      type: object
+      additionalProperties: false
+      required: [name, shortName, expectedVersion]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60, description: 1 to 60 characters (code points) after trimming and NFC }
+        shortName: { type: string, nullable: true, minLength: 1, maxLength: 12, description: 1 to 12 characters (code points) after trimming and NFC, or null }
+        expectedVersion: { type: integer, minimum: 0, maximum: 2147483647, description: The version the caller last read; zero while there is no profile }
+    AdminOrgProfileSaved:
+      type: object
+      required: [orgId, name, shortName, version]
+      properties:
+        orgId: { type: string }
+        name: { type: string }
+        shortName: { type: string, nullable: true }
+        version: { type: integer, minimum: 1 }
+    AdminOrgProfileLogoPut:
+      type: object
+      additionalProperties: false
+      required: [base64, expectedVersion]
+      properties:
+        base64: { type: string, format: byte, maxLength: 87384, description: Canonical base64 of a PNG or JPEG image of 16 to 512 pixels per dimension and at most 65536 bytes }
+        expectedVersion: { type: integer, minimum: 0, maximum: 2147483647 }
+    AdminOrgProfileLogoDelete:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion]
+      properties:
+        expectedVersion: { type: integer, minimum: 0, maximum: 2147483647 }
+    AdminOrgProfileLogoSaved:
+      type: object
+      required: [ok, data]
+      properties:
+        ok: { type: boolean, enum: [true] }
+        data:
+          type: object
+          required: [orgId, logo, version]
+          properties:
+            orgId: { type: string }
+            logo: { $ref: '#/components/schemas/OrgProfileLogo' }
+            version: { type: integer, minimum: 1 }
+    AdminOrgProfileInvalid:
+      type: object
+      required: [ok, error]
+      description: Values-free rejection of a profile request; fixed codes and tokens only.
+      properties:
+        ok: { type: boolean, enum: [false] }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [ORG_PROFILE_UNKNOWN_PARAMETERS, ORG_PROFILE_UNKNOWN_FIELDS, ORG_PROFILE_INVALID]
+            message: { type: string }
+            details:
+              type: object
+              description: Present for ORG_PROFILE_INVALID only
+              required: [field, reason]
+              properties:
+                field:
+                  type: string
+                  enum: [body, name, shortName, expectedVersion, base64]
+                reason:
+                  type: string
+                  enum:
+                    - not_object
+                    - required
+                    - not_string
+                    - invalid_unicode
+                    - newline
+                    - control_character
+                    - bidi_control
+                    - zero_width
+                    - blank_character
+                    - empty
+                    - too_long
+                    - combining_marks
+                    - no_letter_or_number
+                    - mixed_script
+                    - not_version
+                    - invalid_base64
+                    - invalid_image
+                    - invalid_dimensions
+                    - too_large
     NotificationError:
       type: object
       required: [error]
@@ -484,7 +726,7 @@ components:
             reason: { type: string, nullable: true }
         verified:
           type: boolean
-          description: Connection verification evidence; always false until evidence is stored
+          description: Whether current connection verification evidence is valid
         lastVerifiedAt: { type: string, format: date-time }
     NotificationEndpointCandidate:
       type: object
@@ -504,12 +746,16 @@ components:
       properties:
         delivery:
           type: object
+          additionalProperties: false
           required: [enabled, testSendAvailable, reason]
-          description: Nothing is sent in this version; delivery is always reported disabled
+          description: Whether delivery is enabled and a usable endpoint is ready for a test send
           properties:
-            enabled: { type: boolean, enum: [false] }
-            testSendAvailable: { type: boolean, enum: [false] }
-            reason: { type: string, enum: [delivery_disabled] }
+            enabled: { type: boolean }
+            testSendAvailable: { type: boolean }
+            reason:
+              type: string
+              nullable: true
+              enum: [delivery_disabled, capability_off, not_verified, endpoint_unusable, null]
         endpoints:
           type: array
           items: { $ref: '#/components/schemas/NotificationEndpoint' }
@@ -539,6 +785,158 @@ components:
       properties:
         connectionId: { type: string, format: uuid }
         proofKind: { type: string, enum: [directory_link, external_identity] }
+    NotificationTestSendRequest:
+      type: object
+      additionalProperties: false
+      required: [confirm, idempotencyKey]
+      properties:
+        confirm: { type: boolean, enum: [true] }
+        idempotencyKey: { type: string, minLength: 8, maxLength: 64, pattern: '^[A-Za-z0-9_-]{8,64}(?![\s\S])' }
+    NotificationTestSendResult:
+      type: object
+      additionalProperties: false
+      required: [outcome, code, testSendId]
+      properties:
+        outcome:
+          type: string
+          enum: [accepted, failed, outcome_unknown]
+          description: Accepted means the provider accepted the request; receipt or reading is not observed
+        code: { type: string, description: Fixed outcome code without provider text or recipient values }
+        testSendId: { type: string, format: uuid }
+    NotificationVerificationRequest:
+      type: object
+      additionalProperties: false
+      required: [integrationId, level]
+      properties:
+        integrationId: { type: string, format: uuid }
+        level: { type: string, enum: [token, send] }
+        recipientUserId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[^\s,]{1,64}$'
+          description: One DingTalk user id, required for send; ignored for token and never returned
+    NotificationVerificationSummary:
+      type: object
+      additionalProperties: false
+      required: [level, verifiedUntil, valid]
+      properties:
+        level: { type: string, nullable: true, enum: [token, send, null] }
+        verifiedUntil: { type: string, format: date-time, nullable: true }
+        valid: { type: boolean }
+    NotificationVerificationResult:
+      type: object
+      additionalProperties: false
+      required: [result, evidence]
+      properties:
+        result: { $ref: '#/components/schemas/NotificationVerificationReport' }
+        evidence: { $ref: '#/components/schemas/NotificationVerificationSummary' }
+    NotificationVerificationReport:
+      type: object
+      additionalProperties: false
+      required: [integrationId, integration, requestedLevel, reachedLevel, passed, scope, resolution, accessToken, notification, failure]
+      description: A verification report, including failed checks; no credentials, recipient values or credential fingerprints
+      properties:
+        integrationId: { type: string, format: uuid }
+        integration:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [id, name, status, updatedAt]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            status: { type: string }
+            updatedAt: { type: string, format: date-time }
+        requestedLevel: { type: string, enum: [token, send] }
+        reachedLevel: { type: string, enum: [none, config, token, send] }
+        passed: { type: boolean }
+        scope:
+          type: object
+          additionalProperties: false
+          required: [proves, doesNotProve]
+          properties:
+            proves: { type: string, description: Fixed sentence describing the level reached }
+            doesNotProve: { type: string, description: Fixed sentence describing the limits of the check }
+        resolution:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [source, appKey, appSecret, agentId, baseUrl, environment]
+          properties:
+            source: { type: string, enum: [env_override, integration] }
+            appKey:
+              type: object
+              additionalProperties: false
+              required: [configured, length, valuePrinted]
+              properties:
+                configured: { type: boolean, enum: [true] }
+                length: { type: integer, minimum: 1 }
+                valuePrinted: { type: boolean, enum: [false] }
+            appSecret:
+              type: object
+              additionalProperties: false
+              required: [configured, valuePrinted]
+              properties:
+                configured: { type: boolean, enum: [true] }
+                valuePrinted: { type: boolean, enum: [false] }
+            agentId:
+              type: object
+              additionalProperties: false
+              required: [configured, length, valuePrinted]
+              properties:
+                configured: { type: boolean, enum: [true] }
+                length: { type: integer, minimum: 1 }
+                valuePrinted: { type: boolean, enum: [false] }
+            baseUrl:
+              type: object
+              additionalProperties: false
+              required: [configured, parseable]
+              properties:
+                configured: { type: boolean }
+                parseable: { type: boolean, nullable: true }
+            environment:
+              type: object
+              additionalProperties: false
+              required: [appKey, appSecret, agentId, baseUrl]
+              properties:
+                appKey: { type: boolean }
+                appSecret: { type: boolean }
+                agentId: { type: boolean }
+                baseUrl: { type: boolean }
+        accessToken:
+          type: object
+          additionalProperties: false
+          required: [verified, cacheBypassed, valuePrinted]
+          properties:
+            verified: { type: boolean }
+            cacheBypassed: { type: boolean, nullable: true, enum: [true, null] }
+            valuePrinted: { type: boolean, enum: [false] }
+        notification:
+          type: object
+          additionalProperties: false
+          required: [attempted, accepted, recipientUserIdLength, verificationRunId]
+          properties:
+            attempted: { type: boolean }
+            accepted:
+              oneOf:
+                - { type: boolean }
+                - { type: string, enum: [unknown] }
+            recipientUserIdLength: { type: integer, minimum: 1, maximum: 64, nullable: true }
+            verificationRunId: { type: string, nullable: true }
+            taskId: { type: string }
+            requestId: { type: string }
+        failure:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [level, code, message]
+          properties:
+            level: { type: string, enum: [config, token, send] }
+            code: { type: string, description: Fixed verification failure code }
+            message: { type: string, description: Fixed failure sentence }
+            providerCode: { type: number }
+            providerCodeKind: { type: string, enum: [errcode, http_status] }
     NotificationQuietHours:
       type: object
       additionalProperties: false
@@ -1111,10 +1509,31 @@ components:
     AttendanceRecord:
       type: object
       properties:
+        approvedPunchCorrections:
+          type: array
+          description: Approved punch requests for this employee and work date in the records and calendar views. Requested times are historical and may differ from the current effective punches.
+          items:
+            type: object
+            required: [requestId, requestType, requestedInAt, requestedOutAt]
+            properties:
+              requestId: { type: string, format: uuid }
+              requestType: { type: string, enum: [missed_check_in, missed_check_out, time_correction] }
+              requestedInAt: { type: string, format: date-time, nullable: true }
+              requestedOutAt: { type: string, format: date-time, nullable: true }
+        latestManualResultEditId:
+          type: string
+          format: uuid
+          nullable: true
+          description: ID of the most recent administrator result edit for this record, when available in the records and calendar views.
         attendanceTimeContext: { $ref: '#/components/schemas/AttendanceStoredTimeContext' }
         timezone_source: { type: string, enum: [system_default, trip, employee_override, calculation_group, legacy_record] }
+        overtime_only:
+          type: boolean
+          description: Report row for approved overtime carried into a date without an attendance record.
         id:
           type: string
+          nullable: true
+          description: Null for an overtime-only report row.
         user_id:
           type: string
         org_id:
@@ -1124,6 +1543,7 @@ components:
           format: date
         timezone:
           type: string
+          nullable: true
         first_in_at:
           type: string
           format: date-time
@@ -1142,6 +1562,7 @@ components:
           type: string
         is_workday:
           type: boolean
+          nullable: true
         meta:
           type: object
         created_at:
@@ -1267,6 +1688,12 @@ components:
           type: string
         user_id:
           type: string
+        user_name:
+          type: string
+          nullable: true
+          description: Employee display name when available in request detail.
+        delegate_id: { type: string, nullable: true, description: Identified creation actor on a delegated request. }
+        delegate_name: { type: string, nullable: true, description: Organization member name for the creation actor. }
         org_id:
           type: string
         work_date:
@@ -2520,12 +2947,10 @@ components:
     StockPreparationSnapshotChangeCounts:
       type: object
       description: >-
-        Q4c: values-free per-changeType tally over one snapshot-batch diff's evidence
-        (changeCountsFromEvidence, stock-preparation-snapshot-reads.cjs:263). Exactly these 10
-        keys; each defaults to 0 when the engine's evidence carries no rows of that changeType.
-        `componentCodeChanged`/`materialChanged` (added Q3c) are independent of
-        `fingerprintChanged` — a row can carry more than one changeType, so these two do not
-        subtract from it.
+        Counts of detected changes in the read-only comparison of two snapshots.
+        A row may contribute to multiple categories. Counts contain no source values.
+        The optional specChanged count requires X-Stock-Prep-Snapshot-Spec set to 1.
+        Older servers omit this count even if requested.
       properties:
         added: { type: integer }
         removed: { type: integer }
@@ -2547,6 +2972,13 @@ components:
           description: >-
             In-place material substitution at an otherwise unchanged path (Q3c fingerprint
             decomposition); previously only visible folded into fingerprintChanged.
+        specChanged:
+          type: integer
+          minimum: 0
+          description: >-
+            Matched parts with the same known drawing number and different nonblank
+            specifications in both snapshots. Zero means no differences were detected
+            among the comparable rows. Missing specifications are never inferred.
       required:
         - added
         - removed
@@ -2603,8 +3035,9 @@ components:
           type: string
           enum: [ready, held]
           description: >-
-            'held' iff changeTypes includes at least one BLOCKING_CHANGE_TYPES entry
-            (reviewStatusForChangeTypes, stock-preparation-snapshot-diff.cjs:240).
+            The original synchronization verdict. Read-only annotations preserve this
+            status. A specification difference alone can appear as changed and ready.
+            Neither value establishes whether any rows have been dispatched.
         changeTypes:
           type: array
           items:
@@ -2619,6 +3052,7 @@ components:
               - parent_changed
               - material_changed
               - component_code_changed
+              - spec_changed
               - source_fingerprint_changed
               - invalid_qty
               - missing_child_bom
@@ -3525,9 +3959,82 @@ components:
         - id
         - name
         - type
+    MultitableTemplateBatchWorkflow:
+      type: object
+      additionalProperties: false
+      required: [version, definitionId, fields, workflow, handlerResults]
+      description: >-
+        Optional configuration-only payload for same-instance reuse. Template descriptors use local
+        field IDs; pending installed proposals use destination field IDs. Workflow/definition IDs
+        refer to existing native publications. No records, source sheet IDs, permissions, assignee
+        IDs or form values are copied. Installation only stores a proposal for explicit review.
+      properties:
+        version: { type: integer, enum: [1] }
+        definitionId: { type: string, nullable: true, format: uuid }
+        fields:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/MultitableBatchResultField' }
+        workflow:
+          type: object
+          additionalProperties: false
+          properties:
+            templateId: { type: string, nullable: true, minLength: 1, maxLength: 200 }
+            groupFieldIds: { type: array, maxItems: 3, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 200 } }
+            ownerFieldId: { type: string, nullable: true, minLength: 1, maxLength: 200 }
+        handlerResults:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [definitionId, byNode]
+          properties:
+            definitionId: { type: string, format: uuid, description: Must match the captured published definition. }
+            byNode:
+              type: object
+              maxProperties: 50
+              description: Absent nodes inherit defaults. Empty lists explicitly request no per-record results.
+              additionalProperties:
+                type: array
+                maxItems: 20
+                items: { $ref: '#/components/schemas/MultitableBatchResultField' }
+    MultitableTemplateSaveRequest:
+      type: object
+      additionalProperties: false
+      required: [baseId]
+      properties:
+        baseId: { type: string, minLength: 1, maxLength: 50 }
+        name: { type: string, minLength: 1, maxLength: 255 }
+        description: { type: string, maxLength: 500 }
+        category: { type: string, minLength: 1, maxLength: 64 }
+        icon: { type: string, minLength: 1, maxLength: 64 }
+        color: { type: string, minLength: 1, maxLength: 32 }
+        workspaceId: { type: string, minLength: 1, maxLength: 100 }
+        visibility: { type: string, enum: [private, tenant], default: private }
+        sheetIds:
+          type: array
+          maxItems: 50
+          description: Omit for readable sheets in the base; explicit empty selection is rejected.
+          items: { type: string, minLength: 1, maxLength: 50 }
+        fieldIds:
+          type: array
+          maxItems: 500
+          description: Optional narrowing selection; explicit empty selection is rejected.
+          items: { type: string, minLength: 1, maxLength: 100 }
+        includeBatchWorkflow:
+          type: boolean
+          default: false
+          description: Requires exactly one selected sheet, schema and automation management, readable selected fields and an accessible published default workflow. All bound fields must remain selected and compatible.
+    MultitableTemplateSaveResult:
+      type: object
+      required: [template, warnings]
+      properties:
+        template: { $ref: '#/components/schemas/MultitableTemplate' }
+        warnings: { type: array, items: { type: string } }
     MultitableTemplateSheet:
       type: object
       properties:
+        batchWorkflow:
+          $ref: '#/components/schemas/MultitableTemplateBatchWorkflow'
         id:
           type: string
         name:
@@ -3551,6 +4058,10 @@ components:
     MultitableTemplate:
       type: object
       properties:
+        custom: { type: boolean, description: Present for saved custom templates. }
+        createdBy: { type: string, nullable: true }
+        createdAt: { type: string, nullable: true, format: date-time }
+        visibility: { type: string, enum: [private, tenant] }
         id:
           type: string
         name:
@@ -3585,7 +4096,14 @@ components:
         sheets:
           type: array
           items:
-            $ref: '#/components/schemas/MultitableSheet'
+            allOf:
+              - $ref: '#/components/schemas/MultitableSheet'
+              - type: object
+                properties:
+                  batchWorkflowPending:
+                    type: boolean
+                    enum: [true]
+                    description: A saved workflow proposal needs explicit review and native configuration save. Not an active workflow configuration.
         fields:
           type: array
           items:
@@ -4127,11 +4645,221 @@ components:
           $ref: '#/components/schemas/MultitableCapabilityOrigin'
         permissions:
           $ref: '#/components/schemas/MultitableScopedPermissions'
+    StockPreparationManualParentRef:
+      oneOf:
+        - type: object
+          required: [kind]
+          additionalProperties: false
+          properties:
+            kind: { type: string, enum: [new] }
+        - type: object
+          required: [kind, id]
+          additionalProperties: false
+          properties:
+            kind: { type: string, enum: [parent] }
+            id: { type: string, format: uuid }
+        - type: object
+          required: [kind, id]
+          additionalProperties: false
+          properties:
+            kind: { type: string, enum: [record] }
+            id: { type: string }
+    StockPreparationManualParentOption:
+      type: object
+      required: [kind, code, name]
+      properties:
+        kind: { type: string, enum: [parent, component] }
+        code: { type: string, description: Empty when the drawing number is pending. }
+        name: { type: string, nullable: true }
+        childCount: { type: integer, minimum: 0 }
+        parentId: { type: string, format: uuid, description: Stable identity scoped to this sheet. }
+        recordId: { type: string, description: Material record used to establish a stable parent. }
+        childRecordId: { type: string, description: A visible child that can locate the parent for numbering. }
+    StockPrepHandoffField:
+      type: object
+      required: [id, name, type, value]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [string, longText, number, boolean, date] }
+        value:
+          oneOf: [{ type: string, nullable: true }, { type: number }, { type: boolean }]
+    StockPrepHandoffSummary:
+      type: object
+      required: [id, projectNo, stepKey, status]
+      properties:
+        id: { type: string, format: uuid }
+        projectNo: { type: string }
+        stepKey: { type: string }
+        status: { type: string, enum: [open, completed] }
+    StockPrepHandoffFlow:
+      type: object
+      additionalProperties: false
+      required: [id, phase, attemptNo, templateId, releaseOn, nodeKey, status, instanceId, errorCode]
+      properties:
+        id: { type: string, format: uuid }
+        phase: { type: string, enum: [entry, completion_cc] }
+        attemptNo: { type: integer, minimum: 1 }
+        templateId: { type: string }
+        releaseOn: { type: string, nullable: true, enum: [handler_completed, human_approved, null] }
+        nodeKey: { type: string, nullable: true }
+        status: { type: string, enum: [creating, pending, released, returned, blocked, completed] }
+        instanceId: { type: string, format: uuid, nullable: true }
+        errorCode: { type: string, nullable: true }
+    StockPrepHandoffFlows:
+      type: object
+      additionalProperties: false
+      required: [entry, completionCc]
+      properties:
+        entry:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/StockPrepHandoffFlow' }]
+        completionCc:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/StockPrepHandoffFlow' }]
+    StockPrepFlowContext:
+      type: object
+      additionalProperties: false
+      required: [batchId, sheetId, viewId, projectNo, fields, rows]
+      description: Read-only original selection, intersected with the viewer's current sheet, row and field access.
+      properties:
+        batchId: { type: string, format: uuid }
+        sheetId: { type: string }
+        viewId: { type: string }
+        projectNo: { type: string }
+        fields:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, type]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              type: { type: string }
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [recordId, values]
+            properties:
+              recordId: { type: string }
+              values: { type: object, additionalProperties: true }
+    StockPrepHandoffDetail:
+      allOf:
+        - $ref: '#/components/schemas/StockPrepHandoffSummary'
+        - type: object
+          required: [sheetId, version, canComplete, notification, rows, flows, canRetryEntryFlow, canRetryCompletionCc]
+          properties:
+            sheetId: { type: string }
+            version: { type: integer, minimum: 1 }
+            canComplete: { type: boolean }
+            flows: { $ref: '#/components/schemas/StockPrepHandoffFlows' }
+            canRetryEntryFlow: { type: boolean }
+            canRetryCompletionCc: { type: boolean }
+            notification:
+              type: object
+              required: [status, stepKey]
+              properties:
+                status: { type: string, enum: [pending, sent, failed, not_configured] }
+                stepKey: { type: string, nullable: true }
+            rows:
+              type: array
+              items:
+                type: object
+                required: [recordId, displayName, correctableSteps, missing, status, version, recordVersion, canHandle, canWithdraw, canCorrect, canVoid, editableFields, steps, audit]
+                properties:
+                  displayName: { type: string, nullable: true }
+                  recordId: { type: string }
+                  missing: { type: boolean, description: The selected source is missing or inactive. }
+                  status: { type: string, enum: [active, withdrawn, voided] }
+                  version: { type: integer }
+                  recordVersion: { type: integer, nullable: true }
+                  canHandle: { type: boolean }
+                  canWithdraw: { type: boolean }
+                  canCorrect: { type: boolean }
+                  canVoid: { type: boolean }
+                  editableFields:
+                    type: array
+                    items: { $ref: '#/components/schemas/StockPrepHandoffField' }
+                  correctableSteps:
+                    type: array
+                    items:
+                      type: object
+                      required: [stepKey, editableFields]
+                      properties:
+                        stepKey: { type: string }
+                        editableFields:
+                          type: array
+                          items: { $ref: '#/components/schemas/StockPrepHandoffField' }
+                  steps:
+                    type: array
+                    items:
+                      type: object
+                      required: [stepKey, status, result]
+                      properties:
+                        stepKey: { type: string }
+                        status: { type: string, enum: [pending, saved, skipped] }
+                        result: { type: string, nullable: true }
+                  audit:
+                    type: array
+                    items:
+                      type: object
+                      required: [action, at, actorId, stepKey, reason, result, changes]
+                      properties:
+                        action: { type: string }
+                        at: { type: string, format: date-time }
+                        changes:
+                          type: array
+                          items:
+                            type: object
+                            required: [fieldId, name, before, after]
+                            properties:
+                              fieldId: { type: string }
+                              name: { type: string }
+                              before: {}
+                              after: {}
+                        actorId: { type: string }
+                        stepKey: { type: string }
+                        reason: { type: string, nullable: true }
+                        result: { type: string, nullable: true }
+    StockPrepHandoffEnvelope:
+      type: object
+      required: [ok, data]
+      properties:
+        ok: { type: boolean }
+        data: { $ref: '#/components/schemas/StockPrepHandoffDetail' }
     MultitableCapabilities:
       type: object
       properties:
         canRead:
           type: boolean
+        stockPreparationManualRows:
+          type: object
+          required: [state, editableFieldIds, requiredFieldIds]
+          properties:
+            state: { type: string, enum: [allowed, disabled, unavailable] }
+            reason: { type: string }
+            editableFieldIds: { type: array, items: { type: string } }
+            requiredFieldIds: { type: array, items: { type: string } }
+            dialogFieldIds: { type: array, items: { type: string } }
+            allowUnnumberedParents: { type: boolean, description: The sheet allows a new manual parent to start with only its name. }
+            stableParentOptions: { type: boolean, description: Existing stable parent identities can be selected on this sheet. }
+            componentCodeFieldId: { type: string }
+            componentNameFieldId: { type: string }
+            parentFieldIds:
+              type: object
+              required: [code, name]
+              properties:
+                code: { type: string }
+                name: { type: string }
+        stockPreparationRowHandoffs:
+          type: boolean
+          description: Present and true on a readable registered stock-preparation sheet when project sheets are enabled.
+        stockPreparationManualRowsFilter:
+          type: boolean
+          description: Present and true when a reader can use the manual supplementary row filter on the current sheet.
         canCreateRecord:
           type: boolean
         canEditRecord:
@@ -4775,6 +5503,14 @@ components:
       properties:
         allowRevoke:
           type: boolean
+        handlerDedup:
+          type: string
+          enum: [none, adjacent, historical]
+          description: |
+            Template-level handling reuse. Omitted or none requires each task to be
+            handled separately. Adjacent reuses a completed handling task by the same
+            user on consecutive handling nodes. Historical permits reuse across
+            intervening nodes in the current handling history.
         revokeBeforeNodeKeys:
           type: array
           items:
@@ -4892,6 +5628,10 @@ components:
     FormFieldGeneric:
       type: object
       properties:
+        simpleWorkflowStage:
+          type: string
+          enum: [request, handling]
+          description: Authoring hint for simple workflows; runtime validation uses required and node field permissions.
         id:
           type: string
         type:
@@ -5002,6 +5742,412 @@ components:
           detail: '#/components/schemas/FormFieldGeneric'
           date_range: '#/components/schemas/FormFieldGeneric'
           explanation: '#/components/schemas/FormFieldGeneric'
+    MultitableBatchField:
+      type: object
+      required: [id, name, type]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { type: string }
+    MultitableBatchWorkflowSettings:
+      type: object
+      properties:
+        templateId: { type: string, nullable: true }
+        groupFieldIds:
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          items: { type: string }
+        ownerFieldId: { type: string, nullable: true }
+    MultitableBatchPlanWorkflow:
+      allOf:
+        - $ref: '#/components/schemas/MultitableBatchWorkflowSettings'
+        - type: object
+          properties:
+            definitionId: { type: string, format: uuid, description: Published definition pinned for owner routing or per-handler results. }
+            resultConfigVersion: { type: integer, minimum: 0, description: Result configuration version pinned when per-handler results are configured. }
+    MultitableBatchPlanRequest:
+      type: object
+      additionalProperties: false
+      required: [operationId, recordIds]
+      properties:
+        operationId: { type: string, format: uuid, description: Client-generated plan ID. Reuse with the same ordered selection and grouping. }
+        recordIds: { type: array, minItems: 1, maxItems: 500, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 200 } }
+        groupFieldIds: { type: array, maxItems: 3, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 200 }, description: Omit to group all selected records together. }
+    MultitableBatchPlan:
+      type: object
+      required: [id, sheetId, groupFieldIds, fields, workflow, groups]
+      properties:
+        id: { type: string, format: uuid }
+        sheetId: { type: string }
+        groupFieldIds:
+          type: array
+          items: { type: string }
+        fields:
+          type: array
+          items: { $ref: '#/components/schemas/MultitableBatchField' }
+        workflow: { $ref: '#/components/schemas/MultitableBatchPlanWorkflow' }
+        groups:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/MultitableBatchGroup' }
+    MultitableBatchGroup:
+      type: object
+      required: [id, position, values, records, instanceId, status, errorCode, hasRequest, ownerIds]
+      properties:
+        id: { type: string, format: uuid }
+        position: { type: integer, minimum: 0 }
+        values: { type: array, items: {}, description: Normalized values in grouping-field order. }
+        records:
+          type: array
+          items:
+            type: object
+            required: [id, label, data, changed]
+            properties:
+              id: { type: string }
+              label: { type: string }
+              data: { type: object, additionalProperties: true, description: Current data masked to readable fields. }
+              changed: { type: boolean, description: Current record version differs from the saved snapshot. }
+        instanceId: { type: string, format: uuid, nullable: true }
+        status: { type: string, description: Bound approval status or draft/failed for an unsent group. }
+        errorCode: { type: string, nullable: true }
+        hasRequest: { type: boolean, description: A prepared request has a pinned definition ID. }
+        ownerIds: { type: array, nullable: true, items: { type: string }, description: Null without owner routing and empty when group owners are missing or disagree. }
+    MultitableBatchHistoryItem:
+      type: object
+      required: [id, createdAt, groupCount, sentCount]
+      properties:
+        id: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        groupCount: { type: integer, minimum: 1 }
+        sentCount: { type: integer, minimum: 0 }
+    MultitableBatchHistoryPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/MultitableBatchHistoryItem' }
+        nextCursor: { type: string, nullable: true, description: Opaque cursor for the next page or null at the end of history. }
+    MultitableBatchApprovalRequest:
+      type: object
+      additionalProperties: false
+      required: [templateId, definitionId]
+      properties:
+        templateId: { type: string, minLength: 1, maxLength: 200 }
+        definitionId: { type: string, format: uuid, description: Active definition from the published workflow form. }
+        formData:
+          type: object
+          additionalProperties: true
+          description: Request form values, treated as empty when omitted. With owner routing, batch_handler_users is server-managed.
+    MultitableBatchRoutePreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [templateId, definitionId, groupIds]
+      properties:
+        templateId: { type: string, minLength: 1, maxLength: 200 }
+        definitionId: { type: string, format: uuid, description: Active definition from the published workflow form. }
+        formData:
+          type: object
+          additionalProperties: true
+          description: Request form values, treated as empty when omitted. With owner routing, batch_handler_users is server-managed.
+        groupIds: { type: array, minItems: 1, maxItems: 100, items: { type: string, format: uuid } }
+    MultitableBatchRoutePreview:
+      type: object
+      required: [route, totalSteps, truncated]
+      properties:
+        totalSteps: { type: integer }
+        truncated: { type: boolean, description: The first-pass route walk stopped before resolution completed. }
+        route:
+          type: array
+          items:
+            type: object
+            required: [nodeKey, nodeType, nodeLabel, assignees]
+            properties:
+              nodeKey: { type: string }
+              nodeType: { type: string, enum: [start, approval, cc, condition, parallel, end, handler] }
+              nodeLabel: { type: string }
+              resolveError: { type: string }
+              assignees:
+                type: array
+                items:
+                  type: object
+                  required: [id, name, assignmentType]
+                  properties:
+                    id: { type: string }
+                    name: { type: string }
+                    assignmentType: { type: string, enum: [user, role] }
+    MultitableBatchResultFieldInput:
+      type: object
+      additionalProperties: false
+      required: [id, required]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 200 }
+        required: { type: boolean, description: Whether every record requires a nonempty value for this field. }
+    MultitableBatchResultField:
+      type: object
+      required: [id, type, required]
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [string, longText, number, boolean, date, dateTime, select, multiSelect] }
+        required: { type: boolean }
+    MultitableBatchResultConfigRequest:
+      type: object
+      additionalProperties: false
+      required: [version, fields]
+      properties:
+        version: { type: integer, minimum: 0, description: Current configuration version or zero before the first save. }
+        definitionId:
+          type: string
+          nullable: true
+          format: uuid
+          description: Optional reviewed published definition. When supplied for a configured workflow, saving locks and checks the current publication; a mismatch fails without saving or consuming the proposal. Omit for legacy callers.
+        fields:
+          type: array
+          maxItems: 20
+          description: Replacement default result columns with distinct field IDs.
+          items: { $ref: '#/components/schemas/MultitableBatchResultFieldInput' }
+        workflow:
+          type: object
+          additionalProperties: false
+          description: Omit to preserve saved settings. Supply an object to replace them. Omitted keys clear the corresponding setting.
+          properties:
+            templateId: { type: string, nullable: true, minLength: 1, maxLength: 200 }
+            groupFieldIds: { type: array, maxItems: 3, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 200 } }
+            ownerFieldId: { type: string, nullable: true, minLength: 1, maxLength: 200, description: Must be a person column included in groupFieldIds and use a compatible published template. }
+        handlerResults:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [definitionId, byNode]
+          description: Omit to preserve the existing mapping. Use null to clear it or supply an object to replace the entire mapping for the active configured definition.
+          properties:
+            definitionId: { type: string, format: uuid }
+            byNode:
+              type: object
+              maxProperties: 50
+              description: Keys are handler node keys in the active definition (1–200 characters). Each entry replaces the defaults with distinct fields. An omitted node inherits fields. An empty list disables result requirements for that node.
+              additionalProperties:
+                type: array
+                maxItems: 20
+                items: { $ref: '#/components/schemas/MultitableBatchResultFieldInput' }
+    MultitableBatchResultConfig:
+      type: object
+      required: [version, fields, workflow, handlerResults]
+      properties:
+        proposal:
+          allOf:
+            - $ref: '#/components/schemas/MultitableTemplateBatchWorkflow'
+          description: Pending imported settings using destination field IDs. Current fields/workflow remain active settings; loading this proposal does not activate it. Successful explicit configuration save consumes it atomically.
+        version: { type: integer, minimum: 0 }
+        fields:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/MultitableBatchResultField' }
+        workflow: { $ref: '#/components/schemas/MultitableBatchWorkflowSettings' }
+        handlerResults:
+          type: object
+          nullable: true
+          required: [definitionId, byNode]
+          properties:
+            definitionId: { type: string, format: uuid }
+            byNode:
+              type: object
+              maxProperties: 50
+              description: Each node entry replaces the default fields, including an empty list. Nodes without an entry inherit the default fields.
+              additionalProperties:
+                type: array
+                maxItems: 20
+                items: { $ref: '#/components/schemas/MultitableBatchResultField' }
+    MultitableBatchIndependentResult:
+      type: object
+      additionalProperties: false
+      required: [nodeKey, entryEpoch, actorId, rows]
+      properties:
+        nodeKey: { type: string }
+        nodeName: { type: string, description: Handler name from the published definition used by this instance. }
+        entryEpoch: { type: integer, minimum: 1 }
+        actorId: { type: string }
+        rows:
+          type: array
+          description: Latest answers in source order for this completed seat. Values respect the current read mask and frozen column types.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, data]
+            properties:
+              id: { type: string }
+              skip: { type: boolean, enum: [true] }
+              data: { type: object, additionalProperties: true, description: Empty for skips and checks without result columns. }
+    MultitableBatchContext:
+      type: object
+      nullable: true
+      required: [groupId, sheetId, fields, rows, changedRecordIds, handling]
+      properties:
+        groupId: { type: string, format: uuid }
+        sheetId: { type: string }
+        fields:
+          type: array
+          items: { $ref: '#/components/schemas/MultitableBatchField' }
+        rows:
+          type: array
+          items:
+            type: object
+            required: [id, version, data]
+            properties:
+              id: { type: string }
+              version: { type: integer, minimum: 0 }
+              data: { type: object, additionalProperties: true, description: Current data masked to readable fields. }
+        changedRecordIds: { type: array, items: { type: string } }
+        independentResults:
+          type: array
+          description: Present when independent seats have completed. Pending and transferred-away drafts remain private.
+          items: { $ref: '#/components/schemas/MultitableBatchIndependentResult' }
+        handling:
+          type: object
+          nullable: true
+          required: [fields, requiredFieldIds, round, editableRecordIds, savedRecordIds, blockedReason]
+          properties:
+            fields:
+              type: array
+              items: { $ref: '#/components/schemas/MultitableField' }
+            requiredFieldIds: { type: array, items: { type: string } }
+            round:
+              type: object
+              nullable: true
+              required: [nodeKey, entryEpoch]
+              description: Active handler seat and node-entry round for the current caller, when available.
+              properties:
+                nodeKey: { type: string }
+                entryEpoch: { type: integer, minimum: 1 }
+            editableRecordIds: { type: array, items: { type: string } }
+            independent: { type: boolean, enum: [true], description: Each handler must save or skip every row separately. }
+            savedRecordIds: { type: array, items: { type: string }, description: Saved rows for the active round. Independent mode includes only this caller and excludes skips. }
+            skippedRecordIds: { type: array, items: { type: string }, description: Rows skipped by this caller in the current independent round. }
+            personalResults:
+              type: object
+              description: Current caller's latest answers by record ID for the independent round. Skipped rows are omitted.
+              additionalProperties: { type: object, additionalProperties: true }
+            personalOperationIds:
+              type: object
+              description: Latest operation ID by record ID for this caller's saved and skipped rows. Supply it when replacing a prior answer.
+              additionalProperties: { type: string, format: uuid }
+            blockedReason: { type: string, nullable: true, enum: [result_fields_unavailable, source_write_denied, null] }
+    MultitableBatchResultSaveRequest:
+      type: object
+      additionalProperties: false
+      required: [operationId, nodeKey, entryEpoch, rows]
+      properties:
+        operationId: { type: string, format: uuid, description: Client-generated receipt key. Reuse per row only for an exact retry by the same caller. }
+        nodeKey: { type: string, minLength: 1, maxLength: 200 }
+        entryEpoch: { type: integer, minimum: 1 }
+        rows:
+          type: array
+          minItems: 1
+          maxItems: 500
+          description: Distinct records from the bound group.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, version, data]
+            properties:
+              id: { type: string, minLength: 1, maxLength: 200 }
+              version: { type: integer, minimum: 0, description: Expected current record version. }
+              skip: { type: boolean, enum: [true], description: Mark this row skipped in independent mode. Requires empty data. }
+              previousOperationId: { type: string, format: uuid, description: Required to replace an existing personal save or skip. Omit on first save and for shared results. }
+              data: { type: object, additionalProperties: true, description: Exactly the effective result columns by field ID. Send an empty object for skips or checks without result columns. }
+    MultitableBatchResultOutcome:
+      type: object
+      required: [updated, failed]
+      properties:
+        updated: { type: array, items: { type: string }, description: IDs of committed rows and exact receipt replays. }
+        failed:
+          type: array
+          items:
+            type: object
+            required: [recordId, reason, code]
+            properties:
+              recordId: { type: string }
+              reason: { type: string }
+              code: { type: string }
+    MultitableBatchDryRunField:
+      type: object
+      required: [id, name, type, required]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { type: string }
+        required: { type: boolean, description: Whether every record requires this writeback value. }
+    MultitableBatchWorkflowForm:
+      type: object
+      required: [supportsOwners, definitionId, template]
+      properties:
+        supportsOwners: { type: boolean }
+        definitionId: { type: string, format: uuid }
+        template:
+          type: object
+          required: [id, name, status, activeVersionId, latestVersionId, servedVersionId, formSchema, approvalGraph]
+          properties:
+            id: { type: string }
+            name: { type: string }
+            status: { type: string, enum: [published] }
+            activeVersionId: { type: string }
+            latestVersionId: { type: string }
+            servedVersionId: { type: string, description: Always the active published version for this read. }
+            formSchema: { $ref: '#/components/schemas/FormSchema' }
+            approvalGraph: { $ref: '#/components/schemas/RuntimeGraph' }
+    MultitableBatchWorkflowDryRun:
+      type: object
+      required: [configVersion, definitionId, recordCount, groupFields, resultFields, handlerResultSteps, groups]
+      properties:
+        configVersion: { type: integer, minimum: 0 }
+        definitionId: { type: string, format: uuid }
+        recordCount: { type: integer, minimum: 1, maximum: 20 }
+        groupFields:
+          type: array
+          maxItems: 3
+          items: { $ref: '#/components/schemas/MultitableBatchField' }
+        resultFields:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/MultitableBatchDryRunField' }
+        handlerResultSteps:
+          type: array
+          description: Effective result columns for each handler node in the published workflow, including inherited defaults and empty overrides.
+          items:
+            type: object
+            required: [nodeKey, nodeName, fields]
+            properties:
+              nodeKey: { type: string }
+              nodeName: { type: string }
+              independent: { type: boolean, enum: [true], description: Each handler saves or skips each record even if no result columns are mapped. }
+              fields:
+                type: array
+                maxItems: 20
+                items: { $ref: '#/components/schemas/MultitableBatchDryRunField' }
+        groups:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            required: [position, values, recordIds, ownerIds, preview, error]
+            properties:
+              position: { type: integer, minimum: 0 }
+              values: { type: array, items: {} }
+              recordIds: { type: array, items: { type: string } }
+              ownerIds: { type: array, nullable: true, items: { type: string } }
+              error:
+                type: object
+                nullable: true
+                required: [code, message]
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+              preview:
+                oneOf:
+                  - $ref: '#/components/schemas/MultitableBatchRoutePreview'
+                  - { type: object, nullable: true, enum: [null] }
     FormSchema:
       type: object
       properties:
@@ -5065,6 +6211,19 @@ components:
       properties:
         id:
           type: string
+        stockPreparationHandoffId:
+          type: string
+          format: uuid
+          description: Present only on a native instance bound by the stock-preparation handoff service.
+        stockPreparationFlowId:
+          type: string
+          format: uuid
+          description: Trusted native workflow binding used to discover the read-only original-row context.
+        attendanceRequestId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Stored request ID on attendance approval detail reads. Null when the associated request cannot be resolved.
         sourceSystem:
           type: string
         externalApprovalId:
@@ -5115,6 +6274,29 @@ components:
           type: object
           nullable: true
           additionalProperties: true
+        handlerOpinionRequired:
+          type: boolean
+          description: Whether the viewer's current handler node requires a completion comment.
+        handlerWorkMode:
+          type: string
+          enum: [independent]
+          description: Present when the viewer handles the current step independently.
+        independentHandlerResults:
+          type: array
+          description: Completed independent form answers visible to the viewer, grouped by handler and activation.
+          items:
+            type: object
+            required: [nodeKey, entryEpoch, actorId, actorName, values]
+            properties:
+              nodeKey: { type: string }
+              entryEpoch: { type: integer, minimum: 1 }
+              actorId: { type: string }
+              actorName: { type: string }
+              values: { type: object, additionalProperties: true }
+        version:
+          type: integer
+          minimum: 0
+          description: Instance version paired with the viewer's current handler form.
         fieldAccess:
           type: object
           nullable: true
@@ -5373,6 +6555,12 @@ components:
         sourceSystem:
           type: string
           nullable: true
+        notifiedUserCount:
+          type: integer
+          description: Number of users who received an in-app notification for this reminder.
+        skippedRoleSeatCount:
+          type: integer
+          description: Number of current-node role seats skipped when sending notifications.
       required: [id, action, remindedAt, bridged, sourceSystem]
     RemindApprovalResponse:
       type: object
@@ -5405,14 +6593,32 @@ components:
           type: object
           additionalProperties: true
       required: [templateId, formData]
+    ApprovalInboxBinding:
+      type: object
+      additionalProperties: false
+      required: [version, definitionId, nodeKey, entryEpoch, assignmentId]
+      properties:
+        version: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        definitionId: { type: string, minLength: 1 }
+        nodeKey: { type: string, minLength: 1 }
+        entryEpoch: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        assignmentId: { type: string, minLength: 1 }
     ApprovalActionRequest:
       type: object
       properties:
         action:
           type: string
-          enum: [approve, reject, transfer, revoke, comment, return]
+          enum: [approve, reject, transfer, revoke, comment, return, handle]
         comment:
           type: string
+        fieldWrites:
+          type: object
+          additionalProperties: true
+          description: Edited values for fields writable at the current handler node.
+        expectedVersion:
+          type: integer
+          minimum: 0
+          description: Version read when the handler form was opened, checked before applying completion.
         targetUserId:
           type: string
         targetNodeKey:
@@ -5471,6 +6677,10 @@ components:
         - $ref: '#/components/schemas/ApprovalTemplateListItem'
         - type: object
           properties:
+            revision:
+              type: string
+              pattern: '^[a-f0-9]{64}$'
+              description: Opaque revision used to detect concurrent template edits and publishes.
             formSchema:
               $ref: '#/components/schemas/FormSchema'
             approvalGraph:
@@ -5500,6 +6710,10 @@ components:
     UpdateApprovalTemplateRequest:
       type: object
       properties:
+        expectedRevision:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: Optional template detail revision; a mismatch returns 409 without applying changes.
         key:
           type: string
         name:
@@ -5520,6 +6734,10 @@ components:
     PublishApprovalTemplateRequest:
       type: object
       properties:
+        expectedRevision:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: Optional template detail revision; a mismatch returns 409 without publishing.
         policy:
           $ref: '#/components/schemas/RuntimePolicy'
       required: [policy]
@@ -5910,6 +7128,76 @@ components:
         enrollment:
           type: boolean
           description: Reported from ELEARNING_ENROLLMENT_ENABLED. Requires content and gates audit-only self-study registration.
+        assignmentResultsExport:
+          type: boolean
+          enum: [true]
+          description: Available for managers when private assignment result export is enabled.
+    ElearningAssignmentResultCohortPage:
+      type: object
+      additionalProperties: false
+      required: [cohorts, nextCursor, businessTimezone]
+      properties:
+        businessTimezone: { type: string, description: Instance IANA timezone for the native grid. }
+        cohorts:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [assignmentId, courseVersionId, courseVersionTitle, assignedAt, memberCount]
+            properties:
+              assignmentId: { type: string, format: uuid }
+              courseVersionId: { type: string, format: uuid }
+              courseVersionTitle: { type: string }
+              assignedAt: { type: string, format: date-time }
+              memberCount: { type: integer, minimum: 1 }
+        nextCursor: { type: string, nullable: true, pattern: '^[0-9a-f]{64}$' }
+    ElearningAssignmentResultExport:
+      type: object
+      additionalProperties: false
+      required: [baseId, sheetId, total, created, updated, unchanged]
+      properties:
+        baseId: { type: string, pattern: '^base_el_res_[0-9a-f]{32}$' }
+        sheetId: { type: string, pattern: '^sht_el_res_[0-9a-f]{32}$' }
+        total: { type: integer, minimum: 1, maximum: 10000 }
+        created: { type: integer, minimum: 0 }
+        updated: { type: integer, minimum: 0 }
+        unchanged: { type: integer, minimum: 0 }
+    ElearningAssignmentResultAnalysis:
+      type: object
+      additionalProperties: false
+      required: [courseVersionTitle, assignedAt, total, fields, records, businessTimezone]
+      properties:
+        businessTimezone: { type: string, description: Instance IANA timezone for the native grid. }
+        courseVersionTitle: { type: string }
+        assignedAt: { type: string, format: date-time }
+        total: { type: integer, minimum: 1, maximum: 10000 }
+        fields:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, type]
+            properties:
+              id: { type: string, pattern: '^fld_el_res_[0-9a-f]{32}$' }
+              name: { type: string }
+              type: { type: string, enum: [string, dateTime, number] }
+        records:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, data, version, createdAt, updatedAt]
+            properties:
+              id: { type: string, pattern: '^rec_el_res_[0-9a-f]{32}$' }
+              data:
+                type: object
+                additionalProperties:
+                  anyOf:
+                    - { type: string, nullable: true }
+                    - { type: number }
+              version: { type: integer, minimum: 1 }
+              createdAt: { type: string, format: date-time }
+              updatedAt: { type: string, format: date-time }
     ElearningAppInstallation:
       type: object
       additionalProperties: false
@@ -7523,6 +8811,42 @@ components:
           type: integer
           minimum: 1
     ElearningCoursePublishRequest:
+      oneOf:
+        - $ref: '#/components/schemas/ElearningInlineCoursePublishRequest'
+        - $ref: '#/components/schemas/ElearningExistingExamCoursePublishRequest'
+    ElearningExistingExamCoursePublishRequest:
+      type: object
+      additionalProperties: false
+      required: [requestId, title, mediaId, existingExamId]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/ElearningUuid'
+        title: { type: string, minLength: 1, maxLength: 200 }
+        mediaId:
+          $ref: '#/components/schemas/ElearningUuid'
+        existingExamId:
+          $ref: '#/components/schemas/ElearningUuid'
+    ElearningPublishedExamList:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [examId, title, questionCount, totalScore]
+            properties:
+              examId:
+                $ref: '#/components/schemas/ElearningUuid'
+              title: { type: string, minLength: 1, maxLength: 200 }
+              questionCount: { type: integer, minimum: 1 }
+              totalScore: { type: integer, minimum: 1 }
+        page: { type: integer, minimum: 1 }
+        pageSize: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
+    ElearningInlineCoursePublishRequest:
       type: object
       additionalProperties: false
       required: [requestId, title, mediaId, passScore, maxAttempts, questions]
@@ -8011,6 +9335,10 @@ components:
       additionalProperties: false
       required: [reason, rules]
       properties:
+        expectedRevision:
+          type: integer
+          minimum: 0
+          description: If supplied, replace the audience only when this is the current revision. Use zero for the first edit.
         reason:
           type: string
           minLength: 1
@@ -8133,6 +9461,10 @@ components:
         status:
           type: string
           enum: [started, submitted, awaiting_manual, graded, expired]
+        earnedScore:
+          type: number
+          minimum: 0
+          description: Final points earned across objective and manually graded questions. Returned only for a graded attempt when includeGradedScore is true.
         autoScore:
           type: number
           nullable: true
@@ -8891,6 +10223,226 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ElearningExamReviewQuestion'
+    ElearningGradebookCourses:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [courseVersionId, title, version, attemptCount, privateTableId]
+            properties:
+              courseVersionId: { $ref: '#/components/schemas/ElearningUuid' }
+              title: { type: string }
+              version: { type: integer, minimum: 1 }
+              attemptCount: { type: integer, minimum: 1 }
+              privateTableId:
+                type: string
+                format: uuid
+                nullable: true
+                description: The authenticated actor's private table for this version, or null.
+        revocable:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [courseVersionId, title, version, privateTableId]
+            properties:
+              courseVersionId: { $ref: '#/components/schemas/ElearningUuid' }
+              title: { type: string }
+              version: { type: integer, minimum: 1 }
+              privateTableId: { $ref: '#/components/schemas/ElearningUuid' }
+    ElearningGradebookResult:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          $ref: '#/components/schemas/ElearningGradebookItems'
+    ElearningPrivateGradebookReference:
+      type: object
+      additionalProperties: false
+      required: [tableId]
+      properties:
+        tableId: { $ref: '#/components/schemas/ElearningUuid' }
+    ElearningGradebookItems:
+      type: array
+      maxItems: 5000
+      items:
+        type: object
+        additionalProperties: false
+        description: |
+          A submitted attempt. While awaiting manual grading, manualScore,
+          earnedScore, paperMaxScore and passed are null. After grading,
+          earnedScore is the sum of autoScore and manualScore.
+        required: [learnerName, examTitle, attemptNo, submittedAt, autoScore, manualScore, earnedScore, paperMaxScore, status, passed]
+        properties: &elearningGradebookRowFields
+          learnerName: { type: string }
+          examTitle: { type: string }
+          attemptNo: { type: integer, minimum: 1 }
+          submittedAt: { type: string, format: date-time }
+          autoScore: { type: number, minimum: 0 }
+          manualScore: { type: number, minimum: 0, nullable: true }
+          earnedScore: { type: number, minimum: 0, nullable: true }
+          paperMaxScore: { type: number, minimum: 0, nullable: true }
+          status: { type: string, enum: [graded, awaiting_manual] }
+          passed: { type: boolean, nullable: true }
+    ElearningPrivateGradebookCell:
+      description: A text or numeric value, or null for a blank cell.
+      oneOf:
+        - { type: string, maxLength: 500, nullable: true }
+        - { type: number }
+    ElearningPrivateGradebookColumn:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [id, name, type]
+          properties:
+            id: { $ref: '#/components/schemas/ElearningUuid' }
+            name: &gradeColumnName { type: string, minLength: 1, maxLength: 40 }
+            type: &gradeDataType { type: string, enum: [text, number] }
+        - type: object
+          additionalProperties: false
+          required: [id, name, type, expression]
+          properties:
+            id: { $ref: '#/components/schemas/ElearningUuid' }
+            name: *gradeColumnName
+            type: &gradeFormulaType { type: string, enum: [formula] }
+            expression: &gradeFormulaExpression { type: string, minLength: 1, maxLength: 300 }
+    ElearningPrivateGradebookResult:
+      type: object
+      additionalProperties: false
+      required: [courseVersionId, revision, columns, items]
+      properties:
+        courseVersionId: { $ref: '#/components/schemas/ElearningUuid' }
+        revision: { type: integer, minimum: 0 }
+        columns:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/ElearningPrivateGradebookColumn' }
+        items:
+          type: array
+          maxItems: 5000
+          items:
+            type: object
+            additionalProperties: false
+            required: [learnerName, examTitle, attemptNo, submittedAt, autoScore, manualScore, earnedScore, paperMaxScore, status, passed, attemptId, cells]
+            properties:
+              <<: *elearningGradebookRowFields
+              attemptId: { $ref: '#/components/schemas/ElearningUuid' }
+              cells:
+                type: object
+                maxProperties: 20
+                additionalProperties: { $ref: '#/components/schemas/ElearningPrivateGradebookCell' }
+    ElearningPrivateGradebookChange:
+      description: |
+        Use the revision returned by the last read or edit. Column names must be
+        unique after trimming and case folding. Reserved names, braces and control
+        characters are invalid. Formulas allow arithmetic (+, -, *, /) and parentheses.
+        Reference at least one numeric field in braces. Valid fields are earnedScore,
+        paperMaxScore, autoScore, manualScore, attemptNo and number column UUIDs from
+        this table. Missing operands and division by zero produce an empty result.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [revision, op, name, type]
+          properties:
+            revision: &gradeRevision { type: integer, minimum: 0, maximum: 2147483646 }
+            op: { type: string, enum: [addColumn] }
+            name: *gradeColumnName
+            type: *gradeDataType
+        - type: object
+          additionalProperties: false
+          required: [revision, op, name, type, expression]
+          properties:
+            revision: *gradeRevision
+            op: { type: string, enum: [addColumn] }
+            name: *gradeColumnName
+            type: *gradeFormulaType
+            expression: *gradeFormulaExpression
+        - &gradeCellChange
+          type: object
+          additionalProperties: false
+          required: [revision, op, attemptId, columnId, value]
+          properties:
+            revision: *gradeRevision
+            op: { type: string, enum: [setCell] }
+            attemptId: { $ref: '#/components/schemas/ElearningUuid' }
+            columnId: { $ref: '#/components/schemas/ElearningUuid' }
+            value:
+              oneOf:
+                - { type: string, maxLength: 500, nullable: true, pattern: '^[^\x00]*$' }
+                - { type: number, minimum: -9007199254740991, maximum: 9007199254740991 }
+        - type: object
+          additionalProperties: false
+          required: [revision, op, columnId]
+          properties:
+            revision: *gradeRevision
+            op: { type: string, enum: [removeColumn] }
+            columnId: { $ref: '#/components/schemas/ElearningUuid' }
+    ElearningGradeTableMemberChange:
+      type: object
+      additionalProperties: false
+      required: [revision, userId, role]
+      properties:
+        revision: *gradeRevision
+        userId: &gradeMemberId { type: string, minLength: 1, maxLength: 256 }
+        role: { type: string, enum: [viewer, editor, revoke] }
+    ElearningGradeTableMembers:
+      type: object
+      additionalProperties: false
+      required: [revision, members]
+      properties:
+        revision: { type: integer, minimum: 0 }
+        members:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [userId, name, role]
+            properties:
+              userId: *gradeMemberId
+              name: { type: string, minLength: 1 }
+              department: { type: string, minLength: 1 }
+              role: &gradeMemberRole { type: string, enum: [viewer, editor] }
+    ElearningSharedGradeTables:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [tableId, courseVersionId, title, version, ownerName, role]
+            properties:
+              tableId: { $ref: '#/components/schemas/ElearningUuid' }
+              courseVersionId: { $ref: '#/components/schemas/ElearningUuid' }
+              title: { type: string, minLength: 1 }
+              version: { type: integer, minimum: 1 }
+              ownerName: { type: string, minLength: 1 }
+              role: *gradeMemberRole
+    ElearningSharedGradeTable:
+      type: object
+      additionalProperties: false
+      required: [role, table]
+      properties:
+        role: *gradeMemberRole
+        table: { $ref: '#/components/schemas/ElearningPrivateGradebookResult' }
+    ElearningSharedGradeCellChange: *gradeCellChange
+    ElearningDailyProjectionResult:
+      type: object
+      additionalProperties: false
+      required: [outcome, baseId, sheetId, suppressed]
+      properties:
+        outcome: { type: string, enum: [projected, noop] }
+        baseId: { type: string, pattern: '^base_el_stats_[a-f0-9]{32}$' }
+        sheetId: { type: string, pattern: '^sht_el_stats_[a-f0-9]{32}$' }
+        suppressed: { type: boolean }
     ElearningAnalyticsExportCreateRequest:
       type: object
       additionalProperties: false
@@ -9051,6 +10603,1537 @@ components:
             shiftId: { type: string, format: uuid }
             allowed: { type: boolean }
             reasonCode: { type: string, nullable: true, enum: [ATTENDANCE_SHIFT_MULTI_SEGMENT_CALCULATION_DISABLED, null] }
+    TaskError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code: { type: string }
+    TaskReminderPolicy:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode: { type: string, enum: [default, none] }
+    TaskSettingsPatch:
+      type: object
+      properties: &taskSettingsFields
+        badgeScope: { type: string, enum: ['off', overdue, overdue_or_today] }
+        dailyReminderEnabled: { type: boolean }
+        defaultRemindPolicy: { $ref: '#/components/schemas/TaskReminderPolicy' }
+        timeZone: { type: string, nullable: true }
+      not:
+        required: [dailyReminderEnabled, timeZone]
+        properties:
+          dailyReminderEnabled: { type: boolean, enum: [true] }
+          timeZone: { type: string, nullable: true, enum: [null] }
+    TaskSettings:
+      type: object
+      additionalProperties: false
+      required: [badgeScope, dailyReminderEnabled, defaultRemindPolicy, timeZone]
+      properties: *taskSettingsFields
+    TaskRecordItem:
+      type: object
+      additionalProperties: false
+      required: [id, title, status, completionMode, dueAt, dueDate, createdBy, createdAt, isMine]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        status: { type: string }
+        completionMode: { type: string }
+        dueAt: { type: string, format: date-time, nullable: true }
+        dueDate: { type: string, format: date, nullable: true }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time, nullable: true }
+        isMine: { type: boolean }
+    TaskRecordPage:
+      type: object
+      additionalProperties: false
+      required: [ok, data]
+      properties:
+        ok: { type: boolean, enum: [true] }
+        data:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [items, hasMore]
+              properties:
+                items: { type: array, items: { $ref: '#/components/schemas/TaskRecordItem' } }
+                hasMore: { type: boolean }
+            - type: object
+              additionalProperties: false
+              required: [items, hasMore, degraded, reason]
+              properties:
+                items: { type: array, maxItems: 0, items: { $ref: '#/components/schemas/TaskRecordItem' } }
+                hasMore: { type: boolean, enum: [false] }
+                degraded: { type: boolean, enum: [true] }
+                reason: { type: string, enum: [org_missing] }
+    TodoPendingItem:
+      type: object
+      additionalProperties: false
+      required: [source, id, title, href, updatedAt]
+      properties:
+        source: { type: string }
+        id: { type: string }
+        title: { type: string }
+        dueAt: { type: string, nullable: true }
+        dueDate: { type: string, nullable: true }
+        dueTime: { type: string, nullable: true }
+        href: { type: string }
+        updatedAt: { type: string }
+        actionable: { type: boolean }
+        workflowKey: { type: string, nullable: true }
+    TodoSources:
+      type: object
+      additionalProperties: { type: string, enum: [ok, unavailable] }
+    TodoPendingItems:
+      type: object
+      additionalProperties: false
+      required: [items, sources]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/TodoPendingItem' } }
+        sources: { $ref: '#/components/schemas/TodoSources' }
+    TodoPendingCount:
+      type: object
+      additionalProperties: false
+      required: [count, sources]
+      properties:
+        count: { type: integer }
+        sources: { $ref: '#/components/schemas/TodoSources' }
+    TaskRow:
+      type: object
+      additionalProperties: false
+      required: [id, title, status, completion_mode, created_by, due_at, due_date, due_time, time_zone, subtask_progress]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        status: { type: string, enum: [open, done] }
+        completion_mode: { type: string, enum: [all, any] }
+        created_by: { type: string }
+        due_at: { type: string, format: date-time, nullable: true }
+        due_date: { type: string, format: date, nullable: true }
+        due_time: { type: string, nullable: true }
+        time_zone: { type: string, nullable: true }
+        subtask_progress:
+          type: object
+          additionalProperties: false
+          required: [done, total]
+          properties:
+            done: { type: integer, minimum: 0 }
+            total: { type: integer, minimum: 0 }
+    TaskPage:
+      type: object
+      additionalProperties: false
+      required: [items, total, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskRow' }
+        total: { type: integer, minimum: 0 }
+        nextCursor: { type: string, nullable: true }
+    TaskDegradedPage:
+      type: object
+      additionalProperties: false
+      required: [items, degraded, reason]
+      properties:
+        items: { type: array, maxItems: 0, items: { $ref: '#/components/schemas/TaskRow' } }
+        degraded: { type: boolean, enum: [true] }
+        reason: { type: string, enum: [org_missing, predicate_error] }
+    TaskContext:
+      type: object
+      additionalProperties: false
+      required: [orgId]
+      properties:
+        orgId: { type: string, nullable: true }
+    TaskPendingPage:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TodoPendingItem' }
+        total: { type: integer, minimum: 0 }
+    TaskDegradedPendingPage:
+      type: object
+      additionalProperties: false
+      required: [items, degraded, reason]
+      properties:
+        items: { type: array, maxItems: 0, items: { $ref: '#/components/schemas/TodoPendingItem' } }
+        degraded: { type: boolean, enum: [true] }
+        reason: { type: string, enum: [org_missing] }
+    TaskPendingCount:
+      type: object
+      additionalProperties: false
+      required: [count]
+      properties:
+        count: { type: integer, minimum: 0 }
+    TaskDegradedPendingCount:
+      type: object
+      additionalProperties: false
+      required: [count, degraded, reason]
+      properties:
+        count: { type: integer, enum: [0] }
+        degraded: { type: boolean, enum: [true] }
+        reason: { type: string, enum: [org_missing] }
+    TaskDisabledPendingCount:
+      type: object
+      additionalProperties: false
+      required: [count, badgeScope]
+      properties:
+        count: { type: integer, enum: [0] }
+        badgeScope: { type: string, enum: ['off'] }
+    TaskPersonOption:
+      type: object
+      additionalProperties: false
+      required: [id, name, detail, canUseTasks]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        detail: { type: string }
+        canUseTasks: { type: boolean }
+    TaskPeopleBlank:
+      type: object
+      additionalProperties: false
+      required: [items, hasMore, requiresQuery, limit, minQueryLength]
+      properties:
+        items: { type: array, maxItems: 0, items: { $ref: '#/components/schemas/TaskPersonOption' } }
+        hasMore: { type: boolean, enum: [false] }
+        requiresQuery: { type: boolean, enum: [true] }
+        limit: { type: integer, minimum: 1, maximum: 20 }
+        minQueryLength: { type: integer, enum: [1] }
+    TaskPeopleResolved:
+      type: object
+      additionalProperties: false
+      required: [items, truncated]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskPersonOption' }
+        truncated: { type: boolean }
+    TaskPeopleSearch:
+      type: object
+      additionalProperties: false
+      required: [items, hasMore, requiresQuery, limit]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskPersonOption' }
+        hasMore: { type: boolean }
+        requiresQuery: { type: boolean, enum: [false] }
+        limit: { type: integer, minimum: 1, maximum: 20 }
+    TaskPerson:
+      type: object
+      additionalProperties: false
+      required: [name, status]
+      properties:
+        name: { type: string }
+        status: { type: string, enum: [active, inactive] }
+    TaskPeople:
+      type: object
+      additionalProperties: false
+      required: [people]
+      properties:
+        people:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/TaskPerson' }
+    TaskAssignee:
+      type: object
+      additionalProperties: false
+      required: [userId, completedAt]
+      properties:
+        userId: { type: string }
+        completedAt: { type: string, format: date-time, nullable: true }
+    TaskChild:
+      type: object
+      additionalProperties: false
+      required: [id, title, status, completionMode, depth]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        status: { type: string, enum: [open, done] }
+        completionMode: { type: string, enum: [all, any] }
+        depth: { type: integer }
+    TaskDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - title
+        - status
+        - completionMode
+        - createdBy
+        - dueAt
+        - dueDate
+        - dueTime
+        - timeZone
+        - assignees
+        - canComplete
+        - canReopen
+        - followers
+        - canEdit
+        - canManageMembers
+        - canDelete
+        - canComment
+        - canLeave
+        - version
+        - parentId
+        - depth
+        - children
+        - description
+        - startDate
+        - startTime
+        - remindAt
+        - listIds
+      properties:
+        id: { type: string }
+        title: { type: string }
+        status: { type: string, enum: [open, done] }
+        completionMode: { type: string, enum: [all, any] }
+        createdBy: { type: string }
+        dueAt: { type: string, format: date-time, nullable: true }
+        dueDate: { type: string, format: date, nullable: true }
+        dueTime: { type: string, nullable: true }
+        timeZone: { type: string, nullable: true }
+        assignees:
+          type: array
+          items: { $ref: '#/components/schemas/TaskAssignee' }
+        canComplete: { type: boolean }
+        canReopen: { type: boolean }
+        followers: { type: array, items: { type: string } }
+        canEdit: { type: boolean }
+        canManageMembers: { type: boolean }
+        canDelete: { type: boolean }
+        canComment: { type: boolean }
+        canLeave: { type: boolean }
+        version: { type: integer }
+        parentId: { type: string, nullable: true }
+        depth: { type: integer }
+        children:
+          type: array
+          items: { $ref: '#/components/schemas/TaskChild' }
+        description: { type: string, nullable: true }
+        startDate: { type: string, format: date, nullable: true }
+        startTime: { type: string, nullable: true }
+        remindAt: { type: string, format: date-time, nullable: true }
+        listIds: { type: array, items: { type: string } }
+        source:
+          type: object
+          additionalProperties: false
+          required: [kind, sheetId, recordId, viewId, baseId]
+          properties:
+            kind: { type: string, enum: [multitable_record] }
+            sheetId: { type: string }
+            recordId: { type: string }
+            viewId: { type: string, nullable: true }
+            baseId: { type: string, nullable: true }
+    TaskActivityEvent:
+      type: object
+      additionalProperties: false
+      required: [eventType, occurredAt, actorName]
+      properties:
+        eventType:
+          type: string
+          enum: [created, title_changed, description_changed, due_changed, start_changed, remind_changed, assignee_added, assignee_removed, follower_added, follower_removed, completion_mode_changed, self_completed, self_reopened, completed, completed_by_any, reopened, deleted, left, parent_set, parent_cleared, commented, attachment_added, attachment_removed, field_value_changed, list_added, list_removed, group_changed, milestone_set, milestone_cleared, dependency_added, dependency_removed, recurrence_set, recurrence_cleared, recurrence_spawned]
+        occurredAt: { type: string, format: date-time }
+        actorName: { type: string, nullable: true }
+    TaskActivityPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskActivityEvent' }
+        nextCursor: { type: string, nullable: true }
+    TaskCreate:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string }
+        assignees: { type: array, items: { type: string } }
+        completionMode: { type: string, enum: [all, any] }
+        dueDate: { type: string, format: date, nullable: true }
+        dueTime: { type: string, nullable: true }
+        startDate: { type: string, format: date, nullable: true }
+        startTime: { type: string, nullable: true }
+        timeZone: { type: string, nullable: true }
+        remindAt: { type: string, nullable: true }
+        source:
+          type: object
+          required: [sheetId, recordId]
+          properties:
+            sheetId: { type: string }
+            recordId: { type: string }
+            viewId: { type: string, nullable: true }
+            baseId: { type: string, nullable: true }
+        dispatchKey: { type: string }
+        createKey:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{8,64}$'
+          description: Retry identity for one ordinary create. Reuse only the identical normalized payload after an uncertain response. Never combine with source or dispatchKey.
+      not:
+        anyOf:
+          - required: [dispatchKey]
+            not: { required: [source] }
+          - required: [createKey, source]
+          - required: [createKey, dispatchKey]
+    TaskCreated:
+      type: object
+      additionalProperties: false
+      required: [id, version]
+      properties:
+        id: { type: string }
+        version: { type: integer }
+    TaskCreatedWithSource:
+      type: object
+      additionalProperties: false
+      required: [id, version, sourceLinked]
+      properties:
+        id: { type: string }
+        version: { type: integer }
+        sourceLinked: { type: boolean, enum: [true] }
+    TaskReused:
+      type: object
+      additionalProperties: false
+      required: [id, version, sourceLinked, reused]
+      properties:
+        id: { type: string }
+        version: { type: integer }
+        sourceLinked: { type: boolean, enum: [true] }
+        reused: { type: boolean, enum: [true] }
+    TaskPatch:
+      type: object
+      required: [expectedVersion]
+      properties:
+        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        title: { type: string }
+        description: { type: string, maxLength: 20000, nullable: true }
+        dueDate: { type: string, format: date, nullable: true }
+        dueTime: { type: string, nullable: true }
+        startDate: { type: string, format: date, nullable: true }
+        startTime: { type: string, nullable: true }
+        timeZone: { type: string, nullable: true }
+        remindAt: { type: string, nullable: true }
+    TaskPatchResult:
+      type: object
+      additionalProperties: false
+      required: [id, version, remindAt]
+      properties:
+        id: { type: string }
+        version: { type: integer }
+        remindAt: { type: string, format: date-time, nullable: true }
+    TaskVersionConflict:
+      type: object
+      additionalProperties: false
+      required: [error, currentVersion]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code: { type: string }
+        currentVersion: { type: integer }
+    TaskDeleted:
+      type: object
+      additionalProperties: false
+      required: [id, deleted]
+      properties:
+        id: { type: string }
+        deleted: { type: boolean, enum: [true] }
+    TaskCompletionResult:
+      type: object
+      additionalProperties: false
+      required: [done, version]
+      properties:
+        done: { type: boolean }
+        version: { type: integer }
+    TaskReopen:
+      type: object
+      properties:
+        # Only the literal "all" changes the action. Any other input has the same effect as omission.
+        scope: {}
+    TaskReopenResult:
+      type: object
+      additionalProperties: false
+      required: [ok, version]
+      properties:
+        ok: { type: boolean, enum: [true] }
+        version: { type: integer }
+    TaskParentPatch:
+      type: object
+      required: [parentId]
+      properties:
+        parentId: { type: string, nullable: true }
+    TaskParentResult:
+      type: object
+      additionalProperties: false
+      required: [id, parentId, depth]
+      properties:
+        id: { type: string }
+        parentId: { type: string, nullable: true }
+        depth: { type: integer }
+    TaskParentCandidates:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, title]
+            properties:
+              id: { type: string }
+              title: { type: string }
+    TaskMemberInput:
+      type: object
+      required: [userId]
+      properties:
+        userId: { type: string }
+    TaskCompletionModePatch:
+      type: object
+      required: [completionMode]
+      properties:
+        completionMode: { type: string, enum: [all, any] }
+    TaskMembership:
+      type: object
+      additionalProperties: false
+      required: [id, status, completionMode, assignees]
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [open, done] }
+        completionMode: { type: string, enum: [all, any] }
+        assignees:
+          type: array
+          items: { $ref: '#/components/schemas/TaskAssignee' }
+    TaskFollowers:
+      type: object
+      additionalProperties: false
+      required: [id, followers]
+      properties:
+        id: { type: string }
+        followers: { type: array, items: { type: string } }
+    TaskCommentInput:
+      type: object
+      required: [body]
+      properties:
+        body: { type: string }
+    TaskComment:
+      type: object
+      additionalProperties: false
+      required: [id, taskId, authorId, body, deleted, createdAt]
+      properties:
+        id: { type: string }
+        taskId: { type: string }
+        authorId: { type: string }
+        body: { type: string, nullable: true }
+        deleted: { type: boolean }
+        createdAt: { type: string, format: date-time }
+    TaskCommentPage:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskComment' }
+        total: { type: integer, minimum: 0 }
+    TaskListNameInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1 }
+    TaskList:
+      type: object
+      additionalProperties: false
+      required: [id, name, createdBy, ownerId, archivedAt, createdAt, updatedAt, myRole]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        createdBy: { type: string }
+        ownerId: { type: string, nullable: true }
+        archivedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        myRole: { type: string, enum: [read, edit, owner] }
+    TaskListPage:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskList' }
+        total: { type: integer, minimum: 0 }
+    TaskListDegradedPage:
+      type: object
+      additionalProperties: false
+      required: [items, degraded, reason]
+      properties:
+        items: { type: array, maxItems: 0, items: { type: object } }
+        degraded: { type: boolean, enum: [true] }
+        reason: { type: string, enum: [org_missing] }
+    TaskListEvent:
+      type: object
+      additionalProperties: false
+      required: [id, listId, actorId, actorName, eventType, payload, occurredAt]
+      properties:
+        id: { type: string }
+        listId: { type: string }
+        actorId: { type: string }
+        actorName: { type: string, nullable: true }
+        eventType:
+          type: string
+          enum:
+            - created
+            - renamed
+            - archived
+            - unarchived
+            - owner_transferred
+            - member_added
+            - member_removed
+            - member_role_changed
+            - item_added
+            - item_removed
+            - group_created
+            - group_renamed
+            - group_deleted
+            - field_bound
+            - field_unbound
+        payload:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              properties: {}
+            - type: object
+              additionalProperties: false
+              required: [targetUserId]
+              properties:
+                targetUserId: { type: string }
+            - type: object
+              additionalProperties: false
+              required: [taskId]
+              properties:
+                taskId: { type: string }
+            - type: object
+              additionalProperties: false
+              required: [groupId]
+              properties:
+                groupId: { type: string }
+        occurredAt: { type: string, format: date-time }
+    TaskListEventPage:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskListEvent' }
+        total: { type: integer, minimum: 0 }
+    TaskListMemberInput:
+      type: object
+      required: [userId, role]
+      properties:
+        userId: { type: string }
+        role: { type: string, enum: [read, edit] }
+    TaskListRoleInput:
+      type: object
+      required: [role]
+      properties:
+        role: { type: string, enum: [read, edit] }
+    TaskListOwnerInput:
+      type: object
+      required: [userId]
+      properties:
+        userId: { type: string }
+    TaskListMember:
+      type: object
+      additionalProperties: false
+      required: [userId, role]
+      properties:
+        userId: { type: string }
+        role: { type: string, enum: [read, edit, owner] }
+    TaskListRoster:
+      type: object
+      additionalProperties: false
+      required: [id, members]
+      properties:
+        id: { type: string }
+        members:
+          type: array
+          items: { $ref: '#/components/schemas/TaskListMember' }
+    TaskListMemberPage:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [userId, role, displayName, createdAt]
+            properties:
+              userId: { type: string }
+              role: { type: string, enum: [read, edit, owner] }
+              displayName: { type: string, nullable: true }
+              createdAt: { type: string, format: date-time }
+        total: { type: integer, minimum: 0 }
+    TaskListItemInput:
+      type: object
+      required: [taskId]
+      properties:
+        taskId: { type: string }
+    TaskListItem:
+      type: object
+      additionalProperties: false
+      required: [listId, taskId]
+      properties:
+        listId: { type: string }
+        taskId: { type: string }
+    TaskGroupNameInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1 }
+    TaskGroupOrderInput:
+      type: object
+      additionalProperties: false
+      required: [expectedOrder, order]
+      properties:
+        expectedOrder:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items: { type: string, pattern: '^[!-~]+$' }
+        order:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items: { type: string, pattern: '^[!-~]+$' }
+    TaskListGroup:
+      type: object
+      additionalProperties: false
+      required: [id, scope, name, position, isDefault]
+      properties:
+        id: { type: string }
+        scope: { type: string, enum: [list] }
+        name: { type: string }
+        position: { type: integer, minimum: 0 }
+        isDefault: { type: boolean }
+    TaskListGroupPage:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskListGroup' }
+        total: { type: integer, minimum: 0 }
+    TaskGroup:
+      type: object
+      additionalProperties: false
+      required: [id, scope, name, position, isDefault]
+      properties:
+        id: { type: string }
+        scope: { type: string, enum: [user] }
+        name: { type: string }
+        position: { type: integer, minimum: 0 }
+        isDefault: { type: boolean }
+    TaskGroupPage:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            oneOf:
+              - $ref: '#/components/schemas/TaskGroup'
+              - type: object
+                additionalProperties: false
+                required: [id, scope, name, position, isDefault]
+                properties:
+                  id: { type: string, nullable: true, enum: [null] }
+                  scope: { type: string, enum: [user] }
+                  name: { type: string }
+                  position: { type: integer, enum: [0] }
+                  isDefault: { type: boolean, enum: [true] }
+        total: { type: integer, minimum: 0 }
+    TaskGroupDeletion:
+      type: object
+      additionalProperties: false
+      required: [id, deleted, reassignedTo]
+      properties:
+        id: { type: string }
+        deleted: { type: boolean, enum: [true] }
+        reassignedTo: { type: string }
+    TaskGroupPlacementInput:
+      type: object
+      required: [groupId, position]
+      properties:
+        groupId: { type: string, nullable: true }
+        position: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    TaskGroupPlacement:
+      type: object
+      additionalProperties: false
+      required: [groupId, taskId, position]
+      properties:
+        groupId: { type: string }
+        taskId: { type: string }
+        position: { type: integer, minimum: 0 }
+    TaskGroupPlacementPage:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskGroupPlacement' }
+        total: { type: integer, minimum: 0 }
+    StockPrepProjectBatchPage:
+      type: object
+      additionalProperties: false
+      required: [batches, page]
+      properties:
+        batches:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotBatchId, snapshotVersion]
+            properties:
+              snapshotBatchId: {type: string, minLength: 1}
+              snapshotVersion: {type: integer, minimum: 1}
+          maxItems: 20
+        page:
+          type: object
+          additionalProperties: false
+          required: [index, next]
+          properties:
+            index: {type: integer, minimum: 0}
+            next: {type: integer, minimum: 1, nullable: true}
+    StockPrepSnapshotDeferral:
+      type: object
+      additionalProperties: false
+      required: [snapshotLineId, deferredAt]
+      properties:
+        snapshotLineId: {type: string, minLength: 1}
+        deferredAt: {type: string, format: date-time}
+    StockPrepSnapshotReceivedLines:
+      type: object
+      additionalProperties: false
+      required: [snapshotBatchId, snapshotVersion, receivedCount, page, rows]
+      properties:
+        snapshotBatchId: {type: string, minLength: 1}
+        snapshotVersion: {type: integer, minimum: 1}
+        receivedCount: {type: integer, minimum: 0}
+        page:
+          type: object
+          additionalProperties: false
+          required: [index, count, next]
+          properties:
+            index: {type: integer, minimum: 0}
+            count: {type: integer, minimum: 1}
+            next: {type: integer, minimum: 1, nullable: true}
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, componentCode, componentName, specification, sourceVersion, designUnit, receivedQuantity]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              componentCode: {type: string, nullable: true}
+              componentName: {type: string, nullable: true}
+              specification: {type: string, nullable: true}
+              sourceVersion: {type: string, nullable: true}
+              designUnit: {type: string, nullable: true}
+              receivedQuantity: {type: number, nullable: true}
+          maxItems: 100
+        selectedDeferrals:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepSnapshotDeferral'}
+        standaloneDeferrals:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepSnapshotDeferral'}
+        protectedSpecReviews:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, confirmedAt, invalidatedAt, deferredAt]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              confirmedAt: {type: string, format: date-time}
+              invalidatedAt: {type: string, format: date-time}
+              deferredAt: {type: string, format: date-time, nullable: true}
+              planRecordCount: {type: integer, enum: [2]}
+        appliedSpecChanges:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, beforeSpecification, afterSpecification, confirmedAt, writtenAt, reviewedAt]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              beforeSpecification: {type: string, nullable: true}
+              afterSpecification: {type: string, minLength: 1}
+              confirmedAt: {type: string, format: date-time}
+              writtenAt: {type: string, format: date-time}
+              reviewedAt: {type: string, format: date-time, nullable: true}
+        appliedNameChanges:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, beforeName, afterName, confirmedAt, writtenAt, reviewedAt]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              beforeName: {type: string, nullable: true}
+              afterName: {type: string, minLength: 1}
+              confirmedAt: {type: string, format: date-time}
+              writtenAt: {type: string, format: date-time}
+              reviewedAt: {type: string, format: date-time, nullable: true}
+    StockPrepSnapshotChangePage:
+      type: object
+      additionalProperties: false
+      required: [snapshotBatchId, snapshotVersion, baseSnapshotVersion, counts, reviewCount, page, rows]
+      properties:
+        snapshotBatchId: {type: string, minLength: 1}
+        snapshotVersion: {type: integer, minimum: 1}
+        baseSnapshotVersion: {type: integer, minimum: 1, nullable: true}
+        counts:
+          type: object
+          additionalProperties: false
+          required: [added, removed, increased, decreased, specChanged]
+          properties:
+            added: {type: integer, minimum: 0}
+            removed: {type: integer, minimum: 0}
+            increased: {type: integer, minimum: 0}
+            decreased: {type: integer, minimum: 0}
+            specChanged: {type: integer, minimum: 0}
+        reviewCount: {type: integer, minimum: 0}
+        page:
+          type: object
+          additionalProperties: false
+          required: [index, count, next]
+          properties:
+            index: {type: integer, minimum: 0}
+            count: {type: integer, minimum: 1}
+            next: {type: integer, minimum: 1, nullable: true}
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, componentCode, componentName, designUnit, beforeQuantity, afterQuantity, beforeSpecification, afterSpecification, changes]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              componentCode: {type: string, nullable: true}
+              componentName: {type: string, nullable: true}
+              designUnit: {type: string, nullable: true}
+              beforeQuantity: {type: number, nullable: true}
+              afterQuantity: {type: number, nullable: true}
+              beforeSpecification: {type: string, nullable: true}
+              afterSpecification: {type: string, nullable: true}
+              changes:
+                type: array
+                items: {type: string, enum: [added, removed, increased, decreased, specChanged]}
+                minItems: 1
+                uniqueItems: true
+          maxItems: 100
+    StockPrepSnapshotDispatchHistory:
+      type: object
+      additionalProperties: false
+      required: [snapshotBatchId, snapshotVersion, dispatchedCount, rows]
+      properties:
+        snapshotBatchId: {type: string, minLength: 1}
+        snapshotVersion: {type: integer, minimum: 1}
+        dispatchedCount: {type: integer, minimum: 0}
+        registeredTarget:
+          type: object
+          additionalProperties: false
+          required: [projectNo, sheetId, registrationId]
+          properties:
+            projectNo: {type: string, minLength: 1}
+            sheetId: {type: string, minLength: 1}
+            registrationId: {type: string, minLength: 1}
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, componentCode, designUnit, receivedQuantity, comparisonQuantity, dispatchedQuantity, recordId, mode]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              componentCode: {type: string, nullable: true}
+              designUnit: {type: string, minLength: 1}
+              receivedQuantity: {type: integer, minimum: 1}
+              comparisonQuantity: {type: integer, minimum: 1, nullable: true}
+              comparisonBasisBatchVersion: {type: integer, minimum: 1}
+              modelChange:
+                type: object
+                additionalProperties: false
+                required: [priorModel, receivedModel]
+                properties:
+                  priorModel: {type: string, minLength: 1}
+                  receivedModel: {type: string, minLength: 1}
+              dispatchedQuantity: {type: integer, minimum: 1}
+              recordId: {type: string, minLength: 1}
+              mode: {type: string, enum: [independent, supplement]}
+    StockPrepMaterialDispositionPlan:
+      type: object
+      additionalProperties: false
+      required: [preset, name, overrides]
+      properties:
+        preset: {type: string, enum: [std, custom, spare]}
+        name: {type: string, minLength: 1, maxLength: 32}
+        overrides:
+          type: object
+          additionalProperties: false
+          properties:
+            added: {type: string, enum: [must, warn, auto]}
+            version_changed: {type: string, enum: [must, warn, log]}
+            parent_changed: {type: string, enum: [must, warn, log]}
+            name_changed: {type: string, enum: [must, warn, log]}
+            path_changed: {type: string, enum: [must, warn]}
+            material_changed: {type: string, enum: [must, warn]}
+            spec_changed: {type: string, enum: [must, warn]}
+            material_type_changed: {type: string, enum: [must, warn]}
+            blank_type_changed: {type: string, enum: [must, warn]}
+            removed: {type: string, enum: [must]}
+            quantity_changed: {type: string, enum: [must]}
+            unit_changed: {type: string, enum: [must]}
+            component_code_changed: {type: string, enum: [must]}
+            source_fingerprint_changed: {type: string, enum: [must]}
+            invalid_qty: {type: string, enum: [must]}
+            missing_child_bom: {type: string, enum: [must]}
+            duplicate_path_key: {type: string, enum: [must]}
+            missing_path_key: {type: string, enum: [must]}
+    StockPrepMaterialChangeRules:
+      type: object
+      additionalProperties: false
+      required: [active, saved]
+      properties:
+        active: {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
+        saved:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
+          maxItems: 20
+          description: 'Names must be unique and must not use reserved preset names.'
+    StockPrepMaterialChangeRulesWrite:
+      type: object
+      additionalProperties: false
+      required: [expectedTargetId, expectedVersion, rules]
+      properties:
+        expectedTargetId: {type: string, minLength: 1}
+        expectedVersion: {type: integer, minimum: 0}
+        rules: {$ref: '#/components/schemas/StockPrepMaterialChangeRules'}
+    StockPrepMaterialChangeRulesState:
+      type: object
+      additionalProperties: false
+      required: [projectNo, targetId, sheetId, status, version, rules, may]
+      properties:
+        projectNo: {type: string, minLength: 1}
+        targetId: {type: string, minLength: 1}
+        sheetId: {type: string, minLength: 1}
+        status: {type: string, enum: [active, archived]}
+        version: {type: integer, minimum: 0}
+        rules: {$ref: '#/components/schemas/StockPrepMaterialChangeRules'}
+        may:
+          type: object
+          additionalProperties: false
+          required: [set]
+          properties:
+            set: {type: boolean}
+    StockPrepMaterialChangeRulesSaved:
+      type: object
+      additionalProperties: false
+      required: [projectNo, targetId, sheetId, status, version, rules, may, written]
+      properties:
+        projectNo: {type: string, minLength: 1}
+        targetId: {type: string, minLength: 1}
+        sheetId: {type: string, minLength: 1}
+        status: {type: string, enum: [active, archived]}
+        version: {type: integer, minimum: 0}
+        rules: {$ref: '#/components/schemas/StockPrepMaterialChangeRules'}
+        may:
+          type: object
+          additionalProperties: false
+          required: [set]
+          properties:
+            set: {type: boolean}
+        written: {type: boolean}
+    StockPrepMaterialChangeRulesHistory:
+      type: object
+      additionalProperties: false
+      required: [projectNo, targetId, sheetId, status, version, history]
+      properties:
+        projectNo: {type: string, minLength: 1}
+        targetId: {type: string, minLength: 1}
+        sheetId: {type: string, minLength: 1}
+        status: {type: string, enum: [active, archived]}
+        version: {type: integer, minimum: 0}
+        history:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [version, active]
+            properties:
+              version: {type: integer, minimum: 1}
+              active: {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
+          maxItems: 10
+    StockPrepDeferredSummary:
+      type: object
+      additionalProperties: false
+      required: [openCount, deferredCount]
+      properties:
+        openCount: {type: integer, minimum: 0, maximum: 5000}
+        deferredCount: {type: integer, minimum: 0, maximum: 5000}
+    StockPrepSelectedDispatchRequest:
+      type: object
+      additionalProperties: false
+      required: [confirmProjectNo, holdIds, deferredHoldIds, planFingerprint, holdSetFingerprint, sourceContentDigest, readReceipt, decisionVersion, disposition]
+      properties:
+        tenantId: {type: string, minLength: 1}
+        confirmProjectNo: {type: string, minLength: 1}
+        holdIds:
+          type: array
+          items: {type: string, minLength: 1}
+          uniqueItems: true
+          minItems: 1
+        deferredHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          uniqueItems: true
+        planFingerprint: {type: string, minLength: 1}
+        holdSetFingerprint: {type: string, minLength: 1}
+        sourceContentDigest: {type: string, minLength: 1}
+        readReceipt: {type: string, minLength: 1}
+        decisionVersion: {type: integer, minimum: 0}
+        disposition:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [mode, holdId]
+              properties:
+                mode: {type: string, enum: [independent]}
+                holdId: {type: string, minLength: 1}
+            - type: object
+              additionalProperties: false
+              required: [mode, holdId, comparisonSelection]
+              properties:
+                mode: {type: string, enum: [supplement]}
+                holdId: {type: string, minLength: 1}
+                comparisonSelection: {$ref: '#/components/schemas/StockPrepReductionSelection'}
+                treatment: {type: string, enum: [increment]}
+    StockPrepSelectedDispatchResult:
+      type: object
+      additionalProperties: false
+      required: [state, decisionVersion, selectedHoldIds, deferredHoldIds, receipt]
+      properties:
+        state: {type: string, enum: [selection_applied]}
+        decisionVersion: {type: integer, minimum: 1}
+        selectedHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          minItems: 1
+          maxItems: 1
+        deferredHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          uniqueItems: true
+        receipt:
+          type: object
+          additionalProperties: false
+          required: [mode, operationId, recordId, recordVersion, quantity, replayed]
+          properties:
+            mode: {type: string, enum: [independent, supplement]}
+            operationId: {type: string, minLength: 1}
+            recordId: {type: string, minLength: 1}
+            recordVersion: {type: integer, minimum: 1}
+            quantity: {type: integer, minimum: 1}
+            replayed: {type: boolean}
+    StockPrepConfirmationCell:
+      oneOf:
+        - {type: string, nullable: true}
+        - {type: number}
+        - {type: boolean}
+    StockPrepExecutionConfirmationPage:
+      type: object
+      additionalProperties: false
+      required: [executionId, planFingerprint, confirmedAt, recordCount, recordCursor, nextCursor, records]
+      properties:
+        executionId: {type: string, minLength: 1}
+        planFingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        confirmedAt: {type: string, format: date-time}
+        recordCount: {type: integer, minimum: 1, maximum: 5000}
+        recordCursor: {type: integer, minimum: 0, multipleOf: 20, maximum: 4980}
+        nextCursor: {type: integer, minimum: 0, multipleOf: 20, nullable: true}
+        records:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, fields]
+            properties:
+              key: {type: string, minLength: 1}
+              fields:
+                type: object
+                minProperties: 1
+                additionalProperties:
+                  type: object
+                  additionalProperties: false
+                  required: [before, after]
+                  properties:
+                    before: {$ref: '#/components/schemas/StockPrepConfirmationCell'}
+                    after: {$ref: '#/components/schemas/StockPrepConfirmationCell'}
+          minItems: 1
+          maxItems: 20
+        queueEvidence:
+          type: object
+          additionalProperties: false
+          required: [firstOpenedAt, lastOpenedAt, holdCount, directCount, candidateCount, relationshipCount]
+          properties:
+            firstOpenedAt: {type: string, format: date-time}
+            lastOpenedAt: {type: string, format: date-time}
+            holdCount: {type: integer, minimum: 1}
+            directCount: {type: integer, minimum: 0}
+            candidateCount: {type: integer, minimum: 0}
+            relationshipCount: {type: integer, minimum: 0}
+    StockPrepReductionRecord:
+      type: object
+      additionalProperties: false
+      required: [recordId, recordVersion]
+      properties:
+        recordId: {type: string, minLength: 1}
+        recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+    StockPrepReductionAllocation:
+      type: object
+      additionalProperties: false
+      required: [recordId, recordVersion, reduceBy]
+      properties:
+        recordId: {type: string, minLength: 1}
+        recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        reduceBy: {type: integer, minimum: 0, maximum: 9007199254740991}
+    StockPrepReductionSelection:
+      type: object
+      additionalProperties: false
+      required: [demandId, snapshotBatchId, snapshotVersion, snapshotLineId, candidateSetFingerprint, references]
+      properties:
+        demandId: {type: string, minLength: 1}
+        snapshotBatchId: {type: string, minLength: 1}
+        snapshotVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        snapshotLineId: {type: string, minLength: 1}
+        candidateSetFingerprint: {type: string, minLength: 1}
+        comparisonFingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        references:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepReductionRecord'}
+          minItems: 1
+    StockPrepReductionDisposition:
+      type: object
+      additionalProperties: false
+      required: [holdId, mode, treatment, comparisonSelection, fingerprint, allocations]
+      properties:
+        holdId: {type: string, minLength: 1}
+        mode: {type: string, enum: [reduce]}
+        treatment: {type: string, enum: [keep]}
+        comparisonSelection: {$ref: '#/components/schemas/StockPrepReductionSelection'}
+        fingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        allocations:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepReductionAllocation'}
+          minItems: 1
+          description: Same length, order and record versions as comparisonSelection.references. Enter zero to retain a record.
+    StockPrepReductionPreflightRequest:
+      type: object
+      additionalProperties: false
+      required: [confirmProjectNo, holdIds, deferredHoldIds, holdSetFingerprint, planFingerprint, sourceContentDigest, readReceipt, decisionVersion, disposition]
+      properties:
+        tenantId: {type: string, minLength: 1}
+        confirmProjectNo: {type: string, minLength: 1}
+        holdIds:
+          type: array
+          items: {type: string, minLength: 1}
+          minItems: 1
+          uniqueItems: true
+        deferredHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          uniqueItems: true
+        holdSetFingerprint: {type: string, minLength: 1}
+        planFingerprint: {type: string, minLength: 1}
+        sourceContentDigest: {type: string, minLength: 1}
+        readReceipt: {type: string, minLength: 1}
+        decisionVersion: {type: integer, minimum: 0, maximum: 9007199254740991}
+        disposition: {$ref: '#/components/schemas/StockPrepReductionDisposition'}
+    StockPrepReductionApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [confirmProjectNo, holdIds, deferredHoldIds, holdSetFingerprint, planFingerprint, sourceContentDigest, readReceipt, decisionVersion, disposition, confirmReduction, operationId]
+      properties:
+        tenantId: {type: string, minLength: 1}
+        confirmProjectNo: {type: string, minLength: 1}
+        holdIds:
+          type: array
+          items: {type: string, minLength: 1}
+          minItems: 1
+          uniqueItems: true
+        deferredHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          uniqueItems: true
+        holdSetFingerprint: {type: string, minLength: 1}
+        planFingerprint: {type: string, minLength: 1}
+        sourceContentDigest: {type: string, minLength: 1}
+        readReceipt: {type: string, minLength: 1}
+        decisionVersion: {type: integer, minimum: 0, maximum: 9007199254740991}
+        disposition: {$ref: '#/components/schemas/StockPrepReductionDisposition'}
+        confirmReduction: {type: boolean, enum: [true]}
+        operationId:
+          type: string
+          format: uuid
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+    StockPrepReductionVerified:
+      type: object
+      additionalProperties: false
+      required: [status, canApply, holdId, demandId, fingerprint, requestedReduction, allocations]
+      properties:
+        status: {type: string, enum: [verified]}
+        canApply: {type: boolean, enum: [false]}
+        applyEnabled: {type: boolean, enum: [true]}
+        holdId: {type: string, minLength: 1}
+        demandId: {type: string, minLength: 1}
+        fingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        requestedReduction: {type: integer, minimum: 1, maximum: 9007199254740991}
+        allocations:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepReductionAllocation'}
+          minItems: 1
+    StockPrepReductionApplied:
+      type: object
+      additionalProperties: false
+      required: [state, decisionVersion, selectedHoldIds, deferredHoldIds, receipt]
+      properties:
+        state: {type: string, enum: [selection_applied]}
+        decisionVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        selectedHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          minItems: 1
+          maxItems: 1
+        deferredHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+        receipt:
+          type: object
+          additionalProperties: false
+          required: [mode, operationId, holdId, demandId, requestedReduction, replayed, allocations]
+          properties:
+            mode: {type: string, enum: [reduce]}
+            operationId: {type: string, pattern: '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$'}
+            holdId: {type: string, minLength: 1}
+            demandId: {type: string, minLength: 1}
+            requestedReduction: {type: integer, minimum: 1, maximum: 9007199254740991}
+            replayed: {type: boolean}
+            allocations:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [recordId, recordVersion, reduceBy, afterQuantity, afterVersion]
+                properties:
+                  recordId: {type: string, minLength: 1}
+                  recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+                  reduceBy: {type: integer, minimum: 0, maximum: 9007199254740991}
+                  afterQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+                  afterVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+              minItems: 1
+    StockPrepReductionRecovered:
+      allOf:
+        - {$ref: '#/components/schemas/StockPrepReductionApplied'}
+        - type: object
+          properties:
+            receipt:
+              type: object
+              properties:
+                replayed: {type: boolean, enum: [true]}
+    StockPrepReductionHistoryRow:
+      type: object
+      additionalProperties: false
+      required: [operationId, committedAt, snapshotBatchId, snapshotVersion, snapshotLineId, designUnit, beforeQuantity, requestedReduction, afterQuantity, allocations]
+      properties:
+        operationId: {type: string, pattern: '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$'}
+        committedAt: {type: string, format: date-time}
+        snapshotBatchId: {type: string, minLength: 1}
+        snapshotVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        snapshotLineId: {type: string, minLength: 1}
+        designUnit: {type: string, minLength: 1}
+        beforeQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+        requestedReduction: {type: integer, minimum: 1, maximum: 9007199254740991}
+        afterQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+        allocations:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [recordId, recordVersion, reduceBy, model, beforeQuantity, afterQuantity, afterVersion]
+            properties:
+              recordId: {type: string, minLength: 1}
+              recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+              reduceBy: {type: integer, minimum: 0, maximum: 9007199254740991}
+              model: {type: string, minLength: 1}
+              beforeQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+              afterQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+              afterVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+          minItems: 1
+    StockPrepReductionHistoryPage:
+      type: object
+      additionalProperties: false
+      required: [registeredTarget, page, rows]
+      properties:
+        registeredTarget:
+          type: object
+          additionalProperties: false
+          required: [projectNo, sheetId, registrationId]
+          properties:
+            projectNo: {type: string, minLength: 1}
+            sheetId: {type: string, minLength: 1}
+            registrationId: {type: string, minLength: 1}
+        page:
+          type: object
+          additionalProperties: false
+          required: [index, next]
+          properties:
+            index: {type: integer, minimum: 0, maximum: 9007199254740991}
+            next: {type: integer, minimum: 1, maximum: 9007199254740991, nullable: true}
+        rows:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepReductionHistoryRow'}
+          maxItems: 20
+    StockPrepMyReductionLookup:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [page]
+          properties:
+            page: {type: integer, minimum: 0, maximum: 450359962737049}
+            tenantId: {type: string, minLength: 1}
+        - type: object
+          additionalProperties: false
+          required: [page, operationId]
+          properties:
+            page: {type: integer, enum: [0]}
+            tenantId: {type: string, minLength: 1}
+            operationId: {type: string, pattern: '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$'}
+    StockPrepMyReductionPage:
+      type: object
+      additionalProperties: false
+      required: [view, registeredTarget, page, rows]
+      properties:
+        view: {type: string, enum: [my_reductions]}
+        registeredTarget:
+          type: object
+          additionalProperties: false
+          required: [projectNo, sheetId, registrationId]
+          properties:
+            projectNo: {type: string, minLength: 1}
+            sheetId: {type: string, minLength: 1}
+            registrationId: {type: string, minLength: 1}
+        page:
+          type: object
+          additionalProperties: false
+          required: [index, next]
+          properties:
+            index: {type: integer, minimum: 0, maximum: 9007199254740991}
+            next: {type: integer, minimum: 1, maximum: 9007199254740991, nullable: true}
+        rows:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepReductionHistoryRow'}
+          maxItems: 20
+    StockPrepExecutionCheckRead:
+      type: object
+      additionalProperties: false
+      required: [recordId, recordVersion]
+      properties:
+        recordId: {type: string, minLength: 1, maxLength: 255}
+        recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+    StockPrepExecutionCheckUpdate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [recordId, recordVersion, registrationId, snapshotBatchId, snapshotVersion, expectedRevision, role, action, quantity]
+          properties:
+            recordId: {type: string, minLength: 1, maxLength: 255}
+            recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+            registrationId: {type: string, minLength: 1, maxLength: 255}
+            snapshotBatchId: {type: string, minLength: 1, maxLength: 255}
+            snapshotVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+            expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740991}
+            role: {type: string, enum: [procurement, warehouse]}
+            action: {type: string, enum: [confirm]}
+            quantity: {type: integer, minimum: 0, maximum: 9007199254740991}
+        - type: object
+          additionalProperties: false
+          required: [recordId, recordVersion, registrationId, snapshotBatchId, snapshotVersion, expectedRevision, role, action]
+          properties:
+            recordId: {type: string, minLength: 1, maxLength: 255}
+            recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+            registrationId: {type: string, minLength: 1, maxLength: 255}
+            snapshotBatchId: {type: string, minLength: 1, maxLength: 255}
+            snapshotVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+            expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740991}
+            role: {type: string, enum: [procurement, warehouse]}
+            action: {type: string, enum: [withdraw]}
+    StockPrepExecutionCheckState:
+      type: object
+      additionalProperties: false
+      required: [available, sheetId, recordId, recordVersion, registrationId, snapshotBatchId, snapshotVersion, componentSpec, totalQuantity, designUnit, revision, status, roles]
+      properties:
+        available: {type: boolean, enum: [true]}
+        sheetId: {type: string, minLength: 1}
+        recordId: {type: string, minLength: 1, maxLength: 255}
+        recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        registrationId: {type: string, minLength: 1, maxLength: 255}
+        snapshotBatchId: {type: string, minLength: 1, maxLength: 255}
+        snapshotVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        componentSpec: {type: string, minLength: 1}
+        totalQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+        designUnit: {type: string, minLength: 1}
+        revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+        status: {type: string, enum: [pending, matched, conflict, unverified]}
+        roles:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [role, quantity, canConfirm, canWithdraw]
+            properties:
+              role: {type: string, enum: [procurement, warehouse]}
+              quantity: {type: integer, minimum: 0, maximum: 9007199254740991, nullable: true}
+              canConfirm: {type: boolean}
+              canWithdraw: {type: boolean}
+          minItems: 2
+          maxItems: 2
+    StockPrepExecutionCheckReadResult:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [available]
+          properties:
+            available: {type: boolean, enum: [false]}
+        - {$ref: '#/components/schemas/StockPrepExecutionCheckState'}
   responses:
     ElearningError:
       description: 'Values-free e-learning error `{ error: "<code>" }`'

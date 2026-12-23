@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto'
+import { bumpSubjectAuthorizationVersions } from '../../src/multitable/authz-version-protocol'
 import { readFileSync } from 'node:fs'
 import { Pool as PgPool } from 'pg'
 import type { PoolClient } from 'pg'
@@ -63,7 +64,8 @@ import { adminUsersRouter } from '../../src/routes/admin-users'
 import { ConnectionPool } from '../../src/integration/db/connection-pool'
 import { withAuthorizationInputTransaction } from '../../src/rbac/authorization-input-lock'
 import { discoverPrivilegeRolePlan, revalidatePrivilegeRolePlan } from '../../src/rbac/authorization-privilege-witness-plan'
-import { lockSharedAccessSubjects } from '../../src/admin/platform-actor-authority'
+import { assertPlatformActorAuthority, lockSharedAccessSubjects } from '../../src/admin/platform-actor-authority'
+import { declareUsersForAccessGraphWrite } from '../../src/directory/access-graph-mutex'
 import { isLastSignInPlatformAdmin, lockPlatformAdminInvariant } from '../../src/admin/user-recycle'
 import { lockNamespaceAdmissionWrites } from '../../src/rbac/namespace-admission'
 import { unassignUserRoles } from '../../src/rbac/role-assignment'
@@ -623,11 +625,12 @@ describeWithDatabase('unassign whole-file PostgreSQL proof; registered handler e
 
   it.each(['status-disable', 'recycle-move', 'delegated-demotion', 'protected-role-delete'] as const)('waits behind source-pinned %s lock/write fragment, not a whole HTTP competitor', async mode => {
     const source = readFileSync(new URL(mode === 'recycle-move' ? '../../src/admin/user-recycle.ts' : mode === 'protected-role-delete' ? '../../src/routes/roles.ts' : '../../src/routes/admin-users.ts', import.meta.url), 'utf8')
-    const expectedPin = mode === 'recycle-move' ? 'ee591b541b631d09161d528912ff068f4872848db9dd51fe4ca01b1509a222bf'
-      : mode === 'protected-role-delete' ? '144b83d990585cfdfbad609e0d55a305db65b1d3769c7da0347e94d89cf98ba1' : undefined
+    const expectedPin = mode === 'recycle-move' ? 'a4864bc8c7a72e7d5d2e5a89dc6c37c998bf64d1a6880c982147c531aacf1a89'
+      : mode === 'protected-role-delete' ? 'b1319a10fb03a0dbdd73ef572e12c31c0ed48044c0bf8986170f0bbf171507c5' : undefined
     if (expectedPin) expect(createHash('sha256').update(source).digest('hex')).toBe(expectedPin)
     else expect(source).toContain(mode === 'status-disable' ? 'if (isActive === false) await lockPlatformAdminInvariant(client)' : "if (action === 'unassign' && roleId === PLATFORM_ADMIN_ROLE_ID)")
     const fixture = await seed('raw')
+    const deletionActor = mode === 'protected-role-delete' ? (await seed('member')).actorId : null
     if (mode === 'status-disable' || mode === 'recycle-move' || mode === 'delegated-demotion') {
       await observer.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'admin')", [fixture.userId])
       fixture.roleId = 'admin'
@@ -638,11 +641,20 @@ describeWithDatabase('unassign whole-file PostgreSQL proof; registered handler e
     let acquired = false
     const competitor = outcome(other.transaction(async client => {
       holder = Number((client.__rawClient as PoolClient & { processID: number }).processID)
-      if (mode === 'protected-role-delete') {
-        await client.query('SELECT id FROM roles WHERE id=$1 FOR UPDATE', [fixture.roleId])
-        await lockNamespaceAdmissionWrites(client, fixture.userId)
-
+      if (deletionActor) {
+        // The delete declares the operator and the members it planned for before any other lock.
+        await declareUsersForAccessGraphWrite(client, [fixture.userId], { shared: [deletionActor] })
+        await client.query('SELECT id, name FROM roles WHERE id=$1 FOR UPDATE', [fixture.roleId])
+        const membership = await client.query('SELECT user_id FROM user_roles WHERE role_id=$1', [fixture.roleId])
+        const memberIds = membership.rows.map(row => String(row.user_id))
+        expect(memberIds).toEqual([fixture.userId])
+        // D21 (Y5a): this entry takes the admission locks of the actor and the members and then, inside
+        // the access-graph mutex, bumps their subject version rows before it locks their users rows.
+        const locked = await lockSharedAccessSubjects(client, [deletionActor, ...memberIds])
+        await assertPlatformActorAuthority(client, locked.get(deletionActor), { requireLiveRbacAdmin: true })
       } else {
+        // The move to the recycle bin declares its account before any other lock.
+        if (mode === 'recycle-move') await declareUsersForAccessGraphWrite(client, [fixture.userId])
         await lockPlatformAdminInvariant(client)
         if (mode === 'delegated-demotion') {
           expect(await isLastSignInPlatformAdmin(client, fixture.userId)).toBe(false)
@@ -658,7 +670,12 @@ describeWithDatabase('unassign whole-file PostgreSQL proof; registered handler e
       else {
         await unassignUserRoles({ userIds: [fixture.userId], roleId: fixture.roleId, scope: { kind: 'platform-admin' }, executor: client })
         if (mode === 'delegated-demotion') await syncLegacyAdminProfile(fixture.userId, false, (sql, params) => client.query(sql, params))
-        else { await client.query('DELETE FROM role_permissions WHERE role_id=$1', [fixture.roleId]); await client.query('DELETE FROM roles WHERE id=$1', [fixture.roleId]) }
+        else {
+          // D21 (Y5a): the route bumps the members' subject version rows (held since the entry above) before the role row goes.
+          await bumpSubjectAuthorizationVersions(client, [fixture.userId])
+          await client.query('DELETE FROM role_permissions WHERE role_id=$1', [fixture.roleId])
+          await client.query('DELETE FROM roles WHERE id=$1', [fixture.roleId])
+        }
       }
     }))
     let pending: ReturnType<typeof outcome> | undefined

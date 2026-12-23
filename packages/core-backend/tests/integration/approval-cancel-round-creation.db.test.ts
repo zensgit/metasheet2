@@ -1100,6 +1100,116 @@ describeIfDatabase('createCancelRoundInstance (WI-4): creation', () => {
     await expectZeroCancelRoundRows(documentId)
   })
 
+  async function requesterCoSignedFixture(label: string): Promise<{
+    documentId: string
+    requesterId: string
+    requesterToken: string
+    approverB: string
+  }> {
+    const suffix = `${label}-${TS}`
+    const requesterId = `wi4-req-${suffix}`
+    const approverB = `wi4-aprB-${suffix}`
+    const adminId = `wi4-admin-${suffix}`
+    await grantWrite(requesterId)
+    const adminToken = await authToken(baseUrl, adminId)
+    const requesterToken = await authToken(baseUrl, requesterId)
+    const tokenB = await authToken(baseUrl, approverB)
+    const templateId = await publishTwoApproverTemplate(adminToken, requesterId, approverB, label)
+    const documentId = await createApprovedOriginalCoSign(requesterToken, requesterToken, tokenB, templateId)
+    return { documentId, requesterId, requesterToken, approverB }
+  }
+
+  it('a requester who also approved the original document is not a seat of its cancel round; the other approver is', async () => {
+    const { documentId, requesterId, approverB } = await requesterCoSignedFixture('reqseat')
+
+    const service = new ApprovalProductService()
+    const dto = await service.createCancelRoundInstance(documentId, { userId: requesterId })
+    createdApprovalIds.add(dto.id)
+
+    const seatRows = await pool().query<{ assignee_id: string; is_active: boolean }>(
+      `SELECT assignee_id, is_active FROM approval_assignments WHERE instance_id = $1`,
+      [dto.id],
+    )
+    expect(seatRows.rows).toEqual([{ assignee_id: approverB, is_active: true }])
+    const roundRows = await pool().query<{ id: string; outcome: string; requested_by: string }>(
+      `SELECT id, outcome, requested_by FROM approval_rounds WHERE document_id = $1`,
+      [documentId],
+    )
+    expect(roundRows.rows.length).toBe(1)
+    createdRoundIds.add(roundRows.rows[0].id)
+    expect(roundRows.rows[0]).toMatchObject({ outcome: 'pending', requested_by: requesterId })
+  })
+
+  it('a document approved only by its requester cannot start a cancel round: 409 CANCEL_ROUND_NO_ELIGIBLE_APPROVER (reason no_approver_besides_requester), zero rows', async () => {
+    const suffix = `reqonly-${TS}`
+    const requesterId = `wi4-req-${suffix}`
+    const adminId = `wi4-admin-${suffix}`
+    await grantWrite(requesterId)
+    const adminToken = await authToken(baseUrl, adminId)
+    const requesterToken = await authToken(baseUrl, requesterId)
+    const templateId = await publishOneNodeTemplate(adminToken, requesterId, 'reqonly')
+    const documentId = await createApprovedOriginal(requesterId, requesterToken, requesterToken, templateId)
+
+    const service = new ApprovalProductService()
+    let thrown: unknown
+    try {
+      await service.createCancelRoundInstance(documentId, { userId: requesterId })
+    } catch (error) {
+      thrown = error
+    }
+    const failure = thrown as { statusCode?: number; code?: string; details?: Record<string, unknown> }
+    expect(failure?.statusCode).toBe(409)
+    expect(failure?.code).toBe('CANCEL_ROUND_NO_ELIGIBLE_APPROVER')
+    expect(failure?.details).toEqual({ reason: 'no_approver_besides_requester' })
+    expect(JSON.stringify(failure?.details)).not.toContain(requesterId)
+    await expectZeroCancelRoundRows(documentId)
+  })
+
+  it('the requester cannot approve or reject a cancel round even when the round names them as a seat', async () => {
+    const { documentId, requesterId, requesterToken, approverB } = await requesterCoSignedFixture('reqdecide')
+    const service = new ApprovalProductService()
+    const dto = await service.createCancelRoundInstance(documentId, { userId: requesterId })
+    createdApprovalIds.add(dto.id)
+    const roundRows = await pool().query<{ id: string }>(`SELECT id FROM approval_rounds WHERE document_id = $1`, [documentId])
+    createdRoundIds.add(roundRows.rows[0].id)
+    // Give the requester a seat on the round, next to B's.
+    const seat = await pool().query<{ node_key: string }>(
+      `SELECT node_key FROM approval_assignments WHERE instance_id = $1 AND assignee_id = $2`,
+      [dto.id, approverB],
+    )
+    await pool().query(
+      `INSERT INTO approval_assignments (instance_id, assignment_type, assignee_id, node_key, source_step, is_active, metadata)
+       VALUES ($1, 'user', $2, $3, 0, TRUE, '{}'::jsonb)`,
+      [dto.id, requesterId, seat.rows[0].node_key],
+    )
+    const before = await pool().query<{ status: string; version: number }>(
+      `SELECT status, version FROM approval_instances WHERE id = $1`,
+      [dto.id],
+    )
+
+    for (const body of [{ action: 'approve' }, { action: 'reject', comment: 'no' }]) {
+      const response = await jsonRequest(baseUrl, `/api/approvals/${dto.id}/actions`, requesterToken, { method: 'POST', body })
+      const text = await response.clone().text()
+      expect(response.status, text).toBe(403)
+      // The actions route answers a service refusal with its own envelope ({ error }, no `ok` field,
+      // unlike the legacy /approve and /reject doors): the same body an actor without a seat gets.
+      expect(await response.json()).toEqual({
+        error: { code: 'APPROVAL_ASSIGNMENT_REQUIRED', message: 'Approval assignment not found for actor' },
+      })
+    }
+    const after = await pool().query<{ status: string; version: number }>(
+      `SELECT status, version FROM approval_instances WHERE id = $1`,
+      [dto.id],
+    )
+    expect(after.rows).toEqual(before.rows)
+    expect(after.rows[0].status).toBe('pending')
+    const decisions = await pool().query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM approval_records WHERE instance_id = $1 AND actor_id = $2 AND action IN ('approve', 'reject')`,
+      [dto.id, requesterId],
+    )
+    expect(decisions.rows[0].n).toBe(0)
+  })
+
   it('§2-G3 负控 N4 (G6-1) — dropping the sentinel must NOT drop humans with it: auto-approval + one DEACTIVATED human still blocks with SEAT_INELIGIBLE/inactive (not not_found, not a success)', async () => {
     const { documentId, requesterId, humanId } = await autoApprovedFixture('g6humkept', true)
 

@@ -13,6 +13,8 @@ import * as coreLogger from '../../src/core/logger'
 import { createYidaInitializationRuntime, getYidaSealMaterialIssues, YIDA_SHORT_SEAL_MATERIAL_WARNING, yidaInitializationErrorCode,
   type YidaInitializationInput, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import type { YidaSavedConnectionResolved } from '../../src/integration/yida-saved-connection-runtime'
+import { createInternalYidaSendExecutionAuthority } from '../../src/integration/yida-send-approval-service'
 
 // CONTROL/QUERY CONTRACT ONLY: actual ACL code is called over a synthetic query
 // model. This is not PostgreSQL/JWT/actual-producer positive authority evidence.
@@ -83,7 +85,8 @@ function fixture(options: { missing?: boolean; badXids?: boolean; badIsolation?:
     sql.push(text)
     await options.beforeQuery?.(text)
     let rows: Row[] = []
-    if (text.includes('transaction_isolation')) rows = [{ isolation: options.badIsolation ? 'serializable' : 'read committed' }]
+    if (text === 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED') rows = []
+    else if (text.includes('transaction_isolation')) rows = [{ isolation: options.badIsolation ? 'serializable' : 'read committed' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: options.badXids ? String(++xid) : 'synthetic-stable-xid' }]
     else if (text.includes('pg_advisory_xact_lock')) rows = [{}]
     else if (/FROM user_roles\b/u.test(text)) rows = allowed ? [{ role_id: 'admin' }] : []
@@ -148,6 +151,191 @@ async function active(options: Parameters<typeof fixture>[0] = {}) {
   return { f, registration }
 }
 const rejected = (promise: Promise<unknown>, code: string) => expect(promise).rejects.toMatchObject({ code: `YIDA_INITIALIZATION_${code}` })
+
+describe('#7250 create a named connection from the initialized slot', () => {
+  const request = { commandId, name: '已有应用', confirm: true as const }
+  const summary = { connectionId: '00000000-0000-8000-8000-000000000001', name: request.name,
+    appType: 'APP_FIRST', organizationId: 'synthetic-org', appKeyHint: 'sy***pp', executorHint: 'sy***er', version: 1 }
+  async function ready(initialized = true) {
+    let enabled: unknown = 'true'
+    const read = vi.fn(async (_trx: Queryable) => ({ draft: { ...draft, reused: true }, credentialRef, targetRef,
+      credentialGeneration: 1, appType: summary.appType, organizationId: summary.organizationId, material: input().material }))
+    const write = vi.fn(async (_trx: Queryable, _actor: unknown, _source: unknown) => summary)
+    const f = fixture({ createRuntime: deps => createYidaInitializationRuntime({
+      ...deps, readSavedConnectionsEnablement: () => enabled, saveFromInitialized: write,
+    }) })
+    await f.runtime.createPluginCapability().activate({ createInitializationProducer: context => ({
+      ...f.binding.createInitializationProducer(context), readInitializedConnectionInTransaction: read,
+    }) })
+    if (initialized) await f.runtime.initialize(actor, input())
+    f.sql.length = 0
+    return { f, read, write, set enabled(value: unknown) { enabled = value } }
+  }
+  it('reuses authorization and the locked transaction, captures the request, and returns only the summary', async () => {
+    const { f, read, write } = await ready()
+    const before = structuredClone(f.state)
+    const mutable = { ...request }
+    const created = f.runtime.createConnectionFromInitialized(actor, mutable)
+    mutable.name = 'late mutation'
+    expect(await created).toEqual(summary)
+    expect(f.state).toEqual(before)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.calls[0][0]).toBe(read.mock.calls[0][0])
+    expect(write.mock.calls[0][1]).toEqual(actor)
+    expect(write.mock.calls[0][2]).toEqual({ targetRef, name: request.name, appType: summary.appType,
+      organizationId: summary.organizationId, material: input().material })
+    expect(f.sql.some(sql => sql.includes('pg_advisory_xact_lock'))).toBe(true)
+    expect(f.initialize).toHaveBeenCalledTimes(1)
+    expect(f.sql.some(sql => /INSERT|UPDATE|DELETE/u.test(sql))).toBe(false)
+  })
+  it('requires explicit confirmation, the original anchor command and live actor before accessing the slot', async () => {
+    const { f, read, write } = await ready()
+    const transactions = f.transactions
+    for (const change of [{ confirm: false }, { confirm: 'true' }, { name: '' }, { name: ' padded' },
+      { name: 'a'.repeat(65) }, { appType: 'APP_OTHER' }, { organizationId: 'other' }, { material: input().material }]) {
+      await rejected(f.runtime.createConnectionFromInitialized(actor, { ...request, ...change } as never), 'INPUT')
+    }
+    expect(f.transactions).toBe(transactions)
+    await rejected(f.runtime.createConnectionFromInitialized(actor, { ...request, commandId: targetRef }), 'CONFLICT')
+    await rejected(f.runtime.createConnectionFromInitialized(secondAdmin, request), 'DENIED')
+    await rejected(f.runtime.createConnectionFromInitialized({ ...actor, tenantId: 'other' }, request), 'DENIED')
+    f.memberships = false
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'DENIED')
+    expect(read).not.toHaveBeenCalled()
+    expect(write).not.toHaveBeenCalled()
+  })
+  it('refuses disabled, uninitialized and unsealable imports before reading any material', async () => {
+    const disabled = await ready(false)
+    disabled.enabled = true
+    await rejected(disabled.f.runtime.createConnectionFromInitialized(actor, request), 'DISABLED')
+    expect(disabled.f.transactions).toBe(0)
+    disabled.enabled = 'true'
+    await rejected(disabled.f.runtime.createConnectionFromInitialized(actor, request), 'CONFLICT')
+    expect(disabled.read).not.toHaveBeenCalled()
+    const initialized = await ready()
+    delete process.env.ENCRYPTION_KEY
+    await rejected(initialized.f.runtime.createConnectionFromInitialized(actor, request), 'ENCRYPTION_NOT_READY')
+    expect(initialized.read).not.toHaveBeenCalled()
+  })
+  it.each(['slot', 'generation', 'members', 'corrupt'])('rejects a mismatch in %s before saving', async cause => {
+    const { f, write } = await ready()
+    if (cause === 'slot') f.state.result!.target_ref = rowKey
+    if (cause === 'generation') f.state.material!.generation = 2
+    if (cause === 'members') f.state.members = []
+    if (cause === 'corrupt') delete f.state.target
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'UNAVAILABLE')
+    expect(write).not.toHaveBeenCalled()
+  })
+  it('remains cancellable during the private read, before the saved writer', async () => {
+    const { f, read, write } = await ready()
+    const controller = new AbortController()
+    const original = read.getMockImplementation()!
+    read.mockImplementationOnce(async trx => { controller.abort(); return original(trx) })
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request, { signal: controller.signal }), 'CANCELLED')
+    expect(write).not.toHaveBeenCalled()
+  })
+  it('rolls back if enablement changes or a dependency returns extra fields', async () => {
+    const item = await ready()
+    const { f, write } = item
+    const commits = f.commits
+    write.mockResolvedValueOnce({ ...summary, material: input().material } as typeof summary)
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'UNAVAILABLE')
+    write.mockImplementationOnce(async () => { item.enabled = 'false'; return summary })
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'DISABLED')
+    expect(f.commits).toBe(commits)
+  })
+})
+
+describe('#7251 compare a named connection against a selected approved target', () => {
+  const connectionId = '00000000-0000-8000-8000-000000000001'
+  const request = () => ({ targetRef, connectionId, config: { target: { appType: 'APP_FIRST', formUuid: 'FORM_A' } } })
+  const saved: YidaSavedConnectionResolved = { connectionId, appType: 'APP_FIRST', version: 3, organizationId: 'ORG_FIRST',
+    material: { appKey: 'synthetic-app', appSecret: 'synthetic-secret', systemToken: 'synthetic-token', userId: 'synthetic-user' } }
+  async function ready(initialized = true) {
+    let multi: unknown = 'true', enabled: unknown = 'true'
+    const resolve = vi.fn(async (_trx: Queryable, _tenant: string, _connection: string): Promise<YidaSavedConnectionResolved | null> => saved)
+    const verify = vi.fn(async (_trx: Queryable, _input: unknown) => true)
+    const f = fixture({ createRuntime: deps => createYidaInitializationRuntime({ ...deps,
+      readMultiTargetEnablement: () => multi, readSavedConnectionsEnablement: () => enabled, resolveSavedConnection: resolve,
+    }) })
+    await f.runtime.createPluginCapability().activate({ createInitializationProducer: context => ({
+      ...f.binding.createInitializationProducer(context), verifyTargetConnectionInTransaction: verify,
+    }) })
+    if (initialized) await f.runtime.initialize(actor, input())
+    f.sql.length = 0
+    return { f, resolve, verify, set multi(value: unknown) { multi = value }, set enabled(value: unknown) { enabled = value } }
+  }
+  it('locks the actual target, validates slot 1, resolves the current version and returns only that version', async () => {
+    const { f, resolve, verify } = await ready()
+    const before = structuredClone(f.state), supplied = request()
+    const pending = f.runtime.verifyTargetConnection(actor, supplied)
+    supplied.config.target.formUuid = 'late-change'
+    const result = await pending
+    expect(result).toEqual({ connectionVersion: saved.version })
+    expect(Object.isFrozen(result)).toBe(true)
+    expect(resolve.mock.calls[0].slice(1)).toEqual([actor.tenantId, connectionId])
+    expect(verify.mock.calls[0][0]).toBe(resolve.mock.calls[0][0])
+    expect(verify.mock.calls[0][1]).toEqual({ targetRef, config: request().config,
+      organizationId: saved.organizationId, material: saved.material })
+    expect(f.state).toEqual(before)
+    expect(f.sql.some(sql => sql.includes('integration_yida_approved_target') && sql.includes('FOR UPDATE'))).toBe(true)
+    expect(f.sql.some(sql => /^(INSERT|UPDATE|DELETE)/u.test(sql.trim()))).toBe(false)
+    expect(f.initialize).toHaveBeenCalledTimes(1)
+  })
+  it('validates closed inputs and both switches, then checks the anchor and live actor before the resolver', async () => {
+    const item = await ready()
+    const { f, resolve, verify } = item, transactions = f.transactions
+    for (const change of [{ targetRef: 'bad' }, { connectionId: 'bad' }, { material: saved.material }, { organizationId: 'caller' }]) {
+      await rejected(f.runtime.verifyTargetConnection(actor, { ...request(), ...change }), 'INPUT')
+    }
+    item.enabled = true
+    await rejected(f.runtime.verifyTargetConnection(actor, request()), 'DISABLED')
+    item.enabled = 'true'
+    item.multi = 'TRUE'
+    await rejected(f.runtime.verifyTargetConnection(actor, request()), 'DISABLED')
+    expect(f.transactions).toBe(transactions)
+    item.multi = 'true'
+    await rejected(f.runtime.verifyTargetConnection(secondAdmin, request()), 'DENIED')
+    await rejected(f.runtime.verifyTargetConnection({ ...actor, tenantId: 'other' }, request()), 'DENIED')
+    await rejected(f.runtime.verifyTargetConnection(actor, { ...request(), targetRef: rowKey }), 'CONFLICT')
+    f.state.material!.generation = 2
+    await rejected(f.runtime.verifyTargetConnection(actor, request()), 'UNAVAILABLE')
+    f.memberships = false
+    await rejected(f.runtime.verifyTargetConnection(actor, request()), 'DENIED')
+    expect(resolve).not.toHaveBeenCalled()
+    expect(verify).not.toHaveBeenCalled()
+    const uninitialized = await ready(false)
+    await rejected(uninitialized.f.runtime.verifyTargetConnection(actor, request()), 'CONFLICT')
+    expect(uninitialized.resolve).not.toHaveBeenCalled()
+  })
+  it('refuses revoked, wrong-application, stale and mismatched connections and closes invalid producer responses', async () => {
+    const { f, resolve, verify } = await ready()
+    for (const [connection, code] of [[null, 'CONNECTION_REVOKED'], [{ ...saved, appType: 'APP_OTHER' }, 'APP_MISMATCH'],
+      [{ ...saved, version: 0 }, 'UNAVAILABLE'], [{ ...saved, connectionId: targetRef }, 'UNAVAILABLE']] as const) {
+      resolve.mockResolvedValueOnce(connection)
+      await rejected(f.runtime.verifyTargetConnection(actor, request()), code)
+    }
+    expect(verify).not.toHaveBeenCalled()
+    verify.mockResolvedValueOnce(false)
+    await rejected(f.runtime.verifyTargetConnection(actor, request()), 'CONFLICT')
+    verify.mockResolvedValueOnce({ matched: true, material: saved.material } as never)
+    await rejected(f.runtime.verifyTargetConnection(actor, request()), 'UNAVAILABLE')
+    verify.mockRejectedValueOnce(new Error('PRIVATE_CANARY'))
+    await rejected(f.runtime.verifyTargetConnection(actor, request()), 'UNAVAILABLE')
+  })
+  it('drops an absent organization and honors cancellation or disabled switches during verification', async () => {
+    const item = await ready()
+    const { f, resolve, verify } = item
+    const controller = new AbortController()
+    resolve.mockResolvedValueOnce({ connectionId, appType: saved.appType, version: 1, material: saved.material })
+    verify.mockImplementationOnce(async () => { controller.abort(); return true })
+    await rejected(f.runtime.verifyTargetConnection(actor, request(), { signal: controller.signal }), 'CANCELLED')
+    expect(verify.mock.calls[0][1]).not.toHaveProperty('organizationId')
+    verify.mockImplementationOnce(async () => { item.enabled = 'false'; return true })
+    await rejected(f.runtime.verifyTargetConnection(actor, request()), 'DISABLED')
+  })
+})
 
 describe('initialization host control and exact persistence query contracts', () => {
   it('registers and derives ready while send is OFF, without crypto, producer or writes', async () => {
@@ -244,6 +432,39 @@ describe('initialization host control and exact persistence query contracts', ()
     expect(((f.initialize.mock.calls[0][1].draft as Row).config as Row).target).toEqual({ form: 'synthetic-form' })
     expect(f.commits).toBe(1)
     expect(Object.keys(f.initialize.mock.calls[0][0])).toEqual(['query'])
+  })
+  it('initializes and previews targets both with and without organizationId, preserving the attestation in both cases', async () => {
+    const supplied = input()
+    const { organizationId: _organizationId, ...required } = supplied.attestation as Row
+    for (const attestation of [required, supplied.attestation as Row]) {
+      const { f } = await active()
+      for (const organizationId of [null, '', ' padded', 'x'.repeat(129)]) {
+        await rejected(f.runtime.initialize(actor, { ...supplied, attestation: { ...required, organizationId } }), 'INPUT')
+      }
+      expect(f.transactions).toBe(0)
+      const initialized = await f.runtime.initialize(actor, { ...supplied, attestation })
+      expect(initialized).toMatchObject({ status: 'initialized', canSend: false, externalWriteAttempted: false })
+      const captured = f.initialize.mock.calls[0][1].attestation as Row
+      expect(captured).toStrictEqual(attestation)
+      const target = { targetRef, identityKind: 'owner-attested-single-target', evidenceVersion: 1,
+        reviewRef: captured.reviewRef, appType: 'synthetic-app', formUuid: 'synthetic-form',
+        ...(Object.hasOwn(captured, 'organizationId') ? { organizationId: captured.organizationId } : {}) }
+      const unused = () => { throw new Error('unexpected non-preview primitive') }
+      const service = createInternalYidaSendExecutionAuthority({ database: f.database, security: f.security, context: actor, primitives: {
+        resolveSelectionInTransaction: unused, executionPayloadDigest: unused, sendBudget: unused,
+        sealGeneratedLayoutInTransaction: unused, prepareInTransaction: unused, loadExecutionMaterialInTransaction: unused,
+        async previewInTransaction() { return Object.freeze({ operationId, rowKey, planDigest: 'a'.repeat(64), rowPayloadDigest: 'b'.repeat(64),
+          target, payload: Object.freeze({ quantity: 1 }), policy: { intent: 'create', maxAttempts: 1, maxTtlMs: 900000,
+            requiresExplicitConfirmation: true, unknownMustNotRetry: true }, canSend: false, externalWriteAttempted: false }) },
+      } })
+      const preview = await service.preview({ operationId, rowKey })
+      expect(preview.target).toEqual(target)
+      expect(Object.hasOwn(preview.target as Row, 'organizationId')).toBe(Object.hasOwn(attestation, 'organizationId'))
+      if (Object.hasOwn(target, 'organizationId')) {
+        target.organizationId = null
+        await expect(service.preview({ operationId, rowKey })).rejects.toMatchObject({ code: 'YIDA_SEND_APPROVAL_INPUT' })
+      }
+    }
   })
   it('pins command, reads actual written state, inserts result once and inspects reused true after commit', async () => {
     const { f } = await active()

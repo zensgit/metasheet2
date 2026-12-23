@@ -177,6 +177,8 @@ function createWorkbenchMock() {
 
 function createGridMock() {
   return {
+    captureWriteIdentity: vi.fn(() => ({ principal: 'account-a', tenant: 'org-a', orgClaim: '' })),
+    isRowsIdentity: vi.fn(() => true),
     fields: ref([OWNER_FIELD]),
     rows: ref([{ id: REC_ID, version: 3, data: { [OWNER_FIELD.id]: [U_KNOWN] } }]),
     loading: ref(false), currentPage: ref(1), totalPages: ref(1),

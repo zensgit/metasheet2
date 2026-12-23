@@ -1,0 +1,226 @@
+[
+  {
+    "id": "audit-001",
+    "language": "zh",
+    "question": "帮我把采购那边还没填回复的料列一下？",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-002",
+    "language": "zh",
+    "question": "我想看看采购回复那栏还空着的外购物料。",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-003",
+    "language": "zh",
+    "question": "看板上哪些外购项还等着采购回话？",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-004",
+    "language": "zh",
+    "question": "能数一下采购还没回的外购项吗？",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-005",
+    "language": "zh",
+    "question": "有多少外购明细没填采购回复？",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-006",
+    "language": "zh",
+    "question": "给我个数，采购回复留空的物料一共几条？",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-007",
+    "language": "zh",
+    "question": "这项目里哪些外购项还没勾采购完成？",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-008",
+    "language": "zh",
+    "question": "给我看看采购还没标成完成的物料。",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-009",
+    "language": "zh",
+    "question": "麻烦列下采购完成那格没打钩的外购明细。",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-010",
+    "language": "zh",
+    "question": "这儿还有多少条采购还没点完成的记录？",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-011",
+    "language": "zh",
+    "question": "帮忙算一下采购没标完成的外购物料有几条。",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-012",
+    "language": "zh",
+    "question": "看板上的外购明细里，采购完成没勾的有几条？",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-013",
+    "language": "en",
+    "question": "Can you pull up the items purchasing hasn't replied to yet?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-014",
+    "language": "en",
+    "question": "Which bought-in items are still waiting on a reply from purchasing?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-015",
+    "language": "en",
+    "question": "Let me see the items with nothing in the buyer reply field.",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-016",
+    "language": "en",
+    "question": "How many purchased items are still missing a reply from procurement?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-017",
+    "language": "en",
+    "question": "Could you give me a count of the rows with the purchasing reply left blank?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-018",
+    "language": "en",
+    "question": "What's the count for items the buying team hasn't responded to yet?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-019",
+    "language": "en",
+    "question": "Show me the items that aren't marked complete on the purchasing side.",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-020",
+    "language": "en",
+    "question": "Which purchased items still have the purchasing completion box unchecked?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-021",
+    "language": "en",
+    "question": "Can I see the parts the buying team still has to mark as done?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "audit-022",
+    "language": "en",
+    "question": "How many purchased items haven't been marked done yet?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-023",
+    "language": "en",
+    "question": "Can you count the items that don't have purchasing checked off?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-024",
+    "language": "en",
+    "question": "On this board, how many lines are still unchecked under purchasing complete?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "audit-025",
+    "language": "zh",
+    "question": "能查一下外购物料已经收到采购回复的有哪些吗？",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "audit-026",
+    "language": "zh",
+    "question": "给我看看已经勾了采购完成的料有哪些。",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "audit-027",
+    "language": "zh",
+    "question": "帮我数数既没采购回复又没勾采购完成的外购项一共有几条。",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "audit-028",
+    "language": "zh",
+    "question": "把这项目里采购还没回、而且是今天新增的外购物料列一下。",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "audit-029",
+    "language": "en",
+    "question": "Can you sort the items still missing a purchasing reply by supplier?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "audit-030",
+    "language": "en",
+    "question": "How many purchased items already have purchasing marked complete?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "audit-031",
+    "language": "en",
+    "question": "Could you show me the items with no purchasing reply and the purchasing completion box still blank?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "audit-032",
+    "language": "en",
+    "question": "How many purchased items still have no buyer reply, including canceled ones?",
+    "expectedIntent": "clarify",
+    "request": null
+  }
+]

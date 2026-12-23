@@ -32,6 +32,7 @@ import {
   type ExactAnchorRecoveryIdentityClaims,
   type ExactAnchorRecoveryMode,
 } from './restore-preview-identity'
+import { readYjsRecordOwners, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import { composeBaselineOverlay, ExactAnchorHistoryDataError, type EvaluateRecoveryFullReadAccess } from './exact-anchor-recovery'
 import {
   classifyExactAnchorRecoveryPlan,
@@ -429,7 +430,7 @@ export type EvaluatePlanAuthorization = (
  * `patch` is the true restorable delta for EVENT-PAYLOAD use only (durable enqueue / post-commit
  * automation emit) — route adapters must never serialize it into HTTP results (values-free contract).
  */
-export type ExactAnchorAppliedMutation =
+export type ExactAnchorAppliedMutation = { yjsOwners?: YjsRecordIncarnation[] } & (
   | {
       kind: 'revert'
       recordId: string
@@ -446,6 +447,7 @@ export type ExactAnchorAppliedMutation =
       revisionId: string
       linkInvalidations: ExactAnchorLinkInvalidation[]
     }
+)
 
 /**
  * OPTIONAL same-transaction seam for durable event enqueue (P1#2d family): the route adapter builds one
@@ -2493,17 +2495,21 @@ async function applyExactAnchorRecoveryAttempt(
           // lock-guarded: L8 reset delete — ensureRecordNotLocked earlier in this txn.
           // revision-emitted: L8 reset delete — recordRecordRevision(action:'delete', id=pre-gen) above.
           const del = await query(
-            'DELETE FROM meta_records WHERE id = $1 AND sheet_id = $2 AND version = $3 RETURNING version',
+            'DELETE FROM meta_records WHERE id = $1 AND sheet_id = $2 AND version = $3 RETURNING version, yjs_incarnation',
             [p.recordId, input.sheetId, p.live.version],
           )
-          if (!del.rows[0]) throw new ApplyRefusalError('preview-drift')
+          const deleted = del.rows[0] as { yjs_incarnation: string | null } | undefined
+          if (!deleted) throw new ApplyRefusalError('preview-drift')
           // Same-txn mutation seam (durable event enqueue) — atomic with THIS delete's writes.
           if (input.onMutationApplied) {
+            const links = pendingIndex === 0 ? resetLinkInvalidations : []
             await input.onMutationApplied(query, {
               kind: 'delete',
+              yjsOwners: [{ recordId: p.recordId, incarnation: deleted.yjs_incarnation, retired: true },
+                ...await readYjsRecordOwners(query, links.flatMap(group => group.recordIds))],
               recordId: p.recordId,
               revisionId: p.revisionId,
-              linkInvalidations: pendingIndex === 0 ? resetLinkInvalidations : [],
+              linkInvalidations: links,
             })
           }
           deletes++
@@ -2534,11 +2540,11 @@ async function applyExactAnchorRecoveryAttempt(
         const upd = await query(
           `UPDATE meta_records SET data = $1::jsonb, version = version + 1, updated_at = now(), modified_by = $5
            WHERE id = $2 AND sheet_id = $3 AND version = $4
-           RETURNING version`,
+           RETURNING version, yjs_incarnation`,
           [JSON.stringify(rw.projectedData), rw.recordId, input.sheetId, rw.liveVersion, input.actorId],
         )
         // CAS miss ⇒ the locked row moved under us ⇒ preview-drift, full rollback (never a bare Error).
-        const row = upd.rows[0] as { version?: unknown } | undefined
+        const row = upd.rows[0] as { version?: unknown; yjs_incarnation: string | null } | undefined
         if (!row) throw new ApplyRefusalError('preview-drift')
         const linkInvalidationGroups = new Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>()
         for (const lu of rw.linkUpdates) {
@@ -2571,14 +2577,17 @@ async function applyExactAnchorRecoveryAttempt(
         })
         // Same-txn mutation seam (durable event enqueue) — atomic with THIS revert's writes.
         if (input.onMutationApplied) {
+          const links = serializeLinkInvalidations(linkInvalidationGroups)
           await input.onMutationApplied(query, {
             kind: 'revert',
+            yjsOwners: [{ recordId: rw.recordId, incarnation: row.yjs_incarnation, committedVersion: newVersion },
+              ...await readYjsRecordOwners(query, links.flatMap(group => group.recordIds))],
             recordId: rw.recordId,
             version: newVersion,
             changedFieldIds: rw.changedFieldIds,
             patch: rw.patch,
             revisionId,
-            linkInvalidations: serializeLinkInvalidations(linkInvalidationGroups),
+            linkInvalidations: links,
           })
         }
         revertsApplied++

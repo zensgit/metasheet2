@@ -54,7 +54,8 @@ vi.mock('../src/composables/usePlatformApps', async () => {
   }
 })
 
-vi.mock('../src/utils/api', () => ({
+vi.mock('../src/utils/api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/utils/api')>(),
   apiGet: (...args: unknown[]) => apiGetMock(...args),
   apiPost: (...args: unknown[]) => apiPostMock(...args),
 }))

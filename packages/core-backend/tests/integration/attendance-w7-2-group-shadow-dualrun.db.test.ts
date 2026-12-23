@@ -268,23 +268,23 @@ describeDb('W7-2 — group_shadow dual-run: produced comparison rows (real bound
       '../../../../plugins/plugin-attendance/lib/attendance-group-fixed-schedule-producer-key.cjs',
     ) as { buildAttendanceGroupFixedScheduleProducerKey: unknown }
     const legacyAdapters = {
-      applyLivePunchLegacy: (trx: unknown, args: unknown) =>
-        live.applyLivePunchProjectionLegacyV1(trx, args, (input: unknown) =>
+      applyLivePunchLegacy: (trx: unknown, args: Record<string, unknown>) =>
+        live.applyLivePunchProjectionLegacyV1(trx, { ...args, enforceSessionOrg: false }, (input: unknown) =>
           applyAttendanceInOutMergePolicyPureV1(
             input as Parameters<typeof applyAttendanceInOutMergePolicyPureV1>[0],
           ),
         ),
       insertLivePunchEvent: (trx: unknown, args: unknown) => live.insertLivePunchEventV1(trx, args),
-      deriveLivePunchWorkDateResolution: (trx: unknown, args: unknown) =>
-        live.deriveLivePunchWorkDateResolutionV1(trx, args),
+      deriveLivePunchWorkDateResolution: (trx: unknown, args: Record<string, unknown>) =>
+        live.deriveLivePunchWorkDateResolutionV1(trx, { ...args, enforceSessionOrg: false }),
       resolveLiveCandidate: (trx: unknown, args: unknown) =>
         live.resolveW4LiveCandidateInTransactionV1(trx, args),
       applyScheduledAbsenceLegacy: (trx: unknown, args: { orgId: string; workDate: string; timezone: string; userIds: readonly string[] }) =>
         scheduled.generateAbsenceRecords(trx, args.orgId, args.workDate, args.timezone, args.userIds),
       resolveScheduledCandidate: (trx: unknown, args: unknown) =>
         scheduled.resolveW4ScheduledCandidateInTransactionV1(trx, args),
-      buildShadowFrozenContext: (trx: unknown, args: unknown) =>
-        scheduled.buildW4ShadowFrozenContextV1(trx, args),
+      buildShadowFrozenContext: (trx: unknown, args: Record<string, unknown>) =>
+        scheduled.buildW4ShadowFrozenContextV1(trx, { ...args, enforceSessionOrg: false }),
       // THE REAL SEAM — not a stub. Deps mirror the production wrapper in
       // `plugins/plugin-attendance/index.cjs` (`issueW4FrozenContextViaW7SeamV1`).
       // `loadOrgRuleFacts` reproduces the production wrapper's DEFAULT_RULE
@@ -307,8 +307,8 @@ describeDb('W7-2 — group_shadow dual-run: produced comparison rows (real bound
               severeLateThresholdMinutes: 30,
               absenceLateThresholdMinutes: 60,
             }),
-            buildLegacyFrozenContext: (legacyArgs: unknown) =>
-              scheduled.buildW4ShadowFrozenContextV1(pluginTrx, legacyArgs),
+            buildLegacyFrozenContext: (legacyArgs: Record<string, unknown>) =>
+              scheduled.buildW4ShadowFrozenContextV1(pluginTrx, { ...legacyArgs, enforceSessionOrg: false }),
           } as never,
           args as never,
         )
@@ -364,6 +364,7 @@ describeDb('W7-2 — group_shadow dual-run: produced comparison rows (real bound
       })
       if (resolution?.kind === 'resolved' && resolution?.shiftId) {
         context = await live.buildW4ShadowFrozenContextV1(shaped, {
+          enforceSessionOrg: false,
           orgId,
           userId,
           workDate: String(resolution.workDate),

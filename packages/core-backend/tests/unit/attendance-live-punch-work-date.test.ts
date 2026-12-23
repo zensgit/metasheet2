@@ -247,6 +247,7 @@ describe('attendance live punch work_date overnight anchoring helpers', () => {
 
     const checkOut = new Date('2026-07-15T21:55:00.000Z') // calendar D+1 05:55 CST
     const resolved = await helpers.resolvePunchWorkDateByShiftWindow({
+      enforceSessionOrg: false,
       db: fakeDb,
       orgId: 'default',
       userId: 'u1',
@@ -263,6 +264,7 @@ describe('attendance live punch work_date overnight anchoring helpers', () => {
     // Current already matches → no previous-day steal.
     const sameDayCheckIn = new Date('2026-07-15T14:05:00.000Z')
     const stays = await helpers.resolvePunchWorkDateByShiftWindow({
+      enforceSessionOrg: false,
       db: fakeDb,
       orgId: 'default',
       userId: 'u1',
@@ -289,6 +291,7 @@ describe('attendance live punch work_date overnight anchoring helpers', () => {
     }
     const earlyMorning = new Date('2026-07-15T21:55:00.000Z') // 05:55 CST on calendar 2026-07-16
     const resolved = await helpers.resolvePunchWorkDateByShiftWindow({
+      enforceSessionOrg: false,
       db: fakeDb,
       orgId: 'default',
       userId: 'u1',
@@ -334,6 +337,7 @@ describe('attendance live punch work_date overnight anchoring helpers', () => {
 
     await expect(
       helpers.resolvePunchWorkDateByShiftWindow({
+        enforceSessionOrg: false,
         db: fakeDb,
         orgId: 'default',
         userId: 'u1',

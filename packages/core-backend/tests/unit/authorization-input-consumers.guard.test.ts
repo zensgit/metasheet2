@@ -163,7 +163,7 @@ function callSites(file: string, source: string): CallSite[] {
       if (name !== null) {
         sites.push({ file, line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1, position: node.getStart(tree), call: name, insideWorkClosure })
       }
-      if (/^(?:with|enter)AuthorizationInputTransaction$/.test(node.expression.getText(tree))) inside = true
+      if (/^(?:withAuthorizationInput(?:Deadline)?Transaction|enterAuthorizationInputTransaction)$/.test(node.expression.getText(tree))) inside = true
     }
     ts.forEachChild(node, (child) => visit(child, inside))
   }
@@ -367,6 +367,12 @@ describe('consumer registry', () => {
     const inClosure = "async function decide(client) { return withAuthorizationInputTransaction(plan, async (tx) => assessSecurityActionPrivilege(tx, 'u')) }"
     const closureEntry: AuthorizationInputConsumerEntry = { ...locked, symbol: 'callback:withAuthorizationInputTransaction' }
     expect(registryProblems(callSites(file, inClosure), [closureEntry], () => inClosure)).toEqual([])
+    // The work closure of the deadline entry holds the token as well; a callback of anything else does not.
+    const inDeadlineClosure = "async function decide(client) { return withAuthorizationInputDeadlineTransaction(plan, async (tx, owned) => assessSecurityActionPrivilege(tx, 'u'), { deadlineAt }) }"
+    const deadlineClosureEntry: AuthorizationInputConsumerEntry = { ...locked, symbol: 'callback:withAuthorizationInputDeadlineTransaction' }
+    expect(registryProblems(callSites(file, inDeadlineClosure), [deadlineClosureEntry], () => inDeadlineClosure)).toEqual([])
+    const inOtherClosure = inDeadlineClosure.replace('withAuthorizationInputDeadlineTransaction', 'withSomethingElse')
+    expect(registryProblems(callSites(file, inOtherClosure), [{ ...locked, symbol: 'callback:withSomethingElse' }], () => inOtherClosure)).toEqual(['packages/core-backend/src/x.ts|callback:withSomethingElse|assessSecurityActionPrivilege: locked decision without the token'])
     expect(registryProblems([], [locked], () => '')).toHaveLength(1)
     const advisory: AuthorizationInputConsumerEntry = { ...locked, mode: 'ADVISORY' }
     expect(registryProblems(callSites(file, noToken), [advisory], () => noToken)).toHaveLength(1)

@@ -3,6 +3,9 @@ param(
   [string]$PackageArchive,
   [string]$RootDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
   [string]$EnvFile = '',
+  [string]$MigrationPlan = '',
+  [switch]$PlanMigrations,
+  [switch]$NoYidaPush,
   [string]$ApiBase = 'http://127.0.0.1/api',
   [string]$BaseUrl = 'http://127.0.0.1',
   [string]$CheckNginx = '1',
@@ -35,6 +38,12 @@ $SupportedPackagePnpmVersion = '9.15.9'
 if ($InstallDeps -eq '0' -and $RunMigrations -ne '0') {
   throw 'PACKAGE_NO_DEPS_REQUIRES_NO_MIGRATIONS: InstallDeps=0 requires RunMigrations=0'
 }
+if ($PlanMigrations -and ($InstallDeps -ne '1' -or $RunMigrations -ne '1')) {
+  throw 'PACKAGE_MIGRATION_PLAN_MODE: planning requires dependency preflight and RunMigrations=1'
+}
+if ($RunMigrations -eq '1' -and [string]::IsNullOrWhiteSpace($MigrationPlan)) {
+  throw 'PACKAGE_MIGRATION_PLAN_REQUIRED: pass -MigrationPlan; use -PlanMigrations first to list the target and exact changes'
+}
 
 function Resolve-NormalizedPath {
   param(
@@ -62,7 +71,7 @@ function Import-AppEnvFile {
   # env file PM2 will source. Without this, `node migrate.js` sees an empty
   # process environment and dies with "DATABASE_URL not set" (#1526 follow-up).
   $applied = 0
-  foreach ($rawLine in Get-Content -Path $EnvFile) {
+  foreach ($rawLine in Get-Content -LiteralPath $EnvFile) {
     $line = $rawLine.Trim()
     if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith('#')) {
       continue
@@ -497,6 +506,19 @@ function Invoke-CheckedCommand {
   if ($LASTEXITCODE -ne 0) {
     throw "$Description failed"
   }
+}
+
+function Read-MigrationLedger {
+  param([string]$MigratePath)
+
+  $ErrorActionPreference = 'Continue'
+  $output = @(node $MigratePath --ledger 2>$null)
+  $exitCode = $LASTEXITCODE
+  $fingerprint = @($output | Where-Object { $_ -cmatch '^MIGRATION_LEDGER_SHA256=[0-9a-f]{64}$' })
+  if ($exitCode -ne 0 -or $fingerprint.Count -ne 1) {
+    throw 'PACKAGE_LEDGER_UNVERIFIED: cannot read the database migration ledger'
+  }
+  return $fingerprint[0]
 }
 
 function Write-LogTail {
@@ -1061,23 +1083,24 @@ function Invoke-S6aArtifactRootAclStep {
 
 $resolvedRoot = Resolve-NormalizedPath -Candidate $RootDir -Label 'RootDir'
 $resolvedArchive = Resolve-NormalizedPath -Candidate $PackageArchive -Label 'PackageArchive'
+$resolvedMigrationPlan = if ($RunMigrations -eq '1') {
+  if ($PlanMigrations) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MigrationPlan) }
+  else { Resolve-NormalizedPath -Candidate $MigrationPlan -Label 'MigrationPlan' }
+}
 $resolvedEnvFile = if ([string]::IsNullOrWhiteSpace($EnvFile)) {
-  Join-Path $resolvedRoot 'docker\app.env'
+  $rootEnv = Join-Path $resolvedRoot 'app.env'
+  if (Test-Path -LiteralPath $rootEnv -PathType Leaf) { $rootEnv } else { Join-Path $resolvedRoot 'docker\app.env' }
 } else {
   Resolve-NormalizedPath -Candidate $EnvFile -Label 'EnvFile'
 }
 
-if (-not (Test-Path -LiteralPath $resolvedEnvFile)) {
-  throw "EnvFile not found: $resolvedEnvFile. Use -EnvFile <path> or place app.env at docker\app.env under the root."
+if (-not (Test-Path -LiteralPath $resolvedEnvFile -PathType Leaf)) {
+  throw "EnvFile not found: $resolvedEnvFile. Use -EnvFile <path> or place app.env under the root or docker directory."
 }
 
-# Load env into this process before migration/restart/healthcheck so child
-# processes (node migrate.js, PM2 startup, healthcheck request) inherit
-# DATABASE_URL / JWT_SECRET / etc. from the same file PM2 sources. Without
-# this load, migrations fail with "DATABASE_URL not set" before PM2 ever
-# starts (#1526 official-apply migration env loading follow-up).
+$envHash = (Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash
 $importedEnvCount = Import-AppEnvFile -EnvFile $resolvedEnvFile
-Write-Info ("Loaded env from {0} ({1} variables); migration / restart / healthcheck will inherit DATABASE_URL and JWT_SECRET when present in that file" -f $resolvedEnvFile, $importedEnvCount)
+Write-Info ("Loaded env from {0} ({1} variables) for migration and PM2 restart" -f $resolvedEnvFile, $importedEnvCount)
 
 Initialize-WindowsSystemToolPath
 
@@ -1090,6 +1113,11 @@ $rollbackRoot = $null
 $noDepsOverlayTransaction = $null
 $noDepsOverlayStarted = $false
 $preserveRollbackRoot = $false
+$migrationStarted = $false
+$yidaChange = $null
+$restartAttempted = $false
+$ledgerBefore = $null
+$installedBackend = Test-Path -LiteralPath (Join-Path $resolvedRoot 'packages\core-backend\dist\src\index.js') -PathType Leaf
 
 try {
   Write-Info "Package archive: $resolvedArchive"
@@ -1102,6 +1130,26 @@ try {
   Write-Info "Extracted package root: $packageRoot"
 
   Require-Command -Name 'node'
+  $stagedStartScript = Join-Path $packageRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
+  # The staged package owns the installation profile, including when an
+  # earlier launcher is applying this archive to an existing installation.
+  $metadata = Get-Content -LiteralPath (Join-Path $packageRoot 'PACKAGE-METADATA.json') -Raw | ConvertFrom-Json
+  $manageYida = $metadata.windowsYidaPush -is [bool] -and $metadata.windowsYidaPush
+  $yidaStart = @{}
+  if ($manageYida) {
+    $yidaStart.YidaActivation = if ($installedBackend) { 'upgrade' } else { 'new' }
+  }
+  if ($NoYidaPush -and !$manageYida) { throw 'This package does not support -NoYidaPush' }
+  if ($RunMigrations -ne '0' -or $manageYida) {
+    & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig @yidaStart
+  }
+  if ($manageYida) {
+    $yidaTool = Join-Path $packageRoot 'scripts\ops\multitable-onprem-yida.mjs'
+    $yidaValue = if ($NoYidaPush) { 'false' } else { 'true' }
+    $null = node $yidaTool check $resolvedRoot $resolvedEnvFile $envHash $yidaValue
+    if ($LASTEXITCODE -ne 0) { throw 'PACKAGE_YIDA_PREFLIGHT_FAILED' }
+    Write-Info "YiDa: seven switches will be set to $yidaValue on apply"
+  }
 
   if ($InstallDeps -ne '0') {
     $requiredPnpmVersion = Resolve-PackagePnpmVersion -PackageRoot $packageRoot
@@ -1160,6 +1208,25 @@ try {
       -TimeoutSec $dependencyTimeoutSec `
       -HeartbeatSec $dependencyHeartbeatSec
 
+    if ($PlanMigrations) {
+      Set-Location $resolvedRoot
+      $env:NODE_ENV = 'production'
+      if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+        throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed during plan preparation'
+      }
+      $stagedMigrate = Join-Path $packageRoot 'packages\core-backend\dist\src\db\migrate.js'
+      $planLines = @(node $stagedMigrate --plan-upgrade | Where-Object { $_ -cmatch '^PACKAGE_MIGRATION_PLAN=\{' })
+      if ($LASTEXITCODE -ne 0 -or $planLines.Count -ne 1) { throw 'PACKAGE_MIGRATION_PLAN_UNVERIFIED' }
+      $planJson = $planLines[0].Substring('PACKAGE_MIGRATION_PLAN='.Length)
+      $planStream = [IO.File]::Open($resolvedMigrationPlan, [IO.FileMode]::CreateNew)
+      try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($planJson)
+        $planStream.Write($bytes, 0, $bytes.Length)
+      } finally { $planStream.Dispose() }
+      Write-Info "Read-only migration plan saved: $resolvedMigrationPlan"
+      return
+    }
+
     # node_modules is intentionally not part of the package overlay. The same
     # preflight-populated store is consumed offline in the live transaction.
     Remove-WorkspaceNodeModules -Root $packageRoot
@@ -1211,17 +1278,12 @@ try {
       }
 
       if ($rollbackErrors.Count -gt 0) {
+        $preserveRollbackRoot = $true
         throw "PACKAGE_DEPENDENCY_ROLLBACK_FAILED after '$($activationError.Exception.Message)': $($rollbackErrors -join '; ')"
       }
       throw $activationError
     }
 
-    try {
-      Complete-WorkspaceNodeModulesTransaction -Transaction $modulesTransaction
-    }
-    catch {
-      Write-Info "Dependency activation succeeded but old node_modules cleanup needs manual follow-up: $($_.Exception.Message)"
-    }
   } else {
     Write-Info 'InstallDeps=0: preserving existing node_modules and applying a rollback-protected package overlay'
     $rollbackRoot = New-ShortTempDirectory -Prefix 'mspb' -BaseRoot $stagingBase
@@ -1252,7 +1314,11 @@ try {
             throw "Missing restored PM2 startup helper: $restoredStartScript"
           }
           Write-Info 'Restart restored PM2 service after package copy rollback'
-          & $restoredStartScript -RootDir $resolvedRoot
+          if ($manageYida) {
+            & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig @yidaStart
+          } else {
+            & $restoredStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile
+          }
           if ($LASTEXITCODE -ne 0) {
             throw 'restored pm2 startup failed'
           }
@@ -1272,17 +1338,20 @@ try {
 
   try {
     Set-Location $resolvedRoot
-
-    if ($RunMigrations -ne '0') {
-      $migratePath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\db\migrate.js'
-      if (-not (Test-Path -LiteralPath $migratePath)) {
-        throw "Missing backend migration entrypoint: $migratePath"
-      }
-      Invoke-CheckedCommand "Run database migrations ($migratePath)" {
-        node $migratePath
-      }
+    if ($RunHealthcheck -ne '0') {
+      $healthUrl = ($BaseUrl.TrimEnd('/')) + '/health'
+      $pluginsUrl = ($ApiBase.TrimEnd('/')) + '/plugins'
+      $healthcheckAttemptsValue = Convert-PositiveInt -Value $HealthcheckAttempts -Label 'HealthcheckAttempts'
+      $healthcheckDelayValue = Convert-PositiveInt -Value $HealthcheckDelaySec -Label 'HealthcheckDelaySec'
+    }
+    if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+      throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed during activation'
     }
 
+    # The optional ACL step can write the selected file after dependency refresh.
+    if ($manageYida -and $installedBackend -and $S6aArtifactRootAcl -ne 'off' -and (Test-S6aSealedSnapshotFlagEnabled)) {
+      & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig @yidaStart
+    }
     # Must precede the restart: the attestation is written into the same app.env
     # the PM2 startup helper re-imports, so the service can only ever start with an
     # attestation that this run just proved.
@@ -1290,25 +1359,67 @@ try {
       -LiveRoot $resolvedRoot `
       -EnvFile $resolvedEnvFile `
       -Mode $S6aArtifactRootAcl
+    $envHash = (Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash
+
+    if ($RunMigrations -ne '0') {
+      $env:NODE_ENV = 'production'
+      $migratePath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\db\migrate.js'
+      if (-not (Test-Path -LiteralPath $migratePath)) {
+        throw "Missing backend migration entrypoint: $migratePath"
+      }
+      $ledgerBefore = Read-MigrationLedger -MigratePath $migratePath
+      Write-Info "Before upgrade: $ledgerBefore"
+      $backendArgs = @()
+      if ($installedBackend) {
+        $backendPid = & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig -ReadUpgradeBackendPid @yidaStart
+        if ($backendPid -isnot [int] -or $backendPid -le 0) { throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 backend PID is missing' }
+        $backendArgs += [string]$backendPid
+      }
+      if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+        throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed before migration'
+      }
+      $migrationStarted = $true
+      Invoke-CheckedCommand "Run database migrations ($migratePath)" {
+        node $migratePath --apply-package-plan $resolvedMigrationPlan up @backendArgs
+      }
+    }
+
+    if ($manageYida) {
+      if ($installedBackend) {
+        $verifiedPid = & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig -ReadUpgradeBackendPid @yidaStart
+        if ($verifiedPid -isnot [int] -or $verifiedPid -le 0 -or ($RunMigrations -ne '0' -and $verifiedPid -ne $backendPid)) {
+          throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend changed during activation'
+        }
+        $yidaStart.ExpectedBackendPid = $verifiedPid
+      }
+      $receipt = node $yidaTool install $resolvedRoot $resolvedEnvFile $envHash $yidaValue
+      if ($LASTEXITCODE -ne 0) { throw 'PACKAGE_YIDA_APPLY_FAILED' }
+      $yidaChange = $receipt | ConvertFrom-Json
+      $envHash = $yidaChange.hash
+      if ($yidaChange.backup) { Write-Info "YiDa rollback ID: $($yidaChange.backup)" }
+      if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+        throw 'PACKAGE_CONFIG_CHANGED: YiDa configuration did not verify'
+      }
+    }
 
     if ($RestartService -ne '0') {
+      if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+        throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed before restart'
+      }
       $startScript = Join-Path $resolvedRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
       if (-not (Test-Path -LiteralPath $startScript)) {
         throw "Missing PM2 startup helper: $startScript"
       }
 
       Write-Info 'Start or restart PM2 service'
-      & $startScript -RootDir $resolvedRoot
+      $restartAttempted = $true
+      & $startScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig:($RunMigrations -ne '0' -or $manageYida) @yidaStart
       if ($LASTEXITCODE -ne 0) {
         throw 'pm2 startup failed'
       }
     }
 
     if ($RunHealthcheck -ne '0') {
-      $healthUrl = ($BaseUrl.TrimEnd('/')) + '/health'
-      $pluginsUrl = ($ApiBase.TrimEnd('/')) + '/plugins'
-      $healthcheckAttemptsValue = Convert-PositiveInt -Value $HealthcheckAttempts -Label 'HealthcheckAttempts'
-      $healthcheckDelayValue = Convert-PositiveInt -Value $HealthcheckDelaySec -Label 'HealthcheckDelaySec'
       if (-not (Invoke-Healthcheck -Urls @($healthUrl, $pluginsUrl) -Attempts $healthcheckAttemptsValue -DelaySec $healthcheckDelayValue)) {
         throw "Healthcheck failed for $healthUrl and $pluginsUrl"
       }
@@ -1316,6 +1427,55 @@ try {
   }
   catch {
     $postApplyError = $_
+    # A restart of our own may already have produced a new PID. Recovery
+    # still checks the database and binding and must never touch a replacement.
+    $activationConflict = $postApplyError.Exception.Message -match 'PACKAGE_PM2_CONFIG_(MISMATCH|UNVERIFIED)'
+    $yidaStart.Remove('ExpectedBackendPid')
+    if ($InstallDeps -ne '0') {
+      $ledgerUnchanged = !$migrationStarted
+      if ($migrationStarted) {
+        try {
+          $ledgerUnchanged = (Read-MigrationLedger -MigratePath $migratePath) -ceq $ledgerBefore
+        }
+        catch {
+          Write-Info 'Migration ledger could not be rechecked after failure'
+        }
+      }
+      if (!$ledgerUnchanged) {
+        $preserveRollbackRoot = $true
+        Write-Info "PACKAGE_MIGRATION_RECOVERY_REQUIRED: keep upgraded runtime and migrations; pre-upgrade $ledgerBefore; dependency backup suffix .mspa-backup-$transactionId"
+        throw $postApplyError
+      }
+    }
+    if ($yidaChange.backup) {
+      $restored = node $yidaTool rollback $resolvedRoot $resolvedEnvFile $envHash $yidaChange.backup
+      if ($LASTEXITCODE -ne 0) {
+        $preserveRollbackRoot = $true
+        throw "PACKAGE_YIDA_RECOVERY_REQUIRED after '$($postApplyError.Exception.Message)'"
+      }
+      $envHash = ($restored | ConvertFrom-Json).hash
+      Write-Info 'Restored the pre-start YiDa configuration'
+    }
+    if ($InstallDeps -ne '0') {
+      try {
+        Restore-WorkspaceNodeModules -Transaction $modulesTransaction
+        Restore-PackageOverlay -Transaction $overlayTransaction
+        Write-Info 'Migration ledger unchanged; restored previous package files and workspace node_modules'
+        if (!$activationConflict -and $RestartService -ne '0' -and $installedBackend -and ($migrationStarted -or $restartAttempted)) {
+          if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+            throw 'PACKAGE_CONFIG_CHANGED: restore the confirmed app.env before restarting'
+          }
+          & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig:($RunMigrations -ne '0' -or $manageYida) -RestoreYidaDefaults:([bool]$yidaChange.backup) @yidaStart
+          if ($RunHealthcheck -ne '0' -and !(Invoke-Healthcheck -Urls @($healthUrl, $pluginsUrl) -Attempts $healthcheckAttemptsValue -DelaySec $healthcheckDelayValue)) {
+            throw 'restored runtime healthcheck failed'
+          }
+        }
+      }
+      catch {
+        $preserveRollbackRoot = $true
+        throw "PACKAGE_DEPENDENCY_ROLLBACK_FAILED after '$($postApplyError.Exception.Message)': $($_.Exception.Message)"
+      }
+    }
     if ($InstallDeps -eq '0' -and $noDepsOverlayStarted) {
       $rollbackErrors = @()
       Write-Info 'No-dependency apply failed after overlay; restoring pre-change package files'
@@ -1328,14 +1488,18 @@ try {
         $rollbackErrors += "package overlay rollback failed: $($_.Exception.Message)"
       }
 
-      if ($rollbackErrors.Count -eq 0 -and $RestartService -ne '0') {
+      if (!$activationConflict -and $rollbackErrors.Count -eq 0 -and $RestartService -ne '0') {
         try {
           $restoredStartScript = Join-Path $resolvedRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
           if (-not (Test-Path -LiteralPath $restoredStartScript)) {
             throw "Missing restored PM2 startup helper: $restoredStartScript"
           }
           Write-Info 'Restart restored PM2 service after package rollback'
-          & $restoredStartScript -RootDir $resolvedRoot
+          if ($manageYida) {
+            & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig -RestoreYidaDefaults @yidaStart
+          } else {
+            & $restoredStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile
+          }
           if ($LASTEXITCODE -ne 0) {
             throw 'restored pm2 startup failed'
           }
@@ -1365,6 +1529,15 @@ try {
       }
     }
     throw $postApplyError
+  }
+
+  if ($InstallDeps -ne '0') {
+    try {
+      Complete-WorkspaceNodeModulesTransaction -Transaction $modulesTransaction
+    }
+    catch {
+      Write-Info "Dependency activation succeeded but old node_modules cleanup needs manual follow-up: $($_.Exception.Message)"
+    }
   }
 
   $noDepsOverlayStarted = $false

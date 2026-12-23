@@ -632,18 +632,21 @@ describe('TemplateCenterView — i18n retrofit (report item O-8)', () => {
     const root = await mountView()
     expect(root.querySelector('.template-center__header')?.textContent).toContain('审批表单')
     expect(root.querySelector('[data-testid="template-center-new-button"]')?.textContent).toBe('新建表单')
+    expect(root.querySelector('[data-testid="template-center-simple-workflow"]')?.textContent?.trim()).toBe('简易流程配置')
     expect(root.querySelector('[data-tab-pane="all"]')?.getAttribute('data-tab-label')).toBe('全部')
 
     setLocale('en')
     await flushUi()
     expect(root.querySelector('.template-center__header')?.textContent).toContain('Approval Templates')
     expect(root.querySelector('[data-testid="template-center-new-button"]')?.textContent).toBe('New template')
+    expect(root.querySelector('[data-testid="template-center-simple-workflow"]')?.textContent?.trim()).toBe('Simple workflow setup')
     expect(root.querySelector('[data-tab-pane="all"]')?.getAttribute('data-tab-label')).toBe('All')
 
     setLocale('zh-CN')
     await flushUi()
     expect(root.querySelector('.template-center__header')?.textContent).toContain('审批表单')
     expect(root.querySelector('[data-testid="template-center-new-button"]')?.textContent).toBe('新建表单')
+    expect(root.querySelector('[data-testid="template-center-simple-workflow"]')?.textContent?.trim()).toBe('简易流程配置')
     expect(root.querySelector('[data-tab-pane="all"]')?.getAttribute('data-tab-label')).toBe('全部')
   })
 
@@ -1110,8 +1113,10 @@ describe('O-8 / F8-1 — approval member-surface source guard (per changed file)
     { file: 'src/approvals/urgeButtonState.ts', ternary: 3 },
     { file: 'src/approvals/useApprovalListFieldSummary.ts' },
     { file: 'src/views/approval/ApprovalCardDecisionView.vue', ternary: 1 },
+    { file: 'src/views/approval/batchPost.ts', ternary: 2 },
     { file: 'src/views/approval/ApprovalCenterDetailPane.vue', ternary: 4 },
-    { file: 'src/views/approval/ApprovalCenterTable.vue', ternary: 2 },
+    // ternary 2 -> 1 (P1): the step-progress ternary moved into attendanceRowDisplay.ts below.
+    { file: 'src/views/approval/ApprovalCenterTable.vue', ternary: 1 },
     // ifZhBlock = `tabEmptyText` (pinned separately above) and the CSV-export `exportCopy`.
     // ternary 14 -> 15 (T1): the export asks the server for its header language with
     // `isZh.value ? 'zh' : 'en'` — a language CODE sent in the request, not UI copy (no CJK on either side).
@@ -1138,9 +1143,11 @@ describe('O-8 / F8-1 — approval member-surface source guard (per changed file)
     },
     { file: 'src/views/approval/MyDelegationView.vue', ternary: 2 },
     { file: 'src/views/approval/approvalCardDecisionLabels.ts', zhTable: 1 },
-    { file: 'src/views/approval/approvalCenterLabels.ts', zhTable: 3 },
+    { file: 'src/views/approval/approvalCenterLabels.ts', zhTable: 4 },
     { file: 'src/views/approval/approvalDetailLabels.ts', zhTable: 3 },
     { file: 'src/views/approval/approvalNewLabels.ts', zhTable: 1 },
+    // P1: the attendance row tag / step-progress text (3 ternaries: tag prefix, raw steps, attendance steps).
+    { file: 'src/views/approval/attendanceRowDisplay.ts', ternary: 3 },
     { file: 'src/views/approval/myDelegationLabels.ts', zhTable: 1 },
   ]
 

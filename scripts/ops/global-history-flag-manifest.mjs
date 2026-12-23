@@ -32,9 +32,10 @@
 /**
  * @typedef {Object} FlagSpec
  * @property {string} key
- * @property {'boolean'|'numeric'|'enum'|'list'} type - 'list' = comma-separated allowlist; like 'numeric'/'enum'
+ * @property {'boolean'|'numeric'|'enum'|'list'} type - 'list' = an allowlist (comma-separated by default); like 'numeric'/'enum'
  *   it is NOT a boolean, so isActivated()/isMisconfiguredTruthy() return false for it by construction and it
  *   can never participate in a dependsOn/conflicts rule (those evaluate activation).
+ * @property {'json-array'} [listEncoding] - count structured entries without printing their identifiers
  * @property {string} activationValue - exact string that activates a boolean flag (ignored for numeric/enum)
  * @property {boolean} [caseInsensitive] - true only for flags whose source call site lowercases+trims (e.g. PIT_RESET/PIT_UNDELETE/SHEET_REVERT)
  * @property {string[]} dependsOn - other flag keys that MUST also be active for this flag's gated effect to be safe/whole
@@ -47,6 +48,149 @@
 
 /** @type {FlagSpec[]} */
 export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
+  {
+    key: 'ATTENDANCE_APPROVAL_CENTER_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Routes attendance handling to the approval center. The workbench handles requests by default.',
+    source: 'packages/core-backend/src/routes/auth.ts#buildFeaturePayload',
+  },
+  {
+    key: 'BUSINESS_ASSISTANT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Enables the multitable business assistant; each source sheet may further restrict its use.',
+    source: 'packages/core-backend/src/multitable/business-assistant-policy.ts#isBusinessAssistantEnabled',
+  },
+  {
+    key: 'STOCK_PREP_ASSISTANT_PUBLIC_MODELS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['BUSINESS_ASSISTANT_ENABLED', 'STOCK_PREP_BOARD_ASSISTANT_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Allow organization-authorized public model calls after confirmation. Off by default, independent of private models.',
+    source: 'packages/core-backend/src/services/stock-prep-models.ts#publicModelsEnabled',
+  },
+  {
+    key: 'STOCK_PREP_ASSISTANT_ENDPOINTS',
+    type: 'list',
+    activationValue: 'Comma-separated approved private OpenAI-compatible service roots. Empty by default.',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Allow specific private destinations. Public HTTPS requires enterprise authorization, user confirmation and network checks on every call.',
+    source: 'packages/core-backend/src/services/qian-endpoints.ts#qianEndpoint',
+  },
+  {
+    key: 'STOCK_PREP_BOARD_ASSISTANT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Offer fixed project-board questions on successful authorized board reads.',
+    source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationOperatorProjectBoard',
+  },
+  {
+    key: 'QIAN_STOCK_REVIEW_TARGETS',
+    type: 'list',
+    listEncoding: 'json-array',
+    activationValue: 'JSON array of BOM review mappings, empty by default',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Maps a review to a specific BOM occurrence. The count describes configured entries, not validated targets.',
+    source: 'packages/core-backend/src/multitable/stock-preparation-bom-occurrence.ts#findBomOccurrenceTarget',
+  },
+  {
+    key: 'STOCK_PREPARATION_PROJECT_DELETE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Allows a current-tenant platform administrator to preview and confirm permanent local stock-preparation project cleanup.',
+    source: 'plugins/plugin-integration-core/lib/stock-preparation-project-delete-routes.cjs#isProjectDeleteEnabled',
+  },
+  {
+    key: 'MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    caseInsensitive: true, // The MVP route normalizes. Selected dispatch separately requires the exact literal.
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      '备料存档 (table-action MVP persist): default OFF. Read per request by POST /api/integration/table-actions/:actionId/mvp-persist (handler tableActionMvpPersist), which re-runs the approved read-only table action and commits its expansion into the MetaSheet-internal MVP snapshot tables: the import flow’s archive step; no external system is written. While off, that route answers 403 STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED right after the admin check and before any read or write, the web import reports the step as SKIP (BATCH_ARCHIVE_DISABLED), and the project-writer fence hands the request straight to that refusal. Danger=high: when on it writes snapshot rows in the deployment database. Selected dispatch also checks the raw value for exact true. Turning it on at a site needs separate owner approval.',
+    source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTableActionMvpPersistEnabled',
+  },
+  {
+    key: 'STOCK_PREP_SANDBOX_MODE',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Allow sandbox operations only for explicitly listed deployment targets. Never authorizes production apply.',
+    source: 'plugins/plugin-integration-core/lib/stock-preparation-table-actions.cjs#resolveStockPrepApplySandboxPolicy',
+  },
+  {
+    key: 'STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS',
+    type: 'list',
+    activationValue: 'Comma-separated deployment sandbox object IDs, empty by default',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Deployment sandbox allowlist. Selected dispatch requires a nonempty list of sandbox objects with no direct project sheets. The operator count does not validate identifiers.',
+    source: 'packages/core-backend/src/plugin-runtime-config.ts#resolveSelectedDispatchSandbox',
+  },
+  {
+    key: 'STOCK_PREP_SANDBOX_CAPTURE_SELECTED_DISPATCH_PREVIEWS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['STOCK_PREP_SANDBOX_MODE', 'MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Activates local selected dispatch and preview archiving for registered sandbox projects at plugin startup. Requires a valid STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS allowlist. Reductions have a separate opt-in.',
+    source: 'packages/core-backend/src/plugin-runtime-config.ts#resolveSelectedDispatchSandbox',
+    rules: [{
+      kind: 'requires-exact',
+      id: 'selected-dispatch-without-exact-sandbox-persist',
+      description: 'Selected dispatch requires sandbox mode and MVP persistence both exactly true.',
+    }],
+  },
+  {
+    key: 'STOCK_PREP_SANDBOX_SELECTED_REDUCTIONS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['STOCK_PREP_SANDBOX_CAPTURE_SELECTED_DISPATCH_PREVIEWS_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Permits confirmed quantity reductions in the selected sandbox workflow only. The registered project, authorization, execution evidence and write checks still apply. No external writeback.',
+    source: 'packages/core-backend/src/plugin-runtime-config.ts#resolveSelectedDispatchSandbox',
+    rules: [{
+      kind: 'requires-exact',
+      id: 'selected-reductions-without-dispatch-capture',
+      description: 'Selected sandbox reductions require preview archiving to be exactly true.',
+    }],
+  },
+  {
+    key: 'ACCOUNT_CENTER_READ_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Default OFF; exact true enables the read-only account center.',
+    source: 'packages/core-backend/src/account-center/read-flag.ts#isAccountCenterReadEnabled',
+  },
   {
     key: 'INTEGRATION_YIDA_OWNER_SEND_ENABLED',
     type: 'boolean',
@@ -70,6 +214,39 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/index.ts#yidaConnectionTestRuntime; packages/core-backend/src/integration/yida-connection-test-runtime.ts; plugins/plugin-integration-core/lib/yida-connection-probe.cjs',
   },
   {
+    key: 'INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF; byte-exact true lets the owner-run 测试连接 (which itself still needs INTEGRATION_YIDA_CONNECTION_TEST_ENABLED) also name one form: after its single token exchange succeeds, the plugin spends that token on exactly one GET of the fixed DingTalk endpoint 获取表单组件定义列表 (/v1.0/yida/forms/definitions/{appType}/{formUuid}, permission 宜搭表单数据读权限) with the pasted systemToken/userId, then drops the token. The reply carries field IDs, labels and component names only (at most 256), nothing is persisted, no form instance is read or written. Same authority as the test: anchor owner + live integration admin re-proved per call, one in flight, 5 s cooldown; the switch is read before any DB work and again right before the exchange. While OFF the connection-test body keeps its original closed key set (a form key is a 400) and the initialization reply has no formFieldsReadEnabled key. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. It reads the customer YiDa form definition: enabling on a deployed machine and using real credentials are separate owner decisions (AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaConnectionTestRuntime; packages/core-backend/src/integration/yida-connection-test-runtime.ts; plugins/plugin-integration-core/lib/yida-connection-probe.cjs',
+  },
+  {
+    key: 'INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF; byte-exact true lets the anchor owner, after a read-only 测试连接 that also read one form of a YiDa application, save that application connection under a name (the four pasted values encrypted by the host security service into one local row), list the tenant\'s active connections (id, name, appType, organizationId and two masked hints only — never a credential), replace its material with a freshly tested set (version + 1) or revoke it (material erased). With it on, 测试连接 accepts mode saved (connection id + appType/formUuid: the server resolves and decrypts the connection, refuses another application with APP_MISMATCH and a revoked/unknown/other-tenant one with CONNECTION_REVOKED before any network), and 保存启用 accepts a connectionId instead of the four values (organization and executor come from the connection). Saving or replacing needs the host\'s own evidence that the same owner just tested exactly that material with a form read (VERIFY_REQUIRED otherwise); it also needs the host encryption material to pass the same permanent-seal checks as initialization (ENCRYPTION_NOT_READY). No send authority: sealing a target still copies the material into that target\'s generation-1 record, sending keeps INTEGRATION_YIDA_OWNER_SEND_ENABLED and its approvals, every test stays read-only. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Saving customer credentials at rest on a deployed machine, and using real credentials, are separate owner decisions (AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaSavedConnectionRuntime; packages/core-backend/src/integration/yida-saved-connection-runtime.ts; packages/core-backend/src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections.ts',
+  },
+  {
+    key: 'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF; byte-exact true lets the anchor owner\'s 宜搭表单配置 panel autosave its unfinished inputs (issue #7066, refresh and continue) into one local row per tenant, admin and target form (the slot\'s initialization command), encrypted by the host security service, and offer to continue or discard them after a refresh. The closed payload holds appType, formUuid, organizationId, the id of a saved connection, the field mapping (controls and options), the preview rows, the allocation and the review reference; it has no key for appKey, appSecret, systemToken, userId or any token, and a saved connection is restored only while it is an active connection of the tenant. Every call re-proves the 测试连接 authority (live integration admin + slot-1 anchor owner and tenant), so another account, tenant or an admin who lost the permission reads nothing. A draft grants nothing: restoring it re-runs the test, field read and preview and never occupies a slot, attests, authorizes or writes to YiDa; a saved and enabled slot keeps no draft and a draft untouched for 30 days is deleted. While OFF the draft paths are the generic 404 and the initialization reply has no setupDraftsEnabled key. No network. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Keeping customer preview rows at rest on a deployed machine is a separate owner decision (AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaSetupDraftRuntime; packages/core-backend/src/integration/yida-setup-draft-runtime.ts; packages/core-backend/src/db/migrations/zzzz20261204180000_create_integration_yida_setup_drafts.ts',
+  },
+  {
     key: 'INTEGRATION_YIDA_MULTI_TARGET_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -81,6 +258,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/index.ts#yidaOwnerRuntime+yidaInitializationRuntime; packages/core-backend/src/integration/yida-send-approval-service.ts; packages/core-backend/src/integration/yida-sheet-source.ts; packages/core-backend/src/routes/integration-yida-owner.ts',
   },
   {
+    key: 'INTEGRATION_YIDA_SHEET_SOURCE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'D17 b of the YiDa standardization design baseline v2.3 (owner 2026-11-07, R-88: an open question gets a configurable default). Default OFF = D17 a, today\'s coupling: a draft can come from a multitable sheet or view (and so carry a server-read source binding) only while INTEGRATION_YIDA_MULTI_TARGET_ENABLED is ON. Byte-exact true makes the same owner-run sheet/view source available on the single-target path too, for slot 1 only: no targetRef, no second target, no slot registration. The read keeps every existing rule (the owner\'s own read and export permissions, 2000 scanned records, 100 rows, 128 KiB; plain stored scalar columns only), the D21 re-authorization at approval and admission, and the creation-identity fence. Not a grant and never the send switch: sending still requires INTEGRATION_YIDA_OWNER_SEND_ENABLED and the unchanged owner/live-admin/one-attempt rules; with multi-target ON this switch changes nothing. Danger=high because ON lets customer sheet rows enter a YiDa draft without the multi-target decision: enabling it on any deployed machine is a separate owner decision (AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaOwnerRuntime; packages/core-backend/src/integration/yida-owner-runtime.ts#sheetSourceOn; packages/core-backend/src/integration/yida-send-approval-service.ts#sheetSource; packages/core-backend/src/routes/integration-yida-owner.ts',
+  },
+  {
     key: 'INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -88,7 +276,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "YiDa 发料确认日期回写 (design baseline v2.3 §7.3, frozen ⑦.4 plan §2.2, slice Y9a). Default OFF; exact literal 'true' only (no trim, no case folding), read on EVERY call before any dependency is touched. On: after a YiDa issue-confirm CREATE is acknowledged (2xx + instance id; never outcome_unknown, prepared, dispatching or not_sent), the write-back fills the registered project sheet's machine column issueConfirmDate with the acknowledgement audit's calendar day in MULTITABLE_BUSINESS_TIMEZONE, only for rows whose target_ref is listed in INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS and whose source_record_digest is bound; an existing date is never overwritten; decision D14: it writes only registered project sheets and also reads MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED (exact 'true', per row and again right before the patch) — off, every selected row is skipped and counted as project_sheets_disabled with no registry read and no trace row, so it is decided again once that switch is on (not modeled as dependsOn: the project-sheets switch is the 備料 line's own, and this skip is the D14 behaviour, not a requires rule); one version-conditional, host-fenced patch under the sheet write lease (purpose issue_confirm_writeback); one append-only trace row per ledger row (migration zzzz20261106093100). It never constructs a runner, transport or token client, so it can never cause a second form submission. WRITES THE CUSTOMER'S PRODUCTION SHEET: an O-level owner decision. Turning it on on a deployed machine, filling the target list and running the backfill are each separately approved. Not wired to any route in this slice (the send-port hook and the owner recovery entry are slice Y9).",
+      "YiDa 发料确认日期回写 (design baseline v2.3 §7.3, frozen ⑦.4 plan §2.2, slice Y9a). Default OFF; exact literal 'true' only (no trim, no case folding), read on EVERY call before any dependency is touched. On: after a YiDa issue-confirm CREATE is acknowledged (2xx + instance id; never outcome_unknown, prepared, dispatching or not_sent), the write-back fills the registered project sheet's machine column issueConfirmDate with the acknowledgement audit's calendar day in the MULTITABLE_BUSINESS_TIMEZONE captured at ACK (older ACKs default to Asia/Shanghai), only for rows whose target_ref is listed in INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS and whose source_record_digest is bound; an existing date is never overwritten; decision D14: it writes only registered project sheets and also reads MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED (exact 'true', per row and again right before the patch) — off, every selected row is skipped and counted as project_sheets_disabled with no registry read and no trace row, so it is decided again once that switch is on (not modeled as dependsOn: the project-sheets switch is the 備料 line's own, and this skip is the D14 behaviour, not a requires rule); one version-conditional, host-fenced patch under the sheet write lease (purpose issue_confirm_writeback); one append-only trace row per ledger row (migration zzzz20261106093100). It never constructs a runner, transport or token client, so it can never cause a second form submission. WRITES THE CUSTOMER'S PRODUCTION SHEET: an O-level owner decision. Turning it on on a deployed machine, filling the target list and running the backfill are each separately approved. Wired in slice Y9: the host owner runtime calls it best-effort once, as a run of its own after an acknowledged CREATE's submit has returned (never in the send transaction), and the owner recovery entry POST /api/integration/yida-owner-send/issue-confirm-writeback runs it on demand; that route answers the generic 404 while this switch is off, through this same predicate (no second reader of the variable).",
     source: 'plugins/plugin-integration-core/lib/yida-issue-confirm-writeback.cjs#issueConfirmWritebackEnabled',
   },
   {
@@ -611,6 +799,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/elearning/feature-flags.ts:21-26',
   },
   {
+    key: 'ELEARNING_ASSIGNMENT_RESULTS_EXPORT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['ELEARNING_ENABLED', 'ELEARNING_CONTENT_ENABLED', 'ELEARNING_ASSIGNMENT_ENABLED'],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Default OFF. Enables private export of a complete authorized assignment roster and its pinned course-version results to a system-managed multitable. Existing shares and API tokens cannot open the export.',
+    source: 'packages/core-backend/src/elearning/assignment-results-export-flag.ts#isElearningAssignmentResultsExportEnabled',
+  },
+  {
     key: 'ELEARNING_ASSIGNMENT_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -695,6 +893,26 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/elearning/feature-flags.ts#ELEARNING_ENROLLMENT_ENABLED',
   },
   {
+    key: 'ELEARNING_GRADE_SHARING_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['ELEARNING_ENABLED', 'ELEARNING_CONTENT_ENABLED', 'ELEARNING_ASSESSMENT_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Allow grade table owners to grant named organization members viewer or editor access.',
+    source: 'packages/core-backend/src/elearning/feature-flags.ts#ELEARNING_GRADE_SHARING_ENABLED',
+  },
+  {
+    key: 'ELEARNING_ASSIGNEE_PINYIN_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['ELEARNING_ENABLED', 'ELEARNING_CONTENT_ENABLED'],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Enables full pinyin and initials for names in the authorized e-learning assignee directory. Default OFF.',
+    source: 'packages/core-backend/src/elearning/feature-flags.ts#ELEARNING_ASSIGNEE_PINYIN_ENABLED',
+  },
+  {
     key: 'ELEARNING_AUDIENCE_SCAN_TIMEOUT_MS',
     type: 'numeric',
     activationValue: 'numeric ms (default 5000; unset / blank / anything but a plain integer 0..2147483647 after trimming = 5000; 0 = no scan timeout; any other value is clamped to DB_QUERY_TIMEOUT (pool client-side query timeout, default 30000) minus 1000 ms, so the server cancels before the pg client timer does)',
@@ -747,7 +965,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'low',
     purpose:
-      "Directory integration capability surface: GET /api/admin/directory/integration-capabilities/:integrationId and the capability service behind it. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). Off: the route answers 404 after the administrator check and the service issues no statement. On: the two capability tables are read after a non-throwing existence probe, and the route shows each capability's stored state, governance and reason. Apply the migration before turning it on; every replica must carry the same value. danger=low: no existing path reads the capability tables, so the switch changes what an administrator can see and nothing else; it is not an authorization input.",
+      "Directory integration capability surface: GET and PATCH /api/admin/directory/integration-capabilities/:integrationId and the capability services behind them. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). Off: both routes answer 404 after the administrator check and the services issue no statement. On: the two capability tables are read after a non-throwing existence probe, GET shows each capability's stored state, governance and reason, and PATCH lets a platform administrator change the stored state under a revision check, with a history row in the same transaction. PATCH can turn a capability on only where the provider registry governs it as gated; the production registry governs every capability of its one provider as legacy, so every request to turn one on is refused, turning one off changes nothing, and both tables stay empty. Apply the migration before turning it on; every replica must carry the same value. danger=low: no existing path reads the capability tables, so the switch changes what an administrator can see and nothing else, and under the production registry PATCH stores nothing; it is not an authorization input.",
     source: 'packages/core-backend/src/integrations/directory-integration-capabilities-flag.ts#isDirectoryIntegrationCapabilitiesEnabled',
   },
   {
@@ -758,8 +976,19 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'medium',
     purpose:
-      "User notification endpoints and preferences: GET/POST/DELETE /api/me/notification-endpoints and GET/PATCH /api/me/notification-preferences, and the reads and writes of user_notification_endpoints and user_notification_preferences. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF); read on every call. Off: every route answers 404 after authentication and the two tables are not queried. On: a user can make an endpoint from a proof they already hold (a directory link on a named connection; a request carries no recipient identifier, and the address is derived again whenever it is needed and never stored), revoke it, and set a preference per topic (on or off, a primary and a backup endpoint, quiet hours). Nothing is sent: no message is produced for any endpoint or preference and no business reads them, so turning the switch on changes what a person can set and see and nothing else. Apply the migration before turning it on; every replica must carry the same value. danger=medium: the routes write rows that belong to the caller and widen no authorization.",
+      "User notification endpoints and preferences: GET/POST/DELETE /api/me/notification-endpoints and GET/PATCH /api/me/notification-preferences, and the reads and writes of user_notification_endpoints and user_notification_preferences. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF); read on every call. Off: every route answers 404 after authentication and the two tables are not queried. On: a user can make an endpoint from a proof they already hold (a directory link on a named connection; a request carries no recipient identifier, and the address is derived again whenever it is needed and never stored), revoke it, and set a preference per topic (on or off, a primary and a backup endpoint, quiet hours). This switch alone sends nothing. The delivery components additionally require EXTERNAL_NOTIFICATION_DELIVERY_ENABLED, effective connection capability and current verification evidence; the user test-send route and the administrator verification wrapper are available only behind their gates. Business notification consumers do not read these preferences yet. Apply the migration before turning it on; every replica must carry the same value. danger=medium: the routes write rows that belong to the caller and widen no authorization.",
     source: 'packages/core-backend/src/notifications/notification-flags.ts#isUserNotificationPreferencesEnabled',
+  },
+  {
+    key: 'EXTERNAL_NOTIFICATION_DELIVERY_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['USER_NOTIFICATION_PREFERENCES_ENABLED', 'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "External notification test sends for an active endpoint owned by the authenticated user, and administrator send-level notification verification. POST /api/me/notification-endpoints/:id/test requires confirm and an idempotency key. POST /api/admin/directory/notification-verification records token/send verification evidence. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). The service refuses OFF with 409 NOTIFICATION_DELIVERY_DISABLED and invokes no sender. User test sending also requires USER_NOTIFICATION_PREFERENCES_ENABLED, DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED and TASKS_NOTIFICATION_DINGTALK_WORK_NOTIFICATION_ENABLED, effective connection capability, current verification evidence and a configured adapter. Administrator token verification does not send a message; its send level additionally requires this delivery switch. Apply the notification verification/test-send migration first. The service applies per-user and per-connection limits and a durable idempotency key; an interrupted send is never automatically sent again. Existing notification consumers do not read this switch. danger=high: outbound test messages to the caller's proven address; every replica must carry the same value.",
+    source: 'packages/core-backend/src/notifications/notification-flags.ts#isExternalNotificationDeliveryEnabled',
   },
   {
     key: 'APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED',
@@ -993,6 +1222,42 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
       "Leave cancel-round product entry (approval change-request lock C v5.9, entry addendum P-1…P-11): the LAUNCH gate of POST /api/attendance/requests/:id/cancel-round, read by the attendance plugin (not by packages/core-backend/src). Default OFF; exact literal 'true' only (no trim, no case folding; '1' / 'yes' / 'TRUE' stay OFF — unlike the plugin's older env flags, it does NOT go through parseBoolean). Off: the launch answers the same 404 body as a never-existing request id, before any read or write. It gates ONLY the launch: the summary read (which reports this flag's state as entryEnabled), the approver decision, the requester's withdraw and the attendance-side pending list are not flag-gated, so a round launched while ON can still be read, decided and withdrawn after it is switched OFF. Read on every call, never cached at module load. danger=medium (PROPOSED, owner to confirm): ON lets an employee start a cancellation of their own approved leave; once the original approvers approve it, the leave is cancelled and its leave balance returned.",
     source: 'plugins/plugin-attendance/index.cjs#isAttendanceCancelRoundEntryEnabled',
   },
+  // Attendance org isolation (ADR census-and-adr v3.1 §3.4, slice AOI-0): three switches, all read once at
+  // attendance plugin activation. The shadow switch predates this registry (#5064/#5073) and is registered here
+  // for the first time; the other two are new.
+  {
+    key: 'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1',
+    type: 'enum',
+    activationValue: "'shadow' turns shadow v2 on; unset, blank or 'off' = off; any other value, including the reserved 'enforce', makes plugin activation fail",
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Attendance org isolation shadow v2 (AOI-0): off|shadow, trimmed, enum-strict. Off (default) does nothing at all: no classification, no timer, no run marker, no SQL. Shadow classifies each request on the wired route families in memory (POST /api/attendance/punch and the request approve/reject routes in AOI-0), flushes closed-category counters and a per-activation heartbeat to attendance_session_org_shadow_counters / _runs every 60 s, and tries at most one values-free sample per user x route family x day x category fingerprint x row/subject relation, written to attendance_session_org_shadow_samples on its own connection (never inside a business transaction; no org id is stored; stored rows are unique on the closed membership words, and a sample the unique index absorbs is counted as duplicate, not written). Shadow work never queues for a pool connection: with a waiter queued, any pool occupancy figure unreadable, or fewer than two spare connections it drops the sample or skips the beat; it holds at most two connections at once (one sample, one beat); and every shadow transaction sets a 1 s lock timeout and a 4 s statement timeout, each bounding one statement (worst case about 16 s of bounded statements per shadow transaction). The old attendance_org_resolution_shadow table is no longer written. 'enforce' stays reserved and rejected so ATTENDANCE_SESSION_ORG_ENFORCE_V1 is the only way to enforce. The parse error never repeats the value. danger=medium: shadow adds out-of-band writes and stores user ids in sample rows (reading them is owner gate G8).",
+    source: 'plugins/plugin-attendance/index.cjs#activate (parseAttendanceOrgResolutionShadowModeV1 in plugins/plugin-attendance/lib/attendance-org-resolution-shadow.cjs)',
+  },
+  {
+    key: 'ATTENDANCE_SESSION_ORG_ENFORCE_V1',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Attendance org isolation enforcement (AOI-0 registers it; AOI-1..14 wire it; AOI-10 seals it). Default OFF; exact literal 'true' only (no trim, no case folding: ' true' and 'TRUE' stay off). Read once at attendance plugin activation. While the build-complete constant ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE is false (every build before the sealing slice), switching it on makes the attendance plugin refuse to activate, so every attendance route is unavailable; the refusal message names the switch, never its value. Orthogonal to the shadow switch. Core also reads it once when constructing attendance notification jobs. When enabled, reminder and digest enqueues and DingTalk/WeCom deliveries require active membership in the row's org. The other core readers call the same core reader on every use. AOI-8: when an org has no default attendance rule of its own, the core decision trace no longer borrows the default org's rule. AOI-9: POST /api/admin/users with an attendance group or default shift takes the org from the verified session claim only, and answers 403 SESSION_ORG_REQUIRED without one. AOI-12: the approval service refuses approve, reject and revoke on a cancel round over an attendance request with a 409 refusal (its code is minted in the core gate leaf only) unless the attendance cancel-round routes dispatch it through the entry port. AOI-13: a multitable sheet that the plugin object registry attributes to the attendance plugin keeps its capabilities only for a session whose org equals the sheet's owning org, with no administrator exception, and the session-less resolvers grant it nothing; the automation runs API (list, detail, retry, resume) treats a fenced mirror's runs as absent. AOI-14: the same refusal, on any cancel round, when no round row names it as its engine instance (only a direct database write makes that state). These core effects (AOI-8, 9, 12, 13 and 14) apply whenever the switch is on, even before the seal: set early, central reject and revoke on attendance cancel rounds answer 409 with no working door, because the plugin is not active. Rollback note: the card update that retires a DingTalk stream card's buttons on this refusal is one way; switching the flag off does not restore them. danger=high: once sealed, it replaces today's selector-or-'default' org resolution with the verified session org and refuses requests without one.",
+    source: 'plugins/plugin-attendance/lib/attendance-session-org.cjs#readAttendanceSessionOrgEnforceFlagV1; packages/core-backend/src/attendance/notification-membership.ts#readAttendanceSessionOrgEnforceFlagV1',
+  },
+  {
+    key: 'ATTENDANCE_JOB_ORG_FANOUT_V1',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Attendance scheduled-job org fan-out (ADR §2.6, owner gate G9). Defaults off. The plugin reads the exact literal 'true' once at activation, independently of session-org enforcement. Off limits auto-shift auto-write and the report digest to 'default'. On makes every organization with a rule row eligible. Each enabled job takes the first five orgs in org-id order each tick, with no rotation. Orgs past the fifth go unserved, which can include 'default'. An empty list falls back to 'default'. Both jobs use deployment-wide settings that an attendance admin in any organization can change.",
+    source: 'plugins/plugin-attendance/lib/attendance-session-org.cjs#readAttendanceJobOrgFanoutFlagV1',
+  },
   {
     key: 'AUTOMATION_CLASSB_OUTBOUND_ENABLED',
     type: 'boolean',
@@ -1190,12 +1455,31 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     key: 'DIRECTORY_DEPROVISION_REVOKE_CREDENTIALS_ENABLED',
     type: 'boolean',
     activationValue: 'true',
+    dependsOn: ['EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Default OFF; only the byte-exact literal 'true' enables the credential-chain selector's session and API-token revocation legs. No trim or case folding. The selected legs still depend on the operation's persisted user, grant and remaining-login-method facts; this flag does not enable login or grant issuance. Requires EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED to be exactly 'true' as well: a revoked credential must also stop on connections that are already established. Setting a deployed value is a separate owner decision.",
+    source: 'packages/core-backend/src/auth/strict-credential-chain.ts#credentialRevocationFlagOn',
+    rules: [
+      {
+        kind: 'requires-exact',
+        id: 'credential-chain-without-realtime-revalidation',
+        description:
+          "DIRECTORY_DEPROVISION_REVOKE_CREDENTIALS_ENABLED is active ('true') but EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED is not exactly 'true' — established realtime connections of a revoked credential would not be re-checked. Turn realtime revalidation on first.",
+      },
+    ],
+  },
+  {
+    key: 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
     dependsOn: [],
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "Default OFF; only the byte-exact literal 'true' enables the credential-chain selector's session and API-token revocation legs. No trim or case folding. The selected legs still depend on the operation's persisted user, grant and remaining-login-method facts; this flag does not enable login or grant issuance. Setting a deployed value is a separate owner decision.",
-    source: 'packages/core-backend/src/auth/strict-credential-chain.ts#credentialRevocationFlagOn',
+      "Default OFF; only the byte-exact literal 'true' enables continuous authorization of established realtime connections (the default collaboration channel and the /yjs namespace). No trim or case folding. On: every protected receive and delivery is re-checked against the committed session, watermark and membership facts of the session the connection is bound to; a connection whose session is no longer current is closed and a new handshake with the same credential is refused; each serving process holds one dedicated database session for invalidation notices, outside its pool; while that session or the authoritative read is unavailable the instance serves no protected realtime traffic. Off, with no committed login scope and no enablement record in the database: ordinary collaboration behaves as before with no extra statement and no listening session. Off while the database carries a committed login scope: protected realtime handshakes are refused. The switch is not an authorization input and never restores a revoked session. Every process that serves realtime traffic must carry the same value. Setting a deployed value is a separate owner decision.",
+    source: 'packages/core-backend/src/realtime-authz/revalidation-flag.ts#isRealtimeRevalidationEnabled',
   },
 ])
 
@@ -1235,7 +1519,7 @@ export function isMisconfiguredTruthy(spec, rawValue) {
 /**
  * Parse a `list`-typed flag value into its ENTRY COUNT — never into the entries themselves.
  *
- * Semantics are deliberately identical to the in-process parser these flags are read by:
+ * JSON arrays report their length only. For comma-separated lists the semantics are deliberately identical to the in-process parser these flags are read by:
  * `resolveTrustCheckpointSheetAllowlist` (packages/core-backend/src/multitable/trust-checkpoint-activation-authz.ts)
  * — split on `,`, trim each entry, drop empty entries. So `''`, `','`, `' , , '` and an absent
  * variable all count 0 (the fail-closed "nothing designated" state), while `'a,,b'` and `' a , b '`
@@ -1243,8 +1527,16 @@ export function isMisconfiguredTruthy(spec, rawValue) {
  * the TypeScript parser's unit suite uses; if the two ever diverge, the operator's count would stop
  * describing what the route actually honours.
  */
-export function countListEntries(rawValue) {
+export function countListEntries(rawValue, encoding) {
   if (typeof rawValue !== 'string') return 0
+  if (encoding === 'json-array') {
+    try {
+      const entries = JSON.parse(rawValue)
+      return Array.isArray(entries) ? entries.length : 0
+    } catch {
+      return 0
+    }
+  }
   return rawValue
     .split(',')
     .map((entry) => entry.trim())
@@ -1270,7 +1562,7 @@ export function countListEntries(rawValue) {
  * pre-existing `(absent)` marker.
  */
 export function renderFlagValueForOperator(spec, rawValue) {
-  if (isValueRedactedType(spec)) return `set(count=${countListEntries(rawValue)})`
+  if (isValueRedactedType(spec)) return `set(count=${countListEntries(rawValue, spec.listEncoding)})`
   return rawValue ?? '(absent)'
 }
 

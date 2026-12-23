@@ -21,11 +21,14 @@ function fixture() {
   let supersedes = 0
   let legacy: unknown = ['read', null, ' write ']
   const subjects = Object.freeze(['actor', 'target'])
-  const plan = Object.freeze({ intent: 'AUTHORIZATION_OPERATION' as const, userIds: subjects, admissionUserIds: subjects,
+  // The written user is the only target of the plan; the operator is a witness.
+  const targets = Object.freeze(['target'])
+  const plan = Object.freeze({ intent: 'AUTHORIZATION_OPERATION' as const, userIds: targets, admissionUserIds: targets,
     roleIds: Object.freeze(['admin']), operation: Object.freeze({ actorId:'actor', clientOperationId:'operation' }),
     witness: Object.freeze({userIds: subjects, admissionUserIds: subjects}) })
   const rows = new Map(subjects.map(id => [id, user(id)]))
   const client = { plan, locked: rows, world: 'shared', born: new Set(), roleRows: new Map([['admin','held']]),
+    requireWriteTargets: (ids: readonly string[]) => { if (ids.some(id => !targets.includes(id))) throw new Error('not a write target') },
     witnessed: { userIds: new Set(subjects), admissionUserIds: new Set(subjects) }, query: async (sql: string, params: unknown[] = []) => {
     if (sql.includes('FROM user_roles')) return { rows: admin ? [{ role_id: 'admin' }] : [] }
     if (sql.includes('SELECT permission_code FROM user_permissions')) return { rows: [...direct].sort().map(permission_code => ({ permission_code })) }

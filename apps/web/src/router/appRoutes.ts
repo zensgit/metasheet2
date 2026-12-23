@@ -1,3 +1,4 @@
+import { useFeatureFlags } from '../stores/featureFlags'
 import type { RouteRecordRaw } from 'vue-router'
 import { AppRouteNames, ROUTE_PATHS } from './types'
 import { ATTENDANCE_RECORDS_PATH, ATTENDANCE_RECORDS_REDIRECT_TARGET } from './attendanceRecordsRedirect'
@@ -172,6 +173,27 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Multitable', titleZh: '多维表', requiresAuth: true },
   },
   {
+    path: '/multitable/my-grades',
+    name: 'multitable-my-grades',
+    component: () => import('../views/ElearningGradebookSection.vue'),
+    props: route => ({ workspace: true, initialTableId: typeof route.query.tableId === 'string' ? route.query.tableId : undefined }),
+    meta: { title: 'My grade tables', titleZh: '我的成绩表', requiresAuth: true, requiredFeature: 'elearning', permissions: ['elearning:admin'] },
+  },
+  {
+    path: '/multitable/shared-grades',
+    name: 'multitable-shared-grades',
+    component: () => import('../views/ElearningSharedGradeTable.vue'),
+    props: route => ({ tableId: typeof route.query.tableId === 'string' ? route.query.tableId : '' }),
+    meta: { title: 'Shared grade table', titleZh: '协作成绩表', requiresAuth: true, requiredFeature: 'elearning' },
+  },
+  {
+    path: ROUTE_PATHS.MULTITABLE_LEARNING_RESULTS,
+    name: AppRouteNames.MULTITABLE_LEARNING_RESULTS,
+    component: () => import('../multitable/views/MultitableLearningResultsView.vue'),
+    props: true,
+    meta: { title: 'Learning Results', titleZh: '学习结果', requiresAuth: true, requiredFeature: 'elearning' },
+  },
+  {
     path: ROUTE_PATHS.MULTITABLE_TEMPLATES,
     name: AppRouteNames.MULTITABLE_TEMPLATES,
     component: () => import('../views/MultitableTemplateCenterView.vue'),
@@ -258,10 +280,22 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'My Sessions', titleZh: '我的会话', requiresAuth: true }
   },
   {
+    path: '/settings/notifications',
+    name: 'notification-preferences',
+    component: () => import('../views/NotificationPreferencesView.vue'),
+    meta: { title: 'Notification Settings', titleZh: '通知设置', requiresAuth: true }
+  },
+  {
     path: '/admin/users',
     name: 'user-management',
     component: () => import('../views/UserManagementView.vue'),
     meta: { title: 'Members and Authorization', titleZh: '成员与授权', requiresAuth: true, requiresAdmin: true }
+  },
+  {
+    path: '/admin/org-profile',
+    name: 'org-profile',
+    component: () => import('../views/OrgProfileView.vue'),
+    meta: { title: 'Enterprise Profile', titleZh: '企业信息', requiresAuth: true, requiresAdmin: true }
   },
   {
     path: '/admin/role-delegation',
@@ -378,6 +412,17 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Todo Center', titleZh: '待办中心', requiresAuth: true, permissionsAnyOf: ['approvals:read', 'tasks:read'] }
   },
   {
+    path: '/approvals/attendance',
+    name: 'approval-attendance',
+    beforeEnter: to => useFeatureFlags().hasFeature('attendanceApprovalCenter') || {
+      name: 'attendance',
+      query: { section: 'attendance-overview-requests', ...(to.query.requestId ? { requestId: to.query.requestId } : {}) },
+      replace: true,
+    },
+    component: () => import('../views/approval/AttendanceApprovalWorkspace.vue'),
+    meta: { title: 'Attendance approvals', titleZh: '考勤审批', requiresAuth: true, requiredFeature: 'attendance' },
+  },
+  {
     path: '/approvals/new/:templateId',
     name: 'approval-create',
     component: () => import('../views/approval/ApprovalNewView.vue'),
@@ -400,6 +445,11 @@ export const appRoutes: RouteRecordRaw[] = [
     name: 'approval-detail',
     component: () => import('../views/approval/ApprovalDetailView.vue'),
     meta: { title: 'Approval Detail', titleZh: '审批详情', requiresAuth: true }
+  },
+  {
+    // Retain links already sent by the SLA breach notifier.
+    path: '/approval/:id',
+    redirect: ({ params, query, hash }) => ({ name: AppRouteNames.APPROVAL_DETAIL, params, query, hash })
   },
   {
     path: '/approval-templates',
@@ -426,6 +476,18 @@ export const appRoutes: RouteRecordRaw[] = [
     name: 'approval-template-create',
     component: () => import('../views/approval/TemplateAuthoringView.vue'),
     meta: { title: 'New Approval Template', titleZh: '新建审批表单', requiresAuth: true, permissions: ['approval-templates:manage'] }
+  },
+  {
+    path: '/approval-templates/quick-start',
+    name: 'approval-simple-workflow',
+    component: () => import('../views/approval/SimpleWorkflowView.vue'),
+    meta: { title: 'Simple Workflow Setup', titleZh: '简易流程配置', requiresAuth: true, permissions: ['approval-templates:manage'] }
+  },
+  {
+    path: '/approval-templates/:id/simple-edit',
+    name: 'approval-simple-workflow-edit',
+    component: () => import('../views/approval/SimpleWorkflowView.vue'),
+    meta: { title: 'Edit Simple Workflow', titleZh: '修改简易流程', requiresAuth: true, permissions: ['approval-templates:manage'] }
   },
   {
     path: '/approval-templates/:id/edit',

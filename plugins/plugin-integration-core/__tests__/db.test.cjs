@@ -85,16 +85,23 @@ async function main() {
   const db = createDb({ database: mockDatabase() })
   const publicKeys = Object.keys(db).sort()
   const expected = [
-    'ALLOWED_PREFIX', 'countRows', 'deleteRows', 'insertMany', 'insertOne',
+    'ALLOWED_PREFIX', 'countKeptOpenHolds', 'countRows', 'deleteRows', 'insertMany', 'insertOne',
     // insertOneIfAbsent: the same sanctioned extension form as upsertOne (INSERT … ON CONFLICT (cols)
     // DO NOTHING), for append-only evidence keyed by a natural id (yida-issue-confirm-writeback.cjs).
     'insertOneIfAbsent',
-    'select', 'selectOne',
+    'listKeptOpenHoldIds',
+    'listReviewAfterDeferralIds',
+    'select', 'selectKeptHoldSubjects', 'selectOne',
     // selectOneForKeyShare: the writer's half of the external-system delete lock protocol
     // (external-system-pointer-lock.cjs). Same whitelist, same parameterization as
     // selectOneForUpdate; only the locking clause differs.
     'selectOneForKeyShare',
-    'selectOneForUpdate', 'transaction', 'updateRow',
+    'selectOneForUpdate',
+    // selectUnmatched: the same extension form — a select whose WHERE also carries IS NOT NULL columns and ONE
+    // NOT EXISTS anti-join on another integration_* table (the YiDa issue-confirm recovery scan, so traced and
+    // unbound ledger rows never take a slot of the bounded batch). Root surface only, like insertOneIfAbsent.
+    'selectUnmatched',
+    'transaction', 'updateRow',
     // upsertOne is the module header's sanctioned extension form ("added here as a new validated
     // method"), NOT a raw-SQL hook: table, row columns and conflict columns all pass the same
     // identifier whitelist, and every value stays parameterized.
@@ -156,6 +163,227 @@ async function main() {
     })
   } catch (e) { rangeErr = e }
   assert.ok(rangeErr instanceof ScopeViolationError, 'range column injection rejected')
+
+  // --- 5b. selectUnmatched: equality where + IS NOT NULL + ONE NOT EXISTS anti-join, all parameterized/whitelisted
+  const mockDb5u = mockDatabase()
+  const db5u = createDb({ database: mockDb5u })
+  await db5u.selectUnmatched('integration_yida_delivery_ledger', {
+    where: { tenant_id: 't1', workspace_id: null, status: 'acknowledged' },
+    notNull: ['source_record_digest'],
+    unmatched: { table: 'integration_yida_issue_confirm_writeback', on: { ledger_id: 'id' } },
+    orderBy: ['created_at', 'ASC'], limit: 100,
+  })
+  assert.equal(mockDb5u.calls.length, 1)
+  assert.equal(mockDb5u.calls[0].sql,
+    'SELECT * FROM "integration_yida_delivery_ledger" WHERE "tenant_id" = $1 AND "workspace_id" IS NULL AND "status" = $2'
+    + ' AND "source_record_digest" IS NOT NULL'
+    + ' AND NOT EXISTS (SELECT 1 FROM "integration_yida_issue_confirm_writeback" WHERE'
+    + ' "integration_yida_issue_confirm_writeback"."ledger_id" = "integration_yida_delivery_ledger"."id")'
+    + ' ORDER BY "created_at" ASC LIMIT 100 OFFSET 0')
+  assert.deepEqual(mockDb5u.calls[0].params, ['t1', 'acknowledged'])
+  // Without where / notNull, several join columns, DESC, offset; the result is passed through as select's is.
+  const mockDb5u2 = mockDatabase({ nextRows: [[{ id: 'r1' }]] })
+  const rows5u = await createDb({ database: mockDb5u2 }).selectUnmatched('integration_runs', {
+    unmatched: { table: 'integration_run_marks', on: { run_id: 'id', tenant_id: 'tenant_id' } }, orderBy: ['created_at', 'DESC'], limit: 5, offset: 10,
+  })
+  assert.deepEqual(rows5u, [{ id: 'r1' }])
+  assert.equal(mockDb5u2.calls[0].sql,
+    'SELECT * FROM "integration_runs" WHERE NOT EXISTS (SELECT 1 FROM "integration_run_marks" WHERE'
+    + ' "integration_run_marks"."run_id" = "integration_runs"."id" AND "integration_run_marks"."tenant_id" = "integration_runs"."tenant_id")'
+    + ' ORDER BY "created_at" DESC LIMIT 5 OFFSET 10')
+  assert.deepEqual(mockDb5u2.calls[0].params, [])
+  // Refusals: every identifier through the same whitelist, a well-formed anti-join required — nothing reaches SQL.
+  const refusedUnmatched = [
+    ['users', { unmatched: { table: 'integration_runs', on: { id: 'id' } } }],
+    ['integration_runs', { unmatched: { table: 'users', on: { id: 'id' } } }],
+    ['integration_runs', { unmatched: { table: 'integration_runs', on: { id: 'id' } } }],
+    ['integration_runs', {}],
+    ['integration_runs', { unmatched: null }],
+    ['integration_runs', { unmatched: { table: 'integration_run_marks' } }],
+    ['integration_runs', { unmatched: { table: 'integration_run_marks', on: {} } }],
+    ['integration_runs', { unmatched: { table: 'integration_run_marks', on: ['id'] } }],
+    ['integration_runs', { unmatched: { table: 'integration_run_marks', on: { 'id; DROP TABLE users; --': 'id' } } }],
+    ['integration_runs', { unmatched: { table: 'integration_run_marks', on: { id: 'id"; DROP TABLE users; --' } } }],
+    ['integration_runs', { unmatched: { table: 'integration_run_marks', on: { id: 1 } } }],
+    ['integration_runs', { unmatched: { table: 'integration_run_marks', on: { a: 'a', b: 'b', c: 'c', d: 'd', e: 'e' } } }],
+    ['integration_runs', { unmatched: { table: 'integration_run_marks', on: { id: 'id' } }, notNull: 'source_record_digest' }],
+    ['integration_runs', { unmatched: { table: 'integration_run_marks', on: { id: 'id' } }, notNull: ['x; DROP TABLE users; --'] }],
+    ['integration_runs', { unmatched: { table: 'integration_run_marks', on: { id: 'id' } }, where: 'status=active' }],
+    ['integration_runs', { unmatched: { table: 'integration_run_marks', on: { id: 'id' } }, orderBy: ['created_at; --', 'ASC'] }],
+  ]
+  const mockDb5u3 = mockDatabase()
+  const db5u3 = createDb({ database: mockDb5u3 })
+  for (const [table, options] of refusedUnmatched) {
+    let refusal = null
+    try { await db5u3.selectUnmatched(table, options) } catch (error) { refusal = error }
+    assert.ok(refusal instanceof ScopeViolationError, `selectUnmatched refuses ${table} ${JSON.stringify(options)}`)
+  }
+  assert.deepEqual(mockDb5u3.calls, [], 'a refused selectUnmatched issues no statement')
+
+  // --- 5c. selectUnmatched keyset: ORDER BY (at, id), the exact UTC microsecond text of `at` as keyset_at, and with
+  // `after` the row comparison (at, id) > ($n::timestamptz, $m) — the tie-break on id, both values parameters.
+  const KEYSET_SQL_HEAD = 'SELECT *, to_char("integration_yida_delivery_ledger"."created_at" AT TIME ZONE \'UTC\','
+    + ' \'YYYY-MM-DD"T"HH24:MI:SS.US"Z"\') AS "keyset_at" FROM "integration_yida_delivery_ledger" WHERE "tenant_id" = $1'
+    + ' AND "source_record_digest" IS NOT NULL'
+    + ' AND NOT EXISTS (SELECT 1 FROM "integration_yida_issue_confirm_writeback" WHERE'
+    + ' "integration_yida_issue_confirm_writeback"."ledger_id" = "integration_yida_delivery_ledger"."id")'
+  const KEYSET_SQL_ORDER = ' ORDER BY "integration_yida_delivery_ledger"."created_at" ASC, "integration_yida_delivery_ledger"."id" ASC'
+  const keysetBase = {
+    where: { tenant_id: 't1' }, notNull: ['source_record_digest'],
+    unmatched: { table: 'integration_yida_issue_confirm_writeback', on: { ledger_id: 'id' } },
+  }
+  const mockDb5k = mockDatabase()
+  const db5k = createDb({ database: mockDb5k })
+  await db5k.selectUnmatched('integration_yida_delivery_ledger', { ...keysetBase, keyset: { at: 'created_at', id: 'id' }, limit: 101 })
+  assert.equal(mockDb5k.calls[0].sql, KEYSET_SQL_HEAD + KEYSET_SQL_ORDER + ' LIMIT 101 OFFSET 0')
+  assert.deepEqual(mockDb5k.calls[0].params, ['t1'])
+  await db5k.selectUnmatched('integration_yida_delivery_ledger', { ...keysetBase,
+    keyset: { at: 'created_at', id: 'id', after: { at: '2026-03-01T00:00:00.000001Z', id: 'l-1' } }, limit: 3 })
+  assert.equal(mockDb5k.calls[1].sql, KEYSET_SQL_HEAD
+    + ' AND ("integration_yida_delivery_ledger"."created_at", "integration_yida_delivery_ledger"."id") > ($2::timestamptz, $3)'
+    + KEYSET_SQL_ORDER + ' LIMIT 3 OFFSET 0')
+  assert.deepEqual(mockDb5k.calls[1].params, ['t1', '2026-03-01T00:00:00.000001Z', 'l-1'])
+  // Refusals: a keyset orders by itself, its two columns pass the whitelist and differ, `after` is exactly { at, id }
+  // with `at` the fixed UTC microsecond text of a real instant — nothing reaches SQL.
+  const keyed = (keyset, extra = {}) => ['integration_yida_delivery_ledger', { ...keysetBase, keyset, ...extra }]
+  const goodAfter = { at: '2026-03-01T00:00:00.000001Z', id: 'l-1' }
+  const refusedKeyset = [
+    keyed(null), keyed('created_at'), keyed({ at: 'created_at', id: 'id', extra: 1 }),
+    keyed({ at: 'created_at', id: 'id' }, { orderBy: ['created_at', 'ASC'] }), keyed({ at: 'created_at', id: 'id' }, { offset: 5 }),
+    keyed({ at: 'created_at; --', id: 'id' }), keyed({ at: 'created_at', id: 'id"; DROP TABLE users; --' }), keyed({ at: 'id', id: 'id' }),
+    keyed({ at: 'created_at', id: 'id', after: null }), keyed({ at: 'created_at', id: 'id', after: { at: goodAfter.at } }),
+    keyed({ at: 'created_at', id: 'id', after: { ...goodAfter, tenant_id: 't2' } }),
+    keyed({ at: 'created_at', id: 'id', after: { ...goodAfter, at: '2026-03-01T00:00:00.000Z' } }),
+    keyed({ at: 'created_at', id: 'id', after: { ...goodAfter, at: '2026-03-01T00:00:00.000001+08:00' } }),
+    keyed({ at: 'created_at', id: 'id', after: { ...goodAfter, at: '2026-02-30T00:00:00.000001Z' } }),
+    keyed({ at: 'created_at', id: 'id', after: { ...goodAfter, at: "2026-03-01T00:00:00.000001Z'; --" } }),
+    keyed({ at: 'created_at', id: 'id', after: { ...goodAfter, at: new Date('2026-03-01T00:00:00Z') } }),
+    keyed({ at: 'created_at', id: 'id', after: { ...goodAfter, id: '' } }), keyed({ at: 'created_at', id: 'id', after: { ...goodAfter, id: 7 } }),
+    keyed({ at: 'created_at', id: 'id', after: { ...goodAfter, id: 'a\u0000b' } }),
+  ]
+  const mockDb5k2 = mockDatabase()
+  const db5k2 = createDb({ database: mockDb5k2 })
+  for (const [table, options] of refusedKeyset) {
+    let refusal = null
+    try { await db5k2.selectUnmatched(table, options) } catch (error) { refusal = error }
+    assert.ok(refusal instanceof ScopeViolationError, `selectUnmatched keyset refuses ${JSON.stringify(options.keyset)} ${JSON.stringify(options.orderBy || options.offset || '')}`)
+  }
+  assert.deepEqual(mockDb5k2.calls, [], 'a refused keyset issues no statement')
+
+  // The only returned column is the id. The table, action, mode and column names
+  // are fixed even if a caller supplies unrelated options. All input is bound.
+  const auditDb = mockDatabase()
+  const reader = createDb({ database: auditDb })
+  const tenantId = "t1' OR TRUE --"
+  const holdIds = ['hold_a', "h') OR TRUE --"]
+  await reader.selectKeptHoldSubjects({ tenantId, holdIds, table: 'users', mode: 'bogus' })
+  assert.equal(auditDb.calls.length, 1)
+  assert.equal(auditDb.calls[0].sql.replace(/\s+/g, ' '),
+    'SELECT DISTINCT "subject_id" FROM "integration_stock_prep_audit" WHERE "tenant_id" = $1'
+      + ` AND "action" = 'exception_resolve' AND "mode" = 'continuation_hold_kept' AND "subject_id" IN ($2, $3)`)
+  assert.deepEqual(auditDb.calls[0].params, [tenantId, ...holdIds])
+  for (const invalid of [
+    {}, { holdIds }, { tenantId: ' ', holdIds }, { tenantId, holdIds: 'hold_a' },
+    { tenantId, holdIds: [] }, { tenantId, holdIds: Array(51).fill('hold_a') },
+    { tenantId, holdIds: [null] }, { tenantId, holdIds: [' '] }, { tenantId, holdIds: ['x'.repeat(81)] },
+  ]) {
+    await assert.rejects(reader.selectKeptHoldSubjects(invalid), ScopeViolationError)
+  }
+  assert.equal(auditDb.calls.length, 1, 'a refused page issues no statement')
+
+  // Both whole-project projections check the live set, even for [].
+  const keptRow = (count, id) => ({ kept_count: count, kept_id: id })
+  const counterDb = mockDatabase({ nextRows: [
+    [{ kept_count: 1 }], { rows: [{ kept_count: 0 }] },
+    [keptRow(1, 'hold_b')], { rows: [keptRow(0, null)] },
+  ] })
+  const counter = createDb({ database: counterDb })
+  const scope = { tenantId, sheetId: "s'--", projectNo: '项目 A / 02', holdIds: ['hold_a', 'hold_b'] }
+  assert.equal(await counter.countKeptOpenHolds({ ...scope, table: 'users', mode: 'bogus' }), 1)
+  assert.equal(await counter.countKeptOpenHolds({ ...scope, holdIds: [] }), 0)
+  assert.deepEqual(await counter.listKeptOpenHoldIds({ ...scope, table: 'users', mode: 'bogus' }), ['hold_b'])
+  assert.deepEqual(await counter.listKeptOpenHoldIds({ ...scope, holdIds: [] }), [])
+  assert.equal(counterDb.calls.length, 4)
+  for (const [index, query] of counterDb.calls.entries()) {
+    const ids = index % 2 === 0 ? scope.holdIds : []
+    assert.equal(query.sql.includes('"kept_id"'), index >= 2, 'the count remains aggregate-only')
+    assert.deepEqual(query.params, [tenantId, scope.sheetId, scope.projectNo, ids.length, ...ids])
+    for (const value of [tenantId, scope.sheetId, scope.projectNo, ...ids, 'users', 'bogus']) assert.ok(!query.sql.includes(value))
+    assert.match(query.sql, /FROM "integration_stock_prep_refresh_hold"/)
+    assert.match(query.sql, /FROM "integration_stock_prep_audit"/)
+    assert.doesNotMatch(query.sql, /\b(actor|detail|fingerprint|subject)\b/i)
+    assert.match(query.sql, /HAVING COUNT\(\*\) = \$4/)
+    assert.ok(!query.sql.includes('IN ()'))
+  }
+  for (const invalid of [
+    null, {}, ...['tenantId', 'sheetId', 'projectNo'].flatMap(key => [null, ' ', 1].map(value => ({ ...scope, [key]: value }))),
+    ...[undefined, 'id', [null], [1], [''], [' '], ['x'.repeat(81)], ['a', 'a'], Array(1),
+      Array.from({ length: 5001 }, (_, index) => `h${index}`)].map(ids => ({ ...scope, holdIds: ids })),
+  ]) {
+    await assert.rejects(counter.countKeptOpenHolds(invalid), ScopeViolationError)
+    await assert.rejects(counter.listKeptOpenHoldIds(invalid), ScopeViolationError)
+  }
+  assert.equal(counterDb.calls.length, 4, 'invalid open sets issue no statement')
+  for (const result of [
+    undefined, { rows: null }, [], [{}], [{ kept_count: 0 }, { kept_count: 1 }],
+    [{ kept_count: 0, subject_id: 'unexpected' }], [Object.create({ kept_count: 0 })],
+    ...[null, '0', -1, 1.2, 3, false, NaN, Infinity].map(kept_count => [{ kept_count }]),
+  ]) {
+    const broken = createDb({ database: { async query() { return result } } })
+    await assert.rejects(broken.countKeptOpenHolds(scope))
+  }
+  const redacted = error => !String(error).includes(scope.projectNo) && !JSON.stringify(error).includes(scope.projectNo)
+  for (const result of [
+    undefined, { rows: null }, [], [{}], [null], Array(1), [Object.create(keptRow(1, 'hold_a'))],
+    [{ ...keptRow(1, 'hold_a'), detail: scope.projectNo }], [keptRow(1, scope.projectNo)],
+    [keptRow(0, 'hold_a')], [keptRow(1, null)], [keptRow('1', 'hold_a')], [keptRow(2, 'hold_a')],
+    [keptRow(2, 'hold_a'), keptRow(2, 'hold_a')], [keptRow(2, 'hold_a'), keptRow(1, 'hold_b')],
+    [keptRow(0, null), keptRow(0, null)], { get rows() { throw new Error(scope.projectNo) } },
+  ]) {
+    const broken = createDb({ database: { async query() { return result } } })
+    await assert.rejects(broken.listKeptOpenHoldIds(scope), redacted)
+  }
+  const offline = createDb({ database: { async query() { throw new Error(scope.projectNo) } } })
+  await assert.rejects(offline.countKeptOpenHolds(scope), redacted)
+  await assert.rejects(offline.listKeptOpenHoldIds(scope), redacted)
+
+  const priorScope = { ...scope, registrationId: "registration'--" }
+  const priorDb = mockDatabase({ nextRows: [{ rows: [{ current_id: 'hold_b' }] }, []] })
+  const priorReader = createDb({ database: priorDb })
+  assert.deepEqual(await priorReader.listReviewAfterDeferralIds(priorScope), ['hold_b'])
+  assert.deepEqual(await priorReader.listReviewAfterDeferralIds(priorScope), [])
+  assert.deepEqual(priorDb.calls[0].params, [tenantId, scope.sheetId, scope.projectNo, priorScope.registrationId, ...scope.holdIds])
+  assert.match(priorDb.calls[0].sql, /m\.registration_id = \$4 AND m\.state_id = x\.state_id AND m\.hold_id = x\.current_id/)
+  assert.match(priorDb.calls[0].sql, /m\.registration_id = \$4 AND m\.state_id = x\.state_id AND m\.hold_id = x\.prior_id/)
+  const projection = priorDb.calls[0].sql
+  assert.match(projection, /c\.invalidated_reason = 'protected_spec_change' AND c\.invalidated_at = p\.opened_at/)
+  assert.match(projection, /c\.hold_ids = jsonb_build_array\(o\.id\)/)
+  assert.match(projection, /o\.fingerprint = p\.fingerprint/)
+  assert.match(projection, /o\.resolution = 'change_plan_confirmed'/)
+  assert.match(projection, /m\.hold_id = o\.id AND m\.source_content_digest = c\.source_content_digest/)
+  assert.match(projection, /cur\.source_binding = src\.source_binding AND cur\.source_version > src\.source_version/)
+  assert.match(projection, /c\.write_scope_key = x\.write_scope_key AND c\.status = 'invalidated'\s+AND c\.invalidated_reason = 'protected_spec_change'/)
+  assert.match(projection, /cardinality\(x\.pair_ids\) = 1/)
+  assert.match(projection, /cur\.source_binding = src\.source_binding AND cur\.source_version = src\.source_version \+ 1/)
+  assert.match(projection, /m\.hold_id = ANY\(held\.ids\)/)
+  assert.match(projection, /a\.subject_id = x\.prior_id\s+AND a\.action = 'exception_resolve' AND a\.mode = 'continuation_hold_kept' AND btrim\(a\.actor\) <> ''/)
+  assert.match(projection, /"operation":"continuation_hold_kept","kind":"content_change"/)
+  assert.match(projection, /p\.detail->>'reason' = 'component_identity_conflict'/)
+  assert.match(projection, /p\.detail->'fields' = jsonb_build_object\('componentName', p\.detail->'fields'->'componentName',\s*'componentSpec', p\.detail->'fields'->'componentSpec'\)/)
+  assert.doesNotMatch(projection, /\b(?:INSERT|UPDATE|DELETE)\b/i)
+  assert.match(priorDb.calls[0].sql, /a\.created_at BETWEEN x\.prior_opened_at AND x\.transition_at/)
+  for (const value of priorDb.calls[0].params) assert.ok(!priorDb.calls[0].sql.includes(value))
+  await assert.rejects(priorReader.listReviewAfterDeferralIds({ ...priorScope, registrationId: ' ' }), ScopeViolationError)
+  await assert.rejects(priorReader.listReviewAfterDeferralIds({ ...priorScope, holdIds: Array.from({ length: 51 }, (_, i) => `hold_${i}`) }), ScopeViolationError)
+  assert.equal(priorDb.calls.length, 2)
+  for (const result of [
+    [{ current_id: 'outside_page' }],
+    [{ current_id: 'hold_a' }, { current_id: 'hold_a' }],
+    [{ current_id: 'hold_a', prior_id: 'historical_hold' }],
+  ]) {
+    const broken = createDb({ database: { async query() { return result } } })
+    await assert.rejects(broken.listReviewAfterDeferralIds(priorScope), redacted)
+  }
 
   // insertOne
   const mockDb6 = mockDatabase()
@@ -389,7 +617,8 @@ async function main() {
         // advisoryXactLock: HANDLE-ONLY (asserted absent from the root surface in 7c.), the
         // per-tenant "count then insert under a cap" mutex (stock-preparation-project-target-store.cjs).
         'advisoryXactLock',
-        'commit', 'countRows', 'deleteRows', 'insertMany', 'insertOne', 'rollback', 'select', 'selectOne', 'selectOneForKeyShare', 'selectOneForUpdate',
+        'commit', 'countRows', 'deleteRows', 'insertMany', 'insertOne', 'readAppliedSnapshotSpecEvidence', 'readProtectedSnapshotSpecEvidence',
+        'readSelectedDeferralEvidence', 'readStandaloneDeferralEvidence', 'rollback', 'select', 'selectOne', 'selectOneForKeyShare', 'selectOneForUpdate',
         // setLocalLockTimeout: HANDLE-ONLY (asserted absent from the root surface in 7e.), the stock-prep
         // sheet write lock's bound on how long its takeover / abandoned-lease clear / release may wait for
         // a row a stalled fenced write holds FOR SHARE (stock-preparation-project-write-lock.cjs, PR #6501 S1).
@@ -406,6 +635,83 @@ async function main() {
     await trx.insertOne('integration_runs', { id: 'rtx', status: 'running' })
   })
   assert.ok(mockDb9.calls.some((c) => c.tx && /INSERT INTO "integration_runs"/.test(c.sql)))
+
+  // The registration-bound history projection only runs inside the caller's transaction.
+  const evidenceDb = mockDatabase({ nextRows: [{ rows: [] }, { rows: [] }, { rows: [] }, { rows: [] }] })
+  const scopedEvidence = createDb({ database: evidenceDb })
+  const registered = { tenantId: 'test-tenant', projectNo: 'test-project', sheetId: 'test-sheet',
+    registrationId: 'test-registration', snapshotBatchId: "test-batch'--", snapshotVersion: 7 }
+  assert.equal(scopedEvidence.readProtectedSnapshotSpecEvidence, undefined)
+  assert.equal(scopedEvidence.readAppliedSnapshotSpecEvidence, undefined)
+  assert.equal(scopedEvidence.readSelectedDeferralEvidence, undefined)
+  assert.equal(scopedEvidence.readStandaloneDeferralEvidence, undefined)
+  const deferred = { ...registered, payloadDigest: 'f'.repeat(64), holdIds: ["test-hold'--"] }
+  await scopedEvidence.transaction(async trx => {
+    assert.deepEqual(await trx.readProtectedSnapshotSpecEvidence({ ...registered, registrationId: '' }), [])
+    assert.deepEqual(await trx.readProtectedSnapshotSpecEvidence({ ...registered, snapshotVersion: 0 }), [])
+    assert.deepEqual(await trx.readProtectedSnapshotSpecEvidence(registered), [])
+    assert.deepEqual(await trx.readAppliedSnapshotSpecEvidence({ ...registered, snapshotBatchId: '' }), [])
+    assert.deepEqual(await trx.readAppliedSnapshotSpecEvidence({ ...registered, registrationId: ' ' }), [])
+    assert.deepEqual(await trx.readAppliedSnapshotSpecEvidence(registered), [])
+    assert.deepEqual(await trx.readSelectedDeferralEvidence({ ...deferred, registrationId: '' }), [])
+    assert.deepEqual(await trx.readSelectedDeferralEvidence({ ...deferred, snapshotVersion: '7' }), [])
+    assert.deepEqual(await trx.readSelectedDeferralEvidence({ ...deferred, holdIds: [] }), [])
+    assert.deepEqual(await trx.readSelectedDeferralEvidence({ ...deferred, holdIds: ['same', 'same'] }), [])
+    assert.deepEqual(await trx.readSelectedDeferralEvidence({ ...deferred, holdIds: Array.from({ length: 101 }, (_, i) => String(i)) }), [])
+    assert.deepEqual(await trx.readSelectedDeferralEvidence(deferred), [])
+    assert.deepEqual(await trx.readStandaloneDeferralEvidence({ ...registered, registrationId: '' }), [])
+    assert.deepEqual(await trx.readStandaloneDeferralEvidence({ ...registered, snapshotVersion: '7' }), [])
+    assert.deepEqual(await trx.readStandaloneDeferralEvidence(registered), [])
+  })
+  assert.equal(evidenceDb.calls.length, 4)
+  const [proof, applied, kept, standalone] = evidenceDb.calls
+  assert.equal(kept.tx, true)
+  assert.deepEqual(kept.params, [...Object.values(deferred), require('../lib/stock-preparation-project-write-lock.cjs').sheetWriteScopeKey(registered.sheetId)])
+  for (const value of kept.params.flat()) if (typeof value === 'string') assert.ok(!kept.sql.includes(value))
+  assert.match(kept.sql, /a\.detail->'registrationId' = to_jsonb\(src\.registration_id\)/)
+  assert.match(kept.sql, /a\.detail->'snapshotVersion' = to_jsonb\(src\.source_version\)/)
+  assert.match(kept.sql, /r\.actor_id = a\.actor AND r\.committed_at = a\.created_at/)
+  assert.match(kept.sql, /l\.operation_id = r\.operation_id AND l\.committed_at = r\.committed_at/)
+  assert.match(kept.sql, /a\.created_at BETWEEN h\.opened_at AND coalesce\(h\.resolved_at, statement_timestamp\(\)\)/)
+  assert.doesNotMatch(kept.sql, /\b(?:INSERT|UPDATE|DELETE|TRUNCATE)\b/i)
+  assert.equal(standalone.tx, true)
+  assert.deepEqual(standalone.params, [...Object.values(registered), require('../lib/stock-preparation-project-write-lock.cjs').sheetWriteScopeKey(registered.sheetId)])
+  for (const value of standalone.params) if (typeof value === 'string') assert.ok(!standalone.sql.includes(value))
+  assert.match(standalone.sql, /m\.occurrence_digest = src\.occurrence_digest/)
+  assert.match(standalone.sql, /a\.detail->'registrationId' = to_jsonb\(src\.registration_id\)/)
+  assert.match(standalone.sql, /a\.detail->'snapshotVersion' = to_jsonb\(src\.source_version\)/)
+  assert.match(standalone.sql, /"operation":"continuation_hold_kept","kind":"content_change"/)
+  assert.doesNotMatch(standalone.sql, /integration_stock_prep_selected_append_receipt|\b(?:INSERT|UPDATE|DELETE|TRUNCATE)\b/i)
+  for (const query of [proof, applied]) {
+    assert.equal(query.tx, true)
+    assert.deepEqual(query.params, Object.values(registered))
+    for (const value of query.params.slice(0, -1)) assert.ok(!query.sql.includes(value))
+    assert.match(query.sql, /c\.confirmed_by = o\.resolved_by AND c\.confirmed_at = o\.resolved_at/)
+    assert.match(query.sql, /c\.source_content_digest = src\.source_content_digest/)
+    assert.match(query.sql, /m\.occurrence_digest = src\.occurrence_digest/)
+    assert.doesNotMatch(query.sql, /\b(?:INSERT|UPDATE|DELETE|TRUNCATE)\b/i)
+  }
+  assert.match(proof.sql, /c\.record_count BETWEEN 1 AND 2/)
+  assert.match(proof.sql, /HAVING count\(\*\) = c\.record_count AND count\(DISTINCT o\.id\) = c\.record_count/)
+  assert.match(proof.sql, /AND count\(DISTINCT p\.id\) = c\.record_count/)
+  assert.match(proof.sql, /'reason', 'protected_spec_change', 'recordCount', c\.record_count/)
+  assert.match(proof.sql, /p\.opened_at = c\.invalidated_at AND p\.fingerprint = o\.fingerprint/)
+  assert.match(proof.sql, /k\.created_at BETWEEN p\.opened_at AND coalesce\(p\.resolved_at, statement_timestamp\(\)\)/)
+  assert.match(proof.sql, /NOT EXISTS \(SELECT 1 FROM integration_stock_prep_refresh_execution/)
+  assert.match(applied.sql, /c\.hold_ids, h\.original_holds,\s+c\.record_set/)
+  assert.match(applied.sql, /HAVING count\(\*\) = c\.record_count AND count\(o\.id\) = c\.record_count/)
+  assert.match(applied.sql, /e\.written = c\.record_count AND e\.attempted_writes = c\.record_count AND e\.intent_entry_count = c\.record_count/)
+  assert.match(applied.sql, /'holdCount', c\.record_count,\s+'recordCount', c\.record_count, 'continuationCount', 0/)
+  assert.match(applied.sql, /'change_review_completed', 'recordCount', c\.record_count/)
+  assert.match(applied.sql, /e\.id = c\.execution_id AND e\.tenant_id = c\.tenant_id/)
+  assert.match(applied.sql, /e\.refresh_binding->>'changePlanId' = c\.id AND e\.status = 'succeeded'/)
+  assert.match(applied.sql, /j\.execution_id = e\.id AND j\.tenant_id = e\.tenant_id/)
+  assert.match(applied.sql, /c\.recovered_from_change_plan_id IS NULL/)
+  assert.match(applied.sql, /c\.written_content_digest = c\.planned_content_digest/)
+  assert.match(applied.sql, /c\.reviewed_content_digest = c\.written_content_digest/)
+  assert.match(applied.sql, /r\.mode = 'change_review_completed'/)
+  assert.match(applied.sql, /r\.actor = c\.reviewed_by/)
+  assert.match(applied.sql, /r\.detail->>'conclusion' = c\.review_conclusion/)
 
   // --- 7c. advisoryXactLock (E1): ONE fixed literal, the key as its ONE parameter, on the tx connection
   assert.equal(typeof db9.advisoryXactLock, 'undefined',

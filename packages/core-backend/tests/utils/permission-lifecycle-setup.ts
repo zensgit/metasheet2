@@ -1,3 +1,6 @@
+import { configureUserAccessBatchCapacity } from '../../src/auth/user-access-capacity'
+import { TEST_USER_ACCESS_BATCH_CAPACITY } from '../helpers/user-access-capacity'
+
 /**
  * Runs before the permission-lifecycle test imports auth or RBAC.
  * rbac.ts caches RBAC_TOKEN_TRUST at module load. This file must not load a
@@ -55,3 +58,7 @@ if (!process.env.DATABASE_URL) {
     'permission lifecycle real-DB suite requires DATABASE_URL; EXPECT_DB refuses a skip-shaped green',
   )
 }
+
+// Batch writers of user facts, the delete of a protected role among them, do not run without an
+// explicit capacity limit. The module imports nothing, so loading it here reads no flag early.
+configureUserAccessBatchCapacity(TEST_USER_ACCESS_BATCH_CAPACITY)

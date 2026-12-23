@@ -16,6 +16,10 @@ if [[ "${BUILD_WEB:-0}" != "1" && ! -f "${ROOT_DIR}/apps/web/dist/index.html" ]]
   die "Missing apps/web/dist/index.html before upgrade. Restore the packaged dist or rerun with BUILD_WEB=1."
 fi
 
+if [[ "${RUN_MIGRATIONS:-1}" == "1" ]]; then
+  [[ -n "${MIGRATION_PLAN:-}" && -f "$MIGRATION_PLAN" ]] || die "MIGRATION_PLAN must name the approved database migration plan"
+fi
+
 exec env \
   REQUIRE_ATTENDANCE_ONLY="${REQUIRE_ATTENDANCE_ONLY:-0}" \
   "${ROOT_DIR}/scripts/ops/attendance-onprem-package-upgrade.sh" "$@"

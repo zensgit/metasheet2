@@ -227,7 +227,7 @@ describe('ElearningManualGradingView + ElearningManualGradingAttempt', () => {
     h.getDetail.mockResolvedValueOnce(detail({ attemptId: ATTEMPT_2 }))
     ;(q(`elearning-grading-open-${ATTEMPT_2}`) as HTMLButtonElement).click()
     await flushUi()
-    expect(h.getDetail).toHaveBeenCalledWith(ATTEMPT_2)
+    expect(h.getDetail).toHaveBeenCalledWith(ATTEMPT_2, expect.any(Function))
     expect(q('elearning-grading-attempt-learner')).toBeTruthy()
     expect(root.textContent).toContain(formatElearningDate(SUBMITTED_AT, false))
     expect(root.textContent).not.toContain(SUBMITTED_AT)
@@ -534,6 +534,27 @@ describe('ElearningManualGradingView + ElearningManualGradingAttempt', () => {
       ;(q(`elearning-grading-open-${ATTEMPT}`) as HTMLButtonElement).click()
       await flushUi()
       expect(q('elearning-grading-attempt-error')?.textContent).toMatch(/temporarily unavailable/)
+    })
+
+    it.each(['accepted', 'conflict'])('ignores a late %s after the grader returns to the queue', async (outcome) => {
+      await openAttempt()
+      const grade = deferred<ReturnType<typeof submitResult>>()
+      h.submitGrade.mockReturnValueOnce(grade.promise)
+      fillInput(q(`elearning-grading-score-${Q1}`) as HTMLInputElement, '5')
+      ;(q(`elearning-grading-submit-${Q1}`) as HTMLButtonElement).click()
+      await flushUi()
+      expect(h.submitGrade).toHaveBeenCalledTimes(1)
+      ;(q('elearning-grading-back') as HTMLButtonElement).click()
+      await flushUi()
+      const detailReads = h.getDetail.mock.calls.length
+      const queueReads = h.listQueue.mock.calls.length
+      if (outcome === 'accepted') grade.resolve(submitResult({ status: 'awaiting_manual' }))
+      else grade.reject(new ElearningApiError('conflict', 409))
+      await flushUi()
+      expect(h.getDetail).toHaveBeenCalledTimes(detailReads)
+      expect(h.listQueue).toHaveBeenCalledTimes(queueReads)
+      expect(q(`elearning-grading-row-${ATTEMPT}`)).toBeTruthy()
+      expect(q('elearning-grading-reconciled')).toBeFalsy()
     })
 
     it('reconciles a 409 by reading detail first, then refreshing page 1 of the queue', async () => {

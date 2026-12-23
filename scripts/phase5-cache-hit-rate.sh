@@ -12,8 +12,10 @@ sum_metric() {
   local metric_name="$1"
 
   awk -v metric="$metric_name" '
-    $0 !~ /^#/ && ($1 == metric || index($1, metric "{") == 1) {
-      sum += $2
+    # Label values can contain whitespace and braces. Strip the series name
+    # and complete label set before reading the value (an optional timestamp follows).
+    sub("^[[:blank:]]*" metric "(\\{.*\\})?[[:space:]]+", "") {
+      sum += $1
     }
     END { printf "%.0f", sum + 0 }
   ' "$RAW_FILE"
@@ -31,6 +33,7 @@ emit_result() {
   fi
 
   jq -n \
+    --argjson evidence "${4:-null}" \
     --arg source "$source" \
     --argjson hits "$hits" \
     --argjson misses "$misses" \
@@ -42,7 +45,7 @@ emit_result() {
       misses: $misses,
       total: $total,
       hit_rate: $hit_rate
-    }'
+    } + (if $evidence == null then {} else {counter_evidence: $evidence} end)'
 }
 
 generic_hits=$(sum_metric cache_hits_total)
@@ -70,4 +73,29 @@ if [ "$rbac_total" -gt 0 ]; then
   exit 0
 fi
 
-emit_result none 0 0
+# Only inspect the failed scrape. Record supported names and states, never labels.
+counter_evidence=$(awk '
+  function supported(name) {
+    return name ~ /^(cache_(hits|miss)|rbac_perm_cache_(hits|miss|misses))_total$/
+  }
+  $1 == "#" && ($2 == "HELP" || $2 == "TYPE") && supported($3) {
+    if (!($3 in state)) state[$3] = "declared_only"
+    next
+  }
+  {
+    name = $1
+    sub(/\{.*/, "", name)
+    if (!supported(name) || !sub("^[[:blank:]]*" name "(\\{.*\\})?[[:space:]]+", "")) next
+    if ($1 !~ /^[+-]?(0+(\.0*)?|\.0+)([eE][+-]?[0-9]+)?$/) state[name] = "other_sample"
+    else if (state[name] != "other_sample") state[name] = "zero"
+  }
+  END {
+    printf "{"
+    for (name in state) {
+      printf "%s\"%s\":\"%s\"", sep, name, state[name]
+      sep = ","
+    }
+    print "}"
+  }
+' "$RAW_FILE")
+emit_result none 0 0 "$counter_evidence"

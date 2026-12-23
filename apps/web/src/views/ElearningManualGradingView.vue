@@ -176,6 +176,7 @@ import {
 
 const { isZh } = useLocale()
 const {
+  draft: draftSession,
   visible: sessionOrgVisible,
   orgs: sessionOrgIds,
   selectedOrgId: sessionOrgSelectedId,
@@ -217,7 +218,8 @@ async function loadQueue(targetPage = page.value, preserveNotice = false): Promi
   errorMessage.value = ''
   if (!preserveNotice) reconciliationNotice.value = ''
   try {
-    const result = await listElearningManualGradingQueue(targetPage)
+    const result = await listElearningManualGradingQueue(targetPage, undefined, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (result.items.length === 0 && result.page > 1) {
       loading.value = false
       await loadQueue(result.page - 1)
@@ -227,6 +229,7 @@ async function loadQueue(targetPage = page.value, preserveNotice = false): Promi
     page.value = result.page
     hasMore.value = result.hasMore
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     items.value = []
     hasMore.value = false
     reconciliationNotice.value = ''
@@ -266,6 +269,7 @@ async function onConflict(detailError: string | null): Promise<void> {
     ? ''
     : elearningLabel('grading.conflictRefreshNotice', isZh.value)
   await loadQueue(1, detailError === null)
+  if (!draftSession.isCurrent()) return
   if (detailError && !errorMessage.value) {
     reconciliationNotice.value = ''
     errorMessage.value = detailError

@@ -29,6 +29,7 @@ export const APPROVAL_BATCH_TRANSFER_SKIP_LABELS: Record<string, { zh: string; e
   'not-found': { zh: '未找到该审批', en: 'Approval not found' },
   'not-pending': { zh: '该审批已不在待办中', en: 'No longer pending' },
   'not-assigned': { zh: '原审批人已不在该审批的处理人中', en: 'Source approver no longer holds a seat' },
+  'batch-post-fixed': { zh: '原表填写岗位已固定，请联系发起人撤销后重新发起', en: 'Fixed sheet assignment. Ask the initiator to revoke and restart.' },
   'target-is-requester': { zh: '目标用户是该审批的发起人', en: 'Target user is the requester' },
   'target-already-assignee': { zh: '目标用户已是该审批的处理人', en: 'Target user already holds a seat' },
   'target-user-invalid': { zh: '目标用户在该审批的范围内不可用', en: 'Target user is not valid for this approval' },

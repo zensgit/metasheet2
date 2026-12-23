@@ -23,6 +23,11 @@ const inventoryStep = {
   name: 'Parallel test inventory and required-gate contract',
   run: 'node --test scripts/ops/plugin-tests-parallel-contract.test.mjs',
 }
+const batchConfigReuseContractsStep = {
+  name: 'Batch configuration reuse test-lane contract',
+  id: 'batch-config-reuse-ci-contract',
+  run: 'node --test scripts/ops/multitable-batch-config-reuse-ci-wiring.test.mjs',
+}
 // Explicit additive contracts steps: suites promoted from the non-required k3wise-offline-poc job.
 const closeoutContractsStep = {
   name: 'DingTalk closeout env and OAuth-stability contracts (required lane)',
@@ -42,6 +47,15 @@ const approvalRoutingWiringContractStep = {
   name: 'Approval routing real-DB suites CI-wiring contract (required lane)',
   run: 'node --test scripts/ops/approval-routing-prerequisite-ci-wiring.test.mjs',
 }
+// Explicit additive multitable-db step: two mock-pool API files run before the real-DB service starts.
+const multitableMockedApiStep = {
+  name: 'Run multitable mocked API integration (attachments + record/form)',
+  if: "matrix.node-version == '20.x'",
+  run: 'pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \\\n'
+    + '  tests/integration/multitable-attachments.api.test.ts \\\n'
+    + '  tests/integration/multitable-record-form.api.test.ts \\\n'
+    + '  --reporter=default\n',
+}
 const permissionStep = {
   name: 'Admin write-route inventory and permission preflight',
   run: 'pnpm --filter @metasheet/core-backend exec vitest run \\\n  tests/unit/admin-mounts-write-gate-guard.test.ts \\\n  tests/unit/admin-directory-routes.test.ts \\\n  tests/unit/admin-directory-5xx-values-free.test.ts\n',
@@ -51,7 +65,11 @@ const permissionStep = {
 // reviewed position, then stripped so the frozen original command is still compared byte-for-byte.
 const lockProtocolStepId = 'external-system-delete-bind-lock-protocol-real-db'
 const lockProtocolJsonReporter = ' --reporter=json --outputFile.json=../../artifacts/yida-realdb/lock-protocol-vitest.json'
-const lockProtocolZeroSkipLine = 'node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 14\n'
+const lockProtocolZeroSkipLine = 'node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 15\n'
+// Explicit additive suite in the same step (slice Y9, the YiDa issue-confirm write-back wiring): one whole file at its
+// reviewed position, right after the delivery-runner suite; asserted once, then stripped like the two additions above.
+const lockProtocolWritebackAddition = '  tests/integration/stock-preparation-yida-issue-confirm-writeback-realdb.test.ts \\\n'
+const lockProtocolWritebackPredecessor = '  tests/integration/stock-preparation-yida-delivery-runner-realdb.test.ts \\\n'
 // Explicit additive runtime-db step. Spliced out before the frozen step-hash comparison.
 const permissionLifecycleStep = {
   name: 'Run permission lifecycle real-DB gate',
@@ -73,6 +91,26 @@ const permissionLifecycleStep = {
     '  --reporter=verbose --reporter=json --outputFile.json=../../artifacts/grok-permission-lifecycle-ci/permission-lifecycle-vitest.json',
     'node scripts/ops/vitest-zero-skip.mjs artifacts/grok-permission-lifecycle-ci/permission-lifecycle-vitest.json 2',
     '',
+  ].join('\n'),
+}
+
+// Additive zero-skip database gate for private learning results.
+const assignmentResultExportStep = {
+  name: "Run learning assignment results export real-DB gate",
+  id: "elearning-assignment-results-export-realdb",
+  if: "matrix.node-version == '20.x'",
+  env: {"DATABASE_URL":"postgresql://postgres@localhost:5432/metasheet_test"},
+  run: [
+    ": \"${DATABASE_URL:?DATABASE_URL is required for the assignment results gate}\"",
+    "mkdir -p artifacts/elearning-assignment-results",
+    "pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \\",
+    "  tests/integration/elearning-assignment-results-source.db.test.ts \\",
+    "  tests/integration/elearning-assignment-results-snapshot.db.test.ts \\",
+    "  tests/integration/elearning-assignment-results-http.db.test.ts \\",
+    "  --reporter=dot --reporter=json \\",
+    "  --outputFile.json=\"$PWD/artifacts/elearning-assignment-results/vitest.json\"",
+    "node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 3",
+    "",
   ].join('\n'),
 }
 
@@ -125,6 +163,10 @@ const syntheticPreviewRealDbStep = {
     + '  --reporter=verbose\n',
 }
 
+const phase5CacheStep = {
+  name: 'Run Phase 5 cache and required sample contracts',
+  run: 'node --test scripts/ops/phase5-cache-hit-rate-contract.test.mjs scripts/ops/phase5-required-samples-contract.test.mjs\n',
+}
 const directoryClientLintStep = {
   name: 'Run DingTalk directory client lint',
   if: "matrix.node-version == '20.x'",
@@ -154,8 +196,27 @@ const grantDbFiles = [
   'tests/integration/strict-login-grant-scope.db.test.ts',
   'tests/integration/admin-login-grant-command.db.test.ts',
   'tests/integration/auth-b2-issuer-provenance.db.test.ts',
+  'tests/integration/ordinary-session-renewal.db.test.ts',
+  'tests/integration/dingtalk-corp-backfill-scope.db.test.ts',
   'tests/integration/strict-credential-chain.db.test.ts',
   'tests/integration/strict-dingtalk-entry.db.test.ts',
+  'tests/integration/realtime-authority-read.db.test.ts',
+  'tests/integration/realtime-revalidation.db.test.ts',
+  'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
+  'tests/integration/server-stop-open-connections.db.test.ts',
+  'tests/integration/security-events-schema.db.test.ts',
+  'tests/integration/security-events-directory.db.test.ts',
+  'tests/integration/yjs-control-migration.db.test.ts',
+  'tests/integration/yjs-heartbeat-migration.db.test.ts',
+  'tests/integration/yjs-document-store.db.test.ts',
+  'tests/integration/yjs-two-processes.db.test.ts',
+  'tests/integration/user-access-protocol.db.test.ts',
+  // MO-A1a directory sources (own scratch database, all migrations).
+  'tests/integration/org-directory-sources.db.test.ts',
+  // MO-S2b reference manifests vs the migrated schema (own scratch database, all migrations).
+  'tests/integration/org-reference-manifests.db.test.ts',
+  // MO-A2a organization registry (own scratch database, all migrations).
+  'tests/integration/org-registry.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {
@@ -163,7 +224,13 @@ function assertParallelWorkflow(doc) {
   assert.equal(digest(metadata), baseline.workflowMetadataSha256, 'Triggers, concurrency and workflow environment stay unchanged')
   assert.deepEqual(Object.keys(doc.jobs).sort(), [...REQUIRED_SUITES, 'test', ...Object.keys(baseline.otherJobs)].sort())
   for (const [id, hash] of Object.entries(baseline.otherJobs)) {
-    assert.equal(digest(doc.jobs[id]), hash, `${id} remains unchanged`)
+    // The LCOV repair updates only the optional coverage job. Keep the historical fixture intact.
+    if (id === 'coverage') {
+      assert.equal(digest(doc.jobs[id]), '3aca32e51ebbe6189ef6b0267d7e8036b77e8c907197743f3da79aa7dad828e6',
+        'coverage must run the V8 reporter and upload the nonempty LCOV artifact')
+    } else {
+      assert.equal(digest(doc.jobs[id]), hash, `${id} remains unchanged`)
+    }
   }
   for (const suite of REQUIRED_SUITES) {
     const job = requiredSuiteJob(doc, suite)
@@ -181,6 +248,9 @@ function assertParallelWorkflow(doc) {
     const actual = structuredClone(job.steps)
     if (suite === 'contracts') {
       assert.deepEqual(actual.splice(2, 1), [inventoryStep])
+      const batchReuseIndex = actual.findIndex(step => step.id === batchConfigReuseContractsStep.id)
+      assert.ok(batchReuseIndex >= 0, 'Keep the batch configuration reuse CI contract')
+      assert.deepEqual(actual.splice(batchReuseIndex, 1), [batchConfigReuseContractsStep])
       const inventoryIndex = actual.findIndex(step => step.id === 'dingtalk-production-readiness-inventory-contract')
       assert.ok(inventoryIndex >= 0, 'Keep the original DingTalk production-readiness inventory step')
       assert.deepEqual(actual.splice(inventoryIndex + 1, 1), [closeoutContractsStep],
@@ -194,14 +264,42 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(sourceLockIndex + 1, 1), [approvalRoutingWiringContractStep],
         'Keep the approval routing CI-wiring contract immediately after the directory CI-wiring contracts')
     }
+    if (suite === 'approval-db') {
+      const anchor = actual.findIndex(step => step.id === 'approval-real-db-integration')
+      assert.ok(anchor > 0, 'Keep the connection disable barriers before the approval real-DB suite')
+      assert.deepEqual(actual.splice(anchor - 1, 1), [{
+        name: 'Verify directory connection disable barriers (synthetic real DB)',
+        if: "matrix.node-version == '20.x'",
+        env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' },
+        run: ': "${DATABASE_URL:?DATABASE_URL required for connection disable barriers}"\npnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts\n',
+      }])
+    }
+    if (suite === 'multitable-db') {
+      const occurrences = Object.values(doc.jobs).flatMap(job => job.steps ?? [])
+        .filter(step => step.name === multitableMockedApiStep.name)
+      assert.equal(occurrences.length, 1, 'The multitable mocked API step must appear exactly once across all jobs')
+      const postgresIndex = actual.findIndex(step => step.name === 'Start Postgres')
+      assert.ok(postgresIndex > 0, 'Keep the multitable PostgreSQL setup step')
+      assert.deepEqual(actual[postgresIndex - 1], multitableMockedApiStep,
+        'Run the exact multitable mocked API step immediately before PostgreSQL setup')
+      actual.splice(postgresIndex - 1, 1)
+    }
     if (suite === 'permissions') assert.deepEqual(actual.splice(-1), [permissionStep])
     if (suite === 'runtime-db') {
+      const exportAnchor = actual.findIndex(step => step.id === 'elearning-v01-content-assessment-schema-gate')
+      assert.ok(exportAnchor >= 0, 'Keep the migrated learning content gate')
+      assert.deepEqual(actual.splice(exportAnchor + 1, 1), [assignmentResultExportStep],
+        'Keep the three assignment result suites and zero-skip check after the learning content gate')
       const laneIndex = actual.findIndex(step => step.id === 'external-system-delete-bind-lock-protocol-real-db')
       assert.ok(laneIndex >= 0, 'Keep the original external-system / YiDa real-DB lane')
       assert.deepEqual(actual.splice(laneIndex + 1, 1), [syntheticPreviewRealDbStep],
         'Keep the synthetic integration preview real-DB step immediately after the original lane')
     }
     if (suite === 'unit') {
+      const installLogIndex = actual.findIndex(step => step.name === 'Upload install log on failure')
+      assert.ok(installLogIndex >= 0, 'Keep the unit install log step')
+      assert.deepEqual(actual.splice(installLogIndex + 1, 1), [phase5CacheStep],
+        'Run both Phase 5 contracts immediately after the install log step')
       const lintIndex = actual.findIndex(step => step.name === 'Run linting')
       assert.ok(lintIndex >= 0, 'Keep the original lint step')
       assert.deepEqual(actual.splice(lintIndex + 1, 1), [directoryClientLintStep],
@@ -225,24 +323,49 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(-1), [resultUpload(suite)])
     }
     for (const step of actual) {
+      if (suite === 'unit' && step.name === 'Run elearning V0.1 unit canaries') {
+        const addition = '  tests/unit/elearning-gradebook-routes.test.ts \\\n'
+        const predecessor = '  tests/unit/elearning-manual-grading-migration-contract.test.ts \\\n'
+        assert.equal(step.run.split(addition).length - 1, 1, 'Gradebook routes must run exactly once')
+        assert.ok(step.run.includes(predecessor + addition), 'Keep gradebook routes in the required elearning unit step')
+        step.run = step.run.replace(addition, '')
+      }
+      if (suite === 'unit' && step.name === 'Run attendance work-date resolver W2 unit') {
+        const addition = '  tests/unit/attendance-overnight-preview.test.ts \\\n'
+        const predecessor = '  tests/unit/attendance-live-punch-work-date.test.ts \\\n'
+        assert.equal(step.run.split(addition).length - 1, 1, 'Overnight preview suite must run exactly once')
+        assert.ok(step.run.includes(predecessor + addition), 'Keep the overnight preview suite in the required work-date step')
+        step.run = step.run.replace(addition, '')
+      }
       if (suite === 'unit' && step.name === 'Run scripts/ops/__tests__ node:test suites') {
         // Batch-refresh step 5 PR-9 (register R-77 ⑧): the two scheduled-pull subtests for `review_pending` move the
         // EXACT ops subtest count 138 -> 140. Only that number changed; the frozen original command is otherwise
         // preserved byte-for-byte. 批次标识 BI-2 (register R-65): the two scheduled-pull install-skip subtests and the eight
-        // install-client subtests move it 140 -> 150.
-        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=150\n'
+        // install-client subtests move it 140 -> 150. The P3 counts suite moves it 150 -> 151. The on-prem network
+        // self-check suite (#6868; 7 per shell runner x bash/pwsh-7/PowerShell-5.1 + 5 file-level pins) moves it 151 -> 177;
+        // its review fixes (request-id attribution, anonymous check 5 WARN, health redirect, [::1] self-test; 12 per
+        // shell runner + the same 5 pins) move it 177 -> 192. The #7087 review fixes (strict check 5:
+        // HTTP 200 / replaced X-Request-ID / padded body / rejected token; 16 per shell runner + 6 pins
+        // with the sign-off doc pin) move it 192 -> 205. Whole-envelope check 5 (top-level-only code and
+        // invalid JSON fail; 17 per shell runner + 6 pins) moves it 205 -> 208. Exact server 404 bytes (broken
+        // UTF-8 and a different message fail; 18 per shell runner + 6 pins) moves it 208 -> 211.
+        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=211\n'
         assert.equal(step.run.split(reviewed).length - 1, 1, 'The scripts/ops subtest count must be the reviewed exact count, once')
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }
       if (suite === 'approval-db' && step.id === 'approval-real-db-integration') {
         // Explicit additive suite: preserve the frozen original command byte-for-byte.
         const addition = '  tests/integration/directory-controlled-handover.db.test.ts \\\n'
+        const intakeAddition = '  tests/integration/directory-single-member-intake.db.test.ts \\\n'
+        const comparisonAddition = '  tests/integration/directory-member-comparison.db.test.ts \\\n'
         const predecessor = '  tests/integration/directory-org-transfer-source-freeze.db.test.ts \\\n'
         assert.equal(step.run.split(addition).length - 1, 1, 'Handover DB suite must run exactly once')
         assert.ok(step.run.includes(predecessor + addition), 'Keep the new whole-file suite at its reviewed position')
         const repairAddition = '  tests/integration/dingtalk-login-repair.db.test.ts \\\n'
         assert.equal(step.run.split(repairAddition).length - 1, 1, 'Login repair DB suite must run exactly once')
-        assert.ok(step.run.includes(addition + repairAddition), 'Keep the login repair suite at its reviewed position')
+        assert.equal(step.run.split(intakeAddition).length - 1, 1, 'Single-member intake DB suite must run exactly once')
+        assert.equal(step.run.split(comparisonAddition).length - 1, 1, 'Member comparison DB suite must run exactly once')
+        assert.ok(step.run.includes(addition + intakeAddition + comparisonAddition + repairAddition), 'Keep the intake, comparison and repair suites at their reviewed positions')
         const privilegeAddition = '  tests/integration/security-action-privilege.db.test.ts \\\n'
         assert.equal(step.run.split(privilegeAddition).length - 1, 1, 'Privilege classification DB suite must run exactly once')
         assert.ok(step.run.includes(repairAddition + privilegeAddition), 'Keep the privilege classification suite at its reviewed position')
@@ -263,6 +386,13 @@ function assertParallelWorkflow(doc) {
         const providerSchemaAddition = '  tests/integration/directory-deprovision-effect-provider-schema.db.test.ts \\\n'
         assert.equal(step.run.split(providerSchemaAddition).length - 1, 1, 'Deprovision effect provider schema DB suite must run exactly once')
         assert.ok(step.run.includes(capabilitiesAddition + providerSchemaAddition), 'Keep the deprovision effect provider schema suite right after the directory integration capabilities suite')
+        const capabilityResolveAddition = '  tests/integration/directory-integration-capability-resolve.db.test.ts \\\n'
+        assert.equal(step.run.split(capabilityResolveAddition).length - 1, 1, 'Directory integration capability resolver DB suite must run exactly once')
+        assert.ok(step.run.includes(goldenParityAddition + capabilityResolveAddition + capabilitiesAddition), 'Keep the capability resolver suite between the directory sync characterization suite and the directory integration capabilities suite')
+        // Exactly once, at any position in this step: no neighbour is asserted, so a later addition
+        // next to it does not have to change this check.
+        const capabilitiesPatchAddition = '  tests/integration/directory-integration-capabilities-patch.db.test.ts \\\n'
+        assert.equal(step.run.split(capabilitiesPatchAddition).length - 1, 1, 'Directory integration capability PATCH DB suite must run exactly once')
         const providerEvidenceAddition = '  tests/integration/directory-deprovision-provider-evidence.db.test.ts \\\n'
         assert.equal(step.run.split(providerEvidenceAddition).length - 1, 1, 'Deprovision provider evidence DB suite must run exactly once')
         assert.ok(step.run.includes(providerSchemaAddition + providerEvidenceAddition), 'Keep the deprovision provider evidence suite right after the provider schema suite')
@@ -301,7 +431,23 @@ function assertParallelWorkflow(doc) {
         const attendanceTemplateRuntimeAddition = '  tests/integration/attendance-role-template-runtime.db.test.ts \\\n'
         assert.equal(step.run.split(attendanceTemplateRuntimeAddition).length - 1, 1, 'Attendance template runtime DB suite must run exactly once')
         assert.ok(step.run.includes(pullSourceGateAddition + attendanceTemplateRuntimeAddition), 'Keep the attendance template runtime DB suite right after the pull-source write gate suite')
+        // D21 authorization version protocol (slice Y5a): trigger coverage matrix, barrier and deadlock
+        // cases against real Postgres, whole file, right after the last strict-login suite (the end of main's chain at df83192d9: pull-source gate -> attendance template runtime -> writer suites -> grant suites, #6938/#6939).
+        const authzVersionAddition = '  tests/integration/authz-version-protocol.db.test.ts \\\n'
+        assert.equal(step.run.split(authzVersionAddition).length - 1, 1, 'Authorization version protocol DB suite must run exactly once')
+        assert.ok(step.run.includes('  tests/integration/strict-dingtalk-entry.db.test.ts \\\n' + authzVersionAddition), 'Keep the authorization version protocol suite right after the strict DingTalk entry DB suite')
+        const notificationSendAddition = '  tests/integration/notification-verification-test-send.db.test.ts \\\n'
+        assert.equal(step.run.split(notificationSendAddition).length - 1, 1, 'Notification verification and test-send DB suite must run exactly once')
+        assert.ok(step.run.includes(attendanceTemplateRuntimeAddition + notificationSendAddition), 'Keep the notification sender suite after the current additive chain tail')
+        const notificationVerificationProductionAddition = '  tests/integration/notification-verification-production.db.test.ts \\\n'
+        assert.equal(step.run.split(notificationVerificationProductionAddition).length - 1, 1, 'Notification production DB suite must run exactly once')
+        assert.ok(step.run.includes(notificationSendAddition + notificationVerificationProductionAddition), 'Keep the notification production suite after its registered predecessor')
+        const notificationCapabilityProductionAddition = '  tests/integration/notification-capability-production.db.test.ts \\\n'
+        assert.equal(step.run.split(notificationCapabilityProductionAddition).length - 1, 1, 'Notification production DB suite must run exactly once')
+        assert.ok(step.run.includes(notificationVerificationProductionAddition + notificationCapabilityProductionAddition), 'Keep the notification production suite after its registered predecessor')
         step.run = step.run.replace(addition, '')
+        step.run = step.run.replace(intakeAddition, '')
+        step.run = step.run.replace(comparisonAddition, '')
         step.run = step.run.replace(repairAddition, '')
         step.run = step.run.replace(privilegeAddition, '')
         step.run = step.run.replace(intentAddition, '')
@@ -310,6 +456,8 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(goldenParityAddition, '')
         step.run = step.run.replace(feishuSmokeAddition, '')
         step.run = step.run.replace(capabilitiesAddition, '')
+        step.run = step.run.replace(capabilityResolveAddition, '')
+        step.run = step.run.replace(capabilitiesPatchAddition, '')
         step.run = step.run.replace(providerSchemaAddition, '')
         step.run = step.run.replace(providerEvidenceAddition, '')
         step.run = step.run.replace(deferAddition, '')
@@ -322,7 +470,11 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(authzSerializationAddition, '')
         step.run = step.run.replace(authzCensusAddition, '')
         step.run = step.run.replace(pullSourceGateAddition, '')
+        step.run = step.run.replace(authzVersionAddition, '')
         step.run = step.run.replace(attendanceTemplateRuntimeAddition, '')
+        step.run = step.run.replace(notificationSendAddition, '')
+        step.run = step.run.replace(notificationVerificationProductionAddition, '')
+        step.run = step.run.replace(notificationCapabilityProductionAddition, '')
         const directPermissionAddition = '  tests/integration/direct-permission-writers.db.test.ts \\\n'
         assert.equal(step.run.split(directPermissionAddition).length - 1, 1, 'Direct permission writer DB suite must run exactly once')
         assert.ok(step.run.includes(directPermissionAddition), 'Keep the direct permission writer whole-file suite')
@@ -357,6 +509,30 @@ function assertParallelWorkflow(doc) {
         }
       }
       if (suite === 'multitable-db' && step.id === 'multitable-real-db-integration') {
+        const reviewedPredecessor = '  tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts \\\n'
+        const reviewedSuite = '  tests/integration/stock-preparation-row-handoffs.db.test.ts \\\n'
+        const flowSuite = '  tests/integration/stock-preparation-handoff-flow.db.test.ts \\\n'
+        const migrationSuite = '  tests/integration/stock-preparation-row-handoff-migration.db.test.ts \\\n'
+        const requestApprovalSuite = '  tests/integration/stock-preparation-request-record-approval.db.test.ts \\\n'
+        assert.equal(step.run.split(reviewedSuite).length - 1, 1, 'Run stock-preparation-row-handoffs.db.test.ts once')
+        assert.equal(step.run.split(flowSuite).length - 1, 1, 'Run the native handoff flow proof once')
+        assert.equal(step.run.split(migrationSuite).length - 1, 1, 'Run the handoff rollback case once')
+        assert.equal(step.run.split(requestApprovalSuite).length - 1, 1, 'Run the request record approval proof once')
+        assert.ok(step.run.includes(reviewedPredecessor + reviewedSuite + flowSuite + migrationSuite + requestApprovalSuite), 'Keep the stock preparation handoff proofs together in the migrated database lane')
+        const genericBatchSuites = [
+          'tests/integration/multitable-batch-push.db.test.ts',
+          'tests/integration/multitable-batch-migration.db.test.ts',
+          'tests/integration/multitable-batch-config-proposals.db.test.ts',
+          'tests/integration/multitable-batch-config-reuse.db.test.ts',
+          'tests/integration/multitable-batch-config-locks.db.test.ts',
+          'tests/integration/multitable-batch-workflow-links.db.test.ts',
+        ].map(file => '  ' + file + ' \\\n')
+        assert.ok(step.run.includes(requestApprovalSuite + genericBatchSuites.join('')), 'Run generic batch behavior and migration proofs in the migrated database lane')
+        for (const addition of genericBatchSuites) {
+          assert.equal(step.run.split(addition).length - 1, 1, 'Run each generic batch proof exactly once')
+          step.run = step.run.replace(addition, '')
+        }
+        step.run = step.run.replace(reviewedSuite, '').replace(flowSuite, '').replace(migrationSuite, '').replace(requestApprovalSuite, '')
         // R-69 1b-ii (job lease): explicit additive suite — preserve the frozen original command byte-for-byte.
         const predecessor = '  tests/integration/multitable-automation-outbound-intent-realdb.test.ts \\\n'
         const leaseAddition = '  tests/integration/multitable-automation-job-lease-realdb.test.ts \\\n'
@@ -374,6 +550,9 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(lockProtocolZeroSkipLine).length - 1, 1, 'The lock-protocol zero-skip check must run exactly once')
         assert.ok(step.run.endsWith(tail), 'Keep the JSON reporter right after --reporter=verbose and the zero-skip check as the last line')
         step.run = step.run.replace(lockProtocolJsonReporter, '').replace(lockProtocolZeroSkipLine, '')
+        assert.equal(step.run.split(lockProtocolWritebackAddition).length - 1, 1, 'The issue-confirm write-back real-DB suite must run exactly once')
+        assert.ok(step.run.includes(lockProtocolWritebackPredecessor + lockProtocolWritebackAddition), 'Keep the issue-confirm write-back suite right after the delivery-runner suite')
+        step.run = step.run.replace(lockProtocolWritebackAddition, '')
       }
       if (suite === 'multitable-db' && step.id === 'multitable-real-db-integration') {
         // Explicit additive suite: preserve the frozen original command byte-for-byte.
@@ -382,6 +561,61 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(deliveryAddition).length - 1, 1, 'Delivery-result DB suite must run exactly once')
         assert.ok(step.run.includes(deliveryPredecessor + deliveryAddition), 'Keep the delivery-result suite at its reviewed position')
         step.run = step.run.replace(deliveryAddition, '')
+      }
+      if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
+        // Explicit additive suite (attendance approval center access): asserted once at its reviewed position,
+        // then stripped so the frozen original command is still compared byte-for-byte.
+        const accessAddition = '  tests/integration/attendance-approval-center-access.db.test.ts \\\n'
+        const accessPredecessor = '  tests/integration/attendance-live-punch-order.db.test.ts \\\n'
+        assert.equal(step.run.split(accessAddition).length - 1, 1, 'Attendance approval center access DB suite must run exactly once')
+        assert.ok(step.run.includes(accessPredecessor + accessAddition), 'Keep the attendance approval center access suite right after the live punch order suite')
+        step.run = step.run.replace(accessAddition, '')
+      }
+      if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
+        const reviewedPredecessor = '  tests/integration/attendance-online-punch-replay.db.test.ts \\\n'
+        const reviewedSuite = '  tests/integration/attendance-approval-todo.db.test.ts \\\n'
+        assert.equal(step.run.split(reviewedSuite).length - 1, 1, 'Run attendance-approval-todo.db.test.ts once')
+        assert.ok(step.run.includes(reviewedPredecessor + reviewedSuite), 'Keep the suite next to its prerequisite in the real database lane')
+        step.run = step.run.replace(reviewedSuite, '')
+        // AOI-0 (attendance org isolation): explicit additive suite. The session-org shadow v2 real-DB suite runs
+        // whole-file right after the shadow v1 suite whose table v2 stops writing; the frozen original command is
+        // otherwise preserved byte-for-byte.
+        const sessionOrgShadowPredecessor = '  tests/integration/attendance-org-resolution-shadow.db.test.ts \\\n'
+        const sessionOrgShadowAddition = '  tests/integration/attendance-session-org-shadow.db.test.ts \\\n'
+        assert.equal(step.run.split(sessionOrgShadowAddition).length - 1, 1, 'Session-org shadow v2 DB suite must run exactly once')
+        assert.ok(step.run.includes(sessionOrgShadowPredecessor + sessionOrgShadowAddition), 'Keep the session-org shadow v2 suite right after the shadow v1 suite')
+        const selfServiceAddition = '  tests/integration/attendance-self-service-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(selfServiceAddition).length - 1, 1, 'Self-service session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(sessionOrgShadowAddition + selfServiceAddition), 'Keep the self-service suite right after shadow v2')
+        const reportAddition = '  tests/integration/attendance-report-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(reportAddition).length - 1, 1, 'Report session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(selfServiceAddition + reportAddition), 'Keep the report suite right after self-service')
+        const adminConfigAddition = '  tests/integration/attendance-admin-config-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(adminConfigAddition).length - 1, 1, 'Admin config session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(reportAddition + adminConfigAddition), 'Keep the admin config suite right after report')
+        const cancelRoundDecisionAddition = '  tests/integration/attendance-cancel-round-decision-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(cancelRoundDecisionAddition).length - 1, 1, 'Cancel-round decision session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(adminConfigAddition + cancelRoundDecisionAddition), 'Keep the cancel-round decision suite right after admin config')
+        // AOI-13 (attendance org isolation): explicit additive suite. The mirror read fence real-DB suite runs
+        // whole-file right after the cancel-round decision suite; the frozen original command is otherwise preserved
+        // byte-for-byte.
+        const mirrorFenceAddition = '  tests/integration/attendance-mirror-fence-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(mirrorFenceAddition).length - 1, 1, 'Mirror fence session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(cancelRoundDecisionAddition + mirrorFenceAddition), 'Keep the mirror fence suite right after cancel-round decision')
+        step.run = step.run.replace(mirrorFenceAddition, '')
+        step.run = step.run.replace(cancelRoundDecisionAddition, '')
+        step.run = step.run.replace(adminConfigAddition, '')
+        step.run = step.run.replace(reportAddition, '')
+        step.run = step.run.replace(selfServiceAddition, '')
+        step.run = step.run.replace(sessionOrgShadowAddition, '')
+        // Timezone display browser suite: explicit additive suite. It runs whole-file in the attendance timezone
+        // command right after the multi-timezone browser suite it was split from; the frozen original command is
+        // otherwise preserved byte-for-byte.
+        const timezoneDisplayPredecessor = '  tests/integration/attendance-multitimezone-browser.db.test.ts \\\n'
+        const timezoneDisplayAddition = '  tests/integration/attendance-timezone-display-browser.db.test.ts \\\n'
+        assert.equal(step.run.split(timezoneDisplayAddition).length - 1, 1, 'Timezone display browser DB suite must run exactly once')
+        assert.ok(step.run.includes(timezoneDisplayPredecessor + timezoneDisplayAddition), 'Keep the timezone display browser suite right after the multi-timezone browser suite')
+        step.run = step.run.replace(timezoneDisplayAddition, '')
       }
       if (suite !== 'unit' && step.name === 'Upload install log on failure') {
         assert.equal(step.with.name, `install-log-${nodeMatrix}-${suite}`)
@@ -413,6 +647,57 @@ test('all 129 original steps retain their commands, conditions and required-gate
     }
   }
   assertParallelWorkflow(parseYamlDocument(workflow))
+})
+
+test('multitable mocked API additive step rejects missing, duplicate, changed, incomplete and misplaced wiring', () => {
+  const doc = parseYamlDocument(workflow)
+  assert.doesNotThrow(() => assertParallelWorkflow(doc))
+  const stepIndex = candidate => candidate.jobs['multitable-db'].steps
+    .findIndex(step => step.name === multitableMockedApiStep.name)
+  const remove = candidate => {
+    const steps = candidate.jobs['multitable-db'].steps
+    return steps.splice(stepIndex(candidate), 1)[0]
+  }
+  const attachments = '  tests/integration/multitable-attachments.api.test.ts \\\n'
+  const recordForm = '  tests/integration/multitable-record-form.api.test.ts \\\n'
+  const mutations = [
+    ['missing step', candidate => { remove(candidate) }],
+    ['duplicate step', candidate => {
+      const steps = candidate.jobs['multitable-db'].steps
+      steps.splice(stepIndex(candidate) + 1, 0, structuredClone(steps[stepIndex(candidate)]))
+    }],
+    ['changed command', candidate => {
+      const step = candidate.jobs['multitable-db'].steps[stepIndex(candidate)]
+      step.run = step.run.replace('--reporter=default', '--reporter=dot')
+    }],
+    ['skipped command', candidate => { candidate.jobs['multitable-db'].steps[stepIndex(candidate)].run = 'echo skipped' }],
+    ['disabled matrix condition', candidate => { candidate.jobs['multitable-db'].steps[stepIndex(candidate)].if = false }],
+    ['omitted attachments file', candidate => {
+      const step = candidate.jobs['multitable-db'].steps[stepIndex(candidate)]
+      assert.ok(step.run.includes(attachments))
+      step.run = step.run.replace(attachments, '')
+    }],
+    ['omitted record/form file', candidate => {
+      const step = candidate.jobs['multitable-db'].steps[stepIndex(candidate)]
+      assert.ok(step.run.includes(recordForm))
+      step.run = step.run.replace(recordForm, '')
+    }],
+    ['wrong job', candidate => {
+      const step = remove(candidate)
+      candidate.jobs['runtime-db'].steps.unshift(step)
+    }],
+    ['wrong position', candidate => {
+      const step = remove(candidate)
+      const steps = candidate.jobs['multitable-db'].steps
+      const postgresIndex = steps.findIndex(entry => entry.name === 'Start Postgres')
+      steps.splice(postgresIndex + 1, 0, step)
+    }],
+  ]
+  for (const [name, mutate] of mutations) {
+    const candidate = structuredClone(doc)
+    mutate(candidate)
+    assert.throws(() => assertParallelWorkflow(candidate), undefined, name)
+  }
 })
 
 test('platform role assign regression has exact whole-file ownership and exclusion', () => {
@@ -472,6 +757,7 @@ for (const file of [
   'tests/integration/role-delegation-namespace-admission-transaction.db.test.ts',
   'tests/integration/admin-user-batch-birth-transaction.db.test.ts',
   'tests/integration/admin-user-single-birth-transaction.db.test.ts',
+  'tests/integration/directory-member-comparison.db.test.ts',
 ]) test(`${file} has exact whole-file ownership and exclusion`, () => {
   const doc = parseYamlDocument(workflow)
   const occurrences = Object.entries(doc.jobs).flatMap(([job, config]) => (config.steps ?? []).flatMap(step =>
@@ -581,6 +867,47 @@ test('attendance template wiring rejects omissions, duplicates, wrong lanes and 
   }
 })
 
+for (const [file, predecessor] of [
+  ['tests/integration/attendance-session-org-shadow.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-self-service-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-report-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-admin-config-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-cancel-round-decision-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-mirror-fence-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-timezone-display-browser.db.test.ts', 'tests/integration/attendance-multitimezone-browser.db.test.ts'],
+]) {
+  test(`${file} wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions`, () => {
+    const exclusion = readFileSync(new URL('../../packages/core-backend/vitest.config.ts', import.meta.url), 'utf8')
+    assert.ok(isQuotedInTestExclude(exclusion, file), file)
+    const line = `  ${file} \\\n`
+    const anchor = `  ${predecessor} \\\n`
+    const doc = parseYamlDocument(workflow)
+    const attendanceStep = candidate => candidate.jobs['attendance-db'].steps.find(entry => entry.id === 'attendance-real-db-integration')
+    const otherLane = candidate => candidate.jobs['runtime-db'].steps.find(entry => entry.run)
+    assert.equal(attendanceStep(doc).run.split(line).length - 1, 1)
+    assert.equal(attendanceStep(doc).run.split(anchor).length - 1, 1)
+    assert.doesNotThrow(() => assertParallelWorkflow(doc))
+    const mutations = [
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, '') },
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, line + line) },
+      candidate => {
+        // Move the entry ahead of its required predecessor.
+        const step = attendanceStep(candidate)
+        step.run = step.run.replace(line, '').replace(anchor, line + anchor)
+        assert.equal(step.run.split(line).length - 1, 1)
+      },
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, ''); otherLane(candidate).run += line },
+      candidate => { otherLane(candidate).run += line },
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, line + '  tests/integration/unknown-new-suite.db.test.ts \\\n') },
+    ]
+    for (const mutate of mutations) {
+      const candidate = structuredClone(doc)
+      mutate(candidate)
+      assert.throws(() => assertParallelWorkflow(candidate))
+    }
+  })
+}
+
 test('the grant database suites are excluded from the default job and run whole-file in the required database job', () => {
   const doc = parseYamlDocument(workflow)
   const exclusion = readFileSync(new URL('../../packages/core-backend/vitest.config.ts', import.meta.url), 'utf8')
@@ -630,6 +957,7 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { browserGate(doc).run = browserGate(doc).run.replace(`${permissionBrowserMigration}\n`, '') },
     doc => { browserGate(doc).run = browserGate(doc).run.replace(`${permissionBrowserCaseCount}\n`, '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/directory-controlled-handover.db.test.ts \\\n', '') },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/directory-single-member-intake.db.test.ts \\\n', '') },
     doc => { const step = doc.jobs['runtime-db'].steps.find(step => step.id === lockProtocolStepId); assert.ok(step.run.includes(lockProtocolZeroSkipLine)); step.run = step.run.replace(lockProtocolZeroSkipLine, '') },
     doc => { const step = doc.jobs['runtime-db'].steps.find(step => step.id === lockProtocolStepId); assert.ok(step.run.endsWith(lockProtocolZeroSkipLine)); step.run = `${step.run.slice(0, -1)} || true\n` },
     doc => { const step = doc.jobs['runtime-db'].steps.find(step => step.id === lockProtocolStepId); assert.ok(step.run.includes(lockProtocolJsonReporter)); step.run = step.run.replace(lockProtocolJsonReporter, '') },
@@ -639,6 +967,8 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration'); const line = '  tests/integration/notification-delivery-result.db.test.ts \\\n', anchor = '  tests/integration/multitable-fwb-write-action-realdb.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/directory-sync-membership-local-account-gate.db.test.ts \\\n', '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-sync-membership-local-account-gate.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/authz-version-protocol.db.test.ts \\\n', '') },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/authz-version-protocol.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/directory-deprovision-effect-provider-schema.db.test.ts \\\n', '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-deprovision-effect-provider-schema.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/directory-deprovision-provider-evidence.db.test.ts \\\n', '') },
@@ -655,12 +985,24 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/security-action-proof.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/directory-integration-capabilities.db.test.ts \\\n', '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-integration-capabilities.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-integration-capability-resolve.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, '') },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-integration-capability-resolve.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(line) && step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-integration-capability-resolve.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-integration-capabilities-patch.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, '') },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-integration-capabilities-patch.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, ''); const other = doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration'); const anchor = '  tests/integration/notification-delivery-result.db.test.ts \\\n'; assert.ok(other.run.includes(anchor)); other.run = other.run.replace(anchor, anchor + line) },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-integration-capabilities-patch.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/attendance-notification-defer.db.test.ts \\\n', '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/attendance-notification-defer.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/feishu-mock-harness-smoke.db.test.ts \\\n', '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/feishu-mock-harness-smoke.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/directory-integration-lifecycle-history-readable.db.test.ts \\\n', '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-integration-lifecycle-history-readable.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/notification-verification-test-send.db.test.ts \\\n', '') },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/notification-verification-test-send.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/notification-verification-production.db.test.ts \\\n', '') },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/notification-verification-production.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/notification-capability-production.db.test.ts \\\n', '') },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/notification-capability-production.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/notification-endpoints-preferences.db.test.ts \\\n', '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/notification-endpoints-preferences.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/notification-endpoints-preferences.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
@@ -680,6 +1022,9 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(line) && step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
+    doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).if = false },
+    doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).run = 'node --test scripts/ops/phase5-cache-hit-rate-contract.test.mjs\n' },
+    doc => { doc.jobs.unit.steps.push(structuredClone(phase5CacheStep)) },
     doc => { const steps = doc.jobs.unit.steps; steps.splice(steps.findIndex(step => step.name === directoryClientLintStep.name), 1) },
     doc => { doc.jobs.unit.steps.find(step => step.name === directoryClientLintStep.name).run += ' || true' },
     doc => { doc.jobs.unit.steps.find(step => step.name === directoryClientLintStep.name).if = false },
@@ -693,6 +1038,10 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs.unit.steps.find(s => s.name === directoryClientLintStep.name); assert.ok(step.run.includes(' src/auth/external/wecom-identity-adapter.ts')); step.run = step.run.replace(' src/auth/external/wecom-identity-adapter.ts', '') },
     doc => { doc.jobs.unit.steps.pop() },
     doc => { doc.jobs.unit.steps.find(step => step.name === 'Run core-backend tests').run += ' -t selected' },
+    doc => {
+      const step = doc.jobs.unit.steps.find(step => step.name === 'Run elearning V0.1 unit canaries')
+      step.run = step.run.replace('  tests/unit/elearning-gradebook-routes.test.ts \\\n', '')
+    },
     doc => { doc.jobs['attendance-db'].steps.find(step => step.id === 'attendance-real-db-integration').if = false },
     doc => { doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration').run = 'echo skipped' },
     doc => { doc.jobs.contracts.steps.reverse() },
@@ -730,6 +1079,21 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     const candidate = structuredClone(parseYamlDocument(workflow))
     mutate(candidate)
     assert.throws(() => assertParallelWorkflow(candidate))
+  }
+})
+
+test('the capability PATCH DB suite is accepted at any position of the approval real-DB step', () => {
+  const line = '  tests/integration/directory-integration-capabilities-patch.db.test.ts \\\n'
+  for (const anchor of [
+    '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n',
+    '  tests/integration/approval-comments.db.test.ts \\\n',
+  ]) {
+    const candidate = structuredClone(parseYamlDocument(workflow))
+    const step = candidate.jobs['approval-db'].steps.find(entry => entry.id === 'approval-real-db-integration')
+    assert.ok(step.run.includes(line) && step.run.includes(anchor))
+    step.run = step.run.replace(line, '').replace(anchor, anchor + line)
+    assert.equal(step.run.split(line).length - 1, 1)
+    assert.doesNotThrow(() => assertParallelWorkflow(candidate))
   }
 })
 

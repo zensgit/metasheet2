@@ -1,0 +1,226 @@
+[
+  {
+    "id": "recheck-001",
+    "language": "en",
+    "question": "any update on the stuff that's still waiting?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "recheck-002",
+    "language": "en",
+    "question": "list the purchase rows with done still unchecked",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "recheck-003",
+    "language": "en",
+    "question": "just the number of buy lines left to close",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-004",
+    "language": "en",
+    "question": "how long have the unanswered purchase lines been sitting there?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "recheck-005",
+    "language": "en",
+    "question": "how many buys left to finish?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-006",
+    "language": "en",
+    "question": "Which of the parts we source from outside are missing the check in the purchasing complete column?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "recheck-007",
+    "language": "en",
+    "question": "which outside buys haven't been closed out?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "recheck-008",
+    "language": "en",
+    "question": "clear the replies for the buy lines that are still open",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "recheck-009",
+    "language": "en",
+    "question": "anything left to buy? show me those lines",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "recheck-010",
+    "language": "en",
+    "question": "Could you give me the total number of items on the buy list that still need a reply from purchasing?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-011",
+    "language": "en",
+    "question": "got a list of purchase items with no answer yet from the buyers?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "recheck-012",
+    "language": "en",
+    "question": "how many of the outside buys are we waiting on procurement to answer?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-013",
+    "language": "en",
+    "question": "For this job, can you tell me the number of material lines where the purchasing work still isn't done?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-014",
+    "language": "en",
+    "question": "show the purchases with no buyer reply but only for sheet metal",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "recheck-015",
+    "language": "en",
+    "question": "Trying to see where purchasing still owes us an answer on this job. Which items are they?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "recheck-016",
+    "language": "en",
+    "question": "how many units do we still need to buy?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "recheck-017",
+    "language": "en",
+    "question": "count rows where purchasing complete isn't ticked",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-018",
+    "language": "en",
+    "question": "which buys hadn't been finished when we sent out the last report?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "recheck-019",
+    "language": "en",
+    "question": "how many of our outside purchase items are still open?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-020",
+    "language": "en",
+    "question": "can i see the items on our buy list that are still marked incomplete?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "recheck-021",
+    "language": "en",
+    "question": "how many rows has the purchasing team left without a reply so far?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-022",
+    "language": "en",
+    "question": "which of the parts we're buying still need a response from procurement?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "recheck-023",
+    "language": "en",
+    "question": "show me where the buyer's reply is missing",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "recheck-024",
+    "language": "en",
+    "question": "buying hasn't replied on which rows?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "recheck-025",
+    "language": "en",
+    "question": "show me what purchasing still has to finish for this job",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "recheck-026",
+    "language": "en",
+    "question": "how many lines are missing the buyer's reply on this sheet?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-027",
+    "language": "en",
+    "question": "how many items on this list haven't been checked off by purchasing?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-028",
+    "language": "en",
+    "question": "count the buy items nobody from purchasing has answered yet",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-029",
+    "language": "en",
+    "question": "show the purchases that already came in but are still open in the sheet",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "recheck-030",
+    "language": "en",
+    "question": "number of buy rows still blank under purchasing reply",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "recheck-031",
+    "language": "en",
+    "question": "count the lines that purchasing has both replied to and finished",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "recheck-032",
+    "language": "en",
+    "question": "can you find the outside purchase lines with the reply box left blank?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  }
+]

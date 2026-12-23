@@ -15,8 +15,9 @@ SKIP_PERF_HIGHSCALE="${SKIP_PERF_HIGHSCALE:-false}"
 SKIP_LOCALE_ZH="${SKIP_LOCALE_ZH:-false}"
 SKIP_DASHBOARD="${SKIP_DASHBOARD:-false}"
 
-REQUIRED_CHECKS_CSV="${REQUIRED_CHECKS_CSV:-contracts (strict),contracts (dashboard),pr-validate,test (20.x),contracts (openapi)}"
-REQUIRE_STRICT="${REQUIRE_STRICT:-true}"
+# An empty override uses the same reviewed list as the scheduled branch checks.
+REQUIRED_CHECKS_CSV="${REQUIRED_CHECKS_CSV:-}"
+REQUIRE_STRICT="${REQUIRE_STRICT:-false}"
 REQUIRE_ENFORCE_ADMINS="${REQUIRE_ENFORCE_ADMINS:-true}"
 REQUIRE_PR_REVIEWS="${REQUIRE_PR_REVIEWS:-false}"
 MIN_APPROVING_REVIEW_COUNT="${MIN_APPROVING_REVIEW_COUNT:-1}"
@@ -48,7 +49,8 @@ RUN_POLL_INTERVAL_SECONDS="${RUN_POLL_INTERVAL_SECONDS:-3}"
 
 LOCALE_ZH_WEB_URL="${LOCALE_ZH_WEB_URL:-http://23.254.236.11:8081}"
 LOCALE_ZH_API_BASE="${LOCALE_ZH_API_BASE:-${API_BASE}}"
-LOCALE_ZH_ORG_ID="${LOCALE_ZH_ORG_ID:-default}"
+# Let the locale workflow bind its configured synthetic organization unless explicitly overridden.
+LOCALE_ZH_ORG_ID="${LOCALE_ZH_ORG_ID:-}"
 LOCALE_ZH_VERIFY_HOLIDAY="${LOCALE_ZH_VERIFY_HOLIDAY:-true}"
 
 PERF_BASELINE_API_BASE="${PERF_BASELINE_API_BASE:-${API_BASE}}"
@@ -829,7 +831,7 @@ run_gate \
   "locale-zh-smoke" \
   "attendance-locale-zh-smoke-prod.yml" \
   "$SKIP_LOCALE_ZH" \
-  -f "drill=false" \
+  -f "drill_fail=false" \
   -f "web_url=${LOCALE_ZH_WEB_URL}" \
   -f "api_base=${LOCALE_ZH_API_BASE}" \
   -f "org_id=${LOCALE_ZH_ORG_ID}" \

@@ -21,6 +21,7 @@ vi.mock('../../src/integration/db/connection-pool', () => ({
 }))
 
 vi.mock('../../src/multitable/permission-service', () => ({
+  filterReadableSheetRowsForAccess: vi.fn(async () => []),
   resolveSheetReadableCapabilities: (...args: unknown[]) => mocks.resolveSheetReadableCapabilities(...args),
   loadRowLevelReadDenyEnabled: (...args: unknown[]) => mocks.loadRowLevelReadDenyEnabled(...args),
   loadDeniedRecordIds: (...args: unknown[]) => mocks.loadDeniedRecordIds(...args),
@@ -57,11 +58,17 @@ function buildCommentService() {
   return {
     getComments: vi.fn(async () => ({ items: [{ id: 'visible-comment' }], total: 1 })),
     listMentionCandidates: vi.fn(async () => ({ items: [], total: 0 })),
-    getInbox: vi.fn(),
+    listInboxCandidateSheetIds: vi.fn(async () => []),
+    getInbox: vi.fn(async () => ({ items: [], total: 0 })),
     getUnreadSummary: vi.fn(),
     getMentionSummary: vi.fn(async () => ({ items: [], unresolvedMentionCount: 0, unreadMentionCount: 0, mentionedRecordCount: 0, unreadRecordCount: 0 })),
     getCommentPresenceSummary: vi.fn(async () => ({ items: [], total: 0 })),
-    createComment: vi.fn(),
+    getCommentAddress: vi.fn(async () => ({ spreadsheetId: 'sheet-1', rowId: 'row-visible' })),
+    createComment: vi.fn(async (data: { authorId: string; includeAuthorNames?: boolean }) => ({
+      id: 'comment-own',
+      authorId: data.authorId,
+      ...(data.includeAuthorNames ? { authorName: 'Active author' } : {}),
+    })),
     updateComment: vi.fn(),
     deleteComment: vi.fn(),
     markCommentRead: vi.fn(),
@@ -275,6 +282,7 @@ describe('comments list — edit-time mention labels (#5808)', () => {
     expect(commentService.getComments).toHaveBeenCalledTimes(1)
     expect((commentService.getComments.mock.calls[0] as unknown[])[1]).toMatchObject({
       mentionLabelsAuthorId: 'actor-row-denied',
+      includeAuthorNames: true,
       viewerId: 'actor-row-denied',
       excludeRowIds: ['row-denied'],
     })
@@ -288,7 +296,9 @@ describe('comments list — edit-time mention labels (#5808)', () => {
     await request(pinned.url()).get('/api/comments').query({ spreadsheetId: 'sheet-1' }).expect(200)
 
     expect(commentService.getComments).toHaveBeenCalledTimes(1)
-    expect((commentService.getComments.mock.calls[0] as unknown[])[1]).not.toHaveProperty('mentionLabelsAuthorId')
+    const options = (commentService.getComments.mock.calls[0] as unknown[])[1]
+    expect(options).not.toHaveProperty('mentionLabelsAuthorId')
+    expect(options).toHaveProperty('includeAuthorNames', false)
   })
 
   it('never asks for labels when the id would only come from the x-user-id header', async () => {
@@ -308,8 +318,32 @@ describe('comments list — edit-time mention labels (#5808)', () => {
 
     const options = (commentService.getComments.mock.calls[0] as unknown[])[1]
     // the header still feeds reactedByMe (pre-existing), but never decides whose comments get labels
-    expect(options).toMatchObject({ viewerId: 'actor-row-denied' })
+    expect(options).toMatchObject({ viewerId: 'actor-row-denied', includeAuthorNames: false })
     expect(options).not.toHaveProperty('mentionLabelsAuthorId')
+  })
+
+  it.each([
+    { apiTokenId: undefined, includeAuthorNames: true },
+    { apiTokenId: 'tok-fake-1', includeAuthorNames: false },
+  ])('sets author display on writes and inbox from the request context only ($includeAuthorNames)', async ({ apiTokenId, includeAuthorNames }) => {
+    const commentService = buildCommentService()
+    pinned.setApp(buildApp(commentService, { apiTokenId }))
+    const body = { content: 'Example', includeAuthorNames: !includeAuthorNames }
+    await request(pinned.url()).get('/api/comments/inbox').query({ includeAuthorNames: !includeAuthorNames }).expect(200)
+    expect(commentService.getInbox).toHaveBeenCalledWith(
+      'actor-row-denied', expect.objectContaining({ includeAuthorNames }), expect.anything(),
+    )
+    const created = await request(pinned.url()).post('/api/comments')
+      .send({ ...body, spreadsheetId: 'sheet-1', rowId: 'row-visible' }).expect(201)
+    expect(created.body.data.comment).toEqual({
+      id: 'comment-own', authorId: 'actor-row-denied',
+      ...(includeAuthorNames ? { authorName: 'Active author' } : {}),
+    })
+    expect(commentService.createComment).toHaveBeenCalledWith(expect.objectContaining({ includeAuthorNames }))
+    await request(pinned.url()).patch('/api/comments/comment-own').send(body).expect(200)
+    expect(commentService.updateComment).toHaveBeenCalledWith(
+      'comment-own', 'actor-row-denied', { content: 'Example', includeAuthorNames },
+    )
   })
 
   it('a caller who cannot read the sheet or the row gets no comments and no labels', async () => {

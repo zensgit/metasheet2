@@ -31,6 +31,7 @@
  * the candidate-enumeration tests above), and a failed move surfaces a non-blocking inline error
  * leaving the row exactly where it was.
  */
+import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, provide, ref, type App as VueApp } from 'vue'
 import { ApprovalApiError } from '../src/approvals/api'
@@ -936,9 +937,8 @@ describe('TemplateGroupSections — acceptance J page-level entry (design lock v
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
     select.value = 'org-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await settle(8)
+    await vi.waitFor(() => expect(listAttempts).toBe(2))
 
-    expect(listAttempts).toBe(2)
     expect(container!.querySelector('[data-testid="session-org-switcher"]')).toBeNull()
     expect(container!.textContent).toContain('法务组')
   })

@@ -50,6 +50,34 @@ const expectedViewTypes = [
   'hierarchy',
 ]
 
+test('template workflow reuse remains opt-in and pending until an explicit version-fenced configuration save', () => {
+  const schemas = openapi.components.schemas
+  const save = openapi.paths['/api/multitable/templates'].post
+  assert.equal(save.requestBody.content['application/json'].schema.$ref, '#/components/schemas/MultitableTemplateSaveRequest')
+  assert.equal(schemas.MultitableTemplateSaveRequest.properties.includeBatchWorkflow.default, false)
+  assert.equal(schemas.MultitableTemplateSaveRequest.properties.visibility.default, 'private')
+  assert.deepEqual(schemas.MultitableTemplateSaveRequest.required, ['baseId'])
+
+  const proposal = schemas.MultitableTemplateBatchWorkflow
+  assert.equal(proposal.additionalProperties, false)
+  assert.deepEqual(Object.keys(proposal.properties).sort(), ['definitionId', 'fields', 'handlerResults', 'version', 'workflow'])
+  assert.deepEqual(proposal.properties.version.enum, [1])
+  assert.equal(proposal.properties.fields.maxItems, 20)
+  assert.equal(proposal.properties.workflow.properties.groupFieldIds.maxItems, 3)
+  assert.equal(proposal.properties.handlerResults.properties.byNode.maxProperties, 50)
+  assert.equal(schemas.MultitableTemplateSheet.properties.batchWorkflow.$ref, '#/components/schemas/MultitableTemplateBatchWorkflow')
+  assert.ok(!schemas.MultitableTemplateSheet.required.includes('batchWorkflow'))
+
+  const installed = schemas.MultitableTemplateInstallResult.properties.sheets.items.allOf
+  assert.equal(installed[0].$ref, '#/components/schemas/MultitableSheet')
+  assert.deepEqual(installed[1].properties.batchWorkflowPending.enum, [true])
+  assert.equal(schemas.MultitableSheet.properties.batchWorkflowPending, undefined)
+  assert.equal(schemas.MultitableBatchResultConfig.properties.proposal.allOf[0].$ref, '#/components/schemas/MultitableTemplateBatchWorkflow')
+  assert.ok(!schemas.MultitableBatchResultConfig.required.includes('proposal'))
+  assert.equal(schemas.MultitableBatchResultConfigRequest.properties.definitionId.format, 'uuid')
+  assert.ok(!schemas.MultitableBatchResultConfigRequest.required.includes('definitionId'))
+})
+
 test('multitable openapi stays aligned with runtime contracts', () => {
   const paths = openapi.paths ?? {}
   const schemas = openapi.components?.schemas ?? {}

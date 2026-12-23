@@ -42,7 +42,7 @@ import * as syncProtocol from 'y-protocols/sync'
 import * as Y from 'yjs'
 
 import { createFieldSchemaRefusalHandler, createYjsInvalidator, type YjsInvalidate } from '../../src/collab/yjs-invalidation'
-import { YjsPersistenceAdapter } from '../../src/collab/yjs-persistence-adapter'
+import { PostgresYjsDocumentStore } from '../../src/collab/yjs-document-store'
 import { YjsRecordBridge } from '../../src/collab/yjs-record-bridge'
 import { YjsSyncService } from '../../src/collab/yjs-sync-service'
 import { YjsWebSocketAdapter } from '../../src/collab/yjs-websocket-adapter'
@@ -364,10 +364,9 @@ export function defineFieldRetypeConvertRealDbCases(): void {
   async function startCollab(): Promise<CollabStack> {
     const http: HttpServer = createServer()
     const io = new SocketServer(http)
-    const syncService = new YjsSyncService(new YjsPersistenceAdapter(db as never), async (recordId) => {
-      const row = (await q('SELECT data FROM meta_records WHERE id = $1', [recordId])).rows[0] as { data: unknown } | undefined
-      return row && row.data && typeof row.data === 'object' && !Array.isArray(row.data) ? (row.data as Record<string, unknown>) : null
-    })
+    // The real document store: the control row, the stored state and the committed record are all read
+    // and written on the real database.
+    const syncService = new YjsSyncService(new PostgresYjsDocumentStore(db as never))
     const adapter = new YjsWebSocketAdapter(syncService)
     adapter.setTokenVerifier(async (token) => (token === COLLAB_TOKEN ? ACTOR : null))
     adapter.setAuthChecker(async () => ({ canRead: true, canWrite: true, canReadAllFields: true }))
@@ -440,7 +439,7 @@ export function defineFieldRetypeConvertRealDbCases(): void {
       syncProtocol.writeSyncStep1(encoder, doc)
       socket.emit('yjs:message', { recordId, data: Array.from(encoding.toUint8Array(encoder)) })
     }
-    socket.on('connect', () => { socket.emit('yjs:subscribe', { recordId }) })
+    socket.on('connect', () => { socket.emit('yjs:subscribe', { recordId, protocol: 1, generation: null }) })
     socket.on('yjs:message', ({ recordId: rid, data }: { recordId: string; data: number[] }) => {
       if (rid !== recordId) return
       const decoder = decoding.createDecoder(new Uint8Array(data))
@@ -484,10 +483,19 @@ export function defineFieldRetypeConvertRealDbCases(): void {
     }
   }
 
+  /**
+   * The stored updates an open of this record would load: those under the generation its control row
+   * names. The first state of a generation is a snapshot row and is not counted, so a freshly opened
+   * document reads 0, and so does a record whose generation was retired.
+   */
   const yjsRows = async (recordId: string): Promise<number> => {
-    const updates = (await q('SELECT count(*)::int AS n FROM meta_record_yjs_updates WHERE record_id = $1', [recordId])).rows[0] as { n: number }
-    const states = (await q('SELECT count(*)::int AS n FROM meta_record_yjs_states WHERE record_id = $1', [recordId])).rows[0] as { n: number }
-    return updates.n + states.n
+    const updates = (await q(
+      `SELECT count(*)::int AS n FROM meta_record_yjs_updates u
+         JOIN meta_record_yjs_control c ON c.record_id = u.record_id AND c.epoch = u.epoch
+        WHERE u.record_id = $1`,
+      [recordId],
+    )).rows[0] as { n: number }
+    return updates.n
   }
 
   const SAVED_ENV: Record<string, string | undefined> = {}
@@ -535,6 +543,7 @@ export function defineFieldRetypeConvertRealDbCases(): void {
         await q(`DELETE FROM ${AI_BULK_PREVIEW_CACHE_TABLE} WHERE sheet_id = $1`, [sheetId]).catch(() => {})
         await q('DELETE FROM meta_record_yjs_updates WHERE record_id IN (SELECT id FROM meta_records WHERE sheet_id = $1)', [sheetId]).catch(() => {})
         await q('DELETE FROM meta_record_yjs_states WHERE record_id IN (SELECT id FROM meta_records WHERE sheet_id = $1)', [sheetId]).catch(() => {})
+        await q('DELETE FROM meta_record_yjs_control WHERE record_id IN (SELECT id FROM meta_records WHERE sheet_id = $1)', [sheetId]).catch(() => {})
         await q('DELETE FROM meta_field_retype_conversions WHERE sheet_id = $1', [sheetId]).catch(() => {})
         await q('DELETE FROM meta_field_value_tombstones WHERE sheet_id = $1', [sheetId]).catch(() => {})
         await q('DELETE FROM meta_config_revisions WHERE sheet_id = $1', [sheetId]).catch(() => {})
@@ -1479,7 +1488,7 @@ export function defineFieldRetypeConvertRealDbCases(): void {
             const holderPid = Number((await persistenceHolder.query('SELECT pg_backend_pid() AS pid')).rows[0]!.pid)
             const persistencePid = await backendParkedBehind(holderPid, 'row', 'Yjs persistence')
             const blocked = await q('SELECT query FROM pg_stat_activity WHERE pid = $1', [persistencePid])
-            expect((blocked.rows[0] as { query: string }).query).toMatch(/insert into "meta_record_yjs_updates"/i)
+            expect((blocked.rows[0] as { query: string }).query).toMatch(/insert\s+into\s+"?meta_record_yjs_updates"?/i)
             expect(rows).toBe(0)
             // Release only AFTER the first read: a one-shot read deterministically misses this INSERT.
             await persistenceHolder.query('ROLLBACK')
@@ -1516,8 +1525,8 @@ export function defineFieldRetypeConvertRealDbCases(): void {
         expect(persistedWhileParked).toBeGreaterThanOrEqual(1)
         // told once each, with the message the web client already handles — nothing new on the wire
         await new Promise((resolve) => setTimeout(resolve, 200))
-        expect(first.invalidated).toEqual([{ recordId: R, reason: 'rest-write' }])
-        expect(second.invalidated).toEqual([{ recordId: R, reason: 'rest-write' }])
+        expect(first.invalidated).toEqual([{ recordId: R, reason: 'reopen' }])
+        expect(second.invalidated).toEqual([{ recordId: R, reason: 'reopen' }])
         expect([first.errors, second.errors]).toEqual([[], []])
         // the refusal is counted; nothing of the edit reached the record; no revision
         expect(stack.bridge.getMetrics()).toMatchObject({ flushSuccessCount: 0, flushFailureCount: 1 })
@@ -1527,9 +1536,12 @@ export function defineFieldRetypeConvertRealDbCases(): void {
           { id: HELD_ROW, version: 1, data: { [F]: 'VAL-HELD' } },
         ])
         expect(await revisionsBySource(column.sheetId)).toEqual([])
-        // the document is gone on the server, and so is its persisted state
+        // the document is gone on the server, and nothing stored for it can be loaded any more: its
+        // generation is retired, nobody holds it, nothing is written under the new one
         expect(stack.syncService.getDoc(R)).toBeUndefined()
         expect(await yjsRows(R)).toBe(0)
+        expect((await q('SELECT written_seq::int AS written, confirmed_seq::int AS confirmed, owner_instance AS owner FROM meta_record_yjs_control WHERE record_id = $1', [R])).rows)
+          .toEqual([{ written: 0, confirmed: 0, owner: null }])
         // reopening gives a document seeded from the committed row
         const reopened = await openEditor(stack, R, F)
         editors.push(reopened)
@@ -1562,8 +1574,8 @@ export function defineFieldRetypeConvertRealDbCases(): void {
 
         const id = await convert(column, 'select')
         await until('both editors to be told of the conversion', () => kept.invalidated.length > 0 && filled.invalidated.length > 0)
-        expect(kept.invalidated).toEqual([{ recordId: KEPT, reason: 'rest-write' }])
-        expect(filled.invalidated).toEqual([{ recordId: FILLED, reason: 'rest-write' }])
+        expect(kept.invalidated).toEqual([{ recordId: KEPT, reason: 'reopen' }])
+        expect(filled.invalidated).toEqual([{ recordId: FILLED, reason: 'reopen' }])
         expect([stack.syncService.getDoc(KEPT), stack.syncService.getDoc(FILLED)]).toEqual([undefined, undefined])
         expect((await recordRows(column.sheetId)).map((row) => [row.id, row.version])).toEqual([[KEPT, 1], [FILLED, 2]])
 
@@ -1575,8 +1587,8 @@ export function defineFieldRetypeConvertRealDbCases(): void {
 
         expect((await undo(F, { convertRevisionId: id, confirm: UNDO_CONFIRM })).status).toBe(200)
         await until('both editors to be told of the undo', () => keptAgain.invalidated.length > 0 && filledAgain.invalidated.length > 0)
-        expect(keptAgain.invalidated).toEqual([{ recordId: KEPT, reason: 'rest-write' }])
-        expect(filledAgain.invalidated).toEqual([{ recordId: FILLED, reason: 'rest-write' }])
+        expect(keptAgain.invalidated).toEqual([{ recordId: KEPT, reason: 'reopen' }])
+        expect(filledAgain.invalidated).toEqual([{ recordId: FILLED, reason: 'reopen' }])
         // no edit was in flight: nothing was refused, nothing was flushed
         expect(stack.bridge.getMetrics()).toMatchObject({ flushSuccessCount: 0, flushFailureCount: 0 })
       } finally {

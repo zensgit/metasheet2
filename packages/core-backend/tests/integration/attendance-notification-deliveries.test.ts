@@ -1,7 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'crypto'
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool } from 'pg'
+import { up as createUserOrgs } from '../../src/db/migrations/zzzz20260114110000_create_user_orgs_table'
+import { up as createUsers } from '../../src/db/migrations/zzzz20260119100000_create_users_table'
 import { up as createAttendanceNotificationDeliveries } from '../../src/db/migrations/zzzz20260611120000_create_attendance_notification_deliveries'
 import { up as addOutcomeUnknownDeliveryStatus } from '../../src/db/migrations/zzzz20260710150000_add_outcome_unknown_delivery_status'
 // markFailed always writes redelivery_safe (PR #4102), so every isolated-schema harness below that
@@ -119,6 +121,118 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
     if (testDb) await testDb.destroy()
     if (pool) await pool.end()
     if (schemaName && dbUrl) await dropSchema(dbUrl, schemaName)
+  })
+
+  it('checks exact active membership in the queued org for DingTalk and WeCom deliveries', async () => {
+    const schema = createIsolatedSchemaName()
+    await createSchema(dbUrl!, schema)
+    const connectionString = withSearchPath(dbUrl!, schema)
+    const db = createTestDb(connectionString)
+    const testPool = new Pool({ connectionString })
+    const query: AttendanceNotificationDeliveryQuery = async (sql, binds) => {
+      const result = await testPool.query(sql, binds)
+      return { rows: result.rows, rowCount: result.rowCount }
+    }
+    const directoryRow = { integration_id: 'integration', external_user_id: 'external-user', corp_id: 'corp' }
+    const directoryLookup = vi.fn((_channel: string, _binds?: unknown[]) => undefined)
+    const directoryQuery = (channel: string): AttendanceNotificationDeliveryQuery =>
+      async <T>(_sql: string, binds?: unknown[]) => {
+        directoryLookup(channel, binds)
+        return { rows: [directoryRow] as T[] }
+      }
+    const dingTalkSend = async () => ({ taskId: 'task', raw: {} })
+    const weComSend = async () => ({ errcode: 0, errmsg: 'ok', invalidUserIds: [], raw: {} })
+    const channels = [
+      new DingTalkAttendanceDeliveryChannel({
+        query: directoryQuery('dingtalk_work_notification'),
+        readConfig: async () => ({ appKey: 'test', appSecret: 'test', agentId: '1' }),
+        fetchAccessToken: async () => 'stub-token',
+        sendWorkNotification: dingTalkSend,
+        sendWorkNotificationActionCard: dingTalkSend,
+      }),
+      new WeComAttendanceDeliveryChannel({
+        query: directoryQuery('wecom_work_notification'),
+        readConfig: async () => ({ corpId: 'corp', corpSecret: 'test', agentId: '2' }),
+        fetchAccessToken: async () => 'stub-token',
+        sendTextMessage: weComSend,
+        sendTextCardMessage: weComSend,
+      }),
+    ]
+    const channelSpies = channels.map(channel => ({ name: channel.name, send: vi.spyOn(channel, 'send') }))
+    const org = 'org-a'
+    const otherOrg = 'org-b'
+    const recipients = ['member', 'moved', 'inactive-membership', 'inactive-user', 'case-variant', 'missing-user']
+    async function queue(deliveryOrg: string, key: string, recipient: string): Promise<void> {
+      for (const { name } of channels) {
+        await testPool.query(
+          `INSERT INTO attendance_notification_deliveries
+             (org_id, source_type, source_key, recipient_user_id, recipient_role, channel, next_attempt_at)
+           VALUES ($1, 'unscheduled_reminder', $2, $3, 'owner', $4, $5)`,
+          [deliveryOrg, `${key}:${name}`, recipient, name, isolatedDeliveryDueAt],
+        )
+      }
+    }
+    const run = (enforceSessionOrg: boolean) => new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg, query, channels, quietHours: null, now: dueWorkerNow,
+    }).runBatch()
+
+    try {
+      await createAttendanceNotificationDeliveries(db)
+      await addRedeliverySafe(db)
+      // Migrate identity tables into the worker's private search path.
+      await createUsers(db)
+      await createUserOrgs(db)
+      await testPool.query(
+        `INSERT INTO users (id, email, password_hash, is_active)
+         SELECT id, id || '@example.test', 'disabled', id <> 'inactive-user'
+           FROM unnest($1::text[]) AS recipient(id)
+          WHERE id <> 'missing-user'`,
+        [recipients],
+      )
+      // The orphan membership forces the lookup to prove that the users row exists.
+      await testPool.query(
+        `INSERT INTO user_orgs (user_id, org_id, is_active)
+         SELECT id, CASE WHEN id = 'case-variant' THEN upper($2::text) ELSE $2::text END,
+                id <> 'inactive-membership'
+           FROM unnest($1::text[]) AS recipient(id)`,
+        [recipients, org],
+      )
+      for (const recipient of recipients) await queue(org, recipient, recipient)
+      await testPool.query("UPDATE user_orgs SET org_id = $1 WHERE user_id = 'moved' AND org_id = $2", [otherOrg, org])
+
+      const result = await run(true)
+      const { rows } = await testPool.query(
+        'SELECT channel, recipient_user_id, status, last_error FROM attendance_notification_deliveries WHERE org_id = $1',
+        [org],
+      )
+      expect(rows).toHaveLength(12)
+      for (const { name, send } of channelSpies) {
+        for (const recipient of recipients) {
+          const member = recipient === 'member'
+          expect(rows.find(row => row.channel === name && row.recipient_user_id === recipient), `${name}: ${recipient}`).toMatchObject({
+            status: member ? 'sent' : 'skipped',
+            last_error: member ? null : 'recipient_inactive_or_missing',
+          })
+        }
+        expect(send.mock.calls.map(([message]) => message.recipientUserId), name).toEqual(['member'])
+        expect(directoryLookup.mock.calls.filter(([channel]) => channel === name), name).toEqual([[name, ['member', org]]])
+      }
+      expect(result).toMatchObject({ claimed: 12, skipped: 10, sent: 2 })
+
+      await queue(otherOrg, 'after-move', 'moved')
+      expect(await run(true)).toMatchObject({ claimed: 2, skipped: 0, sent: 2 })
+      await queue(org, 'legacy', 'moved')
+      expect(await run(false)).toMatchObject({ claimed: 2, skipped: 0, sent: 2 })
+      for (const { send } of channelSpies) {
+        expect(send.mock.calls.map(([message]) => [message.recipientUserId, message.orgId])).toEqual([
+          ['member', org], ['moved', otherOrg], ['moved', org],
+        ])
+      }
+    } finally {
+      await testPool.end()
+      await db.destroy()
+      await dropSchema(dbUrl!, schema)
+    }
   })
 
   it('C5-0 notification delivery outbox — source_key uniqueness + status invariants are DB-enforced (latent schema)', async () => {
@@ -296,6 +410,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       })
 
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [new DeterministicFakeAttendanceDeliveryChannel()],
         now: () => fixedNow,
@@ -416,6 +531,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const deliveryId = insert.rows[0].id
 
       const workerB = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [new DeterministicFakeAttendanceDeliveryChannel()],
         now: () => reclaimNow,
@@ -423,6 +539,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
         workerId: 'worker-b',
       })
       const workerA = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [{
           name: 'dingtalk_work_notification',
@@ -469,6 +586,8 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
     const runSuffix = Date.now().toString(36)
     const orgId = `c5-outcome-unknown-${runSuffix}`
     const sourceId = randomUUID()
+    const integrationId = randomUUID()
+    const registration = new Pool({ connectionString: dbUrl })
     const firstNow = new Date('2099-08-01T00:00:00.000Z')
     // beyond computeDeliveryBackoffMs(1)=60s, so the retrying row is due again on batch 2
     const secondNow = new Date('2099-08-01T00:05:00.000Z')
@@ -480,6 +599,11 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
     // Per-recipient send attempts — the resend-hazard counter.
     const sendAttemptsByUser = new Map<string, number>()
     try {
+      await registration.query(
+        `INSERT INTO directory_integrations (id, org_id, provider, name, status, corp_id, config)
+         VALUES ($1,$2,'dingtalk','C5 transport','active',$3,$4::jsonb)`,
+        [integrationId, orgId, orgId, JSON.stringify({ appKey: integrationId })],
+      )
       await createAttendanceNotificationDeliveries(workerDb)
       // the migration under test: widens the status CHECK by 'outcome_unknown'
       await addOutcomeUnknownDeliveryStatus(workerDb)
@@ -504,11 +628,11 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const channel = new DingTalkAttendanceDeliveryChannel({
         query: (async (sqlText: string, params?: unknown[]) => {
           if (sqlText.includes('directory_account_links')) {
-            return { rows: [{ integration_id: 'integ-1', external_user_id: `dd_${String(params?.[0])}` }] }
+            return { rows: [{ integration_id: integrationId, external_user_id: `dd_${String(params?.[0])}` }] }
           }
           return { rows: [{ org_has_active_integration: true }] }
         }) as never,
-        readConfig: async () => ({ appKey: 'k', appSecret: 's', agentId: '42' }),
+        readConfig: async () => ({ appKey: integrationId, appSecret: 's', agentId: '42' }),
         fetchAccessToken: async () => 'tok',
         sendWorkNotification: async (accessToken, input, config) => {
           const target = input.userIds[0]
@@ -525,6 +649,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       })
 
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [channel],
         now: () => now,
@@ -568,6 +693,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       expect(sendAttemptsByUser.get('dd_u-unknown')).toBe(1)
       expect(sendAttemptsByUser.get('dd_u-transient')).toBe(2)
     } finally {
+      try { await registration.query('DELETE FROM directory_integrations WHERE id = $1', [integrationId]) } finally { await registration.end() }
       await workerPool.end().catch(() => undefined)
       await workerDb.destroy().catch(() => undefined)
       await dropSchema(dbUrl, workerSchemaName).catch(() => undefined)
@@ -668,7 +794,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
           return config
         },
         fetchAccessToken: async (receivedConfig) => {
-          expect(receivedConfig).toBe(config)
+          expect(receivedConfig).toEqual({ ...config, integrationId })
           return 'access-token'
         },
         sendWorkNotification: async (accessToken, input, receivedConfig) => {
@@ -678,6 +804,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       })
       await makeOrgDeliveriesDue(publicPool, orgId)
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [channel],
         now: dueWorkerNow,
@@ -694,7 +821,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
           title: 'C5 DingTalk smoke',
           content: 'Please check the attendance reminder.',
         },
-        receivedConfig: config,
+        receivedConfig: { ...config, integrationId },
       }])
       const row = (await publicPool.query(
         `SELECT status, delivered_at, last_error, attempt_count, claim_worker_id, claim_expires_at
@@ -835,6 +962,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       })
       await makeOrgDeliveriesDue(publicPool, orgId)
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [dingTalkChannel, weComChannel],
         now: dueWorkerNow,
@@ -984,6 +1112,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const cardSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const cardWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(cardSink)],
         now: dueWorkerNow,
@@ -1007,6 +1136,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const textSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const textWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(textSink)],
         now: dueWorkerNow,
@@ -1029,6 +1159,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const fallbackSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const fallbackWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(fallbackSink)],
         now: dueWorkerNow,
@@ -1048,6 +1179,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const flagOffSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const flagOffWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(flagOffSink)],
         now: dueWorkerNow,
@@ -1189,6 +1321,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       })
       await makeOrgDeliveriesDue(publicPool, orgId)
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [channel],
         now: dueWorkerNow,
@@ -1341,6 +1474,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const cardSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const cardWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(cardSink)],
         now: dueWorkerNow,
@@ -1364,6 +1498,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const textSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const textWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(textSink)],
         now: dueWorkerNow,
@@ -1383,6 +1518,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const flagOffSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const flagOffWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(flagOffSink)],
         now: dueWorkerNow,
@@ -1479,6 +1615,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       }
       const channel = new EmailAttendanceDeliveryChannel({ query, env: smtpEnv, createTransport: () => transport })
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [channel],
         now: dueWorkerNow,

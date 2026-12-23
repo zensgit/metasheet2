@@ -31,8 +31,14 @@ const pgMocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }))
 
+// An unbind reads the holder of the binding on the pool before its transaction, to declare it. That
+// read is answered here with the holder the transaction harness shows, apart from the queued outer reads.
 vi.mock('../../src/db/pg', () => ({
-  query: pgMocks.query,
+  query: (sql: string, params?: unknown[]) => (
+    /^\s*SELECT l\.local_user_id\s+FROM directory_account_links l\s+WHERE l\.directory_account_id = \$1\s+LIMIT 1\s*$/.test(String(sql))
+      ? Promise.resolve({ rows: [{ local_user_id: 'user-1' }] })
+      : pgMocks.query(sql, params)
+  ),
   transaction: pgMocks.transaction,
 }))
 

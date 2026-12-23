@@ -138,11 +138,11 @@ describe('ElearningContentAdminSection', () => {
         { itemType: 'article', contentRevisionId: ARTICLE_REVISION },
         { itemType: 'external_link', contentRevisionId: LINK_REVISION },
       ],
-    }))
+    }), expect.any(Function))
     expect(h.assign).toHaveBeenCalledWith(expect.objectContaining({
       targetUserId: 'user-1',
       courseVersionId: VERSION,
-    }))
+    }), expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-content-admin-status"]')?.textContent).toContain('完成指派')
   })
 
@@ -160,19 +160,19 @@ describe('ElearningContentAdminSection', () => {
     return enter
   }
 
-  it('F13: searches people by name, stores the picked id, and sends only that id', async () => {
+  it.each(['张', 'zhangsan', 'zs'])('sends query %s and assigns the chosen directory ID', async (term) => {
     h.searchAssignees.mockResolvedValue([
       { id: PICKED_ID, name: '张三', email: 'zhangsan@example.test' },
       { id: OTHER_ID, name: null, email: 'nameless@example.test' },
     ])
     const root = mountView()
     await fillArticleAndLink(root)
-    const enter = pickerSearch(root, ' 张 ')
+    const enter = pickerSearch(root, ` ${term} `)
     await flushUi()
     // Enter searches now and is consumed, so it can never submit the surrounding course form.
     expect(enter?.defaultPrevented).toBe(true)
     expect(h.searchAssignees).toHaveBeenCalledTimes(1)
-    expect(h.searchAssignees.mock.calls[0]?.[0]).toBe('张')
+    expect(h.searchAssignees.mock.calls[0]?.[0]).toBe(term)
     expect(root.querySelector('[data-testid="elearning-content-assignee-option-0"]')?.textContent)
       .toContain('张三')
     expect(root.querySelector('[data-testid="elearning-content-assignee-option-0"]')?.textContent)
@@ -237,7 +237,7 @@ describe('ElearningContentAdminSection', () => {
     expect(root.querySelector('[data-testid="elearning-content-assignee-selected"]')).toBeNull()
     ;(root.querySelector('[data-testid="elearning-content-publish"]') as HTMLButtonElement).click()
     await flushUi(20)
-    expect(h.assign).toHaveBeenCalledWith(expect.objectContaining({ targetUserId: 'pasted-user' }))
+    expect(h.assign).toHaveBeenCalledWith(expect.objectContaining({ targetUserId: 'pasted-user' }), expect.any(Function))
   })
 
   it('F13: a person whose mailbox the server withheld (email null) is shown by name only', async () => {

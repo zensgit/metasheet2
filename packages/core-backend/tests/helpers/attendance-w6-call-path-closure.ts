@@ -206,11 +206,12 @@ function parseFile(repoRoot: string, relative: string): ParsedFile {
 
 function resolveRelativeModule(repoRoot: string, fromRelative: string, specifier: string): string | null {
   if (!specifier.startsWith('.')) return null
-  const base = path.join(path.dirname(path.join(repoRoot, fromRelative)), specifier)
-  for (const candidate of [`${base}.ts`, path.join(base, 'index.ts'), `${base}.cjs`, base]) {
-    if (fs.existsSync(candidate) && fs.lstatSync(candidate).isFile()) {
-      return path.relative(repoRoot, candidate)
-    }
+  // Graph keys represent source module IDs, not host paths. Only cross into
+  // the native path namespace when looking up a candidate on disk.
+  const base = path.posix.join(path.posix.dirname(fromRelative), specifier)
+  for (const candidate of [`${base}.ts`, path.posix.join(base, 'index.ts'), `${base}.cjs`, base]) {
+    const absolute = path.join(repoRoot, candidate)
+    if (fs.existsSync(absolute) && fs.lstatSync(absolute).isFile()) return candidate
   }
   return null
 }
@@ -336,12 +337,12 @@ export function buildAggregateCallPathClosure(repoRoot: string): CallPathClosure
       queue.push({ file: target, name: imported.importedName === '*' ? '*' : imported.importedName })
     }
     for (const { binding, libFile } of pluginLibBindingsIn(text)) {
-      libBindings.set(binding, path.join(PLUGIN_LIB_DIR, libFile))
+      libBindings.set(binding, path.posix.join(PLUGIN_LIB_DIR, libFile))
     }
     // A `requirePluginAttendanceLib` call with no binding still names a file
     // the route loads; record it so the closed-set coverage leg can see it.
     for (const libFile of pluginLibRequestsIn(text)) {
-      const relative = path.join(PLUGIN_LIB_DIR, libFile)
+      const relative = path.posix.join(PLUGIN_LIB_DIR, libFile)
       if (![...libBindings.values()].includes(relative)) libBindings.set(`<anonymous:${libFile}>`, relative)
     }
   }

@@ -34,11 +34,21 @@ export async function executeHistoricalPunchFixture(pool: import('pg').Pool, inp
   type Adapters = import('../../src/attendance/w4c2-live-scheduled-boundary').AttendanceW4LiveScheduledLegacyAdaptersV1
   const plugin = requireCjs('../../../../plugins/plugin-attendance/index.cjs') as {
     __attendanceW4c2LivePunchAdaptersForTests: {
-      applyLivePunchProjectionLegacyV1: (trx: Parameters<Adapters['applyLivePunchLegacy']>[0], args: Parameters<Adapters['applyLivePunchLegacy']>[1], merge: typeof applyAttendanceInOutMergePolicyPureV1) => ReturnType<Adapters['applyLivePunchLegacy']>
+      applyLivePunchProjectionLegacyV1: (
+        trx: Parameters<Adapters['applyLivePunchLegacy']>[0],
+        args: Parameters<Adapters['applyLivePunchLegacy']>[1] & { enforceSessionOrg: boolean },
+        merge: typeof applyAttendanceInOutMergePolicyPureV1,
+      ) => ReturnType<Adapters['applyLivePunchLegacy']>
       insertLivePunchEventV1: Adapters['insertLivePunchEvent']
-      deriveLivePunchWorkDateResolutionV1: Adapters['deriveLivePunchWorkDateResolution']
+      deriveLivePunchWorkDateResolutionV1: (
+        trx: Parameters<Adapters['deriveLivePunchWorkDateResolution']>[0],
+        args: Parameters<Adapters['deriveLivePunchWorkDateResolution']>[1] & { enforceSessionOrg: boolean },
+      ) => ReturnType<Adapters['deriveLivePunchWorkDateResolution']>
       resolveW4LiveCandidateInTransactionV1: Adapters['resolveLiveCandidate']
-      buildW4ShadowFrozenContextV1: Adapters['buildShadowFrozenContext']
+      buildW4ShadowFrozenContextV1: (
+        trx: Parameters<Adapters['buildShadowFrozenContext']>[0],
+        args: Parameters<Adapters['buildShadowFrozenContext']>[1] & { enforceSessionOrg: boolean },
+      ) => ReturnType<Adapters['buildShadowFrozenContext']>
     }
     __attendanceW7IssuanceSeamForTests: { issueAttendanceFrozenContextV1: Adapters['issueFrozenContext'] }
   }
@@ -49,13 +59,13 @@ export async function executeHistoricalPunchFixture(pool: import('pg').Pool, inp
       return { client, release: () => client.release() }
     },
     legacyAdapters: {
-      applyLivePunchLegacy: (trx, args) => a.applyLivePunchProjectionLegacyV1(trx, args, applyAttendanceInOutMergePolicyPureV1),
+      applyLivePunchLegacy: (trx, args) => a.applyLivePunchProjectionLegacyV1(trx, { ...args, enforceSessionOrg: false }, applyAttendanceInOutMergePolicyPureV1),
       insertLivePunchEvent: a.insertLivePunchEventV1,
-      deriveLivePunchWorkDateResolution: a.deriveLivePunchWorkDateResolutionV1,
+      deriveLivePunchWorkDateResolution: (trx, args) => a.deriveLivePunchWorkDateResolutionV1(trx, { ...args, enforceSessionOrg: false }),
       applyScheduledAbsenceLegacy: async () => [],
       resolveLiveCandidate: a.resolveW4LiveCandidateInTransactionV1,
       resolveScheduledCandidate: async () => ({ kind: 'unresolved' as const }),
-      buildShadowFrozenContext: a.buildW4ShadowFrozenContextV1,
+      buildShadowFrozenContext: (trx, args) => a.buildW4ShadowFrozenContextV1(trx, { ...args, enforceSessionOrg: false }),
       issueFrozenContext: plugin.__attendanceW7IssuanceSeamForTests.issueAttendanceFrozenContextV1,
     },
   })

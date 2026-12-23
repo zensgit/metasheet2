@@ -63,11 +63,24 @@ asset is still the deployable package. It is not a single binary and it does
 not bundle `node_modules`.
 
 For upgrades, do not hand-copy selected directories over a running install.
-Copy the downloaded archive to the target host and run the apply entrypoint
-from the existing deploy root:
+Use the matching PowerShell sidecar to generate and approve a plan first.
+R89+ Windows installs and upgrades enable seven YiDa settings by default.
+Use the matching PS1 bootstrap with `-NoYidaPush` to disable them. Keep the
+rollback ID for the selected configuration. See [R89 Windows](R89-Windows.zh-CN.md).
+
+To assemble the matching R89 companion, run
+`node scripts/ops/r89-windows-yida-build.mjs <verified-application-dir> <new-R89-YiDa-dir>`
+in a clean checkout of the application freeze with the R88 v15 history available.
+Include that new directory and `docs/deployment/R89-Windows.zh-CN.md` beside the
+archive and sidecars. The R88 standalone switch tool belongs only in R88 kits.
+
+For a new site follow the Windows quickstart, keeping the reference extraction
+separate from the configuration-only root. For upgrades with the default
+configuration and proxy, a plan-aware installed launcher can apply from the
+existing deploy root:
 
 ```bat
-deploy.bat <downloaded-package.zip>
+deploy.bat <downloaded-package.zip> <approved-plan.json>
 ```
 
 The package root includes `DEPLOYMENT.txt` and `PACKAGE-METADATA.json` so field
@@ -123,6 +136,8 @@ metasheet/
     multitable-onprem-package-upgrade.sh
     multitable-onprem-deploy-easy.sh
     multitable-onprem-healthcheck.sh
+    multitable-onprem-network-selfcheck.sh
+    multitable-onprem-network-selfcheck.ps1
   docker/app.env.multitable-onprem.template
   ops/nginx/multitable-onprem.conf.example
   docs/deployment/multitable-windows-onprem-easy-start-20260319.md
@@ -150,15 +165,35 @@ Before sending a package to a customer or field team, use:
 
 - `/Users/huazhou/Downloads/Github/metasheet2-multitable/docs/deployment/multitable-onprem-customer-delivery-checklist-20260319.md`
 
+## Network / gateway self-check (网络/网关自检, #6868)
+
+Two operator scripts ship under `scripts/ops/` for the on-prem gateway requirements:
+
+- `multitable-onprem-network-selfcheck.ps1` — pure Windows PowerShell 5.1 (also runs on pwsh 7),
+  uses `System.Net.Http.HttpClient` so it can read the status code and the raw response bytes even
+  for 4xx/5xx;
+- `multitable-onprem-network-selfcheck.sh` — pure bash + `curl`.
+
+Neither needs Node, a browser or a login, and both are also copied into the delivery bundle's
+`ops/` directory. They read no business data: the only request path they invent is
+`/api/__multitable_network_selfcheck__/<random>`, a reserved diagnostic namespace that answers the
+server's ordinary JSON 401 (no token) or 404 `NOT_FOUND` (with a token). Give `-BaseUrl` /
+`--base-url` (the front door people type in the browser); the optional
+`MULTITABLE_SELFCHECK_TOKEN` environment variable adds one authenticated `GET /api/auth/me`. The
+output never contains the address, host, port or token.
+
+Requirements, how to run both scripts, and how to read the result:
+`docs/deployment/multitable-windows-onprem-easy-start-20260319.md` sections 9a and 9b.
+
 ## Server-side apply helpers
 
 The packaged root now includes a fixed deploy entrypoint for corrective rerolls:
 
 - `bootstrap-admin.bat <admin-email> <admin-password> [admin-name]`
 - `bootstrap-admin-runXX.bat <admin-email> <admin-password> [admin-name]`
-- `deploy.bat <package.zip|package.tgz>`
-- `deploy-runXX.bat <package.zip|package.tgz>`
-- `deploy-remote.bat <package.zip|package.tgz>`
+- `deploy.bat <package.zip|package.tgz> <approved-plan.json>`
+- `deploy-runXX.bat <package.zip|package.tgz> <approved-plan.json>`
+- `deploy-remote.bat <package.zip|package.tgz> <approved-plan.json>`
 
 For Windows Server, these wrappers delegate to `scripts/ops/multitable-onprem-apply-package.ps1`; the `.sh` helper remains available for Linux/WSL flows. The apply helper:
 
@@ -192,4 +227,4 @@ Each child process uses a generated `.cmd` wrapper through `cmd.exe`,
 `.pnpm-store`. The second phase adds `--offline`, so network or registry
 availability cannot change after the live overlay begins.
 
-For a fresh Windows-only install, use `bootstrap-admin.bat` after `deploy.bat` so the customer can create the first admin account without needing bash or WSL.
+For a fresh Windows-only install, use `bootstrap-admin.bat` after the approved PowerShell apply so the customer can create the first admin account without needing bash or WSL.

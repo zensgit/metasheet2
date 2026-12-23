@@ -24,10 +24,12 @@ export function assertPermissionExceptionRoot(tx: AuthorizationInputTx, context:
     const actual = ids === undefined ? [] : [...ids]
     return actual.length === subjects.length && subjects.every(id => actual.includes(id))
   }
+  // The plan names the written user as its only target; the operator is a witness.
+  const isTarget = (ids: readonly string[] | undefined) => ids?.length === 1 && ids[0] === userId
   if (!Object.isFrozen(context) || tx.world !== 'shared' || tx.born.size !== 0 || !Object.isFrozen(plan)
     || !Object.isFrozen(plan.userIds) || !Object.isFrozen(plan.admissionUserIds)
     || !Object.isFrozen(plan.witness) || !Object.isFrozen(plan.witness?.userIds) || !Object.isFrozen(plan.witness?.admissionUserIds)
-    || !matches(plan.userIds) || !matches(plan.admissionUserIds)
+    || !isTarget(plan.userIds) || !isTarget(plan.admissionUserIds)
     || !matches(plan.witness?.userIds) || !matches(plan.witness?.admissionUserIds)
     || !matches(tx.witnessed.admissionUserIds)) invalidRoot()
   if (plan.intent === 'AUTHORIZATION_OPERATION') {
@@ -38,6 +40,8 @@ export function assertPermissionExceptionRoot(tx: AuthorizationInputTx, context:
     || tx.roleRows.size !== 0 || plan.roleIds?.length !== 0 || !Object.isFrozen(plan.roleIds)
     || Object.keys(plan).length !== 5 || Object.keys(plan.witness ?? {}).length !== 2) invalidRoot()
   if (requireRows && (!matches(tx.locked.keys()) || !matches(tx.witnessed.userIds))) invalidRoot()
+  // A written user must be a target of the plan: a user named only as a witness is never written.
+  tx.requireWriteTargets([userId])
 }
 
 export async function checkPermissionExceptionAuthority(tx: AuthorizationInputTx, context: PermissionExceptionRoot, revoking: boolean): Promise<void> {

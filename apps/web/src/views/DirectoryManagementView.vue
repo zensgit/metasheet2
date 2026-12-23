@@ -18,7 +18,7 @@
       </div>
     </header>
 
-    <p v-if="status" class="directory-admin__status" :class="{ 'directory-admin__status--error': statusTone === 'error' }">
+    <p v-if="status" class="directory-admin__status" :class="`directory-admin__status--${statusTone}`">
       {{ status }}
     </p>
 
@@ -47,6 +47,40 @@
 
         <div id="directory-panel-settings" v-show="activeDirectoryTab === 'settings'" class="directory-admin__settings" role="tabpanel" aria-labelledby="directory-tab-settings">
           <DirectoryIntegrationForm />
+          <section v-if="testResult" class="directory-admin__section">
+            <h3>连通性测试</h3>
+            <div v-if="testResult.summary" class="directory-admin__diagnostic-summary">
+              <strong>{{ testResult.summary.title }}</strong>
+              <p class="directory-admin__hint">{{ testResult.summary.nextAction }}</p>
+            </div>
+            <div class="directory-admin__chips">
+              <span class="directory-admin__chip">部门样本 {{ testResult.departmentSampleCount }}</span>
+              <span class="directory-admin__chip">用户样本 {{ testResult.userSampleCount }}</span>
+              <span class="directory-admin__chip">Root {{ testResult.rootDepartmentId }}</span>
+              <span class="directory-admin__chip">根部门子部门 {{ testResult.diagnostics.rootDepartmentChildCount }}</span>
+              <span class="directory-admin__chip">根部门直属成员 {{ testResult.diagnostics.rootDepartmentDirectUserCount }}</span>
+              <span class="directory-admin__chip">含受限成员 {{ testResult.diagnostics.rootDepartmentDirectUserCountWithAccessLimit }}</span>
+            </div>
+            <p class="directory-admin__hint">
+              部门：{{ testResult.sampledDepartments.map((item) => item.name).join('，') || '无' }}
+            </p>
+            <p class="directory-admin__hint">
+              用户：{{ testResult.sampledUsers.map((item) => item.name).join('，') || '无' }}
+            </p>
+            <p class="directory-admin__hint">
+              根部门直属用户：{{ formatSampleUsers(testResult.diagnostics.sampledRootDepartmentUsers, testResult.diagnostics.rootDepartmentDirectUserHasMore) }}
+            </p>
+            <p class="directory-admin__hint">
+              根部门直属用户（含受限）：{{ formatSampleUsers(testResult.diagnostics.sampledRootDepartmentUsersWithAccessLimit, testResult.diagnostics.rootDepartmentDirectUserHasMoreWithAccessLimit) }}
+            </p>
+            <p
+              v-for="warning in testResult.warnings"
+              :key="warning"
+              class="directory-admin__status directory-admin__status--error"
+            >
+              {{ warning }}
+            </p>
+          </section>
         </div>
 
         <section id="directory-panel-overview" v-show="activeDirectoryTab === 'overview'" class="directory-admin__section" role="tabpanel" aria-labelledby="directory-tab-overview">
@@ -83,6 +117,7 @@
         </section>
 
         <div id="directory-panel-organization" v-show="activeDirectoryTab === 'organization'" role="tabpanel" aria-labelledby="directory-tab-organization">
+          <DirectoryMemberComparison />
           <DirectoryOrgMirrorSection />
         </div>
 
@@ -94,53 +129,21 @@
           <DirectoryAccountsSection />
         </div>
 
-        <section v-if="testResult" v-show="activeDirectoryTab === 'settings'" class="directory-admin__section">
-          <h3>连通性测试</h3>
-          <div v-if="testResult.summary" class="directory-admin__diagnostic-summary">
-            <strong>{{ testResult.summary.title }}</strong>
-            <p class="directory-admin__hint">{{ testResult.summary.nextAction }}</p>
-          </div>
-          <div class="directory-admin__chips">
-            <span class="directory-admin__chip">部门样本 {{ testResult.departmentSampleCount }}</span>
-            <span class="directory-admin__chip">用户样本 {{ testResult.userSampleCount }}</span>
-            <span class="directory-admin__chip">Root {{ testResult.rootDepartmentId }}</span>
-            <span class="directory-admin__chip">根部门子部门 {{ testResult.diagnostics.rootDepartmentChildCount }}</span>
-            <span class="directory-admin__chip">根部门直属成员 {{ testResult.diagnostics.rootDepartmentDirectUserCount }}</span>
-            <span class="directory-admin__chip">含受限成员 {{ testResult.diagnostics.rootDepartmentDirectUserCountWithAccessLimit }}</span>
-          </div>
-          <p class="directory-admin__hint">
-            部门：{{ testResult.sampledDepartments.map((item) => item.name).join('，') || '无' }}
-          </p>
-          <p class="directory-admin__hint">
-            用户：{{ testResult.sampledUsers.map((item) => item.name).join('，') || '无' }}
-          </p>
-          <p class="directory-admin__hint">
-            根部门直属用户：{{ formatSampleUsers(testResult.diagnostics.sampledRootDepartmentUsers, testResult.diagnostics.rootDepartmentDirectUserHasMore) }}
-          </p>
-          <p class="directory-admin__hint">
-            根部门直属用户（含受限）：{{ formatSampleUsers(testResult.diagnostics.sampledRootDepartmentUsersWithAccessLimit, testResult.diagnostics.rootDepartmentDirectUserHasMoreWithAccessLimit) }}
-          </p>
-          <p
-            v-for="warning in testResult.warnings"
-            :key="warning"
-            class="directory-admin__status directory-admin__status--error"
-          >
-            {{ warning }}
-          </p>
-        </section>
-
         <div id="directory-panel-sync" class="directory-admin__sync" v-show="activeDirectoryTab === 'sync'" role="tabpanel" aria-labelledby="directory-tab-sync">
           <div class="directory-admin__actions" data-testid="directory-sync-actions">
-            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || previewBusy || pollingRunId !== '' || !selectedIntegration" @click="void previewSync()">
+            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || previewBusy || previewBlockedBySync || !selectedIntegration || selectedIntegration.config.connectionDisabled === true" @click="void previewSync()">
               {{ previewBusy ? '预览中...' : '预览同步' }}
             </button>
-            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || pollingRunId !== '' || !selectedIntegration" @click="void syncIntegration()">
+            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || pollingRunId !== '' || !selectedIntegration || selectedIntegration.config.connectionDisabled === true" @click="void syncIntegration()">
               手动同步
             </button>
-            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || asyncSyncBusy || pollingRunId !== '' || !selectedIntegration" @click="void startAsyncSync()">
+            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || asyncSyncBusy || pollingRunId !== '' || !selectedIntegration || selectedIntegration.config.connectionDisabled === true" @click="void startAsyncSync()">
               {{ asyncSyncBusy ? '启动中...' : pollingRunId ? '后台同步中...' : '后台同步' }}
             </button>
           </div>
+          <p v-if="selectedIntegration" class="directory-admin__hint">
+            预览按服务端已保存配置和本次拉取估算，本页尚未保存的修改不计入。预览不保存数据，也不等于正式同步。
+          </p>
           <p v-if="pollingRunId" class="directory-admin__hint">
             后台同步进行中（运行 {{ pollingRunId }}），每 5 秒自动刷新运行记录。后台模式不返回一次性临时凭据。
           </p>
@@ -163,6 +166,7 @@ import DirectoryAccountsSection from '../components/directory/DirectoryAccountsS
 import DirectoryDeprovisionEvidencePanel from '../components/directory/DirectoryDeprovisionEvidencePanel.vue'
 import DirectoryIntegrationForm from '../components/directory/DirectoryIntegrationForm.vue'
 import DirectoryIntegrationList from '../components/directory/DirectoryIntegrationList.vue'
+import DirectoryMemberComparison from '../components/directory/DirectoryMemberComparison.vue'
 import DirectoryOrgMirrorSection from '../components/directory/DirectoryOrgMirrorSection.vue'
 import DirectoryOperationResults from '../components/directory/DirectoryOperationResults.vue'
 import DirectoryReviewQueueSection from '../components/directory/DirectoryReviewQueueSection.vue'
@@ -195,6 +199,7 @@ const {
   loadingAccounts,
   loadingSchedule,
   pollingRunId,
+  previewBlockedBySync,
   previewBusy,
   previewSync,
   readAdmissionModeLabel,

@@ -8101,7 +8101,20 @@ test('OWNER GATE: list gate — an unreadable accept table or lib refuses non-of
   // Both readable (even an empty accept table with an empty lib list) → whole_ledger.
   const emptyBoth = gateFields(ownerGateHarness({ lib: '', accept: [], env: { STUB_PENDING: '' } }))
   assert.equal(emptyBoth.gate, 'whole_ledger')
+  assert.equal(emptyBoth.gateReason, 'whole_ledger_pending_zero')
+  assert.equal(emptyBoth.lib, '')
+  assert.equal(emptyBoth.acc, '')
+  assert.equal(emptyBoth.tol, '')
   assert.equal(emptyBoth.nonoff, 'nonoff=pass')
+  assert.equal(emptyBoth.gateOff, 'whole_ledger')
+  assert.equal(emptyBoth.off, 'off=pass')
+  const pending = gateFields(ownerGateHarness({ lib: '', accept: [], env: { STUB_PENDING: 'syn_a' } }))
+  assert.equal(pending.gate, 'refused')
+  assert.equal(pending.gateReason, 'no_tolerated_exclusions_whole_ledger_pending')
+  assert.equal(pending.nonoff, 'nonoff=refuse')
+  assert.equal(pending.gateOff, 'refused')
+  assert.equal(pending.gateOffReason, 'no_owner_exclusions_whole_ledger_pending')
+  assert.equal(pending.off, 'off=refuse')
 })
 
 test('OWNER GATE: off never depends on the table-proof SQL — a lib whose SQL generation fails still scopes off by its list', () => {
@@ -8529,7 +8542,10 @@ test('FUNCTIONAL: accepted digests are checked against the migration source AT d
     writeFileSync(table, '# none\n')
     const empty = runDigestAtSha(repo.shaB, table, repo.dir)
     assert.equal(empty.status, 0)
+    assert.equal(empty.out.accept_digests_at_deploy_sha, 'true')
     assert.equal(empty.out.accept_digests_reason, 'no_accepted_names')
+    assert.equal(empty.out.accepted_names, '0')
+    assert.equal(empty.out.accepted_names_matched, '0')
     // Values-free: no digest, no name.
     for (const r of [atA, atB, missing]) {
       assert.doesNotMatch(r.stdout + r.stderr, /syn_a|syn_b|[0-9a-f]{64}/)

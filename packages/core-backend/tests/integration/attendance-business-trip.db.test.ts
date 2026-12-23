@@ -200,7 +200,7 @@ describe('business trip real request approval and destination arrangement',() =>
     const foreign=await f.user(false);const other=randomUUID()
     await f.pool.query('UPDATE user_orgs SET org_id=$2 WHERE user_id=$1',[foreign.userId,other])
     const made=await create();expect(made.status).toBe(201);const id=idOf(made)
-    const named=await f.request('/api/attendance/business-trip-requests',admin.token,{...body(),userId:foreign.userId})
+    const named=await f.request('/api/attendance/business-trip-requests',admin.token,{...body(),userId:foreign.userId,operationId:randomUUID()})
     expect(named.status).toBe(403)
     const token=await f.request(`/api/auth/dev-token?userId=${foreign.userId}&tenantId=${other}`,undefined,undefined,'GET')
     await f.pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'attendance:admin'),($1,'attendance:approve'),($1,'attendance:write')",[foreign.userId])
@@ -223,10 +223,32 @@ describe('business trip real request approval and destination arrangement',() =>
       }finally{await f.pool.query('UPDATE '+source+' SET is_active=true WHERE '+key+'=$1',[actor.userId])}
       await f.pool.query('UPDATE '+source+' SET is_active=false WHERE '+key+'=$1',[target.userId])
       try{
-        const denied=await f.request('/api/attendance/business-trip-requests',admin.token,{...body(),userId:target.userId})
+        const denied=await f.request('/api/attendance/business-trip-requests',admin.token,{...body(),userId:target.userId,operationId:randomUUID()})
         expect(denied.status).toBe(403);expect(await count(target.userId)).toBe(0)
       }finally{await f.pool.query('UPDATE '+source+' SET is_active=true WHERE '+key+'=$1',[target.userId])}
     }
+  })
+  it('requires an operation id when an admin files a trip for another employee, and keeps the filer from deciding it',async()=>{
+    const flow=await f.request('/api/attendance/approval-flows',admin.token,{orgId:f.orgId,name:'Synthetic trip either approver',requestType:'business_trip',
+      steps:[{approverUserIds:[admin.userId,approver.userId]}]})
+    expect(flow.status).toBe(201)
+    const forEmployee={...body(),userId:employee.userId,approvalFlowId:flow.body.data.id,
+      startAt:new Date(startAt.getTime()+60*86400000).toISOString(),endAt:new Date(startAt.getTime()+61*86400000).toISOString()}
+    const count=async()=>(await f.pool.query("SELECT count(*)::int AS count FROM attendance_requests WHERE user_id=$1 AND request_type='business_trip'",[employee.userId])).rows[0].count
+    const before=await count()
+    const unidentified=await f.request('/api/attendance/business-trip-requests',admin.token,forEmployee)
+    expect(unidentified.status).toBe(422);expect(unidentified.body).toEqual({ok:false,error:{code:'W4C0_OPERATION_ID_REQUIRED'}})
+    expect(await count()).toBe(before)
+    const made=await f.request('/api/attendance/business-trip-requests',admin.token,{...forEmployee,operationId:randomUUID()})
+    expect(made.status).toBe(201);const id=idOf(made)
+    for(const action of ['approve','reject']){
+      const refused=await decide(id,action,admin.token)
+      expect(refused.status).toBe(403);expect(refused.body.error).toEqual({code:'FORBIDDEN',message:'Not authorized for this approval step'})
+      expect((await f.pool.query('SELECT status FROM attendance_requests WHERE id=$1',[id])).rows[0].status).toBe('pending')
+    }
+    const approved=await decide(id,'approve',approver.token)
+    expect(approved.status).toBe(200)
+    expect((await f.pool.query('SELECT status FROM attendance_requests WHERE id=$1',[id])).rows[0].status).toBe('approved')
   })
   it('an expired historical missed checkout does not prevent a future whole trip',async()=>{
     const subject=await f.user(),recordId=randomUUID(),shiftId=randomUUID()

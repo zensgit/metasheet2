@@ -24,9 +24,9 @@
 //        apply-run — look the registry up by the job's own projectNo and run
 //        `assertLargeBomJobTargetMatchesProjectTarget(` on the stored target BEFORE any IO on it
 //        (apply-run on both the expansion snapshot and the apply job's target, before the gate);
-//   C-07 (R2) the OTHER lib caller of `getTableAction` — the preflight's env-binding probe — declares
-//        `targetPurpose: 'readiness'`, and http-routes.cjs + stock-preparation-preflight.cjs are the
-//        ONLY lib files that call it (a new caller must be argued here);
+//   C-07 (R2) pin all lib callers of getTableAction. Preflight alone probes readiness without
+//        a project. The host's original-row proof reads the locked registration by tenant and
+//        project without a route or a second checkout (C-07b).
 //   C-08 (E2b) `projectSheetGateFor` reads the switch live and the registry objectId from the
 //        RESOLVED target, never a literal and never the deployment objectId.
 //   C-09 (S2, R-36; fix round 1) the project-sheet CREATE reads the deployment's env binding (a
@@ -253,7 +253,7 @@ check('C-06 (R1) the three snapshot-driven large-BOM routes refuse a stale job t
   assert.match(helper, /409,\s*'STOCK_PREPARATION_JOB_TARGET_STALE'/)
 })
 
-check('C-07 (R2) the preflight env-binding probe is a readiness lookup, and the lib callers of getTableAction are exactly two', () => {
+check('C-07 (R2) the preflight env-binding probe is a readiness lookup, and all lib callers of getTableAction are pinned', () => {
   const probes = getTableActionCalls(PREFLIGHT_CODE)
   assert.ok(probes.length >= 1, 'the preflight looks the action up')
   for (const probe of probes) {
@@ -264,7 +264,25 @@ check('C-07 (R2) the preflight env-binding probe is a readiness lookup, and the 
     .filter((name) => name.endsWith('.cjs'))
     .filter((name) => /\.getTableAction\(/.test(stripComments(fs.readFileSync(path.join(LIB, name), 'utf8'))))
     .sort()
-  assert.deepEqual(callers, ['http-routes.cjs', 'stock-preparation-preflight.cjs'])
+  assert.deepEqual(callers, ['http-routes.cjs', 'stock-preparation-preflight.cjs', 'stock-preparation-selected-original-proof.cjs'])
+})
+
+check('C-07b the original proof uses one scoped read of the locked active project and rejects deployment fallback', () => {
+  const proof = stripComments(fs.readFileSync(path.join(LIB, 'stock-preparation-selected-original-proof.cjs'), 'utf8'))
+  const reads = getTableActionCalls(proof)
+  assert.equal(reads.length, 1)
+  assert.deepEqual(reads[0].args.replace(/\s+/g, ''), "{tenantId,projectNo,targetPurpose:'read'}")
+  const lock = proof.indexOf("await trx.selectOneForUpdate('integration_stock_prep_project_target', target)")
+  const resolve = proof.indexOf('await resolveAction(db, scope, registry, actions, provisioning)')
+  assert.ok(lock !== -1 && lock < resolve)
+  const checks = proof.slice(lock, resolve)
+  assert.match(checks, /registry\?\.id !== registrationId/)
+  assert.match(checks, /registry\.status !== 'active'/)
+  assert.match(checks, /registry\.object_id !== deriveProjectSheetObjectId\(tenantId, projectNo\)/)
+  assert.match(proof, /buildProjectTargetBinding\(\{ provisioning, projectId: tenantId \+ ':integration-core', target, extensionFieldIds \}\)/)
+  assert.match(proof, /action\.projectTarget\?\.projectNo !== projectNo/)
+  assert.match(proof, /action\.target\.sheetId !== sheetId/)
+  assert.match(proof, /action\.target\.objectId !== registry\.object_id/)
 })
 
 check('C-08 (E2b) projectSheetGateFor reads the switch per call and the registry objectId from the resolved target', () => {
@@ -486,9 +504,9 @@ check('C-14 (B4) the switch routes: READ = PULL gate, SET = ADMIN gate → switc
   assert.ok(requestAt !== -1 && scopeAt !== -1 && requestAt < scopeAt, 'the typed confirmation and the closed policy are checked (pure) before the scope and every await')
   assert.ok(lockAt !== -1 && writeAt > lockAt, 'the write runs inside the registry\'s locked re-check')
   assert.equal((setBody.match(/setManualRowsPolicy\(/g) || []).length, 1, 'exactly one write call')
-  assert.match(setBody, /objectId: locked\.objectId, policy \}\)/, 'the write is addressed by the LOCKED registry row\'s objectId, never the request')
+  assert.match(setBody, /objectId: locked\.objectId, policy, setting \}\)/, 'the write is addressed by the LOCKED registry row\'s objectId, never the request')
   assert.ok(appendAt > writeAt, 'the audit row follows the write')
-  assert.match(setBody, /if \(change\.written\) \{\s*await audit\.append\(\{[\s\S]*?action: STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION,[\s\S]*?mode: STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES\[policy\],/, 'ONE row, 088\'s project_fields_update, a closed mode, only when written')
+  assert.match(setBody, /if \(change\.written\) \{\s*await audit\.append\(\{[\s\S]*?action: STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION,[\s\S]*?mode: setting === 'unnumberedParents' \? 'manual_unnumbered_parents' : STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES\[policy\],/, 'ONE row, 088\'s project_fields_update, a closed mode, only when written')
   const unconfirmedAt = setBody.indexOf('if (change.unconfirmed) throw manualRowsSwitchUnconfirmedError(change.unconfirmed)')
   assert.ok(unconfirmedAt > appendAt, 'an unconfirmed write is AUDITED before it answers 500 — a landed switch change is never left unaudited')
   assert.match(setBody, /confirmed: change\.unconfirmed === null,/, 'the row says whether the read-back confirmed the write')
@@ -496,7 +514,7 @@ check('C-14 (B4) the switch routes: READ = PULL gate, SET = ADMIN gate → switc
   // The library: its ONE host write is the one-key patch of the key column; it has no SQL of its own.
   const LIB_CODE = stripComments(fs.readFileSync(path.join(LIB, 'stock-preparation-manual-rows.cjs'), 'utf8'))
   assert.equal((LIB_CODE.match(/patchObjectFieldProperty\(/g) || []).length, 1, 'the switch library has exactly one provisioning write')
-  assert.match(LIB_CODE, /port\.patchObjectFieldProperty\(\{\s*projectId,\s*objectId,\s*fieldId: MANUAL_ROWS_KEY_FIELD_ID,\s*propertyPatch: \{ \[MANUAL_ROWS_POLICY_PROPERTY_KEY\]: policy \},\s*\}\)/, 'one key, the switch, on the key column — never the lock or the stanza')
+  assert.match(LIB_CODE, /port\.patchObjectFieldProperty\(\{\s*projectId,\s*objectId,\s*fieldId: MANUAL_ROWS_KEY_FIELD_ID,\s*propertyPatch: parentSetting \? \{ stockPreparationUnnumberedParents: enabled \} : \{ \[MANUAL_ROWS_POLICY_PROPERTY_KEY\]: policy \},\s*\}\)/, 'one key, the switch, on the key column — never the lock or the stanza')
   for (const forbidden of ['.query(', 'UPDATE ', 'INSERT ', 'DELETE ']) {
     assert.ok(!LIB_CODE.includes(forbidden), `the switch library has no raw SQL (${forbidden})`)
   }

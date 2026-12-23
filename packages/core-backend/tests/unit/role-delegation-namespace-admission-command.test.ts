@@ -273,13 +273,14 @@ describe('role delegation namespace admission platform arm', () => {
     expect(plan).toEqual({
       intent: 'SET_ADMISSION',
       roleIds: [],
-      userIds: ['actor', 'target'],
-      admissionUserIds: ['actor', 'target'],
+      userIds: ['target'],
+      admissionUserIds: ['target'],
       witness: { userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'] },
     })
     expect(plan.userIds).toBe(plan.admissionUserIds)
-    expect(plan.witness?.userIds).toBe(plan.userIds)
-    expect(plan.witness?.admissionUserIds).toBe(plan.userIds)
+    // The targets are one frozen list and the witnesses another: the operator is in the second only.
+    expect(plan.witness?.userIds).not.toBe(plan.userIds)
+    expect(plan.witness?.admissionUserIds).toBe(plan.witness?.userIds)
     for (const value of [plan, plan.roleIds, plan.userIds, plan.admissionUserIds, plan.witness, plan.witness?.userIds, plan.witness?.admissionUserIds]) {
       expect(Object.isFrozen(value)).toBe(true)
     }
@@ -435,8 +436,8 @@ describe('role delegation namespace admission platform arm', () => {
       plan: {
         intent: 'SET_ADMISSION',
         roleIds: [],
-        userIds: ['actor', 'target'],
-        admissionUserIds: ['actor', 'target'],
+        userIds: ['target'],
+        admissionUserIds: ['target'],
         witness: { userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'] },
       },
     })
@@ -591,7 +592,8 @@ describe('role delegation namespace admission delegated arm', () => {
     await writeRoleDelegationNamespaceAdmissionCommand(delegatedInput())
     const plan = planOf()
     expect(plan.roleIds).toEqual(['crm_admin', 'qa_admin'])
-    expect(plan.userIds).toEqual(['actor', 'target'])
+    expect(plan.userIds).toEqual(['target'])
+    expect(plan.witness?.userIds).toEqual(['actor', 'target'])
     expect(plan.intent).toBe('SET_ADMISSION')
     expect(Object.isFrozen(plan.roleIds)).toBe(true)
     const beginAt = state.events.indexOf('BEGIN')

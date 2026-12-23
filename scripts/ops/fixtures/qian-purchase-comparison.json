@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "manual": {
+    "scope": {
+      "tenantKey": "synthetic-tenant",
+      "userKey": "synthetic-user",
+      "projectKey": "synthetic-project",
+      "sheetKey": "synthetic-sheet",
+      "viewKey": "synthetic-view",
+      "windowOffset": 0,
+      "windowLimit": 200,
+      "dataVersion": "synthetic-snapshot-1",
+      "purchaseOptionKey": "synthetic-option-2",
+      "intent": "unanswered_purchases"
+    },
+    "candidateKeys": ["demo-01", "demo-02", "demo-03", "demo-04", "demo-05"],
+    "resultKeys": ["demo-01", "demo-02", "demo-04"],
+    "elapsedMs": 42000
+  },
+  "qian": {
+    "scope": {
+      "tenantKey": "synthetic-tenant",
+      "userKey": "synthetic-user",
+      "projectKey": "synthetic-project",
+      "sheetKey": "synthetic-sheet",
+      "viewKey": "synthetic-view",
+      "windowOffset": 0,
+      "windowLimit": 200,
+      "dataVersion": "synthetic-snapshot-1",
+      "purchaseOptionKey": "synthetic-option-2",
+      "intent": "unanswered_purchases"
+    },
+    "candidateKeys": ["demo-01", "demo-02", "demo-03", "demo-04", "demo-05"],
+    "resultKeys": ["demo-01", "demo-03", "demo-04"],
+    "elapsedMs": 16000
+  }
+}

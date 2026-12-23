@@ -256,6 +256,153 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       await q('DELETE FROM integration_stock_prep_audit WHERE tenant_id = $1', [tenantId]).catch(() => {})
     })
 
+    const enableParentSetting = (stack: Stack, enabled: boolean) => stack.multitable.provisioning.patchObjectFieldProperty({
+      projectId, objectId: stack.objectId, fieldId: 'idempotencyKey', propertyPatch: { stockPreparationUnnumberedParents: enabled },
+    })
+    const createBound = (stack: Stack, name: string, ref: { kind: string; id?: string }, code: string | null = null) =>
+      http().post(`/api/multitable/sheets/${stack.sheetId}/manual-rows`).send({ data: minimal(stack, parent(stack, code, name)), parentRef: ref })
+    const stableOptions = async (stack: Stack, name: string) => {
+      const result = await options(stack, { q: name })
+      expect(result.status, JSON.stringify(result.body)).toBe(200)
+      return result.body.data.items as Array<{ name: string; code: string; parentId?: string; childRecordId?: string; childCount?: number; recordId?: string }>
+    }
+    const idFromCreate = (result: {status: number; body: any}): string => {
+      expect(result.status, JSON.stringify(result.body)).toBe(200)
+      return result.body.data.record.id
+    }
+
+    test('R87 stable parent requires the sheet opt-in, distinguishes duplicate names and numbers only the selected family', async () => {
+      actor = WRITER
+      const stack = await provision('sameparent', { lock: true })
+      const sameName = '同名合成父件'
+      expect((await createBound(stack, sameName, { kind: 'new' })).status).toBe(422)
+      await enableParentSetting(stack, true)
+      expect((await createBound(stack, ' ', { kind: 'new' })).status).toBe(422)
+      const left = idFromCreate(await createBound(stack, sameName, { kind: 'new' }))
+      const right = idFromCreate(await createBound(stack, sameName, { kind: 'new' }))
+      const choices = await stableOptions(stack, sameName)
+      expect(choices).toHaveLength(2)
+      const leftId = choices.find(item => item.childRecordId === left)!.parentId!
+      const rightId = choices.find(item => item.childRecordId === right)!.parentId!
+      expect(leftId).toBeTruthy()
+      expect(rightId).toBeTruthy()
+      expect(leftId).not.toBe(rightId)
+      const other = idFromCreate(await createBound(stack, sameName, { kind: 'parent', id: leftId }))
+      const copy = idFromCreate(await http().post(`/api/multitable/records/${left}/manual-copy`).send({}))
+      await enableParentSetting(stack, false)
+      expect((await createBound(stack, '新父件', { kind: 'new' })).status).toBe(422)
+      expect((await stableOptions(stack, sameName)).find(item => item.parentId === leftId)?.childCount).toBe(3)
+      const results = await Promise.all(['SYN-001', 'SYN-002'].map(code => edit(left, parent(stack, code, sameName), { numberParentId: leftId })))
+      expect(results.map(result => result.status).sort(), JSON.stringify(results.map(result => result.body))).toEqual([200, 409])
+      const filled = (await row(left))!.data[pair(stack).code]
+      expect(['SYN-001', 'SYN-002']).toContain(filled)
+      for (const id of [other, copy]) expect((await row(id))!.data[pair(stack).code]).toBe(filled)
+      expect((await row(right))!.data[pair(stack).code]).toBeNull()
+      expect((await stableOptions(stack, sameName)).filter(item => item.parentId).map(item => [item.parentId,item.code])).toEqual(
+        expect.arrayContaining([[leftId, filled], [rightId, '']]))
+    })
+
+    test.each([['permission',403],['type',409]] as const)('R87 stable parent rechecks the field %s after waiting, before numbering any sibling', async (change, status) => {
+      actor = WRITER
+      const stack = await provision('parentwait' + change, { lock: true })
+      await enableParentSetting(stack, true)
+      const name = '等待授权合成父件'
+      const first = idFromCreate(await createBound(stack, name, { kind: 'new' }))
+      const id = (await stableOptions(stack, name))[0].parentId!
+      const second = idFromCreate(await createBound(stack, name, { kind:'parent', id }))
+      const holder = new Client({ connectionString:process.env.DATABASE_URL })
+      await holder.connect()
+      try {
+        await holder.query('BEGIN')
+        const {rows:[backend]} = await holder.query('SELECT pg_backend_pid() AS pid')
+        await holder.query('SELECT id FROM meta_sheets WHERE id=$1 FOR UPDATE', [stack.sheetId])
+        const fill = edit(first, parent(stack,'SYN-STALE',name), {numberParentId:id}).then(r => r)
+        const deadline = Date.now() + 8000
+        let waiting = false
+        do {
+          const probe = await q(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+            AND $1=ANY(pg_blocking_pids(pid)) AND query LIKE 'SELECT deleted_at FROM meta_sheets WHERE id = $1 FOR UPDATE%'`, [backend.pid])
+          waiting = probe.rows.length > 0
+          if (!waiting) await new Promise(resolve => setTimeout(resolve,25))
+        } while (!waiting && Date.now()<deadline)
+        expect(waiting).toBe(true)
+        if (change === 'permission') {
+          await holder.query("INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only) VALUES($1,$2,'user',$3,true,true)",
+            [stack.sheetId,pair(stack).code,WRITER.id])
+        } else await holder.query("UPDATE meta_fields SET type='number' WHERE sheet_id=$1 AND id=$2", [stack.sheetId,pair(stack).code])
+        await holder.query('COMMIT')
+        expect((await fill).status).toBe(status)
+        for (const child of [first,second]) expect((await row(child))!.data[pair(stack).code]).toBeNull()
+        expect((await stableOptions(stack,name))[0].code).toBe('')
+      } finally {
+        await holder.query('ROLLBACK')
+        await holder.end()
+        await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=$2 AND subject_id=$3', [stack.sheetId,pair(stack).code,WRITER.id])
+      }
+    }, 20000)
+
+    test('R87 stable parent checks the parent owner and every sibling before an atomic number assignment', async () => {
+      actor = WRITER
+      const stack = await provision('scopedparent', { lock: true })
+      await enableParentSetting(stack, true)
+      const name = '权限合成父件'
+      const owner = { ...WRITER, id: WRITER.id + '_parentowner' }
+      actor = owner
+      const first = idFromCreate(await createBound(stack, name, { kind: 'new' }))
+      const id = (await stableOptions(stack, name))[0].parentId!
+      actor = WRITER
+      const second = idFromCreate(await createBound(stack, name, { kind: 'parent', id }))
+      const fill = () => edit(second, parent(stack, 'SYN-SCOPED', name), { numberParentId: id })
+      await q("INSERT INTO spreadsheet_permissions(sheet_id,subject_type,subject_id,perm_code) VALUES($1,'user',$2,'spreadsheet:write-own')", [stack.sheetId,WRITER.id])
+      const ownerDenied = await fill()
+      expect(ownerDenied.status, JSON.stringify(ownerDenied.body)).toBe(403)
+      expect(ownerDenied.body.error.message).toBe('无权修改此父组件。')
+      await q('DELETE FROM spreadsheet_permissions WHERE sheet_id=$1 AND subject_id=$2', [stack.sheetId,WRITER.id])
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [stack.sheetId])
+      await q("INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')", [stack.sheetId,first,WRITER.id])
+      const hidden = await fill()
+      expect(hidden.status, JSON.stringify(hidden.body)).toBe(403)
+      expect(JSON.stringify(hidden.body)).not.toContain(first)
+      await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND subject_id=$2', [stack.sheetId,WRITER.id])
+      await q('UPDATE meta_records SET locked=true,locked_by=$2 WHERE id=$1', [first,owner.id])
+      const locked = await fill()
+      expect([403,423]).toContain(locked.status)
+      expect(JSON.stringify(locked.body)).not.toContain(first)
+      for (const child of [first,second]) expect((await row(child))!.data[pair(stack).code]).toBeNull()
+      expect((await stableOptions(stack,name))[0].code).toBe('')
+    })
+
+    test('R87 stable parent binds an already selected drawingless manual material, copies it and retains its identity when numbered', async () => {
+      actor = WRITER
+      const stack = await provision('anchoredparent', { lock: true })
+      await enableParentSetting(stack, true)
+      const name = '已选择合成父件'
+      const root = idFromCreate(await create(stack, minimal(stack, { [phys(stack,'componentName')]: name })))
+      expect((await stableOptions(stack,name))[0]).toMatchObject({ code: '', recordId: root, name })
+      const child = idFromCreate(await createBound(stack, name, {kind:'record',id:root}))
+      const before = (await stableOptions(stack,name)).find(item => item.parentId)!
+      expect(before.childRecordId).toBe(child)
+      const proposedLoop = await edit(root, parent(stack, null, 'Synthetic manual part'), { parentRef: { kind: 'record', id: child } })
+      expect(proposedLoop.status, JSON.stringify(proposedLoop.body)).toBe(422)
+      await q("INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only) VALUES($1,$2,'user',$3,false,true)", [stack.sheetId,phys(stack,'componentCode'),WRITER.id])
+      expect((await stableOptions(stack,name)).find(item => item.parentId === before.parentId)).toBeUndefined()
+      expect((await createBound(stack,name,{kind:'parent',id:before.parentId})).status).toBe(409)
+      await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND subject_id=$2', [stack.sheetId,WRITER.id])
+      const copy = idFromCreate(await http().post(`/api/multitable/records/${child}/manual-copy`).send({}))
+      const filled = await edit(root, { [phys(stack,'componentCode')]: 'SYN-ANCHOR' })
+      expect(filled.status, JSON.stringify(filled.body)).toBe(200)
+      const after = (await stableOptions(stack,name)).find(item => item.parentId === before.parentId)!
+      expect(after).toMatchObject({ code:'SYN-ANCHOR', childCount:2 })
+      for (const id of [child,copy]) expect((await row(id))!.data[pair(stack).code]).toBe('SYN-ANCHOR')
+      const numberedChild = idFromCreate(await createBound(stack,name,{kind:'record',id:root},'SYN-ANCHOR'))
+      expect((await stableOptions(stack,name)).find(item => item.parentId === before.parentId)?.childCount).toBe(3)
+      expect((await row(numberedChild))!.data[pair(stack).code]).toBe('SYN-ANCHOR')
+      const plmId = `rec_stable_plm_${TOKEN}`
+      await insertRow(stack,plmId,{componentName:name,active:true},null)
+      expect((await createBound(stack,name,{ kind:'record',id:plmId })).status).toBe(409)
+      expect((await createBound(main,name,{ kind:'parent',id:before.parentId })).status).toBe(409)
+    })
+
     test('MR2-RD-01 新增: the stamps, the creator, no identity column, one create revision; the echo masks a hidden column the row keeps', async () => {
       actor = WRITER
       // The actor may not SEE 项目号: the server still stamps it, and the create echo must not hand it back (a hidden column
@@ -390,6 +537,61 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       expect((await row(sourceId))!.version).toBe(1)
     })
 
+    test('manual copy preview scopes values to the same-sheet create form and never creates a record', async () => {
+      actor = WRITER
+      const sourceId = `rec_manual_preview_${TOKEN}`
+      const cells = {
+        projectNo: main.projectNo, idempotencyKey: 'SYN-PREVIEW-PLM-KEY', componentSourceId: 'SYN-PREVIEW-SOURCE',
+        componentName: 'Synthetic preview', componentCode: 'SYN-PREVIEW', componentSpec: 'SYN-SPEC',
+        material: 'SYN-MAT', rawQuantity: 2, totalQuantity: 4, parentComponentCode: 'SYN-PARENT',
+        parentComponentName: 'Synthetic parent', leadTimeDays: 7, notes: 'synthetic progress memo',
+      }
+      await insertRow(main, sourceId, cells, null)
+      const loadPreview = (stack = main) =>
+        http().get(`/api/multitable/sheets/${stack.sheetId}/manual-rows/copy-preview`).query({ recordId: sourceId })
+      const before = await rowCount(main)
+      const expected = Object.fromEntries(
+        (['componentName', 'componentCode', 'componentSpec', 'material', 'rawQuantity', 'totalQuantity'] as const)
+          .map((logical) => [phys(main, logical), cells[logical]]),
+      )
+      const preview = await loadPreview()
+      expect(preview.status, JSON.stringify(preview.body)).toBe(200)
+      expect(preview.headers['cache-control']).toBe('no-store')
+      expect(preview.body.data.data).toEqual(expected)
+      expect((await loadPreview(unlocked)).status).toBe(404)
+
+      const reader = { id: `u_manual_preview_reader_${TOKEN}`, roles: ['member'], perms: ['multitable:read'] }
+      actor = reader
+      try {
+        expect((await loadPreview()).status).toBe(403)
+      } finally {
+        actor = WRITER
+      }
+
+      const readDenied = phys(main, 'componentSpec')
+      const createDenied = phys(main, 'material')
+      const readDenyBefore = (await q('SELECT row_level_read_permissions_enabled FROM meta_sheets WHERE id = $1', [main.sheetId])).rows[0].row_level_read_permissions_enabled
+      await q(`INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only)
+        VALUES ($1, $2, 'user', $3, false, true), ($1, $4, 'user', $3, true, true)`, [main.sheetId, readDenied, WRITER.id, createDenied])
+      try {
+        const masked = await loadPreview()
+        expect(masked.status, JSON.stringify(masked.body)).toBe(200)
+        expect(masked.body.data.data).toEqual(Object.fromEntries(
+          Object.entries(expected).filter(([id]) => id !== readDenied && id !== createDenied),
+        ))
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = true WHERE id = $1', [main.sheetId])
+        await q("INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level) VALUES ($1, $2, 'user', $3, 'none')",
+          [main.sheetId, sourceId, WRITER.id])
+        expect((await loadPreview()).status).toBe(403)
+      } finally {
+        await q('DELETE FROM record_permissions WHERE sheet_id = $1 AND record_id = $2', [main.sheetId, sourceId])
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = $2 WHERE id = $1', [main.sheetId, readDenyBefore])
+        await q('DELETE FROM field_permissions WHERE sheet_id = $1 AND subject_id = $2 AND field_id IN ($3, $4)', [main.sheetId, WRITER.id, readDenied, createDenied])
+      }
+      expect(await rowCount(main)).toBe(before)
+      expect((await row(sourceId))!.version).toBe(1)
+    })
+
     test('MR2-RD-05 修改: only the eight the route accepts; version + 1; the generic /patch still refuses the six on the same row', async () => {
       actor = WRITER
       const created = await create(main, minimal(main))
@@ -506,6 +708,7 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         parentFieldIds: pair(main),
         // …and, only beside it, the row's own 图号 column for an actor who may read it (the web's self-parent pre-check).
         componentCodeFieldId: phys(main, 'componentCode'),
+        componentNameFieldId: phys(main, 'componentName'),
       })
       await setSwitch(main, 'disabled')
       try {
@@ -902,6 +1105,82 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = false WHERE id = $1', [stack.sheetId])
       }
       expect((await dependents(manualParent)).body.data).toEqual({ count: 2 })
+    })
+
+    test('manualRowsOnly selects authorized manual rows across pages and totals the same set for a reader', async () => {
+      const reader = { id: `u_manual_filter_${TOKEN}`, roles: ['member'], perms: ['multitable:read'] }
+      actor = reader
+      const { sheetId } = picker
+      const key = phys(picker, 'idempotencyKey')
+      const parentCode = phys(picker, 'parentComponentCode')
+      const view = async (params: Record<string, string | number> = {}) => {
+        const res = await http().get('/api/multitable/view').query({ sheetId, manualRowsOnly: 'true', limit: 2, ...params })
+        expect(res.status, JSON.stringify(res.body)).toBe(200)
+        return res.body.data
+      }
+      const footer = async (params: Record<string, string> = {}) => {
+        const res = await http().get(`/api/multitable/sheets/${sheetId}/view-aggregate`).query({ manualRowsOnly: 'true', ...params })
+        expect(res.status, JSON.stringify(res.body)).toBe(200)
+        return res.body.data
+      }
+      const wrongKey = `rec_filter_wrong_${TOKEN}`
+      const noCreator = `rec_filter_nocreator_${TOKEN}`
+      const viewId = `view_manual_filter_${TOKEN}`
+      const quantity = phys(picker, 'totalQuantity')
+      try {
+        await insertRow(picker, wrongKey, { idempotencyKey: `manual:v1:${pickerIds.manualChild1}` }, reader.id)
+        await insertRow(picker, noCreator, { idempotencyKey: `manual:v1:${noCreator}` }, '\u2003')
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = true WHERE id = $1', [sheetId])
+        await q("INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level) VALUES ($1, $2, 'user', $3, 'none')", [sheetId, pickerIds.manualChild1, reader.id])
+        await q("INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1, $2, 'user', $3, false, true)", [sheetId, key, reader.id])
+        const ctx = await http().get('/api/multitable/context').query({ sheetId })
+        expect(ctx.body.data.capabilities).toMatchObject({ canCreateRecord: false, stockPreparationManualRowsFilter: true })
+        expect(ctx.body.data.capabilities.stockPreparationManualRows).toBeUndefined()
+        const mixed = await view({ manualRowsOnly: 'false' })
+        expect(mixed.rows.map((r: { id: string }) => r.id)).toContain(pickerIds.asm)
+        const first = await view()
+        const second = await view({ offset: 2 })
+        expect(first.page).toMatchObject({ total: 4, hasMore: true })
+        expect(second.page).toMatchObject({ total: 4, hasMore: false })
+        const ids = [...first.rows, ...second.rows].map((r: { id: string }) => r.id)
+        expect(ids).toEqual([`rec_mrp1_pk_m1_${TOKEN}`, pickerIds.manualParent, pickerIds.manualChild2, `rec_mrp1_pk_nc_${TOKEN}`])
+        for (const page of [first, second]) {
+          for (const record of page.rows) {
+            expect(record.data).not.toHaveProperty(key)
+            expect(page.meta.permissions.rowActionOverrides[record.id]).toMatchObject({ manualSupplement: true, canEdit: false })
+          }
+        }
+        expect((await view({ offset: 8 })).page.total).toBe(4)
+        expect((await footer()).total).toBe(4)
+        const searched = await view({ search: 'MAN-C', offset: 1 })
+        expect(searched.rows).toEqual([])
+        expect(searched.page.total).toBe(1)
+        expect((await view({ search: 'not present in this sheet' })).page.total).toBe(0)
+        expect((await footer({ search: 'not present in this sheet' })).total).toBe(0)
+        const viewerFilter = JSON.stringify({ conditions: [{ fieldId: parentCode, operator: 'is', value: 'MAN-P' }] })
+        const children = await view({ viewerFilter })
+        expect(children.rows.map((r: { id: string }) => r.id)).toEqual([pickerIds.manualChild2])
+        expect(children.rows[0].data[parentCode]).toBe('MAN-P')
+        expect((await footer({ viewerFilter })).total).toBe(1)
+        await q(
+          'INSERT INTO meta_views (id, sheet_id, name, type, filter_info, group_info, config) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb)',
+          [viewId, sheetId, 'Manual children', 'grid', JSON.stringify({ conjunction: 'and', conditions: JSON.parse(viewerFilter).conditions }),
+            JSON.stringify({ fieldId: parentCode }), JSON.stringify({ aggregations: { [quantity]: 'sum' } })],
+        )
+        expect((await view({ viewId })).page.total).toBe(1)
+        const subtotals = await footer({ viewId, statsFields: quantity })
+        expect(subtotals.total).toBe(1)
+        expect(subtotals.groups).toMatchObject([{ key: 'MAN-P', count: 1 }])
+        expect(subtotals.aggregates[quantity]).toEqual({ fn: 'sum', value: 1 })
+        expect(subtotals.stats[quantity]).toEqual({ min: 1, max: 1, count: 1 })
+      } finally {
+        actor = WRITER
+        await q('DELETE FROM meta_views WHERE id = $1', [viewId])
+        await q('DELETE FROM field_permissions WHERE sheet_id = $1 AND subject_id = $2', [sheetId, reader.id])
+        await q('DELETE FROM record_permissions WHERE sheet_id = $1 AND subject_id = $2', [sheetId, reader.id])
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = false WHERE id = $1', [sheetId])
+        await q('DELETE FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, [wrongKey, noCreator]])
+      }
     })
 
     test('MR3-RD-10 /context parentFieldIds: sent to an actor who may write both columns, withheld when a per-subject rule makes one read-only; the routes refuse that actor', async () => {

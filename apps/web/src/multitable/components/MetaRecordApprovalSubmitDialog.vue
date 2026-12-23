@@ -45,7 +45,8 @@
   are what the ACTOR typed. It never reads `record.data`.
 -->
 <template>
-  <Teleport to="body">
+  <!-- Rehearsal is hosted inside the automation drawer's focus and stacking context. -->
+  <Teleport to="body" :disabled="previewOnly">
     <div v-if="visible" class="meta-approval-overlay" @click.self="onCancel">
       <div
         ref="modalRef"
@@ -53,16 +54,27 @@
         role="dialog"
         aria-modal="true"
         tabindex="-1"
-        :aria-label="l('approval.dialogTitle')"
+        :aria-label="title || l('approval.dialogTitle')"
         data-testid="record-approval-dialog"
         @keydown="onKeydown"
       >
         <div class="meta-approval__header">
-          <strong>{{ l('approval.dialogTitle') }}</strong>
+          <strong>{{ title || l('approval.dialogTitle') }}</strong>
           <MtIconButton class="meta-approval__close" :aria-label="l('approval.close')" @click="onCancel">&times;</MtIconButton>
         </div>
 
         <div class="meta-approval__body">
+          <p v-if="previewOnly" class="meta-approval__hint" data-testid="batch-dry-run-notice">{{ isZh ? '仅试跑已保存配置：不创建批次、不启动流程、不通知接收人，也不修改表格数据。请填写用于预览的发起内容。' : 'Rehearse saved settings only: no batch or workflow is created, no recipients are notified and no table data is changed. Enter sample request information.' }}</p>
+          <slot name="scope" :submitting="submitting" />
+          <div v-if="!linkedTemplates && !previewOnly && hasRouter && canManageTemplates" class="meta-approval__hint" data-testid="record-approval-simple-setup">
+            <RouterLink to="/approval-templates/quick-start" target="_blank" rel="noopener">
+              {{ isZh ? '创建简易流程（新窗口）' : 'Create a simple workflow (new window)' }}
+            </RouterLink>
+            <p>{{ isZh ? '创建并启用后，刷新可选流程。' : 'After enabling your workflow, refresh the choices.' }}</p>
+            <MtButton size="sm" :disabled="submitting || templatesLoading || !!selectedTemplateId" @click="loadTemplates">
+              {{ isZh ? '刷新可选流程' : 'Refresh workflows' }}
+            </MtButton>
+          </div>
           <p
             v-if="templatesLoading"
             class="meta-approval__hint"
@@ -86,7 +98,7 @@
               class="meta-approval__select"
               data-testid="record-approval-template-select"
               :value="selectedTemplateId"
-              :disabled="submitting"
+              :disabled="submitting || lockTemplate"
               @change="onSelectTemplate($event)"
             >
               <option value="">{{ l('approval.templatePlaceholder') }}</option>
@@ -202,6 +214,13 @@
             data-testid="record-approval-required-notice"
           >{{ l('approval.requiredMissing') }}</p>
 
+          <div v-if="(submitBatch || previewOnly) && batchRoutePreview" class="meta-approval__hint" :class="{ 'meta-approval__rehearsal': previewOnly }" data-testid="batch-route-preview">
+            <slot name="preview-summary" />
+            <strong>{{ previewOnly ? (isZh ? '试跑流转对象' : 'Rehearsal recipients') : (isZh ? '本批次的流转对象' : 'Workflow recipients for this batch') }}</strong>
+            <p v-for="node in batchRoutePreview.route" :key="node.nodeKey">{{ node.nodeLabel }} · {{ routePreviewAssigneeSummary(node, isZh) }}</p>
+            <p v-if="batchRoutePreview.truncated">{{ isZh ? '这里只展示当前可确定的环节，后续按流程条件继续。' : 'Only currently resolved steps are shown; later steps follow workflow conditions.' }}</p>
+            <p v-else-if="!previewOnly && !batchRoutePreview.route.length">{{ isZh ? '没有可展示的人工环节，请核对所选流程。' : 'No human steps to display. Check the selected workflow.' }}</p>
+          </div>
           <p
             v-if="inFlightNotice"
             class="meta-approval__hint meta-approval__hint--warn"
@@ -233,7 +252,7 @@
             :disabled="!canSubmit"
             data-testid="record-approval-submit"
             @click="onSubmit"
-          >{{ submitting ? l('approval.submitting') : l('approval.submit') }}</MtButton>
+          >{{ previewOnly ? (submitting ? (isZh ? '试跑中…' : 'Running…') : batchRoutePreview ? (isZh ? '重新试跑' : 'Run again') : (isZh ? '开始试跑' : 'Run rehearsal')) : submitting ? l('approval.submitting') : submitBatch ? (batchRoutePreview ? confirmLabel : (isZh ? '预览流转对象' : 'Preview recipients')) : l('approval.submit') }}</MtButton>
         </div>
       </div>
     </div>
@@ -252,6 +271,9 @@ import {
 } from '../utils/meta-record-labels'
 import { MtButton, MtIconButton } from '../ui'
 import { getVisibleFormFields, pruneHiddenFormData } from '../../approvals/fieldVisibility'
+import { useApprovalPermissions } from '../../approvals/permissions'
+import { previewApprovalRoute, type ApprovalRoutePreview } from '../../approvals/api'
+import { routePreviewAssigneeSummary } from '../../approvals/routePreviewSummary'
 import type { FormField, FormFieldType, FormSchema } from '../../types/approval'
 import {
   isRecordApprovalInFlightError,
@@ -260,6 +282,7 @@ import {
 } from '../api/client'
 import type {
   MetaApprovalFormField,
+  MetaApprovalTemplateDetail,
   MetaApprovalTemplateSummary,
   MetaRecordApprovalSubmission,
 } from '../types'
@@ -270,18 +293,36 @@ const props = defineProps<{
   recordId: string
   /** The workbench's live client, forwarded by MetaRecordInspector. Never the module singleton. */
   client: MultitableApiClient
+  title?: string
+  submitBatch?: (request: { templateId: string; formData: Record<string, unknown> }) => Promise<void>
+  previewBatch?: (request: { templateId: string; formData: Record<string, unknown> }) => Promise<ApprovalRoutePreview>
+  /** No creation path is reachable in this mode, including repeated clicks. */
+  previewOnly?: boolean
+  loadTemplate?: (templateId: string) => Promise<MetaApprovalTemplateDetail>
+  initialTemplateId?: string
+  lockTemplate?: boolean
+  managedFieldIds?: string[]
+  /** Strict server-scoped roster. Never fall back to all templates when the sheet has no links. */
+  linkedTemplates?: MetaApprovalTemplateSummary[]
+  scopeKey?: string
+  scopeInvalid?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'submitted', submission: MetaRecordApprovalSubmission): void
+  (e: 'batch-submitted'): void
 }>()
 
 const { isZh } = useLocale()
+const confirmLabel = computed(() => props.linkedTemplates
+  ? (isZh.value ? '确认发起' : 'Confirm start')
+  : (isZh.value ? '确认下推' : 'Confirm push'))
 const l = (key: MetaRecordLabelKey) => recordLabel(key, isZh.value)
 // Same (non-throwing `inject`) idiom MetaRecordInspector uses: several frozen drawer specs mount this
 // tree with no router installed, so the instance link is rendered only when a router really exists.
 const hasRouter = !!inject(routerKey, null)
+const { canManageTemplates } = useApprovalPermissions()
 
 const templateSelectId = `meta-approval-template-${useId()}`
 const fieldControlId = (fieldId: string) => `${templateSelectId}-${fieldId}`
@@ -296,11 +337,14 @@ const formLoadFailed = ref(false)
 // Ids only (never a schema): the read serves the LATEST version's form while the server validates the
 // ACTIVE published one, so a difference means the form on screen is not the form that will be checked.
 const formActiveVersionId = ref<string | undefined>(undefined)
+// The explicit served version wins for the rehearsal's active-form read; legacy reads serve latest.
 const formLatestVersionId = ref<string | undefined>(undefined)
 const modalRef = ref<HTMLElement | null>(null)
 let previouslyFocused: HTMLElement | null = null
 const drafts = ref<Record<string, string | boolean>>({})
 const submitting = ref(false)
+const batchRoutePreview = ref<ApprovalRoutePreview | null>(null)
+const batchRoutePreviewKey = ref('')
 const submitError = ref<string | null>(null)
 const inFlightNotice = ref<{ requestNo?: string; approvalInstanceId?: string } | null>(null)
 
@@ -314,6 +358,7 @@ const requesterChoiceRefused = ref(false)
 // Stale-response guard, same closure-counter discipline as MetaRecordProvenancePanel: a load that
 // settles after the dialog closed (or after the actor picked another template) must not write state.
 let activeLoadVersion = 0
+let submitGeneration = 0
 
 type RenderKind = 'text' | 'textarea' | 'number' | 'select' | 'date' | 'checkbox' | 'unsupported'
 
@@ -450,6 +495,7 @@ const missingRequired = computed(() => visibleFormFields.value.some((field) => {
 
 const canSubmit = computed(() => Boolean(
   selectedTemplateId.value
+  && !props.scopeInvalid
   && !templatesLoading.value
   && !templatesUnavailable.value
   && !formLoading.value
@@ -488,6 +534,7 @@ function resetFormState(): void {
 
 watch(() => props.visible, (open) => {
   activeLoadVersion += 1
+  submitGeneration += 1
   if (!open) {
     submitting.value = false
     // Focus goes back where it came from (the kebab item), never to document.body.
@@ -513,12 +560,19 @@ async function loadTemplates(): Promise<void> {
     // pageSize is the route's ceiling: its DEFAULT is 20, which would silently truncate the picker (there
     // is no paging and, by design, no free-text id fallback here). `templatesTruncated` says so if even
     // the ceiling fills up.
-    const result = await props.client.listApprovalTemplates({
+    const result = props.linkedTemplates ? { data: props.linkedTemplates } : await props.client.listApprovalTemplates({
       status: 'published',
       pageSize: RECORD_APPROVAL_TEMPLATE_PAGE_SIZE,
     })
     if (loadVersion !== activeLoadVersion) return
     templates.value = result.data
+    // A configured template can be outside the first list page. Resolve that exact readable
+    // template rather than leaving a locked picker empty or silently selecting another workflow.
+    if (!props.linkedTemplates && props.initialTemplateId && !templates.value.some(template => template.id === props.initialTemplateId)) {
+      const configured = await (props.loadTemplate ?? props.client.getApprovalTemplate.bind(props.client))(props.initialTemplateId)
+      if (loadVersion !== activeLoadVersion) return
+      if (configured.status === 'published') templates.value.push({ id: configured.id, name: configured.name ?? l('approval.templatePlaceholder'), status: 'published' })
+    }
     // Empty roster and "you may not read templates" are the SAME user-facing state by design: one
     // notice, no free-text id input.
     templatesUnavailable.value = result.data.length === 0
@@ -528,6 +582,11 @@ async function loadTemplates(): Promise<void> {
     templatesUnavailable.value = true
   } finally {
     if (loadVersion === activeLoadVersion) templatesLoading.value = false
+  }
+  if (loadVersion === activeLoadVersion && props.initialTemplateId && templates.value.some(template => template.id === props.initialTemplateId)) {
+    selectedTemplateId.value = props.initialTemplateId
+    resetFormState()
+    void loadTemplateForm(props.initialTemplateId)
   }
 }
 
@@ -543,11 +602,11 @@ async function loadTemplateForm(templateId: string): Promise<void> {
   formLoading.value = true
   formLoadFailed.value = false
   try {
-    const detail = await props.client.getApprovalTemplate(templateId)
+    const detail = await (props.loadTemplate ?? props.client.getApprovalTemplate.bind(props.client))(templateId)
     if (loadVersion !== activeLoadVersion) return
-    formFields.value = detail.formFields
+    formFields.value = props.submitBatch || props.previewOnly ? detail.formFields.filter(field => !props.managedFieldIds?.includes(field.id)) : detail.formFields
     formActiveVersionId.value = detail.activeVersionId
-    formLatestVersionId.value = detail.latestVersionId
+    formLatestVersionId.value = detail.servedVersionId ?? detail.latestVersionId
     formServedGraphRequiresRequesterChoice.value = detail.servedGraphRequiresRequesterChoice === true
     drafts.value = {}
   } catch {
@@ -565,6 +624,8 @@ function buildFormData(): Record<string, unknown> {
   return pruneHiddenFormData(visibilitySchema.value, typedFormData.value)
 }
 
+watch(() => JSON.stringify([props.visible, selectedTemplateId.value, typedFormData.value, props.scopeKey]), () => { batchRoutePreview.value = null; batchRoutePreviewKey.value = '' })
+
 async function onSubmit(): Promise<void> {
   if (!canSubmit.value) return
   // The template this request is FOR. The picker is disabled while `submitting`, so within one dialog
@@ -573,17 +634,41 @@ async function onSubmit(): Promise<void> {
   // flight: every failure state below is about THIS template, and is dropped once the selection differs.
   // A success is still emitted unconditionally — the server did create the request.
   const submitTemplateId = selectedTemplateId.value
+  const submitLoadVersion = activeLoadVersion
+  const ownSubmit = ++submitGeneration
   submitting.value = true
   submitError.value = null
   inFlightNotice.value = null
+  // Disabling the clicked button can move focus back into the enclosing drawer.
+  // Keep rehearsal keyboard events (especially Escape) inside this modal while it runs.
+  if (props.previewOnly) void nextTick(() => {
+    if (props.visible && ownSubmit === submitGeneration) modalRef.value?.focus()
+  })
   try {
+    if (props.submitBatch || props.previewOnly) {
+      if (props.previewOnly && !props.previewBatch) throw new Error(isZh.value ? '无法试跑，请重新打开设置' : 'Unable to rehearse. Reopen settings.')
+      const body = { templateId: submitTemplateId, formData: buildFormData() }
+      const key = JSON.stringify(body)
+      if (props.previewOnly || !batchRoutePreview.value || batchRoutePreviewKey.value !== key) {
+        batchRoutePreview.value = null
+        const preview = await (props.previewBatch ?? previewApprovalRoute)(body)
+        if (submitLoadVersion === activeLoadVersion && props.visible && selectedTemplateId.value === submitTemplateId && JSON.stringify({ templateId: submitTemplateId, formData: buildFormData() }) === key) {
+          batchRoutePreview.value = preview
+          batchRoutePreviewKey.value = key
+        }
+        return
+      }
+      await props.submitBatch?.(body)
+      emit('batch-submitted')
+      return
+    }
     const submission = await props.client.submitRecordApproval(props.sheetId, props.recordId, {
       templateId: submitTemplateId,
       formData: buildFormData(),
     })
     emit('submitted', submission)
   } catch (error) {
-    if (selectedTemplateId.value !== submitTemplateId) {
+    if (submitLoadVersion !== activeLoadVersion || !props.visible || selectedTemplateId.value !== submitTemplateId) {
       // Stale: the actor moved on (resetFormState already cleared the previous template's notices).
     } else if (isRecordApprovalInFlightError(error)) {
       inFlightNotice.value = {
@@ -606,11 +691,12 @@ async function onSubmit(): Promise<void> {
         ?? l('approval.submitFailed')
     }
   } finally {
-    submitting.value = false
+    if (ownSubmit === submitGeneration) submitting.value = false
   }
 }
 
 function onCancel(): void {
+  if ((props.submitBatch || props.previewOnly) && submitting.value) return
   emit('close')
 }
 
@@ -627,7 +713,7 @@ function onKeydown(event: KeyboardEvent): void {
     // Stop here: the inspector's own Escape handler closes the whole drawer, and Esc in a modal must
     // close the modal only.
     event.stopPropagation()
-    emit('close')
+    onCancel()
     return
   }
   if (event.key !== 'Tab') return
@@ -657,14 +743,15 @@ function onKeydown(event: KeyboardEvent): void {
 
 <style scoped>
 .meta-approval-overlay { position: fixed; inset: 0; z-index: 110; background: rgba(0,0,0,.3); display: flex; align-items: center; justify-content: center; }
-.meta-approval-modal { background: #fff; border-radius: 6px; min-width: 420px; max-width: 540px; box-shadow: 0 10px 40px rgba(0,0,0,.18); display: flex; flex-direction: column; max-height: 80vh; }
+.meta-approval-modal { background: #fff; border-radius: 6px; min-width: 0; width: min(540px, calc(100vw - 32px)); box-sizing: border-box; box-shadow: 0 10px 40px rgba(0,0,0,.18); display: flex; flex-direction: column; max-height: 80vh; }
 .meta-approval__header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid #ebedf0; }
-.meta-approval__body { padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+.meta-approval__body { padding: 16px; min-width: 0; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+.meta-approval__hint.meta-approval__rehearsal { color: var(--ms-text-1, #243146); }
 .meta-approval__fields { display: flex; flex-direction: column; gap: 12px; }
 .meta-approval__row { display: flex; flex-direction: column; gap: 6px; }
 .meta-approval__label { font-size: 12px; color: #909399; }
 .meta-approval__required { color: #f56c6c; margin-left: 2px; }
-.meta-approval__select, .meta-approval__control { border: 1px solid #dcdfe6; border-radius: 4px; padding: 6px 8px; font-size: 14px; }
+.meta-approval__select, .meta-approval__control { min-width: 0; max-width: 100%; box-sizing: border-box; border: 1px solid #dcdfe6; border-radius: 4px; padding: 6px 8px; font-size: 14px; }
 .meta-approval__control--checkbox { align-self: flex-start; padding: 0; }
 .meta-approval__hint { font-size: 13px; margin: 0; color: #909399; }
 .meta-approval__hint--warn { color: #e6a23c; }

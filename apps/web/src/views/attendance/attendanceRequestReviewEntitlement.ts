@@ -54,8 +54,7 @@ export function isAttendanceRequestPending(row: AttendanceReviewableRequestRow):
  * Whether the current viewer should see approve/reject controls for `row`.
  *
  * - `isFocused`: the pre-existing deep-link-focus case (`?requestId=` from the approval center)
- *   stays honored unconditionally while the row is pending, regardless of ownership data —
- *   unchanged from `canReviewFocusedAttendanceRequest`'s prior behavior.
+ *   stays available on pending requests other than the viewer's own.
  * - Otherwise: pending AND the row's owner id differs from the viewer's own id, with BOTH ids
  *   required non-blank (fail-closed: no owner data or no resolved viewer id renders nothing).
  */
@@ -65,10 +64,9 @@ export function canReviewAttendanceRequestRow(
   isFocused: boolean,
 ): boolean {
   if (!isAttendanceRequestPending(row)) return false
-  if (isFocused) return true
 
   const actor = String(currentUserId ?? '').trim()
   const owner = String(row.user_id ?? row.userId ?? '').trim()
-  if (!actor || !owner) return false
+  if (!actor || !owner) return isFocused
   return owner !== actor
 }

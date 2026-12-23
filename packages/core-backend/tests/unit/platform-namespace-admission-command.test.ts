@@ -165,13 +165,14 @@ describe('platform namespace admission command through the real default root', (
     expect(plan).toEqual({
       intent: 'SET_ADMISSION',
       roleIds: [],
-      userIds: ['actor', 'target'],
-      admissionUserIds: ['actor', 'target'],
+      userIds: ['target'],
+      admissionUserIds: ['target'],
       witness: { userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'] },
     })
     expect(plan.userIds).toBe(plan.admissionUserIds)
-    expect(plan.witness?.userIds).toBe(plan.userIds)
-    expect(plan.witness?.admissionUserIds).toBe(plan.userIds)
+    // The targets are one frozen list and the witnesses another: the operator is in the second only.
+    expect(plan.witness?.userIds).not.toBe(plan.userIds)
+    expect(plan.witness?.admissionUserIds).toBe(plan.witness?.userIds)
     for (const value of [plan, plan.roleIds, plan.userIds, plan.admissionUserIds, plan.witness, plan.witness?.userIds, plan.witness?.admissionUserIds]) {
       expect(Object.isFrozen(value)).toBe(true)
     }
@@ -345,8 +346,8 @@ describe('platform namespace admission command through the real default root', (
       plan: {
         intent: 'SET_ADMISSION',
         roleIds: [],
-        userIds: ['actor', 'target'],
-        admissionUserIds: ['actor', 'target'],
+        userIds: ['target'],
+        admissionUserIds: ['target'],
         witness: { userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'] },
       },
     })

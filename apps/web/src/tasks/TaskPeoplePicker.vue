@@ -125,6 +125,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'confirm', picked: TaskPeoplePicked): void
   (e: 'close'): void
+  (e: 'identity-change'): void
 }>()
 
 const SEARCH_DEBOUNCE_MS = 300
@@ -176,6 +177,7 @@ function reset(): void {
 function identityChanged(): boolean {
   if (readDispatchIdentity() === identity) return false
   reset()
+  emit('identity-change')
   return true
 }
 

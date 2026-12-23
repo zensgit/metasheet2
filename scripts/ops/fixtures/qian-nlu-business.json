@@ -1,0 +1,21 @@
+{
+  "schema": "qian-synthetic-purchase/v1",
+  "today": "2026-12-13",
+  "project": "P1",
+  "purchaseOption": "外购",
+  "purchases": [
+    { "id": "A", "project": "P1", "active": true, "choice": "外购", "reply": "", "done": false },
+    { "id": "B", "project": "P1", "active": true, "choice": "外购", "reply": "已确认", "done": false },
+    { "id": "C", "project": "P1", "active": true, "choice": "外购", "reply": "", "done": true },
+    { "id": "D", "project": "P1", "active": true, "choice": "自制", "reply": "", "done": false },
+    { "id": "E", "project": "P2", "active": true, "choice": "外购", "reply": "", "done": false },
+    { "id": "F", "project": "P1", "active": false, "choice": "外购", "reply": "", "done": false }
+  ],
+  "followUps": [
+    { "id": "A", "label": "Part A", "status": "跟进中", "owner": "Buyer A", "dueDate": "2026-12-12" },
+    { "id": "B", "label": "Part B", "status": "待处理", "owner": "Buyer B", "dueDate": "2026-12-13" },
+    { "id": "C", "label": "Part C", "status": "已完成", "owner": "Buyer C", "dueDate": "2026-12-10" },
+    { "id": "D", "label": "Part D", "status": "待处理", "owner": "", "dueDate": null },
+    { "id": "G", "label": "Part G", "status": "跟进中", "owner": "Buyer G", "dueDate": "2026-12-15" }
+  ]
+}

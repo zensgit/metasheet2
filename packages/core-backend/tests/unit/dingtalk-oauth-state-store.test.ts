@@ -214,7 +214,11 @@ describe('DingTalk OAuth state store', () => {
       redirectUri: 'https://example.com/login/dingtalk/callback', corpId: null,
     })
     vi.mocked(query).mockReset()
-    vi.mocked(transaction).mockReset()
+    vi.mocked(transaction).mockReset().mockImplementation(async (work) => work({
+      query: vi.fn(async (statement: string) => ({
+        rows: strictLoginUninstalledRows(statement) ?? [], rowCount: 0, command: 'SELECT', oid: 0, fields: [],
+      })) as typeof query,
+    }))
     vi.mocked(exchangeCodeForUserAccessToken).mockReset()
     vi.mocked(fetchDingTalkCurrentUser).mockReset()
     await __resetDingTalkOAuthStateStoreForTests()
@@ -244,6 +248,13 @@ describe('DingTalk OAuth state store', () => {
       valid: false,
       error: 'Invalid or unknown state parameter',
     })
+  })
+
+  it.each([true, false])('retains the selected application revision in one-time state (Redis: %s)', async shared => {
+    if (shared) vi.stubEnv('REDIS_URL', 'redis://localhost:6379')
+    const state = await generateState({ webLoginRevision: 'selected-revision' })
+    expect(await validateState(state)).toMatchObject({ valid: true, webLoginRevision: 'selected-revision' })
+    expect((await validateState(state)).valid).toBe(false)
   })
 
   it('round-trips an activate intent once with both target and administrator bound', async () => {

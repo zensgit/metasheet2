@@ -506,4 +506,19 @@ run('the D-C evidence stanza is values-free', () => {
   }
 })
 
+run('named occurrences keep unique snapshot line IDs and resolve their actual parent', () => {
+  const rows = ['left', 'right'].flatMap(position => [
+    expansionRow({ componentSourceId: 'assembly', componentCode: 'A', componentName: position, idempotencyKey: position,
+      sourceRelationship: { id: position, config: position }, parentOccurrenceKey: 'root' }),
+    expansionRow({ parentSourceId: 'assembly', idempotencyKey: position + '/bolt',
+      sourceRelationship: { id: 'bolt-rel', config: 'bolt-cfg' }, parentOccurrenceKey: position }),
+  ])
+  const result = mapExpansionRowsToSnapshotLines(rows, { snapshotBatchId: 'batch-position' })
+  assert.equal(new Set(result.lines.map(line => line.snapshotLineId)).size, rows.length)
+  for (const position of ['left', 'right']) {
+    const line = result.lines.find(line => line.pathKey === position + '/bolt')
+    assert.equal(line.parentName, position)
+  }
+})
+
 process.stdout.write('all stock-preparation-expansion-snapshot-mapper tests passed\n')

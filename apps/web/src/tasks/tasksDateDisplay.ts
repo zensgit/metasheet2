@@ -1,8 +1,7 @@
 /**
- * Viewer-facing date/time display for the `/tasks/:id` detail page — `dueAt` (a TIMED task's
- * absolute due instant) and an assignee's `completedAt`. Both are ISO instants from the backend;
- * this renders them in the VIEWER's own local time with the common `Intl.DateTimeFormat` options
- * for a record's date/time: `dateStyle: 'medium'`, `timeStyle: 'short'`, 24h (`hour12: false`).
+ * Viewer-facing date/time display for the task detail page. Timed deadlines and completion
+ * instants render in the viewer's local time. All-day deadlines retain their stored date,
+ * because the backend's derived end-of-day instant can fall on another day in the viewer's zone.
  *
  * (P3-3 correction: this used to be shown as the RAW ISO string, with a comment claiming the
  * backend already resolved the viewer-relevant representation. Viewer-local formatting now
@@ -31,10 +30,10 @@ export function formatViewerInstant(value: string, timeZone?: string, locale = '
 }
 
 export interface TaskDueFields {
-  /** Non-null for a TIMED task — an absolute instant, formatted viewer-local via
-   *  `formatViewerInstant`. */
+  /** Absolute due instant, including the derived end of the day for all-day tasks.
+   *  Only timed tasks and older bodies without a stored date display this viewer-local. */
   dueAt: string | null
-  /** `'YYYY-MM-DD'`, set for an all-day task. A WALL-CLOCK date, not an instant — never
+  /** `'YYYY-MM-DD'`, set for all-day and timed tasks. A WALL-CLOCK date, not an instant — never
    *  round-tripped through `Date`/`Intl` (doing so would silently reinterpret it in whatever zone
    *  the host happens to run in). */
   dueDate: string | null
@@ -46,10 +45,10 @@ export interface TaskDueFields {
 /** The three label-table entries the all-day form reads. */
 export type TasksDueLabels = Pick<TasksText, 'noDueDate' | 'timeZoneOpen' | 'timeZoneClose'>
 
-/** A TIMED task carries a non-null `dueAt` — display it viewer-local. An ALL-DAY task has
- *  `dueAt: null` and instead carries `dueDate` (+ optional `dueTime`, `timeZone`) — display those
- *  as given, `dueTime` included when present (P3-3: it used to be silently dropped here even when
- *  the backend sent it). Neither set means no due date at all.
+/** A stored date without a time is all-day, even when the backend sends a derived `dueAt`.
+ *  Display that date as given, with the task's zone in label brackets when present.
+ *  Timed tasks and older bodies without a stored date display `dueAt` viewer-local.
+ *  Without an instant, display the stored date and optional time; neither means no due date.
  *
  *  `labels` and `locale` travel together: the TIMED branch formats through `Intl` with `locale`,
  *  the ALL-DAY branch reads its brackets and the no-due placeholder from `labels`. */
@@ -58,7 +57,7 @@ export function formatDueDisplay(
   labels: TasksDueLabels = TASKS_ZH,
   locale = 'zh-CN',
 ): string {
-  if (task.dueAt) return formatViewerInstant(task.dueAt, undefined, locale)
+  if (task.dueAt && (!task.dueDate || task.dueTime)) return formatViewerInstant(task.dueAt, undefined, locale)
   if (task.dueDate) {
     const withTime = task.dueTime ? `${task.dueDate} ${task.dueTime.slice(0, 5)}` : task.dueDate
     return task.timeZone ? `${withTime}${labels.timeZoneOpen}${task.timeZone}${labels.timeZoneClose}` : withTime

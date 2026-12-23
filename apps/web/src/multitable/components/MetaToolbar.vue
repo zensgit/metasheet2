@@ -160,6 +160,8 @@
         </div>
       </MtPopover>
 
+      <slot name="view-actions" />
+
       <!-- Undo/Redo (UI-P2-1c: migrated to shared MtIconButton — ghost, icon-only) -->
       <span class="meta-toolbar__divider" aria-hidden="true"></span>
       <MtIconButton :icon="ICON.undo" :disabled="!canUndo" :title="l('toolbar.undoTitle')" :aria-label="l('toolbar.undo')" @click="emit('undo')" />
@@ -249,10 +251,10 @@
         </MtButton>
       </span>
       <!-- UI-P2-1c: primary CTA migrated to shared MtButton variant="primary". -->
-      <MtButton v-if="canCreateRecord" variant="primary" @click="emit('add-record')">{{ l('toolbar.newRecord') }}</MtButton>
+      <MtButton v-if="canCreateRecord && !createInFooter" variant="primary" @click="emit('add-record')">{{ l('toolbar.newRecord') }}</MtButton>
       <!-- 人工补充行 B3 (ADR §8 B3.3): on a registered project sheet in state `allowed` the same place holds
            「+ 新增人工补充行」 (`canCreateRecord` is off there, so never both). -->
-      <MtButton v-if="manualRowCreate && !canCreateRecord" variant="primary" data-testid="toolbar-add-manual-row" @click="emit('add-manual-row')">+ {{ manualRowLabel('entry.create', isZh) }}</MtButton>
+      <MtButton v-if="manualRowCreate && !canCreateRecord && !createInFooter" variant="primary" data-testid="toolbar-add-manual-row" @click="emit('add-manual-row')">+ {{ manualRowLabel('entry.create', isZh) }}</MtButton>
     </div>
   </div>
 </template>
@@ -330,6 +332,8 @@ const props = withDefaults(defineProps<{
   // 人工补充行 B3: true ⇒ the 「+ 新建记录」 place reads 「+ 新增人工补充行」 and emits `add-manual-row` (the workbench
   // passes it only in state `allowed` of a registered project sheet). Absent / false ⇒ unchanged.
   manualRowCreate?: boolean
+  /** The grid's own footer carries the create entry, so the toolbar shows none (import keeps `canCreateRecord`). */
+  createInFooter?: boolean
   canExport?: boolean
   // 备料分批拉取第一期 step 3: non-empty ⇒ the sheet's generic grid export is closed; the export buttons render
   // disabled with this reason. Absent / empty ⇒ unchanged (`canExport` alone decides, as before).
@@ -473,6 +477,12 @@ function onAddFilterGroup() {
 <style scoped>
 .meta-toolbar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--ms-border-light, #e7e8ec); background: var(--ms-bg-card, #fff); }
 .meta-toolbar__left { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 2px; align-items: center; }
+/* Only compact the four view controls when a visible action also needs room. */
+@media (max-width: 440px) {
+  .meta-toolbar__left:has(> .meta-toolbar__view-action) > :deep(.mt-popover__trigger > .mt-button) {
+    padding-inline: clamp(3px, 5vw - 12px, 10px);
+  }
+}
 .meta-toolbar__right { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 4px; align-items: center; }
 .meta-toolbar__export-closed { display: inline-flex; gap: 4px; align-items: center; cursor: not-allowed; }
 .meta-toolbar__divider { display: inline-block; width: 1px; align-self: stretch; margin: 4px 6px; background: var(--ms-border-light, #e7e8ec); flex-shrink: 0; }

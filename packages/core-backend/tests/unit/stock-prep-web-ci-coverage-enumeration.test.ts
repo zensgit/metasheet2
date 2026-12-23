@@ -63,7 +63,8 @@ function stockPrepSpecFiles(): string[] {
  * NOT run) must not count as enrolment.
  */
 function isSelectedByRequiredLane(script: string, fileName: string): boolean {
-  return requiredLaneTokens(script).some((token) => fileName.includes(token))
+  // Vitest matches the path, including the tests/ prefix used for the assistant specs.
+  return requiredLaneTokens(script).some((token) => `tests/${fileName}`.includes(token))
 }
 
 /**
@@ -114,7 +115,7 @@ function requiredLaneTokens(script: string): string[] {
       tokens.push(token)
     }
   }
-  return tokens.filter((token) => token.startsWith('StockPreparation'))
+  return tokens.filter((token) => token.startsWith('StockPreparation') || token.startsWith('tests/StockPreparation'))
 }
 
 describe('stock-preparation web specs are enrolled in a required CI lane', () => {
@@ -145,9 +146,9 @@ describe('stock-preparation web specs are enrolled in a required CI lane', () =>
   })
 
   it('the board specs this guard was written for are individually enrolled', () => {
-    // Named literally, so that deleting the sweep above without noticing still leaves the three
-    // specs an adversarial pass found dark pinned by name.
+    // Pin the board specs by name as well as checking the complete directory above.
     for (const file of [
+      'StockPreparationBoardAssistant.spec.ts',
       'StockPreparationProjectBoard.spec.ts',
       'StockPreparationProjectSync.spec.ts',
       'StockPreparationProjectSyncPanel.spec.ts',
@@ -155,6 +156,14 @@ describe('stock-preparation web specs are enrolled in a required CI lane', () =>
       expect(specs, `${file} must exist`).toContain(file)
       expect(isSelectedByRequiredLane(script, file), `${file} must run in the required web lane`).toBe(true)
     }
+  })
+
+  it('recognizes explicit tests/ filters without treating another directory or a longer filename as a match', () => {
+    const name = 'StockPreparationBoardAssistant.spec.ts'
+    expect(isSelectedByRequiredLane(`exec npx vitest run tests/${name}`, name)).toBe(true)
+    expect(isSelectedByRequiredLane(`exec npx vitest run other/${name}`, name)).toBe(false)
+    expect(isSelectedByRequiredLane(`exec npx vitest run tests/${name}.disabled`, name)).toBe(false)
+    expect(isSelectedByRequiredLane(`# tests/${name}\nexec npx vitest run unrelated`, name)).toBe(false)
   })
 
   it('reads the multi-line registration block, and still refuses tokens that live only in prose', () => {

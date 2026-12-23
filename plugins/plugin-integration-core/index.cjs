@@ -21,6 +21,7 @@ const { createDb } = require('./lib/db.cjs')
 const { createExternalSystemRegistry } = require('./lib/external-systems.cjs')
 const { createConnectionResolver } = require('./lib/connection-resolver.cjs')
 const { createReadSourceConfigStore } = require('./lib/read-source-config-store.cjs')
+const { createStockPreparationProjectDelete, isProjectDeleted } = require('./lib/stock-preparation-project-delete.cjs')
 const { createStockPreparationAuditStore } = require('./lib/stock-preparation-audit-store.cjs')
 const { createStockPreparationSourceBindingStore } = require('./lib/stock-preparation-source-binding-store.cjs')
 const { createStockPreparationHandoffStore } = require('./lib/stock-preparation-handoff-store.cjs')
@@ -321,10 +322,34 @@ module.exports = {
       logger,
       security: context.services && context.services.security,
     })
-    const db = createDb({
+    const structuredDb = createDb({
       database: context.api && context.api.database,
       logger,
     })
+    const selectedDispatchHost = context.services?.stockPreparationSelectedDispatchHost
+    const db = typeof selectedDispatchHost?.bindStructuredDatabase === 'function'
+      ? selectedDispatchHost.bindStructuredDatabase(structuredDb)
+      : structuredDb
+    const { records, provisioning } = context.api?.multitable ?? {}
+    const selectedSource = context.config?.stockPrepApplySandbox?.captureSelectedDispatchPreviews === true
+      && process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED === 'true'
+      && typeof selectedDispatchHost?.runArchiveWithin === 'function' && records && provisioning
+      ? require('./lib/stock-preparation-selected-runtime-source.cjs').createSelectedRuntimeSource({
+          db, recordsApi: records, provisioning, permission: 'admin',
+          runArchiveWithin: selectedDispatchHost.runArchiveWithin,
+          readScopes: selectedDispatchHost.readScopes,
+        })
+      : null
+    const originalArchive = selectedSource
+      ? require('./lib/stock-preparation-selected-original-archive.cjs').createSelectedOriginalArchive({
+          recordsApi: records, provisioning, permission: 'admin',
+        })
+      : null
+    const selectedRuntime = selectedSource
+      ? require('./lib/stock-preparation-selected-runtime-dispatch.cjs').createSelectedRuntimeDispatch({
+          db, host: selectedDispatchHost, currentArchive: selectedSource, originalArchive, provisioning,
+        })
+      : null
     const sqlServerQueryExecutor = createK3WiseSqlServerReadOnlyExecutor({ logger })
     const dataSourceFacade = (context.api && context.api.dataSources) || undefined
     const sealedSnapshotFacade = context.services
@@ -605,6 +630,17 @@ module.exports = {
         externalSystemRegistry,
         readSourceConfigStore,
         stockPreparationAuditStore,
+        stockPreparationProjectDeletionStatus: context.api.database?.transaction
+          ? scope => isProjectDeleted(context.api.database, scope) : null,
+        stockPreparationProjectDeleteAuthority: context.services?.stockPreparationProjectDeleteAuthority,
+        stockPreparationProjectDelete: context.api.database?.transaction && context.services?.stockPreparationProjectDeleteAuthority
+          && context.services?.stockPreparationProjectWriterActivity?.withConnection
+          ? createStockPreparationProjectDelete({
+              database: context.api.database,
+              auditStore: stockPreparationAuditStore,
+              authorizeWithin: context.services.stockPreparationProjectDeleteAuthority,
+            })
+          : null,
         stockPreparationSourceBindingStore,
         stockPreparationHandoffStore,
         stockPreparationProjectTargetStore,
@@ -613,6 +649,22 @@ module.exports = {
         stockPreparationProjectWriteLock,
         stockPreparationContinuationStore,
         stockPreparationRefreshGovernance,
+        stockPreparationSelectedDispatch: selectedSource ? {
+          ...selectedRuntime,
+          capture: selectedSource.capture,
+          sandboxOnly: true,
+          originalArchive: {
+            transaction: callback => db.transaction(callback),
+            runArchiveWithin: selectedDispatchHost.runArchiveWithin,
+            readProjectWithin: selectedDispatchHost.readProjectWithin,
+          },
+        } : null,
+        stockPreparationSelectedDispatchHistory: typeof selectedDispatchHost?.readBatchHistory === 'function'
+          ? { transaction: callback => db.transaction(callback), readWithin: selectedDispatchHost.readBatchHistory,
+              listWithin: selectedDispatchHost.listProjectBatches,
+              readReductionsWithin: selectedDispatchHost.readReductionHistory,
+              findReductionWithin: selectedDispatchHost.findReductionWithin }
+          : null,
         stockPreparationGovernedSheetProbe,
         stockPreparationPullBatchStore,
         stockPreparationComponentRulingStore,
@@ -660,9 +712,31 @@ module.exports = {
         throw new Error('YIDA_OWNER_RUNTIME_UNAVAILABLE')
       }
       const { createYidaOwnerRuntimeBinding } = await import('./lib/yida-owner-runtime-factory.mjs')
-      const binding = createYidaOwnerRuntimeBinding({ db, security: Object.freeze({
+      const ownerSecurity = Object.freeze({
         encrypt: security.encrypt.bind(security), decrypt: security.decrypt.bind(security),
-      }) })
+      })
+      // YiDa 发料确认日期回写 (design baseline v2.3 §7.3, slice Y9): one more frozen capability, assembled from what this
+      // plugin already owns — its db (ledger / audit / trace reads, the trace insert), the project-sheet registry, the
+      // sheet write lease and its own multitable records + provisioning. The host supplies the live re-check per call.
+      // Default OFF: every run reads INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED (exact 'true') first.
+      // Fails SOFT: a capability that cannot be assembled leaves only the write-back inactive (the send binding is the
+      // original two-member one, the recovery route answers its generic 404) and never takes the owner runtime down.
+      let issueConfirmWriteback = null
+      try {
+        const { createIssueConfirmWritebackCapability } = await import('./lib/yida-issue-confirm-writeback-ports.mjs')
+        issueConfirmWriteback = createIssueConfirmWritebackCapability({
+          db,
+          security: ownerSecurity,
+          projectTargetStore: stockPreparationProjectTargetStore,
+          projectWriteLock: stockPreparationProjectWriteLock,
+          multitable: () => (context.api && context.api.multitable) || null,
+          logger,
+        })
+      } catch {
+        if (typeof logger.warn === 'function') logger.warn(`[${PLUGIN_ID}] YIDA_ISSUE_CONFIRM_WRITEBACK_INACTIVE`)
+      }
+      const binding = createYidaOwnerRuntimeBinding({ db, security: ownerSecurity,
+        ...(issueConfirmWriteback ? { issueConfirmWriteback } : {}) })
       const handle = await yidaOwnerRuntime.activate(binding)
       if (!handle || typeof handle.stop !== 'function') throw new Error('YIDA_OWNER_RUNTIME_UNAVAILABLE')
       stopYidaOwnerRuntime = handle.stop.bind(handle)

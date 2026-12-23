@@ -880,6 +880,13 @@ export interface MultitableRecordsAPI {
     expectedVersion?: number
     /** OPTIONAL host fenced write — same contract as on `createRecord`. */
     writeFence?: PluginRecordWriteFence
+    /**
+     * OPTIONAL host write condition (#6812 review P2): an opaque, host-minted value
+     * (integration/yida-issue-confirm-writeback-authority.ts createYidaIssueConfirmWriteCondition) that the host
+     * re-decides inside this write's transaction. plugin-integration-core only, and only together with `writeFence`;
+     * anything the host did not mint is refused. No other write surface accepts it.
+     */
+    writeCondition?: unknown
   }): Promise<{
     id: string
     sheetId: string
@@ -956,6 +963,15 @@ export interface MultitableRecordsAPI {
    * `patchRecord` / `deleteRecord` (and the persist unit of work) refuse the overview for every plugin.
    */
   stockPreparationOverview?: StockPreparationOverviewRecordsPort
+  /** Same-sheet predecessor retirement and successor creation under one stock-preparation lease. */
+  replaceStockPreparationRecord?(input: {
+    sheetId: string
+    predecessorId: string
+    expectedVersion: number
+    predecessorChanges: Record<string, unknown>
+    data: Record<string, unknown>
+    writeFence: PluginRecordWriteFence
+  }): ReturnType<MultitableRecordsAPI['createRecord']>
 }
 
 /** S3 fix round 2 (F3): see `MultitableRecordsAPI.stockPreparationOverview`. */
@@ -1209,11 +1225,29 @@ export interface DatabaseModel {
 }
 
 /**
+ * Occupancy of the pool behind `query` and `transaction`, read without SQL. A field the driver does
+ * not expose as a finite number is null, never 0, so a reader cannot mistake an unknown occupancy for
+ * an empty pool (the attendance shadow recorder then admits nothing).
+ */
+export interface DatabasePoolHeadroom {
+  total: number | null
+  idle: number | null
+  waiting: number | null
+  max: number | null
+}
+
+/**
  * 数据库API
  */
 export interface DatabaseAPI {
   query(sql: string, params?: unknown[]): Promise<DatabaseQueryResult>
   transaction<T>(callback: (trx: DatabaseTransaction) => Promise<T>): Promise<T>
+  /**
+   * Read-only pool occupancy for best-effort background work that must not take a connection
+   * business work is waiting for (attendance org isolation shadow v2). Optional: hosts without a
+   * pool may omit it, and callers must then treat headroom as unknown.
+   */
+  poolHeadroom?(): DatabasePoolHeadroom
   model(name: string): DatabaseModel
 }
 
@@ -1562,6 +1596,7 @@ export interface PluginServices {
    * `approvals/approval-cancel-round-entry-port.ts`.
    */
   approvalCancelRoundEntry?: import('../approvals/approval-cancel-round-entry-port').ApprovalCancelRoundEntryPort
+  getAttendanceApprovalInboxAccess?(userId: string, tab: 'mine' | 'pending' | 'processed'): Promise<{ fullAdmin: boolean } | null>
   /**
    * 备料按部门列写权限 — host→plugin, narrow, least-privilege WRITE-SCOPE port over the platform's
    * real per-column permission table (`field_permissions`), the ONE table the grid's write gate
@@ -1880,6 +1915,12 @@ export interface PluginServices {
     /** W4C-3b P13: fixed request adapters captured once; routes submit closed data only. */
     createRequestOperationBoundary(config: {
       adapters: import('../attendance/w4c3b-request-operation-boundary').AttendanceRequestOperationAdaptersV1
+      /**
+       * Attendance org isolation AOI-0 (shadow v2), optional: called synchronously at the start of
+       * every transaction attempt of the boundary's `execute`, before that attempt's first statement.
+       * The plugin passes it only in shadow mode; absent, the runner calls nothing.
+       */
+      onTransactionAttemptStart?: () => void
     }): import('../attendance/w4c3b-request-operation-boundary').AttendanceRequestOperationBoundaryV1
     /**
      * Approval-change-request lock §3 C-1 — bind the boundary built by `createRequestOperationBoundary`
@@ -2270,6 +2311,16 @@ export interface PluginServices {
       tenantId: string
     }): Promise<{ member: boolean }>
   }
+  /** Private to integration-core. No raw query, unlinked append or caller-provided authority. */
+  stockPreparationSelectedDispatchHost?: ReturnType<typeof import('../services/integration-selected-append-context').createIntegrationSelectedDispatchContext>['port']
+  stockPreparationProjectWriterActivity?: {
+    withConnection<T>(operation: (session: Pick<DatabaseTransaction, 'query'>) => Promise<T>): Promise<T>
+  }
+  stockPreparationProjectDeleteAuthority?: (
+    tx: Pick<DatabaseTransaction, 'query'>,
+    scope: { actor: string; tenantId: string; projectNo?: string },
+  ) => Promise<undefined | ((selection: import('../services/stock-preparation-project-delete-sheet-writes').ProjectDeleteSheetSelection) =>
+    Promise<import('../services/stock-preparation-project-delete-sheet-writes').ProjectDeleteSheetWrites>)>
   notification: NotificationService // Notification service instance
   automationRegistry: PluginAutomationRegistryService
   rbacProvisioning: PluginRbacProvisioningService

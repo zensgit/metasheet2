@@ -1,0 +1,75 @@
+name: Windows PG17 authorization and approvals
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/authorization-windows-pg17.yml'
+      - 'scripts/ops/authorization-windows-pg17.mjs'
+      - 'packages/core-backend/src/admin/authorization-operation-fence.ts'
+      - 'packages/core-backend/tests/unit/authorization-operation-fence.test.ts'
+      - 'packages/core-backend/tests/integration/authorization-operation-*.db.test.ts'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/authorization-windows-pg17.yml'
+      - 'scripts/ops/authorization-windows-pg17.mjs'
+      - 'packages/core-backend/src/admin/authorization-operation-fence.ts'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-authorization-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows-pg17:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - name: Preserve the migration sources as checked in
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Install locked workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download and verify PostgreSQL 17.12
+        timeout-minutes: 8
+        run: node scripts/ops/authorization-windows-pg17.mjs download
+      - name: Initialize and start the isolated Windows database cluster
+        timeout-minutes: 5
+        run: node scripts/ops/authorization-windows-pg17.mjs initialize
+      - name: Migrate the fixture databases as the ordinary database owner
+        timeout-minutes: 12
+        run: node scripts/ops/authorization-windows-pg17.mjs migrate
+      - name: Verify role assignment, ordinary user denial, direct grants and audit rollback
+        run: node scripts/ops/authorization-windows-pg17.mjs authorization
+      - name: Verify B3 and B4 handler and approval transitions on the migrated database
+        run: node scripts/ops/authorization-windows-pg17.mjs approvals
+      - name: Stop and remove the synthetic cluster
+        if: always()
+        run: node scripts/ops/authorization-windows-pg17.mjs cleanup
+      - name: Verify B7 row selection, permissions and YiDa targets
+        run: >-
+          pnpm --filter @metasheet/web exec vitest run
+          tests/multitable-workbench-1672-1673.spec.ts
+          tests/multitable-grid-controlled-collapse.spec.ts
+          tests/StockPreparationYidaTargets.spec.ts
+          --retry=0 --minWorkers=1 --maxWorkers=2
+      - name: Install Chromium for approval dialogs
+        run: pnpm --filter @metasheet/web exec playwright install chromium
+      - name: Verify B4 member action dialogs in Chromium
+        run: >-
+          pnpm --filter @metasheet/web exec playwright test
+          --config playwright.approval-verification.config.ts
+          verification/approval-member-action-dialog.spec.ts
+          --retries=0 --workers=1

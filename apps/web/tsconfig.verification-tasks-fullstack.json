@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.verification-tasks.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./verification-output/_tasks-fullstack/types.tsbuildinfo",
+    "noEmit": true
+  },
+  "include": [
+    "src/**/*.d.ts",
+    "playwright.tasks-fullstack.config.ts",
+    "fullstack-verification/**/*.ts"
+  ]
+}

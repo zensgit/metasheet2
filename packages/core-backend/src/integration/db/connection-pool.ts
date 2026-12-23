@@ -5,6 +5,7 @@ import { noteSettlementCoordinationMainPoolAccessV1 } from '../../attendance/coo
 import { Logger } from '../../core/logger'
 import type { RecoveryArchiveTransactionDepthProbe } from '../../multitable/recovery-archive-crypto'
 import { secretManager } from '../../security/SecretManager'
+import { databaseConnectionConfig } from './connection-config'
 import { coreMetrics } from '../metrics/metrics'
 
 export interface QueryOptions {
@@ -200,13 +201,19 @@ export class ConnectionPool {
     }
   }
 
-  async transaction<T>(handler: (client: { query: TransactionQuery; __rawClient: PoolClient }) => Promise<T>): Promise<T> {
+  async transaction<T>(handler: (client: {
+    query: TransactionQuery
+    __rawClient: PoolClient
+    /** Stays true through completion; false just before release, and never true again. */
+    __isBorrowed: () => boolean
+  }) => Promise<T>): Promise<T> {
     const rawClient = await this.pool.connect()
     const depthContext: TransactionDepthContext = {
       active: true,
       parent: this.transactionDepth.getStore(),
     }
     return this.transactionDepth.run(depthContext, async () => {
+      let discard = false
       try {
         await rawClient.query('BEGIN')
         const query: TransactionQuery = async <R extends QueryResultRow = QueryResultRow>(
@@ -220,19 +227,21 @@ export class ConnectionPool {
           }
           return rawClient.query<R>(sqlOrConfig)
         }
-        const result = await handler({ query, __rawClient: rawClient })
+        const result = await handler({ query, __rawClient: rawClient, __isBorrowed: () => depthContext.active })
         await rawClient.query('COMMIT')
         return result
       } catch (e) {
         try {
           await rawClient.query('ROLLBACK')
         } catch (rollbackErr) {
+          discard = true
           this.logger.error('ROLLBACK failed', rollbackErr instanceof Error ? rollbackErr : undefined)
         }
         throw e
       } finally {
         depthContext.active = false
-        rawClient.release()
+        if (discard) rawClient.release(true)
+        else rawClient.release()
       }
     })
   }
@@ -246,27 +255,18 @@ export class ConnectionPool {
   }
 }
 
-class PoolManager {
+export class PoolManager {
   private main: ConnectionPool
+  private mainOptions!: ConnectionPoolOptions
+  private stockPreparationActivityPool?: ConnectionPool
   private readonly pools: Map<string, ConnectionPool> = new Map()
   private logger = new Logger('PoolManager')
 
   constructor() {
-    const connectionString = secretManager.get('DATABASE_URL', { required: process.env.NODE_ENV === 'production' })
+    const { connectionString, ssl, max } = databaseConnectionConfig(secretManager)
     if (!connectionString) {
       this.logger.warn('DATABASE_URL not set; database pool will use driver defaults and may fail to connect')
     }
-
-    const sslDisabledByEnv = ['false', '0', 'off', 'no'].includes((process.env.DB_SSL || '').trim().toLowerCase())
-    const ssl =
-      process.env.NODE_ENV === 'production' && !sslDisabledByEnv
-        ? {
-            rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false',
-            ca: process.env.DB_SSL_CA,
-            cert: process.env.DB_SSL_CERT,
-            key: process.env.DB_SSL_KEY,
-          }
-        : false
 
     this.main = this.createPool(
       'main',
@@ -274,7 +274,7 @@ class PoolManager {
         connectionString,
 
         // 连接池安全配置
-        max: parseInt(process.env.DB_POOL_MAX || '20', 10), // 最大连接数
+        max, // 最大连接数
         min: parseInt(process.env.DB_POOL_MIN || '2', 10),  // 最小连接数
 
         // 超时配置
@@ -302,8 +302,24 @@ class PoolManager {
   createPool(name: string, opts: ConnectionPoolOptions): ConnectionPool {
     const pool = new ConnectionPool({ ...opts, name })
     this.pools.set(name, pool)
-    if (name === 'main') this.main = pool
+    if (name === 'main') {
+      this.main = pool
+      this.mainOptions = opts
+    }
     return pool
+  }
+
+  // A slow stock-preparation writer can wait for upstream IO while holding its advisory
+  // lock. Its business queries must still have access to every connection in the main pool.
+  getStockPreparationActivityPool(): ConnectionPool {
+    const name = 'stock-preparation-writer-activity'
+    return this.stockPreparationActivityPool ??= new ConnectionPool({
+      ...this.mainOptions,
+      name,
+      min: 0,
+      max: Math.min(4, this.mainOptions.max ?? 20),
+      application_name: name,
+    })
   }
 
   /**
@@ -368,8 +384,10 @@ class PoolManager {
    * 优雅关闭所有连接池
    */
   async close(): Promise<void> {
+    const pools = Array.from(this.pools.values())
+    if (this.stockPreparationActivityPool) pools.push(this.stockPreparationActivityPool)
     await Promise.all(
-      Array.from(this.pools.values()).map(async (pool) => {
+      pools.map(async (pool) => {
         try {
           // Stop metrics collection before closing
           pool.stopMetricsCollection()

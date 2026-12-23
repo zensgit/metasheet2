@@ -56,6 +56,11 @@ export interface ICollabService {
   setTokenVerifier(verifier: (token: string) => Promise<string | null>): void;
   setSheetRoomAuthChecker(checker: (input: { sheetId: string; userId: string; socketId: string }) => Promise<boolean>): void;
   setCommentRoomAuthChecker(checker: (input: { spreadsheetId: string; rowId?: string; userId: string; socketId: string }) => Promise<boolean>): void;
+  /** Attaches realtime protection; in baseline mode the service behaves as it does without one. */
+  setRealtimeProtection(
+    protection: import('../realtime-authz/protection').RealtimeProtection,
+    connections: import('../realtime-authz/protected-connections').ProtectedConnections,
+  ): void;
   broadcast(event: string, data: unknown): void;
   broadcastTo(room: string, event: string, data: unknown): void;
   sendTo(userId: string, event: string, data: unknown): void;
@@ -66,6 +71,8 @@ export interface ICollabService {
   getRoomMembers(room: string): Promise<string[]>;
   /** Return user IDs that currently joined the comment inbox stream. */
   getCommentInboxSubscriberIds(): string[];
+  /** Stop of the server only: closes every transport with its standard close; returns how many. */
+  closeTransportsForShutdown(): number;
 }
 
 export interface ICollectionManager {
@@ -169,8 +176,13 @@ export const ICommentService = createIdentifier<ICommentService>('comment-servic
  * ============================================================================
  */
 
+interface CommentDisplayOptions {
+    /** Set by the route only for an authenticated interactive session. */
+    includeAuthorNames?: boolean;
+}
+
 /** Options for querying comments within a spreadsheet. */
-export interface CommentQueryOptions {
+export interface CommentQueryOptions extends CommentDisplayOptions {
     /** Filter to a specific record (row). Alias: targetId on frontend. */
     rowId?: string;
     /** Canonical alias for `rowId`. */
@@ -222,7 +234,7 @@ export interface CommentReactionSummary {
  * directly. Otherwise, mentions are auto-parsed from `content` using the
  * `@[Display Name](user-id)` format.
  */
-export interface CommentCreateInput {
+export interface CommentCreateInput extends CommentDisplayOptions {
     /**
      * The spreadsheet/table ID that owns the target record.
      * @deprecated Prefer using `containerId` in frontend code; `spreadsheetId` is the canonical API name.
@@ -254,7 +266,7 @@ export interface CommentCreateInput {
  * Mention precedence: if `mentions` is provided, those user IDs are used
  * directly. Otherwise, mentions are auto-parsed from `content`.
  */
-export interface CommentUpdateInput {
+export interface CommentUpdateInput extends CommentDisplayOptions {
     /** Updated comment body. */
     content: string;
     /**
@@ -289,6 +301,8 @@ export interface CommentRecord {
     content: string;
     /** Author user ID. */
     authorId: string;
+    /** Active author's display name, only on eligible HTTP responses. */
+    authorName?: string;
     /** Parent comment ID if this is a reply. */
     parentId?: string;
     /** Whether this comment thread has been resolved. */
@@ -494,7 +508,7 @@ export interface ICommentService {
     /** #5831 part B: `scope` is required and applied before COUNT and LIMIT/OFFSET. */
     getInbox(
       userId: string,
-      options: Pick<CommentQueryOptions, 'limit' | 'offset'> | undefined,
+      options: Pick<CommentQueryOptions, 'limit' | 'offset' | 'includeAuthorNames'> | undefined,
       scope: CommentInboxScope,
     ): Promise<{ items: CommentInboxItem[]; total: number }>;
     /** @deprecated Use `getUnreadSummary()` for richer unread data. #5831 part B: `scope` is required. */

@@ -301,6 +301,33 @@ if (!dts.includes('FormFieldGeneric') || !dts.includes('FormFieldRecordLink')) {
 }
 ok('SDK types include strict record-link/department surfaces + FormField union')
 
+const handoffRetry = json?.paths?.['/api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/retry-flow']?.post
+const flowContext = json?.paths?.['/api/multitable/stock-prep-flow-context/{instanceId}']?.get
+if (handoffRetry?.operationId !== 'retryStockPreparationHandoffFlow' || flowContext?.operationId !== 'getStockPreparationFlowContext') {
+  fail('stock-preparation native workflow operations are missing')
+}
+const retryBody = handoffRetry?.requestBody?.content?.['application/json']?.schema
+if (retryBody?.additionalProperties !== false ||
+  JSON.stringify([...(retryBody?.required ?? [])].sort()) !== JSON.stringify(['expectedFlowId', 'expectedVersion', 'operationId', 'phase'])) {
+  fail('handoff retry must bind the operation, batch version and exact flow attempt')
+}
+const originalRows = json?.components?.schemas?.StockPrepFlowContext
+if (originalRows?.additionalProperties !== false ||
+  JSON.stringify(Object.keys(originalRows?.properties ?? {}).sort()) !== JSON.stringify(['batchId', 'fields', 'projectNo', 'rows', 'sheetId', 'viewId'])) {
+  fail('native workflow context must expose only the read-only row projection')
+}
+if (!flowContext?.responses?.['403'] || !flowContext?.responses?.['404']) {
+  fail('native workflow context must describe its permission and instance refusals')
+}
+const handoffDetail = json?.components?.schemas?.StockPrepHandoffDetail?.allOf?.[1]
+for (const field of ['flows', 'canRetryEntryFlow', 'canRetryCompletionCc']) {
+  if (!handoffDetail?.required?.includes(field)) fail(`handoff detail must include ${field}`)
+}
+for (const name of ['retryStockPreparationHandoffFlow', 'getStockPreparationFlowContext', 'StockPrepHandoffFlow', 'StockPrepFlowContext', 'stockPreparationHandoffId', 'stockPreparationFlowId']) {
+  if (!dts.includes(name)) fail(`SDK types missing ${name}`)
+}
+ok('native handoff workflow contracts are versioned and read-only')
+
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 if (pkg.name !== '@metasheet/openapi') {
   fail(`packages/openapi/package.json name must be @metasheet/openapi, got ${pkg.name}`)

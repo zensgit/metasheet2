@@ -300,10 +300,10 @@ function readErrorCode(payload: unknown): string {
   return STABLE_ERROR_CODE_RE.test(code) ? code : 'request_failed'
 }
 
-async function requestJson(path: string, init: RequestInit): Promise<unknown> {
+async function requestJson(path: string, init: RequestInit, send: typeof apiFetch = apiFetch): Promise<unknown> {
   let response: Response
   try {
-    response = await apiFetch(path, init)
+    response = await send(path, init)
   } catch {
     fail('network_error', 0)
   }
@@ -317,10 +317,10 @@ async function requestJson(path: string, init: RequestInit): Promise<unknown> {
   return payload
 }
 
-export async function listElearningCertificateTemplates(): Promise<ElearningCertificateTemplate[]> {
+export async function listElearningCertificateTemplates(send: typeof apiFetch = apiFetch): Promise<ElearningCertificateTemplate[]> {
   const payload = await requestJson('/api/elearning/admin/certificate-templates', {
     method: 'GET',
-  })
+  }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, ['items']) || !Array.isArray(payload.items)) {
     failShape(200)
   }
@@ -329,6 +329,7 @@ export async function listElearningCertificateTemplates(): Promise<ElearningCert
 
 export async function publishElearningCertificateTemplate(
   input: ElearningCertificateTemplatePublishInput,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningCertificateTemplate> {
   return parseTemplate(await requestJson('/api/elearning/admin/certificate-templates', {
     method: 'POST',
@@ -339,11 +340,12 @@ export async function publishElearningCertificateTemplate(
       templateText: requireTemplateText(input.templateText),
       backgroundImageUrl: requireInputBackgroundUrl(input.backgroundImageUrl),
     }),
-  }), 200)
+  }, send), 200)
 }
 
 export async function issueElearningCertificate(
   input: ElearningCertificateIssueInput,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningCertificateIssue> {
   const parameters = normalizeInputParameters(input.parameters)
   return parseIssue(await requestJson('/api/elearning/admin/certificate-issues', {
@@ -354,11 +356,11 @@ export async function issueElearningCertificate(
       userId: requireInputText(input.userId),
       parameters,
     }),
-  }), 200)
+  }, send), 200)
 }
 
-export async function listMyElearningCertificates(): Promise<ElearningCertificateIssue[]> {
-  const payload = await requestJson('/api/elearning/certificates', { method: 'GET' })
+export async function listMyElearningCertificates(send: typeof apiFetch = apiFetch): Promise<ElearningCertificateIssue[]> {
+  const payload = await requestJson('/api/elearning/certificates', { method: 'GET' }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, ['items']) || !Array.isArray(payload.items)) {
     failShape(200)
   }

@@ -132,7 +132,7 @@ describeDb('⑤ unscheduled-shift reminder (real DB)', () => {
       )
 
       // === (f) PARITY: our pure scan vs the exported predicate, for every seeded user ===
-      const svc = new UnscheduledReminderService({ query: serviceQuery, now: at0701, lookaheadDays: 1 })
+      const svc = new UnscheduledReminderService({ enforceSessionOrg: false, query: serviceQuery, now: at0701, lookaheadDays: 1 })
       const scanned = await svc.scanCandidates(target)
       const scannedMine = new Set(scanned.filter((c) => c.orgId === org).map((c) => c.userId))
       for (const u of allUsers) {
@@ -143,7 +143,7 @@ describeDb('⑤ unscheduled-shift reminder (real DB)', () => {
       expect(scannedMine).toEqual(new Set([uNoAssign, uDraft]))
 
       // === run: claims uNoAssign and produces C5 delivery rows (scope assertions to our org; scan is global) ===
-      const svcCap = new UnscheduledReminderService({ query: serviceQuery, now: at0701, lookaheadDays: 1 })
+      const svcCap = new UnscheduledReminderService({ enforceSessionOrg: false, query: serviceQuery, now: at0701, lookaheadDays: 1 })
       const firstRun = await svcCap.run()
       expect(firstRun.claimed).toBeGreaterThanOrEqual(1)
       const rowCount = async (uid: string, d: string) =>
@@ -229,6 +229,78 @@ describeDb('⑤ unscheduled-shift reminder (real DB)', () => {
       await pool.query('DELETE FROM users WHERE id = ANY($1::text[])', [[...allUsers, ownerActive, subOwnerInactive]]).catch(() => undefined)
     }
   })
+  it('isolates subjects, group managers and stale dispatch repair after an org move', async () => {
+    const client = await pool.connect()
+    const org = 'org-a-' + randomUUID()
+    const otherOrg = 'org-b-' + randomUUID()
+    const group = randomUUID()
+    const users = ['member', 'moved', 'inactive-membership', 'inactive-user', 'case-variant'].map(kind => ({
+      kind, subject: randomUUID(), manager: randomUUID(),
+    }))
+    const target = '2034-06-05'
+    const query: UnscheduledReminderQuery = async (sql, params) => client.query(sql, params)
+    const options = { query, now: () => new Date('2034-06-04T00:00:00Z') }
+    try {
+      await client.query('BEGIN')
+      await client.query(`INSERT INTO attendance_groups (id, org_id, name, attendance_type)
+        VALUES ($1,$2,'reminder group','scheduled_shift')`, [group, org])
+      for (const { kind, subject, manager } of users) {
+        for (const id of [subject, manager]) {
+          await client.query(`INSERT INTO users (id, email, password_hash, name, role, is_active)
+            VALUES ($1,$2,'disabled',$1,'user',$3)`, [id, id + '@example.test', kind !== 'inactive-user'])
+          await client.query('INSERT INTO user_orgs (org_id, user_id, is_active) VALUES ($1,$2,$3)',
+            [kind === 'case-variant' ? org.toUpperCase() : org, id, kind !== 'inactive-membership'])
+        }
+        await client.query('INSERT INTO attendance_group_members (id, org_id, group_id, user_id) VALUES ($1,$2,$3,$4)',
+          [randomUUID(), org, group, subject])
+        await client.query('INSERT INTO attendance_group_managers (id, org_id, group_id, user_id, role) VALUES ($1,$2,$3,$4,$5)',
+          [randomUUID(), org, group, manager, kind === 'moved' ? 'sub_owner' : 'owner'])
+      }
+      const [member, moved] = users
+      const stale = await client.query(`INSERT INTO attendance_unscheduled_reminder_dispatch (org_id, user_id, target_date)
+        VALUES ($1,$2,'2034-06-04') RETURNING id, org_id, user_id, target_date::text, reminder_type`, [org, moved.subject])
+      await client.query('DELETE FROM user_orgs WHERE org_id=$1 AND user_id=ANY($2::text[])', [org, [moved.subject, moved.manager]])
+      await client.query('INSERT INTO user_orgs (org_id, user_id, is_active) VALUES ($1,$2,true), ($1,$3,true)',
+        [otherOrg, moved.subject, moved.manager])
+
+      const readSubjects = async () => (await client.query(
+        'SELECT user_id FROM attendance_unscheduled_reminder_dispatch WHERE org_id=$1 AND target_date=$2', [org, target],
+      )).rows.map(row => row.user_id as string).sort()
+      const readDeliveries = async () => (await client.query(`
+        SELECT source_id, recipient_user_id, status, last_error, payload
+        FROM attendance_notification_deliveries WHERE org_id=$1 AND source_type='unscheduled_reminder'`, [org])).rows
+
+      await client.query('SAVEPOINT after_move')
+      const enforced = new UnscheduledReminderService({ ...options, enforceSessionOrg: true })
+      await enforced.run()
+      expect(await readSubjects()).toEqual([member.subject])
+      expect(await enforced.produceDeliveriesForDispatches(stale.rows)).toBe(0)
+      const rows = await readDeliveries()
+      expect(rows.map(row => row.recipient_user_id).sort()).toEqual([member.subject, member.manager].sort())
+      for (const row of rows) {
+        expect(row).toMatchObject({ status: 'pending', last_error: null, payload: { subjectUserId: member.subject } })
+      }
+      for (const { subject, manager } of users.slice(1)) {
+        expect(JSON.stringify(rows)).not.toContain(subject)
+        expect(JSON.stringify(rows)).not.toContain(manager)
+      }
+
+      await client.query('ROLLBACK TO SAVEPOINT after_move')
+      await new UnscheduledReminderService({ ...options, enforceSessionOrg: false }).run()
+      expect(await readSubjects()).toEqual(users.map(({ subject }) => subject).sort())
+      const legacyRows = await readDeliveries()
+      expect(legacyRows).toHaveLength(36) // five new dispatches and one repair, each with six recipients
+      expect(legacyRows).toContainEqual(expect.objectContaining({
+        recipient_user_id: moved.manager, source_id: stale.rows[0].id, status: 'pending',
+        payload: expect.objectContaining({ subjectUserId: moved.subject }),
+      }))
+      expect(legacyRows).toContainEqual(expect.objectContaining({
+        recipient_user_id: users[3].manager, status: 'skipped', last_error: 'recipient_inactive_or_missing',
+      }))
+    } finally {
+      try { await client.query('ROLLBACK') } finally { client.release() }
+    }
+  }, 60_000)
 })
 
 function parsePayload(value: unknown): Record<string, unknown> {

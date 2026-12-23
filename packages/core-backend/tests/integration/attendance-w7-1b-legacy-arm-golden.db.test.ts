@@ -384,6 +384,7 @@ describeDb('W7-1b — W7-R3 structural parity: legacy-arm golden equality (real 
     const trx = pluginTrx(pool)
     for (const f of Object.values(fixtures)) {
       const context = await build(trx, {
+        enforceSessionOrg: false,
         orgId: f.orgId,
         userId: f.userId,
         workDate: f.workDate,
@@ -549,7 +550,7 @@ describeDb('W7-1b — W7-R3 structural parity: legacy-arm golden equality (real 
       loadOrgRuleFacts: async () => {
         throw new Error('W7-2 golden harness: loadOrgRuleFacts must be unreachable (no memberships seeded)')
       },
-      buildLegacyFrozenContext: (legacyArgs: Record<string, unknown>) => build(trx, legacyArgs),
+      buildLegacyFrozenContext: (legacyArgs: Record<string, unknown>) => build(trx, { ...legacyArgs, enforceSessionOrg: false }),
     } as never
   }
 

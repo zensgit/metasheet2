@@ -3,8 +3,9 @@
  * The version UUID is assigned by the database trigger. This module records
  * only the current required-password-change of a genuine session.
  */
-import { transaction as runPoolTransaction } from '../db/pg'
+import { transaction as runPoolTransaction } from './user-access-transaction'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { declareUserAccess, isUserAccessBusyError } from './user-access-lock'
 import { evaluateUserAuthenticationGate } from './user-activation'
 import {
   assertAuthenticatedSessionContext,
@@ -48,6 +49,7 @@ export type AdminGrantRequiredPasswordChange = Readonly<{
 }>
 
 export type AdminGrantCredentialEstablishment = Readonly<{
+  watermark: Readonly<{ timestampUs: string; rowVersion: string }>
   establishmentId: string
   userId: string
   credentialVersion: string
@@ -293,7 +295,7 @@ RETURNING id::text AS establishment_id, established_at`,
        updated_by = $2,
        reason = $3
  WHERE user_id = $1
-RETURNING floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us`,
+RETURNING floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us, xmin::text AS row_version`,
     readCredential: `SELECT u.local_credential_version::text AS credential_version,
        u.local_password_set,
        u.must_change_password,
@@ -472,6 +474,8 @@ export async function changeRequiredPasswordWithProvenance(
       await executor.query(SET_READ_COMMITTED)
       await executor.query(SET_LOCK_TIMEOUT)
       await executor.query(SET_STATEMENT_TIMEOUT)
+      // The account whose password is written is declared before any lock of the transaction.
+      await declareUserAccess(executor, { exclusive: [userId] })
       const schema = await resolveAdminGrantInstallSchema(executor, 'ADMIN_GRANT_CREDENTIAL_UNAVAILABLE')
       const statements = adminGrantCredentialStatements(schema)
       const users = await readRows(executor, statements.lockUser, [userId])
@@ -508,8 +512,10 @@ export async function changeRequiredPasswordWithProvenance(
       if (establishmentId === null || establishedAt === null) throw unavailable()
       const advanced = await readRows(executor, statements.advanceWatermark, [userId, userId, ADVANCE_REASON])
       const watermarkUs = advanced.length === 1 ? textOf(advanced[0].watermark_us) : null
-      if (watermarkUs === null || !INTEGER_TEXT.test(watermarkUs)) throw unavailable()
+      const rowVersion = advanced.length === 1 ? textOf(advanced[0].row_version) : null
+      if (watermarkUs === null || !INTEGER_TEXT.test(watermarkUs) || rowVersion === null || !INTEGER_TEXT.test(rowVersion)) throw unavailable()
       return Object.freeze({
+        watermark: { timestampUs: watermarkUs, rowVersion },
         establishmentId,
         userId,
         credentialVersion,
@@ -520,6 +526,8 @@ export async function changeRequiredPasswordWithProvenance(
     })
   } catch (error) {
     if (error instanceof AdminGrantActorInputError || error instanceof SecurityActionProofContractError) throw error
+    // The wait for the account ran out before anything was written: the request may be made again.
+    if (isUserAccessBusyError(error)) throw error
     throw unavailable()
   }
 }

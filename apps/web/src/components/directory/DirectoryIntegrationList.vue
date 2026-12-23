@@ -45,6 +45,7 @@
             身份：{{ integration.config.identityStatus === 'mismatch' ? '企业与应用归属不一致' : integration.config.identityStatus === 'verified' ? '管理员已核验' : '未核验' }}
           </small>
           <small v-if="integration.config.identityVerification">应用所属企业：{{ integration.config.identityVerification.appCorpName }}</small>
+          <small v-if="integration.config.connectionDisabled">连接已停用（成员权限保留）</small>
           <small>自动同步：{{ integration.syncEnabled ? '开启' : '关闭' }}</small>
           <small>Corp ID：{{ integration.corpId }}</small>
           <small>本地组织：{{ integration.orgId || '未提供' }}</small>

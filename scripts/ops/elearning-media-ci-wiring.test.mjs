@@ -44,6 +44,8 @@ const WEB_SPECS = [
   'tests/elearning-client.spec.ts',
   'tests/elearning-app-client.spec.ts',
   'tests/elearning-app-installation-section.spec.ts',
+  'tests/elearning-gradebook.spec.ts',
+  'tests/elearning-shared-grade-table.spec.ts',
   'tests/elearning-analytics-admin.spec.ts',
   'tests/elearning-analytics-client.spec.ts',
   'tests/elearning-analytics-period.spec.ts',
@@ -59,6 +61,7 @@ const WEB_SPECS = [
   'tests/elearning-learner-view.spec.ts',
   'tests/elearning-admin-view.spec.ts',
   'tests/elearning-routes.spec.ts',
+  'tests/elearning-results-export.spec.ts',
   'tests/elearning-manual-grading-client.spec.ts',
   'tests/elearning-manual-grading-view.spec.ts',
   'tests/elearning-learning-profile-client.spec.ts',
@@ -70,10 +73,12 @@ const WEB_SPECS = [
   'tests/elearning-practice-client.spec.ts',
   'tests/elearning-practice-learner.spec.ts',
   'tests/elearning-title-admin.spec.ts',
+  'tests/elearning-session-fetch-callsites.spec.ts',
 ]
 
 const WEB_GUARD_PATHS = [
   'apps/web/src/services/elearning.ts',
+  'apps/web/src/services/elearningGradebook.ts',
   'apps/web/src/services/elearningAnalytics.ts',
   'apps/web/src/services/elearningContent.ts',
   'apps/web/src/services/elearningCredit.ts',
@@ -82,6 +87,22 @@ const WEB_GUARD_PATHS = [
   'apps/web/src/services/elearningProfile.ts',
   'apps/web/src/services/elearningPortal.ts',
   'apps/web/src/services/elearningPractice.ts',
+  'apps/web/src/services/elearningAssessmentAdmin.ts',
+  'apps/web/src/views/ElearningAssessmentAdminSection.vue',
+  'apps/web/src/views/ElearningBankQuestionForm.vue',
+  'apps/web/src/views/ElearningPublishedExamPicker.vue',
+  'apps/web/src/views/ElearningGradebookSection.vue',
+  'apps/web/src/views/ElearningPrivateGradeTable.vue',
+  'apps/web/src/views/ElearningGradeColumns.vue',
+  'apps/web/src/views/ElearningGradeMembers.vue',
+  'apps/web/src/views/ElearningSharedGradeTable.vue',
+  'apps/web/src/views/MultitableHomeView.vue',
+  'apps/web/src/multitable/components/MetaGridTable.vue',
+  'apps/web/src/multitable/utils/yjs-text-eligibility.ts',
+  'apps/web/src/services/elearningResultsExport.ts',
+  'apps/web/src/multitable/views/MultitableLearningResultsView.vue',
+  'apps/web/src/multitable/utils/learning-results-time.ts',
+  'apps/web/src/views/ElearningResultsExportSection.vue',
   'apps/web/src/views/ElearningAdminView.vue',
   'apps/web/src/views/ElearningAnalyticsAdminSection.vue',
   'apps/web/src/views/ElearningAnalyticsPeriodSection.vue',
@@ -93,6 +114,9 @@ const WEB_GUARD_PATHS = [
   'apps/web/src/views/ElearningCertificateAdminSection.vue',
   'apps/web/src/views/ElearningCertificateWalletSection.vue',
   'apps/web/src/views/ElearningLearnerView.vue',
+  'apps/web/src/views/ElearningExamPage.vue',
+  'apps/web/src/views/ElearningResultPage.vue',
+  'apps/web/src/views/useElearningExamPages.ts',
   'apps/web/src/views/ElearningWatchChallengePrompt.vue',
   'apps/web/src/views/ElearningManualGradingView.vue',
   'apps/web/src/views/ElearningManualGradingAttempt.vue',
@@ -101,6 +125,7 @@ const WEB_GUARD_PATHS = [
   'apps/web/src/views/ElearningPortalHero.vue',
   'apps/web/src/views/ElearningPracticeAdminSection.vue',
   'apps/web/src/views/ElearningPracticeLearnerSection.vue',
+  'apps/web/src/views/elearningHeartbeatPacer.ts',
   'apps/web/src/views/elearningLabels.ts',
   'apps/web/src/router/appRoutes.ts',
   'apps/web/src/router/types.ts',
@@ -114,6 +139,8 @@ const WEB_GUARD_PATHS = [
   'apps/web/src/views/ElearningAppInstallationSection.vue',
   'apps/web/src/views/MyAppsLandingView.vue',
   'apps/web/src/views/PlatformAppShellView.vue',
+  'apps/web/tests/elearning-gradebook.spec.ts',
+  'apps/web/tests/elearning-shared-grade-table.spec.ts',
   'apps/web/tests/elearning-analytics-admin.spec.ts',
   'apps/web/tests/elearning-analytics-client.spec.ts',
   'apps/web/tests/elearning-analytics-period.spec.ts',
@@ -129,6 +156,7 @@ const WEB_GUARD_PATHS = [
   'apps/web/tests/elearning-learner-view.spec.ts',
   'apps/web/tests/elearning-admin-view.spec.ts',
   'apps/web/tests/elearning-routes.spec.ts',
+  'apps/web/tests/elearning-results-export.spec.ts',
   'apps/web/tests/elearning-manual-grading-client.spec.ts',
   'apps/web/tests/elearning-manual-grading-view.spec.ts',
   'apps/web/tests/elearning-learning-profile-client.spec.ts',
@@ -140,6 +168,7 @@ const WEB_GUARD_PATHS = [
   'apps/web/tests/elearning-practice-client.spec.ts',
   'apps/web/tests/elearning-practice-learner.spec.ts',
   'apps/web/tests/elearning-title-admin.spec.ts',
+  'apps/web/tests/elearning-session-fetch-callsites.spec.ts',
   '.github/workflows/elearning-web-guard.yml',
 ]
 
@@ -200,6 +229,7 @@ const V01_PARKED_FLAGS = [
 const L6_EXTENSION_FLAGS = [
   'ELEARNING_WATCH_CHALLENGE_ENABLED',
   'ELEARNING_ENROLLMENT_ENABLED',
+  'ELEARNING_GRADE_SHARING_ENABLED',
 ]
 
 const MEDIA_CLAIM_UNIT_FILES = [
@@ -212,6 +242,7 @@ const MEDIA_CLAIM_UNIT_FILES = [
 const DB_SUITE = 'tests/integration/elearning-media-quota.db.test.ts'
 const RECONCILER_DB = 'tests/integration/elearning-media-reconciler.db.test.ts'
 const MEDIA_DB_STEP_ID = 'elearning-v01-media-quota-real-db'
+const ASSIGNMENT_RESULTS_DB_STEP_ID = 'elearning-assignment-results-export-realdb'
 
 function stripTsComments(src) {
   return src
@@ -665,7 +696,8 @@ test('every on-disk elearning real-DB suite is a whole-file arg of exactly one p
   const mediaWired = realDbStepWholeFileArgs(wf, MEDIA_DB_STEP_ID)
   assert.equal(mediaWired.includes(DB_SUITE), true)
   assert.equal(mediaWired.includes(RECONCILER_DB), true)
-  const union = new Set([...schemaWired, ...mediaWired])
+  const assignmentResultsWired = realDbStepWholeFileArgs(wf, ASSIGNMENT_RESULTS_DB_STEP_ID)
+  const union = new Set([...schemaWired, ...mediaWired, ...assignmentResultsWired])
   const startPg = wf.indexOf('- name: Start Postgres')
   const migrateAt = wf.indexOf('pnpm --filter @metasheet/core-backend db:migrate')
   assert.ok(startPg >= 0, 'workflow must contain Start Postgres')
@@ -681,17 +713,12 @@ test('every on-disk elearning real-DB suite is a whole-file arg of exactly one p
     assert.equal(
       union.has(file),
       true,
-      `${file} must be a whole-file arg of the schema/service or quota/reconciler real-DB step`,
-    )
-    assert.equal(
-      schemaWired.includes(file) && mediaWired.includes(file),
-      false,
-      `${file} must not be duplicated across both elearning real-DB steps`,
+      `${file} must be a whole-file arg of a learning real-DB step`,
     )
     const inSchema = schemaWired.includes(file) ? 1 : 0
     const inMedia = mediaWired.includes(file) ? 1 : 0
     assert.equal(
-      inSchema + inMedia,
+      inSchema + inMedia + Number(assignmentResultsWired.includes(file)),
       1,
       `${file} must appear in exactly one elearning post-migrate real-DB step`,
     )
@@ -761,7 +788,7 @@ test('media upload OpenAPI and generated SDK keep the ready/rejected discriminat
   assert.match(sdk, /ElearningMediaUploadRejectedResult:[\s\S]*?status: "rejected";[\s\S]*?durationMs: null;/)
 })
 
-test('elearning-web-guard.yml parses, installs frozen deps, and runs the twenty-seven whole spec files', () => {
+test('elearning-web-guard.yml parses, installs frozen deps, and runs the listed whole spec files', () => {
   assert.ok(existsSync(WEB_GUARD), 'elearning-web-guard.yml must exist')
   const yaml = readFileSync(WEB_GUARD, 'utf8')
   const doc = parseYaml(yaml)
@@ -789,7 +816,7 @@ test('elearning-web-guard.yml parses, installs frozen deps, and runs the twenty-
   assert.deepEqual(invocationFileArgs(invocations[0]).sort(), [...WEB_SPECS].sort())
 })
 
-test('run-required-web-tests.sh keeps existing tokens and adds a distinct twenty-seven-file elearning invocation', () => {
+test('run-required-web-tests.sh keeps existing tokens and adds a distinct elearning invocation', () => {
   assert.ok(existsSync(REQUIRED_WEB), 'run-required-web-tests.sh must exist')
   const src = readFileSync(REQUIRED_WEB, 'utf8')
   for (const token of EXISTING_REQUIRED_WEB_TOKENS) {
@@ -801,12 +828,12 @@ test('run-required-web-tests.sh keeps existing tokens and adds a distinct twenty
   assert.equal(
     targeted.length,
     1,
-    'run-required-web-tests.sh must have exactly one distinct invocation that names all twenty-seven elearning specs',
+    'run-required-web-tests.sh must have exactly one distinct invocation that names all listed elearning specs',
   )
   assert.deepEqual(
     invocationFileArgs(targeted[0]).sort(),
     [...WEB_SPECS].sort(),
-    'the targeted elearning invocation must run exactly the twenty-seven whole spec files',
+    'the targeted elearning invocation must run exactly the listed whole spec files',
   )
   assert.equal(targeted[0].includes('exec '), false, 'the targeted elearning invocation must not be the final exec batch')
 })

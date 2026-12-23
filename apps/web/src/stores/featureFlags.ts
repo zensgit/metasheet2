@@ -5,6 +5,7 @@ import { apiFetch } from '../utils/api'
 export type ProductMode = 'platform' | 'attendance' | 'plm-workbench'
 
 export interface ProductFeatures {
+  attendanceApprovalCenter: boolean
   attendance: boolean
   workflow: boolean
   attendanceAdmin: boolean
@@ -66,6 +67,7 @@ export interface ProductFeatures {
    * an explicit boolean — never inferred from admin role, product mode, or plugin state.
    */
   elearning: boolean
+  elearningGradeSharing: boolean
   /**
    * Tasks (/tasks, the top-bar 任务 entry and its pending badge). Mirrors the backend's
    * TASKS_ENABLED switch, the same switch that decides whether /api/tasks is mounted at all.
@@ -113,6 +115,7 @@ interface LoadProductFeatureOptions {
 }
 
 const DEFAULT_FEATURES: ProductFeatures = {
+  attendanceApprovalCenter: false,
   attendance: false,
   workflow: false,
   attendanceAdmin: false,
@@ -126,6 +129,7 @@ const DEFAULT_FEATURES: ProductFeatures = {
   approvalMineOutcomeBadge: false,
   attendanceGroupEffectivePolicyPanel: false,
   elearning: false,
+  elearningGradeSharing: false,
   tasks: false,
   integrationAutomationRunAction: false,
   integrationAutomationRunEvent: false,
@@ -263,6 +267,7 @@ export function extractFeaturesFromPayload(payload: any): Partial<ProductFeature
   }
 
   return {
+    attendanceApprovalCenter: featuresNode.attendanceApprovalCenter === true,
     attendance: typeof featuresNode.attendance === 'boolean' ? featuresNode.attendance : undefined,
     workflow: typeof featuresNode.workflow === 'boolean' ? featuresNode.workflow : undefined,
     attendanceAdmin:
@@ -320,6 +325,7 @@ export function extractFeaturesFromPayload(payload: any): Partial<ProductFeature
           ? featuresNode.attendance_group_effective_policy_panel
           : undefined,
     elearning: typeof featuresNode.elearning === 'boolean' ? featuresNode.elearning : undefined,
+    elearningGradeSharing: typeof featuresNode.elearningGradeSharing === 'boolean' ? featuresNode.elearningGradeSharing : undefined,
     tasks: typeof featuresNode.tasks === 'boolean' ? featuresNode.tasks : undefined,
     integrationAutomationRunAction:
       typeof featuresNode.integrationAutomationRunAction === 'boolean' ? featuresNode.integrationAutomationRunAction : undefined,
@@ -501,8 +507,10 @@ function resolveFeatures(
     approvalFwbWriteback,
     approvalCcUnreadBadge,
     approvalMineOutcomeBadge,
+    attendanceApprovalCenter: backend.attendanceApprovalCenter === true,
     attendanceGroupEffectivePolicyPanel,
     elearning,
+    elearningGradeSharing: elearning && boolOrDefault(override.elearningGradeSharing, backend.elearningGradeSharing),
     tasks,
     integrationAutomationRunAction,
     integrationAutomationRunEvent,

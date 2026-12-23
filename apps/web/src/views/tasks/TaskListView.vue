@@ -58,7 +58,7 @@
                 :disabled="pending"
                 :aria-invalid="renameError ? 'true' : undefined"
                 :aria-describedby="renameError ? 'tasks-list-detail-rename-error' : undefined"
-                @input="renameError = null"
+                @input="renameError = null; noteHostInteraction()"
               />
               <button type="submit" data-testid="tasks-list-detail-rename-submit" :disabled="pending || renameDraft.trim().length === 0">
                 {{ t.save }}
@@ -96,7 +96,7 @@
             type="button"
             data-testid="tasks-list-detail-members"
             aria-haspopup="dialog"
-            @click="membersOpen = true"
+            @click="onOpenMembers"
           >{{ t.listMembers }}</button>
         </div>
 
@@ -128,6 +128,8 @@
               :unavailable="groupsResult.kind === 'unavailable' || placementsResult.kind === 'unavailable'"
               :truncated="boardTruncated"
               :can-manage="canManage"
+              :identity-holds="actorNames.identityHolds"
+              :host-interaction-generation="hostInteractionGeneration"
               :reload="reloadBoard"
               flat-testid="tasks-list-detail-items"
               row-testid="tasks-list-detail-item"
@@ -136,7 +138,8 @@
               <template #row="{ item }">
                 <router-link :to="`/tasks/${encodeURIComponent(item.id)}`" data-testid="tasks-list-detail-item-link">{{ item.title }}</router-link>
                 <span data-testid="tasks-list-detail-item-status">{{ item.status === 'done' ? t.statusDone : t.statusOpen }}</span>
-                <span v-if="item.due_at" data-testid="tasks-list-detail-item-due">{{ formatViewerInstant(item.due_at, undefined, viewerLocale) }}</span>
+                <TaskSubtaskProgress :progress="item.subtask_progress" />
+                <TaskRowDue :row="item" :overdue="overdueIds.has(item.id)" prefix="tasks-list-detail-item" />
                 <template v-if="canManage">
                   <button
                     v-if="confirmingRemoveId !== item.id"
@@ -175,8 +178,37 @@
             role="status"
           >{{ t.listItemsTruncated }}</p>
 
+          <TaskListCreateForm
+            v-if="canCreateInList"
+            :key="listId"
+            ref="createForm"
+            :pending="pending"
+            :run-write="runListTaskCreation"
+            @add-failed="showCreateRetryBanner"
+            @retry-cancelled="clearCreateRetryBanner"
+            @org-missing="orgMissing = true"
+          />
+
+          <!-- A task is picked by title; the task-id form stays as the secondary entry, folded until it
+               is asked for. The add error sits below both, so a failed pick shows too. -->
+          <div v-if="canManage && itemsResult.kind === 'ok'" class="tasks-list-page__pick-task">
+            <button
+              type="button"
+              data-testid="tasks-list-detail-pick-task"
+              :disabled="pending"
+              @click="openTaskPicker"
+            >{{ t.listPickTask }}</button>
+            <button
+              type="button"
+              class="tasks-list-page__link-button"
+              data-testid="tasks-list-detail-add-task-by-id-toggle"
+              :aria-expanded="addTaskByIdOpen ? 'true' : 'false'"
+              @click="addTaskByIdOpen = !addTaskByIdOpen; noteHostInteraction()"
+            >{{ t.listAddTaskByIdToggle }}</button>
+          </div>
           <form
             v-if="canManage && itemsResult.kind === 'ok'"
+            v-show="addTaskByIdOpen"
             class="tasks-list-page__add-task"
             data-testid="tasks-list-detail-add-task-form"
             @submit.prevent="onAddTask"
@@ -192,19 +224,29 @@
               :disabled="pending"
               :aria-invalid="addTaskError ? 'true' : undefined"
               :aria-describedby="addTaskError ? 'tasks-list-detail-add-task-error' : undefined"
-              @input="addTaskError = null"
+              @input="addTaskError = null; noteHostInteraction()"
             />
             <button type="submit" data-testid="tasks-list-detail-add-task-submit" :disabled="pending || addTaskId.trim().length === 0">
               {{ t.listAddTask }}
             </button>
-            <p
-              v-if="addTaskErrorMessage"
-              id="tasks-list-detail-add-task-error"
-              class="tasks-list-page__error"
-              data-testid="tasks-list-detail-add-task-error"
-              role="alert"
-            >{{ addTaskErrorMessage }}</p>
           </form>
+          <p
+            v-if="canManage && itemsResult.kind === 'ok' && addTaskErrorMessage"
+            id="tasks-list-detail-add-task-error"
+            class="tasks-list-page__error"
+            data-testid="tasks-list-detail-add-task-error"
+            role="alert"
+          >{{ addTaskErrorMessage }}</p>
+          <TaskPicker
+            v-if="canManage && itemsResult.kind === 'ok'"
+            :visible="taskPickerOpen"
+            mode="list-item"
+            :before-request="actorNames.identityHolds"
+            @identity-change="actorNames.identityHolds"
+            :exclude-ids="pickerExcludeIds"
+            @confirm="onTaskPicked"
+            @close="taskPickerOpen = false"
+          />
         </section>
 
         <section class="tasks-list-page__events" data-testid="tasks-list-detail-events-section">
@@ -237,7 +279,7 @@
                 data-testid="tasks-list-detail-event"
                 :data-event-type="event.eventType"
               >
-                <span data-testid="tasks-list-detail-event-actor">{{ event.actorId }}</span>
+                <span data-testid="tasks-list-detail-event-actor">{{ actorLabel(event) }}</span>
                 <span data-testid="tasks-list-detail-event-type">{{ listEventLabel(event.eventType, t) }}</span>
                 <time data-testid="tasks-list-detail-event-time" :datetime="event.occurredAt">
                   {{ formatViewerInstant(event.occurredAt, undefined, viewerLocale) }}
@@ -258,6 +300,7 @@
         </section>
 
         <TaskListMembersDialog
+          @identity-change="actorNames.identityHolds"
           v-if="membersOpen"
           v-model:pending="pending"
           :list-id="listId"
@@ -339,10 +382,13 @@
  * confirmation, the banner, the activity panel and the members dialog reset, every generation and
  * the write token advance, and the reads run again.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import TaskGroupBoard from './TaskGroupBoard.vue'
+import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
+import TaskListCreateForm from './TaskListCreateForm.vue'
 import TaskListMembersDialog from './TaskListMembersDialog.vue'
+import TaskPicker, { type TaskPicked } from '../../tasks/TaskPicker.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useLocale } from '../../composables/useLocale'
 import {
@@ -369,15 +415,21 @@ import {
   type TaskGroup,
   type TaskList,
   type TaskListEvent,
+  type CollectionResult,
   type TaskListItem,
   type TaskListRole,
   type TaskPlacement,
   type WriteFailure,
 } from '../../tasks/tasksApi'
 import { formatViewerInstant } from '../../tasks/tasksDateDisplay'
+import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
+import TaskRowDue from './TaskRowDue.vue'
 import { notifyListsChanged } from '../../tasks/tasksListsBus'
 import { checkListName, normalizeUserText } from '../../tasks/tasksDraft'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
+import { readTaskListBoardSnapshot } from '../../tasks/taskGroupBoardSnapshot'
+import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
+import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 
 const route = useRoute()
 const router = useRouter()
@@ -416,13 +468,20 @@ type PlacementsState =
   | { kind: 'ok'; placements: TaskPlacement[]; truncated: boolean }
   | { kind: 'unavailable' }
 
-type Banner = { kind: 'forbidden' } | { kind: 'not_found' } | { kind: 'error' } | { kind: 'code'; code: string }
+type Banner = (
+  | { kind: 'org_missing' }
+  | { kind: 'forbidden' }
+  | { kind: 'not_found' }
+  | { kind: 'error' }
+  | { kind: 'code'; code: string }
+) & { source?: 'create' }
 
 type AddTaskError = { kind: 'not_found' } | { kind: 'code'; code: string }
 
 const contextState = ref<TasksContextResult | null>(null)
 const listResult = ref<ListState>({ kind: 'loading' })
 const itemsResult = ref<ItemsState>({ kind: 'loading' })
+const overdueIds = useOverdueTaskRows(() => itemsResult.value.kind === 'ok' ? itemsResult.value.items : [])
 const groupsResult = ref<GroupsState>({ kind: 'loading' })
 const placementsResult = ref<PlacementsState>({ kind: 'loading' })
 const orgMissing = ref(false)
@@ -436,6 +495,14 @@ const renameError = ref<string | null>(null)
 
 const addTaskId = ref('')
 const addTaskError = ref<AddTaskError | null>(null)
+// A task picked by title, and the task-id form folded until it is asked for.
+const taskPickerOpen = ref(false)
+const addTaskByIdOpen = ref(false)
+// The tasks already in the list, left out of the picker; none while the items were read only in part.
+const pickerExcludeIds = computed<string[]>(() => {
+  const state = itemsResult.value
+  return state.kind === 'ok' && !state.truncated ? state.items.map((row) => row.id) : []
+})
 const confirmingRemoveId = ref<string | null>(null)
 
 const eventsOpen = ref(false)
@@ -445,6 +512,44 @@ const eventsTotal = ref(0)
 const eventsLastPageEmpty = ref(false)
 const eventsLoadingMore = ref(false)
 const eventsMoreFailed = ref(false)
+const createForm = ref<InstanceType<typeof TaskListCreateForm> | null>(null)
+// List actor names from the paged activity, keyed by event id. A row that omits actorName stays on
+// the directory lookup below. Dropped on a route edge and when another account or org is seen.
+const scopedActorNames = shallowRef<ReadonlyMap<string, string | null>>(new Map())
+
+function clearScopedActorNames(): void {
+  scopedActorNames.value = new Map()
+}
+
+const actorNames = createTaskPeopleNames({ onSwitch: reloadForAccount })
+
+function actorBaseName(event: TaskListEvent): string {
+  if (event.actorName !== undefined) return scopedActorNames.value.get(event.id) ?? ''
+  return actorNames.nameOf(event.actorId)
+}
+
+const actorsByName = computed(() => {
+  const state = eventsResult.value
+  return peopleByName(state.kind === 'ok' ? state.items.map((event) => [event.actorId, actorBaseName(event)] as const) : [])
+})
+
+function actorLabel(event: TaskListEvent): string {
+  return personLabel(event.actorId, actorBaseName(event), actorsByName.value)
+}
+
+/** Directory lookup for events that omit actorName. List names are kept only when this read's
+ *  account is still the current one, so a switch during the read cannot leave them on screen. */
+function acceptActorNames(items: readonly TaskListEvent[], switches: number, mode: 'replace' | 'merge'): void {
+  if (!actorNames.identityHolds() || actorNames.identitySwitches() !== switches) return
+  const next = mode === 'replace' ? new Map<string, string | null>() : new Map(scopedActorNames.value)
+  const legacyIds: string[] = []
+  for (const event of items) {
+    if (event.actorName === undefined) legacyIds.push(event.actorId)
+    else next.set(event.id, event.actorName?.trim() || null)
+  }
+  scopedActorNames.value = next
+  if (legacyIds.length) void actorNames.request(legacyIds)
+}
 
 const membersOpen = ref(false)
 const membersButton = ref<HTMLButtonElement | null>(null)
@@ -458,8 +563,17 @@ let groupsGeneration = 0
 let placementsGeneration = 0
 let eventsGeneration = 0
 let writeToken = 0
+let hostInteractions = 0
 
-// The viewer's own id, resolved once per page instance, for the creator half of the archive rule.
+function hostInteractionGeneration(): number {
+  return hostInteractions
+}
+
+function noteHostInteraction(): void {
+  hostInteractions += 1
+}
+
+// The viewer's own id, resolved once per account, for the creator half of the archive rule.
 const currentUserId = ref<string | null>(null)
 const currentUserStatus = ref<'pending' | 'known' | 'unavailable'>('pending')
 let currentUserFetchStarted = false
@@ -467,12 +581,14 @@ let currentUserFetchStarted = false
 async function ensureCurrentUser(): Promise<void> {
   if (currentUserFetchStarted) return
   currentUserFetchStarted = true
+  const identity = actorNames.identitySwitches()
   let id: string | null = null
   try {
-    id = await useAuth().getCurrentUserId()
+    id = await useAuth().getCurrentUserId(false, { revalidate: true })
   } catch {
     id = null
   }
+  if (left || !actorNames.identityHolds() || identity !== actorNames.identitySwitches()) return
   currentUserId.value = id
   currentUserStatus.value = id ? 'known' : 'unavailable'
 }
@@ -485,6 +601,16 @@ const canManage = computed(() => {
   const state = listResult.value
   return state.kind === 'ok' && (state.list.myRole === 'edit' || state.list.myRole === 'owner')
 })
+
+watch(canManage, (manage) => {
+  if (!manage) {
+    confirmingRemoveId.value = null
+    taskPickerOpen.value = false
+    clearCreateRetryBanner()
+  }
+})
+
+const canCreateInList = computed(() => canManage.value && itemsResult.value.kind === 'ok' && !orgMissing.value)
 
 // [fe-26] the creator half of archive / unarchive waits for the viewer's own id: hidden while the
 // id is pending, and when it could not be resolved.
@@ -501,10 +627,21 @@ function roleLabel(role: TaskListRole): string {
   return t.value.listRoleRead
 }
 
+function showCreateRetryBanner(kind: 'org_missing' | 'forbidden' | 'not_found'): void {
+  banner.value = { kind, source: 'create' }
+}
+
+/** Clears the page banner only when this create-in-list retry set it. */
+function clearCreateRetryBanner(): void {
+  if (banner.value?.source === 'create') banner.value = null
+}
+
 const bannerMessage = computed<string | null>(() => {
   const current = banner.value
   if (!current) return null
   switch (current.kind) {
+    case 'org_missing':
+      return t.value.orgMissing
     case 'forbidden':
       return t.value.listWriteForbidden
     case 'not_found':
@@ -525,7 +662,7 @@ const addTaskErrorMessage = computed<string | null>(() => {
   return codeMessage(error.code, t.value)
 })
 
-/** The board offers no move while any of its three reads stopped short of its `total`. */
+/** The board offers no move while items have a remaining cursor or any offset read is short of its total. */
 const boardTruncated = computed(
   () =>
     (itemsResult.value.kind === 'ok' && itemsResult.value.truncated) ||
@@ -545,25 +682,42 @@ async function loadList(options: { quiet?: boolean } = {}): Promise<void> {
   const mine = listGeneration
   if (!options.quiet) listResult.value = { kind: 'loading' }
   const result = await getTaskList(listId.value)
-  if (mine !== listGeneration) return
+  if (mine !== listGeneration || !actorNames.identityHolds()) return
   listResult.value = result.kind === 'ok' ? { kind: 'ok', list: result.list } : { kind: result.kind }
+  if (result.kind === 'ok' && result.list.myRole === 'read') clearCreateRetryBanner()
+  if (!options.quiet && result.kind === 'ok' && eventsOpen.value) void loadEventsFirstPage()
 }
 
 // RULED(2026-10-07): [R04] — the rows link to the task's own page; nothing assumes a list
 // member sees the task in any list view.
-/** The list's items (every page; past the page bound the read is cut short). Any failure says the
- *  items are unavailable and leaves the rest of the page alone. */
-// [fe-21] the page state comes from the list read alone: an items read that fails, a 404 included,
-// only swaps the items section for "unavailable" (the header, rename and archive stay), and the
-// add-a-task form renders only while the items read is ok.
+/** The list's items (every page; past the page bound the read is cut short). A manual-read failure
+ *  says the items are unavailable; an automatic transient failure keeps the last good items. */
+// [fe-21] a manual items read that fails (a 404 included) only swaps the items section for
+// "unavailable" (the header, rename and archive stay); the add-a-task form needs an ok items read.
+function acceptItems(page: Extract<CollectionResult<TaskListItem>, { kind: 'ok' }>, lossesOnly = false): void {
+  const truncated = page.nextCursor !== undefined ? page.nextCursor !== null : page.items.length < page.total
+  if (!truncated && confirmingRemoveId.value !== null && !page.items.some((item) => item.id === confirmingRemoveId.value)) {
+    confirmingRemoveId.value = null
+  }
+  if (lossesOnly) {
+    if (truncated || itemsResult.value.kind !== 'ok') return
+    const ids = new Set(page.items.map(item => item.id))
+    const retained = itemsResult.value.items.filter(item => ids.has(item.id))
+    itemsResult.value = { kind: 'ok', items: retained, truncated: retained.length < page.items.length }
+    return
+  }
+  itemsResult.value = { kind: 'ok', items: page.items, truncated }
+}
+
 async function loadItems(options: { quiet?: boolean } = {}): Promise<void> {
   itemsGeneration += 1
   const mine = itemsGeneration
   if (!options.quiet) itemsResult.value = { kind: 'loading' }
-  const result = await listTaskListItems(listId.value, { isSuperseded: () => mine !== itemsGeneration })
-  if (mine !== itemsGeneration) return
+  const isSuperseded = () => mine !== itemsGeneration || !actorNames.identityHolds()
+  const result = await listTaskListItems(listId.value, { isSuperseded })
+  if (isSuperseded()) return
   if (result.kind === 'ok') {
-    itemsResult.value = { kind: 'ok', items: result.items, truncated: result.items.length < result.total }
+    acceptItems(result)
     return
   }
   if (result.kind === 'org_missing') {
@@ -575,13 +729,13 @@ async function loadItems(options: { quiet?: boolean } = {}): Promise<void> {
 
 // RULED(2026-10-07): [R11] — every list has exactly one default group; a task without a
 // placement sits in it, after the placed ones.
-/** The list's groups (one page: the group cap fits in it). A failure leaves the items flat. */
+/** The list's groups (one page: the group cap fits in it). A manual-read failure leaves the items flat. */
 async function loadGroups(options: { quiet?: boolean } = {}): Promise<void> {
   groupsGeneration += 1
   const mine = groupsGeneration
   if (!options.quiet) groupsResult.value = { kind: 'loading' }
   const result = await listTaskListGroups(listId.value)
-  if (mine !== groupsGeneration) return
+  if (mine !== groupsGeneration || !actorNames.identityHolds()) return
   if (result.kind === 'ok') {
     groupsResult.value = { kind: 'ok', groups: result.items, truncated: result.items.length < result.total }
     return
@@ -598,8 +752,9 @@ async function loadPlacements(options: { quiet?: boolean } = {}): Promise<void> 
   placementsGeneration += 1
   const mine = placementsGeneration
   if (!options.quiet) placementsResult.value = { kind: 'loading' }
-  const result = await listTaskListGroupItems(listId.value, { isSuperseded: () => mine !== placementsGeneration })
-  if (mine !== placementsGeneration) return
+  const isSuperseded = () => mine !== placementsGeneration || !actorNames.identityHolds()
+  const result = await listTaskListGroupItems(listId.value, { isSuperseded })
+  if (isSuperseded()) return
   if (result.kind === 'ok') {
     placementsResult.value = { kind: 'ok', placements: result.items, truncated: result.items.length < result.total }
     return
@@ -611,10 +766,57 @@ async function loadPlacements(options: { quiet?: boolean } = {}): Promise<void> 
   placementsResult.value = { kind: 'unavailable' }
 }
 
+async function reloadBoardAutomatically(isCurrent: () => boolean): Promise<void> {
+  const snapshot = await readTaskListBoardSnapshot(listId.value, isCurrent)
+  if (!isCurrent()) return
+  const results = [snapshot.list, snapshot.items, snapshot.groups, snapshot.placements]
+  if (results.some((result) => result.kind === 'org_missing')) {
+    orgMissing.value = true
+    return
+  }
+  if (results.some(result => result.kind === 'forbidden' || (result.kind === 'error' && result.status === 401))) {
+    listResult.value = { kind: 'forbidden' }
+    return
+  }
+  if (results.some(result => result.kind === 'not_found')) {
+    listResult.value = { kind: 'not_found' }
+    return
+  }
+  if (snapshot.list.kind !== 'ok' || snapshot.items.kind !== 'ok' || snapshot.groups.kind !== 'ok' || snapshot.placements.kind !== 'ok') {
+    // A sibling read failed. Apply confirmed losses without granting new access
+    // or replacing a working board with a partially loaded one.
+    if (snapshot.list.kind === 'ok' && snapshot.list.list.myRole === 'read') {
+      listResult.value = { kind: 'ok', list: snapshot.list.list }
+    }
+    if (snapshot.items.kind === 'ok') acceptItems(snapshot.items, true)
+    return
+  }
+
+  listResult.value = { kind: 'ok', list: snapshot.list.list }
+  acceptItems(snapshot.items)
+  // Only a complete snapshot can replace both initial board reads still in flight.
+  groupsGeneration += 1
+  placementsGeneration += 1
+  groupsResult.value = {
+    kind: 'ok',
+    groups: snapshot.groups.items,
+    truncated: snapshot.groups.items.length < snapshot.groups.total,
+  }
+  placementsResult.value = {
+    kind: 'ok',
+    placements: snapshot.placements.items,
+    truncated: snapshot.placements.items.length < snapshot.placements.total,
+  }
+}
+
 /** The board's quiet re-read: the groups and the placements; with `items` (a 404, the refresh
- *  button) also the items and the list itself — [fe-44] the members dialog's 404 rule: a viewer who
- *  lost the list sees not_found, a changed role changes the controls. */
-async function reloadBoard(options: { items?: boolean } = {}): Promise<void> {
+ *  button) also the items and the list itself. Automatic responses commit as one snapshot, so any
+ *  denial retires the whole stale page and transient failures retain the last good state. */
+async function reloadBoard(options: { items?: boolean; isCurrent?: () => boolean } = {}): Promise<void> {
+  if (options.isCurrent !== undefined) {
+    await reloadBoardAutomatically(options.isCurrent)
+    return
+  }
   await Promise.all([
     options.items ? reloadListQuietly() : undefined,
     options.items ? loadItems({ quiet: true }) : undefined,
@@ -634,16 +836,19 @@ function enterList(): void {
 async function loadEventsFirstPage(): Promise<void> {
   eventsGeneration += 1
   const mine = eventsGeneration
+  if (!actorNames.identityHolds()) return
+  const switches = actorNames.identitySwitches()
   eventsResult.value = { kind: 'loading' }
   eventsLoadingMore.value = false
   eventsMoreFailed.value = false
   const result = await listTaskListEvents(listId.value, { offset: 0 })
-  if (mine !== eventsGeneration) return
+  if (mine !== eventsGeneration || !actorNames.identityHolds()) return
   if (result.kind === 'ok') {
     eventsNextOffset.value = result.items.length
     eventsTotal.value = result.total
     eventsLastPageEmpty.value = result.items.length === 0
     eventsResult.value = { kind: 'ok', items: result.items }
+    acceptActorNames(result.items, switches, 'replace')
     return
   }
   if (result.kind === 'org_missing') {
@@ -656,10 +861,12 @@ async function loadEventsFirstPage(): Promise<void> {
 async function onLoadMoreEvents(): Promise<void> {
   if (eventsResult.value.kind !== 'ok' || eventsLoadingMore.value) return
   const mine = eventsGeneration
+  if (!actorNames.identityHolds()) return
+  const switches = actorNames.identitySwitches()
   eventsLoadingMore.value = true
   eventsMoreFailed.value = false
   const result = await listTaskListEvents(listId.value, { offset: eventsNextOffset.value })
-  if (mine !== eventsGeneration) return
+  if (mine !== eventsGeneration || !actorNames.identityHolds()) return
   eventsLoadingMore.value = false
   const state = eventsResult.value
   if (result.kind === 'ok') {
@@ -668,7 +875,9 @@ async function onLoadMoreEvents(): Promise<void> {
     eventsLastPageEmpty.value = result.items.length === 0
     if (state.kind === 'ok') {
       const seen = new Set(state.items.map((event) => event.id))
-      eventsResult.value = { kind: 'ok', items: [...state.items, ...result.items.filter((event) => !seen.has(event.id))] }
+      const added = result.items.filter((event) => !seen.has(event.id))
+      eventsResult.value = { kind: 'ok', items: [...state.items, ...added] }
+      acceptActorNames(added, switches, 'merge')
     }
     return
   }
@@ -680,7 +889,8 @@ async function onLoadMoreEvents(): Promise<void> {
 }
 
 // [fe-25] the activity panel reads its first page again each time it opens, and closes on a list
-// change; a row shows the actor, the event word and the time, never the payload.
+// change; a row shows the actor, the event word and the time, never the payload. actorName on the
+// row is the list name; a row without it still uses the directory lookup.
 function toggleEvents(): void {
   eventsOpen.value = !eventsOpen.value
   if (eventsOpen.value) {
@@ -721,6 +931,7 @@ function openRename(): void {
   if (state.kind !== 'ok' || pending.value) return
   renameDraft.value = state.list.name
   renameError.value = null
+  noteHostInteraction()
   renameOpen.value = true
   void focusAfterSwap(() => pageRef.value, 'tasks-list-detail-rename-input')
 }
@@ -739,11 +950,13 @@ function cancelRename(): void {
 
 // [fe-50] the remove confirmation swaps out the row's remove button, and cancel swaps it back.
 function openRemoveConfirm(taskId: string): void {
+  noteHostInteraction()
   confirmingRemoveId.value = taskId
   void focusAfterSwap(() => pageRef.value, 'tasks-list-detail-item-remove-confirm-yes', { attr: 'data-task-id', value: taskId })
 }
 
 function cancelRemoveConfirm(taskId: string): void {
+  noteHostInteraction()
   confirmingRemoveId.value = null
   void focusAfterSwap(() => pageRef.value, 'tasks-list-detail-item-remove', { attr: 'data-task-id', value: taskId })
 }
@@ -755,7 +968,7 @@ function cancelRemoveConfirm(taskId: string): void {
 // state changed either way); adding or removing a task tells no bus.
 async function onRename(): Promise<void> {
   const id = listId.value
-  if (pending.value || listResult.value.kind !== 'ok') return
+  if (!actorNames.identityHolds() || pending.value || listResult.value.kind !== 'ok') return
   renameError.value = null
   banner.value = null
   const check = checkListName(renameDraft.value)
@@ -769,7 +982,7 @@ async function onRename(): Promise<void> {
   try {
     const result = await renameTaskList(id, name)
     if (result.kind === 'ok') notifyListsChanged()
-    if (token !== writeToken) return
+    if (token !== writeToken || !actorNames.identityHolds()) return
     if (result.kind === 'ok') {
       closeRename()
       await loadList({ quiet: true })
@@ -785,14 +998,14 @@ async function onRename(): Promise<void> {
 
 async function onArchive(archive: boolean): Promise<void> {
   const id = listId.value
-  if (pending.value || listResult.value.kind !== 'ok') return
+  if (!actorNames.identityHolds() || pending.value || listResult.value.kind !== 'ok') return
   banner.value = null
   const token = ++writeToken
   pending.value = true
   try {
     const result = archive ? await archiveTaskList(id) : await unarchiveTaskList(id)
     if (result.kind === 'ok') notifyListsChanged()
-    if (token !== writeToken) return
+    if (token !== writeToken || !actorNames.identityHolds()) return
     if (result.kind === 'ok') {
       await loadList({ quiet: true })
       return
@@ -808,19 +1021,26 @@ async function onArchive(archive: boolean): Promise<void> {
 // RULED(2026-10-07): [own-25] (PR-3a, R12 (a1)) — adding needs a direct role on the task; the 404
 // folds that with a missing task and an unavailable list, and the inline copy reads it that way.
 async function onAddTask(): Promise<void> {
-  const id = listId.value
   const taskId = addTaskId.value.trim()
-  if (pending.value || taskId.length === 0) return
+  if (taskId.length === 0) return
+  await addTaskById(taskId, { clearInput: true })
+}
+
+/** Adds `taskId` to the list: from the task-id form (which is emptied on success) or from the task
+ *  picker (which leaves the form as it is). */
+async function addTaskById(taskId: string, options: { clearInput: boolean }): Promise<void> {
+  const id = listId.value
+  if (!actorNames.identityHolds() || pending.value) return
   addTaskError.value = null
   banner.value = null
   const token = ++writeToken
   pending.value = true
   try {
     const result = await addTaskToList(id, taskId)
-    if (token !== writeToken) return
+    if (token !== writeToken || !actorNames.identityHolds()) return
     if (result.kind === 'ok') {
-      addTaskId.value = ''
-      await Promise.all([loadItems({ quiet: true }), loadPlacements({ quiet: true })])
+      if (options.clearInput) addTaskId.value = ''
+      await refreshListItems()
       return
     }
     if (result.kind === 'not_found') {
@@ -835,18 +1055,55 @@ async function onAddTask(): Promise<void> {
   }
 }
 
+/** The pick button: focused first (a click does not focus a button in macOS Safari), so the picker
+ *  hands focus back to it on close. */
+function openTaskPicker(event: MouseEvent): void {
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
+  noteHostInteraction()
+  taskPickerOpen.value = true
+}
+
+function onTaskPicked(picked: TaskPicked): void {
+  taskPickerOpen.value = false
+  void addTaskById(picked.id, { clearInput: false })
+}
+
+async function refreshListItems(): Promise<void> {
+  await Promise.all([loadItems({ quiet: true }), loadPlacements({ quiet: true })])
+}
+
+async function runListTaskCreation(
+  action: (id: string, isCurrent: () => boolean) => Promise<boolean>,
+): Promise<void> {
+  if (pending.value || !canCreateInList.value || !actorNames.identityHolds()) return
+  const id = listId.value
+  banner.value = null
+  addTaskError.value = null
+  const identity = actorNames.identitySwitches()
+  const token = ++writeToken
+  const isCurrent = () => token === writeToken && id === listId.value && canCreateInList.value
+    && actorNames.identityHolds() && identity === actorNames.identitySwitches()
+  pending.value = true
+  try {
+    const added = await action(id, isCurrent)
+    if (added && isCurrent()) await refreshListItems()
+  } finally {
+    if (token === writeToken) pending.value = false
+  }
+}
+
 async function onRemoveTask(taskId: string): Promise<void> {
   const id = listId.value
-  if (pending.value) return
+  if (!actorNames.identityHolds() || pending.value) return
   banner.value = null
   const token = ++writeToken
   pending.value = true
   try {
     const result = await removeTaskFromList(id, taskId)
-    if (token !== writeToken) return
+    if (token !== writeToken || !actorNames.identityHolds()) return
     confirmingRemoveId.value = null
     if (result.kind === 'ok') {
-      await Promise.all([loadItems({ quiet: true }), loadPlacements({ quiet: true })])
+      await refreshListItems()
       return
     }
     applyWriteFailure(result, (code) => {
@@ -865,6 +1122,13 @@ function closeMembers(): void {
   void nextTick(() => membersButton.value?.focus())
 }
 
+/** The first click that discovers a different reader refreshes the page instead of opening the old list. */
+function onOpenMembers(): void {
+  if (!actorNames.identityHolds()) return
+  noteHostInteraction()
+  membersOpen.value = true
+}
+
 /** The viewer left the list (the dialog has told the lists bus): the list is no longer theirs to
  *  read, so the page goes to `/tasks`. */
 function onLeftList(): void {
@@ -881,23 +1145,28 @@ function reloadListQuietly(): Promise<void> {
 
 /** Everything that belongs to the list that was showing. */
 function resetPage(): void {
+  hostInteractions += 1
   listGeneration += 1
   itemsGeneration += 1
   groupsGeneration += 1
   placementsGeneration += 1
   eventsGeneration += 1
   writeToken += 1
+  eventsOpen.value = false
+  membersOpen.value = false
+  taskPickerOpen.value = false
   pending.value = false
   banner.value = null
   closeRename()
   addTaskId.value = ''
+  addTaskByIdOpen.value = false
   addTaskError.value = null
   confirmingRemoveId.value = null
-  eventsOpen.value = false
   eventsResult.value = { kind: 'loading' }
   eventsMoreFailed.value = false
   eventsLoadingMore.value = false
-  membersOpen.value = false
+  actorNames.clear()
+  clearScopedActorNames()
 }
 
 watch(listId, () => {
@@ -908,14 +1177,33 @@ watch(listId, () => {
 
 let left = false
 
-onMounted(async () => {
-  const context = await loadTasksContext()
+function reloadForAccount(): void {
   if (left) return
+  createForm.value?.reset()
+  resetPage()
+  contextState.value = null
+  orgMissing.value = false
+  listResult.value = { kind: 'loading' }
+  itemsResult.value = { kind: 'loading' }
+  groupsResult.value = { kind: 'loading' }
+  placementsResult.value = { kind: 'loading' }
+  currentUserId.value = null
+  currentUserStatus.value = 'pending'
+  currentUserFetchStarted = false
+  void loadPageContext()
+}
+
+async function loadPageContext(): Promise<void> {
+  const identity = actorNames.identitySwitches()
+  const context = await loadTasksContext()
+  if (left || !actorNames.identityHolds() || identity !== actorNames.identitySwitches()) return
   contextState.value = context
   if (context.state !== 'ready') return
   void ensureCurrentUser()
   enterList()
-})
+}
+
+onMounted(loadPageContext)
 
 onBeforeUnmount(() => {
   left = true
@@ -925,6 +1213,7 @@ onBeforeUnmount(() => {
   placementsGeneration += 1
   eventsGeneration += 1
   writeToken += 1
+  actorNames.dispose()
 })
 </script>
 
@@ -947,11 +1236,20 @@ onBeforeUnmount(() => {
 .tasks-list-page__meta,
 .tasks-list-page__actions,
 .tasks-list-page__rename,
-.tasks-list-page__add-task {
+.tasks-list-page__add-task,
+.tasks-list-page__pick-task {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.tasks-list-page__link-button {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--ms-color-primary, #409eff);
+  cursor: pointer;
 }
 
 .tasks-list-page__event-list {

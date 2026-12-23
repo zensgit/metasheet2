@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createApp, h as render, nextTick, ref, type App as VueApp, type Component } from 'vue'
 
 // Stock Preparation MVP (#3751 — docs/development/stock-preparation-mvp-design-20260707.md).
 // Frontend MVP view 4: UNIT CONVERSION CONFIRMATION. This spec mocks ONLY apiFetch and drives the
@@ -97,10 +97,31 @@ function candidatesData(): Record<string, unknown> {
   }
 }
 
+function candidateBatch(label: string): Response {
+  return ok({
+    ...candidatesData(),
+    snapshotBatchId: 'batch-' + label,
+    rowCount: 1,
+    byOutcome: { candidate: 1 },
+    rows: [{ contextFingerprint: 'fp-' + label, outcome: 'candidate', hasCandidate: true }],
+  })
+}
+
+function pendingResponse() {
+  let release!: (response: Response) => void
+  const promise = new Promise<Response>(resolve => { release = resolve })
+  async function finish(response: Response) {
+    release(response)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await nextTick()
+  }
+  return { promise, finish }
+}
+
 interface MockOverrides {
-  candidates?: () => Response
-  confirm?: () => Response
-  retire?: () => Response
+  candidates?: () => Response | Promise<Response>
+  confirm?: () => Response | Promise<Response>
+  retire?: () => Response | Promise<Response>
 }
 
 function mockRoutes(overrides: MockOverrides = {}): void {
@@ -206,6 +227,150 @@ describe('StockPreparationUnitConfirmView (view 4: confirm reads + human confirm
     return container!
   }
 
+  function mountChangingScope() {
+    const project = ref('proj-a')
+    const scope = ref({ tenantId: 'tenant-a', workspaceId: 'workspace-a' })
+    app = createApp(() => render(StockPreparationUnitConfirmView, { projectId: project.value, scope: scope.value }))
+    app.mount(container!)
+    return { root: container!, project, scope }
+  }
+
+  it.each(['old success', 'old failure'])('discards the first visit’s reads after A → B → A (%s)', async outcome => {
+    const firstSummary = pendingResponse()
+    const firstCandidates = pendingResponse()
+    let summaries = 0
+    let batches = 0
+    h.apiFetch.mockImplementation((url: string) => {
+      if (url.includes('/summary')) return ++summaries === 1 ? firstSummary.promise : ok({ ...summaryData(), pendingUnitLineCount: summaries })
+      if (url.includes('/candidates')) return ++batches === 1 ? firstCandidates.promise : candidateBatch('visit-' + batches)
+      throw new Error('Unexpected request')
+    })
+    const { root, project } = mountChangingScope()
+    project.value = 'proj-b'
+    await waitForCondition(() => root.textContent?.includes('batch-visit-2') === true)
+    project.value = 'proj-a'
+    await waitForCondition(() => root.textContent?.includes('batch-visit-3') === true)
+    await firstCandidates.finish(outcome === 'old success' ? candidateBatch('old') : fail(404, 'CONFIRM_READS_BATCH_NOT_FOUND'))
+    await firstSummary.finish(outcome === 'old success' ? ok({ ...summaryData(), pendingUnitLineCount: 87 }) : fail(500, 'BACKEND_NOT_READY'))
+    expect(root.querySelector('[data-kind="pending-lines"]')?.textContent).toMatch(/3\s*$/)
+    expect(root.querySelector('[data-testid="stock-prep-unit-batch-handle"]')?.textContent).toContain('batch-visit-3')
+    expect(root.textContent).not.toContain('batch-old')
+    expect(summaries).toBe(3)
+    expect(batches).toBe(3)
+  })
+
+  it.each(['old success', 'old failure'])('keeps the newest same-project candidate read after a retry (%s)', async outcome => {
+    const earlier = pendingResponse()
+    const later = pendingResponse()
+    mockRoutes({ candidates: vi.fn()
+      .mockReturnValueOnce(fail(503, 'CANDIDATES_UNAVAILABLE'))
+      .mockReturnValueOnce(earlier.promise)
+      .mockReturnValueOnce(later.promise) })
+    const root = mountView()
+    const retry = await waitForSelector(root, '[data-testid="stock-prep-unit-candidates-retry"]') as HTMLButtonElement
+    // Two clicks can arrive before Vue updates the disabled button.
+    retry.click()
+    retry.click()
+    expect(urlsMatching('/candidates')).toHaveLength(3)
+    await later.finish(candidateBatch('new-read'))
+    await earlier.finish(outcome === 'old success' ? candidateBatch('old-read') : fail(404, 'CONFIRM_READS_BATCH_NOT_FOUND'))
+    expect(root.querySelector('[data-testid="stock-prep-unit-batch-handle"]')?.textContent).toContain('batch-new-read')
+    expect(root.textContent).not.toContain('batch-old-read')
+  })
+
+  it.each(['old success', 'old failure'])('isolates an in-flight confirmation across scopes and a revisit (%s)', async outcome => {
+    const firstWrite = pendingResponse()
+    const secondWrite = pendingResponse()
+    let reads = 0
+    mockRoutes({ candidates: () => candidateBatch('visit-' + ++reads),
+      confirm: vi.fn().mockReturnValueOnce(firstWrite.promise).mockReturnValueOnce(secondWrite.promise) })
+    const { root, project, scope } = mountChangingScope()
+    const button = '[data-testid="stock-prep-unit-row-confirm"]'
+    const first = await waitForSelector(root, button) as HTMLButtonElement
+    first.click()
+    project.value = 'proj-b'
+    scope.value = { tenantId: 'tenant-b', workspaceId: 'workspace-b' }
+    await waitForCondition(() => root.textContent?.includes('batch-visit-2') === true)
+    first.click()
+    expect(postCalls('/confirm')).toHaveLength(1)
+    project.value = 'proj-a'
+    scope.value = { tenantId: 'tenant-a', workspaceId: 'workspace-a' }
+    await waitForCondition(() => root.textContent?.includes('batch-visit-3') === true)
+    const current = root.querySelector(button) as HTMLButtonElement
+    current.click()
+    await firstWrite.finish(outcome === 'old success'
+      ? ok({ mode: 'created', conversionRuleId: 'old-rule' }) : fail(409, 'CONFIRM_UNIT_CANDIDATE_NOT_FOUND'))
+    expect(current.disabled).toBe(true)
+    expect(root.querySelector('[data-testid="stock-prep-unit-stale"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-unit-action-notice"]')).toBeNull()
+    expect(reads).toBe(3)
+    expect(postCalls('/confirm').map(call => call.body)).toEqual([1, 3].map(visit => ({
+      tenantId: 'tenant-a', workspaceId: 'workspace-a', projectId: 'proj-a',
+      contextFingerprint: 'fp-visit-' + visit, snapshotBatchId: 'batch-visit-' + visit,
+    })))
+    await secondWrite.finish(ok({ mode: 'created', conversionRuleId: 'current-rule' }))
+    await waitForCondition(() => root.textContent?.includes('current-rule') === true)
+  })
+
+  it.each(['tenantId', 'workspaceId'] as const)('clears notices and local drafts when only %s changes', async key => {
+    mockRoutes()
+    const { root, scope } = mountChangingScope()
+    const button = await waitForSelector(root, '[data-testid="stock-prep-unit-row-confirm"]') as HTMLButtonElement
+    button.click()
+    await waitForSelector(root, '[data-testid="stock-prep-unit-action-notice"]')
+    setInput(root, 'stock-prep-unit-form-plm-unit', 'draft-unit')
+    setInput(root, 'stock-prep-unit-retire-input', 'old-rule')
+    scope.value = { ...scope.value, [key]: 'next' }
+    await waitForCondition(() => urlsMatching('/summary').some(url => queryKeys(url).params.get(key) === 'next'))
+    await waitForSelector(root, '[data-testid="stock-prep-unit-queue"]')
+    expect(root.querySelector('[data-testid="stock-prep-unit-action-notice"]')).toBeNull()
+    expect((root.querySelector('[data-testid="stock-prep-unit-form-plm-unit"]') as HTMLInputElement).value).toBe('')
+    expect((root.querySelector('[data-testid="stock-prep-unit-retire-input"]') as HTMLInputElement).value).toBe('')
+  })
+
+  it.each([
+    ['manual', 'success'], ['manual', 'failure'], ['retire', 'success'], ['retire', 'failure'],
+  ])('keeps the next project’s draft when a prior %s write returns %s', async (action, outcome) => {
+    const previous = pendingResponse()
+    mockRoutes({ confirm: () => previous.promise, retire: () => previous.promise })
+    const { root, project } = mountChangingScope()
+    await waitForSelector(root, '[data-testid="stock-prep-unit-queue"]')
+    if (action === 'manual') {
+      setInput(root, 'stock-prep-unit-form-plm-unit', 'synthetic-old')
+      setInput(root, 'stock-prep-unit-form-erp-unit', 'synthetic-roll')
+      setInput(root, 'stock-prep-unit-form-factor', '2')
+      setSelect(root, 'stock-prep-unit-form-scope-type', 'generic')
+      root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    } else {
+      setInput(root, 'stock-prep-unit-retire-input', 'old-rule')
+      await nextTick()
+      ;(root.querySelector('[data-testid="stock-prep-unit-retire-submit"]') as HTMLButtonElement).click()
+    }
+    expect(postCalls(action === 'manual' ? '/confirm' : '/retire')).toHaveLength(1)
+    project.value = 'proj-b'
+    await waitForCondition(() => urlsMatching('/candidates').some(url => queryKeys(url).params.get('projectId') === 'proj-b'))
+    await waitForSelector(root, '[data-testid="stock-prep-unit-queue"]')
+    setInput(root, 'stock-prep-unit-form-plm-unit', 'synthetic-new')
+    setInput(root, 'stock-prep-unit-retire-input', 'new-rule')
+    await previous.finish(outcome === 'success' ? ok({ mode: 'created', conversionRuleId: 'old-rule' })
+      : fail(400, 'CONFIRM_UNIT_RULE_FIELDS_INVALID', 'roundingRule'))
+    expect(root.querySelector('[data-testid="stock-prep-unit-action-notice"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-unit-action-error"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-unit-form-error"]')).toBeNull()
+    expect((root.querySelector('[data-testid="stock-prep-unit-form-plm-unit"]') as HTMLInputElement).value).toBe('synthetic-new')
+    expect((root.querySelector('[data-testid="stock-prep-unit-retire-input"]') as HTMLInputElement).value).toBe('new-rule')
+    expect(urlsMatching('/summary')).toHaveLength(2)
+  })
+
+  it('requires a recorded source batch before a candidate can be confirmed', async () => {
+    mockRoutes({ candidates: () => ok({ ...candidatesData(), snapshotBatchId: '' }) })
+    const root = mountView()
+    const button = await waitForSelector(root, '[data-testid="stock-prep-unit-row-confirm"]') as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    button.click()
+    expect(postCalls('/confirm')).toHaveLength(0)
+  })
+
   it('shows the select-a-project state and issues NO request when no projectId is provided', async () => {
     mockRoutes()
     const root = mountView({})
@@ -302,11 +467,15 @@ describe('StockPreparationUnitConfirmView (view 4: confirm reads + human confirm
     mockRoutes({ confirm: () => fail(409, 'CONFIRM_UNIT_CANDIDATE_NOT_FOUND') })
     const root = mountView()
     await waitForSelector(root, '[data-testid="stock-prep-unit-queue"]')
-    ;(root.querySelector('[data-testid="stock-prep-unit-row-confirm"]') as HTMLButtonElement).click()
+    const outdated = root.querySelector('[data-testid="stock-prep-unit-row-confirm"]') as HTMLButtonElement
+    outdated.click()
     await waitForSelector(root, '[data-testid="stock-prep-unit-stale"]')
 
     // Stale is its own surface (a refresh prompt), not the generic action error.
     expect(root.querySelector('[data-testid="stock-prep-unit-action-error"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-unit-row-confirm"]')).toBeNull()
+    outdated.click()
+    expect(postCalls('/confirm')).toHaveLength(1)
     expect(root.textContent || '').not.toContain('secret-42007')
 
     // The refresh entry re-issues the candidates GET and clears the notice.

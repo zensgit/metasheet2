@@ -45,7 +45,8 @@
 #                    STAGING_OWNER_EXCLUDED_MIGRATIONS list (attendance-window-runner-pipeline.lib.sh)
 #                    as MIGRATION_EXCLUDE, subtract it from the in-play set, and prove before
 #                    and after each migration step that those migrations are unapplied and
-#                    their tables absent (owner 2026-09-29: A-3 off staging until approved).
+#                    their tables absent. The staging exclusion list is currently empty;
+#                    adding or removing an entry is an owner-ruled change.
 #   migrate        — backup + clone-rehearsal + apply, per
 #                    docs/operations/staging-migration-alignment-runbook.md and
 #                    docs/development/staging-migration-alignment-runbook-verification-20260519.md.
@@ -526,12 +527,25 @@ prepare_target_migration_image() {
   log "target migration universe: pulling exact image ${TARGET_MIGRATION_IMAGE} (running application is not changed)"
   docker pull "$TARGET_MIGRATION_IMAGE" 2>&1 | tee "${OUTPUT_DIR}/target-image-pull.log"
 
+  if pilot_rehearsal_authorization_required; then
+    # The published backend for this commit has the following manifest digest. Verify
+    # the pulled tag resolves to it in the selected repository, then stop using the tag.
+    local published_ref="${TARGET_MIGRATION_IMAGE%:*}@sha256:27bfbcd5e94ef1881a02ed6c9491d0e892aba2e1a5086ecb72c7cf782ac31173"
+    docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$TARGET_MIGRATION_IMAGE" \
+      | grep -Fx -- "$published_ref" >/dev/null \
+      || fail "pilot migration image does not match the published backend digest"
+    TARGET_MIGRATION_REPO_DIGEST="$published_ref"
+    TARGET_MIGRATION_IMAGE="$published_ref"
+  fi
+
   local revision
   revision="$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$TARGET_MIGRATION_IMAGE" 2>/dev/null || true)"
   [[ "$revision" == "$DEPLOY_SHA" ]] \
     || fail "target migration image revision mismatch: expected ${DEPLOY_SHA}, got '${revision:-<missing>}'"
   TARGET_MIGRATION_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$TARGET_MIGRATION_IMAGE")"
-  TARGET_MIGRATION_REPO_DIGEST="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$TARGET_MIGRATION_IMAGE" | grep '/metasheet2-backend@' | head -n 1 || true)"
+  if ! pilot_rehearsal_authorization_required; then
+    TARGET_MIGRATION_REPO_DIGEST="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$TARGET_MIGRATION_IMAGE" | grep '/metasheet2-backend@' | head -n 1 || true)"
+  fi
   [[ -n "$TARGET_MIGRATION_REPO_DIGEST" ]] \
     || fail "target migration image has no metasheet2-backend repo digest after pull; refusing an unattested migration run"
 
@@ -1066,6 +1080,10 @@ action_deploy() {
     echo "  web:"
     echo "    image: ${web_image}"
   } > "$override_tmp"
+  if ! python3 "$HERE/staging-learning-compose.py" preserve "$override_tmp"; then
+    rm -f "$override_tmp" "$STAGING_COMPOSE_CANDIDATE_TMP"
+    fail "cannot retain active learning configuration; kept previous files"
+  fi
   # Validate the candidate renders against the staging compose file BEFORE it goes live — a broken
   # override would otherwise dangle EVERY container's config_files label. On failure, keep the
   # previous known-good override untouched and fail closed.
@@ -1073,9 +1091,9 @@ action_deploy() {
   # env_file + .env interpolation, so `cd "$STAGING_DIR"` first — otherwise we'd validate a
   # different resolved config than the one `up -d` actually executes.
   if ! (cd "$STAGING_DIR" && IMAGE_OWNER="$IMAGE_OWNER" IMAGE_TAG="$DEPLOY_SHA" \
-    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_CANDIDATE_TMP" -f "$override_tmp" config) >/dev/null 2>&1; then
+    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_CANDIDATE_TMP" -f "$override_tmp" config --format json | python3 "$HERE/staging-learning-compose.py" verify-deploy) >/dev/null 2>&1; then
     rm -f "$override_tmp" "$STAGING_COMPOSE_CANDIDATE_TMP"
-    fail "candidate base/override pair failed 'docker compose config' validation; kept previous persistent files"
+    fail "candidate base/override pair failed 'docker compose config' or learning continuity check; kept previous persistent files"
   fi
   # Both candidates are validated as one pair before either persistent file changes. Each
   # same-directory rename is atomic; workflow concurrency serializes staging transitions.
@@ -2220,6 +2238,14 @@ action_migrate_rehearse() {
   local backend_dsn rehearsal_dsn
   backend_dsn="$(resolve_backend_database_url)"
   rehearsal_dsn="$(dsn_replace_database "$backend_dsn" "$REHEARSAL_DB")"
+  local baseline_match=true
+  if pilot_rehearsal_authorization_required; then
+    baseline_match="$(verify_rehearsal_authorization "$rehearsal_dsn" baseline)" \
+      || fail "unable to measure the restored clone authorization catalog; stopping before migration"
+    [[ "$baseline_match" == true || "$baseline_match" == false ]] \
+      || fail "invalid clone authorization baseline result; stopping before migration"
+    log "rehearsal: restored authorization catalog baseline_match=$baseline_match"
+  fi
 
   # Channel-independent isolation guard (review P2, round 6): the -e DATABASE_URL override
   # only isolates if migrate.js resolves its DSN from process.env (SECRET_PROVIDER=env).
@@ -2264,10 +2290,57 @@ action_migrate_rehearse() {
     || fail "rehearsal migrate run did not leave the rehearsal DB at pending=0 (see rehearsal-migrate-list-after.txt); staging DB was NOT touched, stopping per the runbook"
   assert_owner_exclusions_hold "$REHEARSAL_PG_USER" "$REHEARSAL_DB" rehearsal
 
+  verify_rehearsal_authorization "$rehearsal_dsn" migrated "$baseline_match" \
+    || fail "rehearsal authorization check failed; stopping before staging apply"
   log "rehearsal: green — dropping ${REHEARSAL_DB} and the in-container dump copy"
   cleanup_rehearsal
   trap - EXIT HUP INT TERM
   log "rehearsal OK"
+}
+
+pilot_rehearsal_authorization_required() {
+  # Only the published pilot candidate replaces a staging-specific catalog compatibility build.
+  [[ "$DEPLOY_SHA" == "f30233dbf13615d0131abadb693c0dce01b97f02" ]]
+}
+
+assert_pilot_rehearsal_secret_provider() {
+  pilot_rehearsal_authorization_required || return 0
+  # Inspect the effective container environment, including image defaults. For the clone
+  # migration, only the env provider guarantees that the DATABASE_URL override is used.
+  target_migrate_exec -- node -e 'const provider = process.env.SECRET_PROVIDER; if (provider && provider !== "env") process.exitCode = 1' \
+    >/dev/null 2>&1 || fail "rehearsal requires the env secret provider; stopping before migration"
+}
+
+verify_rehearsal_authorization() {
+  pilot_rehearsal_authorization_required || return 0
+  local dsn="$1" phase="$2" oid addrs probe receipt rc=0
+  oid="$(docker exec "$POSTGRES_CONTAINER" psql -X -qAt -v ON_ERROR_STOP=1 -U "$REHEARSAL_PG_USER" -d "$REHEARSAL_DB" \
+    -c 'SELECT oid::text FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()' 2>/dev/null)" || return 1
+  [[ "$oid" =~ ^[1-9][0-9]*$ ]] || return 1
+  addrs="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{if .IPAddress}}{{println .IPAddress}}{{end}}{{if .GlobalIPv6Address}}{{println .GlobalIPv6Address}}{{end}}{{end}}' "$POSTGRES_CONTAINER" 2>/dev/null)" || return 1
+  [[ -n "$addrs" ]] || return 1
+  probe="$(cat "$HERE/staging-rehearsal-authorization-check.cjs")" || return 1
+  [[ -n "$probe" ]] || return 1
+  receipt="$(target_migrate_exec "DATABASE_URL=$dsn" "REHEARSAL_AUTH_OID=$oid" "REHEARSAL_AUTH_ADDRS=$addrs" \
+    "REHEARSAL_AUTH_REVISION=$DEPLOY_SHA" "REHEARSAL_AUTH_PHASE=$phase" -- node -e "$probe" 2>/dev/null)" || rc=$?
+  local allowed='^\{"digest":"[0-9a-f]{64}","baseDigest":(null|"[0-9a-f]{64}"),"ordinary":(true|false),"d21Ready":(true|false),"supported":(true|false)\}$'
+  [[ "$receipt" =~ $allowed ]] || return 1
+  if [[ "$phase" == baseline ]]; then
+    # Verify the complete catalog measured on staging before this upgrade.
+    local baseline_digest='49ffece37de8bb24ce108156bb1803170fe96c6ccf64a7c8b3ea3183add50d34'
+    [[ "$rc" == 0 ]] || return 1
+    if [[ "$receipt" == "{\"digest\":\"$baseline_digest\","* ]]; then
+      printf 'true\n'
+    else
+      printf 'false\n'
+    fi
+    return 0
+  fi
+  local baseline_match="${3:-}"
+  [[ "$phase" == migrated && ( "$baseline_match" == true || "$baseline_match" == false ) ]] || return 1
+  # The image supplies the five validated catalog fields. The runner supplies the baseline comparison.
+  printf '%s,"baseline_match":%s}\n' "${receipt%\}}" "$baseline_match" > "${OUTPUT_DIR}/rehearsal-authorization.json" || return 1
+  [[ "$baseline_match" == true && "$rc" == 0 && "$receipt" == *',"ordinary":true,"d21Ready":true,"supported":true}' ]]
 }
 
 action_migrate_apply() {
@@ -2325,6 +2398,7 @@ action_migrate() {
   trap 'cleanup_target_migration_runtime; exit 1' HUP INT TERM
   prepare_container_runner
   prepare_target_migration_image
+  assert_pilot_rehearsal_secret_provider
   assert_migration_rollout_flags_off before
 
   log "target migration inventory BEFORE (exact deploy_sha image; read-only)"
@@ -3456,10 +3530,14 @@ action_soak_flags() {
     echo "  web:"
     echo "    image: ${web_image}"
   } > "$soak_override_tmp"
-  if ! (cd "$STAGING_DIR" && IMAGE_OWNER="$IMAGE_OWNER" IMAGE_TAG="$DEPLOY_SHA" \
-    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_FILE" -f "$soak_override_tmp" config) >/dev/null 2>&1; then
+  if ! python3 "$HERE/staging-learning-compose.py" preserve "$soak_override_tmp"; then
     rm -f "$soak_override_tmp"
-    fail "candidate soak override failed 'docker compose config' validation; kept previous override at ${OVERRIDE_FILE}"
+    fail "cannot retain active learning configuration; kept previous files"
+  fi
+  if ! (cd "$STAGING_DIR" && IMAGE_OWNER="$IMAGE_OWNER" IMAGE_TAG="$DEPLOY_SHA" \
+    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_FILE" -f "$soak_override_tmp" config --format json | python3 "$HERE/staging-learning-compose.py" verify) >/dev/null 2>&1; then
+    rm -f "$soak_override_tmp"
+    fail "candidate soak override failed 'docker compose config' or learning continuity check; kept previous override at ${OVERRIDE_FILE}"
   fi
   mv -f "$soak_override_tmp" "$OVERRIDE_FILE"
   hash_value "$OVERRIDE_FILE" > "${OUTPUT_DIR}/soak-override.sha256"

@@ -172,7 +172,10 @@ describe('correlationIdMiddleware (express integration)', () => {
       correlationId: 'trace-1',
       userId: 'user-1',
       tenantId: 'tenant-a',
+      // The arrival of the request, stamped by the first middleware.
+      receivedAt: expect.any(Number),
     })
+    expect(Math.abs(Date.now() - res.body.context.receivedAt)).toBeLessThan(60_000)
   })
 })
 

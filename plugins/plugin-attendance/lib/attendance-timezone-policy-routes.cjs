@@ -1,8 +1,75 @@
 'use strict'
 
-const { AttendanceTimezonePolicyError, createAttendanceTimezonePolicyStore } = require('./attendance-timezone-policy-store.cjs')
+const { randomUUID } = require('node:crypto')
+const { z } = require('zod')
+const { getOnlinePunchServerInstant } = require('./attendance-online-punch-clock.cjs')
+const { isValidTimeZone } = require('./attendance-timezone-policy.cjs')
+const { AttendanceTimezonePolicyError, createAttendanceTimezonePolicyStore, lockAttendanceTimezoneOrg } = require('./attendance-timezone-policy-store.cjs')
 
-function registerAttendanceTimezonePolicyRoutes({ addRoute, withPermission, resolveActor, db, authorizeManage, prepareTimezoneSourceChange, previewTimezonePolicyChange, HttpError }) {
+// Mirrored from PUT /rules/default. The parity test checks the write SQL and fallback payload.
+const DEFAULT_RULE = {
+  name: 'Default',
+  timezone: 'UTC',
+  workStartTime: '09:00',
+  workEndTime: '18:00',
+  lateGraceMinutes: 10,
+  earlyGraceMinutes: 10,
+  severeLateThresholdMinutes: 30,
+  absenceLateThresholdMinutes: 60,
+  roundingMinutes: 5,
+  workingDays: [1, 2, 3, 4, 5],
+}
+const CLEAR_DEFAULT_SQL = 'UPDATE attendance_rules SET is_default = false WHERE is_default = true AND org_id = $1'
+const INSERT_DEFAULT_SQL = `INSERT INTO attendance_rules
+  (id, org_id, name, timezone, work_start_time, work_end_time, late_grace_minutes, early_grace_minutes, severe_late_threshold_minutes, absence_late_threshold_minutes, rounding_minutes, working_days, is_default)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, true)
+  RETURNING *`
+const DEFAULT_RULE_PREVIEW_BUDGET_MS = 3000
+
+const minutes = z.number().int().min(0)
+const ruleInput = z.object({
+  name: z.string().default(DEFAULT_RULE.name),
+  // The read validator trims whitespace and newer Intl versions also accept numeric offsets.
+  timezone: z.string().refine(zone => !/\s|^[+-]/.test(zone) && isValidTimeZone(zone)).default(DEFAULT_RULE.timezone),
+  workStartTime: z.string().default(DEFAULT_RULE.workStartTime),
+  workEndTime: z.string().default(DEFAULT_RULE.workEndTime),
+  lateGraceMinutes: minutes.default(DEFAULT_RULE.lateGraceMinutes),
+  earlyGraceMinutes: minutes.default(DEFAULT_RULE.earlyGraceMinutes),
+  severeLateThresholdMinutes: minutes.default(DEFAULT_RULE.severeLateThresholdMinutes),
+  absenceLateThresholdMinutes: minutes.default(DEFAULT_RULE.absenceLateThresholdMinutes),
+  roundingMinutes: minutes.default(DEFAULT_RULE.roundingMinutes),
+  workingDays: z.array(z.number().int().min(0).max(6)).default(DEFAULT_RULE.workingDays),
+  orgId: z.string().optional(),
+}).strict().refine(rule => rule.absenceLateThresholdMinutes >= rule.severeLateThresholdMinutes
+  && rule.severeLateThresholdMinutes >= rule.lateGraceMinutes)
+
+const count = z.number().int().nonnegative().safe()
+const defaultRuleImpact = z.object({
+  evaluatedUsers: count,
+  conflictingUsers: count,
+  conflictCounts: z.object({ startedContext: count, tripContext: count, invalidTargetContext: count }).strict(),
+}).strict().refine(({ evaluatedUsers, conflictingUsers, conflictCounts }) => conflictingUsers <= evaluatedUsers
+  && conflictCounts.startedContext + conflictCounts.tripContext + conflictCounts.invalidTargetContext === conflictingUsers)
+
+class DefaultRulePreviewRollback extends Error {
+  constructor(result) {
+    super('Default rule preview complete')
+    this.result = result
+  }
+}
+
+function previewUnavailable() {
+  return new AttendanceTimezonePolicyError('ATTENDANCE_TIMEZONE_PREVIEW_UNAVAILABLE', 503)
+}
+
+function registerAttendanceTimezonePolicyRoutes({
+  addRoute, withPermission, resolveActor, db, authorizeManage, prepareTimezoneSourceChange,
+  previewTimezonePolicyChange, HttpError, defaultRulePreviewBudgetMsForTests,
+}) {
+  const previewBudgetMs = process.env.NODE_ENV === 'test'
+    ? defaultRulePreviewBudgetMsForTests ?? DEFAULT_RULE_PREVIEW_BUDGET_MS
+    : DEFAULT_RULE_PREVIEW_BUDGET_MS
+
   async function read(req, res, employee) {
     const actor = resolveActor(req, res)
     if (!actor) return
@@ -166,12 +233,103 @@ function registerAttendanceTimezonePolicyRoutes({ addRoute, withPermission, reso
     }
   }
 
+  async function previewDefaultRule(req, res) {
+    // The body orgId is a legacy rule field. Preserve session, header and query checks.
+    const actor = resolveActor(Object.create(req, { body: { value: undefined } }), res)
+    if (!actor) return
+    const parsed = ruleInput.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR' } })
+    const rule = parsed.data
+    const mutation = { kind: 'default_rule_create', timezone: req.body.timezone }
+    const { orgId, userId: actorId } = actor
+    try {
+      if (typeof authorizeManage !== 'function' || typeof prepareTimezoneSourceChange !== 'function') throw previewUnavailable()
+      await db.transaction(async trx => {
+        // A guard may translate a SQLSTATE into a domain refusal. An aborted PG transaction
+        // cannot yield per-user counts, even if that was the very last verification.
+        let sqlFailed = false
+        const query = async (text, values) => {
+          if (sqlFailed) throw previewUnavailable()
+          try { return { rows: await trx.query(text, values) } }
+          catch {
+            sqlFailed = true
+            throw previewUnavailable()
+          }
+        }
+        await lockAttendanceTimezoneOrg(query, orgId)
+        const lockAcquiredAt = Date.now()
+        function assertWithinBudget() {
+          if (Date.now() - lockAcquiredAt > previewBudgetMs) throw previewUnavailable()
+        }
+        if (await authorizeManage({ query, trx, orgId, actorId }) !== true) {
+          throw new AttendanceTimezonePolicyError('ATTENDANCE_TIMEZONE_FORBIDDEN', 403)
+        }
+        const defaults = await query('SELECT id FROM attendance_rules WHERE org_id=$1 AND is_default=true', [orgId])
+        if (!defaults.rows.length) throw previewUnavailable() // The PUT needs the separate recovery guard.
+        const now = getOnlinePunchServerInstant()
+        const members = await query(`SELECT uo.user_id FROM user_orgs uo JOIN users u ON u.id=uo.user_id
+          WHERE uo.org_id=$1 AND uo.is_active=true AND u.is_active=true ORDER BY uo.user_id`, [orgId])
+        const users = [...new Set(members.rows.map(row => String(row.user_id)))].sort()
+        // The PUT's org-wide trip guard also reads unexpired arrangements owned by inactive members.
+        const tripsOutsideMemberScan = await query(`SELECT 1 FROM attendance_business_trip_arrangements
+          WHERE org_id=$1 AND effective_end_at > $2 AND start_at < effective_end_at
+          AND NOT (user_id::text = ANY($3::text[])) LIMIT 1`, [orgId, now, users])
+        if (tripsOutsideMemberScan.rows.length > 0) throw previewUnavailable()
+        const result = { evaluatedUsers: users.length, conflictingUsers: 0,
+          conflictCounts: { startedContext: 0, tripContext: 0, invalidTargetContext: 0 } }
+        function countConflict(error) {
+          const known = error instanceof AttendanceTimezonePolicyError || (typeof HttpError === 'function' && error instanceof HttpError)
+          if (sqlFailed || !known || ![409, 422].includes(error.status)) throw previewUnavailable()
+          result.conflictingUsers++
+          if (error.code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT') result.conflictCounts.startedContext++
+          else if (error.code?.startsWith('ATTENDANCE_TRIP_')) result.conflictCounts.tripContext++
+          else result.conflictCounts.invalidTargetContext++
+        }
+        const verifications = []
+        for (const userId of users) {
+          assertWithinBudget()
+          try {
+            const verify = await prepareTimezoneSourceChange({ query, orgId, userIds: [userId], now, mutation })
+            if (typeof verify !== 'function') throw previewUnavailable()
+            verifications.push(verify)
+          } catch (error) { countConflict(error) }
+        }
+
+        assertWithinBudget()
+        await query(CLEAR_DEFAULT_SQL, [orgId])
+        await query(INSERT_DEFAULT_SQL, [
+          randomUUID(), orgId, rule.name, rule.timezone, rule.workStartTime, rule.workEndTime,
+          rule.lateGraceMinutes, rule.earlyGraceMinutes, rule.severeLateThresholdMinutes,
+          rule.absenceLateThresholdMinutes, rule.roundingMinutes, JSON.stringify(rule.workingDays),
+        ])
+        for (const verify of verifications) {
+          assertWithinBudget()
+          try { await verify() } catch (error) { countConflict(error) }
+        }
+        assertWithinBudget()
+        if (sqlFailed || !defaultRuleImpact.safeParse(result).success) throw previewUnavailable()
+        throw new DefaultRulePreviewRollback(result)
+      })
+      throw previewUnavailable()
+    } catch (error) {
+      if (error instanceof DefaultRulePreviewRollback) return res.json({ ok: true, data: error.result })
+      const known = error instanceof AttendanceTimezonePolicyError || (typeof HttpError === 'function' && error instanceof HttpError)
+      if (known && ((error.status === 403 && error.code === 'ATTENDANCE_TIMEZONE_FORBIDDEN')
+        || ([409, 422].includes(error.status) && /^ATTENDANCE_(?:TIMEZONE|TRIP)_[A-Z0-9_]+$/.test(error.code)))) {
+        return res.status(error.status).json({ ok: false, error: { code: error.code } })
+      }
+      return res.status(503).json({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_PREVIEW_UNAVAILABLE' } })
+    }
+  }
+
   addRoute('GET', '/api/attendance/timezone-policy',
     withPermission('attendance:admin', (req, res) => read(req, res, false)))
   addRoute('GET', '/api/attendance/timezone-policy/employees/:userId',
     withPermission('attendance:admin', (req, res) => read(req, res, true)))
   addRoute('POST', '/api/attendance/timezone-policy/preview',
     withPermission('attendance:admin', preview))
+  addRoute('POST', '/api/attendance/timezone-policy/default-rule-preview',
+    withPermission('attendance:admin', previewDefaultRule))
   addRoute('PUT', '/api/attendance/timezone-policy',
     withPermission('attendance:admin', (req, res) => write(req, res, 'policy')))
   addRoute('POST', '/api/attendance/timezone-policy/employees/:userId',

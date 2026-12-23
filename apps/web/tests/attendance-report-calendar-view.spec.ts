@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
 import AttendanceView from '../src/views/AttendanceView.vue'
+import { useLocale } from '../src/composables/useLocale'
 import { apiFetch } from '../src/utils/api'
 
 vi.mock('../src/composables/usePlugins', () => ({
@@ -30,6 +31,7 @@ describe('report calendar uses loaded record timezone', () => {
     vi.setSystemTime(new Date('2026-03-01T01:30:00Z'))
     localStorage.clear()
     localStorage.setItem('metasheet_locale', 'en')
+    useLocale().setLocale('en')
     window.history.replaceState({}, '', '/attendance?tab=reports')
     zones = ['America/Los_Angeles']
     heldRecords = undefined
@@ -50,7 +52,7 @@ describe('report calendar uses loaded record timezone', () => {
     container = document.createElement('div')
     document.body.appendChild(container)
   })
-  afterEach(() => { app?.unmount(); container.remove(); vi.useRealTimers(); app = undefined })
+  afterEach(() => { app?.unmount(); container.remove(); useLocale().setLocale('en'); vi.useRealTimers(); app = undefined })
   const mount = async () => { app = createApp(AttendanceView, { mode: 'reports' }); app.mount(container); await flushUi() }
   const range = () => ({
     from: container.querySelector<HTMLInputElement>('#attendance-from-date')!.value,
@@ -67,7 +69,8 @@ describe('report calendar uses loaded record timezone', () => {
       const params = new URL(url, 'https://test.invalid').searchParams
       expect([params.get('from'), params.get('to')]).toEqual(['2026-01-29', '2026-02-28'])
     }
-    expect(container.querySelector('[data-report-calendar-basis]')?.textContent).toContain('America/Los_Angeles')
+    expect(container.querySelector('[data-report-calendar-basis]')?.textContent).toContain('Range selected using record timezone: -08:00 · America/Los_Angeles')
+    expect(container.querySelector('[data-report-calendar-basis]')?.textContent).not.toMatch(/utc|gmt/i)
     expect(urls().some(url => url.includes('/rules/me'))).toBe(false)
   })
 
@@ -84,7 +87,8 @@ describe('report calendar uses loaded record timezone', () => {
     await flushUi()
     expect(range()).toEqual({ from, to })
     expect(urls().some(url => url.includes(`/summary?from=${from}&to=${to}`))).toBe(true)
-    expect(container.querySelector('[data-report-calendar-basis]')?.textContent).toContain('America/Los_Angeles')
+    expect(container.querySelector('[data-report-calendar-basis]')?.textContent).toContain('Range selected using record timezone: -08:00 · America/Los_Angeles')
+    expect(container.querySelector('[data-report-calendar-basis]')?.textContent).not.toMatch(/utc|gmt/i)
   })
 
   it.each([

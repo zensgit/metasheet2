@@ -19,18 +19,16 @@
  * copy that could silently diverge from production.
  *
  * "Zero side effects" = stored `data`/`version` unchanged AND no new `meta_record_revisions` row. The
- * bridge's own flushNow swallows write errors (fire-and-forget); `getMetrics()` flushSuccessCount /
- * flushFailureCount is the only "outcome vocabulary" on this entry point (no HTTP status code here) —
- * asserted alongside DB state, per F4's throw-not-null requirement (a null-return would land in neither
- * counter — see the design-lock's F4 rationale and the non-vacuousness proof run alongside this file).
+ * refusal callback distinguishes a field permission denial from a stale document. The flush counters
+ * also distinguish a thrown refusal from an empty patch.
  *
  * Runs only with DATABASE_URL (sentinel fails-not-skips in CI per the suite convention).
  */
 import { EventEmitter } from 'events'
 import type { Request } from 'express'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { YjsSyncService } from '../../src/collab/yjs-sync-service'
+import { createPostgresDocumentFixture } from '../helpers/yjs-postgres-document'
 import { YjsRecordBridge } from '../../src/collab/yjs-record-bridge'
 import { RecordWriteService, type RecordPatchInput } from '../../src/multitable/record-write-service'
 import { createRecordWriteHelpers } from '../../src/routes/univer-meta'
@@ -142,7 +140,10 @@ async function revisionCount(recordId: string): Promise<number> {
 /** Drive one Y.Doc field edit through the REAL bridge → RecordWriteService.patchRecords spine, as
  * `actorId`, and settle past the debounce window. Returns the bridge so callers can assert
  * getMetrics() success/failure counts. */
-async function driveFlush(recordId: string, actorId: string, patch: Record<string, unknown>): Promise<YjsRecordBridge> {
+async function driveFlush(
+  recordId: string, actorId: string, patch: Record<string, unknown>,
+  expectedRefusal?: typeof FieldWritePermissionDeniedError,
+): Promise<YjsRecordBridge> {
   const pool = poolManager.get()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const eventBus = new EventEmitter() as any
@@ -151,12 +152,7 @@ async function driveFlush(recordId: string, actorId: string, patch: Record<strin
   const helpers = createRecordWriteHelpers(fakeReq, pool as any)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const recordWriteService = new RecordWriteService(pool as any, eventBus, helpers)
-  const persistence = { loadDoc: async () => null, storeUpdate: async () => {}, storeSnapshot: async () => {}, destroy: async () => {} }
-  const recordSeed = async (rid: string): Promise<Record<string, unknown> | null> => {
-    const res = await q('SELECT data FROM meta_records WHERE id = $1', [rid])
-    return (res.rows[0]?.data as Record<string, unknown>) ?? null
-  }
-  const svc = new YjsSyncService(persistence as never, recordSeed)
+  const { service: svc, close: closeDocument } = await createPostgresDocumentFixture(recordId)
   const socketId = `socket_${recordId}`
   const bridge = new YjsRecordBridge(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -166,6 +162,8 @@ async function driveFlush(recordId: string, actorId: string, patch: Record<strin
     { mergeWindowMs: 30, maxDelayMs: 100 },
     (sid: string) => (sid === socketId ? actorId : 'unknown'),
   )
+  const refused = vi.fn()
+  bridge.setRefusalHandler(refused)
   try {
     const doc = await svc.getOrCreateDoc(recordId)
     bridge.observe(recordId, doc)
@@ -173,11 +171,16 @@ async function driveFlush(recordId: string, actorId: string, patch: Record<strin
     doc.transact(() => {
       for (const [key, value] of Object.entries(patch)) fields.set(key, value)
     }, socketId)
-    // Wait out the debounce (mergeWindowMs=30) + the async patchRecords settling in Postgres.
-    await new Promise((r) => setTimeout(r, 400))
+    await bridge.drain()
+    if (expectedRefusal) {
+      expect(refused).toHaveBeenCalledTimes(1)
+      expect(refused).toHaveBeenCalledWith(recordId, expect.any(expectedRefusal), expect.objectContaining({ recordId }))
+    } else {
+      expect(refused).not.toHaveBeenCalled()
+    }
   } finally {
     bridge.unobserve(recordId)
-    await svc.destroy()
+    await closeDocument()
   }
   return bridge
 }
@@ -234,7 +237,7 @@ describeIfDatabase('W1-3 GW1/GW2/GW3 — layer-3 per-subject field-write gate on
   })
 
   test('GW1 (headline): per-subject read-only field written via the Yjs bridge → flush REJECTED, zero side effects', async () => {
-    const bridge = await driveFlush(REC_GW1, RESTRICTED_ID, { [F_LOCKED]: 'gw1-attempt' })
+    const bridge = await driveFlush(REC_GW1, RESTRICTED_ID, { [F_LOCKED]: 'gw1-attempt' }, FieldWritePermissionDeniedError)
     expect(bridge.getMetrics().flushFailureCount).toBeGreaterThanOrEqual(1)
     const stored = await readRecord(REC_GW1)
     expect(stored.data[F_LOCKED]).toBe('before-gw1') // unchanged
@@ -251,7 +254,7 @@ describeIfDatabase('W1-3 GW1/GW2/GW3 — layer-3 per-subject field-write gate on
   })
 
   test('GW3: mixed bridge flush (forbidden F_LOCKED + allowed F_OPEN on one record) → BOTH rejected atomically', async () => {
-    const bridge = await driveFlush(REC_GW3, RESTRICTED_ID, { [F_OPEN]: 'should-not-persist', [F_LOCKED]: 'gw3-attempt' })
+    const bridge = await driveFlush(REC_GW3, RESTRICTED_ID, { [F_OPEN]: 'should-not-persist', [F_LOCKED]: 'gw3-attempt' }, FieldWritePermissionDeniedError)
     expect(bridge.getMetrics().flushFailureCount).toBeGreaterThanOrEqual(1)
     const stored = await readRecord(REC_GW3)
     expect(stored.data[F_OPEN]).toBe('orig-open') // the NORMAL field did NOT sneak through

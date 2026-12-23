@@ -253,14 +253,19 @@ export function plmRowDeleteRefusalReason(
   return 'plm_row'
 }
 
+/** A single key column on a registered project sheet is required to classify manual rows. */
+export function manualSupplementKeyFieldId(profile: PlmRowSheetProfile): string | null {
+  return profile.kind === 'plm' && profile.projectSheetObjectId !== null ? soleKeyFieldId(profile) : null
+}
+
 /** Pure: does this row satisfy M (a manual supplementary row) on a sheet with this profile? */
 export function isPlmProfileManualSupplementRow(
   profile: PlmRowSheetProfile,
   data: Record<string, unknown> | null | undefined,
   row: PlmRowIdentity,
 ): boolean {
-  if (profile.kind !== 'plm' || profile.projectSheetObjectId === null) return false
-  const keyFieldId = soleKeyFieldId(profile)
+  const keyFieldId = manualSupplementKeyFieldId(profile)
+  if (profile.kind !== 'plm') return false
   if (keyFieldId === null) return false
   return isManualSupplementRow({ objectId: profile.projectSheetObjectId, createdBy: row.createdBy, recordId: row.id, key: (data ?? {})[keyFieldId] })
 }

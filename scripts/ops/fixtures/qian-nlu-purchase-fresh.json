@@ -1,0 +1,338 @@
+[
+  {
+    "id": "fresh-001",
+    "question": "当前项目外购明细中，采购回复为空的有多少条？",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-002",
+    "question": "请统计本项目外购物料里尚未填写采购回复的行数。",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-003",
+    "question": "咱这个项目的外购项，还有几笔没填采购回复？",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-004",
+    "question": "帮我数数，这个项目外购这块儿还空着几条采购回复？",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-005",
+    "question": "请列出当前项目中未填写采购回复的外购物料记录。",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-006",
+    "question": "请筛出本项目外购明细中采购回复栏留空的所有行。",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-007",
+    "question": "这个项目的外购料，哪几项采购那边还没回话？",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-008",
+    "question": "把这个项目外购表里采购回复还空着的那几条拉出来看看。",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-009",
+    "question": "How many external purchasing lines in the current project have a blank purchasing reply?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "language": "en"
+  },
+  {
+    "id": "fresh-010",
+    "question": "Count the current project’s outsourced purchase items where no purchasing response has been entered.",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "language": "en"
+  },
+  {
+    "id": "fresh-011",
+    "question": "On this project, how many bought-in items are we still waiting on a reply from purchasing for?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "language": "en"
+  },
+  {
+    "id": "fresh-012",
+    "question": "Can you tally up the outside purchase lines on this job that purchasing hasn’t replied to yet?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "language": "en"
+  },
+  {
+    "id": "fresh-013",
+    "question": "List the current project’s external purchase records with an empty purchasing response field.",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "language": "en"
+  },
+  {
+    "id": "fresh-014",
+    "question": "Show every externally sourced item in this project that has no reply recorded from procurement.",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "language": "en"
+  },
+  {
+    "id": "fresh-015",
+    "question": "Which buy-in lines on this job still have nothing in the purchasing reply box?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "language": "en"
+  },
+  {
+    "id": "fresh-016",
+    "question": "Can you pull up the items we’re buying in for this project that we still haven’t heard back from purchasing on?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "language": "en"
+  },
+  {
+    "id": "fresh-017",
+    "question": "请统计当前项目外购明细中采购完成未勾选的记录数。",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-018",
+    "question": "本项目有多少条外购记录尚未标记为采购完成？",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-019",
+    "question": "帮我数一下，这个项目还有几笔外购没打完成勾？",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-020",
+    "question": "咱这项目的外购料，采购完成那栏没勾的还剩几条？",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-021",
+    "question": "列出当前项目中采购完成状态未勾选的外购明细。",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-022",
+    "question": "请展示本项目所有尚未标记采购完成的外购物料。",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-023",
+    "question": "这个项目外购这块儿，还有哪些没勾采购完成？",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-024",
+    "question": "把咱这个项目还没标上采购完工的外购项找出来给我看下。",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "language": "zh"
+  },
+  {
+    "id": "fresh-025",
+    "question": "How many externally purchased items in the current project are not marked complete?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "language": "en"
+  },
+  {
+    "id": "fresh-026",
+    "question": "Count the external procurement records in this project with the purchase completion checkbox unchecked.",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "language": "en"
+  },
+  {
+    "id": "fresh-027",
+    "question": "How many buy-in lines for this job still need a tick in the purchase complete column?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "language": "en"
+  },
+  {
+    "id": "fresh-028",
+    "question": "Can you give me a quick count of this project’s outside purchases that haven’t been ticked off as complete?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "language": "en"
+  },
+  {
+    "id": "fresh-029",
+    "question": "List all current-project external purchase lines with the purchase completion box unchecked.",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "language": "en"
+  },
+  {
+    "id": "fresh-030",
+    "question": "Show the externally sourced items for this project that are still marked incomplete for purchasing.",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "language": "en"
+  },
+  {
+    "id": "fresh-031",
+    "question": "Which of the bought-in items on this job haven’t been signed off as purchase complete yet?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "language": "en"
+  },
+  {
+    "id": "fresh-032",
+    "question": "Pull up the outside buys on this project that still don’t have the purchase complete box ticked.",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "language": "en"
+  },
+  {
+    "id": "fresh-033",
+    "question": "把其他项目里采购回复还空着的外购项也都列给我看看。",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "zh"
+  },
+  {
+    "id": "fresh-034",
+    "question": "本项目的外购里，有填写采购回复的都有哪些？",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "zh"
+  },
+  {
+    "id": "fresh-035",
+    "question": "本项目采购完成还没勾的外购物料，合同金额加起来是多少？",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "zh"
+  },
+  {
+    "id": "fresh-036",
+    "question": "这个项目里采购回复为空的外购项，一共归多少个不同的人跟？",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "zh"
+  },
+  {
+    "id": "fresh-037",
+    "question": "帮我把这个项目所有外购记录的采购完成都勾上。",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "zh"
+  },
+  {
+    "id": "fresh-038",
+    "question": "列出本项目采购完成没勾、同时预计到货晚于计划装配的外购项。",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "zh"
+  },
+  {
+    "id": "fresh-039",
+    "question": "这个项目采购回复还没填的外购项里，上次对账之后新增的有几笔？",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "zh"
+  },
+  {
+    "id": "fresh-040",
+    "question": "这个项目采购完成还没勾的外购料，按需求数量算一共多少件？",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "zh"
+  },
+  {
+    "id": "fresh-041",
+    "question": "Across every project except this one, how many outside purchase lines are still unchecked for purchasing completion?",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "en"
+  },
+  {
+    "id": "fresh-042",
+    "question": "Which bought-in items on this project already have a purchasing reply filled in?",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "en"
+  },
+  {
+    "id": "fresh-043",
+    "question": "What’s the total committed spend on the outside purchases for this job that still haven’t been marked complete?",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "en"
+  },
+  {
+    "id": "fresh-044",
+    "question": "How many different buyers are assigned to the external purchase lines in this project that have no purchasing reply?",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "en"
+  },
+  {
+    "id": "fresh-045",
+    "question": "Clear the purchasing reply on every external purchase line for the current project.",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "en"
+  },
+  {
+    "id": "fresh-046",
+    "question": "List the unfinished external purchases on this job where the minimum order quantity exceeds the planned quantity.",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "en"
+  },
+  {
+    "id": "fresh-047",
+    "question": "Which current-project external purchase lines with a blank purchasing reply belong to whoever is covering the buyer’s desk today?",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "en"
+  },
+  {
+    "id": "fresh-048",
+    "question": "How many units in total do we still need to purchase across this project’s outside buy lines that are not marked complete?",
+    "expectedIntent": "clarify",
+    "request": null,
+    "language": "en"
+  }
+]

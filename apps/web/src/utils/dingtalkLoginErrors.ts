@@ -155,6 +155,14 @@ const GUIDANCE_BY_CODE: Readonly<Record<string, Guidance>> = Object.freeze(Objec
     '账号激活没有完成。请联系管理员核查后再重新发起。',
     'The account activation did not finish. Ask an administrator to check it before starting again.',
   ],
+  USER_ACCESS_OUTCOME_UNKNOWN: [
+    '账号激活结果未确认。请先联系管理员核对账号状态，不要直接重新激活。',
+    'The activation outcome is unknown. Ask an administrator to check the account status before trying again.',
+  ],
+  user_access_busy: [
+    '账号正忙，本次激活没有进行。请稍后重新发起。',
+    'The account is busy and this activation did not start. Start it again shortly.',
+  ],
 } satisfies Record<string, Guidance>))
 
 /** The top-level failure codes that have their own guidance (sorted). */

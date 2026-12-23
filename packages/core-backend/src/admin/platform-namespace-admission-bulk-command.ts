@@ -74,8 +74,8 @@ function assertStructural(tx: AuthorizationInputTx, context: AdmissionBulkContex
     || !exactKeys(plan, PLAN_KEYS)
     || !exactKeys(plan.witness, WITNESS_KEYS)
     || !sameIds(plan.roleIds, context.roleIds)
-    || !sameIds(plan.userIds, context.subjects)
-    || !sameIds(plan.admissionUserIds, context.subjects)
+    || !sameIds(plan.userIds, context.targets)
+    || !sameIds(plan.admissionUserIds, context.targets)
     || !sameIds(plan.witness.userIds, context.subjects)
     || !sameIds(plan.witness.admissionUserIds, context.subjects)
   ) invalidContext()
@@ -102,6 +102,8 @@ function assertActual(tx: AuthorizationInputTx, context: AdmissionBulkContext): 
 function assertBeforeDml(tx: AuthorizationInputTx, context: AdmissionBulkContext): void {
   assertStructural(tx, context)
   assertActual(tx, context)
+  // A written user must be a target of the plan: a user named only as a witness is never written.
+  tx.requireWriteTargets(context.targets)
 }
 
 function requireWritableTarget(tx: AuthorizationInputTx, targetId: string): void {
@@ -150,11 +152,13 @@ export async function writePlatformNamespaceAdmissionBulkCommand(
     userIds: subjects,
     admissionUserIds: subjects,
   })
+  // Targets are the users whose authorization facts this transaction writes. The operator is named
+  // only as a witness: it is read as the basis of the decision. An operator acting on itself is a target.
   const plan = Object.freeze({
     intent: 'SET_ADMISSION' as const,
     roleIds,
-    userIds: subjects,
-    admissionUserIds: subjects,
+    userIds: targets,
+    admissionUserIds: targets,
     witness,
   })
   const context = Object.freeze({

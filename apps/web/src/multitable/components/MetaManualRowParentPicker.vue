@@ -1,10 +1,17 @@
 <template>
   <div class="meta-manual-parent-picker" data-testid="manual-parent-picker">
     <div v-if="modelValue && !listOpen" class="meta-manual-parent-picker__picked" data-testid="manual-parent-picked">
-      <span><span class="meta-manual-parent-picker__code">{{ modelValue.code }}</span> · {{ modelValue.name ?? l('parent.noName') }}</span>
+      <span><span class="meta-manual-parent-picker__code">{{ drawingLabel(modelValue) }}</span> · {{ modelValue.name ?? l('parent.noName') }}</span>
       <MtLink data-action="manual-parent-change" :disabled="disabled" @click="openList">{{ l('parent.change') }}</MtLink>
     </div>
-    <div v-else class="meta-manual-parent-picker__dropdown">
+    <div v-if="modelValue?.parentId && modelValue.childRecordId && !modelValue.code && !listOpen && numberParent">
+      <label>{{ isZh ? '补录父组件图号' : 'Parent drawing number' }}
+        <input v-model.trim="newCode" :disabled="disabled || numbering" data-testid="manual-parent-drawing-number" />
+      </label>
+      <MtLink data-action="manual-parent-number-save" :disabled="disabled || numbering || !newCode" @click="saveDrawingNumber">{{ isZh ? '保存图号' : 'Save drawing number' }}</MtLink>
+      <p v-if="numberError" role="alert">{{ numberError }}</p>
+    </div>
+    <div v-if="!modelValue || listOpen" class="meta-manual-parent-picker__dropdown">
       <div class="meta-manual-parent-picker__search">
         <input
           v-model="query"
@@ -25,7 +32,7 @@
           <div class="meta-manual-parent-picker__group" data-testid="manual-parent-group-parents">{{ l('parent.groupParents') }}</div>
           <button
             v-for="option in groups.parents"
-            :key="`p:${option.code}`"
+            :key="`p:${option.parentId ?? option.code}`"
             type="button"
             class="meta-manual-parent-picker__item"
             :class="{ 'meta-manual-parent-picker__item--on': isPicked(option) }"
@@ -33,7 +40,7 @@
             :disabled="disabled"
             @click="pick(option)"
           >
-            <span><span class="meta-manual-parent-picker__code">{{ option.code }}</span> {{ option.name ?? l('parent.noName') }}</span>
+            <span><span class="meta-manual-parent-picker__code">{{ drawingLabel(option) }}</span> {{ option.name ?? l('parent.noName') }}</span>
             <small>{{ manualRowParentChildCountText(option.childCount ?? 0, isZh) }}</small>
           </button>
         </template>
@@ -41,7 +48,7 @@
           <div class="meta-manual-parent-picker__group" data-testid="manual-parent-group-components">{{ l('parent.groupComponents') }}</div>
           <button
             v-for="option in groups.components"
-            :key="`c:${option.code}`"
+            :key="`c:${option.recordId ?? option.code}`"
             type="button"
             class="meta-manual-parent-picker__item"
             :class="{ 'meta-manual-parent-picker__item--on': isPicked(option) }"
@@ -49,7 +56,7 @@
             :disabled="disabled"
             @click="pick(option)"
           >
-            <span><span class="meta-manual-parent-picker__code">{{ option.code }}</span> {{ option.name ?? l('parent.noName') }}</span>
+            <span><span class="meta-manual-parent-picker__code">{{ drawingLabel(option) }}</span> {{ option.name ?? l('parent.noName') }}</span>
           </button>
         </template>
         <p v-if="loaded && !groups.parents.length && !groups.components.length" class="meta-manual-parent-picker__note" data-testid="manual-parent-empty">{{ l('parent.empty') }}</p>
@@ -65,18 +72,19 @@
 // `search` the caller hands in (GET …/manual-rows/parent-options), debounced; it shows 「已有父组件」 first (with their
 // child count), then 「本项目物料」, and leaves out the row's own 图号 (`ownCode`). A picked entry is emitted EXACTLY as
 // the host returned it — never trimmed or rewritten: the fill view groups by the raw text.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { MtLink } from '../ui'
 import type { MetaManualRowParentOption } from '../types'
 import { manualRowLabel, manualRowParentChildCountText, type ManualRowLabelKey } from '../utils/manual-row-labels'
-import { groupManualRowParentOptions } from '../utils/manual-rows'
+import { groupManualRowParentOptions, type ManualRowDestination } from '../utils/manual-rows'
 
-type Picked = { code: string; name: string | null }
+type Picked = ManualRowDestination
 
 const props = withDefaults(defineProps<{
   modelValue: Picked | null
   search: (q: string) => Promise<unknown>
+  numberParent?: (parent: Picked, code: string) => Promise<void>
   /** The row's own 图号 (typed in the dialog, or stored on the row): never offered. */
   ownCode?: unknown
   disabled?: boolean
@@ -138,12 +146,38 @@ function openList(): void {
   if (!loaded.value && !loading.value) void runSearch()
 }
 
+const newCode = ref('')
+const numbering = ref(false)
+const numberError = ref('')
+watch(() => props.modelValue, () => { newCode.value = ''; numberError.value = '' })
+function drawingLabel(option: Picked): string {
+  if (option.code) return option.code
+  const id = option.parentId || option.recordId || ''
+  return (isZh.value ? '待补图号' : 'Drawing number pending') + (id ? ' · ' + id.slice(-8) : '')
+}
+async function saveDrawingNumber(): Promise<void> {
+  const selected = props.modelValue
+  const code = newCode.value.trim()
+  if (!selected || !props.numberParent || !code || numbering.value) return
+  numbering.value = true
+  numberError.value = ''
+  try {
+    await props.numberParent(selected, code)
+    if (props.modelValue?.parentId === selected.parentId) emit('update:modelValue', { ...selected, code })
+  } catch (error) {
+    numberError.value = error instanceof Error ? error.message : (isZh.value ? '无法补录图号。' : 'Could not save the drawing number.')
+  } finally {
+    numbering.value = false
+  }
+}
 function isPicked(option: MetaManualRowParentOption): boolean {
+  if (option.parentId || option.recordId) return !!props.modelValue && (option.parentId || option.recordId) === (props.modelValue.parentId || props.modelValue.recordId)
   return !!props.modelValue && props.modelValue.code === option.code && props.modelValue.name === option.name
 }
 
 function pick(option: MetaManualRowParentOption): void {
-  emit('update:modelValue', { code: option.code, name: option.name })
+  const { code, name, parentId, recordId, childRecordId } = option
+  emit('update:modelValue', { code, name, ...(parentId ? { parentId } : {}), ...(recordId ? { recordId } : {}), ...(childRecordId ? { childRecordId } : {}) })
   listOpen.value = false
 }
 

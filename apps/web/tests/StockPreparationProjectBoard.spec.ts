@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h as createElement, nextTick, reactive, ref, type App as VueApp, type Component } from 'vue'
 import { getAuthPrincipalKey, notifyAuthPrincipalChange, readAuthSessionSignature } from '../src/composables/authPrincipal'
@@ -65,11 +66,14 @@ vi.mock('../src/utils/api', async () => {
 const routerPush = vi.hoisted(() => vi.fn())
 const routerReplace = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({
+  routerKey: Symbol('router'),
   useRoute: () => ({ query: {} }),
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 
 import StockPreparationProjectBoardView from '../src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'
+import { readOperationsAnswer } from '../src/services/integration/stockPreparation/operationsAssistant'
+vi.mock('../src/services/integration/stockPreparation/operationsAssistant', () => ({ readOperationsAnswer: vi.fn() }))
 import StockPreparationWorkspace from '../src/components/integration/stockPreparation/StockPreparationWorkspace.vue'
 import {
   canOpenStockPrepProjectBoard,
@@ -93,7 +97,7 @@ import {
   STOCK_PREP_HANDOFF_OUTCOME_PLAIN,
 } from '../src/services/integration/stockPreparation/plainLanguage'
 
-const backendAccess = require('../../../plugins/plugin-integration-core/lib/stock-preparation-workbench-access.cjs')
+const backendAccess = createRequire(import.meta.url)('../../../plugins/plugin-integration-core/lib/stock-preparation-workbench-access.cjs')
 
 const SCOPE = { tenantId: 'tenant-a', workspaceId: 'workspace-default' }
 const PROJECT_NO = '200000006'
@@ -259,6 +263,9 @@ function routeApi(options: RouteOptions = {}): void {
     if (path.includes('/handoff')) {
       const answer = options.handoff ?? new Response('', { status: 404 })
       return typeof answer === 'function' ? answer() : answer
+    }
+    if (path.endsWith(`/projects/${PROJECT_NO}/snapshot-batches?page=0`)) {
+      return ok({ batches: [{ snapshotBatchId: 'syn-batch', snapshotVersion: 4 }], page: { index: 0, next: null } })
     }
     return ok({})
   })
@@ -927,6 +934,47 @@ describe('项目备料页 — the operator project board', () => {
     expect(admitted['stock-prep:pull'], 'pull alone confers nothing').toBe(false)
   })
 
+  it('offers board questions only after an opted-in board response', async () => {
+    routeApi()
+    expect((await mountBoard()).querySelector('[data-testid="open-stock-prep-assistant"]')).toBeNull()
+    remount()
+    routeApi({
+      board: () => new Response(JSON.stringify({ ok: true, data: boardPayload() }), {
+        headers: { 'X-Stock-Prep-Board-Assistant': '1' },
+      }),
+    })
+    expect((await mountBoard()).querySelector('[data-testid="open-stock-prep-assistant"]')).not.toBeNull()
+  })
+
+  it('keeps a missing-report question on project A away from the writable sync panel edited to B', async () => {
+    routeApi({ board: () => new Response(JSON.stringify({ ok: true, data: boardPayload() }), {
+      headers: { 'X-Stock-Prep-Board-Assistant': '1' },
+    }) })
+    vi.mocked(readOperationsAnswer).mockResolvedValueOnce({ kind: 'answer', source: { zh: '已有试算', en: 'Saved preview' },
+      lines: [{ zh: '当前没有完整缺件报告，正式拉取流程可能写表。', en: 'No complete report; the pull workflow may write rows.' }] })
+    const syncApi = syncApiDouble()
+    const root = await mountBoard({ syncApi })
+    const input = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-sync-project-no"]')!
+    input.value = 'SYN-OTHER-PROJECT'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    const run = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-run"]')!
+    const focus = vi.spyOn(run, 'focus')
+    root.querySelector<HTMLButtonElement>('[data-testid="open-stock-prep-assistant"]')!.click()
+    await nextTick()
+    const panel = root.querySelector<HTMLElement>('[data-testid="stock-prep-assistant"]')!
+    Array.from(panel.querySelectorAll('button')).find(button => button.textContent?.includes('哪些 BOM 零件缺失'))!.click()
+    await flush()
+    expect(panel.textContent).toContain('正式拉取流程可能写表')
+    expect(panel.textContent).not.toContain('查看项目拉取预览入口')
+    expect(input.value).toBe('SYN-OTHER-PROJECT')
+    expect(readOperationsAnswer).toHaveBeenCalledWith('missing_components', expect.objectContaining({ projectNo: PROJECT_NO }), SCOPE, expect.any(Function))
+    expect(focus).not.toHaveBeenCalled()
+    expect(syncApi.dryRun).not.toHaveBeenCalled()
+    expect(syncApi.apply).not.toHaveBeenCalled()
+    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/reconcile') || String(url).includes('/apply'))).toBe(false)
+  })
+
   // ---- B-02 the handoff button is optional ---------------------------------------------------
 
   it('B-02: no 通知下一步 control when the handoff route is absent, not wired, or unconfigured', async () => {
@@ -1223,6 +1271,259 @@ describe('项目备料页 — the operator project board', () => {
   })
 
   // ---- B-03 the deep link ---------------------------------------------------------------------
+
+  const todoView = 'syn-todo-view'
+  const todoTarget = {
+    status: 'active', sheetId: SHEET_ID, viewId: VIEW_ID, todoViewId: todoView,
+    rowCount: null, activeRowCount: null, rowCountBounded: null, lastPulledAt: null,
+    lastPullOutcome: null, archivedAt: null, may: { create: false, archive: false, restore: false },
+  }
+  const todoSelector = '[data-testid="stock-prep-project-target-open-todo"]'
+  const todoStatus = '[data-testid="stock-prep-project-target-todo-status"]'
+  const recheckSelector = '[data-testid="stock-prep-project-target-recheck"]'
+  const recheckStatus = '[data-testid="stock-prep-project-target-recheck-status"]'
+  const replacementTodo = {
+    ...todoTarget, sheetId: 'syn-sheet-rebuilt', viewId: 'syn-fill-rebuilt', todoViewId: 'syn-todo-rebuilt',
+  }
+
+  it.each(['current', 'cancelled', 'archived', 'workspace changed', 'pull revoked'])(
+    'opens only the requested registered batch list after the board and target are ready (%s)', async mode => {
+      let resolveTarget!: (target: typeof todoTarget) => void
+      const target = new Promise<typeof todoTarget>(resolve => { resolveTarget = resolve })
+      const projectTargetApi = { get: vi.fn().mockReturnValue(target) }
+      const requested = ref(true)
+      const scope = ref(SCOPE)
+      const consumed = vi.fn(() => { requested.value = false })
+      app = createApp(() => createElement(StockPreparationProjectBoardView, {
+        scope: scope.value, projectNo: PROJECT_NO, projectTargetApi,
+        openBatchHistory: requested.value, onBatchHistoryOpened: consumed,
+      }))
+      app.mount(container!)
+      await flush()
+      const reads = () => h.apiFetch.mock.calls.filter(([url]) => url.includes('/snapshot-batches'))
+      expect(reads()).toHaveLength(0)
+      expect(consumed).not.toHaveBeenCalled()
+      if (mode === 'cancelled') requested.value = false
+      if (mode === 'workspace changed') scope.value = { ...SCOPE, workspaceId: 'new-workspace' }
+      if (mode === 'pull revoked') h.permissions = ['stock-prep:read', 'stock-prep:operate']
+      await nextTick()
+      resolveTarget(mode === 'archived' ? { ...todoTarget, status: 'archived' } : todoTarget)
+      await flush()
+      if (mode !== 'current') {
+        expect(reads()).toHaveLength(0)
+        expect(consumed).not.toHaveBeenCalled()
+        return
+      }
+      expect(consumed).toHaveBeenCalledOnce()
+      expect(reads().map(([url]) => url)).toEqual([`/api/integration/stock-preparation/projects/${PROJECT_NO}/snapshot-batches?page=0`])
+      const picker = container!.querySelector<HTMLSelectElement>('[data-testid="stock-prep-project-batches-select"]')
+      expect(picker?.value).toBe('')
+      expect(picker?.options).toHaveLength(2)
+      expect(container!.querySelector('[data-testid="stock-prep-project-batches-detail-open"]')).toBeNull()
+    },
+  )
+
+  it.each([todoTarget, replacementTodo])('checks only the current registration again before a separate pending-view click', async target => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    if (target === replacementTodo) routeApi({ board: ok(boardPayload({ fillTarget: null })) })
+    const verified = { sheetId: target.sheetId, viewId: target.todoViewId }
+    const get = vi.fn().mockResolvedValueOnce(todoTarget).mockResolvedValueOnce(target)
+    const readVerifiedTodo = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(verified)
+    const open = vi.fn()
+    const root = await mountBoard({ projectTargetApi: { get, readVerifiedTodo }, onOpenMultitable: open })
+    expect(root.querySelector(recheckSelector)).toBeNull()
+    root.querySelector<HTMLButtonElement>(todoSelector)!.click()
+    await flush()
+    root.querySelector<HTMLButtonElement>(recheckSelector)!.click()
+    await flush()
+    expect(get.mock.calls).toEqual([[PROJECT_NO], [PROJECT_NO, expect.any(Function)]])
+    expect(readVerifiedTodo).toHaveBeenCalledTimes(1)
+    expect(root.querySelector(recheckStatus)?.getAttribute('data-recheck-state')).toBe('active')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-open-multitable"]')?.textContent).toContain('到多维表填写这个项目')
+    expect(open).not.toHaveBeenCalled()
+    root.querySelector<HTMLButtonElement>(todoSelector)!.click()
+    await flush()
+    expect(readVerifiedTodo.mock.calls[1]).toEqual([PROJECT_NO, target.sheetId, expect.any(Function)])
+    expect(open.mock.calls).toEqual([[verified]])
+  })
+
+  it.each([
+    { status: 'archived', value: { ...todoTarget, status: 'archived' } },
+    { status: 'absent', value: { ...todoTarget, status: 'absent', sheetId: null, viewId: null, todoViewId: null } },
+    { status: 'unavailable', value: null },
+  ])('shows the $status registration without an old pending link or legacy fallback', async ({ status, value }) => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    const get = vi.fn().mockResolvedValueOnce(todoTarget)
+    if (value) get.mockResolvedValueOnce(value)
+    else get.mockRejectedValueOnce({ status: 403 })
+    const readVerifiedTodo = vi.fn().mockResolvedValueOnce(null)
+    const open = vi.fn()
+    const root = await mountBoard({ projectTargetApi: { get, readVerifiedTodo }, onOpenMultitable: open })
+    root.querySelector<HTMLButtonElement>(todoSelector)!.click()
+    await flush()
+    root.querySelector<HTMLButtonElement>(recheckSelector)!.click()
+    await flush()
+    expect(root.querySelector(recheckStatus)?.getAttribute('data-recheck-state')).toBe(status)
+    expect(root.querySelector(todoSelector)).toBeNull()
+    if (status !== 'archived') expect(root.querySelector('[data-testid="stock-prep-project-board-fill"]')).toBeNull()
+    if (status === 'unavailable') expect(root.querySelector('[data-testid="stock-prep-project-target-status"]')).toBeNull()
+    expect(readVerifiedTodo).toHaveBeenCalledTimes(1)
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('ignores a replacement registry result after the workspace moves under the same project number', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    let finish!: (target: typeof replacementTodo) => void
+    const pending = new Promise<typeof replacementTodo>(resolve => { finish = resolve })
+    const get = vi.fn().mockResolvedValueOnce(todoTarget).mockReturnValueOnce(pending)
+    const readVerifiedTodo = vi.fn().mockResolvedValueOnce(null)
+    const projectTargetApi = { get, readVerifiedTodo, list: vi.fn(), create: vi.fn() }
+    const scope = ref(SCOPE)
+    const open = vi.fn()
+    app = createApp(() => createElement(StockPreparationProjectBoardView, {
+      scope: scope.value, projectNo: PROJECT_NO, projectTargetApi, onOpenMultitable: open,
+    }))
+    app.mount(container!)
+    await flush()
+    container!.querySelector<HTMLButtonElement>(todoSelector)!.click()
+    await flush()
+    container!.querySelector<HTMLButtonElement>(recheckSelector)!.click()
+    await flush()
+    expect(container!.querySelector(recheckStatus)?.getAttribute('data-recheck-state')).toBe('checking')
+    scope.value = { ...SCOPE, workspaceId: 'syn-other-workspace' }
+    await flush()
+    expect(get.mock.calls[1][1]()).toBe(false)
+    finish(replacementTodo)
+    await flush()
+    expect(container!.querySelector(recheckStatus)).toBeNull()
+    expect(container!.querySelector(todoSelector)).toBeNull()
+    expect(container!.querySelector('[data-testid="stock-prep-project-board-fill"]')).toBeNull()
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('requires confirmation before discarding edited project fields and reads fresh fields even with the same handles', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    let finishRecheck!: (target: typeof todoTarget) => void
+    const pending = new Promise<typeof todoTarget>(resolve => { finishRecheck = resolve })
+    const get = vi.fn().mockResolvedValueOnce(todoTarget).mockReturnValueOnce(pending)
+    const readVerifiedTodo = vi.fn().mockResolvedValueOnce(null)
+    const state = { status: 'active', fields: { responsibleLabel: null, note: 'saved', plannedFinishOn: null }, may: { update: true } }
+    const getProjectFields = vi.fn().mockResolvedValueOnce(state).mockResolvedValueOnce({
+      ...state, fields: { ...state.fields, note: 'current registration' },
+    })
+    const updateProjectFields = vi.fn()
+    const root = await mountBoard({ projectTargetApi: { get, readVerifiedTodo, getProjectFields, updateProjectFields } })
+    const note = () => root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-fields-note"]')
+    note()!.value = 'edited draft'
+    note()!.dispatchEvent(new Event('input'))
+    root.querySelector<HTMLButtonElement>(todoSelector)!.click()
+    await flush()
+    const save = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-fields-save"]')
+    const previousSave = save()!
+    expect(previousSave.disabled).toBe(false)
+    root.querySelector<HTMLButtonElement>(recheckSelector)!.click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-project-target-recheck-confirmation"]')).not.toBeNull()
+    expect(note()?.disabled).toBe(true)
+    expect(save()).toBeNull()
+    previousSave.click()
+    expect(updateProjectFields).not.toHaveBeenCalled()
+    expect(get).toHaveBeenCalledTimes(1)
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-target-recheck-cancel"]')!.click()
+    await flush()
+    expect(note()?.value).toBe('edited draft')
+    expect(note()?.disabled).toBe(false)
+    expect(save()?.disabled).toBe(false)
+    expect(getProjectFields).toHaveBeenCalledTimes(1)
+    root.querySelector<HTMLButtonElement>(recheckSelector)!.click()
+    await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-target-recheck-confirm"]')!.click()
+    await flush()
+    expect(root.querySelector(recheckStatus)?.getAttribute('data-recheck-state')).toBe('checking')
+    expect(save()).toBeNull()
+    expect(updateProjectFields).not.toHaveBeenCalled()
+    finishRecheck(todoTarget)
+    await flush()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(getProjectFields).toHaveBeenCalledTimes(2)
+    expect(note()?.value).toBe('current registration')
+    expect(root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-fields-save"]')?.disabled).toBe(true)
+    expect(updateProjectFields).not.toHaveBeenCalled()
+  })
+
+  it('opens the verified registered pending view on demand for the operator without pull permission', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    const readVerifiedTodo = vi.fn().mockResolvedValue({ sheetId: SHEET_ID, viewId: todoView })
+    const open = vi.fn()
+    const root = await mountBoard({
+      projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget), readVerifiedTodo }, onOpenMultitable: open,
+    })
+    const button = root.querySelector<HTMLButtonElement>(todoSelector)!
+    expect(button.textContent?.trim()).toBe('打开待填写')
+    expect(root.querySelector('[data-testid="stock-prep-project-target-open"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-run"]')).toBeNull()
+    expect(readVerifiedTodo).not.toHaveBeenCalled()
+    button.click()
+    await flush()
+    expect(readVerifiedTodo.mock.calls).toEqual([[PROJECT_NO, SHEET_ID, expect.any(Function)]])
+    expect(open.mock.calls).toEqual([[{ sheetId: SHEET_ID, viewId: todoView }]])
+  })
+
+  it.each([null, { sheetId: SHEET_ID, viewId: VIEW_ID }, { sheetId: 'other-sheet', viewId: todoView }])(
+    'keeps the current project open when the registered pending view cannot be verified',
+    async receipt => {
+      h.permissions = ['stock-prep:read', 'stock-prep:operate']
+      const readVerifiedTodo = vi.fn().mockResolvedValue(receipt)
+      const open = vi.fn()
+      const root = await mountBoard({
+        projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget), readVerifiedTodo }, onOpenMultitable: open,
+      })
+      root.querySelector<HTMLButtonElement>(todoSelector)!.click()
+      await flush()
+      expect(open).not.toHaveBeenCalled()
+      expect(root.querySelector(todoStatus)?.textContent).toContain('暂时无法打开待填写视图')
+      expect(root.querySelector('[data-testid="stock-prep-project-target-open"]')).not.toBeNull()
+    },
+  )
+
+  it.each([{ todoViewId: null }, { todoViewId: VIEW_ID }, { status: 'archived' }])(
+    'does not offer pending navigation without an active distinct view',
+    async state => {
+      h.permissions = ['stock-prep:read', 'stock-prep:operate']
+      const readVerifiedTodo = vi.fn()
+      const root = await mountBoard({
+        projectTargetApi: { get: vi.fn().mockResolvedValue({ ...todoTarget, ...state }), readVerifiedTodo },
+      })
+      expect(root.querySelector(todoSelector)).toBeNull()
+      expect(readVerifiedTodo).not.toHaveBeenCalled()
+    },
+  )
+
+  it('discards pending navigation when the same project number moves to another workspace', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    let resolve!: (value: { sheetId: string; viewId: string }) => void
+    const pending = new Promise<{ sheetId: string; viewId: string }>(done => { resolve = done })
+    const readVerifiedTodo = vi.fn().mockReturnValue(pending)
+    const projectTargetApi = { get: vi.fn().mockResolvedValue(todoTarget), readVerifiedTodo, list: vi.fn(), create: vi.fn() }
+    const scope = ref(SCOPE)
+    const open = vi.fn()
+    app = createApp(() => createElement(StockPreparationProjectBoardView, {
+      scope: scope.value, projectNo: PROJECT_NO, projectTargetApi, onOpenMultitable: open,
+    }))
+    app.mount(container!)
+    await flush()
+    container!.querySelector<HTMLButtonElement>(todoSelector)!.click()
+    await flush()
+    expect(container!.querySelector<HTMLButtonElement>(todoSelector)?.disabled).toBe(true)
+    scope.value = { ...SCOPE, workspaceId: 'syn-other-workspace' }
+    await flush()
+    expect(readVerifiedTodo.mock.calls[0][2]()).toBe(false)
+    resolve({ sheetId: SHEET_ID, viewId: todoView })
+    await flush()
+    expect(open).not.toHaveBeenCalled()
+    expect(container!.querySelector(todoSelector)).toBeNull()
+    expect(container!.querySelector(todoStatus)).toBeNull()
+  })
 
   it('B-03: the fill link renders only when the server returned a handle, and routes to it', async () => {
     const root = await mountBoard()
@@ -1698,15 +1999,13 @@ describe('项目备料页 — the operator project board', () => {
       expect(root.querySelector('[data-testid="stock-prep-yida-owner-send-panel"]')).toBeNull()
       yida.click(); await flush()
       expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBe(panel)
-      // A clean protocol preview makes the L4 entry openable (it is always rendered, so enabled + no blocked line is the proof);
-      // with no owner-authorized ON reply the CREATE entry stays absent.
-      const mode = panel!.querySelector('[data-testid="sp-yida-preview-mode"]') as HTMLSelectElement
-      mode.value = 'protocol'
-      mode.dispatchEvent(new Event('change')); await flush()
-      ;(panel!.querySelector('[data-testid="sp-yida-protocol-example-primary"]') as HTMLButtonElement).click(); await flush()
-      ;(panel!.querySelector('[data-testid="sp-yida-run"]') as HTMLButtonElement).click(); await flush()
-      expect((panel!.querySelector('[data-testid="sp-yida-initialization-open"]') as HTMLButtonElement).disabled).toBe(false)
-      expect(panel!.querySelector('[data-testid="sp-yida-initialization-blocked"]')).toBeNull()
+      // 四步配置 (T-13): the four steps render; the contract picker and the separate initialization entry are gone.
+      // With no valid session token the panel makes no request at all, and the CREATE entry stays absent.
+      expect(panel!.querySelector('[data-testid="sp-yida-steps"]')?.textContent).toContain('保存启用')
+      expect(panel!.querySelector('[data-testid="sp-yida-preview-mode"]')).toBeNull()
+      expect(panel!.querySelector('[data-testid="sp-yida-initialization-open"]')).toBeNull()
+      ;(panel!.querySelector('[data-testid="sp-yida-example-primary"]') as HTMLButtonElement).click(); await flush()
+      expect((panel!.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).not.toBe('')
       expect(panel!.querySelector('[data-testid="sp-yida-owner-open"]')).toBeNull()
       expect(fetchSpy).not.toHaveBeenCalled()
       expect(h.apiFetch.mock.calls).toHaveLength(callsBefore)
@@ -1730,9 +2029,7 @@ describe('项目备料页 — the operator project board', () => {
     expect(panel).not.toBeNull()
     ;(panel.querySelector('[data-testid="sp-yida-example-primary"]') as HTMLButtonElement).click()
     await flush()
-    ;(panel.querySelector('[data-testid="sp-yida-run"]') as HTMLButtonElement).click()
-    await flush()
-    expect(panel.querySelector('[data-testid="sp-yida-result"]')).not.toBeNull()
+    expect((panel.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).not.toBe('')
     expect(h.apiFetch.mock.calls).toHaveLength(callsBefore)
     expect(entry.disabled).toBe(false)
     expect(root.querySelector('[data-testid="stock-prep-yida-owner-send-panel"]')).toBeNull()
@@ -1755,9 +2052,7 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).not.toBeNull()
     ;(root.querySelector('[data-testid="sp-yida-example-primary"]') as HTMLButtonElement).click()
     await flush()
-    ;(root.querySelector('[data-testid="sp-yida-run"]') as HTMLButtonElement).click()
-    await flush()
-    expect(root.querySelector('[data-testid="sp-yida-result"]')).not.toBeNull()
+    expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).not.toBe('')
 
     liveScope.tenantId = 'tenant-b'
     await flush()
@@ -1766,7 +2061,7 @@ describe('项目备料页 — the operator project board', () => {
     await flush()
     expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).not.toBeNull()
     expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).toBe('')
-    expect(root.querySelector('[data-testid="sp-yida-result"]')).toBeNull()
+    expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).toBe('')
 
     liveScope.workspaceId = 'workspace-other'
     await flush()
@@ -1805,11 +2100,9 @@ describe('项目备料页 — the operator project board', () => {
       await flush()
       ;(root.querySelector('[data-testid="sp-yida-example-primary"]') as HTMLButtonElement).click()
       await flush()
-      ;(root.querySelector('[data-testid="sp-yida-run"]') as HTMLButtonElement).click()
-      await flush()
       const rows = (root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value
       expect(rows).not.toBe('')
-      expect(root.querySelector('[data-testid="sp-yida-result"]')).not.toBeNull()
+      expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).not.toBe('')
       return rows
     }
 
@@ -1819,7 +2112,7 @@ describe('项目备料页 — the operator project board', () => {
       await flush()
       expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).toBe('')
       expect((root.querySelector('[data-testid="sp-yida-app-type"]') as HTMLInputElement).value).toBe('')
-      expect(root.querySelector('[data-testid="sp-yida-result"]')).toBeNull()
+      expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).toBe('')
     }
 
     it('unmounts the populated panel when account B takes the same project and scope', async () => {
@@ -1897,7 +2190,7 @@ describe('项目备料页 — the operator project board', () => {
       notifyAuthPrincipalChange()
       await flush()
       expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).toBe(rows)
-      expect(root.querySelector('[data-testid="sp-yida-result"]')).not.toBeNull()
+      expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).not.toBe('')
     })
 
     it('removes its storage and focus listeners on board unmount', async () => {
@@ -1908,7 +2201,7 @@ describe('项目备料页 — the operator project board', () => {
         const listeners = added.mock.calls.filter(([type, listener]) =>
           (type === 'storage' || type === 'focus')
           && typeof listener === 'function'
-          && listener.name === 'checkYidaPreviewSession')
+          && listener.name === 'checkBoardSession')
         expect(listeners.map(([type]) => type).sort()).toEqual(['focus', 'storage'])
         remount()
         for (const [type, listener] of listeners) {
@@ -2238,7 +2531,7 @@ describe('项目备料页 — the operator project board', () => {
   // tenant-gated handle, so the entry lands where its label says.
 
   it('F-01: 今天要处理 offers 打开备料多维表 and the shell deep-links it to the bound sheet', async () => {
-    routeApi({})
+    routeApi({ directory: { tenantId: 'default' } })
     const root = mount(StockPreparationWorkspace)
     await flush()
     // No project is open, so this really is the home face — the board read has not even happened.
@@ -2254,7 +2547,7 @@ describe('项目备料页 — the operator project board', () => {
   it('F-02: no handle in the directory -> no entry at all, and nothing routes', async () => {
     // `null` is the server saying 「这台系统上没有能证明属于您的备料主表」 — an entry that opened the
     // chooser under a label promising the 备料主表 is the promise this pass exists to stop making.
-    routeApi({ directory: { fillTarget: null } })
+    routeApi({ directory: { tenantId: 'default', fillTarget: null } })
     const root = mount(StockPreparationWorkspace)
     await flush()
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
@@ -2263,10 +2556,73 @@ describe('项目备料页 — the operator project board', () => {
   })
 
   it('F-03: an ABSENT key (older backend / no opt-in) is the same silence as null', async () => {
-    routeApi({ directory: { fillTarget: undefined } })
+    routeApi({ directory: { tenantId: 'default', fillTarget: undefined } })
     const root = mount(StockPreparationWorkspace)
     await flush()
     expect(root.querySelector('[data-testid="stock-prep-operator-home-open-multitable"]')).toBeNull()
+  })
+
+  it('discards a directory from another tenant including its project names and sheet handle', async () => {
+    routeApi({ directory: { tenantId: 'foreign-tenant' } })
+    const root = mount(StockPreparationProjectBoardView, { scope: SCOPE })
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-operator-home-open-multitable"]')).toBeNull()
+    expect(root.textContent).not.toContain(PROJECT_NAME)
+    expect(root.querySelector('[data-empty-state="directory_unavailable"]')).not.toBeNull()
+  })
+
+  it('does not follow a stale board read with a handoff request in a different login', async () => {
+    const old = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'synthetic-first')
+      let release!: (response: Response) => void
+      const boardRead = new Promise<Response>(resolve => { release = resolve })
+      const requests: string[] = []
+      h.apiFetch.mockImplementation(async (path: string) => {
+        requests.push(path)
+        return path.includes('/board') ? boardRead : ok({})
+      })
+      const root = mount(StockPreparationProjectBoardView, { scope: SCOPE, projectNo: PROJECT_NO })
+      await flush()
+      expect(requests.some(path => path.includes('/board'))).toBe(true)
+      localStorage.setItem('auth_token', 'synthetic-second')
+      release(ok(boardPayload()))
+      await flush()
+      expect(requests.some(path => path.includes('/handoff'))).toBe(false)
+      expect(root.textContent).not.toContain(PROJECT_NAME)
+    } finally {
+      if (old === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', old)
+    }
+  })
+
+  it('ignores a previous session’s slow directory even when both sessions use the same tenant', async () => {
+    const old = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'synthetic-old')
+      let resolveOld!: (response: Response) => void
+      const previous = new Promise<Response>(resolve => { resolveOld = resolve })
+      let reads = 0
+      h.apiFetch.mockImplementation(async (path: string) => {
+        if (!path.includes('/operator/projects')) return ok({})
+        if (++reads === 1) return previous
+        return ok(directoryPayload({ projects: [], fillTarget: null }))
+      })
+      const root = mount(StockPreparationProjectBoardView, { scope: SCOPE })
+      await flush()
+      expect(reads).toBe(1)
+      localStorage.setItem('auth_token', 'synthetic-new')
+      window.dispatchEvent(new Event('storage'))
+      await flush()
+      expect(reads).toBe(2)
+      resolveOld(ok(directoryPayload()))
+      await flush()
+      expect(root.querySelector('[data-testid="stock-prep-operator-home-open-multitable"]')).toBeNull()
+      expect(root.textContent).not.toContain(PROJECT_NAME)
+    } finally {
+      if (old === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', old)
+    }
   })
   // ---- P0-2: 二级视图寄生 —— `?projectNo=` 无值渲染首页,有值走既有工作区分支 --------------------
   //

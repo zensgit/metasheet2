@@ -15,16 +15,11 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Pool, type PoolClient } from 'pg'
+import { Pool } from 'pg'
 import type { MetaSheetServer } from '../../src/index'
 import { appendOperatorRetirementCalculationV1 } from '../../src/attendance/w4c3c-ops-retirement'
 import type { AttendanceW4TransactionClientV1 } from '../../src/attendance/w4c0-identity'
-import {
-  computeAttendanceProvenanceFingerprintV1,
-  computeAttendanceSemanticInputFingerprintV1,
-} from '../../src/attendance/w4c0-fingerprints'
-import { computeAttendanceSourceDefinitionFingerprintV1 } from '../../src/attendance/w4c1-fingerprints'
-import { ATTENDANCE_W4_SEGMENT_ENGINE_VERSION_V1 } from '../../src/attendance/w4c1-segment-calculator'
+import { seedAuthoritativePrior } from '../utils/attendance-record-calculation-prior'
 import { parseAttendanceW4ShadowDiff } from '../../src/services/AttendanceW4CalculationDetail'
 
 const dbUrl = process.env.ATTENDANCE_TEST_DATABASE_URL || process.env.DATABASE_URL
@@ -219,169 +214,6 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     return { recordId, workDate }
   }
 
-  async function seedAuthoritativePrior(
-    orgId: string,
-    userId: string,
-    recordId: string,
-    workDate: string,
-    mode: 'shadow' | 'authoritative' = 'authoritative',
-    version = 1,
-    transactionClient?: PoolClient,
-  ) {
-    const calculationId = randomUUID()
-    const operationId = randomUUID()
-    const shiftId = randomUUID()
-    const attribution = {
-      posture: 'resolved_v2',
-      value: {
-        schemaVersion: 2,
-        resolverVersion: 'w2-resolver@3',
-        orgId,
-        userId,
-        workDate,
-        shiftId,
-        reasonCode: 'assignment_match',
-        resolvedAt: `${workDate}T00:05:00.000Z`,
-        absoluteWindow: { startAt: `${workDate}T00:00:00.000Z`, endAt: `${workDate}T23:59:59.000Z` },
-        attributionWindow: { startAt: `${workDate}T00:00:00.000Z`, endAt: `${workDate}T23:59:59.000Z` },
-        attributionTailMinutes: 0,
-        extendedByApprovedOvertime: false,
-        windowEvidenceFingerprint: 'a'.repeat(64),
-        source: 'live_resolution',
-      },
-    }
-    const segments = [{
-      index: 0,
-      startTime: '01:00',
-      endTime: '10:00',
-      startDayOffset: 0,
-      endDayOffset: 0,
-      lateGraceMinutes: 0,
-      earlyLeaveGraceMinutes: 0,
-    }]
-    const context = {
-      schemaVersion: 1,
-      selector: 'legacy',
-      orgId,
-      userId,
-      workDate,
-      timezone: 'UTC',
-      shiftId,
-      isWorkday: true,
-      holidayKind: null,
-      calculationGroupId: null,
-      roundingMinutes: 5,
-      severeLateThresholdMinutes: 30,
-      absenceLateThresholdMinutes: 60,
-      segments,
-    }
-    const evidence = [
-      { kind: 'punch', ref: 'ev-in-0', direction: 'check_in', occurredAt: `${workDate}T01:10:00.000Z`, source: 'attendance_event' },
-      { kind: 'punch', ref: 'ev-out-0', direction: 'check_out', occurredAt: `${workDate}T10:00:00.000Z`, source: 'attendance_event' },
-    ]
-    const provenance = {
-      transport: 'live_event',
-      sourceRef: `route-prior:${calculationId}`,
-      artifactSha256: null,
-      normalizedCsvSha256: null,
-      convertedSheetName: null,
-    }
-    const semanticFingerprint = computeAttendanceSemanticInputFingerprintV1({
-      attribution,
-      context,
-      evidence,
-      approvedFacts: [],
-      manualOverride: null,
-      mergePolicy: 'append',
-      calculationTier: 'segment_authoritative',
-      engineVersion: ATTENDANCE_W4_SEGMENT_ENGINE_VERSION_V1,
-      snapshotSchemaVersion: 1,
-    })
-    const provenanceFingerprint = computeAttendanceProvenanceFingerprintV1(provenance)
-    const sourceDefinitionFingerprint = computeAttendanceSourceDefinitionFingerprintV1({ attribution, context })
-    if (!sourceDefinitionFingerprint) throw new Error('W4C3C_ROUTE_TEST_SOURCE_DEFINITION_MISSING')
-
-    const client = transactionClient ?? await pool.connect()
-    try {
-      if (!transactionClient) await client.query('BEGIN')
-      await client.query(
-        `INSERT INTO attendance_record_calculations (
-            id, org_id, attendance_record_id, version, calculation_kind, mode, entrypoint,
-            engine_version, snapshot_schema_version, operation_id,
-            semantic_input_fingerprint, provenance_fingerprint, source_definition_fingerprint,
-            attribution_snapshot, context_snapshot, segment_snapshot, evidence_snapshot,
-            approved_facts_snapshot, input_provenance, merge_policy, calculation_tier,
-            outcome, outcome_reason_code, projection_effect, expected_segment_count,
-            projected_status, projected_first_in_at, projected_last_out_at,
-            projected_work_minutes, projected_late_minutes, projected_early_leave_minutes,
-            projected_daily_fingerprint, actor_id, correlation_id
-          ) VALUES (
-            $1::uuid, $2, $3::uuid, $22, 'calculation', $19, 'live',
-            $4, 1, $5::uuid, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
-            '[]'::jsonb, $13::jsonb, 'append', $20,
-            'completed', 'calculated', $21, 1,
-            'late', $14::timestamptz, $15::timestamptz, 400, 15, 0,
-            $16, $17, $18
-          )`,
-        [
-          calculationId,
-          orgId,
-          recordId,
-          ATTENDANCE_W4_SEGMENT_ENGINE_VERSION_V1,
-          operationId,
-          semanticFingerprint,
-          provenanceFingerprint,
-          sourceDefinitionFingerprint,
-          JSON.stringify(attribution),
-          JSON.stringify(context),
-          JSON.stringify(segments),
-          JSON.stringify(evidence),
-          JSON.stringify(provenance),
-          `${workDate}T01:10:00.000Z`,
-          `${workDate}T10:00:00.000Z`,
-          'e'.repeat(64),
-          userId,
-          `route-prior:${calculationId}`,
-          mode,
-          mode === 'authoritative' ? 'segment_authoritative' : 'legacy_shadow',
-          mode === 'authoritative' ? 'set_active' : 'none',
-          version,
-        ],
-      )
-      await client.query(
-        `INSERT INTO attendance_record_segments (
-            org_id, record_id, calculation_id, segment_index,
-            expected_start_at, expected_end_at, actual_in_at, actual_out_at,
-            work_minutes, late_minutes, early_leave_minutes, status,
-            status_reasons, matched_evidence_refs, unmatched_evidence_refs
-          ) VALUES (
-            $1, $2::uuid, $3::uuid, 0,
-            $4::timestamptz, $5::timestamptz, $4::timestamptz, $5::timestamptz,
-            400, 15, 0, 'late', '["late_check_in"]'::jsonb, '[]'::jsonb, '[]'::jsonb
-          )`,
-        [orgId, recordId, calculationId, `${workDate}T01:10:00.000Z`, `${workDate}T10:00:00.000Z`],
-      )
-      if (mode === 'authoritative') {
-        await client.query(
-          `UPDATE attendance_records
-              SET current_calculation_id = $1::uuid,
-                  projection_owner = 'w4',
-                  visibility_state = 'active',
-                  visibility_reason = 'active'
-            WHERE id = $2::uuid AND org_id = $3`,
-          [calculationId, recordId, orgId],
-        )
-      }
-      if (!transactionClient) await client.query('COMMIT')
-      return { calculationId, calculationVersion: version }
-    } catch (error) {
-      if (!transactionClient) await client.query('ROLLBACK').catch(() => undefined)
-      throw error
-    } finally {
-      if (!transactionClient) client.release()
-    }
-  }
-
   async function assertZeroW4ResultDml(recordId: string) {
     const calcs = await pool.query(
       `SELECT count(*)::int AS n FROM attendance_record_calculations
@@ -442,10 +274,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
       pluginDirs: [path.join(repoRoot, 'plugins', 'plugin-attendance')],
     })
     await server.start()
-    const address =
-      typeof (server as { getAddress?: () => unknown }).getAddress === 'function'
-        ? (server as { getAddress: () => unknown }).getAddress()
-        : server.httpServer?.address()
+    const address = server.getAddress()
     if (!address || typeof address === 'string') {
       throw new Error('W4C3C_ROUTE_TEST_SERVER_ADDRESS_UNAVAILABLE')
     }
@@ -698,7 +527,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     const fixture = await seedUser()
     await seedOrgRollout(fixture.orgId, fixture.userId, mode)
     const { recordId, workDate } = await seedRecord(fixture.orgId, fixture.userId)
-    await seedAuthoritativePrior(fixture.orgId, fixture.userId, recordId, workDate, mode)
+    await seedAuthoritativePrior(pool, fixture.orgId, fixture.userId, recordId, workDate, mode)
     await pool.query("INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'attendance:admin'), ($1, 'multitable:write') ON CONFLICT DO NOTHING", [fixture.userId])
     await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'attendance_admin') ON CONFLICT DO NOTHING", [fixture.userId])
     await pool.query("INSERT INTO user_namespace_admissions (user_id, namespace, enabled) VALUES ($1, 'attendance', true) ON CONFLICT DO NOTHING", [fixture.userId])
@@ -807,7 +636,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
           if (concurrentTarget === 'proposal') await proposalWriter.query('UPDATE meta_records SET data = data || $1::jsonb, version = version + 1 WHERE id = $2',
             [JSON.stringify({ [physical('cleaning_reason')]: 'Concurrent user proposal' }), projectionId])
           else if (concurrentTarget === 'canonical') await proposalWriter.query("UPDATE attendance_records SET timezone = 'Asia/Taipei' WHERE id = $1", [recordId])
-          else await seedAuthoritativePrior(fixture.orgId, fixture.userId, recordId, workDate, mode, 2, proposalWriter)
+          else await seedAuthoritativePrior(pool, fixture.orgId, fixture.userId, recordId, workDate, mode, 2, proposalWriter)
           await proposalWriter.query('COMMIT')
           expect((await concurrentApply).status).toBe(409)
           const preserved = (await pool.query('SELECT data, version FROM meta_records WHERE id = $1', [projectionId])).rows[0]
@@ -1036,6 +865,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     await seedOrgRollout(fixture.orgId, fixture.userId, 'shadow')
     const { recordId, workDate } = await seedRecord(fixture.orgId, fixture.userId)
     const prior = await seedAuthoritativePrior(
+      pool,
       fixture.orgId,
       fixture.userId,
       recordId,
@@ -1112,6 +942,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     await seedOrgRollout(fixture.orgId, fixture.userId, 'shadow')
     const { recordId, workDate } = await seedRecord(fixture.orgId, fixture.userId)
     const prior = await seedAuthoritativePrior(
+      pool,
       fixture.orgId,
       fixture.userId,
       recordId,
@@ -1164,6 +995,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     await seedOrgRollout(fixture.orgId, fixture.userId, 'shadow')
     const { recordId, workDate } = await seedRecord(fixture.orgId, fixture.userId)
     const prior = await seedAuthoritativePrior(
+      pool,
       fixture.orgId,
       fixture.userId,
       recordId,
@@ -1219,6 +1051,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     await seedOrgRollout(fixture.orgId, fixture.userId, 'shadow')
     const { recordId, workDate } = await seedRecord(fixture.orgId, fixture.userId)
     const current = await seedAuthoritativePrior(
+      pool,
       fixture.orgId,
       fixture.userId,
       recordId,
@@ -1288,7 +1121,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     const fixture = await seedAdmin()
     const workDate = new Date().toISOString().slice(0, 10)
     const { recordId } = await seedRecord(fixture.orgId, fixture.userId, 'late', workDate)
-    const prior = await seedAuthoritativePrior(fixture.orgId, fixture.userId, recordId, workDate)
+    const prior = await seedAuthoritativePrior(pool, fixture.orgId, fixture.userId, recordId, workDate)
     const operationId = randomUUID()
     const body = {
       recordId,
@@ -1424,7 +1257,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
         WHERE id = $1::uuid AND org_id = $2`,
       [recordId, fixture.orgId],
     )
-    const prior = await seedAuthoritativePrior(fixture.orgId, fixture.userId, recordId, workDate)
+    const prior = await seedAuthoritativePrior(pool, fixture.orgId, fixture.userId, recordId, workDate)
     const operationId = randomUUID()
     const response = await requestJson(`${baseUrl}/api/attendance/anomaly-result-edits`, {
       method: 'POST',
@@ -1485,7 +1318,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     const fixture = await seedAdmin()
     const workDate = new Date().toISOString().slice(0, 10)
     const { recordId } = await seedRecord(fixture.orgId, fixture.userId, 'late', workDate)
-    const prior = await seedAuthoritativePrior(fixture.orgId, fixture.userId, recordId, workDate)
+    const prior = await seedAuthoritativePrior(pool, fixture.orgId, fixture.userId, recordId, workDate)
     const operationId = randomUUID()
 
     const response = await requestJson(`${baseUrl}/api/attendance/anomaly-result-edits`, {
@@ -1525,6 +1358,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     await seedOrgRollout(fixture.orgId, fixture.userId, 'shadow')
     const { recordId, workDate } = await seedRecord(fixture.orgId, fixture.userId)
     const prior = await seedAuthoritativePrior(
+      pool,
       fixture.orgId,
       fixture.userId,
       recordId,
@@ -1625,7 +1459,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     const fixture = await seedAdmin()
     const workDate = new Date().toISOString().slice(0, 10)
     const { recordId } = await seedRecord(fixture.orgId, fixture.userId, 'late', workDate)
-    const prior = await seedAuthoritativePrior(fixture.orgId, fixture.userId, recordId, workDate)
+    const prior = await seedAuthoritativePrior(pool, fixture.orgId, fixture.userId, recordId, workDate)
     const operationId = randomUUID()
     const request = {
       method: 'POST' as const,
@@ -1662,7 +1496,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     const fixture = await seedAdmin()
     const workDate = new Date().toISOString().slice(0, 10)
     const { recordId } = await seedRecord(fixture.orgId, fixture.userId, 'late', workDate)
-    const prior = await seedAuthoritativePrior(fixture.orgId, fixture.userId, recordId, workDate)
+    const prior = await seedAuthoritativePrior(pool, fixture.orgId, fixture.userId, recordId, workDate)
     const operationId = randomUUID()
     const response = await requestJson(`${baseUrl}/api/attendance/records/${recordId}/recompute`, {
       method: 'POST',
@@ -1774,7 +1608,7 @@ describeIfDatabase('W4C-3c record operation routes (real plugin, real PostgreSQL
     const fixture = await seedAdmin('attendance:admin')
     const workDate = new Date().toISOString().slice(0, 10)
     const { recordId } = await seedRecord(fixture.orgId, fixture.userId, 'late', workDate)
-    const prior = await seedAuthoritativePrior(fixture.orgId, fixture.userId, recordId, workDate)
+    const prior = await seedAuthoritativePrior(pool, fixture.orgId, fixture.userId, recordId, workDate)
     const operationId = randomUUID()
     const response = await requestJson(`${baseUrl}/api/attendance/records/${recordId}/ops-retirement`, {
       method: 'POST',

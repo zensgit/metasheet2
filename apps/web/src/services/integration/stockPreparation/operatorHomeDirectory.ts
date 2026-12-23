@@ -22,9 +22,10 @@
 //     (values-free-by-default) need; routing it through this cache would be a silent behaviour change
 //     nobody asked for.
 //
-// The throttle key is the SCOPE, not the principal, and entries outlive the components that made them
-// (module-level Map). That is fine for a 5-second window on a page one person is looking at; it is not
-// a session cache and must not grow into one.
+// This throttle outlives the home component. Even the same principal can be issued new grants
+// between mounts. Compare the session in memory only, never in a URL, storage key or diagnostic.
+import { readAuthSessionSignature } from '../../../composables/authPrincipal'
+import { forgetDeletedStockPrepProject, readStockPrepRecentProjects } from './operatorHomeMemory'
 import type { IntegrationScope } from '../workbench'
 import {
   readStockPreparationOperatorDirectory,
@@ -35,16 +36,14 @@ import {
 const THROTTLE_WINDOW_MS = 5000
 
 interface ThrottleEntry {
+  tenantId: IntegrationScope['tenantId']
   /** `Date.now()` at the moment the live request was ISSUED — not when it settled. */
   at: number
   promise: Promise<StockPreparationOperatorDirectory>
 }
 
 const cache = new Map<string, ThrottleEntry>()
-
-function scopeKey(scope: IntegrationScope): string {
-  return `${scope.tenantId ?? ''}::${scope.workspaceId ?? ''}`
-}
+let cacheSession: string | null = null
 
 /**
  * 首页那一次目录读. Always opts into the pull-target U2 flag (`includePullTargets=1`) — the home page's
@@ -62,18 +61,46 @@ function scopeKey(scope: IntegrationScope): string {
 export function readStockPreparationOperatorHomeDirectory(
   scope: IntegrationScope,
 ): Promise<StockPreparationOperatorDirectory> {
-  const key = scopeKey(scope)
+  const session = readAuthSessionSignature()
+  if (cacheSession !== session) {
+    cache.clear()
+    cacheSession = session
+  }
+  if (session === 'invalid') return Promise.reject(new Error('Directory session unavailable'))
+  const key = JSON.stringify([scope.tenantId ?? '', scope.workspaceId ?? ''])
   const now = Date.now()
   const hit = cache.get(key)
   if (hit && now - hit.at < THROTTLE_WINDOW_MS) return hit.promise
+  const memory = readStockPrepRecentProjects(scope).filter(entry => /^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/.test(entry.projectNo))
+  const recent = new Map(memory.map(entry => [entry.projectNo, entry.updatedAt]))
   const promise = readStockPreparationOperatorDirectory(scope, {
     includePullTargets: true,
+    ...(recent.size ? { recentProjectNos: [...recent.keys()] } : {}),
+  }).then(directory => {
+    if (session !== readAuthSessionSignature() || cache.get(key)?.promise !== promise) {
+      throw new Error('Directory response superseded')
+    }
+    if (directory.tenantId === scope.tenantId && Array.isArray(directory.deletedRecentProjectNos)) {
+      const deleted = new Set(directory.deletedRecentProjectNos)
+      for (const entry of readStockPrepRecentProjects(scope)) {
+        if (deleted.has(entry.projectNo) && recent.get(entry.projectNo) === entry.updatedAt) {
+          forgetDeletedStockPrepProject(entry.projectNo, scope)
+        }
+      }
+    }
+    return directory
   })
-  cache.set(key, { at: now, promise })
+  cache.set(key, { tenantId: scope.tenantId, at: now, promise })
   promise.catch(() => {
     if (cache.get(key)?.promise === promise) cache.delete(key)
   })
   return promise
+}
+
+export function invalidateStockPreparationOperatorHomeDirectory(scope: IntegrationScope): void {
+  for (const [key, entry] of cache) {
+    if ((entry.tenantId ?? '') === (scope.tenantId ?? '')) cache.delete(key)
+  }
 }
 
 /**
@@ -83,4 +110,5 @@ export function readStockPreparationOperatorHomeDirectory(
  */
 export function resetStockPreparationOperatorHomeDirectoryThrottle(): void {
   cache.clear()
+  cacheSession = null
 }

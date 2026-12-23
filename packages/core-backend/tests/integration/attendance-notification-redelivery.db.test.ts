@@ -210,6 +210,7 @@ describeIfDb('§7.6 — attendance notification redelivery (operator-initiated, 
     const failedId = await seed('failed', { sourceKey: `sk_worker_failed_${randomUUID()}` })
     const channel = new RecordingChannel()
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: q as unknown as AttendanceNotificationDeliveryQuery,
       channels: [channel],
       quietHours: null,
@@ -231,6 +232,7 @@ describeIfDb('§7.6 — attendance notification redelivery (operator-initiated, 
     const pendingId = await seed('pending', { sourceKey: `sk_worker_pending_${randomUUID()}` })
     const channel = new RecordingChannel()
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: q as unknown as AttendanceNotificationDeliveryQuery,
       channels: [channel],
       quietHours: null,
@@ -342,6 +344,7 @@ describeIfDb('§7.6 — attendance notification redelivery (operator-initiated, 
     const id = await seed('pending', { sourceKey: `sk_ambiguous_${randomUUID()}` })
     const channel = new OutcomeUnknownChannel()
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: q as unknown as AttendanceNotificationDeliveryQuery,
       channels: [channel],
       quietHours: null,
@@ -376,6 +379,7 @@ describeIfDb('§7.6 — attendance notification redelivery (operator-initiated, 
     const id = await seed('pending', { redeliverySafe: false, sourceKey: `sk_markfailed_dt_${randomUUID()}` })
     const channel = new DefiniteFailureChannel(DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME)
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: q as unknown as AttendanceNotificationDeliveryQuery,
       channels: [channel],
       quietHours: null,
@@ -403,6 +407,7 @@ describeIfDb('§7.6 — attendance notification redelivery (operator-initiated, 
     const id = await seed('pending', { channel: WECOM_WORK_NOTIFICATION_CHANNEL_NAME, sourceKey: `sk_markfailed_wecom_${randomUUID()}` })
     const channel = new DefiniteFailureChannel(WECOM_WORK_NOTIFICATION_CHANNEL_NAME)
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query: q as unknown as AttendanceNotificationDeliveryQuery,
       channels: [channel],
       quietHours: null,

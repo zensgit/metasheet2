@@ -97,6 +97,7 @@ function makeChannel(
 
 function makeWorker(channel: AttendanceDeliveryChannel, opts: { now?: () => Date; leaseMs?: number; maxAttempts?: number } = {}) {
   return new AttendanceNotificationDeliveryWorker({
+    enforceSessionOrg: false,
     query,
     channels: [channel],
     quietHours: null,

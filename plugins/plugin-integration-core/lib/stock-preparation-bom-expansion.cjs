@@ -480,6 +480,7 @@ const PLM_STOCK_PREPARATION_BOM_READ_PLAN = Object.freeze({
     materialField: 'Material',
     versionField: 'SysVer',
     // specField / createTimeField are DECLARED-BUT-UNDEFAULTED on purpose.
+    // designUnitField is likewise optional and must name the unit of the BOM quantity.
     //
     // 规格 and the material creation time are NOT part of this family's core part roles
     // (source-vendor-presets/dn-pdm-family.preset.json coreTables.part.roles declares exactly
@@ -528,9 +529,22 @@ function normalizeStockPreparationBomReadPlan(input = PLM_STOCK_PREPARATION_BOM_
     pathInfo: normalizeObjectFields(plan.pathInfo, 'readPlan.pathInfo', ['object', 'idField']),
     orderHead: normalizeObjectFields(plan.orderHead, 'readPlan.orderHead', ['object', 'idField', 'pathIdField']),
     orderDetail: normalizeObjectFields(plan.orderDetail, 'readPlan.orderDetail', ['object', 'orderIdField', 'componentIdField', 'quantityField'], ['sortField']),
-    part: normalizeObjectFields(plan.part, 'readPlan.part', ['object', 'idField'], ['codeField', 'nameField', 'materialField', 'versionField', 'specField', 'createTimeField']),
+    part: normalizeObjectFields(plan.part, 'readPlan.part', ['object', 'idField'], ['codeField', 'nameField', 'materialField', 'versionField', 'specField',
+      'createTimeField', 'designUnitField']),
     bomHead: normalizeObjectFields(plan.bomHead, 'readPlan.bomHead', ['object', 'parentPartField', 'bomIdField'], ['versionField', 'activeField']),
-    bomDetail: normalizeObjectFields(plan.bomDetail, 'readPlan.bomDetail', ['object', 'bomParentField', 'componentIdField', 'quantityField'], ['sortField']),
+    bomDetail: normalizeObjectFields(plan.bomDetail, 'readPlan.bomDetail', ['object', 'bomParentField', 'componentIdField', 'quantityField'], ['sortField', 'relationshipIdField', 'relationshipConfigField']),
+  }
+  const { designUnitField, object: _partObject, ...partRoleFields } = out.part
+  if (designUnitField && Object.values(partRoleFields).some(field => field.toLowerCase() === designUnitField.toLowerCase())) {
+    throw new StockPreparationBomExpansionError('the BOM quantity unit requires its own source column', { field: 'readPlan.part.designUnitField' })
+  }
+  const detail = out.bomDetail
+  if (detail.relationshipIdField || detail.relationshipConfigField) {
+    const fields = [detail.relationshipIdField, detail.relationshipConfigField,
+      detail.componentIdField, detail.bomParentField, detail.quantityField, detail.sortField].filter(Boolean)
+    if (!detail.relationshipIdField || !detail.relationshipConfigField || new Set(fields.map(field => field.toLowerCase())).size !== fields.length) {
+      throw new StockPreparationBomExpansionError('BOM relationship identity requires two distinct dedicated source columns', { field: 'readPlan.bomDetail' })
+    }
   }
   // The DECLARED 备料 batch rule. The expansion itself never reads this — batch identity is minted
   // upstream of it (stock-preparation-batch-identity.cjs) — but the read plan is the deployment's
@@ -1626,16 +1640,25 @@ function siblingDedupeKey({ parentComponentCode, componentCode, nameAndSpec, mat
   ])
 }
 
+// These columns are an explicit source contract. Order, material and quantity cannot identify a mounting position.
+function relationshipIdentity(detail, plan) {
+  const id = readField(detail, plan.relationshipIdField)
+  const config = readField(detail, plan.relationshipConfigField)
+  const exactString = value => typeof value === 'string' && value.length > 0 && value === value.trim()
+  return exactString(id) && exactString(config) ? { id, config } : null
+}
+
 function makePath(pathTokens) {
   return JSON.stringify(pathTokens)
 }
 
-function makeIdempotencyKey(projectNo, componentSourceId, parentSourceId, pathTokens) {
+function makeIdempotencyKey(projectNo, componentSourceId, parentSourceId, pathTokens, relationshipConfigs) {
   return JSON.stringify({
     projectNo,
     componentSourceId,
     parentSourceId: parentSourceId || null,
     path: pathTokens,
+    ...(relationshipConfigs ? { relationshipConfigs } : {}),
   })
 }
 
@@ -1954,12 +1977,13 @@ function cloneRootSelectionReport(report) {
 //
 // Omit the mapping and this function is byte-identical to the pre-change one:
 // no key is added, not even an empty one.
-function createRow({ projectNo, parentSourceId, pathTokens, depth, partRow, rawQuantity, totalQuantity, active, sortLine, extValues }) {
+function createRow({ projectNo, parentSourceId, pathTokens, depth, partRow, rawQuantity, totalQuantity, active, sortLine, extValues, occurrence }) {
   const componentSourceId = toKey(readField(partRow, 'OBJ_ID'))
   const path = makePath(pathTokens)
   const row = {
     projectNo,
-    idempotencyKey: makeIdempotencyKey(projectNo, componentSourceId, parentSourceId, pathTokens),
+    idempotencyKey: makeIdempotencyKey(projectNo, componentSourceId, parentSourceId, pathTokens, occurrence?.configs),
+    ...(occurrence ? { sourceRelationship: occurrence.relation, parentOccurrenceKey: occurrence.parentKey } : {}),
     componentSourceId,
     parentSourceId: parentSourceId || null,
     path,
@@ -1999,6 +2023,9 @@ function createRow({ projectNo, parentSourceId, pathTokens, depth, partRow, rawQ
   }
   const createTime = readField(partRow, 'Createtime')
   if (!isBlank(createTime)) row.createTime = createTime
+  const designUnit = readField(partRow, 'DesignUnit')
+  if (typeof designUnit === 'string' && designUnit !== '' && designUnit.trim() === designUnit
+    && !/[\u0000-\u001f\u007f]/.test(designUnit)) row.designUnit = designUnit
   if (!isBlank(sortLine)) row.sortLine = sortLine
   if (isPlainObject(extValues)) {
     for (const [fieldId, value] of Object.entries(extValues)) {
@@ -2008,7 +2035,7 @@ function createRow({ projectNo, parentSourceId, pathTokens, depth, partRow, rawQ
   return row
 }
 
-function rowFromPart(plan, { projectNo, parentSourceId, pathTokens, depth, partRow, rawQuantity, totalQuantity, active, sortLine, extFieldMapping }) {
+function rowFromPart(plan, { projectNo, parentSourceId, pathTokens, depth, partRow, rawQuantity, totalQuantity, active, sortLine, extFieldMapping, occurrence }) {
   const componentSourceId = toKey(readField(partRow, plan.part.idField))
   if (componentSourceId === null) {
     return {
@@ -2023,6 +2050,7 @@ function rowFromPart(plan, { projectNo, parentSourceId, pathTokens, depth, partR
     SysVer: plan.part.versionField ? readField(partRow, plan.part.versionField) : undefined,
     Spec: plan.part.specField ? readField(partRow, plan.part.specField) : undefined,
     Createtime: plan.part.createTimeField ? readField(partRow, plan.part.createTimeField) : undefined,
+    DesignUnit: plan.part.designUnitField ? readField(partRow, plan.part.designUnitField) : undefined,
   }
   // The mapping reads the RAW source row, not `normalizedPart`: the canonical
   // declared keys are the only ones the read plan knows about, and the whole
@@ -2041,6 +2069,7 @@ function rowFromPart(plan, { projectNo, parentSourceId, pathTokens, depth, partR
       pathTokens,
       depth,
       partRow: normalizedPart,
+      occurrence,
       rawQuantity,
       totalQuantity,
       active,
@@ -2352,7 +2381,9 @@ async function walkPlmProjectBom(input, run) {
         const candidates = matchesByField(outcome.rows, plan.part.idField, childSourceId)
         if (candidates.length !== 1) return null
         const partRow = candidates[0]
-        const dedupeKey = siblingDedupeKey({
+        const relation = plan.bomDetail.relationshipIdField ? relationshipIdentity(detail, plan.bomDetail) : null
+        if (plan.bomDetail.relationshipIdField && !relation) return null
+        const dedupeKey = relation ? relation.config : siblingDedupeKey({
           parentComponentCode: info.componentCode,
           componentCode: plan.part.codeField ? readField(partRow, plan.part.codeField) : undefined,
           nameAndSpec: plan.part.nameField ? readField(partRow, plan.part.nameField) : undefined,
@@ -2613,7 +2644,7 @@ async function walkPlmProjectBom(input, run) {
     return row
   }
 
-  async function expandChildren(parentRow, pathTokens, ahead) {
+  async function expandChildren(parentRow, pathTokens, ahead, parentRelationshipConfigs = []) {
     if (errors.length > 0) return
     const parentSourceId = parentRow.componentSourceId
     const nextDepth = parentRow.depth + 1
@@ -2627,6 +2658,7 @@ async function walkPlmProjectBom(input, run) {
     // 去重掉的子件连同它的子树一起不展开 —— 老系统也是这样(重复节点整个不进 `iterHandle`),
     // 而且它的子树会在胜出的那条兄弟下面原样展开一遍。
     const siblingKeys = new Set()
+    const siblingRelationshipIds = new Set()
     const headFilters = bomHeadFiltersFor(parentSourceId, parentRow.sourceVersion)
     let heads
     try {
@@ -2682,6 +2714,15 @@ async function walkPlmProjectBom(input, run) {
       }
       for (const [detailIndex, detail] of details.entries()) {
         if (errors.length > 0) return
+        const relation = plan.bomDetail.relationshipIdField ? relationshipIdentity(detail, plan.bomDetail) : null
+        if (plan.bomDetail.relationshipIdField) {
+          if (!relation || siblingRelationshipIds.has(relation.id) || siblingKeys.has(relation.config)) {
+            addGlobalError(relation ? 'ambiguous_bom_relationship' : 'missing_bom_relationship', { depth: nextDepth })
+            return
+          }
+          siblingRelationshipIds.add(relation.id)
+          siblingKeys.add(relation.config)
+        }
         const childSourceId = toKey(readField(detail, plan.bomDetail.componentIdField))
         if (childSourceId === null) {
           addRowError({ type: 'missing_component_source_id', field: plan.bomDetail.componentIdField, depth: nextDepth })
@@ -2720,15 +2761,17 @@ async function walkPlmProjectBom(input, run) {
           // 驱动给的 '1' / 1 两种形状。
           rawQuantity: qty.value,
         })
-        if (siblingKeys.has(dedupeKey)) {
+        if (!relation && siblingKeys.has(dedupeKey)) {
           duplicateSiblingsCollapsed += 1
           continue
         }
-        siblingKeys.add(dedupeKey)
+        if (!relation) siblingKeys.add(dedupeKey)
+        const configs = relation ? [...parentRelationshipConfigs, relation.config] : undefined
         const rowResult = rowFromPart(plan, {
           projectNo,
           parentSourceId,
           pathTokens: childTokens,
+          occurrence: relation ? { relation, configs, parentKey: parentRow.idempotencyKey } : undefined,
           depth: nextDepth,
           partRow,
           rawQuantity: qty.value,
@@ -2743,7 +2786,7 @@ async function walkPlmProjectBom(input, run) {
         }
         if (rowResult.extErrors) rowResult.extErrors.forEach(addRowError)
         if (!pushRow(rowResult.row)) return
-        await expandChildren(rowResult.row, childTokens, siblingAheads ? await siblingAheads.node(detailIndex) : undefined)
+        await expandChildren(rowResult.row, childTokens, siblingAheads ? await siblingAheads.node(detailIndex) : undefined, configs)
       }
     }
   }
@@ -3335,6 +3378,7 @@ function summarizeBomExpansionForEvidence(result = {}) {
 }
 
 module.exports = {
+  relationshipIdentity,
   DEFAULT_PAGE_LIMIT,
   DEFAULT_MAX_PAGES,
   DEFAULT_MAX_DEPTH,

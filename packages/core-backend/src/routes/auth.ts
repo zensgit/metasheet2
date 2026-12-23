@@ -5,15 +5,18 @@
 
 import type { Request, Response, NextFunction } from 'express';
 import { Router } from 'express'
+import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
 import { randomUUID } from 'node:crypto'
 import * as bcrypt from 'bcryptjs'
 import jwt, { type SignOptions } from 'jsonwebtoken'
 import { authService, type User } from '../auth/AuthService'
+import { isSessionRenewalBusyError } from '../auth/user-access-lock'
 import { buildOnboardingPacket, getAccessPreset } from '../auth/access-presets'
 import {
   buildAuthUrl,
   DingTalkLoginPolicyError,
   exchangeCodeForDingTalkProfile,
+  readDingTalkLoginContext,
   exchangeCodeForUser,
   exchangeEnterpriseAuthCodeForUser,
   getDingTalkRuntimeStatus,
@@ -31,14 +34,23 @@ import { INVITE_NOT_PENDING, isInviteTokenPending } from '../auth/invite-ledger'
 import { verifyInviteToken } from '../auth/invite-tokens'
 import { validatePassword } from '../auth/password-policy'
 import { classifyRecoveryConflict, sendIfRecoveryConflict } from '../db/recovery-conflict'
-import { query, transaction } from '../db/pg'
+import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
+import { declareUsersForAccessGraphWrite } from '../directory/access-graph-mutex'
+import { requestWriteDeadlineAt } from '../auth/user-access-deadline'
+import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_HTTP_STATUS, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
 import {
-  assertOrdinaryIssuerAllowsLegacySession,
   closedPasswordOrigin,
-  StrictCredentialChainError,
   type ClosedExternalOrigin,
 } from '../auth/strict-credential-chain'
-import { StrictLoginGrantError } from '../auth/strict-login-grant-store'
+import {
+  checkEmptyDingTalkScope,
+  checkOrdinaryDingTalkSource,
+  DingTalkSourceError,
+  refuseDingTalkSource,
+  resolveDingTalkLoginSource,
+  type DingTalkLoginSource,
+} from '../auth/dingtalk-login-source'
 import {
   bindStrictDingTalkEntryLocal,
   classifyVerifiedSessionPayload,
@@ -48,9 +60,9 @@ import {
 } from '../auth/strict-dingtalk-entry'
 import type { AuthorizationInputTransactionRunner } from '../rbac/authorization-input-lock'
 import { escapeLikePattern, visibleUserPredicate } from '../admin/user-visibility'
-import { activatePendingUser } from '../auth/user-activate'
+import { activatePendingUser, type RegisteredActivationSession } from '../auth/user-activate'
 import { createUserSession, getUserSession, listUserSessions, revokeUserSession, touchUserSession } from '../auth/session-registry'
-import { revokeUserSessions } from '../auth/session-revocation'
+import { passwordChangeSessionIssuedAt, revokeUserSessions, type RevocationWatermark, writePasswordChangeWatermarkOnTransaction } from '../auth/session-revocation'
 import { readAuthenticatedSessionContext } from '../auth/security-action-proof'
 import {
   AdminGrantActorInputError,
@@ -58,7 +70,7 @@ import {
   classifyAdminGrantActorInputSchema,
 } from '../auth/admin-grant-local-credential'
 import { FEATURE_FLAGS } from '../config/flags'
-import { isElearningEnabled } from '../elearning/feature-flags'
+import { isElearningEnabled, isElearningGradeSharingEnabled } from '../elearning/feature-flags'
 import { isTasksEnabled } from '../tasks/feature-flag'
 import { Logger } from '../core/logger'
 import { isApprovalAttachmentsEnabled } from './approval-attachments'
@@ -159,10 +171,12 @@ function buildFeaturePayload(authUser: User) {
     // W6-3 (#4556) OD-W6-7=(a): the group effective-policy panel's default-OFF, two-layer gate
     // (master env switch AND per-org exact allowlist — see w6-group-effective-policy-panel-flag.ts).
     // Never inferred from role/mode/plugin state.
+    attendanceApprovalCenter: process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED === 'true',
     attendanceGroupEffectivePolicyPanel: isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1(authUser.tenantId),
     // E-learning V0.1 named pilot: master flag only. Never inferred from admin
     // role, product mode, or plugin state.
     elearning: isElearningEnabled(),
+    elearningGradeSharing: isElearningGradeSharingEnabled() ? true : undefined,
     // Tasks: true only when TASKS_ENABLED is exactly 'true', i.e. exactly when tasksRouter() mounts
     // /api/tasks. The web hides the 任务 entry, its badge and the /tasks route otherwise, so a
     // server without the flag issues no /api/tasks request at all. Never inferred from role.
@@ -510,7 +524,7 @@ async function fetchCurrentUserDingTalkAccessSnapshot(userId: string): Promise<D
     ),
   ])
 
-  const runtime = getDingTalkRuntimeStatus()
+  const runtime = webLoginStatus(getDingTalkRuntimeStatus(), await readDirectoryWebLogin())
   const grant = grantResult.rows[0] ?? null
   const identity = identityResult.rows[0] ?? null
   const linkedCount = Number(linkedDirectoryResult.rows[0]?.linked_count || 0)
@@ -588,12 +602,14 @@ async function isActivePlatformAdmin(userId: string): Promise<boolean> {
 class DingTalkActivationIntentError extends Error {
   readonly statusCode: number
   readonly code: string
+  readonly retryable: boolean
 
-  constructor(statusCode: number, code: string, message: string) {
+  constructor(statusCode: number, code: string, message: string, retryable = false) {
     super(message)
     this.name = 'DingTalkActivationIntentError'
     this.statusCode = statusCode
     this.code = code
+    this.retryable = retryable
   }
 }
 
@@ -690,6 +706,11 @@ async function loadActivatedAuthUser(userId: string): Promise<User> {
 
 function mapDingTalkActivationFailure(error: unknown): DingTalkActivationIntentError {
   if (error instanceof DingTalkActivationIntentError) return error
+  // A wait for the account that ran out before the activation wrote anything: the sign-in is
+  // started again. The authorization code of this attempt is spent either way.
+  if (isUserAccessBusyError(error)) {
+    return new DingTalkActivationIntentError(409, 'user_access_busy', 'The account is busy; start the sign-in again.', true)
+  }
   const code = error instanceof Error
     ? String((error as Error & { code?: unknown }).code || '')
     : ''
@@ -743,65 +764,86 @@ function mapDingTalkActivationFailure(error: unknown): DingTalkActivationIntentE
   )
 }
 
-async function issueAuthSessionToken(
-  user: User,
-  req: Request,
-  options: { expectedAccessGeneration?: number; origin: ClosedExternalOrigin | null },
-): Promise<string> {
-  const sessionId = randomUUID()
-  const tenantId = await authService.resolveSessionTenantId(user.id, resolveRequestTenantId(req))
-  const tokenUser = tenantId ? { ...user, tenantId } : user
-  const token = authService.createToken(tokenUser, { sid: sessionId, externalAuth: false })
-  const payload = authService.readTokenPayload(token)
+type SessionRegistrationClient = Parameters<Parameters<typeof transaction>[0]>[0]
 
-  if (payload?.exp) {
-    const sessionOptions = {
-      sessionId,
-      expectedAccessGeneration: options.expectedAccessGeneration,
-      expiresAt: new Date(payload.exp * 1000).toISOString(),
-      ipAddress: getClientIP(req),
-      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
-    }
-    const origin = options.origin
-    const session = origin !== null && origin.kind !== 'password'
-      ? await transaction(async (client) => {
-        await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
-        const subject = await client.query('SELECT id FROM users WHERE id = $1 FOR SHARE', [user.id])
-        if (subject.rows.length !== 1) return null
-        const connection = await client.query(
-          'SELECT id FROM directory_integrations WHERE id = $1::uuid FOR SHARE',
-          [origin.connectionId],
-        )
-        if (connection.rows.length !== 1) return null
-        try {
-          await assertOrdinaryIssuerAllowsLegacySession(client, origin)
-        } catch (error) {
-          if (error instanceof StrictCredentialChainError && error.code === 'strict_connection') {
-            throw new DingTalkLoginPolicyError('DingTalk legacy login is closed for this connection', {
-              statusCode: 403,
-              code: 'strict_connection',
-            })
-          }
-          if (error instanceof StrictCredentialChainError || error instanceof StrictLoginGrantError) {
-            throw new DingTalkLoginPolicyError('DingTalk login authorization is unavailable', {
-              statusCode: 503,
-              code: 'grant_state_unavailable',
-            })
-          }
-          throw error
-        }
-        return createUserSession(user.id, sessionOptions, client)
-      })
-      : await createUserSession(user.id, sessionOptions)
-    if (!session) throw new DingTalkLoginPolicyError('Authentication changed; please sign in again', {statusCode:409,code:'authentication_changed'})
-  }
+async function registerDingTalkSession(client: SessionRegistrationClient, userId: string, req: Request, expectedAccessGeneration?: number) {
+  const sid = randomUUID()
+  const clock = await client.query('SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS issued_at')
+  const issuedAt = Number(clock.rows[0]?.issued_at)
+  if (!Number.isSafeInteger(issuedAt) || issuedAt <= 0) throw sessionChanged()
+  const registered = await createUserSession(userId, {
+    sessionId: sid, expectedAccessGeneration, expiresAt: new Date(authService.sessionExpiresAt(issuedAt) * 1000).toISOString(),
+    ipAddress: getClientIP(req), userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+  }, client)
+  if (!registered) throw sessionChanged()
+  return { sid, issuedAt }
+}
 
+function sessionChanged() {
+  return new DingTalkLoginPolicyError('Authentication changed; please sign in again', { statusCode: 409, code: 'authentication_changed' })
+}
+
+async function noteSuccessfulLogin(userId: string) {
   try {
-    await query('UPDATE users SET last_login_at = NOW() WHERE id = $1', [user.id])
+    await query('UPDATE users SET last_login_at = NOW() WHERE id = $1', [userId])
   } catch (error) {
     logger.warn('Failed to update last_login_at after external auth login', error instanceof Error ? error : undefined)
   }
+}
 
+async function issueAuthSessionToken(
+  user: User,
+  req: Request,
+  options: {
+    expectedAccessGeneration?: number
+    passwordChangeWatermark?: RevocationWatermark
+    origin: ClosedExternalOrigin | null
+    source?: DingTalkLoginSource
+    requiresEmptyScope?: boolean
+  },
+): Promise<string> {
+  const tenantId = await authService.resolveSessionTenantId(user.id, resolveRequestTenantId(req))
+  const tokenUser = tenantId ? { ...user, tenantId } : user
+  let token: string
+  if (options.origin?.kind === 'password') {
+    const watermark = options.passwordChangeWatermark
+    if (!watermark) throw sessionChanged()
+    const issuedAt = await passwordChangeSessionIssuedAt(user.id, watermark)
+    if (issuedAt === null) throw sessionChanged()
+    const sessionId = randomUUID()
+    const registered = await createUserSession(user.id, {
+      sessionId,
+      expectedAccessGeneration: options.expectedAccessGeneration,
+      expectedRevocation: watermark,
+      expiresAt: new Date(authService.sessionExpiresAt(issuedAt) * 1000).toISOString(),
+      ipAddress: getClientIP(req),
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+    })
+    if (!registered) throw sessionChanged()
+    token = authService.createToken(tokenUser, { sid: sessionId, externalAuth: false, issuedAt })
+  } else {
+    const source = options.source
+    if (!source || (source.connectionId && options.origin && options.origin.connectionId !== source.connectionId)) refuseDingTalkSource()
+    const session = await transaction(async (client) => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      // The session is issued for an account this transaction only reads: its key is taken shared,
+      // before the row. A writer of the account that does not finish in time means the sign-in is
+      // started again.
+      try {
+        await declareUsersForAccessGraphWrite(client, [], { shared: [user.id] })
+      } catch (error) {
+        if (isUserAccessBusyError(error)) throw sessionChanged()
+        throw error
+      }
+      const subject = await client.query('SELECT id FROM users WHERE id = $1 FOR SHARE', [user.id])
+      if (subject.rows.length !== 1) throw sessionChanged()
+      await checkOrdinaryDingTalkSource(client, source)
+      if (source.connectionId && (options.requiresEmptyScope || !options.origin)) await checkEmptyDingTalkScope(client)
+      return registerDingTalkSession(client, user.id, req, options.expectedAccessGeneration)
+    })
+    token = authService.createToken(tokenUser, { ...session, externalAuth: false })
+  }
+  await noteSuccessfulLogin(user.id)
   return token
 }
 
@@ -1063,6 +1105,15 @@ authRouter.get('/invite/preview', async (req: Request, res: Response) => {
 /**
  * 接受邀请并完成首次密码设置
  */
+function sendAuthWriteOutcomeUnknown(res: Response): Response {
+  return res.status(USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS).json({
+    success: false,
+    error: USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE,
+    code: USER_ACCESS_OUTCOME_UNKNOWN_CODE,
+    details: { retryable: false },
+  })
+}
+
 authRouter.post('/invite/accept', async (req: Request, res: Response) => {
   try {
     const ip = getClientIP(req)
@@ -1150,12 +1201,6 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
       requestedName,
     })
 
-    // Best-effort post-commit; user+invite already durable together.
-    await revokeUserSessions(payload.userId, {
-      updatedBy: payload.userId,
-      reason: 'invite-accepted',
-    })
-
     const result = await authService.login(payload.email, password, {
       ipAddress: ip,
       userAgent: req.headers['user-agent'] || null,
@@ -1185,9 +1230,19 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
       },
     })
   } catch (error) {
+    if (error instanceof UserAccessOutcomeUnknownError) return sendAuthWriteOutcomeUnknown(res)
     // O2-S2: applyInviteAcceptanceWrites re-raises a marker 40001 as the named retryable
     // RecoveryConflictError → uniform retryable 409. INVITE_* semantics unchanged below.
     if (sendIfRecoveryConflict(res, error)) return
+    // The wait for the account ran out before the acceptance wrote anything: the invite is not consumed.
+    if (isUserAccessBusyError(error)) {
+      return res.status(USER_ACCESS_BUSY_HTTP_STATUS).json({
+        success: false,
+        error: USER_ACCESS_BUSY_MESSAGE,
+        code: USER_ACCESS_BUSY_HTTP_CODE,
+        details: { retryable: true },
+      })
+    }
     const code = inviteAcceptWriteErrorCode(error)
     if (code === INVITE_TARGET_UPDATE_MISMATCH) {
       return res.status(409).json({
@@ -1245,6 +1300,8 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
       })
     }
 
+    // One budget for the request: it covers the password hash, the password write and the session watermark.
+    const passwordChangeDeadlineAt = requestWriteDeadlineAt()
     const passwordHash = await bcrypt.hash(password, getBcryptSaltRounds())
     const actorSession = readAuthenticatedSessionContext(req)
     const actorSchema = await classifyAdminGrantActorInputSchema({ query })
@@ -1254,21 +1311,24 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
         error: 'Password change is unavailable',
       })
     }
+    let passwordChangeWatermark: RevocationWatermark
     if (actorSchema === 'absent') {
-    await query(
-      `UPDATE users
-       SET password_hash = $1,
-           must_change_password = FALSE,
-           local_password_set = TRUE,
-           updated_at = NOW()
-       WHERE id = $2`,
-      [passwordHash, authenticated.user.id],
-    )
-
-    await revokeUserSessions(authenticated.user.id, {
-      updatedBy: authenticated.user.id,
-      reason: 'password-change-required-cleared',
-    })
+      passwordChangeWatermark = await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, [authenticated.user.id], { deadlineAt: passwordChangeDeadlineAt })
+        await client.query(
+          `UPDATE users
+           SET password_hash = $1,
+               must_change_password = FALSE,
+               local_password_set = TRUE,
+               updated_at = NOW()
+           WHERE id = $2`,
+          [passwordHash, authenticated.user.id],
+        )
+        return writePasswordChangeWatermarkOnTransaction(client, authenticated.user.id, {
+          updatedBy: authenticated.user.id,
+          reason: 'password-change-required-cleared',
+        })
+      })
     } else {
       if (actorSession === null || actorSession.userId !== authenticated.user.id) {
         return res.status(401).json({
@@ -1276,10 +1336,11 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
           error: 'Invalid token',
         })
       }
-      await changeRequiredPasswordWithProvenance({
+      const change = await changeRequiredPasswordWithProvenance({
         session: actorSession,
         passwordHash,
       })
+      passwordChangeWatermark = change.watermark
     }
 
     const refreshedUser = {
@@ -1293,6 +1354,7 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
       req,
       {
         expectedAccessGeneration: Number(authenticated.user.access_generation ?? 0),
+        passwordChangeWatermark,
         origin: closedPasswordOrigin(),
       },
     )
@@ -1307,6 +1369,16 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
       },
     })
   } catch (error) {
+    if (error instanceof UserAccessOutcomeUnknownError) return sendAuthWriteOutcomeUnknown(res)
+    // The wait for the account ran out before the password transaction wrote anything.
+    if (isUserAccessBusyError(error)) {
+      return res.status(USER_ACCESS_BUSY_HTTP_STATUS).json({
+        success: false,
+        error: USER_ACCESS_BUSY_MESSAGE,
+        code: USER_ACCESS_BUSY_HTTP_CODE,
+        details: { retryable: true },
+      })
+    }
     if (error instanceof AdminGrantActorInputError) {
       return res.status(error.code === 'ADMIN_GRANT_CREDENTIAL_INELIGIBLE' ? 403 : 503).json({
         success: false,
@@ -1399,6 +1471,10 @@ authRouter.post('/refresh-token', async (req: Request, res: Response) => {
       }
     })
   } catch (error) {
+    if (isSessionRenewalBusyError(error)) {
+      res.set('Retry-After', '1')
+      return res.status(503).json({ success: false, error: 'Token refresh unavailable', code: 'SESSION_REFRESH_UNAVAILABLE' })
+    }
     logger.error('Token refresh error', error instanceof Error ? error : undefined)
     res.status(500).json({
       success: false,
@@ -1530,29 +1606,16 @@ authRouter.post('/session-org', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'An explicit organization is required', code: 'SESSION_ORG_REQUIRED' })
     }
     const orgId = body.orgId.trim()
-    const chosen = await authService.resolveSessionTenantId(user.id, orgId)
-    if (chosen !== orgId) {
-      return res.status(403).json({ success: false, error: 'Not a member of the requested organization', code: 'SESSION_ORG_NOT_MEMBER' })
-    }
-    const payload = authService.readTokenPayload(token)
-    const sessionId = typeof payload?.sid === 'string' && payload.sid.trim() ? payload.sid : randomUUID()
-    const tokenUser = { ...user, tenantId: chosen }
-    const nextToken = authService.createToken(tokenUser, { sid: sessionId, externalAuth: false })
-    const nextPayload = authService.readTokenPayload(nextToken)
-    if (!nextPayload?.exp) {
-      return res.status(503).json({ success: false, error: 'Organization switch unavailable', code: 'SESSION_ORG_SWITCH_UNAVAILABLE' })
-    }
-    // Fenced like refresh: the session is registered only while the access generation read when this
-    // request authenticated is still current, so a credential verified before a revocation cannot mint one.
-    const session = await createUserSession(user.id, {
-      sessionId, expiresAt: new Date(nextPayload.exp * 1000).toISOString(),
-      expectedAccessGeneration: Number(user.access_generation ?? 0),
+    const switched = await authService.switchOrdinarySessionOrg(token, user, orgId, {
       ipAddress: getClientIP(req), userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
     })
-    if (!session) {
+    if (switched.kind === 'not_member') {
+      return res.status(403).json({ success: false, error: 'Not a member of the requested organization', code: 'SESSION_ORG_NOT_MEMBER' })
+    }
+    if (switched.kind === 'changed') {
       return res.status(409).json({ success: false, error: 'Authentication changed; please sign in again', code: 'authentication_changed' })
     }
-    return res.json({ success: true, data: { token: nextToken, user: tokenUser, currentOrgId: chosen } })
+    return res.json({ success: true, data: { token: switched.token, user: switched.user, currentOrgId: orgId } })
   } catch {
     return res.status(503).json({ success: false, error: 'Organization switch unavailable', code: 'SESSION_ORG_SWITCH_UNAVAILABLE' })
   }
@@ -1723,7 +1786,9 @@ authRouter.post('/dingtalk/unbind', async (req: Request, res: Response) => {
 
 authRouter.get('/dingtalk/launch', async (req: Request, res: Response) => {
   try {
-    const runtimeStatus = getDingTalkRuntimeStatus()
+    const intent = String(req.query.intent || 'login').trim().toLowerCase()
+    const selected = intent === 'login' ? await readDirectoryWebLogin() : null
+    const runtimeStatus = webLoginStatus(getDingTalkRuntimeStatus(), selected)
 
     if (isTruthyQueryFlag(req.query.probe)) {
       return res.json({
@@ -1732,7 +1797,7 @@ authRouter.get('/dingtalk/launch', async (req: Request, res: Response) => {
       })
     }
 
-    if (!runtimeStatus.available || !isDingTalkConfigured()) {
+    if (!runtimeStatus.available || (!selected && !isDingTalkConfigured())) {
       return res.status(503).json({
         success: false,
         error: 'DingTalk login is not configured on this server',
@@ -1811,9 +1876,9 @@ authRouter.get('/dingtalk/launch', async (req: Request, res: Response) => {
             activateUserId,
             activateAdminUserId,
           }
-        : { redirectPath },
+        : { redirectPath, ...(selected ? { webLoginRevision: selected.revision } : {}) },
     )
-    const url = buildAuthUrl(state)
+    const url = selected ? buildAuthUrl(state, selected.config) : buildAuthUrl(state)
 
     return res.json({
       success: true,
@@ -1852,7 +1917,12 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
       })
     }
 
-    if ((!localStrict || stateCheck.intent === 'bind' || stateCheck.intent === 'activate') && !isDingTalkConfigured()) {
+    const ordinary = stateCheck.intent !== 'bind' && stateCheck.intent !== 'activate'
+    const selected = ordinary ? await readDirectoryWebLogin(true) : null
+    if ((selected?.revision ?? undefined) !== stateCheck.webLoginRevision) {
+      return res.status(409).json({ success: false, error: '登录配置已更改，请重新扫码。' })
+    }
+    if (!selected && (!localStrict || stateCheck.intent === 'bind' || stateCheck.intent === 'activate') && !isDingTalkConfigured()) {
       return res.status(503).json({
         success: false,
         error: 'DingTalk login is not configured on this server',
@@ -1897,41 +1967,54 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
         )
       }
 
-      const profile = await exchangeCodeForDingTalkProfile(code)
-      const runtimeStatus = getDingTalkRuntimeStatus()
-      const corpId = String(runtimeStatus.corpId || '').trim()
+      const loginSource = await resolveDingTalkLoginSource({
+        connectionId: req.body?.connectionId, corpId: req.body?.corpId,
+      }, localStrict?.loginSourceEnv)
+      if (loginSource.strict) refuseDingTalkSource()
+      const { config } = await readDingTalkLoginContext(loginSource)
+      const profile = await exchangeCodeForDingTalkProfile(code, config)
+      const corpId = config.corpId ?? ''
       const source = await resolveDingTalkActivationSource({
         corpId,
         openId: profile.openId,
         unionId: profile.unionId,
       })
 
-      let activationOrigin: ClosedExternalOrigin | null = null
+      let session: RegisteredActivationSession | undefined
       try {
         const activated = await activatePendingUser({
           userId: activateUserId,
           mode: 'sso',
           adminUserId: activateAdminUserId,
           directoryAccountId: source.directoryAccountId,
+          loginSource,
           enableDingTalkGrant: true,
           expectedDingTalkIdentity: {
             corpId,
             openId: profile.openId,
             unionId: profile.unionId,
           },
+        }, async (client) => {
+          const tenantId = await authService.resolveSessionTenantId(activateUserId, resolveRequestTenantId(req), client)
+          const registered = await registerDingTalkSession(client, activateUserId, req)
+          return { ...registered, tenantId }
         })
-        activationOrigin = activated.externalOrigin
+        session = activated.session
       } catch (error) {
+        if (error instanceof UserAccessOutcomeUnknownError) return sendAuthWriteOutcomeUnknown(res)
         // O2-S2: a recovery conflict (named retryable RecoveryConflictError from
         // activatePendingUser) must NOT collapse into the 500 'activate_failed'
         // fallback — rethrow it whole for the outer catch's uniform retryable 409.
         // Every ACTIVATE_* mapping below is unchanged.
-        if (classifyRecoveryConflict(error) === 'recovery_conflict') throw error
+        if (classifyRecoveryConflict(error) === 'recovery_conflict' || error instanceof DingTalkSourceError || error instanceof DingTalkLoginPolicyError) throw error
         throw mapDingTalkActivationFailure(error)
       }
 
+      if (!session) throw sessionChanged()
       const user = await loadActivatedAuthUser(activateUserId)
-      const token = await issueAuthSessionToken(user, req, { origin: activationOrigin })
+      const tokenUser = session.tenantId ? { ...user, tenantId: session.tenantId } : user
+      const token = authService.createToken(tokenUser, { sid: session.sid, issuedAt: session.issuedAt, externalAuth: false })
+      await noteSuccessfulLogin(user.id)
       await auditLog({
         actorId: activateAdminUserId,
         actorType: 'user',
@@ -1962,12 +2045,20 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
       })
     }
 
-    if (localStrict) {
+    const resolved = await resolveDingTalkLoginSource({
+      connectionId: req.body?.connectionId, corpId: req.body?.corpId,
+    }, selected ? { DINGTALK_CLIENT_ID: selected.config.clientId, DINGTALK_CORP_ID: selected.config.corpId } : localStrict?.loginSourceEnv)
+    if (selected && (resolved.connectionId !== selected.id || resolved.strict)) refuseDingTalkSource()
+    const loginSource = selected ? { ...resolved, webLoginRevision: selected.revision } : resolved
+
+    if (loginSource.strict) {
+      if (!localStrict) refuseDingTalkSource()
       const binding = localStrict
       try {
         const strictOutcome = await binding.signInWeb({
           code,
-          selector: { connectionId: req.body?.connectionId, corpId: req.body?.corpId },
+          selector: { connectionId: loginSource.connectionId, corpId: loginSource.corpId },
+          expectedAppKey: loginSource.appKey,
           ...strictDingTalkRequestFields(req),
         })
         if (strictOutcome.status === 'issued') {
@@ -1987,15 +2078,10 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
         if (error instanceof StrictDingTalkEntryError) return sendStrictDingTalkEntryError(res, error)
         throw error
       }
-      if (!isDingTalkConfigured()) {
-        return res.status(503).json({
-          success: false,
-          error: 'DingTalk login is not configured on this server',
-        })
-      }
+      refuseDingTalkSource()
     }
 
-    const result = await exchangeCodeForUser(code)
+    const result = await exchangeCodeForUser(code, loginSource, selected?.config)
     const permissions = await loadAuthPermissions(result.localUserId)
     const user: User = {
       id: result.localUserId,
@@ -2009,9 +2095,11 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
     const token = await issueAuthSessionToken(user, req, {
       expectedAccessGeneration: result.sessionGeneration,
       origin: result.externalOrigin,
+      source: loginSource,
+      requiresEmptyScope: result.requiresEmptyScope,
     })
 
-    logger.info(`DingTalk login for ${user.email} (openId: ${result.dingtalkUser.openId}, new: ${result.isNewUser})`)
+    logger.info('DingTalk login completed')
 
     return res.json({
       success: true,
@@ -2035,6 +2123,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
     // layer) → uniform retryable 409. Every DingTalk policy/request mapping below is
     // unchanged; nothing fail-closed is loosened.
     if (sendIfRecoveryConflict(res, error)) return
+    if (error instanceof DingTalkSourceError) return res.status(error.statusCode).json({ success: false, error: error.message, code: error.code })
     logger.error('DingTalk callback error', error instanceof Error ? error : undefined)
     const statusCode = error instanceof DingTalkActivationIntentError
       ? error.statusCode
@@ -2059,6 +2148,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
       ...(error instanceof DingTalkActivationIntentError || error instanceof DingTalkLoginPolicyError
         ? { code: error.code }
         : {}),
+      ...(error instanceof DingTalkActivationIntentError && error.retryable ? { details: { retryable: true } } : {}),
     })
   }
 })
@@ -2114,41 +2204,16 @@ authRouter.post('/login/dingtalk/container', async (req: Request, res: Response)
       })
     }
 
-    if (localStrict) {
-      const binding = localStrict
-      try {
-        const strictOutcome = await binding.signInContainer({
-          code: authCode,
-          selector: { connectionId: req.body?.connectionId, corpId: req.body?.corpId },
-          ...strictDingTalkRequestFields(req),
-        })
-        if (strictOutcome.status === 'issued') {
-          resetRateLimit(rateKey)
-          const authUser = strictDingTalkAuthUser(strictOutcome.user)
-          return res.json({
-            success: true,
-            data: {
-              mode: 'login',
-              user: { id: authUser.id, email: authUser.email, name: authUser.name, role: authUser.role, permissions: authUser.permissions },
-              token: strictOutcome.token,
-              features: buildFeaturePayload(authUser),
-            },
-          })
-        }
-      } catch (error) {
-        if (error instanceof StrictDingTalkEntryError) return sendStrictDingTalkEntryError(res, error)
-        throw error
-      }
-      if (!['true', '1', 'yes'].includes(flag)) {
-        return res.status(404).json({
-          success: false,
-          error: 'DingTalk container login is not enabled',
-          code: 'container_login_disabled',
-        })
-      }
+    const loginSource = await resolveDingTalkLoginSource({
+      connectionId: req.body?.connectionId, corpId: req.body?.corpId,
+    }, localStrict?.loginSourceEnv)
+    if (loginSource.strict) refuseDingTalkSource()
+    if (!['true', '1', 'yes'].includes(flag)) {
+      return res.status(404).json({
+        success: false, error: 'DingTalk container login is not enabled', code: 'container_login_disabled',
+      })
     }
-
-    const result = await exchangeEnterpriseAuthCodeForUser(authCode)
+    const result = await exchangeEnterpriseAuthCodeForUser(authCode, loginSource)
     resetRateLimit(rateKey)
     const permissions = await loadAuthPermissions(result.localUserId)
     const user: User = {
@@ -2163,9 +2228,11 @@ authRouter.post('/login/dingtalk/container', async (req: Request, res: Response)
     const token = await issueAuthSessionToken(user, req, {
       expectedAccessGeneration: result.sessionGeneration,
       origin: result.externalOrigin,
+      source: loginSource,
+      requiresEmptyScope: result.requiresEmptyScope,
     })
 
-    logger.info(`DingTalk container login for ${user.email} (unionId: ${result.dingtalkUser.unionId}, new: ${result.isNewUser})`)
+    logger.info('DingTalk container login completed')
 
     return res.json({
       success: true,
@@ -2186,6 +2253,7 @@ authRouter.post('/login/dingtalk/container', async (req: Request, res: Response)
     // O2-S2: container login can JIT-provision a users row — marker 40001 → uniform
     // retryable 409; the mappings below are unchanged.
     if (sendIfRecoveryConflict(res, error)) return
+    if (error instanceof DingTalkSourceError) return res.status(error.statusCode).json({ success: false, error: error.message, code: error.code })
     logger.error('DingTalk container login error', error instanceof Error ? error : undefined)
     // DingTalkBusinessError here is DingTalk refusing the payload (typically an
     // invalid/expired authCode) — the caller's fault, not an upstream outage.

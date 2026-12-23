@@ -7,6 +7,14 @@ import { explicitSessionOrg } from '../composables/authPrincipal'
 import { clearExplicitSessionOrg } from './explicitSessionOrg'
 import { createNetworkUnavailableError } from './networkErrors'
 import { sendDelete } from './delete-fallback'
+import {
+  explainTransportFailure,
+  inspectGatewayResponse,
+  isApiRequestPath,
+  isSafeRequestId,
+  newGatewayRequestId,
+  noteGatewayResponse,
+} from './gatewayDiagnostics'
 
 // Vite environment type declaration
 declare global {
@@ -28,7 +36,13 @@ const USER_STATE_KEYS = ['metasheet_features', 'metasheet_product_mode', 'user_p
 let authRedirecting = false
 
 export interface ApiFetchOptions extends RequestInit {
+  /** Recheck a draft's original session against the exact headers about to be sent. */
+  assertSession?: (headers: Headers) => void
+  /** Runs only before a 401 sign-out or a password-change redirect. */
+  assertAuthSession?: () => void
   suppressUnauthorizedRedirect?: boolean
+  /** A 401 leaves this page open so it can offer its own sign-in flow. */
+  reauthenticateInPlace?: boolean
   /**
    * Header names to REMOVE after the global auth headers are applied. Needed for
    * self-service routes whose contract REJECTS subject-override headers instead of
@@ -320,7 +334,12 @@ function dispatch(url: string, init: RequestInit, bypassDeleteFallback: boolean)
   return rawFetch(url, init)
 }
 
-async function fetchWithTransportCopy(url: string, init: RequestInit, bypassDeleteFallback = false): Promise<Response> {
+async function fetchWithTransportCopy(
+  url: string,
+  init: RequestInit & { headers: Headers },
+  bypassDeleteFallback: boolean,
+  assertSession?: ApiFetchOptions['assertSession'],
+): Promise<Response> {
   const signal = init.signal as AbortSignal | null | undefined
   const maxRetries = isIdempotentRead(init) ? NETWORK_RETRY_DELAYS_MS.length : 0
   let attempt = 0
@@ -337,6 +356,9 @@ async function fetchWithTransportCopy(url: string, init: RequestInit, bypassDele
       // cancelled never buys another attempt (nor an outage message for their own
       // cancellation). Duplicating that check here would be untestable dead weight.
       await waitUnlessAborted(NETWORK_RETRY_DELAYS_MS[attempt], signal)
+      // Another tab may have switched sessions during backoff before its storage event arrives.
+      // Check the exact headers this GET/HEAD will replay.
+      assertSession?.(init.headers)
       attempt += 1
     }
   }
@@ -350,7 +372,15 @@ export async function apiFetch(
   options: ApiFetchOptions = {},
 ): Promise<Response> {
   const base = getApiBase()
-  const { suppressUnauthorizedRedirect = false, omitHeaders = [], bypassDeleteFallback = false, ...requestOptions } = options
+  const {
+    assertSession,
+    assertAuthSession,
+    suppressUnauthorizedRedirect = false,
+    reauthenticateInPlace = false,
+    omitHeaders = [],
+    bypassDeleteFallback = false,
+    ...requestOptions
+  } = options
   // `headers` is a HeadersInit: a plain record, `[name, value]` pairs, OR a Headers instance.
   // OBJECT-SPREADING the last shape yields `{}` — every entry lives behind prototype methods, none
   // is an own enumerable property — so a caller that handed us a Headers instance had its headers
@@ -371,24 +401,65 @@ export async function apiFetch(
     headers.set('Content-Type', 'application/json')
   }
 
-  const response = await fetchWithTransportCopy(`${base}${path}`, {
-    ...requestOptions,
-    headers,
-  }, bypassDeleteFallback)
+  // Gateway diagnostics (utils/gatewayDiagnostics.ts, #6867) for `/api` routes. The DELETE transport
+  // probe (`bypassDeleteFallback`) is excluded: it must see the raw outcome to decide the fallback.
+  const diagnose = !bypassDeleteFallback && isApiRequestPath(path)
+  let requestId = ''
+  if (diagnose) {
+    const supplied = headers.get('x-request-id')
+    requestId = isSafeRequestId(supplied) ? supplied : newGatewayRequestId()
+    if (!omitHeaders.some((name) => name.toLowerCase() === 'x-request-id')) headers.set('x-request-id', requestId)
+  }
 
+  let response: Response
+  assertSession?.(headers)
+  try {
+    response = await fetchWithTransportCopy(`${base}${path}`, {
+      ...requestOptions,
+      headers,
+    }, bypassDeleteFallback, assertSession)
+  } catch (error) {
+    if (!diagnose) throw error
+    throw await explainTransportFailure(error, {
+      sentRequestId: requestId,
+      apiBase: base,
+      signal: requestOptions.signal,
+      fetchFn: rawFetch,
+    })
+  }
+
+  if (diagnose) {
+    noteGatewayResponse(response, requestId)
+    const interference = await inspectGatewayResponse(response, requestId)
+    if (interference) throw interference
+  }
+
+  // An old response must not sign out or redirect a newer session.
+  assertSession?.(headers)
   if (response.status === 401 && !suppressUnauthorizedRedirect) {
-    handleUnauthorized(path)
+    assertAuthSession?.()
+    if (reauthenticateInPlace) {
+      // Another tab may have completed sign-in while this request was in flight.
+      const currentToken = getStoredAuthToken()
+      if (currentToken && headers.get('Authorization') === `Bearer ${currentToken}`) clearStoredAuthState()
+    } else {
+      handleUnauthorized(path)
+    }
   }
 
   if (response.status === 403 && !suppressUnauthorizedRedirect) {
+    let passwordChangeRequired = false
     try {
       const payload = await response.clone().json() as Record<string, unknown>
       const error = payload.error as Record<string, unknown> | undefined
-      if (error?.code === 'PASSWORD_CHANGE_REQUIRED') {
-        handlePasswordChangeRequired(path)
-      }
+      passwordChangeRequired = error?.code === 'PASSWORD_CHANGE_REQUIRED'
     } catch {
       // Ignore non-JSON 403 payloads.
+    }
+    if (passwordChangeRequired) {
+      assertSession?.(headers)
+      assertAuthSession?.()
+      handlePasswordChangeRequired(path)
     }
   }
 

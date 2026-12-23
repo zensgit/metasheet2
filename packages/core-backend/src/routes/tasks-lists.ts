@@ -44,6 +44,7 @@ import {
   renameTaskListGroup,
   renameUserTaskGroup,
 } from '../services/task-group-records'
+import { registerTaskGroupOrderRoutes } from './task-group-order'
 import { actorId, orgId, sendError } from './tasks-http'
 
 export function registerTaskListRoutes(router: Router): void {
@@ -216,7 +217,7 @@ export function registerTaskListRoutes(router: Router): void {
         orgId: org,
         actorId: actorId(req),
         listId: req.params.id,
-        query: { limit: req.query.limit, offset: req.query.offset },
+        query: { limit: req.query.limit, offset: req.query.offset, cursor: req.query.cursor },
       }))
     } catch (err) {
       sendError(res, err)
@@ -255,6 +256,8 @@ export function registerTaskListRoutes(router: Router): void {
   })
 
   // S8: the list's groups and the placements of its items (design §3.5).
+  registerTaskGroupOrderRoutes(router)
+
   router.get('/api/task-lists/:id/groups', authenticate, rbacGuard('tasks', 'read'), async (req, res) => {
     try {
       const org = orgId(req)

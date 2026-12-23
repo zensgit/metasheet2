@@ -1,50 +1,47 @@
 <template>
   <section class="mt-comment-inbox">
     <header class="mt-comment-inbox__header">
-      <div>
-        <h1>Multitable Comment Inbox</h1>
-        <p>Mentions and unread comments from other collaborators, pulled from <code>/api/comments/inbox</code>.</p>
-      </div>
+      <h1>{{ commentLabel('comment.inboxTitle', isZh) }}</h1>
       <MtButton class="mt-comment-inbox__refresh" variant="primary" :disabled="loading" @click="() => void refreshInbox()">
-        {{ loading ? 'Refreshing...' : 'Refresh' }}
+        {{ loading ? commentLabel('comment.inboxRefreshing', isZh) : commentLabel('comment.inboxRefresh', isZh) }}
       </MtButton>
     </header>
 
     <div class="mt-comment-inbox__stats">
       <article class="mt-comment-inbox__stat">
         <strong>{{ unreadCount }}</strong>
-        <span>Unread</span>
+        <span>{{ commentLabel('comment.unread', isZh) }}</span>
       </article>
       <article class="mt-comment-inbox__stat">
         <strong>{{ total }}</strong>
-        <span>Total</span>
+        <span>{{ commentLabel('comment.inboxTotal', isZh) }}</span>
       </article>
       <article class="mt-comment-inbox__stat">
         <strong>{{ inbox.length }}</strong>
-        <span>Loaded</span>
+        <span>{{ commentLabel('comment.inboxLoaded', isZh) }}</span>
       </article>
     </div>
 
     <p v-if="error" class="mt-comment-inbox__error">{{ error }}</p>
-    <div v-else-if="loading" class="mt-comment-inbox__empty">Loading comment inbox...</div>
-    <div v-else-if="!inbox.length" class="mt-comment-inbox__empty">No comments in inbox yet.</div>
+    <div v-else-if="loading" class="mt-comment-inbox__empty">{{ commentLabel('comment.inboxLoading', isZh) }}</div>
+    <div v-else-if="!inbox.length" class="mt-comment-inbox__empty">{{ commentLabel('comment.inboxEmpty', isZh) }}</div>
     <div v-else class="mt-comment-inbox__list">
       <article v-for="item in inbox" :key="item.id" class="mt-comment-inbox__card" :class="{ 'mt-comment-inbox__card--unread': item.unread }">
         <div class="mt-comment-inbox__card-head">
           <div>
-            <strong>{{ item.authorName ?? item.authorId }}</strong>
+            <strong>{{ userNameLabel(item.authorName, item.authorId, isZh) }}</strong>
             <p class="mt-comment-inbox__meta">
-              <span v-if="item.baseId" :title="item.baseId">Base {{ item.baseName ?? item.baseId }}</span>
-              <span :title="resolveItemSheetId(item)">Sheet {{ item.sheetName ?? resolveItemSheetId(item) }}</span>
-              <span>Row {{ resolveItemRecordId(item) }}</span>
-              <span v-if="item.viewId" :title="item.viewId">View {{ item.viewName ?? item.viewId }}</span>
-              <span v-if="resolveItemFieldId(item)" :title="resolveItemFieldId(item) ?? undefined">Field {{ item.fieldName ?? resolveItemFieldId(item) }}</span>
+              <span v-if="item.baseId" :title="item.baseId">{{ commentLabel('comment.inboxBase', isZh) }} {{ item.baseName ?? item.baseId }}</span>
+              <span :title="resolveItemSheetId(item)">{{ commentLabel('comment.inboxSheet', isZh) }} {{ item.sheetName ?? resolveItemSheetId(item) }}</span>
+              <span>{{ commentLabel('comment.inboxRow', isZh) }} {{ resolveItemRecordId(item) }}</span>
+              <span v-if="item.viewId" :title="item.viewId">{{ commentLabel('comment.inboxView', isZh) }} {{ item.viewName ?? item.viewId }}</span>
+              <span v-if="resolveItemFieldId(item)" :title="resolveItemFieldId(item) ?? undefined">{{ commentLabel('comment.inboxField', isZh) }} {{ item.fieldName ?? resolveItemFieldId(item) }}</span>
             </p>
           </div>
           <div class="mt-comment-inbox__flags">
-            <span v-if="item.mentioned" class="mt-comment-inbox__badge mt-comment-inbox__badge--mention">Mention</span>
-            <span v-if="item.unread" class="mt-comment-inbox__badge mt-comment-inbox__badge--unread">Unread</span>
-            <span v-if="item.resolved" class="mt-comment-inbox__badge">Resolved</span>
+            <span v-if="item.mentioned" class="mt-comment-inbox__badge mt-comment-inbox__badge--mention">{{ commentLabel('comment.inboxMention', isZh) }}</span>
+            <span v-if="item.unread" class="mt-comment-inbox__badge mt-comment-inbox__badge--unread">{{ commentLabel('comment.unread', isZh) }}</span>
+            <span v-if="item.resolved" class="mt-comment-inbox__badge">{{ commentLabel('comment.resolved', isZh) }}</span>
           </div>
         </div>
 
@@ -53,10 +50,10 @@
           <span>{{ formatTime(item.createdAt) }}</span>
           <div class="mt-comment-inbox__actions">
             <MtButton class="mt-comment-inbox__button" variant="primary" :disabled="openingId === item.id" @click="onOpen(item.id)">
-              {{ openingId === item.id ? 'Opening...' : 'Open' }}
+              {{ openingId === item.id ? commentLabel('comment.inboxOpening', isZh) : commentLabel('comment.inboxOpen', isZh) }}
             </MtButton>
             <MtButton class="mt-comment-inbox__button" variant="primary" :disabled="!item.unread || busyIds.includes(item.id) || openingId === item.id" @click="onMarkRead(item.id)">
-              {{ busyIds.includes(item.id) ? 'Saving...' : item.unread ? 'Mark read' : 'Read' }}
+              {{ busyIds.includes(item.id) ? commentLabel('comment.submitSaving', isZh) : item.unread ? commentLabel('comment.inboxMarkRead', isZh) : commentLabel('comment.inboxRead', isZh) }}
             </MtButton>
           </div>
         </div>
@@ -68,6 +65,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { useLocale } from '../composables/useLocale'
+import { commentLabel, userNameLabel } from '../shared/comments/utils/meta-comment-labels'
 import { useMultitableCommentInbox } from '../multitable/composables/useMultitableCommentInbox'
 import { useMultitableCommentInboxRealtime } from '../multitable/composables/useMultitableCommentInboxRealtime'
 import { multitableClient } from '../multitable/api/client'
@@ -76,6 +75,7 @@ import { formatBusinessTimestamp } from '../multitable/utils/business-timezone'
 import { AppRouteNames } from '../router/types'
 import { MtButton } from '../multitable/ui'
 
+const { isZh } = useLocale()
 const inboxState = useMultitableCommentInbox(multitableClient)
 const busyIds = ref<string[]>([])
 const openingId = ref<string | null>(null)
@@ -108,15 +108,6 @@ async function onMarkRead(commentId: string) {
   }
 }
 
-function applyLocalReadState(commentId: string) {
-  const wasUnread = inbox.value.find((item) => item.id === commentId)?.unread === true
-  if (!wasUnread) return
-  inbox.value = inbox.value.map((item) => (
-    item.id === commentId ? { ...item, unread: false } : item
-  ))
-  unreadCount.value = inbox.value.filter((item) => item.unread).length
-}
-
 async function onOpen(commentId: string) {
   const item = inbox.value.find((entry) => entry.id === commentId)
   if (!item || openingId.value === commentId) return
@@ -136,7 +127,7 @@ async function onOpen(commentId: string) {
     }
 
     if (!resolvedViewId) {
-      throw new Error('No multitable view is available for this sheet yet.')
+      throw new Error(commentLabel('comment.inboxNoMultitableView', isZh.value))
     }
     await router.push({
       name: AppRouteNames.MULTITABLE,
@@ -152,11 +143,8 @@ async function onOpen(commentId: string) {
         openComments: 'true',
       },
     })
-    if (item.unread) {
-      applyLocalReadState(item.id)
-    }
   } catch (error: any) {
-    const message = error?.message ?? 'Failed to open comment'
+    const message = error?.message ?? commentLabel('comment.inboxOpenFailed', isZh.value)
     console.warn('[multitable-comment-inbox] open failed', error)
     inboxState.error.value = message
   } finally {
@@ -204,13 +192,8 @@ onMounted(() => {
 }
 
 .mt-comment-inbox__header h1 {
-  margin: 0 0 8px;
-  font-size: 28px;
-}
-
-.mt-comment-inbox__header p {
   margin: 0;
-  color: #6b7280;
+  font-size: 28px;
 }
 
 /* .mt-comment-inbox__refresh / .mt-comment-inbox__button: ALL sharers of both classes (header

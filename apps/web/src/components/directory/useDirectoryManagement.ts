@@ -1,4 +1,5 @@
 import { canCopyText, copyText } from '../../utils/clipboard'
+import { formatDirectoryRunChanges } from './directoryRunChangeSummary'
 import { type InjectionKey, computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { presentRoleTitle } from '../../views/builtinCatalogPresentation'
@@ -10,7 +11,9 @@ import {
   type DirectoryPickerOption,
   type DirectoryRoleCatalogItem,
 } from '../../views/directoryConfigPickerOptions'
+import { adminAccessRefusalMessage } from '../../utils/adminAccessRefusal'
 import { apiFetch } from '../../utils/api'
+import { describeCreateUserError, getCreateUserRuleHints } from '../../utils/createUserValidationCopy'
 import {
   DINGTALK_REDIRECT_URI_REQUIREMENT,
   formatDingTalkLoginEnvList,
@@ -19,9 +22,18 @@ import {
 } from '../../utils/dingtalkLoginConfig'
 import { subscribeToLocationChanges } from '../../utils/browserLocation'
 
+export interface DirectoryIntakePreviewMember {
+  externalUserId: string
+  name: string
+  departmentNames?: string[]
+  bindingState?: 'unbound' | 'linked' | 'manual_unbound' | 'needs_review'
+  localAccountLabel?: string | null
+}
+
 export function useDirectoryManagement() {
 
 type DirectoryIntegration = {
+  provider: string
   orgId?: string
   id: string
   name: string
@@ -34,6 +46,7 @@ type DirectoryIntegration = {
   lastSuccessAt: string | null
   lastError: string | null
   config: {
+    connectionDisabled?: true
     corpName?: string | null
     appName?: string | null
     identityStatus?: 'unverified' | 'verified' | 'mismatch'
@@ -80,13 +93,15 @@ type DirectorySyncPreview = {
   departmentsSeen: number
   accountsSeen: number
   wouldCreateAccounts: number
+  existingOwnerAccountCount?: number
   wouldDeactivateAccounts: number
   wouldDeactivateLinkedAccounts: number
   autoAdmissionMode: 'manual_only' | 'auto_for_scoped_departments'
   autoAdmissionCandidateCount: number
   autoAdmissionSkippedMissingEmailCount: number
   autoAdmissionExcludedCount: number
-  sampledNewAccounts: Array<{ externalUserId: string; name: string }>
+  sampledOwnedAccounts?: DirectoryIntakePreviewMember[]
+  sampledNewAccounts: DirectoryIntakePreviewMember[]
   sampledDeactivations: Array<{ externalUserId: string; name: string; linked: boolean }>
 }
 
@@ -291,6 +306,7 @@ type ManualAdmissionResult = {
   accountId: string
   accountName: string
   integrationId: string
+  integrationName?: string
   userId: string
   userName: string
   email: string | null
@@ -312,6 +328,7 @@ type AutoAdmissionOnboardingPacket = {
   mobile: string | null
   temporaryPassword: string
   onboarding: OnboardingPacket | null
+  integrationName?: string
 }
 
 type InitialDirectoryNavigation = {
@@ -396,7 +413,15 @@ const focusedAccountId = ref('')
 const pendingFocusedAccountScroll = ref(false)
 const selectedIntegrationId = ref('')
 let directoryContextVersion = 0
+// One-shot results follow this counter. It moves only when the selected integration changes,
+// a new draft replaces that selection, or the view unmounts. A tab change or a deep-link
+// query update on the same integration leaves an in-flight result in place.
+let directorySelectionVersion = 0
+let integrationListVersion = 0
 let directoryViewActive = true
+const MEMBER_REFRESH_RETRY_MESSAGE = '刷新当前成员失败，请重试'
+type MemberRefreshSection = 'accounts' | 'review'
+const memberRefreshRows = ref<Record<string, 'pending' | 'error'>>({})
 const directoryTabs = [
   { id: 'overview', label: '概览' },
   { id: 'accounts', label: '成员账号' },
@@ -431,6 +456,7 @@ function setDirectoryTab(tab: DirectoryTab) {
 }
 const loading = ref(false)
 const loadingRuns = ref(false)
+const runsLoadFailed = ref(false)
 const loadingSchedule = ref(false)
 const loadingAlerts = ref(false)
 const loadingReviewItems = ref(false)
@@ -443,9 +469,13 @@ const approvalCardBusy = ref(false)
 // full DingTalk pull — it must not silently block/unblock the global `busy` actions).
 const previewBusy = ref(false)
 const previewResult = ref<DirectorySyncPreview | null>(null)
-const asyncSyncBusy = ref(false)
+let previewScopeVersion = 0
+const pendingAsyncLaunches = ref(new Map<symbol, string>())
+const asyncSyncBusy = computed(() => pendingAsyncLaunches.value.size > 0)
 /** Non-empty exactly while this tab is polling a background sync run it started. */
 const pollingRunId = ref('')
+const previewBlockedBySync = computed(() => pollingRunId.value !== ''
+  || [...pendingAsyncLaunches.value.values()].includes(selectedIntegrationId.value))
 /** Which integration the active poll belongs to (poll survives same-integration refreshes). */
 let pollingIntegrationId = ''
 // Self-rescheduling setTimeout (NOT setInterval) so a slow poll never overlaps the next tick;
@@ -462,7 +492,7 @@ const reviewProcessingAccountId = ref('')
 const reviewBatchProcessing = ref(false)
 const reviewBatchProgress = ref<ReviewBatchProgress | null>(null)
 const status = ref('')
-const statusTone = ref<'info' | 'error'>('info')
+const statusTone = ref<'info' | 'error' | 'warning'>('info')
 // #6467: on-demand check of the DingTalk login (OAuth) probe -- the same endpoint the login page
 // uses. Click-to-check rather than on mount, so opening this page sends no extra request.
 // The probe only reads the server configuration and enterprise allowlist: it does not verify the
@@ -528,6 +558,9 @@ const accountQuery = ref('')
 let accountLoadVersion = 0
 let alertLoadVersion = 0
 let scheduleLoadVersion = 0
+let runLoadVersion = 0
+let reviewLoadVersion = 0
+let reviewAppendVersion = 0
 const accountSnapshotIntegrationId = ref('')
 const alertSnapshotIntegrationId = ref('')
 const accountsLoadFailed = ref(false)
@@ -631,6 +664,9 @@ const draft = reactive<DirectoryDraft>({
   syncEnabled: false,
 })
 
+const draftRecordBaseline = ref('')
+let draftInputBaseline = ''
+
 const selectedIntegration = computed(() =>
   integrations.value.find((integration) => integration.id === selectedIntegrationId.value) ?? null,
 )
@@ -698,47 +734,58 @@ const focusedVisibleAccount = computed(() => (
   visibleAccounts.value.find((account) => account.id === focusedAccountId.value) ?? null
 ))
 const departmentRows = computed(() => buildDirectoryDepartmentTreeRows(departments.value))
+const rootDepartmentTreeIds = computed(() => new Set(departmentRows.value.map((department) => department.externalDepartmentId)))
+const unexpandedDepartments = computed(() =>
+  departments.value.filter((department) => !rootDepartmentTreeIds.value.has(department.externalDepartmentId)),
+)
+const unexpandedDepartmentById = computed(() => new Map(
+  unexpandedDepartments.value.map((department) => [department.externalDepartmentId, department]),
+))
+const mirrorDepartmentRows = computed<DirectoryDepartment[]>(() => [...departmentRows.value, ...unexpandedDepartments.value])
 const departmentFilterActive = computed(() => departmentQuery.value.trim().length > 0)
 const departmentAccountCount = computed(() =>
-  departmentRows.value.reduce((sum, department) => sum + department.accountCount, 0),
+  departments.value.reduce((sum, department) => sum + department.accountCount, 0),
 )
 const departmentLinkedAccountCount = computed(() =>
-  departmentRows.value.reduce((sum, department) => sum + department.linkedAccountCount, 0),
+  departments.value.reduce((sum, department) => sum + department.linkedAccountCount, 0),
 )
 const departmentUnlinkedAccountCount = computed(() =>
-  departmentRows.value.reduce((sum, department) => sum + readDepartmentUnlinkedAccountCount(department), 0),
+  departments.value.reduce((sum, department) => sum + readDepartmentUnlinkedAccountCount(department), 0),
 )
 const departmentUnlinkedMirrorCount = computed(() =>
-  departmentRows.value.filter((department) => readDepartmentUnlinkedAccountCount(department) > 0).length,
+  departments.value.filter((department) => readDepartmentUnlinkedAccountCount(department) > 0).length,
 )
 const inactiveDepartmentCount = computed(() =>
-  departmentRows.value.filter((department) => !department.isActive).length,
+  departments.value.filter((department) => !department.isActive).length,
 )
 const departmentMirrorLatestSeenAt = computed(() =>
-  readLatestDepartmentTimestamp(departmentRows.value, 'lastSeenAt'),
+  readLatestDepartmentTimestamp(mirrorDepartmentRows.value, 'lastSeenAt'),
 )
 const departmentMirrorLatestUpdatedAt = computed(() =>
-  readLatestDepartmentTimestamp(departmentRows.value, 'updatedAt'),
+  readLatestDepartmentTimestamp(mirrorDepartmentRows.value, 'updatedAt'),
 )
 const departmentMirrorCurrentBatchCount = computed(() => {
   const latestSeenAtMs = readTimestampMs(departmentMirrorLatestSeenAt.value)
-  if (latestSeenAtMs === null) return departmentRows.value.length
-  return departmentRows.value.filter((department) => readTimestampMs(department.lastSeenAt) === latestSeenAtMs).length
+  if (latestSeenAtMs === null) return departments.value.length
+  return departments.value.filter((department) => readTimestampMs(department.lastSeenAt) === latestSeenAtMs).length
 })
 const departmentMirrorStaleSeenCount = computed(() =>
-  Math.max(0, departmentRows.value.length - departmentMirrorCurrentBatchCount.value),
+  departments.value.length - departmentMirrorCurrentBatchCount.value,
 )
 const departmentMirrorObservationHasWarnings = computed(() =>
-  departmentMirrorStaleSeenCount.value > 0 || inactiveDepartmentCount.value > 0,
+  departmentMirrorStaleSeenCount.value > 0 || inactiveDepartmentCount.value > 0 || unexpandedDepartments.value.length > 0,
 )
 const departmentMirrorObservationMessage = computed(() => {
+  const unexpandedMessage = unexpandedDepartments.value.length > 0
+    ? `有 ${unexpandedDepartments.value.length} 个部门未能展开层级，详见独立列表。`
+    : ''
   if (departmentMirrorStaleSeenCount.value > 0) {
-    return `有 ${departmentMirrorStaleSeenCount.value} 个部门未出现在最新同步批次，建议复核是否为钉钉侧停用或本地镜像滞后。`
+    return `有 ${departmentMirrorStaleSeenCount.value} 个部门未出现在最新同步批次，建议复核是否为钉钉侧停用或本地镜像滞后。${unexpandedMessage}`
   }
   if (inactiveDepartmentCount.value > 0) {
-    return `最新镜像中存在 ${inactiveDepartmentCount.value} 个停用部门，建议复核配置引用后再清理。`
+    return `最新镜像中存在 ${inactiveDepartmentCount.value} 个停用部门，建议复核配置引用后再清理。${unexpandedMessage}`
   }
-  return '本地组织镜像批次一致，未发现停用或跨批次部门。'
+  return unexpandedMessage || '本地组织镜像批次一致，未发现停用或跨批次部门。'
 })
 const departmentConfigScope = computed<Record<DirectoryDepartmentTargetField, Set<string>>>(() => ({
   admission: new Set(parseAdmissionDepartmentIdsText(draft.admissionDepartmentIdsText)),
@@ -763,20 +810,28 @@ const departmentDraftScopeRemovedCount = computed(() =>
 const hasScopedDepartmentConfig = computed(() =>
   departmentTargetFields.some((field) => departmentConfigScope.value[field].size > 0),
 )
-const departmentConfigReferenceIssues = computed(() =>
-  buildDepartmentConfigReferenceIssues(departments.value, departmentConfigScope.value),
-)
+const departmentReferencesReady = computed(() => departmentsLoaded.value && !loadingDepartments.value)
+const pickedTreeDepartment = computed(() => departmentReferencesReady.value && pickedDepartmentId.value
+  ? departmentRows.value.find((department) => department.externalDepartmentId === pickedDepartmentId.value)
+  : undefined)
+const departmentConfigReferenceIssues = computed(() => departmentReferencesReady.value
+  ? buildDepartmentConfigReferenceIssues(departments.value, departmentConfigScope.value)
+  : [])
 const configuredDepartmentIds = computed(() => buildConfiguredDepartmentIdSet(departmentConfigScope.value))
 const configuredDepartmentCount = computed(() => configuredDepartmentIds.value.size)
 const departmentReferenceIssueIds = computed(() => new Set(
   departmentConfigReferenceIssues.value.map((issue) => issue.departmentId),
 ))
-const configuredDepartmentMirrorCount = computed(() => departmentRows.value.filter((department) =>
-  configuredDepartmentIds.value.has(department.externalDepartmentId),
-).length)
-const issueDepartmentMirrorCount = computed(() => departmentRows.value.filter((department) =>
-  departmentReferenceIssueIds.value.has(department.externalDepartmentId),
-).length)
+const departmentScopeFilterCounts = computed(() => new Map(departmentScopeFilterOptions.map(({ value }) => [
+  value,
+  filterDirectoryDepartmentRowsByScope(
+    departmentRows.value,
+    value,
+    configuredDepartmentIds.value,
+    departmentReferenceIssueIds.value,
+    departmentConfigScope.value,
+  ).length,
+])))
 const scopeFilteredDepartmentRows = computed(() =>
   filterDirectoryDepartmentRowsByScope(
     departmentRows.value,
@@ -812,11 +867,12 @@ const departmentPickerLoaded = computed(() => departmentsLoaded.value || !select
 const departmentPickerError = computed(() => (
   departmentLoadError.value ? `加载部门失败：${departmentLoadError.value}` : ''
 ))
-const departmentPickerEmptyText = '请先同步一次目录以加载部门'
+const departmentPickerEmptyText = computed(() => unexpandedDepartments.value.length > 0
+  ? '没有可在树中选择的部门；请查看未能展开层级的部门列表'
+  : '请先同步一次目录以加载部门')
 const memberGroupRoleOptions = computed(() => buildMemberGroupRoleOptions(roleCatalog.value))
 const memberGroupNamespaceOptions = computed(() => buildMemberGroupNamespaceOptions(roleCatalog.value))
 const rootDepartmentPickerAvailable = computed(() => departmentsLoaded.value && departmentRows.value.length > 0)
-const rootDepartmentTreeIds = computed(() => new Set(departmentRows.value.map((department) => department.externalDepartmentId)))
 // The mirror only holds departments under the CURRENT root (the sync walks down from it), so
 // 全公司 (ID 1) is always offered as its own option, and any other id outside the tree keeps an
 // option of its own instead of being silently replaced by the first row.
@@ -832,6 +888,11 @@ const showVisibleDepartmentBulkActions = computed(() =>
   && departmentViewFilterActive.value,
 )
 const departmentTreeEmptyMessage = computed(() => {
+  if (unexpandedDepartments.value.length > 0) {
+    return departmentRows.value.length === 0
+      ? '已加载镜像，但没有可展开的部门树；请查看下方独立列表。'
+      : '部门树中没有符合当前筛选的部门；下方独立列表不受树筛选影响。'
+  }
   const query = departmentQuery.value.trim()
   const hasQuery = query.length > 0
   if (departmentScopeFilter.value === 'configured') {
@@ -959,14 +1020,33 @@ const selectedReviewBatchIds = computed(() => (
     .map((item) => item.account.id)
 ))
 
+function integrationDraftVersion(integration: DirectoryIntegration): string {
+  return JSON.stringify([
+    integration.name, integration.corpId, integration.config,
+    integration.status, integration.scheduleCron,
+    integration.defaultDeprovisionPolicy, integration.syncEnabled,
+  ])
+}
+
+const draftIsStale = computed(() => Boolean(
+  selectedIntegration.value && draftRecordBaseline.value
+  && draftRecordBaseline.value !== integrationDraftVersion(selectedIntegration.value),
+))
+const staleDraftMessage = '此表单基于已被替换的版本。请重新选择当前集成以载入已保存配置，再编辑并保存。'
+
 const canSave = computed(() =>
+  !draftIsStale.value &&
+  (!selectedIntegrationId.value || selectedIntegration.value !== null) &&
   draft.name.trim().length > 0 &&
   draft.corpId.trim().length > 0 &&
   draft.appKey.trim().length > 0 &&
   (selectedIntegration.value !== null || draft.appSecret.trim().length > 0),
 )
 
-function setStatus(message: string, tone: 'info' | 'error' = 'info') {
+let statusSource: 'runs' | undefined
+
+function setStatus(message: string, tone: 'info' | 'error' | 'warning' = 'info', source?: 'runs') {
+  statusSource = source
   status.value = message
   statusTone.value = tone
 }
@@ -1023,10 +1103,25 @@ function syncDirectoryNavigationFromLocation(): boolean {
 }
 
 function resetDraft() {
+  draftRecordBaseline.value = ''
+  draftInputBaseline = ''
+  // Opening a draft leaves the integration context, same as switching integrations.
+  // An in-flight poll must stop here; otherwise its run id keeps the sync actions locked
+  // after the admin returns to that integration, while the poll itself never resumes.
+  stopRunPolling()
+  clearMemberRefreshState()
   directoryContextVersion += 1
+  directorySelectionVersion += 1
+  previewBusy.value = false
+  previewResult.value = null
   accountLoadVersion += 1
   alertLoadVersion += 1
   scheduleLoadVersion += 1
+  runLoadVersion += 1
+  reviewLoadVersion += 1
+  reviewAppendVersion += 1
+  loadingMoreReviewItems.value = false
+  setStatus('')
   accountSnapshotIntegrationId.value = ''
   alertSnapshotIntegrationId.value = ''
   accountsLoadFailed.value = false
@@ -1036,6 +1131,7 @@ function resetDraft() {
   selectedIntegrationId.value = ''
   testResult.value = null
   runs.value = []
+  runsLoadFailed.value = false
   accounts.value = []
   cancelPendingDepartmentLoad()
   departments.value = []
@@ -1072,6 +1168,7 @@ function resetDraft() {
   for (const key of Object.keys(userSearchError)) delete userSearchError[key]
   for (const key of Object.keys(grantToggles)) delete grantToggles[key]
   for (const key of Object.keys(selectedReviewIds)) delete selectedReviewIds[key]
+  clearManualAdmissionResult()
   autoAdmissionOnboardingPackets.value = []
   batchAdmissionOnboardingPackets.value = []
   draft.name = ''
@@ -1100,30 +1197,69 @@ function resetDraft() {
   draft.syncEnabled = false
 }
 
+function integrationDraftFields(integration: DirectoryIntegration) {
+  return {
+    name: integration.name,
+    corpId: integration.corpId,
+    corpName: integration.config.corpName ?? '',
+    appName: integration.config.appName ?? '',
+    appKey: integration.config.appKey,
+    approvalCardPublicAppUrl: integration.config.approvalCardPublicAppUrl ?? '',
+    rootDepartmentId: integration.config.rootDepartmentId,
+    baseUrl: integration.config.baseUrl ?? '',
+    pageSize: integration.config.pageSize,
+    admissionMode: integration.config.admissionMode,
+    admissionDepartmentIdsText: integration.config.admissionDepartmentIds.join('\n'),
+    excludeDepartmentIdsText: integration.config.excludeDepartmentIds.join('\n'),
+    memberGroupSyncMode: integration.config.memberGroupSyncMode,
+    memberGroupDepartmentIdsText: integration.config.memberGroupDepartmentIds.join('\n'),
+    memberGroupDefaultRoleIdsText: integration.config.memberGroupDefaultRoleIds.join('\n'),
+    memberGroupDefaultNamespacesText: integration.config.memberGroupDefaultNamespaces.join('\n'),
+    status: integration.status,
+    scheduleCron: integration.scheduleCron ?? '',
+    defaultDeprovisionPolicy: integration.defaultDeprovisionPolicy,
+    syncEnabled: integration.syncEnabled,
+  }
+}
+
+function recordDraftBaseline(integration: DirectoryIntegration): void {
+  draftRecordBaseline.value = integrationDraftVersion(integration)
+  // Write-only inputs have no returned value; keep pending entries dirty without clearing them.
+  draftInputBaseline = JSON.stringify({
+    ...draft,
+    appSecret: '',
+    workNotificationAgentId: '',
+    workNotificationTestUserId: '',
+  })
+}
+
 function applyIntegrationToDraft(integration: DirectoryIntegration) {
-  draft.name = integration.name
-  draft.corpId = integration.corpId
-  draft.corpName = integration.config.corpName ?? ''
-  draft.appName = integration.config.appName ?? ''
-  draft.appKey = integration.config.appKey
-  draft.appSecret = ''
-  draft.workNotificationAgentId = ''
-  draft.workNotificationTestUserId = ''
-  draft.approvalCardPublicAppUrl = integration.config.approvalCardPublicAppUrl ?? ''
-  draft.rootDepartmentId = integration.config.rootDepartmentId
-  draft.baseUrl = integration.config.baseUrl ?? ''
-  draft.pageSize = integration.config.pageSize
-  draft.admissionMode = integration.config.admissionMode
-  draft.admissionDepartmentIdsText = integration.config.admissionDepartmentIds.join('\n')
-  draft.excludeDepartmentIdsText = integration.config.excludeDepartmentIds.join('\n')
-  draft.memberGroupSyncMode = integration.config.memberGroupSyncMode
-  draft.memberGroupDepartmentIdsText = integration.config.memberGroupDepartmentIds.join('\n')
-  draft.memberGroupDefaultRoleIdsText = integration.config.memberGroupDefaultRoleIds.join('\n')
-  draft.memberGroupDefaultNamespacesText = integration.config.memberGroupDefaultNamespaces.join('\n')
-  draft.status = integration.status
-  draft.scheduleCron = integration.scheduleCron ?? ''
-  draft.defaultDeprovisionPolicy = integration.defaultDeprovisionPolicy
-  draft.syncEnabled = integration.syncEnabled
+  Object.assign(draft, integrationDraftFields(integration), {
+    appSecret: '',
+    workNotificationAgentId: '',
+    workNotificationTestUserId: '',
+  })
+  recordDraftBaseline(integration)
+}
+
+function reconcileDraft(integration: DirectoryIntegration): void {
+  if (draftRecordBaseline.value === integrationDraftVersion(integration)) return
+  const listFields = new Set([
+    'admissionDepartmentIdsText', 'excludeDepartmentIdsText', 'memberGroupDepartmentIdsText',
+    'memberGroupDefaultRoleIdsText', 'memberGroupDefaultNamespacesText',
+  ])
+  const matchesRecord = Object.entries(integrationDraftFields(integration))
+    .every(([key, value]) => {
+      const input = draft[key as keyof DirectoryDraft]
+      if (listFields.has(key) && typeof input === 'string' && typeof value === 'string') {
+        // Compare the submitted IDs in order, including the parser's deduplication.
+        return JSON.stringify(parseAdmissionDepartmentIdsText(input))
+          === JSON.stringify(parseAdmissionDepartmentIdsText(value))
+      }
+      return input === value
+    })
+  if (matchesRecord) recordDraftBaseline(integration)
+  else if (JSON.stringify(draft) === draftInputBaseline) applyIntegrationToDraft(integration)
 }
 
 function parseAdmissionDepartmentIdsText(value: string): string[] {
@@ -1259,19 +1395,9 @@ function filterDirectoryDepartmentRowsByScope(
 }
 
 function readDepartmentScopeFilterCount(filter: DirectoryDepartmentScopeFilter): string {
-  if (filter === 'unlinked') return departmentUnlinkedMirrorCount.value > 0 ? ` (${departmentUnlinkedMirrorCount.value})` : ''
-  if (filter === 'inactive') return inactiveDepartmentCount.value > 0 ? ` (${inactiveDepartmentCount.value})` : ''
-  if (filter === 'staleBatch') return departmentMirrorStaleSeenCount.value > 0 ? ` (${departmentMirrorStaleSeenCount.value})` : ''
-  if (filter === 'configured') return configuredDepartmentMirrorCount.value > 0 ? ` (${configuredDepartmentMirrorCount.value})` : ''
-  if (filter === 'issues') return issueDepartmentMirrorCount.value > 0 ? ` (${issueDepartmentMirrorCount.value})` : ''
-  if (departmentTargetFields.includes(filter as DirectoryDepartmentTargetField)) {
-    const field = filter as DirectoryDepartmentTargetField
-    const count = departmentRows.value.filter((department) =>
-      departmentConfigScope.value[field].has(department.externalDepartmentId),
-    ).length
-    return count > 0 ? ` (${count})` : ''
-  }
-  return ''
+  if (filter === 'all') return ''
+  const count = departmentScopeFilterCounts.value.get(filter) ?? 0
+  return count > 0 ? ` (${count})` : ''
 }
 
 function readDepartmentScopeFilterLabel(filter: DirectoryDepartmentScopeFilter): string {
@@ -1397,10 +1523,11 @@ function describeDepartmentConfigReference(
   departmentId: string,
   departmentByExternalId: Map<string, DirectoryDepartment>,
 ): string {
+  if (!departmentReferencesReady.value) return departmentId
   const department = departmentByExternalId.get(departmentId)
   if (!department) return `${departmentId} · missing_from_mirror`
   const status = department.isActive ? 'active_department' : 'inactive_department'
-  const name = department.fullPath || department.name
+  const name = readDepartmentReportName(department)
   return `${departmentId} · ${status} · ${name}`
 }
 
@@ -1428,19 +1555,24 @@ function buildDepartmentConfigReferenceReport(): string {
   return lines.join('\n')
 }
 
+function readDepartmentReportName(department: DirectoryDepartment): string {
+  if (rootDepartmentTreeIds.value.has(department.externalDepartmentId)) return department.fullPath || department.name
+  return `${department.name} · hierarchy_unexpanded · recordedParentId=${department.parentExternalDepartmentId ?? 'none'}`
+}
+
 function buildDepartmentBindingGapReport(): string {
-  const gapDepartments = departmentRows.value.filter((department) => readDepartmentUnlinkedAccountCount(department) > 0)
+  const gapDepartments = mirrorDepartmentRows.value.filter((department) => readDepartmentUnlinkedAccountCount(department) > 0)
   if (gapDepartments.length === 0) return ''
   const integrationName = selectedIntegration.value?.name ?? '未选择集成'
   const lines = [
     'DingTalk organization binding gap report',
     `Integration: ${integrationName}`,
-    `Unlinked member count: ${departmentUnlinkedAccountCount.value}`,
+    `Unlinked department memberships: ${departmentUnlinkedAccountCount.value}`,
     `Departments with gaps: ${gapDepartments.length}`,
     '',
     ...gapDepartments.map((department, index) => {
       const status = department.isActive ? 'active_department' : 'inactive_department'
-      const name = department.fullPath || department.name
+      const name = readDepartmentReportName(department)
       const gapCount = readDepartmentUnlinkedAccountCount(department)
       return `${index + 1}. [${status}] ${department.externalDepartmentId} · ${name} · members=${department.accountCount} · linked=${department.linkedAccountCount} · unlinked=${gapCount}`
     }),
@@ -1449,7 +1581,7 @@ function buildDepartmentBindingGapReport(): string {
 }
 
 function buildInactiveDepartmentReport(): string {
-  const inactiveDepartments = departmentRows.value.filter((department) => !department.isActive)
+  const inactiveDepartments = mirrorDepartmentRows.value.filter((department) => !department.isActive)
   if (inactiveDepartments.length === 0) return ''
   const integrationName = selectedIntegration.value?.name ?? '未选择集成'
   const lines = [
@@ -1458,7 +1590,7 @@ function buildInactiveDepartmentReport(): string {
     `Inactive department count: ${inactiveDepartments.length}`,
     '',
     ...inactiveDepartments.map((department, index) => {
-      const name = department.fullPath || department.name
+      const name = readDepartmentReportName(department)
       const gapCount = readDepartmentUnlinkedAccountCount(department)
       return `${index + 1}. [inactive_department] ${department.externalDepartmentId} · ${name} · members=${department.accountCount} · linked=${department.linkedAccountCount} · unlinked=${gapCount}`
     }),
@@ -1467,26 +1599,32 @@ function buildInactiveDepartmentReport(): string {
 }
 
 function buildDepartmentMirrorObservationReport(): string {
-  if (departmentRows.value.length === 0) return ''
+  if (departments.value.length === 0) return ''
   const integrationName = selectedIntegration.value?.name ?? '未选择集成'
-  const staleDepartments = departmentRows.value.filter((department) => !isDepartmentInLatestMirrorBatch(department))
+  const staleDepartments = mirrorDepartmentRows.value.filter((department) => !isDepartmentInLatestMirrorBatch(department))
   const lines = [
     'DingTalk organization mirror observation report',
     `Integration: ${integrationName}`,
     `Latest mirror batch: ${departmentMirrorLatestSeenAt.value ?? 'not_recorded'}`,
     `Latest mirror update: ${departmentMirrorLatestUpdatedAt.value ?? 'not_recorded'}`,
     `Integration last successful sync: ${selectedIntegration.value?.lastSuccessAt ?? 'not_recorded'}`,
-    `Mirror department count: ${departmentRows.value.length}`,
+    `Mirror department count: ${departments.value.length}`,
     `Current batch departments: ${departmentMirrorCurrentBatchCount.value}`,
     `Not seen in latest batch: ${departmentMirrorStaleSeenCount.value}`,
     `Inactive departments: ${inactiveDepartmentCount.value}`,
-    `Unlinked member count: ${departmentUnlinkedAccountCount.value}`,
+    `Unlinked department memberships: ${departmentUnlinkedAccountCount.value}`,
   ]
   if (staleDepartments.length > 0) {
     lines.push('', '[not_seen_in_latest_batch]')
     for (const department of staleDepartments) {
-      const name = department.fullPath || department.name
+      const name = readDepartmentReportName(department)
       lines.push(`- ${department.externalDepartmentId} · ${name} · active=${department.isActive ? 'yes' : 'no'} · lastSeenAt=${department.lastSeenAt}`)
+    }
+  }
+  if (unexpandedDepartments.value.length > 0) {
+    lines.push('', `Unexpanded departments: ${unexpandedDepartments.value.length}`, '[hierarchy_unexpanded]')
+    for (const department of unexpandedDepartments.value) {
+      lines.push(`- ${department.externalDepartmentId} · ${readDepartmentReportName(department)} · active=${department.isActive ? 'yes' : 'no'}`)
     }
   }
   return lines.join('\n')
@@ -1572,7 +1710,7 @@ async function copyInactiveDepartmentReport(): Promise<void> {
 async function copyDepartmentMirrorObservationReport(): Promise<void> {
   await writeClipboardText(
     buildDepartmentMirrorObservationReport(),
-    `已复制 ${departmentRows.value.length} 个部门的同步观测报告`,
+    `已复制 ${departments.value.length} 个部门的同步观测报告`,
     {
       emptyMessage: '当前没有可复制的同步观测数据',
       unsupportedMessage: '当前浏览器不支持自动复制，请手动复制同步观测内容',
@@ -1722,9 +1860,8 @@ function writePickedDepartment(ids: string[]): void {
 }
 
 function addPickedDepartmentToTarget(field: DirectoryDepartmentTargetField): void {
-  const departmentId = pickedDepartmentId.value
-  const department = departments.value.find((item) => item.externalDepartmentId === departmentId)
-  addDepartmentIdToTarget(departmentId, department?.name ?? '', field)
+  const department = pickedTreeDepartment.value
+  if (department) addDepartmentToTarget(department, field)
 }
 
 function readDepartmentTargetIds(field: DirectoryDepartmentTargetField): string[] {
@@ -1750,6 +1887,8 @@ function readDepartmentPreviewLine(department: DirectoryDepartment): string {
 }
 
 function readUnknownDepartmentLabel(departmentId: string): string {
+  const department = unexpandedDepartmentById.value.get(departmentId)
+  if (department) return `${department.name}（ID ${departmentId}，未能展开层级）`
   return `未知部门（ID ${departmentId}）`
 }
 
@@ -1775,10 +1914,7 @@ function readRootDepartmentFallbackLabel(rootDepartmentId: string): string {
 async function loadDepartmentsForPicker(): Promise<void> {
   const integration = selectedIntegration.value
   if (!integration || loadingDepartments.value) return
-  // A failed load leaves departmentsLoaded=true (the mirror section shows the error); reopening a
-  // picker retries it, the same way the role catalog does.
-  if (departmentsLoaded.value && !departmentLoadError.value) return
-  await loadDepartments(integration.id, { force: true })
+  await loadDepartments(integration.id)
 }
 
 async function ensureRoleCatalogLoaded(): Promise<void> {
@@ -1947,17 +2083,27 @@ function describeDepartmentParent(department: DirectoryDepartment): string {
 
 async function selectIntegration(
   integrationId: string,
-  options: { keepDepartments?: boolean } = {},
+  options: { keepDepartments?: boolean; keepStatus?: boolean; keepDraft?: boolean } = {},
 ): Promise<void> {
   const integration = integrations.value.find((item) => item.id === integrationId)
   if (selectedIntegrationId.value !== integrationId) {
+    clearMemberRefreshState()
     directoryContextVersion += 1
+    directorySelectionVersion += 1
+    previewBusy.value = false
+    previewResult.value = null
     accountLoadVersion += 1
     alertLoadVersion += 1
     scheduleLoadVersion += 1
+    runLoadVersion += 1
+    reviewLoadVersion += 1
+    reviewAppendVersion += 1
     accounts.value = []
     alerts.value = []
     scheduleSnapshot.value = null
+    runs.value = []
+    runsLoadFailed.value = false
+    reviewItems.value = []
     accountSnapshotIntegrationId.value = ''
     alertSnapshotIntegrationId.value = ''
     accountsLoadFailed.value = false
@@ -1967,6 +2113,16 @@ async function selectIntegration(
     loadingAccounts.value = Boolean(integration)
     loadingAlerts.value = Boolean(integration)
     loadingSchedule.value = Boolean(integration)
+    loadingRuns.value = Boolean(integration)
+    loadingReviewItems.value = Boolean(integration)
+    loadingMoreReviewItems.value = false
+    clearManualAdmissionResult()
+    clearAutoAdmissionOnboardingPackets()
+    clearBatchAdmissionOnboardingPackets()
+    // A list click or a navigation-driven switch drops the previous integration's prompt.
+    // An automatic first selection, and the selection that follows a save, keep a status
+    // written immediately before this call.
+    if (!options.keepStatus) setStatus('')
   }
   // A same-integration refresh after a save keeps the loaded tree on screen (pickers stay open,
   // the root-department select does not flip back to a text box) and reloads it in place.
@@ -1974,11 +2130,8 @@ async function selectIntegration(
     && selectedIntegrationId.value === integrationId
     && departmentsLoaded.value
     && !departmentLoadError.value
-  // Poll + preview are integration-scoped: kill them only when actually SWITCHING integration
-  // (selectIntegration also runs as a same-integration refresh after saves — an active
-  // background-sync poll must survive those).
+  // A same-integration refresh after saving must keep its background sync poll.
   if (pollingRunId.value && pollingIntegrationId !== integrationId) stopRunPolling()
-  if (previewResult.value && previewResult.value.integrationId !== integrationId) previewResult.value = null
   selectedIntegrationId.value = integrationId
   approvalCardLinkSecretEnvOverrideActive.value = false
   testResult.value = null
@@ -1993,8 +2146,6 @@ async function selectIntegration(
   }
   manualDepartmentId.value = ''
   manualDepartmentName.value = ''
-  clearAutoAdmissionOnboardingPackets()
-  clearBatchAdmissionOnboardingPackets()
   clearFocusedAccount()
   accountPage.value = 1
   accountTotal.value = 0
@@ -2008,7 +2159,8 @@ async function selectIntegration(
   reviewTotal.value = 0
   for (const key of Object.keys(selectedReviewIds)) delete selectedReviewIds[key]
   if (!integration) return
-  applyIntegrationToDraft(integration)
+  if (options.keepDraft) reconcileDraft(integration)
+  else applyIntegrationToDraft(integration)
   await applyInitialDirectoryNavigationBeforeLoads(integrationId)
   await Promise.all([
     loadRuns(integrationId),
@@ -2021,6 +2173,8 @@ async function selectIntegration(
 }
 
 function readApiError(payload: unknown, fallback: string): string {
+  const shared = adminAccessRefusalMessage(payload)
+  if (shared) return shared
   const error = payload && typeof payload === 'object' ? (payload as { error?: { message?: unknown } }).error : undefined
   return typeof error?.message === 'string' && error.message.trim().length > 0 ? error.message : fallback
 }
@@ -2028,26 +2182,6 @@ function readApiError(payload: unknown, fallback: string): string {
 function readApiErrorCode(payload: unknown): string {
   const error = payload && typeof payload === 'object' ? (payload as { error?: { code?: unknown } }).error : undefined
   return typeof error?.code === 'string' ? error.code : ''
-}
-
-// #6259: the admit-user route answers a login-name rule failure with 400 INVALID_USERNAME and
-// `details.rule === 'login_name_ascii'` (English message unchanged). Localise by that code, never by
-// the English prose. Copy matches the create-user form (UserManagementView, #6257); when #6257's
-// shared copy module lands this can call it instead. Unknown codes return null (server message kept).
-const DIRECTORY_ADMISSION_LOGIN_NAME_RULE_COPY = '登录名只能用小写字母、数字和 . _ -，3–64 位且至少一个字母；中文姓名请填「姓名」栏'
-const DIRECTORY_ADMISSION_LOGIN_NAME_HINT = '登录名：只能用小写字母、数字和 . _ -，3–64 位且至少一个字母；中文姓名请填「姓名」栏。'
-
-function describeDirectoryAdmissionError(payload: unknown): string | null {
-  const error = payload && typeof payload === 'object'
-    ? (payload as { error?: { code?: unknown; details?: unknown } }).error
-    : undefined
-  const details = error?.details && typeof error.details === 'object' && !Array.isArray(error.details)
-    ? error.details as Record<string, unknown>
-    : null
-  if (error?.code === 'INVALID_USERNAME' && details?.rule === 'login_name_ascii') {
-    return DIRECTORY_ADMISSION_LOGIN_NAME_RULE_COPY
-  }
-  return null
 }
 
 async function readJson(response: Response): Promise<any> {
@@ -2058,20 +2192,43 @@ async function readJson(response: Response): Promise<any> {
   }
 }
 
-async function loadIntegrations() {
-  if (integrationsLoadError.value) setStatus('')
+async function loadIntegrations(save?: { version: number; integrationId: string; savedId?: string }): Promise<void> {
+  if (!directoryViewActive) return
+  const contextVersion = save?.version ?? directorySelectionVersion
+  const contextId = save?.integrationId ?? selectedIntegrationId.value
+  const listVersion = ++integrationListVersion
+  if (integrationsLoadError.value && isCurrentDirectoryContext(contextVersion, contextId)) setStatus('')
   loading.value = true
   integrationsLoadError.value = false
   integrationsLoaded.value = false
   try {
     const response = await apiFetch('/api/admin/directory/integrations')
     const payload = await readJson(response)
+    if (listVersion !== integrationListVersion || !directoryViewActive) return
     if (!response.ok) throw new Error(readApiError(payload, '加载目录集成失败'))
 
     if (!Array.isArray(payload?.data?.items)) throw new Error('目录集成响应格式错误')
     const hadSelectedIntegration = Boolean(selectedIntegration.value)
     integrations.value = payload.data.items
     integrationsLoaded.value = true
+    loading.value = false
+    if (!isCurrentDirectoryContext(contextVersion, contextId)) {
+      if (selectedIntegration.value) reconcileDraft(selectedIntegration.value)
+      return
+    }
+    if (save?.savedId) {
+      if (integrations.value.some((item) => item.id === save.savedId)) {
+        await selectIntegration(save.savedId, {
+          keepDepartments: true,
+          keepStatus: true,
+          keepDraft: contextId === save.savedId,
+        })
+      } else {
+        integrationsLoaded.value = false
+        throw new Error(readDirectoryIntegrationMissingMessage(save.savedId))
+      }
+      return
+    }
     const navigation = directoryNavigation.value
     const navigationKey = buildDirectoryNavigationKey(navigation)
     const hasPendingCrossIntegrationNavigation = (
@@ -2080,6 +2237,8 @@ async function loadIntegrations() {
       && navigation.integrationId !== selectedIntegrationId.value
       && navigationKey !== appliedDirectoryNavigationKey.value
     )
+    const keepingExplicitDraft = !contextId && contextVersion > 0 && !hasPendingCrossIntegrationNavigation
+    if (keepingExplicitDraft) return
     if (!selectedIntegrationId.value && integrations.value.length > 0) {
       const requestedIntegrationId = navigation.integrationId
       const requestedIntegration = requestedIntegrationId
@@ -2098,7 +2257,7 @@ async function loadIntegrations() {
         })
       }
       const targetIntegration = requestedIntegration || integrations.value[0]
-      if (targetIntegration) await selectIntegration(targetIntegration.id)
+      if (targetIntegration) await selectIntegration(targetIntegration.id, { keepStatus: true })
     } else if (hasPendingCrossIntegrationNavigation) {
       const targetIntegration = integrations.value.find((item) => item.id === navigation.integrationId)
       if (targetIntegration) {
@@ -2123,15 +2282,21 @@ async function loadIntegrations() {
     } else if (selectedIntegrationId.value) {
       const current = integrations.value.find((item) => item.id === selectedIntegrationId.value)
       if (current) {
-        if (hadSelectedIntegration) applyIntegrationToDraft(current)
+        if (hadSelectedIntegration) reconcileDraft(current)
         else await selectIntegration(current.id)
       }
     }
   } catch (error) {
+    if (listVersion !== integrationListVersion || !directoryViewActive) return
     integrationsLoadError.value = !integrationsLoaded.value
-    setStatus(error instanceof Error ? error.message : '加载目录集成失败', 'error')
+    if (isCurrentDirectoryContext(contextVersion, contextId)) {
+      setStatus(error instanceof Error ? error.message : '加载目录集成失败', 'error')
+      if (integrationsLoadError.value && save?.savedId && !contextId) {
+        await selectIntegration(save.savedId, { keepStatus: true })
+      }
+    }
   } finally {
-    loading.value = false
+    if (listVersion === integrationListVersion) loading.value = false
   }
 }
 
@@ -2323,13 +2488,32 @@ function readBackfillAndBindLabel(item: DirectoryReviewItem): string {
   return '回填手机号后绑定'
 }
 
-async function refreshSingleReviewItem(accountId: string): Promise<void> {
+function memberRefreshKey(section: MemberRefreshSection, accountId: string): string {
+  return `${section}:${accountId}`
+}
+
+function readMemberRefreshError(section: MemberRefreshSection, accountId: string): string {
+  return memberRefreshRows.value[memberRefreshKey(section, accountId)] === 'error'
+    ? MEMBER_REFRESH_RETRY_MESSAGE
+    : ''
+}
+
+function readMemberRefreshPending(section: MemberRefreshSection, accountId: string): boolean {
+  return memberRefreshRows.value[memberRefreshKey(section, accountId)] === 'pending'
+}
+
+function clearMemberRefreshState(): void {
+  memberRefreshRows.value = {}
+}
+
+async function refreshSingleReviewItem(accountId: string, isCurrent?: () => boolean): Promise<void> {
   const response = await apiFetch(`/api/admin/directory/accounts/${encodeURIComponent(accountId)}/review-item`)
   const body = await readJson(response)
+  if (isCurrent && !isCurrent()) return
   if (!response.ok) throw new Error(readApiError(body, '刷新待绑定项失败'))
   const item = body?.data?.item
-  if (!item || typeof item !== 'object') return
-  const normalizedItem = normalizeReviewItems([item])[0]
+  const normalizedItem = item && typeof item === 'object' ? normalizeReviewItems([item])[0] : undefined
+  if (isCurrent && normalizedItem?.account.id !== accountId) throw new Error(MEMBER_REFRESH_RETRY_MESSAGE)
   if (!normalizedItem) return
   const currentIndex = reviewItems.value.findIndex((entry) => entry.account.id === accountId)
   if (currentIndex >= 0) {
@@ -2348,15 +2532,33 @@ function clearMobileConflictHint(accountId: string): void {
   delete mobileConflictHints[accountId]
 }
 
-async function refreshSingleAccount(accountId: string): Promise<void> {
+async function refreshSingleAccount(accountId: string, isCurrent?: () => boolean): Promise<void> {
   const response = await apiFetch(`/api/admin/directory/accounts/${encodeURIComponent(accountId)}`)
   const body = await readJson(response)
+  if (isCurrent && !isCurrent()) return
   if (!response.ok) throw new Error(readApiError(body, '刷新目录成员失败'))
   const account = body?.data?.account as DirectoryAccount | undefined
+  if (isCurrent && account?.id !== accountId) throw new Error(MEMBER_REFRESH_RETRY_MESSAGE)
   if (!account) return
   const currentIndex = accounts.value.findIndex((entry) => entry.id === accountId)
   if (currentIndex >= 0) {
     accounts.value = accounts.value.map((entry, index) => index === currentIndex ? account : entry)
+  }
+}
+
+async function refreshMember(section: MemberRefreshSection, accountId: string): Promise<void> {
+  const key = memberRefreshKey(section, accountId)
+  // Navigation replaces the map. A late request can never unlock a new request for the same row.
+  const rows = memberRefreshRows.value
+  if (rows[key] === 'pending') return
+  rows[key] = 'pending'
+  const isCurrent = () => directoryViewActive && rows === memberRefreshRows.value
+  try {
+    if (section === 'review') await refreshSingleReviewItem(accountId, isCurrent)
+    else await refreshSingleAccount(accountId, isCurrent)
+    if (isCurrent()) delete rows[key]
+  } catch {
+    if (isCurrent()) rows[key] = 'error'
   }
 }
 
@@ -2520,6 +2722,16 @@ function readDirectoryOnboardingPackets(rawPackets: unknown[]): AutoAdmissionOnb
   })
 }
 
+function stampDirectoryOnboardingPackets(
+  packets: AutoAdmissionOnboardingPacket[],
+  integrationName: string,
+): AutoAdmissionOnboardingPacket[] {
+  return packets.map((packet) => ({
+    ...packet,
+    integrationName,
+  }))
+}
+
 function buildPayload() {
   const corpName = draft.corpName.trim()
   const currentCorpName = selectedIntegration.value?.config.corpName ?? ''
@@ -2551,26 +2763,71 @@ function buildPayload() {
 }
 
 async function saveIntegration() {
+  const savedIntegrationId = selectedIntegrationId.value
+  if (savedIntegrationId && !selectedIntegration.value) return
+  if (draftIsStale.value) {
+    setStatus(staleDraftMessage, 'error')
+    return
+  }
+  const creating = savedIntegrationId.length === 0
+  const contextVersion = directorySelectionVersion
   busy.value = true
   try {
+    const submittedDraft = JSON.stringify(draft)
     const payload = buildPayload()
-    const path = selectedIntegration.value
-      ? `/api/admin/directory/integrations/${selectedIntegration.value.id}`
-      : '/api/admin/directory/integrations'
-    const method = selectedIntegration.value ? 'PUT' : 'POST'
+    const path = creating
+      ? '/api/admin/directory/integrations'
+      : `/api/admin/directory/integrations/${savedIntegrationId}`
+    const method = creating ? 'POST' : 'PUT'
     const response = await apiFetch(path, {
       method,
       body: JSON.stringify(payload),
     })
+    if (directoryViewActive && response.ok && !creating && selectedIntegrationId.value === savedIntegrationId) {
+      previewScopeVersion += 1
+      previewResult.value = null
+    }
     const body = await readJson(response)
+    if (!directoryViewActive) return
     if (!response.ok) throw new Error(readApiError(body, '保存目录集成失败'))
 
     const integration = body?.data?.integration as DirectoryIntegration | undefined
-    setStatus(selectedIntegration.value ? '目录集成已更新' : '目录集成已创建')
-    testResult.value = null
-    await loadIntegrations()
-    if (integration?.id) await selectIntegration(integration.id, { keepDepartments: true })
+    if (!creating && integration?.id === savedIntegrationId) {
+      // Record the confirmed write even if the following list refresh fails.
+      integrations.value = integrations.value.map((item) => item.id === savedIntegrationId ? integration : item)
+      if (selectedIntegrationId.value === savedIntegrationId) {
+        const sameContext = isCurrentDirectoryContext(contextVersion, savedIntegrationId)
+        if (sameContext && JSON.stringify(draft) === submittedDraft) {
+          Object.assign(draft, integrationDraftFields(integration))
+          recordDraftBaseline(integration)
+        } else if (sameContext) {
+          // A post-request edit can equal the old input baseline; compare against the confirmed fields.
+          draftInputBaseline = JSON.stringify({
+            ...draft,
+            ...integrationDraftFields(integration),
+            appSecret: '',
+            workNotificationAgentId: '',
+            workNotificationTestUserId: '',
+          })
+          reconcileDraft(integration)
+        } else {
+          reconcileDraft(integration)
+        }
+        if (sameContext && draft.appSecret.trim() === payload.appSecret) draft.appSecret = ''
+        if (!draftIsStale.value) setStatus('目录集成已更新')
+      }
+    }
+    if (isCurrentDirectoryContext(contextVersion, savedIntegrationId)) {
+      setStatus(creating ? '目录集成已创建' : '目录集成已更新')
+      testResult.value = null
+    }
+    await loadIntegrations({
+      version: contextVersion,
+      integrationId: savedIntegrationId,
+      savedId: integration?.id,
+    })
   } catch (error) {
+    if (!isCurrentDirectoryContext(contextVersion, savedIntegrationId)) return
     setStatus(error instanceof Error ? error.message : '保存目录集成失败', 'error')
   } finally {
     busy.value = false
@@ -2578,6 +2835,8 @@ async function saveIntegration() {
 }
 
 async function testIntegration() {
+  const integrationId = selectedIntegrationId.value
+  const contextVersion = directorySelectionVersion
   busy.value = true
   try {
     const response = await apiFetch('/api/admin/directory/integrations/test', {
@@ -2585,6 +2844,7 @@ async function testIntegration() {
       body: JSON.stringify(buildPayload()),
     })
     const body = await readJson(response)
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     if (!response.ok) throw new Error(readApiError(body, '目录连通性测试失败'))
     testResult.value = body?.data ?? null
     // The test reads samples only: name what was read, never a blanket pass.
@@ -2592,6 +2852,7 @@ async function testIntegration() {
       ? '目录连通性测试：抽样接口读取成功（未验证全员范围与扫码登录）'
       : '目录连通性测试完成，请查看诊断结论')
   } catch (error) {
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     // A failed test must not leave an earlier result on screen as if it were current.
     testResult.value = null
     setStatus(error instanceof Error ? error.message : '目录连通性测试失败', 'error')
@@ -2736,14 +2997,19 @@ async function saveApprovalCardPublicAppUrl() {
 }
 
 async function syncIntegration() {
-  if (!selectedIntegration.value) return
+  const integration = selectedIntegration.value
+  if (!integration) return
+  const integrationId = integration.id
+  const integrationName = integration.name
+  const contextVersion = directorySelectionVersion
   busy.value = true
   try {
     clearAutoAdmissionOnboardingPackets()
-    const response = await apiFetch(`/api/admin/directory/integrations/${selectedIntegration.value.id}/sync`, {
+    const response = await apiFetch(`/api/admin/directory/integrations/${integrationId}/sync`, {
       method: 'POST',
     })
     const body = await readJson(response)
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     if (!response.ok) {
       // DT-HARDEN-05 / #4049: another sync already holds the lease — benign, show the
       // active run instead of a generic failure.
@@ -2753,7 +3019,12 @@ async function syncIntegration() {
       }
       throw new Error(readApiError(body, '目录同步失败'))
     }
-    autoAdmissionOnboardingPackets.value = readAutoAdmissionOnboardingPackets(body?.data as Record<string, unknown> | undefined)
+    autoAdmissionOnboardingPackets.value = stampDirectoryOnboardingPackets(
+      readAutoAdmissionOnboardingPackets(body?.data as Record<string, unknown> | undefined),
+      integrationName,
+    )
+    const runStats = body?.data?.run?.stats ?? {}
+    const conflictSummary = describeOwnershipConflicts(runStats)
     const autoAdmittedCount = Number(body?.data?.run?.stats?.autoAdmittedCount ?? 0)
     const autoAdmittedNoEmailCount = Number(body?.data?.run?.stats?.autoAdmittedNoEmailCount ?? 0)
     const autoAdmissionSkippedMissingEmailCount = Number(body?.data?.run?.stats?.autoAdmissionSkippedMissingEmailCount ?? 0)
@@ -2764,14 +3035,15 @@ async function syncIntegration() {
     const memberGroupDefaultRoleAssignmentsCount = Number(body?.data?.run?.stats?.memberGroupDefaultRoleAssignmentsCount ?? 0)
     const memberGroupDefaultNamespaceAdmissionsCount = Number(body?.data?.run?.stats?.memberGroupDefaultNamespaceAdmissionsCount ?? 0)
     if (
-      autoAdmittedCount > 0
+      conflictSummary
+      || autoAdmittedCount > 0
       || autoAdmittedNoEmailCount > 0
       || autoAdmissionSkippedMissingEmailCount > 0
       || autoAdmissionExcludedCount > 0
       || memberGroupsSyncedCount > 0
       || memberGroupGovernedUserCount > 0
     ) {
-      const parts = ['目录同步已完成']
+      const parts = [conflictSummary || '目录同步已完成']
       if (autoAdmittedCount > 0) parts.push(`自动准入 ${autoAdmittedCount} 位成员`)
       if (autoAdmittedNoEmailCount > 0) parts.push(`其中 ${autoAdmittedNoEmailCount} 位成员无邮箱，已生成平台登录账号和临时密码`)
       if (autoAdmissionSkippedMissingEmailCount > 0) parts.push(`${autoAdmissionSkippedMissingEmailCount} 位成员因缺少邮箱未自动创建`)
@@ -2793,12 +3065,13 @@ async function syncIntegration() {
             : `为 ${memberGroupGovernedUserCount} 位成员补齐默认治理`,
         )
       }
-      setStatus(parts.join('，'))
+      setStatus(parts.join('，'), conflictSummary ? 'warning' : 'info')
     } else {
       setStatus('目录同步已完成')
     }
-    await refreshAfterDirectorySync(selectedIntegration.value.id)
+    await refreshAfterDirectorySync(integrationId)
   } catch (error) {
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     setStatus(error instanceof Error ? error.message : '目录同步失败', 'error')
   } finally {
     busy.value = false
@@ -2839,13 +3112,20 @@ function buildSyncInProgressMessage(payload: unknown): string {
 // hence its own busy flag and the same 409 lease refusal handling as the sync triggers.
 async function previewSync() {
   const integration = selectedIntegration.value
-  if (!integration) return
+  if (!integration || previewBusy.value || previewBlockedBySync.value) return
+  const contextVersion = directorySelectionVersion
+  const scopeVersion = previewScopeVersion
+  const isCurrentPreview = () => scopeVersion === previewScopeVersion
+    && isCurrentDirectoryContext(contextVersion, integration.id)
   previewBusy.value = true
+  previewResult.value = null
+  setStatus('')
   try {
     const response = await apiFetch(`/api/admin/directory/integrations/${integration.id}/sync/preview`, {
       method: 'POST',
     })
     const body = await readJson(response)
+    if (!isCurrentPreview()) return
     if (!response.ok) {
       if (readApiErrorCode(body) === 'DIRECTORY_SYNC_IN_PROGRESS') {
         setStatus(buildSyncInProgressMessage(body), 'error')
@@ -2858,16 +3138,11 @@ async function previewSync() {
     previewResult.value = preview
     setStatus('同步预览已生成（未写入任何数据）')
   } catch (error) {
+    if (!isCurrentPreview()) return
     setStatus(error instanceof Error ? error.message : '同步预览失败', 'error')
   } finally {
-    previewBusy.value = false
+    if (isCurrentDirectoryContext(contextVersion, integration.id)) previewBusy.value = false
   }
-}
-
-function formatPreviewSample(entries: Array<{ externalUserId: string; name: string }>, total: number): string {
-  if (entries.length === 0) return '无'
-  const summary = entries.map((entry) => `${entry.name} (${entry.externalUserId})`).join('，')
-  return total > entries.length ? `${summary} 等 ${total} 人` : summary
 }
 
 function formatPreviewDeactivationSample(
@@ -2926,7 +3201,7 @@ async function pollAsyncRun(integrationId: string, runId: string, token: number)
   } catch {
     responseOk = false
   }
-  if (token !== runPollToken) return
+  if (token !== runPollToken || selectedIntegrationId.value !== integrationId) return
   if (!responseOk) {
     stopRunPolling()
     setStatus(readApiError(body, '后台同步状态查询失败，已停止轮询，请手动刷新运行记录'), 'error')
@@ -2957,7 +3232,7 @@ async function pollAsyncRun(integrationId: string, runId: string, token: number)
         'error',
       )
     } else if (run.status === 'completed') {
-      setStatus(buildAsyncRunSummary(run))
+      setStatus(buildAsyncRunSummary(run), readNumericStat(run.stats, 'ownershipConflictCount') > 0 ? 'warning' : 'info')
     } else {
       setStatus(
         `后台同步以未识别的终态结束（运行 ${runId}，状态 ${run.status}），无法确认是否成功，请前往下方运行记录核对后再决定是否重试。`,
@@ -2980,17 +3255,18 @@ async function pollAsyncRun(integrationId: string, runId: string, token: number)
   }, DIRECTORY_RUN_POLL_INTERVAL_MS)
 }
 
+function describeOwnershipConflicts(stats: Record<string, unknown>): string {
+  const count = readNumericStat(stats, 'ownershipConflictCount')
+  return count > 0 ? `本次已同步 ${readNumericStat(stats, 'accountsSynced')} 人，归属待核验 ${count} 人。请在运行记录中核验成员归属` : ''
+}
+
 function buildAsyncRunSummary(run: DirectoryRun): string {
   const stats = run.stats ?? {}
-  const parts = [`后台同步已完成（运行 ${run.id}）`]
+  const parts = [describeOwnershipConflicts(stats) || `后台同步已完成（运行 ${run.id}）`]
   parts.push(
-    `账号 ${readNumericStat(stats, 'accountsSynced')} / 部门 ${readNumericStat(stats, 'departmentsSynced')} / 待确认 ${readNumericStat(stats, 'pendingCount')} / 已链接 ${readNumericStat(stats, 'linkedCount')}`,
+    `目录账号 ${readNumericStat(stats, 'accountsSynced')} / 目录部门 ${readNumericStat(stats, 'departmentsSynced')} / 待确认 ${readNumericStat(stats, 'pendingCount')} / 已链接 ${readNumericStat(stats, 'linkedCount')}`,
+    ...formatDirectoryRunChanges(stats),
   )
-  if (hasRunStat(stats, 'accountsCreatedCount') || hasRunStat(stats, 'accountsUpdatedCount')) {
-    parts.push(
-      `本次新增账号 ${readNumericStat(stats, 'accountsCreatedCount')}，更新 ${readNumericStat(stats, 'accountsUpdatedCount')}，停用 ${readNumericStat(stats, 'accountsDeactivatedCount')}`,
-    )
-  }
   const autoAdmittedCount = readNumericStat(stats, 'autoAdmittedCount')
   if (autoAdmittedCount > 0) {
     parts.push(`自动准入 ${autoAdmittedCount} 位成员（后台同步不返回一次性临时凭据）`)
@@ -3002,19 +3278,24 @@ async function startAsyncSync() {
   const integration = selectedIntegration.value
   if (!integration) return
   if (pollingRunId.value) return
+  const integrationId = integration.id
+  const contextVersion = directorySelectionVersion
   if (
     integration.config.admissionMode === 'auto_for_scoped_departments'
     && !(await confirmAsyncSyncDiscardsOnboardingPackets())
   ) {
     return
   }
-  asyncSyncBusy.value = true
+  if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
+  const launch = Symbol()
+  pendingAsyncLaunches.value.set(launch, integrationId)
   try {
-    const response = await apiFetch(`/api/admin/directory/integrations/${integration.id}/sync`, {
+    const response = await apiFetch(`/api/admin/directory/integrations/${integrationId}/sync`, {
       method: 'POST',
       body: JSON.stringify({ async: true }),
     })
     const body = await readJson(response)
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     if (!response.ok) {
       if (readApiErrorCode(body) === 'DIRECTORY_SYNC_IN_PROGRESS') {
         setStatus(buildSyncInProgressMessage(body), 'error')
@@ -3026,15 +3307,16 @@ async function startAsyncSync() {
     if (!runId) throw new Error('后台同步已受理，但未返回运行 ID')
     stopRunPolling()
     pollingRunId.value = runId
-    pollingIntegrationId = integration.id
+    pollingIntegrationId = integrationId
     runPollStartedAtMs = Date.now()
     const token = runPollToken
     setStatus(`后台同步已启动（运行 ${runId}），正在轮询运行状态...`)
-    void pollAsyncRun(integration.id, runId, token)
+    void pollAsyncRun(integrationId, runId, token)
   } catch (error) {
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     setStatus(error instanceof Error ? error.message : '启动后台同步失败', 'error')
   } finally {
-    asyncSyncBusy.value = false
+    pendingAsyncLaunches.value.delete(launch)
   }
 }
 
@@ -3147,12 +3429,21 @@ async function loadDepartments(integrationId: string, options: { force?: boolean
     const body = await readJson(response)
     if (isStale()) return
     if (!response.ok) throw new Error(readApiError(body, '加载组织架构失败'))
-    departments.value = Array.isArray(body?.data?.items) ? body.data.items : []
+    const items = body?.data?.items
+    if (body?.ok !== true || !Array.isArray(items) || body.data.total !== items.length
+      || !items.every((item) => typeof item?.externalDepartmentId === 'string'
+        && item.externalDepartmentId.length > 0 && item.externalDepartmentId === item.externalDepartmentId.trim()
+        && typeof item.isActive === 'boolean')
+      || new Set(items.map((item) => item.externalDepartmentId)).size !== items.length) {
+      throw new Error('组织架构读取结果无效，请重新加载')
+    }
+    departments.value = items
+    if (pickedDepartmentId.value && !rootDepartmentTreeIds.value.has(pickedDepartmentId.value)) pickedDepartmentId.value = ''
     departmentsLoaded.value = true
   } catch (error) {
     if (isStale()) return
     departments.value = []
-    departmentsLoaded.value = true
+    departmentsLoaded.value = false
     departmentLoadError.value = error instanceof Error ? error.message : '加载组织架构失败'
     setStatus(departmentLoadError.value, 'error')
   } finally {
@@ -3161,17 +3452,24 @@ async function loadDepartments(integrationId: string, options: { force?: boolean
 }
 
 async function loadRuns(integrationId: string) {
+  if (selectedIntegrationId.value !== integrationId) return
+  const version = ++runLoadVersion
+  if (statusSource === 'runs') setStatus('')
   loadingRuns.value = true
+  runsLoadFailed.value = false
   try {
     const response = await apiFetch(`/api/admin/directory/integrations/${integrationId}/runs?page=1&pageSize=10`)
     const body = await readJson(response)
+    if (version !== runLoadVersion || selectedIntegrationId.value !== integrationId) return
     if (!response.ok) throw new Error(readApiError(body, '加载同步记录失败'))
     runs.value = Array.isArray(body?.data?.items) ? body.data.items : []
   } catch (error) {
+    if (version !== runLoadVersion || selectedIntegrationId.value !== integrationId) return
     runs.value = []
-    setStatus(error instanceof Error ? error.message : '加载同步记录失败', 'error')
+    runsLoadFailed.value = true
+    setStatus(error instanceof Error ? error.message : '加载同步记录失败', 'error', 'runs')
   } finally {
-    loadingRuns.value = false
+    if (version === runLoadVersion && selectedIntegrationId.value === integrationId) loadingRuns.value = false
   }
 }
 
@@ -3267,12 +3565,24 @@ function mergeReviewItems(existingItems: DirectoryReviewItem[], incomingItems: D
 
 async function loadReviewItems(integrationId: string, options: { append?: boolean } = {}) {
   const append = options.append === true
+  if (selectedIntegrationId.value !== integrationId) return
+  // A full reload retires an in-flight "load more" and releases its control immediately.
+  // The two requests keep separate versions so the late page cannot merge, and so its
+  // completion cannot clear a newer load-more that started after the reload.
+  if (!append) {
+    reviewAppendVersion += 1
+    loadingMoreReviewItems.value = false
+  }
+  const version = append ? ++reviewAppendVersion : ++reviewLoadVersion
   if (append) loadingMoreReviewItems.value = true
   else loadingReviewItems.value = true
   try {
     const nextPage = append ? reviewPage.value + 1 : 1
     const response = await apiFetch(`/api/admin/directory/integrations/${integrationId}/review-items?page=${nextPage}&pageSize=${reviewPageSize}&filter=all`)
     const body = await readJson(response)
+    if (append) {
+      if (version !== reviewAppendVersion || selectedIntegrationId.value !== integrationId) return
+    } else if (version !== reviewLoadVersion || selectedIntegrationId.value !== integrationId) return
     if (!response.ok) throw new Error(readApiError(body, '加载待处理队列失败'))
     const items = Array.isArray(body?.data?.items) ? body.data.items : []
     const total = typeof body?.data?.total === 'number'
@@ -3292,6 +3602,9 @@ async function loadReviewItems(integrationId: string, options: { append?: boolea
     }
     syncPendingBindingQueueDefaults()
   } catch (error) {
+    if (append) {
+      if (version !== reviewAppendVersion || selectedIntegrationId.value !== integrationId) return
+    } else if (version !== reviewLoadVersion || selectedIntegrationId.value !== integrationId) return
     if (!append) {
       reviewItems.value = []
       reviewPage.value = 1
@@ -3300,8 +3613,13 @@ async function loadReviewItems(integrationId: string, options: { append?: boolea
     }
     setStatus(error instanceof Error ? error.message : '加载待处理队列失败', 'error')
   } finally {
-    if (append) loadingMoreReviewItems.value = false
-    else loadingReviewItems.value = false
+    if (append) {
+      if (version === reviewAppendVersion && selectedIntegrationId.value === integrationId) {
+        loadingMoreReviewItems.value = false
+      }
+    } else if (version === reviewLoadVersion && selectedIntegrationId.value === integrationId) {
+      loadingReviewItems.value = false
+    }
   }
 }
 
@@ -3530,6 +3848,14 @@ function isCurrentUnbindContext(version: number, integrationId: string): boolean
   return false
 }
 
+// A late read or one-shot result belongs to the integration that started it. Drop it with no
+// status when that integration is no longer the one on screen.
+function isCurrentDirectoryContext(version: number, integrationId: string): boolean {
+  return directoryViewActive
+    && directorySelectionVersion === version
+    && selectedIntegrationId.value === integrationId
+}
+
 function updateReviewSelection(accountId: string, checked: boolean) {
   if (checked) selectedReviewIds[accountId] = true
   else delete selectedReviewIds[accountId]
@@ -3558,15 +3884,20 @@ function onReviewSelectionChange(accountId: string, event: Event) {
   updateReviewSelection(accountId, target instanceof HTMLInputElement ? target.checked : false)
 }
 
-function focusReviewAccount(item: DirectoryReviewItem) {
+async function focusDirectoryAccount(integrationId: string, accountId: string, externalUserId: string) {
+  if (selectedIntegration.value?.id !== integrationId) return
   setDirectoryTab('accounts')
   accountStatusFilter.value = 'all'
-  focusedAccountId.value = item.account.id
+  focusedAccountId.value = accountId
   pendingFocusedAccountScroll.value = true
-  accountQuery.value = item.account.externalUserId
+  accountQuery.value = externalUserId
+  accountPage.value = 1
+  await loadAccounts(integrationId)
+}
+
+function focusReviewAccount(item: DirectoryReviewItem) {
   if (selectedIntegration.value) {
-    accountPage.value = 1
-    void loadAccounts(selectedIntegration.value.id)
+    void focusDirectoryAccount(selectedIntegration.value.id, item.account.id, item.account.externalUserId)
   }
 }
 
@@ -3727,8 +4058,11 @@ async function postReviewBindings(bindings: Array<{
 // Writes the outcome status, then reloads the integration, queue and member list. The status is
 // set before the reload so a failed reload's own error status is not overwritten; a stale
 // integrations-load flag clears the status when the reload starts, so the outcome is written back
-// when the reload left the status empty.
+// when the reload left the status empty. A selection change already cleared that prompt, so the
+// rewrite is skipped when this reload no longer belongs to the integration on screen.
 async function refreshAfterReviewBindings(message: string, tone: 'info' | 'error' = 'info'): Promise<void> {
+  const integrationId = selectedIntegrationId.value
+  const contextVersion = directorySelectionVersion
   setStatus(message, tone)
   if (!selectedIntegration.value) return
   for (const key of Object.keys(selectedReviewIds)) delete selectedReviewIds[key]
@@ -3737,6 +4071,7 @@ async function refreshAfterReviewBindings(message: string, tone: 'info' | 'error
     loadReviewItems(selectedIntegration.value.id),
     loadAccounts(selectedIntegration.value.id),
   ])
+  if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
   if (!status.value) setStatus(message, tone)
 }
 
@@ -3937,6 +4272,9 @@ async function createAndBindDirectoryAccountUser(account: DirectoryAccount, cont
     return
   }
 
+  const integrationId = selectedIntegrationId.value
+  const integrationName = selectedIntegration.value?.name ?? ''
+  const contextVersion = directorySelectionVersion
   if (context === 'review') reviewProcessingAccountId.value = account.id
   else bindingAccountId.value = account.id
   try {
@@ -3951,9 +4289,10 @@ async function createAndBindDirectoryAccountUser(account: DirectoryAccount, cont
       }),
     })
     const body = await readJson(response)
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     if (!response.ok || body?.ok !== true) {
       // #6259: known input-rule codes render Chinese copy; anything else keeps the server message.
-      throw new Error(describeDirectoryAdmissionError(body) ?? readApiError(body, '创建本地用户并绑定失败'))
+      throw new Error(describeCreateUserError(body?.error, 'zh') ?? readApiError(body, '创建本地用户并绑定失败'))
     }
     const data = body?.data as Record<string, unknown> | undefined
     const createdUser = readCreatedLocalUserOption(data ?? {}, nextDraft)
@@ -3970,10 +4309,12 @@ async function createAndBindDirectoryAccountUser(account: DirectoryAccount, cont
     delete manualAdmissionExpanded[account.id]
     delete manualAdmissionDrafts[account.id]
     await refreshAfterReviewBindings(`${memberLabel} ${account.name} 已创建本地用户并完成绑定`)
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     manualAdmissionResult.value = {
       accountId: account.id,
       accountName: account.name,
       integrationId: account.integrationId,
+      integrationName,
       userId: createdUser.id,
       userName: createdUser.name || nextDraft.name,
       email: createdUser.email || nextDraft.email || null,
@@ -3987,6 +4328,7 @@ async function createAndBindDirectoryAccountUser(account: DirectoryAccount, cont
       mobileBackfillError: '',
     }
   } catch (error) {
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     setStatus(error instanceof Error ? error.message : '创建本地用户并绑定失败', 'error')
   } finally {
     if (context === 'review') reviewProcessingAccountId.value = ''
@@ -4009,7 +4351,11 @@ async function retryBackfillUserMobileAndBindReviewItem(item: DirectoryReviewIte
 }
 
 async function batchAdmitReviewItems() {
-  if (!selectedIntegration.value || selectedReviewAdmissionIds.value.length === 0) return
+  const integration = selectedIntegration.value
+  if (!integration || selectedReviewAdmissionIds.value.length === 0) return
+  const integrationId = integration.id
+  const integrationName = integration.name
+  const contextVersion = directorySelectionVersion
   reviewBatchProcessing.value = true
   let appliedCount = 0
   const batchIds = [...selectedReviewAdmissionIds.value]
@@ -4030,11 +4376,15 @@ async function batchAdmitReviewItems() {
       }),
     })
     const body = await readJson(response)
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     if (!response.ok) throw new Error(readApiError(body, '批量创建并绑定失败'))
     const data = body?.data as Record<string, unknown> | undefined
     const processedItems = Array.isArray(data?.items) ? data.items : []
     appliedCount = Number(data?.updatedCount ?? processedItems.length)
-    batchAdmissionOnboardingPackets.value = readBatchAdmissionOnboardingPackets(data)
+    batchAdmissionOnboardingPackets.value = stampDirectoryOnboardingPackets(
+      readBatchAdmissionOnboardingPackets(data),
+      integrationName,
+    )
     setReviewBatchProgress({
       kind: 'admit',
       phase: 'refreshing',
@@ -4049,6 +4399,7 @@ async function batchAdmitReviewItems() {
       ? `已创建并绑定 ${appliedCount} 个目录成员，另有 ${failedCount} 个失败${failedPreview ? `：${failedPreview}` : '，请重试'}`
       : `已创建并绑定 ${appliedCount} 个目录成员`
     await refreshAfterReviewBindings(message, failedCount > 0 ? 'error' : 'info')
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     reselectFailedReviewRows(
       batchIds,
       failedItems,
@@ -4069,6 +4420,7 @@ async function batchAdmitReviewItems() {
       message,
     })
   } catch (error) {
+    if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     setReviewBatchProgress({
       kind: 'admit',
       phase: 'failed',
@@ -4317,6 +4669,7 @@ function formatSampleUsers(users: Array<{ userId: string; name: string }>, hasMo
 
 const stopDirectoryLocationSync = subscribeToLocationChanges(() => {
   if (!onDirectoryRoute()) {
+    clearMemberRefreshState()
     directoryContextVersion += 1
     return
   }
@@ -4326,6 +4679,7 @@ const stopDirectoryLocationSync = subscribeToLocationChanges(() => {
     setDirectoryTab('accounts')
   }
   if (!navigationChanged) return
+  clearMemberRefreshState()
   directoryContextVersion += 1
   void handleDirectoryNavigationChange()
 })
@@ -4337,7 +4691,9 @@ onMounted(() => {
 
 onUnmounted(() => {
   directoryViewActive = false
+  clearMemberRefreshState()
   directoryContextVersion += 1
+  directorySelectionVersion += 1
   stopDirectoryLocationSync()
   // Timer hygiene: never leak the background-sync poll past the view's lifetime.
   stopRunPolling()
@@ -4371,6 +4727,7 @@ return {
   selectedIntegrationId,
   loading,
   loadingRuns,
+  runsLoadFailed,
   loadingSchedule,
   loadingAlerts,
   loadingReviewItems,
@@ -4380,6 +4737,7 @@ return {
   busy,
   approvalCardBusy,
   previewBusy,
+  previewBlockedBySync,
   previewResult,
   asyncSyncBusy,
   pollingRunId,
@@ -4407,6 +4765,7 @@ return {
   manualDepartmentId,
   manualDepartmentName,
   pickedDepartmentId,
+  pickedTreeDepartment,
   roleCatalog,
   roleCatalogLoaded,
   roleCatalogLoading,
@@ -4459,6 +4818,7 @@ return {
   showPendingBindingManualReasonFilters,
   focusedVisibleAccount,
   departmentRows,
+  unexpandedDepartments,
   departmentFilterActive,
   departmentAccountCount,
   departmentLinkedAccountCount,
@@ -4479,11 +4839,10 @@ return {
   departmentDraftScopeRemovedCount,
   hasScopedDepartmentConfig,
   departmentConfigReferenceIssues,
+  departmentReferencesReady,
   configuredDepartmentIds,
   configuredDepartmentCount,
   departmentReferenceIssueIds,
-  configuredDepartmentMirrorCount,
-  issueDepartmentMirrorCount,
   scopeFilteredDepartmentRows,
   visibleDepartmentRows,
   visibleDepartmentIdPreview,
@@ -4512,6 +4871,8 @@ return {
   selectedReviewAdmissionIds,
   selectedReviewBatchIds,
   canSave,
+  draftIsStale,
+  staleDraftMessage,
   setStatus,
   readInitialDirectoryNavigation,
   buildDirectoryNavigationKey,
@@ -4588,9 +4949,7 @@ return {
   selectIntegration,
   readApiError,
   readApiErrorCode,
-  DIRECTORY_ADMISSION_LOGIN_NAME_RULE_COPY,
-  DIRECTORY_ADMISSION_LOGIN_NAME_HINT,
-  describeDirectoryAdmissionError,
+  DIRECTORY_ADMISSION_LOGIN_NAME_HINT: getCreateUserRuleHints('zh').loginName,
   readJson,
   loadIntegrations,
   readBindingDraft,
@@ -4619,6 +4978,9 @@ return {
   clearMobileOverrideConfirmation,
   readBackfillAndBindLabel,
   refreshSingleReviewItem,
+  readMemberRefreshError,
+  readMemberRefreshPending,
+  refreshMember,
   readMobileConflictHint,
   clearMobileConflictHint,
   refreshSingleAccount,
@@ -4660,7 +5022,6 @@ return {
   readActiveRunId,
   buildSyncInProgressMessage,
   previewSync,
-  formatPreviewSample,
   formatPreviewDeactivationSample,
   confirmAsyncSyncDiscardsOnboardingPackets,
   stopRunPolling,
@@ -4703,6 +5064,7 @@ return {
   selectVisibleReviewItems,
   selectVisibleRecommendedReviewItems,
   onReviewSelectionChange,
+  focusDirectoryAccount,
   focusReviewAccount,
   applyInitialDirectoryNavigationBeforeLoads,
   handleDirectoryNavigationChange,

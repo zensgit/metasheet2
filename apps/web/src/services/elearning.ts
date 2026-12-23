@@ -58,6 +58,7 @@ export interface ElearningCapabilityFlags {
   analytics: boolean
   media: boolean
   enrollment: boolean
+  assignmentResultsExport?: boolean
 }
 
 export interface ElearningCapabilities {
@@ -108,13 +109,27 @@ export interface ElearningPublishQuestion {
   points: number
 }
 
-export interface ElearningCoursePublishRequest {
+export type ElearningCoursePublishRequest = {
   requestId: string
   title: string
   mediaId: string
-  passScore: number
-  maxAttempts: number
-  questions: ElearningPublishQuestion[]
+} & (
+  | { existingExamId: string; questions?: never; passScore?: never; maxAttempts?: never }
+  | { existingExamId?: never; questions: ElearningPublishQuestion[]; passScore: number; maxAttempts: number }
+)
+
+export interface ElearningPublishedExam {
+  examId: string
+  title: string
+  questionCount: number
+  totalScore: number
+}
+
+export interface ElearningPublishedExamPage {
+  items: ElearningPublishedExam[]
+  page: number
+  pageSize: number
+  total: number
 }
 
 export interface ElearningCoursePublishResult {
@@ -126,6 +141,39 @@ export interface ElearningCoursePublishResult {
   status: 'published'
   questionCount: number
   totalScore: number
+}
+
+export interface ElearningScopeCourse {
+  courseId: string
+  title: string
+}
+
+export interface ElearningScopeRule {
+  subjectType: 'user' | 'department' | 'position' | 'all'
+  subjectRef: string | null
+  includeChildren: boolean
+}
+
+export type ElearningScopeOptionType = Exclude<ElearningScopeRule['subjectType'], 'all'>
+
+export interface ElearningScopeOption {
+  id: string
+  label: string
+  detail?: string
+}
+
+export interface ElearningScopeLabel {
+  subjectType: ElearningScopeOptionType
+  subjectRef: string
+  label: string
+  detail?: string
+}
+
+export interface ElearningCourseScope {
+  courseId: string
+  revision: number
+  rules: ElearningScopeRule[]
+  labels?: ElearningScopeLabel[]
 }
 
 export interface ElearningDirectAssignmentRequest {
@@ -172,6 +220,7 @@ export interface ElearningLearnerLatestAttempt {
   attemptId: string
   attemptNo: number
   status: ElearningLearnerAttemptStatus
+  earnedScore?: number
   autoScore: number | null
   totalScore: number | null
   passed: boolean | null
@@ -428,10 +477,11 @@ async function requestJson(
   path: string,
   expectedStatus: number,
   init: RequestInit,
+  send: typeof apiFetch = apiFetch,
 ): Promise<unknown> {
   let response: Response
   try {
-    response = await apiFetch(path, init)
+    response = await send(path, init)
   } catch {
     fail('network_error', 0)
   }
@@ -443,18 +493,18 @@ async function requestJson(
   return payload
 }
 
-function postJson(path: string, expectedStatus: number, body: Record<string, unknown>) {
+function postJson(path: string, expectedStatus: number, body: Record<string, unknown>, send: typeof apiFetch) {
   return requestJson(path, expectedStatus, {
     method: 'POST',
     body: JSON.stringify(body),
-  })
+  }, send)
 }
 
-function putJson(path: string, expectedStatus: number, body: Record<string, unknown>) {
+function putJson(path: string, expectedStatus: number, body: Record<string, unknown>, send: typeof apiFetch) {
   return requestJson(path, expectedStatus, {
     method: 'PUT',
     body: JSON.stringify(body),
-  })
+  }, send)
 }
 
 function parseOption(value: unknown, status: number): ElearningPublicOption {
@@ -720,7 +770,8 @@ function requireNullableCanonicalIsoInstant(value: unknown, status: number): str
 
 function parseLatestAttempt(value: unknown, status: number): ElearningLearnerLatestAttempt | null {
   if (value === null) return null
-  if (!isPlainObject(value) || !exactKeys(value, [
+  if (!isPlainObject(value)) failShape(status)
+  const keys = [
     'attemptId',
     'attemptNo',
     'status',
@@ -730,16 +781,23 @@ function parseLatestAttempt(value: unknown, status: number): ElearningLearnerLat
     'startedAt',
     'submittedAt',
     'gradedAt',
-  ])) {
-    failShape(status)
-  }
+  ]
+  if (value.status === 'graded' && 'earnedScore' in value) keys.push('earnedScore')
+  if (!exactKeys(value, keys)) failShape(status)
   if (!isLearnerAttemptStatus(value.status)) failShape(status)
+  const autoScore = requireNullableFinite(value.autoScore, status)
+  const totalScore = requireNullableFinite(value.totalScore, status)
+  const earnedScore = 'earnedScore' in value ? requireFiniteNumber(value.earnedScore, status) : undefined
+  if (earnedScore !== undefined && (
+    autoScore === null || totalScore === null || autoScore < 0 || earnedScore < autoScore || earnedScore > totalScore
+  )) failShape(status)
   return {
     attemptId: requireUuid(value.attemptId, status),
     attemptNo: requireSafeInt(value.attemptNo, status, 1),
     status: value.status,
-    autoScore: requireNullableFinite(value.autoScore, status),
-    totalScore: requireNullableFinite(value.totalScore, status),
+    autoScore,
+    totalScore,
+    ...(earnedScore !== undefined ? { earnedScore } : {}),
     passed: requireNullableBoolean(value.passed, status),
     startedAt: requireCanonicalIsoInstant(value.startedAt, status),
     submittedAt: requireNullableCanonicalIsoInstant(value.submittedAt, status),
@@ -771,9 +829,10 @@ function parseLearnerVideo(value: unknown, status: number): ElearningLearnerVide
 
 function parseCapabilities(value: unknown, status: number): ElearningCapabilities {
   if (!isPlainObject(value) || !exactKeys(value, ['enabled', 'capabilities'])) failShape(status)
-  if (!isPlainObject(value.capabilities) || !exactKeys(value.capabilities, CAPABILITY_KEYS)) {
-    failShape(status)
-  }
+  if (!isPlainObject(value.capabilities)) failShape(status)
+  const hasResultsExport = Object.hasOwn(value.capabilities, 'assignmentResultsExport')
+  const expectedKeys = hasResultsExport ? [...CAPABILITY_KEYS, 'assignmentResultsExport'] : CAPABILITY_KEYS
+  if (!exactKeys(value.capabilities, expectedKeys)) failShape(status)
   return {
     enabled: requireBoolean(value.enabled, status),
     capabilities: {
@@ -784,6 +843,7 @@ function parseCapabilities(value: unknown, status: number): ElearningCapabilitie
       analytics: requireBoolean(value.capabilities.analytics, status),
       media: requireBoolean(value.capabilities.media, status),
       enrollment: requireBoolean(value.capabilities.enrollment, status),
+      ...(hasResultsExport ? { assignmentResultsExport: requireBoolean(value.capabilities.assignmentResultsExport, status) } : {}),
     },
   }
 }
@@ -811,8 +871,8 @@ export function isElearningContentReady(payload: ElearningCapabilities): boolean
   return payload.enabled === true && payload.capabilities.content === true
 }
 
-export async function getElearningCapabilities(): Promise<ElearningCapabilities> {
-  const payload = await requestJson('/api/elearning/capabilities', 200, { method: 'GET' })
+export async function getElearningCapabilities(send: typeof apiFetch = apiFetch): Promise<ElearningCapabilities> {
+  const payload = await requestJson('/api/elearning/capabilities', 200, { method: 'GET' }, send)
   return parseCapabilities(payload, 200)
 }
 
@@ -976,29 +1036,56 @@ function parseMediaUploadWire(value: unknown, status: number): ElearningMediaUpl
   }
 }
 
-export async function uploadElearningMedia(file: File): Promise<ElearningMediaUploadResult> {
+export async function uploadElearningMedia(
+  file: File,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningMediaUploadResult> {
   const form = new FormData()
   form.append('file', file)
   const payload = await requestJson('/api/elearning/media', 201, {
     method: 'POST',
     body: form,
-  })
+  }, send)
   const wire = parseMediaUploadWire(payload, 201)
   if (wire.status === 'rejected') fail('rejected', 201)
   return wire
 }
 
+export async function listElearningPublishedExams(
+  q: string,
+  page: number,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningPublishedExamPage> {
+  const pageSize = 20
+  const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+  if (q.trim()) params.set('q', q.trim())
+  const payload = await requestJson(`/api/elearning/assessment/exams?${params}`, 200, { method: 'GET' }, send)
+  if (!isPlainObject(payload) || !exactKeys(payload, ['items', 'page', 'pageSize', 'total'])
+    || !Array.isArray(payload.items) || payload.page !== page || payload.pageSize !== pageSize) failShape(200)
+  const items = payload.items.map((item) => {
+    if (!isPlainObject(item) || !exactKeys(item, ['examId', 'title', 'questionCount', 'totalScore'])) failShape(200)
+    return {
+      examId: requireUuid(item.examId, 200),
+      title: requireNonEmptyString(item.title, 200),
+      questionCount: requireSafeInt(item.questionCount, 200, 1),
+      totalScore: requireSafeInt(item.totalScore, 200, 1),
+    }
+  })
+  return { items, page, pageSize, total: requireSafeInt(payload.total, 200) }
+}
+
 export async function publishElearningCourse(
   input: ElearningCoursePublishRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningCoursePublishResult> {
   const payload = await postJson('/api/elearning/courses/publish', 201, {
     requestId: input.requestId,
     title: input.title,
     mediaId: input.mediaId,
-    passScore: input.passScore,
-    maxAttempts: input.maxAttempts,
-    questions: input.questions,
-  })
+    ...(input.existingExamId !== undefined
+      ? { existingExamId: input.existingExamId }
+      : { passScore: input.passScore, maxAttempts: input.maxAttempts, questions: input.questions }),
+  }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, [
     'courseId',
     'courseVersionId',
@@ -1026,6 +1113,7 @@ export async function publishElearningCourse(
 
 export async function assignElearningDirect(
   input: ElearningDirectAssignmentRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningDirectAssignmentResult> {
   const body: Record<string, unknown> = {
     targetUserId: input.targetUserId,
@@ -1033,7 +1121,7 @@ export async function assignElearningDirect(
     sourceKey: input.sourceKey,
   }
   if (input.deadline !== undefined) body.deadline = input.deadline
-  const payload = await postJson('/api/elearning/assignments/direct', 201, body)
+  const payload = await postJson('/api/elearning/assignments/direct', 201, body, send)
   if (!isPlainObject(payload) || !exactKeys(payload, ['assignmentId', 'memberId', 'duplicate'])) {
     failShape(201)
   }
@@ -1044,8 +1132,117 @@ export async function assignElearningDirect(
   }
 }
 
-export async function listMyElearningCourses(): Promise<ElearningLearnerCourseList> {
-  const payload = await requestJson('/api/elearning/me/courses', 200, { method: 'GET' })
+export async function listElearningScopeCourses(query: string, send: typeof apiFetch = apiFetch): Promise<ElearningScopeCourse[]> {
+  const params = new URLSearchParams({ q: query.trim(), limit: '20' })
+  const payload = await requestJson(`/api/elearning/admin/scope-courses?${params}`, 200, { method: 'GET' }, send)
+  if (!isPlainObject(payload) || !exactKeys(payload, ['items']) || !Array.isArray(payload.items)) failShape(200)
+  return payload.items.map((item) => {
+    if (!isPlainObject(item) || !exactKeys(item, ['courseId', 'title'])) failShape(200)
+    return { courseId: requireUuid(item.courseId, 200), title: requireNonEmptyString(item.title, 200) }
+  })
+}
+
+function parseScopeRule(value: unknown): ElearningScopeRule {
+  if (!isPlainObject(value) || !exactKeys(value, ['subjectType', 'subjectRef', 'includeChildren'])) failShape(200)
+  const { subjectType, subjectRef, includeChildren } = value
+  if (subjectType === 'all') {
+    if (subjectRef !== null || includeChildren !== false) failShape(200)
+    return { subjectType, subjectRef, includeChildren }
+  }
+  if (subjectType !== 'user' && subjectType !== 'position' && subjectType !== 'department') failShape(200)
+  if (subjectType !== 'department' && includeChildren !== false) failShape(200)
+  return {
+    subjectType,
+    subjectRef: subjectType === 'department' ? requireUuid(subjectRef, 200) : requireNonEmptyString(subjectRef, 200),
+    includeChildren: requireBoolean(includeChildren, 200),
+  }
+}
+
+function parseScopeDisplay(value: Record<string, unknown>): { label: string; detail?: string } {
+  const label = requireNonEmptyString(value.label, 200)
+  return value.detail === undefined ? { label } : { label, detail: requireNonEmptyString(value.detail, 200) }
+}
+
+export function searchElearningScopeOptions(courseId: string, type: ElearningScopeOptionType, query: string, offset?: undefined, send?: typeof apiFetch): Promise<ElearningScopeOption[]>
+export function searchElearningScopeOptions(courseId: string, type: ElearningScopeOptionType, query: string, offset: number, send?: typeof apiFetch): Promise<{ items: ElearningScopeOption[]; hasMore: boolean }>
+export async function searchElearningScopeOptions(
+  courseId: string,
+  type: ElearningScopeOptionType,
+  query: string,
+  offset?: number,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningScopeOption[] | { items: ElearningScopeOption[]; hasMore: boolean }> {
+  const id = requireUuid(courseId, 0)
+  const params = new URLSearchParams({ type, q: query.trim() })
+  if (offset !== undefined) {
+    if (!Number.isSafeInteger(offset) || offset < 0) failShape(0)
+    params.set('offset', String(offset))
+  }
+  const payload = await requestJson(`/api/elearning/courses/${id}/scope/options?${params}`, 200, { method: 'GET' }, send)
+  if (!isPlainObject(payload) || !exactKeys(payload, offset === undefined ? ['items'] : ['items', 'hasMore']) || !Array.isArray(payload.items)) failShape(200)
+  const items = payload.items.map((item) => {
+    if (!isPlainObject(item) || !(exactKeys(item, ['id', 'label']) || exactKeys(item, ['id', 'label', 'detail']))) failShape(200)
+    return {
+      id: type === 'department' ? requireUuid(item.id, 200) : requireNonEmptyString(item.id, 200),
+      ...parseScopeDisplay(item),
+    }
+  })
+  if (offset === undefined) return items
+  if (typeof payload.hasMore !== 'boolean') failShape(200)
+  return { items, hasMore: payload.hasMore }
+}
+
+function parseScopeLabels(value: unknown, rules: ElearningScopeRule[]): ElearningScopeLabel[] {
+  if (!Array.isArray(value) || value.length > rules.length) failShape(200)
+  const expected = new Set(rules.map(rule => JSON.stringify([rule.subjectType, rule.subjectRef])))
+  return value.map((item) => {
+    const keys = ['subjectType', 'subjectRef', 'label']
+    if (!isPlainObject(item) || !(exactKeys(item, keys) || exactKeys(item, [...keys, 'detail']))) failShape(200)
+    const { subjectType, subjectRef } = item
+    if (subjectType !== 'user' && subjectType !== 'department' && subjectType !== 'position') failShape(200)
+    if (typeof subjectRef !== 'string' || !expected.delete(JSON.stringify([subjectType, subjectRef]))) failShape(200)
+    return { subjectType, subjectRef, ...parseScopeDisplay(item) }
+  })
+}
+
+export async function getElearningCourseScope(courseId: string, send: typeof apiFetch = apiFetch): Promise<ElearningCourseScope> {
+  const id = requireUuid(courseId, 0)
+  const payload = await requestJson(`/api/elearning/courses/${id}/scope?includeLabels=true`, 200, { method: 'GET' }, send)
+  const keys = ['courseId', 'revision', 'rules']
+  if (!isPlainObject(payload) || !(exactKeys(payload, keys) || exactKeys(payload, [...keys, 'labels']))
+    || requireUuid(payload.courseId, 200) !== id || !Array.isArray(payload.rules)) failShape(200)
+  const revision = requireSafeInt(payload.revision, 200)
+  if (payload.rules.length > 100 || (revision === 0 && payload.rules.length > 0)) failShape(200)
+  const rules = payload.rules.map(parseScopeRule)
+  const result = { courseId: id, revision, rules }
+  return payload.labels === undefined ? result : { ...result, labels: parseScopeLabels(payload.labels, rules) }
+}
+
+export async function setElearningCourseScope(
+  courseId: string,
+  input: { expectedRevision: number; reason: string; rules: ElearningScopeRule[] },
+  send: typeof apiFetch = apiFetch,
+) {
+  const id = requireUuid(courseId, 0)
+  const payload = await putJson(`/api/elearning/courses/${id}/scope`, 200, {
+    expectedRevision: input.expectedRevision,
+    reason: input.reason,
+    rules: input.rules.map(({ subjectType, subjectRef, includeChildren }) => ({ subjectType, subjectRef, includeChildren })),
+  }, send)
+  if (!isPlainObject(payload) || !exactKeys(payload, ['courseId', 'scopeId', 'revisionId', 'revision', 'ruleIds'])
+    || requireUuid(payload.courseId, 200) !== id || payload.revision !== input.expectedRevision + 1
+    || !Array.isArray(payload.ruleIds) || payload.ruleIds.length !== input.rules.length) failShape(200)
+  return {
+    courseId: id,
+    scopeId: requireUuid(payload.scopeId, 200),
+    revisionId: requireUuid(payload.revisionId, 200),
+    revision: requireSafeInt(payload.revision, 200, 1),
+    ruleIds: payload.ruleIds.map((ruleId) => requireUuid(ruleId, 200)),
+  }
+}
+
+export async function listMyElearningCourses(send: typeof apiFetch = apiFetch): Promise<ElearningLearnerCourseList> {
+  const payload = await requestJson('/api/elearning/me/courses?includeGradedScore=true', 200, { method: 'GET' }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, ['courses']) || !Array.isArray(payload.courses)) {
     failShape(200)
   }
@@ -1057,12 +1254,14 @@ export async function listMyElearningCourses(): Promise<ElearningLearnerCourseLi
 export async function enrollElearningCourse(
   courseId: string,
   requestId: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningCourseEnrollmentResult> {
   const expectedCourseId = requireUuid(courseId, 0)
   const payload = await postJson(
     `/api/elearning/me/courses/${encodeURIComponent(expectedCourseId)}/enrollments`,
     201,
     { requestId },
+    send,
   )
   if (!isPlainObject(payload) || !exactKeys(payload, [
     'enrollmentId',
@@ -1083,16 +1282,23 @@ export async function enrollElearningCourse(
   }
 }
 
-export async function startElearningWatch(itemId: string): Promise<ElearningWatchState> {
-  const payload = await postJson(`/api/elearning/watch/items/${encodeURIComponent(itemId)}/start`, 200, {})
+export async function startElearningWatch(
+  itemId: string,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningWatchState> {
+  const payload = await postJson(`/api/elearning/watch/items/${encodeURIComponent(itemId)}/start`, 200, {}, send)
   return parseWatchState(payload, 200)
 }
 
-export async function issueElearningPlaybackTicket(itemId: string): Promise<ElearningPlaybackTicket> {
+export async function issueElearningPlaybackTicket(
+  itemId: string,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningPlaybackTicket> {
   const payload = await postJson(
     `/api/elearning/watch/items/${encodeURIComponent(itemId)}/playback-ticket`,
     200,
     {},
+    send,
   )
   if (!isPlainObject(payload) || !exactKeys(payload, ['token', 'expiresAt', 'ttlSeconds', 'itemId', 'mediaId'])) {
     failShape(200)
@@ -1109,6 +1315,7 @@ export async function issueElearningPlaybackTicket(itemId: string): Promise<Elea
 export async function sendElearningHeartbeat(
   sessionId: string,
   input: ElearningHeartbeatRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningWatchState> {
   const payload = await postJson(
     `/api/elearning/watch/sessions/${encodeURIComponent(sessionId)}/heartbeat`,
@@ -1118,6 +1325,7 @@ export async function sendElearningHeartbeat(
       positionMs: input.positionMs,
       playing: input.playing,
     },
+    send,
   )
   return parseWatchState(payload, 200)
 }
@@ -1127,29 +1335,36 @@ export async function acknowledgeElearningWatchChallenge(
   challengeId: string,
   requestId: string,
   selections: readonly [string, string],
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningWatchState> {
   const payload = await postJson(
     `/api/elearning/watch/sessions/${encodeURIComponent(sessionId)}`
       + `/challenges/${encodeURIComponent(challengeId)}/ack`,
     200,
     { requestId, selections },
+    send,
   )
   return parseWatchState(payload, 200)
 }
 
-export async function startElearningExam(itemId: string): Promise<ElearningExamStartResult> {
-  const payload = await postJson(`/api/elearning/exams/items/${encodeURIComponent(itemId)}/start`, 200, {})
+export async function startElearningExam(
+  itemId: string,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningExamStartResult> {
+  const payload = await postJson(`/api/elearning/exams/items/${encodeURIComponent(itemId)}/start`, 200, {}, send)
   return parseExamStartResult(payload, 200)
 }
 
 export async function saveElearningExamAnswers(
   attemptId: string,
   answers: ElearningExamAnswers,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningExamStartResult> {
   const payload = await putJson(
     `/api/elearning/exams/attempts/${encodeURIComponent(attemptId)}/answers`,
     200,
     { answers },
+    send,
   )
   return parseExamStartResult(payload, 200)
 }
@@ -1157,11 +1372,13 @@ export async function saveElearningExamAnswers(
 export async function submitElearningExam(
   attemptId: string,
   answers: ElearningExamAnswers,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningExamSubmitResult> {
   const payload = await postJson(
     `/api/elearning/exams/attempts/${encodeURIComponent(attemptId)}/submit`,
     200,
     { answers },
+    send,
   )
   if (!isPlainObject(payload) || !exactKeys(payload, [
     'attemptId',

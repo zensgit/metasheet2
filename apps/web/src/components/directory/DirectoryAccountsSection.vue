@@ -155,7 +155,7 @@
             </p>
             <div class="directory-admin__form-grid directory-admin__form-grid--account">
               <label class="directory-admin__field">
-                <span>绑定到本地用户 ID / 邮箱 / 用户名 / 手机号</span>
+                <span>绑定到本地用户 ID / 邮箱 / 登录名 / 手机号</span>
                 <input
                   :value="readBindingDraft(account)"
                   class="directory-admin__input"
@@ -194,9 +194,12 @@
                 已绑定、升级前用钉钉登录过的成员：升级后请让成员再用钉钉扫码登录一次，点「刷新当前成员」后在本页开通（这类成员不要到用户管理开通）。
               </p>
               <div v-if="shouldWarnMissingOpenIdForGrant(account)" class="directory-admin__actions">
-                <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="bindingAccountId === account.id" @click="void refreshSingleAccount(account.id)">
+                <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="bindingAccountId === account.id || readMemberRefreshPending('accounts', account.id)" @click="void refreshMember('accounts', account.id)">
                   刷新当前成员
                 </button>
+                <p v-if="readMemberRefreshError('accounts', account.id)" class="directory-admin__status directory-admin__status--error" data-testid="directory-account-refresh-error">
+                  {{ readMemberRefreshError('accounts', account.id) }}
+                </p>
                 <router-link
                   v-if="account.localUser"
                   class="directory-admin__button directory-admin__button--secondary"
@@ -405,7 +408,9 @@ const {
   readBindingSearchLoading,
   readBindingSearchResults,
   readManualAdmissionDraft,
-  refreshSingleAccount,
+  readMemberRefreshError,
+  readMemberRefreshPending,
+  refreshMember,
   retryRouteNavigationFailureNotice,
   routeNavigationFailureAction,
   routeNavigationFailureNotice,

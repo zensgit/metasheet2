@@ -173,7 +173,7 @@ dialog: TaskListMembersDialog（role="dialog"，Esc 关闭，焦点回到触发�
 
 | 函数 | 方法 路径 | 请求体 | ok 形状 | 失败 kind（码） |
 |---|---|---|---|---|
-| `patchTask(id, patch)` | `PATCH /api/tasks/:id` | `{ expectedVersion, title?, description?, dueDate?, dueTime?, startDate?, startTime?, timeZone?, remindAt? }`；只发调用方给出的键（`undefined` 不序列化） | `{ id, version }`（`version` 正整数） | `not_found`、`forbidden`、`org_missing`；`validation`：`INVALID_VERSION` `INVALID_TITLE` `INVALID_DESCRIPTION` `INVALID_DATE` `INVALID_TIME_ZONE` `TIME_ZONE_REQUIRED` `INVALID_REMIND_AT`；`conflict`：`VERSION_CONFLICT` + `currentVersion`；`error` |
+| `patchTask(id, patch)` | `PATCH /api/tasks/:id` | `{ expectedVersion, title?, description?, dueDate?, dueTime?, startDate?, startTime?, timeZone?, remindAt? }`；只发调用方给出的键（`undefined` 不序列化） | `{ id, version, remindAt }`（`version` 正整数，兼容旧服务端省略 `remindAt`） | `not_found`、`forbidden`、`org_missing`；`validation`：`INVALID_VERSION` `INVALID_TITLE` `INVALID_DESCRIPTION` `INVALID_DATE` `INVALID_TIME_ZONE` `TIME_ZONE_REQUIRED` `INVALID_REMIND_AT`；`conflict`：`VERSION_CONFLICT` + `currentVersion`；`error` |
 | `createTask(input)`（扩） | `POST /api/tasks` | M2 三键 + 可选 `dueDate` `dueTime` `startDate` `startTime` `timeZone` `remindAt`（同样「不给不发」） | `{ id, version? }`（`version` 可选：PR-3a 合并前的 main 不回它） | 既有 `invalid_title` / `org_missing` 不变；新增 `validation` **只对枚举的码**：`INVALID_DATE` `INVALID_TIME_ZONE` `TIME_ZONE_REQUIRED` `INVALID_REMIND_AT` `INVALID_ASSIGNEES` `INVALID_MODE` `INACTIVE_ORG_MEMBER`（PR-3a S9：负责人里有不在本 org 在职的人）`LIMIT`；任何其他 422 码仍是 `{ kind: 'error', status: 422 }`（allowlist 语义；既有 `tasks-api.spec.ts:239` 的 `VALIDATION_FAILED` 格不改）。创建表单本期不发日期键，所以这些码在 UI 上只有通用文案（2026-10-13 勘误：创建表单已发 `dueDate` / `dueTime` / `timeZone`，这几个日期码按各自文案显示，见 `[fe-09]`） |
 | `getTask(id)`（扩） | 不变 | — | `TaskDetail` 新增：`version?`（正整数）、`description?`（string\|null）、`startDate?` `startTime?` `remindAt?`（string\|null）、`listIds?`（string[]）、`canManageMembers?`（boolean，FE-8：PR-3a 的详情恒带此键，main 上 M3 的详情体没有）。全部可选、出现即校验型；`description` / `startDate` / `startTime` / `remindAt` 作一组（任一出现则四个都须在，同 M3 树字段的组规则；今天的 S4 后端四键同批给出） | 不变 |
 | `listTasks(view, page?)`（扩） | `GET /api/tasks?view=…[&limit=&offset=]` | — | `{ items, total? }`：不传 `page` 时请求串与今天逐字节相同；`total` 出现时须是非负整数，缺失时为 `undefined`（PR-3a 合并前的 main 不回它） | 不变 |
@@ -464,7 +464,7 @@ dialog: TaskListMembersDialog（role="dialog"，Esc 关闭，焦点回到触发�
 | 截止日期 / 时间 | `input[type=date]` + `input[type=time]`（`step=60`，只到分钟） | `dueDate` `'YYYY-MM-DD'` / `dueTime` `'HH:MM'`（现值 `'HH:MM:SS'` 由 `initDraft` 截成 `'HH:MM'` 再比较，未改动不入列）；清日期时同体 `dueTime: null` | `INVALID_DATE` |
 | 开始日期 / 时间 | 同上 | `startDate` / `startTime` | `INVALID_DATE` |
 | 时区 | 与设置页相同的输入 + 浏览器时区按钮；任务已有时区时显示现值；没有时区且用户填了日期时预填浏览器时区 | `timeZone`：四个日期键任一入列且合并后仍有日期时**总是**同体带上（草稿值或现值）；单独改时区只发它；任务没有日期时可清空（发 `timeZone: null`） | `TIME_ZONE_REQUIRED` / `INVALID_TIME_ZONE` |
-| 提醒 | 「不提醒 / 指定时刻」单选 + `input[type=datetime-local]`（按浏览器本地时间输入，提交前转 `Date#toISOString()`）；只读显示用 `formatViewerInstant`（既有） | `remindAt`：ISO 瞬时或 `null`；**只在用户碰过提醒时发**（契约：PATCH 从不派生，改截止日提醒不跟着动——界面在改了截止日而未碰提醒时显示一条提示「提醒时刻不会自动跟随截止日期」） | `INVALID_REMIND_AT` |
+| 提醒 | 「不提醒 / 指定时刻」单选 + `input[type=datetime-local]`（按浏览器本地时间输入，提交前转 `Date#toISOString()`）；只读显示用 `formatViewerInstant`（既有） | `remindAt`：ISO 瞬时或 `null`；**只在用户碰过提醒时发**。改动截止日期、时间或有截止日期任务的时区时，可点「保留原提醒」。重新载入时若原提醒已变，显示最新设置并提示重新选择，详见 `[fe-19]`。见[提醒改期设计](task-default-reminder-rescheduling-design-20261207.md) | `INVALID_REMIND_AT` |
 | `expectedVersion` | 隐藏，取 `task.version` | 必带 | 缺 `version` 或缺 S4 四键组时整个编辑区不渲染 |
 
 - 显示层（只读行）：截止沿用 `formatDueDisplay`；新增开始日期行（同样的墙上时间显示规则：不经 `Date` 往返）、描述行（`white-space: pre-wrap`）、提醒行（`formatViewerInstant`）。
@@ -680,7 +680,7 @@ diff <(D) <(T) && diff <(T) <(G) && echo D=T=G
 | `[D14]` | 名称 100 码点、分组 50、单任务 10 清单、成员 100 的本地预检与禁用阈值 | `tasksDraft.ts`、分组板（`tasksGroupBoard.ts` 的 50 组上限，`TaskGroupBoard.vue` 的组名预检与 `LIMIT` 文案）、成员对话框、`TaskListsSidebar.vue` / `TaskListView.vue`（名称预检、`LIMIT` 文案） |
 | `[own-25]`（PR-3a） | **ruled 2026-10-07**（R12 的收窄版）。加入清单 404 的解释文案按「需要创建人或负责人」写；创建人移出支路按钮对所有 `listIds` 行显示 | `TaskDetailLists.vue`、`TaskListView.vue`（加入任务 404 的合写文案）、`labels.ts` |
 | `[own-24]`（PR-3a） | 个人默认组落行前 `id === null`、不可改名 | `TaskGroupBoard.vue`、`TaskPersonalGroups.vue`、`labels.ts`（改名提示）、`tasksApi.ts`（`Group` 解析） |
-| `[own-06]`（PR-3a） | 改截止日不带 `remindAt` 时提醒不动；界面提示一句 | `TaskDetailEditor.vue` |
+| `[own-06]`（PR-3a） | 改期时省略 `remindAt`，与旧默认值相等的提醒会重算，点「保留原提醒」可明确提交当前时刻或不提醒。重载发现已保存的提醒有变化时，显示最新设置；需点「保留原提醒」才会明确提交该值。见[提醒改期设计](task-default-reminder-rescheduling-design-20261207.md) | `TaskDetailEditor.vue` |
 | `[own-07]`（PR-3a） | 碰日期必带时区；清日期带时间 `null` | `buildTaskPatch` |
 | `[own-11]`（PR-3a，§12-Q12 待裁） | `badgeScope` 键只在 `off` 时出现。前端按容忍解析（`[fe-14]`），owner 的任一答案都不需要改前端 | `fetchPendingCount`、`useTasksBadge.ts` |
 | `[own-14]`（PR-3a） | 成员经同一条 `DELETE` 退出清单；§5.1「本人退出」行与 §5.2 退出按钮 | `TaskListMembersDialog.vue` |
@@ -711,7 +711,7 @@ diff <(D) <(T) && diff <(T) <(G) && echo D=T=G
 | `[fe-16]` | 「分配给我」视角的分组板只在 `listResult.kind === 'ok'` 时挂载、读 pending / 失败时回退平铺、根容器保留 `data-testid="tasks-list"`（§2.4 状态表） |
 | `[fe-17]` | 草稿与比较的规范形：时间 `HH:MM`（服务端 `HH:MM:SS` 截断）、描述 `null` ≡ `''`、时区 `null` ≡ `''`（`initDraft`） |
 | `[fe-18]` | 左栏 `TaskListsSidebar` 的 `data-testid` 全部以 `tasks-lists-` 为前缀，不与 `tasks-view.spec.ts` TESTIDS 的任何 id 同名（§4.1） |
-| `[fe-19]` | 409 之后（以及编辑区之外触发的任何重拉之后）草稿只保留用户改过的字段：草稿值与草稿取自的服务端值不同的字段保留草稿值，其余字段取重拉后的值；提醒只在碰过且不同时算改过；下一次保存的 `expectedVersion` 取重拉后的 `version`（`tasksDraft.ts#rebaseDraft`；§12-Q15）。**ratified 2026-10-07** |
+| `[fe-19]` | 409 之后（以及编辑区之外触发的任何重拉之后）草稿只保留用户改过的字段：草稿值与草稿取自的服务端值不同的字段保留草稿值，其余字段取重拉后的值；提醒只在碰过且不同时算改过；下一次保存的 `expectedVersion` 取重拉后的 `version`（`tasksDraft.ts#rebaseDraftWithReminderStatus`；§12-Q15）。**ratified 2026-10-07** 2026-12-08 起的例外（随「保留原提醒」引入，不在 2026-10-07 裁定内）：改截止时，碰过且与已保存提醒相同的提醒（点「保留原提醒」、重选同一时刻或再选「不提醒」），服务端提醒未变就保留、仍算碰过；服务端提醒已变就取重拉值、不算碰过，草稿仍在改截止时提示重新选择。 |
 | `[fe-20]` | 详情带 S4 四键组时，开始日期、描述、提醒三条只读行总是渲染，编辑区打开时同样渲染（§12-Q16） |
 | `[fe-21]` | 清单页的页面态只取自清单读：清单项读的任何失败（含 404）只把清单项区换成「暂时无法读取」，页头、改名与归档照常；清单项读不是 `ok` 时不渲染加入任务表单（§12-Q17） |
 | `[fe-22]` | 左栏读的 404 是单独的「清单功能暂不可用」态，403 是「无权限」态，二者都不用失败文案（§12-Q18） |

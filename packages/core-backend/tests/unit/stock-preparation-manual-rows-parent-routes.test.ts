@@ -111,7 +111,8 @@ const http = () => {
 }
 const TOKEN = { authorization: 'Bearer mst_synthetic_token' }
 const createRow = (sheet: FakeSheet, data: Record<string, unknown>) => http().post(`/api/multitable/sheets/${sheet.sheetId}/manual-rows`).send({ data })
-const copyRow = (recordId: string) => http().post(`/api/multitable/records/${recordId}/manual-copy`).send({})
+const copyRow = (recordId: string, expectedParent?: { code: string; name: string | null }) =>
+  http().post(`/api/multitable/records/${recordId}/manual-copy`).send({ expectedParent })
 const editRow = (recordId: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   http().patch(`/api/multitable/records/${recordId}/manual-fields`).send({ data, ...extra })
 const context = (sheet: FakeSheet) => http().get('/api/multitable/context').query({ sheetId: sheet.sheetId })
@@ -429,6 +430,34 @@ describe('YP — 复制为新行: the parent pair is carried whole or not at all
     const source = plmRow(S.PREG, 'rec_mrp1_copy_noname', { ...SOURCE, parentComponentCode: 'SYN-PARENT' })
     const { copy } = await copyOf(source.id)
     expectCarried(copy, S.PREG, 'SYN-PARENT', null)
+  })
+
+  it('copies a sibling only under the confirmed drawing number and name', async () => {
+    const source = plmRow(S.PREG, 'sibling-source', { ...SOURCE, parentComponentCode: ' SYN-PARENT' })
+    const before = structuredClone(source)
+    const expected = { code: ' SYN-PARENT', name: null }
+    for (const stale of [{ ...expected, code: 'SYN-PARENT' }, { ...expected, name: 'Old name' }]) {
+      const res = await copyRow(source.id, stale)
+      expect(res.status).toBe(409)
+      expect(res.body.error.code).toBe('STALE_MANUAL_ROW_PARENT')
+      expectNoTransaction()
+    }
+    const res = await copyRow(source.id, expected)
+    expect(res.status).toBe(200)
+    const id = res.body.data.record.id
+    expect(id).not.toBe(source.id)
+    expectCarried(fake.records.get(id)!, S.PREG, expected.code, expected.name)
+    expect(fake.records.get(source.id)).toEqual(before)
+  })
+
+  it('refuses a sibling copy when permission to carry the pair was lost after confirmation', async () => {
+    const source = plmRow(S.PREG, 'masked-sibling-source', { ...SOURCE, parentComponentCode: 'SYN-PARENT' })
+    deny(S.PREG, 'parentComponentCode', { visible: false })
+    const res = await copyRow(source.id, { code: 'SYN-PARENT', name: null })
+    expect(res.status).toBe(409)
+    expect(res.body.error.code).toBe('STALE_MANUAL_ROW_PARENT')
+    expect(JSON.stringify(res.body)).not.toContain('SYN-PARENT')
+    expectNoTransaction()
   })
 
   it.each([
@@ -995,7 +1024,7 @@ describe('XP — GET /context: stockPreparationManualRows.parentFieldIds', () =>
     expect(block.editableFieldIds).toEqual(SIX(S.PREG))
     // the row's own 图号 column: what the web's self-parent pre-check compares a chosen parent with
     expect(block.componentCodeFieldId).toBe(ph(S.PREG, 'componentCode'))
-    expect(Object.keys(block)).toEqual(['state', 'editableFieldIds', 'requiredFieldIds', 'dialogFieldIds', 'parentFieldIds', 'componentCodeFieldId'])
+    expect(Object.keys(block)).toEqual(['state', 'editableFieldIds', 'requiredFieldIds', 'dialogFieldIds', 'parentFieldIds', 'componentCodeFieldId', 'componentNameFieldId'])
   })
 
   it.each([
@@ -1063,7 +1092,7 @@ describe('XP — GET /context: stockPreparationManualRows.parentFieldIds', () =>
       expect('componentCodeFieldId' in block).toBe(false)
       expect(Object.keys(block)).toEqual(['state', 'editableFieldIds', 'requiredFieldIds', 'dialogFieldIds', 'parentFieldIds'])
       // nothing else moved (the six are named whatever the actor may do with them, as before)
-      const { componentCodeFieldId: _dropped, ...rest } = unrestricted
+      const { componentCodeFieldId: _code, componentNameFieldId: _name, ...rest } = unrestricted
       expect(block).toEqual(rest)
     })
     it('图号 read-only for the actor is still readable: the id is sent', async () => {
@@ -1079,8 +1108,9 @@ describe('XP — GET /context: stockPreparationManualRows.parentFieldIds', () =>
       actor = ADMIN
       expect((await blockOf(S.PREG))!.componentCodeFieldId).toBe(ph(S.PREG, 'componentCode'))
     })
-    it('a column of ANOTHER name hidden (名称) changes nothing here', async () => {
+    it('a hidden 名称 omits its id while 图号 remains readable', async () => {
       deny(S.PREG, 'componentName', { visible: false })
+      expect((await blockOf(S.PREG))!.componentNameFieldId).toBeUndefined()
       expect((await blockOf(S.PREG))!.componentCodeFieldId).toBe(ph(S.PREG, 'componentCode'))
     })
   })

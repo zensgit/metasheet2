@@ -50,7 +50,7 @@ function mountGrid(props: GridProps) {
 describe('MetaGridTable i18n', () => {
   it('localizes the empty-records state and grid aria in zh-CN', () => {
     useLocale().setLocale('zh-CN')
-    const root = mountGrid({ rows: [] })
+    const root = mountGrid({ rows: [], canCreate: true })
     const text = root.textContent ?? ''
     expect(text).toContain('暂无记录')
     expect(text).toContain('点击')
@@ -62,12 +62,19 @@ describe('MetaGridTable i18n', () => {
 
   it('preserves the English empty state when locale is en', () => {
     useLocale().setLocale('en')
-    const root = mountGrid({ rows: [] })
+    const root = mountGrid({ rows: [], canCreate: true })
     const text = root.textContent ?? ''
     expect(text).toContain('No records yet')
     expect(text).toContain('+ New Record')
     expect(text).not.toContain('暂无记录')
     expect(root.querySelector('[role="grid"]')?.getAttribute('aria-label')).toBe('Data grid')
+  })
+
+  it('does not point at a create button the viewer does not have', () => {
+    useLocale().setLocale('zh-CN')
+    const text = mountGrid({ rows: [], canCreate: false }).textContent ?? ''
+    expect(text).toContain('暂无记录')
+    expect(text).not.toContain('新建记录')
   })
 
   it('localizes the no-search-match empty state in zh-CN', () => {
@@ -94,7 +101,7 @@ describe('MetaGridTable i18n', () => {
     expect(bar).toBeTruthy()
     const text = bar!.textContent ?? ''
     expect(text).toContain('已选择 1 条')
-    expect(text).toContain('设置字段')
+    expect(text).toContain('批量填写/修改')
     expect(text).toContain('清空字段')
     expect(text).toContain('删除所选')
     expect(text).toContain('清除')

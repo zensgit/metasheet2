@@ -1600,6 +1600,14 @@ function isRetryableStoredTriggerEvent(value: unknown): value is Record<string, 
     && Object.keys(value as Record<string, unknown>).length > 0
 }
 
+/**
+ * AOI-13 — a read check the caller supplies for the sheet of a stored execution (retry) or of a suspension
+ * (resume). It runs right after the load, before any other check: when it refuses, the call answers exactly as for
+ * an absent execution or an unknown token, so neither the answer nor a side effect tells the two apart. The runs
+ * API passes the attendance mirror fence (routes/automation.ts).
+ */
+export type AutomationStoredRunSheetCheck = (sheetId: string | null | undefined) => Promise<boolean>
+
 let sharedAutomationService: AutomationService | null = null
 
 export function setAutomationServiceInstance(service: AutomationService | null): void {
@@ -4633,9 +4641,10 @@ export class AutomationService {
   async retryExecution(
     executionId: string,
     initiatedBy: string,
+    canReadSheet?: AutomationStoredRunSheetCheck,
   ): Promise<{ execution: AutomationExecution } | { status: number; code: string; message: string }> {
     const original = await this.logService.getById(executionId)
-    if (!original) {
+    if (!original || (canReadSheet && !(await canReadSheet(original.sheetId)))) {
       return { status: 404, code: 'NOT_FOUND', message: `Execution ${executionId} not found` }
     }
     if (original.status !== 'failed' && original.status !== 'skipped') {
@@ -4817,9 +4826,10 @@ export class AutomationService {
   async resumeExecution(
     resumeToken: string,
     initiatedBy: string,
+    canReadSheet?: AutomationStoredRunSheetCheck,
   ): Promise<{ execution: AutomationExecution } | { status: number; code: string; message: string }> {
     const suspension = await this.suspensionService.findByToken(resumeToken)
-    if (!suspension) {
+    if (!suspension || (canReadSheet && !(await canReadSheet(suspension.sheetId)))) {
       return { status: 404, code: 'NOT_FOUND', message: 'Unknown resume token' }
     }
     if (suspension.status !== 'pending') {
@@ -5230,7 +5240,7 @@ export class AutomationService {
       logger.debug(`approval completion ${event.eventId} carries no templateId; approval.completed rules cannot match (v1 out-of-contract)`)
       return
     }
-    const rules = await this.loadEnabledApprovalCompletedRules(templateId)
+    const rules = await this.loadEnabledApprovalCompletedRules(templateId, event.approval.instanceId)
     // Housekeeping BEFORE the empty-list return: the dedup-ledger retention sweep is due-throttled and
     // fire-and-forget, and it must not become conditional on this channel happening to contribute rules
     // — the sheet-liveness filter inside the loader can now empty the list, which would otherwise have
@@ -5313,7 +5323,7 @@ export class AutomationService {
       logger.debug(`approval task ${event.eventId} carries no templateId; approval.task_created rules cannot match (v1 out-of-contract)`)
       return
     }
-    const rules = await this.loadEnabledApprovalTaskCreatedRules(templateId)
+    const rules = await this.loadEnabledApprovalTaskCreatedRules(templateId, event.approval.instanceId)
     // Housekeeping before the empty-list return, for the same reason as the completion twin.
     this.kickEventDedupLedgerSweepIfDue(Date.now())
     if (rules.length === 0) return
@@ -6007,33 +6017,43 @@ export class AutomationService {
    * in tests/integration/automation-approval-completed-trigger.test.ts; when #5780 lands that assertion
    * is expected to INVERT, and the inversion is the signal, not a regression.
    */
-  async loadEnabledApprovalCompletedRules(templateId: string): Promise<AutomationRule[]> {
-    const rows = await this.db
-      .selectFrom('automation_rules')
-      .selectAll()
-      .where('trigger_type', '=', APPROVAL_COMPLETED_TRIGGER)
-      .where('enabled', '=', true)
-      .where(sql<string>`trigger_config->>'templateId'`, '=', templateId)
-      .orderBy('created_at', 'asc')
-      .execute()
-    return this.dropRulesOnDeletedSheets(rows.map((r) => this.mapRow(r)), APPROVAL_COMPLETED_TRIGGER)
+  async loadEnabledApprovalCompletedRules(templateId: string, instanceId?: string): Promise<AutomationRule[]> {
+    return this.loadApprovalTriggerRules(APPROVAL_COMPLETED_TRIGGER, templateId, instanceId)
   }
 
-  /**
-   * A-2a: same template-keyed routing for approval.task_created rules (see
-   * loadEnabledApprovalCompletedRules) — including the same sheet-liveness filter, and the same
-   * deliberate absence of a base/tenant predicate (#5780).
-   */
-  async loadEnabledApprovalTaskCreatedRules(templateId: string): Promise<AutomationRule[]> {
-    const rows = await this.db
-      .selectFrom('automation_rules')
-      .selectAll()
-      .where('trigger_type', '=', APPROVAL_TASK_CREATED_TRIGGER)
+  async loadEnabledApprovalTaskCreatedRules(templateId: string, instanceId?: string): Promise<AutomationRule[]> {
+    return this.loadApprovalTriggerRules(APPROVAL_TASK_CREATED_TRIGGER, templateId, instanceId)
+  }
+
+  private async loadApprovalTriggerRules(
+    trigger: typeof APPROVAL_COMPLETED_TRIGGER | typeof APPROVAL_TASK_CREATED_TRIGGER,
+    templateId: string,
+    instanceId?: string,
+  ): Promise<AutomationRule[]> {
+    let select = this.db.selectFrom('automation_rules').selectAll()
+      .where('trigger_type', '=', trigger)
       .where('enabled', '=', true)
       .where(sql<string>`trigger_config->>'templateId'`, '=', templateId)
-      .orderBy('created_at', 'asc')
-      .execute()
-    return this.dropRulesOnDeletedSheets(rows.map((r) => this.mapRow(r)), APPROVAL_TASK_CREATED_TRIGGER)
+    if (instanceId) {
+      // The marker is committed with the native instance. Reading it first keeps ordinary
+      // deployments independent of the optional stock-preparation tables. A binding's FK
+      // requires a live instance row. If the row is absent, ordinary template routing lets
+      // the executor record the outcome (including FWB's instance_not_found refusal).
+      const marker = (await this.queryFn(
+        "SELECT metadata ? 'stockPreparationFlowId' AS bound,metadata->>'stockPreparationFlowId' AS flow_id FROM approval_instances WHERE id=$1",
+        [instanceId],
+      )).rows[0] as { bound: boolean; flow_id: string | null } | undefined
+      if (marker?.bound) {
+        select = select.where(sql<boolean>`EXISTS (SELECT 1 FROM stock_prep_row_handoff_flows f
+          JOIN stock_prep_row_handoffs b ON b.id=f.batch_id AND b.project_sealed_at IS NULL
+          JOIN user_orgs o ON o.org_id=b.tenant_id AND o.user_id=automation_rules.created_by AND o.is_active
+          JOIN users u ON u.id=o.user_id AND u.is_active
+          WHERE f.instance_id=${instanceId} AND f.id::text=${marker.flow_id}
+            AND b.sheet_id=automation_rules.sheet_id)`)
+      }
+    }
+    const rows = await select.orderBy('created_at', 'asc').execute()
+    return this.dropRulesOnDeletedSheets(rows.map((row) => this.mapRow(row)), trigger)
   }
 
   // ── Private helpers ─────────────────────────────────────────────────────

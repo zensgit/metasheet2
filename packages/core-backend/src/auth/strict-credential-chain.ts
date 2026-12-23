@@ -24,6 +24,7 @@ import {
   type StrictLoginGrantRevokeReason,
 } from './strict-login-grant-store.js'
 import { currentStrictGrantUsable } from './strict-dingtalk-entry.js'
+import { requireDeclaredForWrite } from './user-access-lock'
 
 const PROVIDER = 'dingtalk'
 const ORIGIN_BRAND = Symbol('closedExternalOrigin')
@@ -444,6 +445,9 @@ export async function sealExactAndCredentialSessions(
     ? await collectStrictGrantSessionUsers(caller, input.grantIds)
     : []
   const prelockIds = sortedUnique(input.legs.sessions ? [...sessionUsers, input.userId] : sessionUsers)
+  // The users whose watermark is written here. In a transaction that declared a complete set they
+  // are users of that set: a session of an exact grant belongs to the user of the grant.
+  requireDeclaredForWrite(prelockIds)
   if (prelockIds.length > 0) await prelockUserSessionWatermarks(caller, prelockIds)
   if (input.legs.sessions) {
     await advanceHeldCredentialWatermark(client, input.userId, input.actorId, input.reason)
@@ -763,6 +767,7 @@ function uniqueInOrder(values: readonly string[]): string[] {
 }
 
 async function reselectHeldUser(client: QueryClient, userId: string): Promise<void> {
+  requireDeclaredForWrite([userId])
   const locked = await client.query(
     `SELECT id FROM users WHERE id = $1::text FOR UPDATE`,
     [userId],
