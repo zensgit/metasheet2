@@ -171,7 +171,7 @@
             data-testid="connector-wizard-http-submit"
             :disabled="busy || connected"
           >
-            {{ bi('连接', 'Connect') }}
+            {{ httpSubmitLabel }}
           </button>
         </div>
       </form>
@@ -241,7 +241,7 @@
             data-testid="connector-wizard-k3-submit"
             :disabled="busy || connected"
           >
-            {{ bi('连接', 'Connect') }}
+            {{ k3SubmitLabel }}
           </button>
         </div>
       </form>
@@ -277,15 +277,22 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import {
-  bindSqlConnectorSystem,
-  connectHttpConnector,
-  connectK3Connector,
+  ConnectorConnectError,
   createSqlDataSourceAfterDraftTest,
   K3_FULL_PRESET_HREF,
   loadSqlConnectorObjects,
   PLM_SETUP_HREF,
+  saveHttpConnector,
+  saveK3Connector,
+  saveSqlConnectorSystem,
+  testSavedConnectorSystem,
+  testSavedK3Connector,
+  validateHttpConnectorFields,
+  validateK3ConnectorFields,
+  validateSqlConnectorFields,
   YIDA_SETUP_HREF,
   type ConnectorSchemaObject,
+  type ConnectorWizardIssue,
   type ConnectorWizardKind,
   type HttpAuthMode,
   type HttpConnectorFields,
@@ -293,6 +300,7 @@ import {
   type SqlConnectorFields,
   type SqlConnectorType,
 } from '../../services/integration/connectorWizard'
+import type { IntegrationExternalSystem } from '../../services/integration/k3WiseSetup'
 import type { K3WiseWebApiAuthMode } from '../../services/integration/k3WiseSetup'
 
 const props = defineProps<{
@@ -302,6 +310,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
+  persisted: []
   saved: []
 }>()
 
@@ -325,6 +334,9 @@ const connected = ref(false)
 const errorMessage = ref('')
 const schemaFailed = ref(false)
 const sqlDataSourceId = ref('')
+const sqlSavedSystemId = ref('')
+const httpSavedSystemId = ref('')
+const k3SavedSystem = ref<IntegrationExternalSystem | null>(null)
 const sqlObject = ref('')
 const sqlObjects = ref<ConnectorSchemaObject[]>([])
 
@@ -363,7 +375,20 @@ const k3Form = reactive<K3ConnectorFields>({
 const sqlSubmitLabel = computed(() => {
   if (busy.value) return bi('处理中…', 'Working…')
   if (!sqlDataSourceId.value) return bi('测试并创建', 'Test and create')
+  if (sqlSavedSystemId.value) return bi('再测连接', 'Test again')
   return bi('完成连接', 'Finish connect')
+})
+
+const httpSubmitLabel = computed(() => {
+  if (busy.value) return bi('处理中…', 'Working…')
+  if (httpSavedSystemId.value) return bi('再测连接', 'Test again')
+  return bi('连接', 'Connect')
+})
+
+const k3SubmitLabel = computed(() => {
+  if (busy.value) return bi('处理中…', 'Working…')
+  if (k3SavedSystem.value) return bi('再测连接', 'Test again')
+  return bi('连接', 'Connect')
 })
 
 function resetState(): void {
@@ -373,6 +398,9 @@ function resetState(): void {
   errorMessage.value = ''
   schemaFailed.value = false
   sqlDataSourceId.value = ''
+  sqlSavedSystemId.value = ''
+  httpSavedSystemId.value = ''
+  k3SavedSystem.value = null
   sqlObject.value = ''
   sqlObjects.value = []
   Object.assign(sqlForm, {
@@ -419,6 +447,16 @@ function fail(zh: string, en: string): void {
   errorMessage.value = bi(zh, en)
 }
 
+function failIssue(issue: ConnectorWizardIssue | undefined): boolean {
+  if (!issue) return false
+  fail(issue.zh, issue.en)
+  return true
+}
+
+function connectError(error: unknown): ConnectorConnectError | null {
+  return error instanceof ConnectorConnectError ? error : null
+}
+
 async function retrySqlSchema(): Promise<void> {
   if (!sqlDataSourceId.value) return
   busy.value = true
@@ -440,18 +478,32 @@ async function retrySqlSchema(): Promise<void> {
 async function onSqlPrimary(): Promise<void> {
   errorMessage.value = ''
   if (!sqlDataSourceId.value) {
-    if (!sqlForm.name || !sqlForm.host || !sqlForm.database) {
-      fail('请填写名称、主机和数据库。', 'Name, host, and database are required.')
-      return
-    }
+    if (failIssue(validateSqlConnectorFields(sqlForm)[0])) return
     busy.value = true
     try {
       const created = await createSqlDataSourceAfterDraftTest({ ...sqlForm })
       sqlDataSourceId.value = created.dataSourceId
       sqlForm.password = ''
       await retrySqlSchema()
+    } catch (error) {
+      const stage = connectError(error)?.stage
+      if (stage === 'create') fail('连接测试已通过，但创建数据源失败。', 'The connection test passed, but creating the data source failed.')
+      else fail('连接测试未通过，尚未保存。', 'The connection test did not pass. Nothing was saved.')
+    } finally {
+      busy.value = false
+    }
+    return
+  }
+
+  if (sqlSavedSystemId.value) {
+    busy.value = true
+    try {
+      await testSavedConnectorSystem(sqlSavedSystemId.value)
+      connected.value = true
+      emit('saved')
     } catch {
-      fail('SQL 连接测试或创建失败。', 'SQL connection test or create failed.')
+      fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
+      emit('persisted')
     } finally {
       busy.value = false
     }
@@ -464,15 +516,23 @@ async function onSqlPrimary(): Promise<void> {
   }
   busy.value = true
   try {
-    await bindSqlConnectorSystem({
+    const system = await saveSqlConnectorSystem({
       name: sqlForm.name,
       dataSourceId: sqlDataSourceId.value,
       object: sqlObject.value,
     })
+    sqlSavedSystemId.value = system.id
+    emit('persisted')
+    await testSavedConnectorSystem(system.id)
     connected.value = true
     emit('saved')
-  } catch {
-    fail('保存 SQL 只读连接失败。', 'Saving the SQL read-only connection failed.')
+  } catch (error) {
+    if (connectError(error)?.stage === 'test' || sqlSavedSystemId.value) {
+      fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
+      emit('persisted')
+    } else {
+      fail('保存 SQL 只读连接失败。', 'Saving the SQL read-only connection failed.')
+    }
   } finally {
     busy.value = false
   }
@@ -480,20 +540,27 @@ async function onSqlPrimary(): Promise<void> {
 
 async function onHttpSubmit(): Promise<void> {
   errorMessage.value = ''
-  if (!httpForm.name || !httpForm.baseUrl) {
-    fail('请填写名称和 Base URL。', 'Name and base URL are required.')
-    return
-  }
+  if (!httpSavedSystemId.value && failIssue(validateHttpConnectorFields(httpForm)[0])) return
   busy.value = true
   try {
-    await connectHttpConnector({ ...httpForm })
-    httpForm.apiKey = ''
-    httpForm.bearerToken = ''
-    httpForm.password = ''
+    if (!httpSavedSystemId.value) {
+      const system = await saveHttpConnector({ ...httpForm })
+      httpSavedSystemId.value = system.id
+      httpForm.apiKey = ''
+      httpForm.bearerToken = ''
+      httpForm.password = ''
+      emit('persisted')
+    }
+    await testSavedConnectorSystem(httpSavedSystemId.value)
     connected.value = true
     emit('saved')
-  } catch {
-    fail('HTTP 连接保存或测试失败。', 'HTTP connection save or test failed.')
+  } catch (error) {
+    if (connectError(error)?.stage === 'test' || httpSavedSystemId.value) {
+      fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
+      emit('persisted')
+    } else {
+      fail('HTTP 连接保存失败，尚未保存。', 'Saving the HTTP connection failed. Nothing was saved.')
+    }
   } finally {
     busy.value = false
   }
@@ -501,15 +568,25 @@ async function onHttpSubmit(): Promise<void> {
 
 async function onK3Submit(): Promise<void> {
   errorMessage.value = ''
+  if (!k3SavedSystem.value && failIssue(validateK3ConnectorFields(k3Form)[0])) return
   busy.value = true
   try {
-    await connectK3Connector({ ...k3Form })
-    k3Form.authorityCode = ''
-    k3Form.password = ''
+    if (!k3SavedSystem.value) {
+      k3SavedSystem.value = await saveK3Connector({ ...k3Form })
+      k3Form.authorityCode = ''
+      k3Form.password = ''
+      emit('persisted')
+    }
+    await testSavedK3Connector(k3SavedSystem.value, { ...k3Form })
     connected.value = true
     emit('saved')
-  } catch {
-    fail('K3 WISE 连接保存或测试失败。', 'K3 WISE connection save or test failed.')
+  } catch (error) {
+    if (connectError(error)?.stage === 'test' || k3SavedSystem.value) {
+      fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
+      emit('persisted')
+    } else {
+      fail('K3 WISE 连接保存失败，尚未保存。', 'Saving the K3 WISE connection failed. Nothing was saved.')
+    }
   } finally {
     busy.value = false
   }
