@@ -216,6 +216,48 @@ describe('default rule timezone prefill', () => {
     }, { timeout: 10000 })
   }
 
+  describe('additional display timezones block', () => {
+    const block = () => container!.querySelector<HTMLElement>('#attendance-admin-default-rule [data-attendance-display-timezones]')
+    const companyLine = () => container!.querySelector('[data-display-timezones-company]')?.textContent?.trim()
+    const reads = () => calls.filter((call) => call.url.includes('/api/attendance/display-timezones'))
+
+    it.each([
+      ['America/New_York', /^公司时区：-0[45]:00 · 纽约（在上方「时区」修改）$/],
+      ['Asia/Shanghai', /^公司时区：\+08:00 · 北京（在上方「时区」修改）$/],
+    ])('company %s: reads once, below Save rule, and names the saved company timezone', async (zone, line) => {
+      ruleGetData = loadedRule(zone, true)
+      await mountAdmin()
+      expect(saveButton().textContent?.trim()).toBe('保存规则')
+      expect(saveButton().compareDocumentPosition(block()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(companyLine()).toMatch(line)
+      expect(reads()).toEqual([{ url: '/api/attendance/display-timezones', method: 'GET', body: null }])
+
+      // A zone picked in the form is not the company timezone before it is saved.
+      const state = app!._instance!.setupState as unknown as { ruleForm: { timezone: string } }
+      state.ruleForm.timezone = 'Europe/London'
+      await nextTick()
+      expect(companyLine()).toMatch(line)
+    }, 30000)
+
+    it('names no company timezone for the built-in rule', async () => {
+      await mountAdmin()
+      expect(companyLine()).toBe('公司时区：未读取到本组织保存的默认规则')
+    }, 30000)
+
+    it.each([
+      ['another console section', { mode: 'admin' as const, initialSectionId: 'attendance-admin-settings' }],
+      ['the console home', { mode: 'admin' as const }],
+      ['the overview', { mode: 'overview' as const }],
+    ])('sends no request from %s', async (_name, props) => {
+      ruleGetData = loadedRule('America/New_York', true)
+      app = createAttendanceApp(AttendanceView, props)
+      app.mount(container!)
+      await flushUi(40)
+      expect(calls.length).toBeGreaterThan(0)
+      expect(reads()).toEqual([])
+    }, 30000)
+  })
+
   it('prefills and saves the browser place zone for the built-in UTC rule', async () => {
     await mountAdmin()
     const expectedLabel = formatTimezoneOptionLabel('Asia/Bangkok', new Date(), 'zh')

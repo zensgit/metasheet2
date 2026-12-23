@@ -91,6 +91,7 @@ export type WorkbenchLabelKey =
   // #5813: the header Comments button ends an in-progress comment edit (see onToggleComments).
   | 'confirm.discardCommentEdit'
   // Customer feedback 2026-10-27: the drawer's 复制 asks first; /context `recordDuplicateBlocked` reason.
+  | 'toast.pasteRowsFailed'
   | 'confirm.duplicateRecord' | 'notice.recordDuplicateBlocked'
   // R-66: PLM rows of a stock-preparation template sheet cannot be deleted (rowActions.deleteBlockedReason) and a
   // deleted one cannot be restored while its key is live / unresolvable (trash restoreBlocked).
@@ -209,6 +210,7 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'toast.recordDeleted': { en: 'Record deleted', zh: '记录已删除' },
   // Customer feedback 2026-10-27: 「记录已复制」 read as "copied to the clipboard"; the record is already added.
   'toast.recordDuplicated': { en: 'Added 1 duplicated record', zh: '已新增 1 条复制的记录' },
+  'toast.pasteRowsFailed': { en: 'Could not paste the row', zh: '粘贴为新行失败' },
   'confirm.duplicateRecord': {
     en: 'Add a new record to this sheet with the same content as this row? (This does not copy to the clipboard.)',
     zh: '将在本表新增一条与此行内容相同的记录（不是复制到剪贴板），确定吗？',
@@ -601,6 +603,36 @@ export function recordsFailedToImport(
 
 export function duplicateRowsSkipped(n: number, isZh: boolean): string {
   return isZh ? `${n} 条重复行已跳过` : `${n} duplicate row${n === 1 ? '' : 's'} skipped`
+}
+
+// Row clipboard (右键「复制此行」/「粘贴为新行」).
+export function pasteRowsConfirm(n: number, keepsParents: boolean, isZh: boolean): string {
+  const parents = keepsParents ? (isZh ? '，并沿用各行的父组件' : ', each under the parent component of its source row') : ''
+  return isZh ? `将在本表新增 ${n} 行，内容与复制的行相同${parents}。确定吗？` : `Add ${n} new row${n === 1 ? '' : 's'} to this sheet from the copied rows${parents}?`
+}
+export function pasteRowsLimit(limit: number, isZh: boolean): string {
+  return isZh ? `一次最多新增 ${limit} 行，请减少勾选后重试。` : `Add at most ${limit} rows at a time. Tick fewer rows and try again.`
+}
+export function rowsPasted(n: number, isZh: boolean): string {
+  return isZh ? `已新增 ${n} 行` : `Added ${n} row${n === 1 ? '' : 's'}`
+}
+/** Goes before the result of a paste that ended after the user moved to another sheet. */
+export function rowsPastedElsewhere(sheetName: string, isZh: boolean): string {
+  return isZh ? `「${sheetName}」：` : `"${sheetName}": `
+}
+export function rowsPastePartial(done: number, left: number, unknown: number, reason: string | null, isZh: boolean): string {
+  const parts = isZh
+    ? [`已新增 ${done} 行`, left ? `${left} 行未新增` : '', unknown ? `${unknown} 行结果不明，请先在表中核对，避免重复` : '']
+    : [`Added ${done}`, left ? `${left} not added` : '', unknown ? `${unknown} unconfirmed: check the sheet before adding it again` : '']
+  const text = parts.filter(Boolean).join(isZh ? '，' : '; ') + (isZh ? '。' : '.')
+  return reason ? `${text}${isZh ? '原因：' : ' Reason: '}${reason}` : text
+}
+export function deleteRowsConfirm(n: number, isZh: boolean, selected = n): string {
+  if (selected > n) {
+    return isZh ? `选中的 ${selected} 行里有 ${n} 行可以删除，其余保留。确定删除这 ${n} 行吗？`
+      : `${n} of the ${selected} selected rows can be deleted; the others stay. Delete ${n === 1 ? 'it' : 'them'}?`
+  }
+  return isZh ? `确定删除 ${n} 行吗？` : `Delete ${n} row${n === 1 ? '' : 's'}?`
 }
 
 export function recordsDeleted(n: number, isZh: boolean): string {

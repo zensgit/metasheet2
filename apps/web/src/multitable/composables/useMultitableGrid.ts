@@ -2,7 +2,7 @@ import { ref, shallowRef, computed, watch, type Ref, type ComputedRef, type Watc
 import { useLocale } from '../../composables/useLocale'
 import { getAuthPrincipalKey, parseJwtPayload, readStoredToken } from '../../composables/authPrincipal'
 import { authHeaders } from '../../utils/api'
-import { GATEWAY_INTERFERENCE } from '../../utils/networkErrors'
+import { GATEWAY_INTERFERENCE, isWriteRefused } from '../../utils/networkErrors'
 import type {
   MetaCapabilityOrigin,
   LinkedRecordSummary,
@@ -216,6 +216,18 @@ export function emptyGroupInfo(): Record<string, unknown> {
 export function buildSortInfo(rules: SortRule[]): { rules: Array<{ fieldId: string; desc: boolean }> } | undefined {
   if (!rules.length) return undefined
   return { rules: rules.map((r) => ({ fieldId: r.fieldId, desc: r.direction === 'desc' })) }
+}
+
+function parseSortRules(sortInfo: unknown): SortRule[] {
+  const rules = (sortInfo as { rules?: unknown } | null | undefined)?.rules
+  return (Array.isArray(rules) ? rules : []).map((r: any) => ({
+    fieldId: String(r?.fieldId ?? ''),
+    direction: r?.desc ? 'desc' as const : 'asc' as const,
+  })).filter((r) => r.fieldId)
+}
+
+function filterNodeFieldIds(node: FilterNode): string[] {
+  return isFilterGroup(node) ? node.conditions.flatMap(filterNodeFieldIds) : [node.fieldId]
 }
 
 export function buildFilterInfo(
@@ -705,7 +717,6 @@ export function useMultitableGrid(opts: {
       lastBatchId.value = null
       opts.onRowsOwnerChanged?.()
     }
-    dropSortFilterUnlessOwner(identity)
     rowsIdentity = identity
   }
   function isRowsIdentity(identity: GridWriteIdentity) {
@@ -824,7 +835,6 @@ export function useMultitableGrid(opts: {
   const filterGroups = ref<FilterGroup[]>([])
   const sortFilterDirty = ref(false)
   const filterInvalid = ref(false)
-
   function setFilterInvalid(invalid: boolean) {
     filterInvalid.value = invalid
   }
@@ -849,8 +859,43 @@ export function useMultitableGrid(opts: {
   // (selectView + an explicit loadViewData that runs BEFORE the view-switch watcher), write the PREVIOUS view's
   // staged rules into the new view — and it writes only the facet(s) that differ from this baseline. Every
   // assignment installs a NEW object, so object identity doubles as the generation for compare-and-set.
-  type SortFilterBaseline = { viewId: string; sortKey: string; filterKey: string; filterChanged?: boolean }
+  // `identity` / `personal`: whose session read it, and whether it was the user's own (personal) config. Edits staged on
+  // it stay with that account, and never move from a personal config to the shared view. A key of '' is not known (see
+  // `overtook` in syncFromView): that facet counts as changed.
+  type SortFilterBaseline = { viewId: string; sortKey: string; filterKey: string; identity: GridWriteIdentity; personal: boolean; filterChanged?: boolean }
   let sortFilterBaseline: SortFilterBaseline | null = null
+  // An 应用 the server did not take: the next read of the view that lands puts the stored rules back over that edit.
+  let refusedSortFilter: SortFilterBaseline | null = null
+  // Sort/filter writes not settled yet, with the facets each one carries.
+  const unsettledWrites = new Set<{ viewId: string; sort: boolean; filter: boolean }>()
+  // The rules the rows shown were read with, as opposed to the toolbar's, which may be staged. The sort follows an 应用
+  // at once, like the header arrows; the filter changes only when a read lands.
+  const appliedSortRules = shallowRef<SortRule[]>([])
+  const appliedFilter = shallowRef<{ key: string; fieldIds: string[] } | null>(null)
+  const isPersonalConfig = (viewId: string) => opts.isPersonalMode?.(viewId) === true
+  // Leaving personal mode (a reset, or a context refresh that finds no saved override) drops what was staged in it: it
+  // was meant for this user only, and from here on 应用 writes to the shared view.
+  watch(() => [opts.viewId.value, isPersonalConfig(opts.viewId.value)] as const, ([viewId, personal], [previousId, wasPersonal]) => {
+    if (viewId !== previousId || personal || !wasPersonal) return
+    if (sortFilterDirty.value || filterInvalid.value) {
+      filterInvalid.value = false
+      sortFilterDirty.value = false
+      if (loadedSortFilter) showSortFilter(loadedSortFilter)
+    }
+    // Read under personal mode: nothing can be saved from it to the shared view, so read that one now.
+    if (sortFilterBaseline?.personal) void loadViewData(page.value.offset)
+  }, { flush: 'sync' })
+  // The stored sort/filter last read, to go back to.
+  let loadedSortFilter: { sortInfo?: unknown; filterInfo?: unknown } | null = null
+  // An account other than the one that staged the edits must not see them, also when its own read fails.
+  function dropOtherAccountsEdits() {
+    if (sortFilterBaseline && !sameBinding(sortFilterBaseline.identity, readGridWriteIdentity())) resetSortFilterState()
+  }
+  if (opts.sessionEpoch) watch(opts.sessionEpoch, dropOtherAccountsEdits, { flush: 'sync' })
+  function stagedOn(viewId: string): SortFilterBaseline | null {
+    const baseline = sortFilterDirty.value || filterInvalid.value ? sortFilterBaseline : null
+    return baseline?.viewId === viewId && !(baseline.personal && !isPersonalConfig(viewId)) ? baseline : null
+  }
   // Sort/filter writes still in flight, per view: the tail of that view's write chain (#6075 round 2). Writes to
   // one view are SERIALISED — each is sent only after the previous one settled — so the server applies them in
   // the order the user pressed 应用 (last write wins); and loadViewData reads a view only after the writes to it have
@@ -942,7 +987,8 @@ export function useMultitableGrid(opts: {
 
   // A conflict reload may need a second read for a record outside the page. Only the
   // request that actually installed this page can attest that it is still current.
-  async function readPage(offset: number, size?: number, reload?: ConflictReload): Promise<(() => boolean) | undefined> {
+  // `apply`: the user pressed 应用 (or a header sort / 清除筛选). Only then are staged sort/filter edits saved to the view.
+  async function readPage(offset: number, size?: number, reload?: ConflictReload, apply = false): Promise<(() => boolean) | undefined> {
     const sid = opts.sheetId.value
     const vid = opts.viewId.value
     if (!sid) return
@@ -965,7 +1011,8 @@ export function useMultitableGrid(opts: {
     error.value = null
     loadError.value = null
     try {
-      // Persist dirty sort/filter before loading — but ONLY state that was loaded from `vid` itself. Anything
+      // On 应用, persist dirty sort/filter before loading; any other read leaves them staged (syncFromView keeps them).
+      // And ONLY state that was loaded from `vid` itself. Anything
       // else is either the previous view's (create-view path: selectView + an explicit loadViewData run before
       // the view-switch watcher resets) or not known yet (vid's load in flight / failed). Writing it would put
       // foreign rules into vid, or wipe vid's stored rules with an empty toolbar — drop it instead; the load
@@ -973,10 +1020,9 @@ export function useMultitableGrid(opts: {
       // Writes to vid already in flight BEFORE this load (captured before persistSortFilter queues this load's own).
       const writesAhead = vid ? sortFilterWriteTails.get(vid) : undefined
       let ownWrite: Promise<void> | undefined
-      dropSortFilterUnlessOwner()
-      if (sortFilterDirty.value && vid && !filterInvalid.value) {
-        if (sortFilterBaseline?.viewId === vid) ownWrite = persistSortFilter(vid)
-        else resetSortFilterState()
+      if (sortFilterDirty.value && vid) {
+        if (!stagedOn(vid)) resetSortFilterState()
+        else if (apply && !filterInvalid.value) ownWrite = persistSortFilter(vid)
       }
       // Read-after-write (#6075 round 2): do not read vid while a sort/filter write to it is in flight — a GET that
       // overtakes the PATCH returns the pre-write rules, and syncing from it would show (and baseline) a state the
@@ -989,6 +1035,8 @@ export function useMultitableGrid(opts: {
       if (!isCurrentRequest()) return
       const query = rowQuery.value
       loadIdentity = readGridWriteIdentity()
+      const ahead = [...unsettledWrites].filter(write => write.viewId === vid)
+      const overtook = { sort: ahead.some(write => write.sort), filter: ahead.some(write => write.filter) }
       const current = () => isCurrentRequest() && contextId === rangeContextId
         && sameGridWriteIdentity(loadIdentity, readGridWriteIdentity())
         && (!reload || (conflict.value === reload.conflict && sameGridWriteIdentity(loadIdentity, rowsIdentity)))
@@ -1005,6 +1053,7 @@ export function useMultitableGrid(opts: {
       })
       if (!isCurrentRequest() || (reload && !current())) return
       if (!sameBinding(loadIdentity, readGridWriteIdentity())) {
+        dropOtherAccountsEdits()
         discardPage(null)
         loadError.value = { kind: 'failed' }
         error.value = fallback('grid.errorLoadViewData')
@@ -1052,12 +1101,15 @@ export function useMultitableGrid(opts: {
       // No view ⇒ the server applied no sort/filter/hidden columns/grouping, so the grid must not claim any
       // (客户反馈 2026-09-24 #5). It stays "not known" too (no baseline, no viewStateLoadedFor): with no view to
       // compare against, nothing may be persisted.
-      if (data.view) syncFromView(data.view, vid || undefined)
+      if (data.view) syncFromView(data.view, vid || undefined, loadIdentity, overtook, data.fields?.length === 0)
       else resetViewState()
       if (contextId === rangeContextId) loadedRangeContextId = contextId
       return current
     } catch (e: any) {
       if (!isCurrentRequest()) return
+      // Nothing to show instead: a refused edit stays staged for the user to 应用 again.
+      refusedSortFilter = null
+      dropOtherAccountsEdits()
       error.value = e.message ?? fallback('grid.errorLoadViewData')
       // A 403 counts as denied only when it carries an error code; a page rewritten on the way and the password-change answer are failed loads.
       const code = e?.code
@@ -1217,11 +1269,11 @@ export function useMultitableGrid(opts: {
     nestedFilterNodes.value = null
     sortFilterDirty.value = false
     sortFilterBaseline = null
+    refusedSortFilter = null
+    loadedSortFilter = null
+    appliedSortRules.value = []
+    appliedFilter.value = null
     liveDiscard = null
-  }
-
-  function dropSortFilterUnlessOwner(identity: GridWriteIdentity = readGridWriteIdentity()) {
-    if (!sameGridWriteIdentity(rowsIdentity, identity)) resetSortFilterState()
   }
 
   // Everything a view switch must forget (客户反馈 2026-09-24 #5, #6075 round 2): the sort/filter state AND the
@@ -1279,10 +1331,56 @@ export function useMultitableGrid(opts: {
       ?? emptyFilterInfo(filterConjunction.value)
   }
 
+  /** Put a stored sort/filter into the toolbar. */
+  function showSortFilter(stored: { sortInfo?: unknown; filterInfo?: unknown }) {
+    sortRules.value = parseSortRules(stored.sortInfo)
+    // Parse server filter (nesting-aware). The flat `filterRules` mirror the top-level LEAF conditions for
+    // the current flat toolbar; if the stored filter has any subgroup, the full ordered tree is kept in
+    // `nestedFilterNodes` so save round-trips faithfully (the old flat parse silently dropped group nodes —
+    // a group has no fieldId, so `.filter(r => r.fieldId)` discarded it and the next save lost it).
+    // parseFilterTree returns null for an absent / `{}` / no-conditions filterInfo ⇒ everything cleared.
+    const tree = parseFilterTree(stored.filterInfo)
+    filterConjunction.value = tree?.conjunction ?? 'and'
+    filterRules.value = tree ? tree.nodes.filter((n): n is FilterRule => !isFilterGroup(n)) : []
+    filterGroups.value = tree ? tree.nodes.filter((n): n is FilterGroup => isFilterGroup(n)) : []
+    nestedFilterNodes.value = tree && tree.nodes.some(isFilterGroup) ? tree.nodes : null
+  }
+
   // `forViewId`: the view the caller asked for (loadViewData passes its request's viewId). The view's own
   // `id` wins when present, so state is only ever attributed to the view it was actually read from.
-  function syncFromView(view: { id?: string; filterInfo?: Record<string, unknown>; sortInfo?: Record<string, unknown>; hiddenFieldIds?: string[]; fieldOrder?: string[] }, forViewId?: string) {
+  // Edits staged in the toolbar on this same view, by the same account, stay staged per facet over the rules just read.
+  // `overtook`: the facets a write was still carrying when this read went out (SORT_FILTER_WRITE_WAIT_MS), so what was
+  // read may be about to change. A staged edit of such a facet stays staged and is sent on 应用 whatever was read; else
+  // undoing the write would look like no change.
+  function syncFromView(view: { id?: string; filterInfo?: Record<string, unknown>; sortInfo?: Record<string, unknown>; hiddenFieldIds?: string[]; fieldOrder?: string[] }, forViewId?: string, identity = readGridWriteIdentity(), overtook = { sort: false, filter: false }, emptyFieldList = false) {
     const loadedViewId = typeof view.id === 'string' && view.id ? view.id : (forViewId ?? opts.viewId.value)
+    const staged = stagedOn(loadedViewId)
+    const before = staged && sameBinding(staged.identity, identity) ? staged : null
+    const refused = refusedSortFilter?.viewId === loadedViewId ? refusedSortFilter : null
+    refusedSortFilter = null
+    const isStaged = (key: string, stored: string, rejected?: string) => key !== stored && key !== rejected
+    // An edit that names a column deleted since cannot be saved; it would have the server refuse the other facet too.
+    // (A stored rule can name a column this user does not see, so only a column new in the edit counts.)
+    const namesOnlyKnown = (staged: string[], stored: string[]) => !fields.value.length
+      || staged.every(id => stored.includes(id) || fields.value.some(field => field.id === id))
+    const storedNodes = parseFilterTree(view.filterInfo)?.nodes ?? []
+    const stagedSort = before && isStaged(JSON.stringify(currentSortInfo()), before.sortKey, refused?.sortKey)
+      && namesOnlyKnown(sortRules.value.map(rule => rule.fieldId), parseSortRules(view.sortInfo).map(rule => rule.fieldId))
+      ? sortRules.value : null
+    // Invalid date text can still have the stored key. Drop the draft if the last visible field is gone.
+    const stagedFilter = before && (filterInvalid.value
+      ? !emptyFieldList
+      : isStaged(JSON.stringify(currentFilterInfo()), before.filterKey, refused?.filterKey))
+      && namesOnlyKnown([...filterRules.value, ...filterGroups.value].flatMap(filterNodeFieldIds), storedNodes.flatMap(filterNodeFieldIds))
+      ? { rules: filterRules.value, groups: filterGroups.value, conjunction: filterConjunction.value, nested: nestedFilterNodes.value }
+      : null
+    // The loaded view is AUTHORITATIVE for sort + filter (客户反馈 2026-09-24 #5): a view whose sortInfo has no
+    // `rules` array (a new view is created with `sortInfo: {}`) or whose filterInfo has no `conditions` means
+    // "no sort" / "no filter", NOT "keep whatever the previous view left in the toolbar". Keeping it showed the
+    // previous view's 排序 badge + header arrows on the new view, and the next 应用 / header click / 清除筛选
+    // then PERSISTED those foreign rules into it.
+    loadedSortFilter = { sortInfo: view.sortInfo, filterInfo: view.filterInfo }
+    showSortFilter(loadedSortFilter)
     // Authoritative like sort/filter (#6075 round 2): no hidden list on the loaded view ⇒ every column shown,
     // never "keep the previous view's hidden columns".
     hiddenFieldIds.value = Array.isArray(view.hiddenFieldIds) ? [...view.hiddenFieldIds] : []
@@ -1300,47 +1398,37 @@ export function useMultitableGrid(opts: {
         ? [gi.fieldId]
         : []
     groupFieldIds.value = normalizeGroupFieldIds(rawIds)
-    viewStateLoadedFor = loadedViewId || null
-
-    // Refresh permissions, visibility and grouping even while the date editor has
-    // an invalid draft. Replacing its rule would silently accept the previous day.
-    const tree = parseFilterTree(view.filterInfo)
-    if (filterInvalid.value && loadedViewId && sortFilterBaseline?.viewId === loadedViewId) {
-      // Preserve the draft, but remember a concurrent change so a correction cannot overwrite it.
-      const incoming = tree ? buildFilterInfoFromNodes(tree.nodes, tree.conjunction) : emptyFilterInfo()
-      sortFilterBaseline.filterChanged = JSON.stringify(incoming) !== sortFilterBaseline.filterKey
-      return
-    }
-    filterInvalid.value = false
-    // The loaded view is AUTHORITATIVE for sort + filter (客户反馈 2026-09-24 #5): a view whose sortInfo has no
-    // `rules` array (a new view is created with `sortInfo: {}`) or whose filterInfo has no `conditions` means
-    // "no sort" / "no filter", NOT "keep whatever the previous view left in the toolbar". Keeping it showed the
-    // previous view's 排序 badge + header arrows on the new view, and the next 应用 / header click / 清除筛选
-    // then PERSISTED those foreign rules into it.
-    // Parse server sort
-    const rawSortRules = view.sortInfo && Array.isArray((view.sortInfo as any).rules)
-      ? ((view.sortInfo as any).rules as any[])
-      : []
-    sortRules.value = rawSortRules.map((r: any) => ({
-      fieldId: String(r?.fieldId ?? ''),
-      direction: r?.desc ? 'desc' as const : 'asc' as const,
-    })).filter((r) => r.fieldId)
-    // Parse server filter (nesting-aware). The flat `filterRules` mirror the top-level LEAF conditions for
-    // the current flat toolbar; if the stored filter has any subgroup, the full ordered tree is kept in
-    // `nestedFilterNodes` so save round-trips faithfully (the old flat parse silently dropped group nodes —
-    // a group has no fieldId, so `.filter(r => r.fieldId)` discarded it and the next save lost it).
-    // parseFilterTree returns null for an absent / `{}` / no-conditions filterInfo ⇒ everything cleared.
-    filterConjunction.value = tree?.conjunction ?? 'and'
-    filterRules.value = tree ? tree.nodes.filter((n): n is FilterRule => !isFilterGroup(n)) : []
-    filterGroups.value = tree ? tree.nodes.filter((n): n is FilterGroup => isFilterGroup(n)) : []
-    nestedFilterNodes.value = tree && tree.nodes.some(isFilterGroup) ? tree.nodes : null
     sortFilterDirty.value = false
     // Re-established from the server: a pending discard's restore must not put the stale baseline back over it.
     liveDiscard = null
     // This state now IS the named view's stored sort/filter — the baseline persistSortFilter diffs against.
     sortFilterBaseline = loadedViewId
-      ? { viewId: loadedViewId, sortKey: JSON.stringify(currentSortInfo()), filterKey: JSON.stringify(currentFilterInfo()) }
+      ? { viewId: loadedViewId, sortKey: JSON.stringify(currentSortInfo()), filterKey: JSON.stringify(currentFilterInfo()), identity, personal: isPersonalConfig(loadedViewId) }
       : null
+    appliedSortRules.value = sortRules.value.map(rule => ({ ...rule }))
+    appliedFilter.value = {
+      key: JSON.stringify(currentFilterInfo()),
+      fieldIds: [...new Set([...filterRules.value, ...filterGroups.value].flatMap(filterNodeFieldIds))],
+    }
+    if (sortFilterBaseline && stagedSort && overtook.sort) sortFilterBaseline.sortKey = ''
+    if (sortFilterBaseline && stagedFilter && before) {
+      // A correction may be followed by another read before 应用. Keep the conflict until the edit is dropped.
+      sortFilterBaseline.filterChanged = before.filterChanged || (filterInvalid.value && (overtook.filter || before.filterKey !== sortFilterBaseline.filterKey))
+      if (overtook.filter) sortFilterBaseline.filterKey = ''
+    } else {
+      filterInvalid.value = false
+    }
+    if (stagedSort) sortRules.value = stagedSort
+    if (stagedFilter) {
+      filterRules.value = stagedFilter.rules
+      filterGroups.value = stagedFilter.groups
+      filterConjunction.value = stagedFilter.conjunction
+      nestedFilterNodes.value = stagedFilter.nested
+    }
+    sortFilterDirty.value = !!sortFilterBaseline
+      && (JSON.stringify(currentSortInfo()) !== sortFilterBaseline.sortKey || JSON.stringify(currentFilterInfo()) !== sortFilterBaseline.filterKey)
+    // …and the column / grouping state now IS that view's too (the gate persistHiddenFields / setGroupFields use).
+    viewStateLoadedFor = loadedViewId || null
   }
 
   // Slice 3 G-FE-2 write-routing: the ONE switch every in-place config edit below funnels through. ON (for
@@ -1350,9 +1438,12 @@ export function useMultitableGrid(opts: {
   // Slice 3d: the personal write is ADDITIVE (read-merge-write) — a single-facet edit (e.g. { sortInfo }) must
   // not wipe the actor's other personal facets, because the backend PUT replaces the whole row. See
   // utils/personal-config-write.ts. The shared (updateView) path is unchanged.
-  async function persistViewConfig(vid: string, input: PersonalViewConfigOverlay, checkSession: () => void) {
+  // `personal`: the mode when the user made the edit. A write can wait behind others, and one made for this user only is
+  // not sent at all once the view is back in shared mode.
+  async function persistViewConfig(vid: string, input: PersonalViewConfigOverlay, checkSession: () => void, personal = isPersonalConfig(vid)) {
     checkSession()
-    if (opts.isPersonalMode?.(vid)) {
+    if (personal && !isPersonalConfig(vid)) throw new Error('personal mode was left before this edit was saved')
+    if (personal) {
       await writePersonalConfigMerged({
         getPersonalViewConfig: (viewId) => client.getPersonalViewConfig(viewId),
         putPersonalViewConfig: (viewId, overlay) => {
@@ -1381,6 +1472,7 @@ export function useMultitableGrid(opts: {
     // Fail closed: never write sort/filter state that was not loaded FROM this view (see sortFilterBaseline).
     const baseline = sortFilterBaseline
     if (!baseline || baseline.viewId !== viewId) return
+    refusedSortFilter = null
     // Send ONLY the facet(s) the user changed against the baseline: a header click must not rewrite the stored
     // filter (nor, in personal mode, pin the shared filter into the overlay). A changed facet goes out with an
     // explicit value — the explicit empty included — so clearing the last rule is actually saved: an omitted key
@@ -1398,6 +1490,8 @@ export function useMultitableGrid(opts: {
     sortFilterDirty.value = false
     if (!input.sortInfo && !input.filterInfo) return
     if (baseline.filterChanged && input.filterInfo) {
+      // Stored filter moved during the invalid date. Report once; do not write the old rules.
+      appliedSortRules.value = parseSortRules(loadedSortFilter?.sortInfo)
       opts.onSortFilterWriteFailed?.(viewId)
       return
     }
@@ -1405,31 +1499,38 @@ export function useMultitableGrid(opts: {
     // stores `sent`, so a 应用 pressed while this write is in flight diffs against it — re-adding the rule this
     // write removes is a real change and is sent (last write wins), not "unchanged" against the stale pre-write
     // baseline and silently dropped.
-    const sent: SortFilterBaseline = { viewId, sortKey, filterKey }
+    const sent: SortFilterBaseline = { ...baseline, sortKey, filterKey, personal: isPersonalConfig(viewId), filterChanged: false }
     sortFilterBaseline = sent
+    const unsettled = { viewId, sort: !!input.sortInfo, filter: !!input.filterInfo }
+    unsettledWrites.add(unsettled)
     try {
-      await enqueueSortFilterWrite(viewId, () => persistViewConfig(viewId, input, checkSession))
+      await enqueueSortFilterWrite(viewId, () => persistViewConfig(viewId, input, checkSession, sent.personal))
     } catch {
       // The write failed, so the view still stores `baseline`. Compare-and-set: roll back ONLY while `sent` is
       // still the current generation. A later 应用 (it diffed against `sent`), a load's re-sync, a view switch or a
       // discard have each installed a newer object, and restoring over it would put a stale — possibly another
       // view's — baseline and dirty flag under the current view. Rolled back, the edit is staged again — but the
       // load that sent it goes on to read the view, and its re-sync replaces the staged edit with the stored rules.
-      // Only when that read fails too does the edit stay staged for the next load to retry. So the failure is
+      // Only when that read fails too does the edit stay staged, for the user to press 应用 again. So the failure is
       // always surfaced (#6075 round 3, S2), whether or not the rollback applied.
-      if (sortFilterBaseline === sent) {
+      if (sortFilterBaseline === sent && !(sent.personal && !isPersonalConfig(viewId))) {
         sortFilterBaseline = baseline
         sortFilterDirty.value = true
+        refusedSortFilter = sent
+        appliedSortRules.value = parseSortRules(loadedSortFilter?.sortInfo)
       }
       opts.onSortFilterWriteFailed?.(viewId)
+    } finally {
+      unsettledWrites.delete(unsettled)
     }
   }
 
   function applySortFilter() {
     if (filterInvalid.value) return
     sortFilterDirty.value = true
+    appliedSortRules.value = sortRules.value.map(rule => ({ ...rule }))
     page.value = { ...page.value, offset: 0 }
-    loadViewData(0)
+    void readPage(0, undefined, undefined, true)
   }
 
   // --- Pagination ---
@@ -1505,9 +1606,10 @@ export function useMultitableGrid(opts: {
     // server in the order they were made, or an older one committing last leaves stored != screen. Reads of this
     // view (loadViewData) wait for the queue, so a page-1 reload sees the last of them.
     try {
+      const personal = isPersonalConfig(vid)
       await enqueueSortFilterWrite(vid, () => persistViewConfig(vid, {
         groupInfo: next.length ? ({ fieldIds: next, fieldId: next[0] } as Record<string, unknown>) : emptyGroupInfo(),
-      }, checkSession))
+      }, checkSession, personal))
     } catch (e) {
       if ((e as { code?: string })?.code === 'SESSION_CHANGED') return
     }
@@ -1695,7 +1797,8 @@ export function useMultitableGrid(opts: {
       return record?.id ?? null
     } catch (e: any) {
       if (!isWriteIdentityCurrent(writeIdentity)) return null
-      error.value = e.message ?? fallback('grid.errorDuplicateRecord')
+      const message = e.message ?? fallback('grid.errorDuplicateRecord')
+      error.value = isWriteRefused(e) ? message : `${fallback('grid.copyUnconfirmed')} ${message}`
       return null
     }
   }
@@ -2617,12 +2720,6 @@ export function useMultitableGrid(opts: {
     return loadViewData(0)
   }
 
-  if (opts.sessionEpoch) {
-    watch(opts.sessionEpoch, () => {
-      dropSortFilterUnlessOwner()
-    }, { flush: 'sync' })
-  }
-
   // --- Watch sheet/view changes ---
 
   watch(
@@ -2657,7 +2754,7 @@ export function useMultitableGrid(opts: {
     pendingCellWriteCount,
     // A1 infinite-scroll accumulation state
     loadingMore, accumulationCapped,
-    sortRules, filterRules, filterConjunction, nestedFilterNodes, filterGroups, sortFilterDirty, filterInvalid, setFilterInvalid,
+    sortRules, filterRules, filterConjunction, nestedFilterNodes, filterGroups, sortFilterDirty, filterInvalid, setFilterInvalid, appliedSortRules, appliedFilter,
     viewerFilter, viewerFilterParam, manualRowsOnly,
     groupFieldId, groupFieldIds, groupField, groupFields,
     editHistory, historyIndex, canUndo, canRedo,

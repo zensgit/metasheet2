@@ -81,6 +81,6 @@ describe('useMultitableGrid.duplicateRecord', () => {
     const newId = await grid.duplicateRecord('rec_source')
 
     expect(newId).toBeNull()
-    expect(grid.error.value).toBe('复制记录失败')
+    expect(grid.error.value).toBe('不确定这一行是否已新增，请先在表中核对，避免重复。 复制记录失败')
   })
 })

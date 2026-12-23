@@ -73,6 +73,7 @@ export type MetaCoreLabelKey =
   | 'grid.openRecord'
   | 'grid.contextComments' | 'grid.contextCopyCell' | 'grid.contextCopyRange'
   | 'grid.contextEditCell' | 'grid.contextPaste' | 'grid.contextPasteRange'
+  | 'grid.contextRowsCopied' | 'grid.contextRowsCopiedText' | 'grid.contextRowsCopiedInApp' | 'grid.contextRowsNotPasted'
   | 'grid.contextCopied' | 'grid.contextClipboardError' | 'grid.contextClipboardEmpty'
   | 'grid.contextCopyPending' | 'grid.contextCopyUncertain'
   | 'grid.contextPasteShortcut' | 'grid.contextTargetChanged' | 'grid.contextPasteInvalid'
@@ -86,7 +87,7 @@ export type MetaCoreLabelKey =
   | 'grid.errorLoadViewData'
   | 'grid.errorEditRowBlocked' | 'grid.errorDeleteRowBlocked'
   | 'grid.errorContextRequired'
-  | 'grid.errorCreateRecord' | 'grid.errorDeleteRecord' | 'grid.errorDuplicateRecord'
+  | 'grid.copyUnconfirmed' | 'grid.errorCreateRecord' | 'grid.errorDeleteRecord' | 'grid.errorDuplicateRecord'
   | 'grid.errorCellUpdatedElsewhere' | 'grid.errorPatchCell' | 'grid.errorSessionChanged'
   | 'grid.errorRecordVersionUnavailable' | 'grid.errorPatchFailed'
   // --- MetaCellEditor static (T3A2) ---
@@ -228,7 +229,7 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'grid.noRecordsTitle': { en: 'No records yet', zh: '暂无记录' },
   // Empty hint is split so the inline <strong>+ New Record</strong> emphasis
   // is preserved while the surrounding sentence is localized (MD §5.5 note).
-  'grid.noRecordsHintPrefix': { en: 'Click', zh: '点击' },
+  'grid.noRecordsHintPrefix': { en: 'Below, click', zh: '点击下方的' },
   'grid.noRecordsHintAction': { en: '+ New Record', zh: '+ 新建记录' },
   'grid.noRecordsHintSuffix': { en: 'to add your first row', zh: '添加第一行' },
   'grid.addRecordInline': { en: 'New record', zh: '新建记录' },
@@ -248,6 +249,19 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'grid.contextEditCell': { en: 'Edit cell', zh: '编辑单元格' },
   'grid.contextPaste': { en: 'Paste', zh: '粘贴' },
   'grid.contextPasteRange': { en: 'Paste into range', zh: '粘贴到选区' },
+  'grid.contextRowsCopied': {
+    en: 'Rows copied. Right-click a row’s checkbox or number and choose "Paste as new rows", or paste into a spreadsheet.',
+    zh: '已复制整行。在行首的选择框或行号上右键选「粘贴为新行」，也可以直接粘贴到 Excel。',
+  },
+  'grid.contextRowsCopiedText': { en: 'Rows copied. Paste them into a spreadsheet.', zh: '已复制整行，可粘贴到 Excel。' },
+  'grid.contextRowsCopiedInApp': {
+    en: 'Rows copied for this sheet. Right-click a row’s checkbox or number and choose "Paste as new rows".',
+    zh: '已复制整行，可在本表行首的选择框或行号上右键选「粘贴为新行」。浏览器未允许写入系统剪贴板，不能粘贴到 Excel。',
+  },
+  'grid.contextRowsNotPasted': {
+    en: 'The clipboard holds whole rows and they cannot be added here, so nothing was changed.',
+    zh: '剪贴板里是整行，这里不能新增行，内容没有改动。',
+  },
   'grid.contextCopied': { en: 'Cell copied.', zh: '已复制单元格。' },
   'grid.contextCopyPending': { en: 'Copy in progress. Wait for it to finish before pasting.', zh: '正在复制，请等待复制完成后再粘贴。' },
   'grid.contextCopyUncertain': { en: 'Clipboard contents could not be confirmed. Copy again before pasting.', zh: '无法确认剪贴板内容，请重新复制后再粘贴。' },
@@ -284,6 +298,10 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
     zh: '该行不允许删除记录。',
   },
   'grid.errorContextRequired': { en: 'sheetId or viewId is required', zh: '需要 sheetId 或 viewId' },
+  'grid.copyUnconfirmed': {
+    en: 'It is not certain whether the row was added. Check the sheet before copying it again.',
+    zh: '不确定这一行是否已新增，请先在表中核对，避免重复。',
+  },
   'grid.errorCreateRecord': { en: 'Failed to create record', zh: '创建记录失败' },
   'grid.errorDeleteRecord': { en: 'Failed to delete record', zh: '删除记录失败' },
   'grid.errorDuplicateRecord': { en: 'Failed to duplicate record', zh: '复制记录失败' },
@@ -378,6 +396,24 @@ export function jumpToRowSuffix(isZh: boolean): string {
 export function jumpToRowTotal(n: number, isZh: boolean): string {
   if (isZh) return `共 ${n} 行`
   return `${n} row${n === 1 ? '' : 's'} in total`
+}
+
+// Row context menu. The counts are the rows the command covers.
+export function copyRowsLabel(n: number, isZh: boolean): string {
+  if (n > 1) return isZh ? `复制选中的 ${n} 行` : `Copy selected rows (${n})`
+  return isZh ? '复制此行' : 'Copy row'
+}
+export function copyAsNewRowsLabel(n: number, isZh: boolean): string {
+  return isZh ? `复制为新行（${n} 行）` : `Copy as new rows (${n})`
+}
+export function pasteRowsLabel(n: number, isZh: boolean): string {
+  return isZh ? `粘贴为新行（${n} 行）` : `Paste as new rows (${n})`
+}
+/** `selected` above `n`: some ticked rows cannot be deleted, so 「此行」 could name a row that stays. */
+export function deleteRowsLabel(n: number, isZh: boolean, selected = n): string {
+  if (selected > n) return isZh ? `删除选中行里可删除的 ${n} 行` : `Delete the deletable selected rows (${n} of ${selected})`
+  if (n > 1) return isZh ? `删除选中的 ${n} 行` : `Delete selected rows (${n})`
+  return isZh ? '删除此行' : 'Delete row'
 }
 
 // selectedCount: bulk-bar count. en "selected" does not inflect; zh uses 条.

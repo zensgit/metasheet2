@@ -1012,6 +1012,7 @@ async function testExternalSystemRoutes() {
     kind: 'erp',
     role: 'target',
     status: 'active',
+    expectedStatus: 'active',
     lastTestedAt: testStatusUpdate.lastTestedAt,
     lastError: null,
   })
@@ -1116,10 +1117,10 @@ async function testExternalSystemTestPersistsFailureAndPreservesInactive() {
 
   assertOkResponse(res, 200)
   assert.equal(res.body.data.ok, false)
-  assert.equal(res.body.data.system.status, 'error')
+  assert.equal(res.body.data.system.status, 'inactive')
   const statusUpdate = findCall(calls, 'upsertExternalSystem')[1]
   assert.equal(statusUpdate.projectId, 'project_inactive', 'failed connection test preserves project scope')
-  assert.equal(statusUpdate.status, 'error')
+  assert.equal(statusUpdate.status, 'inactive', 'failed test does not make a disabled system readable')
   assert.equal(statusUpdate.lastError, 'ERP endpoint unavailable')
 
   calls.length = 0
@@ -1145,6 +1146,29 @@ async function testExternalSystemTestPersistsFailureAndPreservesInactive() {
   assert.equal(inactiveUpdate.projectId, 'project_inactive', 'successful connection test preserves project scope')
   assert.equal(inactiveUpdate.status, 'inactive', 'successful test does not activate inactive systems')
   assert.equal(inactiveUpdate.lastError, null)
+
+  // Disabled while an active system was being tested: the first write is refused, the second leaves status alone.
+  const writes = []
+  const registry = {
+    async getExternalSystemForAdapter(input) {
+      return { id: input.id, tenantId: input.tenantId, workspaceId: null, projectId: null, name: 'ERP', kind: 'erp', role: 'target', status: 'active' }
+    },
+    async upsertExternalSystem(input) {
+      writes.push(input)
+      if (writes.length === 1) throw Object.assign(new Error('changed'), { code: 'EXTERNAL_SYSTEM_CHANGED_MEANWHILE' })
+      return { id: input.id, status: 'inactive' }
+    },
+  }
+  const raced = createMockServices({
+    externalSystemRegistry: registry,
+    adapterRegistry: { createAdapter: () => ({ async testConnection() { return { ok: true } } }) },
+  })
+  const disabled = await invoke(mountRoutes(raced.services).routes, 'POST', '/api/integration/external-systems/:id/test', {
+    user: WRITE_USER, params: { id: 'sys_raced' },
+  })
+  assertOkResponse(disabled, 200)
+  assert.deepEqual(writes.map(({ status, expectedStatus }) => [status, expectedStatus]), [['active', 'active'], [undefined, undefined]])
+  assert.equal(writes[1].lastError, null)
 }
 
 async function testExternalSystemTestClearsErrorToActiveOnSuccess() {
@@ -8503,13 +8527,13 @@ async function testReadSourceCompositionRoutes() {
     ],
   }
 
-  function compositionServices({ itemRows, bomRows, compositionStatus = 'approved', bomConfigStatus = 'approved', bomConfigMode = 'resolver_lookup' } = {}) {
+  function compositionServices({ itemRows, bomRows, compositionStatus = 'approved', bomConfigStatus = 'approved', bomConfigMode = 'resolver_lookup', systemStatus = 'active' } = {}) {
     const reads = []
     const writes = []
     const services = createMockServices({
       externalSystemRegistry: {
         async getExternalSystemForAdapter(input) {
-          return { id: input.id, kind: 'erp:k3-wise-webapi', credentials: { bearerToken: 'secret-token' }, config: { objects: {} } }
+          return { id: input.id, kind: 'erp:k3-wise-webapi', status: systemStatus, credentials: { bearerToken: 'secret-token' }, config: { objects: {} } }
         },
       },
       readSourceCompositionConfigStore: {
@@ -8580,6 +8604,29 @@ async function testReadSourceCompositionRoutes() {
     const evStr = JSON.stringify(ok.body.data.evidence)
     for (const leak of ['ITEM-777', 'internal_id', 'FItemID', 'FBOMNumber', 'M-001', 'secret-token', '/K3API', 'bom_number']) {
       assert.ok(!evStr.includes(leak), `composition evidence must not leak ${leak}`)
+    }
+  }
+
+  // ── a disabled system is not read, by a chain or by a single approved config; `error` (a failed
+  //    connection test) is still read ──
+  for (const [route, id] of [
+    ['/api/integration/read-source-compositions/:id/run', 'rscc_1'],
+    ['/api/integration/read-source-configs/:id/read', 'cfg-item'],
+  ]) {
+    for (const systemStatus of ['inactive', 'error']) {
+      const { services, reads } = compositionServices({
+        itemRows: [{ FItemID: 'I' }], bomRows: [{ FBOMNumber: 'B' }], systemStatus,
+      })
+      const res = await invoke(mountRoutes(services).routes, 'POST', route, {
+        user: READ_USER, params: { id }, body: { inputs: { key: 'M-001' } },
+      })
+      if (systemStatus === 'error') {
+        assertOkResponse(res, 200)
+        continue
+      }
+      assert.equal(res.statusCode, 409)
+      assert.equal(res.body.error.code, 'READ_SOURCE_SYSTEM_INACTIVE')
+      assert.equal(reads.length, 0, 'the disabled system is never contacted')
     }
   }
 
