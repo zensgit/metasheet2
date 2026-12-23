@@ -651,8 +651,11 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     for (const employee of employees) await freezeDay(employee, day)
     const job = (userId: string, workDate: string) => nullVersionJob({ rows: [{ userId, workDate, fields: { firstInAt: at(day, '08:50') } }] })
     const sameZone = employees[spellings.length]
-    expect(await job(sameZone.userId, spellings[0])).toMatchObject({ status: 'completed', w4_contract_version: null, thrown: null })
-    expect((await recordOn(sameZone.userId, day)).record?.timezone).toBe('UTC')
+    // The refusal of a zone suffix belongs to the import plan: this job runs with the suffix as on main.
+    for (const workDate of [spellings[0], spellings[2]]) {
+      expect(await job(sameZone.userId, workDate), workDate).toMatchObject({ status: 'completed', w4_contract_version: null, thrown: null })
+      expect((await recordOn(sameZone.userId, day)).record?.timezone).toBe('UTC')
+    }
     await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
     for (const [i, workDate] of spellings.entries()) {
       const before = await fullRows(employees[i].userId)
