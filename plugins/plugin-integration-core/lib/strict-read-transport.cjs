@@ -34,6 +34,9 @@
 // Node's fetch takes `Host` from the URL and drops one given as a header, so the `Host` check
 // matters for a fetch that would honour it. A body sent as one-byte chunks can arrive as one-byte
 // reads: on Node 26 even when the chunks arrive together, on 20 and 22 when they arrive apart.
+// On a 421 Node's fetch repeats the GET by itself and offers no way to stop it. On 22 and 26 that
+// is a second identical request which `facts.outbound` cannot see; on 20 the repeat never
+// completes and the call ends at its deadline.
 // ---------------------------------------------------------------------------
 
 // The ceiling. A caller may pass a smaller limit, never a larger one.

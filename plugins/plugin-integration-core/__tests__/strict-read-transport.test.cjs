@@ -1131,7 +1131,8 @@ test('loopback: the entry signal aborts a request in flight', async () => {
     const strict = strictFor(pathname, { signal: entry.signal, deadlineMs: DEADLINE })
     const arriving = registered.nextHit()
     const pending = strict.fetch(`${registered.origin}${pathname}?code=${QUERY_VALUE}`)
-    const hit = await arriving
+    pending.catch(() => {})
+    const { value: hit } = await settled(arriving, `the request reaches ${pathname}`)
     // Let a stalled body get as far as its pending read before the abort.
     await sleep(40)
     assert.equal(abortListeners(entry.signal), 1)
