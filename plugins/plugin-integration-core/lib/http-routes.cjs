@@ -5135,6 +5135,14 @@ async function persistExternalSystemTestResult(externalSystems, req, system, res
   return externalSystems.upsertExternalSystem(update)
 }
 
+// A system somebody disabled is not read, approved config or not. `error` is NOT refused: it only
+// records that the last connection test failed, and the read itself is the better evidence.
+function assertReadSourceSystemEnabled(system) {
+  if (system && system.status === 'inactive') {
+    throw new HttpRouteError(409, 'READ_SOURCE_SYSTEM_INACTIVE', 'external system is disabled')
+  }
+}
+
 // S2-c: map read-source-config store errors to HTTP, keeping the payload values-free — the S1
 // validator's { code, field, reason } tuples ride through untouched; nothing echoes the submitted
 // config, a path, or a key.
@@ -9616,6 +9624,7 @@ function requireStockPreparationAudit() {
       if (!system || system.kind !== prepared.plan.requiredKind) {
         throw new HttpRouteError(409, 'READ_SOURCE_READ_KIND_MISMATCH', 'external system kind does not match the approved config')
       }
+      assertReadSourceSystemEnabled(system)
       try {
         const { evidence, data } = await executeConfiguredRead(
           prepared,
@@ -9772,6 +9781,7 @@ function requireStockPreparationAudit() {
           throw mapReadSourceConfigError(error)
         }
         const system = await loadSystem(scopedAdapterInput(req, { id: row.systemId }))
+        assertReadSourceSystemEnabled(system)
         stepConfigsById[step.readSourceConfigId] = { status: 'approved', config: row.config, system }
       }
 

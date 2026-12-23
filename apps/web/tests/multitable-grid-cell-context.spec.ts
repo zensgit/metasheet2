@@ -52,12 +52,12 @@ async function mountGrid(overrides: Partial<InstanceType<typeof MetaGridTable>['
   const selectionChange = vi.fn()
   app = createApp({
     render: () => h(MetaGridTable, {
-      contextMenuEnabled: true, canEdit: true, canComment: true, canCopySelectedRecord: true,
+      contextMenuEnabled: true, canEdit: true, canComment: true, canCopyAsNewRow: true,
       sortRules: [], currentPage: 1, totalPages: 1, startIndex: 0, searchText: '',
       ...state, ...overrides,
       onSelectRecord: (id: string) => { state.selectedRecordId = id },
       onPatchCell: patch, onSelectionChange: selectionChange,
-      onCreateRecord: create, onCopySelectedRecord: create, onDuplicateRecord: create, onPrefillManualRow: create,
+      onCreateRecord: create, onCopyAsNewRow: create, onPasteRows: create, onDuplicateRecord: create, onPrefillManualRow: create,
     }),
   })
   app.mount(container)

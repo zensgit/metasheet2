@@ -8503,13 +8503,13 @@ async function testReadSourceCompositionRoutes() {
     ],
   }
 
-  function compositionServices({ itemRows, bomRows, compositionStatus = 'approved', bomConfigStatus = 'approved', bomConfigMode = 'resolver_lookup' } = {}) {
+  function compositionServices({ itemRows, bomRows, compositionStatus = 'approved', bomConfigStatus = 'approved', bomConfigMode = 'resolver_lookup', systemStatus = 'active' } = {}) {
     const reads = []
     const writes = []
     const services = createMockServices({
       externalSystemRegistry: {
         async getExternalSystemForAdapter(input) {
-          return { id: input.id, kind: 'erp:k3-wise-webapi', credentials: { bearerToken: 'secret-token' }, config: { objects: {} } }
+          return { id: input.id, kind: 'erp:k3-wise-webapi', status: systemStatus, credentials: { bearerToken: 'secret-token' }, config: { objects: {} } }
         },
       },
       readSourceCompositionConfigStore: {
@@ -8580,6 +8580,29 @@ async function testReadSourceCompositionRoutes() {
     const evStr = JSON.stringify(ok.body.data.evidence)
     for (const leak of ['ITEM-777', 'internal_id', 'FItemID', 'FBOMNumber', 'M-001', 'secret-token', '/K3API', 'bom_number']) {
       assert.ok(!evStr.includes(leak), `composition evidence must not leak ${leak}`)
+    }
+  }
+
+  // ── a disabled system is not read, by a chain or by a single approved config; `error` (a failed
+  //    connection test) is still read ──
+  for (const [route, id] of [
+    ['/api/integration/read-source-compositions/:id/run', 'rscc_1'],
+    ['/api/integration/read-source-configs/:id/read', 'cfg-item'],
+  ]) {
+    for (const systemStatus of ['inactive', 'error']) {
+      const { services, reads } = compositionServices({
+        itemRows: [{ FItemID: 'I' }], bomRows: [{ FBOMNumber: 'B' }], systemStatus,
+      })
+      const res = await invoke(mountRoutes(services).routes, 'POST', route, {
+        user: READ_USER, params: { id }, body: { inputs: { key: 'M-001' } },
+      })
+      if (systemStatus === 'error') {
+        assertOkResponse(res, 200)
+        continue
+      }
+      assert.equal(res.statusCode, 409)
+      assert.equal(res.body.error.code, 'READ_SOURCE_SYSTEM_INACTIVE')
+      assert.equal(reads.length, 0, 'the disabled system is never contacted')
     }
   }
 
