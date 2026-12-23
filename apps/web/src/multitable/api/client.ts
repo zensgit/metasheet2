@@ -4153,12 +4153,17 @@ export class MultitableApiClient implements CommentsApiClient {
   // Duplicate / clone a record (design 2026-06-16): the server reads the source row, copies the field values
   // the actor can both read AND write into a NEW row, and returns the masked echo of the clone. `sheetId` /
   // `viewId` give the server the context to resolve the source sheet (parity with create/lock).
-  async duplicateRecord(recordId: string, params?: { sheetId?: string; viewId?: string }): Promise<{ record: MetaRecord }> {
-    const res = await this.fetch(`/api/multitable/records/${recordId}/duplicate`, {
+  // `assertSession` throws once the session changed, so a late 401 cannot sign out the next user.
+  async duplicateRecord(
+    recordId: string, params?: { sheetId?: string; viewId?: string }, assertSession?: () => void,
+  ): Promise<{ record: MetaRecord }> {
+    const init: ApiFetchOptions = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params ?? {}),
-    })
+      ...(assertSession ? { assertSession } : {}),
+    }
+    const res = await this.fetch(`/api/multitable/records/${recordId}/duplicate`, init)
     return this.parseJson(res)
   }
 
@@ -4319,12 +4324,14 @@ export class MultitableApiClient implements CommentsApiClient {
   async copyAsManualRow(recordId: string, params?: {
     sheetId?: string
     expectedParent?: { code: string; name: string | null }
-  }): Promise<{ record: MetaRecord }> {
-    const res = await this.fetch(`/api/multitable/records/${encodeURIComponent(recordId)}/manual-copy`, {
+  }, assertSession?: () => void): Promise<{ record: MetaRecord }> {
+    const init: ApiFetchOptions = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sheetId: params?.sheetId || undefined, expectedParent: params?.expectedParent }),
-    })
+      ...(assertSession ? { assertSession } : {}),
+    }
+    const res = await this.fetch(`/api/multitable/records/${encodeURIComponent(recordId)}/manual-copy`, init)
     return this.parseJson(res)
   }
 
