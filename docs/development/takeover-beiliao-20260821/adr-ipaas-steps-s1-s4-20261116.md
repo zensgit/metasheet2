@@ -273,7 +273,7 @@ ConnectionCallPort = {
 ```
 
 - v5 的两处增补（点名场景用，§6.4）：一，规则的第一个 `call_connection` 可以多带一个闭合键 `rowInput: { columns: { <行列名>: <字段 id> } }`；二，`inputs.key` 还可以是 `'{{row.<行列名>}}'`（§5.2）。带 `rowInput` 的规则不能启用。
-- **v7：`pageIndex` 只对会用它的种类开放。** `data-source:sql-readonly` 适配器只认偏移游标，不读页号选项（`data-source-sql-readonly-source-adapter.cjs:601` @035cf50fa），所以请求第 3 页拿到的是第 1 页，而且不报错。`describeRead` 对这个种类拒绝任何不等于 1 的 `pageIndex`，原因是 `page_not_admitted`；保存时即拒，不等触发。
+- **v7：`pageIndex` 只对会用它的种类开放。** `data-source:sql-readonly` 适配器只认偏移游标，不读页号选项（`data-source-sql-readonly-source-adapter.cjs:607` @035cf50fa），所以请求第 3 页拿到的是第 1 页，而且不报错。`describeRead` 对这个种类拒绝任何不等于 1 的 `pageIndex`，原因是 `page_not_admitted`；保存时即拒，不等触发。
 - 除此之外的任何键 → 保存 400。**负对照必须逐个有测试**：`url`、`baseUrl`、`host`、`path`、`method`、`headers`、`body`、`query`、`timeoutMs`、`credentials`、`rowCap`、`limit`。超时与行上限都不是配置项：前者是配置读的平台常量（§1.4），后者是入口自己的常量（§3.1）。
 - `operation.kind` 是闭集 `{ read_source_config, write_target_config }`。**`write_target_config` 在本线保存一律 400、不读开关**——开关只是预留的名字与登记，一次提前的开关翻转造不出「可保存却没有实现」的规则（桥 ADR §3.1 对 `apply_when_ready` 的同一做法）。读源组合（两跳，`http-routes.cjs:44`）不在词表里，要加另议。
 - `operation.workspaceId`、`contentKey`、`rowSource`、`connection`、`output`、`binding` 都是服务端盖章：保存时调用 `describeRead`，把返回值写进配置；触发时重新 `describeRead` 并比对，`contentKey`、取行面或列集对不上即 `skipped(operation_changed)`，按盖章的 workspace 找不到那一行即 `skipped(operation_not_found)`。「声明 = 事实」每次都验，不是只在保存时。
