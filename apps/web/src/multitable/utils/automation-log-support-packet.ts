@@ -6,6 +6,7 @@ import {
   summarizeStepOutput,
 } from './automation-log-redact'
 import { automationStepErrorText } from './meta-automation-labels'
+import { CALL_CONNECTION_ACTION_TYPE, callConnectionErrorText, callConnectionStepText } from '../callConnectionStepView'
 import { RUN_INTEGRATION_JOB_ACTION_TYPE, runIntegrationJobStepView } from '../runIntegrationJobAuthoring'
 
 /** English, values-free: the step sentence plus one "project: outcome (reason)" part per unit. */
@@ -14,6 +15,13 @@ function runIntegrationJobStepSummaryLine(output: unknown): string {
   if (!view) return ''
   const units = view.units.map((unit) => `${unit.projectNo ? `${unit.projectNo}: ` : ''}${unit.text}${unit.counts ? ` · ${unit.counts}` : ''}`)
   return [view.text, ...units].join(' | ')
+}
+
+function stepSummaryLine(actionType: string, output: unknown): string {
+  // Both name the tenant or an internal id in their output, so the packet gets the run log's sentence instead.
+  if (actionType === RUN_INTEGRATION_JOB_ACTION_TYPE) return runIntegrationJobStepSummaryLine(output)
+  if (actionType === CALL_CONNECTION_ACTION_TYPE) return callConnectionStepText(output, false) ?? ''
+  return summarizeStepOutput(output)
 }
 
 export interface AutomationStepSupportPacket {
@@ -64,18 +72,14 @@ export function buildAutomationLogSupportPacket(
       duration: execution.duration,
       // 客户反馈 2026-10-21 item 1 (review round 1): a legacy DingTalk error listed the skipped user ids — the
       // packet carries the same values-free sentence the run log shows (English: a support artefact).
-      errorSummary: summarizeStepError(automationStepErrorText(execution.error, undefined, false)) || undefined,
+      errorSummary: summarizeStepError(callConnectionErrorText(execution.error, false) ?? automationStepErrorText(execution.error, undefined, false)) || undefined,
       steps: (execution.steps ?? []).map((step, index) => ({
         index: index + 1,
         actionType: step.actionType,
         status: step.status,
         durationMs: step.durationMs,
-        // R-69 1b-iii: run_integration_job's output carries per-unit scopeKeys (tenant id) — the packet gets the
-        // same values-free sentence as the run log, never the raw output.
-        outputSummary: (step.actionType === RUN_INTEGRATION_JOB_ACTION_TYPE
-          ? runIntegrationJobStepSummaryLine(step.output)
-          : summarizeStepOutput(step.output)) || undefined,
-        errorSummary: summarizeStepError(automationStepErrorText(step.error, step.output, false)) || undefined,
+        outputSummary: stepSummaryLine(step.actionType, step.output) || undefined,
+        errorSummary: summarizeStepError(callConnectionErrorText(step.error, false) ?? automationStepErrorText(step.error, step.output, false)) || undefined,
       })),
     },
   }

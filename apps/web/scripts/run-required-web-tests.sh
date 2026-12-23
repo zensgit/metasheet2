@@ -1718,6 +1718,8 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
 # substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# iPaaS S3-b2 (2026-12-23): `multitable-call-connection-step-view.spec.ts`, a full file name at its
+# case-insensitive position before `multitable-capabilities`; no token contains it or is contained in it.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -2008,6 +2010,7 @@ exec npx vitest run \
   multitable-button-run-client \
   multitable-calendar-drag-reschedule \
   multitable-calendar-view \
+  multitable-call-connection-step-view.spec.ts \
   multitable-capabilities \
   multitable-cell-button \
   multitable-cell-renderer-person-inactive \
