@@ -105,6 +105,7 @@
               <el-input v-model="(draft.triggerConfig.cron as string)" type="text" placeholder="* * * * *" data-field="cronExpression" />
             </template>
             <div class="meta-rule-editor__hint" data-field="cronTimezoneHint">{{ automationCronTimezoneHint(scheduleTriggerTimezone, isZh) }}</div>
+            <div v-if="draftCarriesCallConnection" class="meta-rule-editor__hint" data-field="callConnectionCronHint">{{ automationLabel('callConnection.cronHint', isZh) }}</div>
             <div v-if="scheduleOnLegacyUtc" class="meta-rule-editor__hint meta-rule-editor__hint--warning" data-field="scheduleLegacyUtcNotice">
               {{ automationLegacyUtcScheduleNotice({ triggerType: 'schedule.cron', cron: cronSwitchImpact }, isZh) }}
               <el-button size="small" data-action="switchScheduleToBusinessTimezone" @click="switchScheduleToBusinessTimezone">{{ automationSwitchToBusinessTimezoneLabel(isZh) }}</el-button>
@@ -114,7 +115,8 @@
           <!-- schedule.interval config -->
           <template v-if="draft.triggerType === 'schedule.interval'">
             <label class="meta-rule-editor__label">{{ automationLabel('trigger.intervalMinutes', isZh) }}</label>
-            <el-input v-model.number="(draft.triggerConfig.intervalMinutes as number | undefined)" type="number" min="1" placeholder="5" data-field="intervalMinutes" />
+            <el-input v-model.number="(draft.triggerConfig.intervalMinutes as number | undefined)" type="number" :min="draftCarriesCallConnection ? 15 : 1" placeholder="5" data-field="intervalMinutes" />
+            <div v-if="draftCarriesCallConnection" class="meta-rule-editor__hint" data-field="callConnectionIntervalHint">{{ automationLabel('callConnection.intervalHint', isZh) }}</div>
           </template>
 
           <!-- schedule.date_field (date reminder) config -->
@@ -1540,6 +1542,16 @@
               />
             </div>
 
+            <MetaAutomationCallConnectionConfig
+              v-if="action.type === 'call_connection'"
+              :config="action.config"
+              :read-only="!callConnectionEnabled"
+              :step-outputs-on="stepOutputsEnabled"
+              :earlier-steps="callConnectionEarlierSteps(idx)"
+              :is-zh="isZh"
+              @rename-step="onCallConnectionRename(idx, $event)"
+            />
+
             <!-- lock_record config -->
             <div v-if="action.type === 'lock_record'" class="meta-rule-editor__action-config">
               <el-checkbox
@@ -2000,6 +2012,8 @@ import {
 } from '../utils/dingtalkInternalViewLinkWarnings'
 import {
   automationActionTypeLabel,
+  callConnectionBlockText,
+  callConnectionSummaryText,
   automationConditionOperatorLabel,
   automationCronPresetLabel,
   automationCronTimezoneHint,
@@ -2076,6 +2090,25 @@ import {
 } from '../automationActionSummary'
 import { automationTargetSheetOptions, type AutomationTargetSheetOption } from '../utils/automation-target-sheet-options'
 import { fieldTypeLabel } from '../utils/meta-core-labels'
+import MetaAutomationCallConnectionConfig from './MetaAutomationCallConnectionConfig.vue'
+import {
+  CALL_CONNECTION_ACTION_TYPE,
+  CALL_CONNECTION_SUSPENDING_TYPES,
+  buildCallConnectionConfig,
+  callConnectionDraftFromConfig,
+  callConnectionKeyUseMessage,
+  checkCallConnectionConditions,
+  checkCallConnectionDraftReferences,
+  checkCallConnectionPlacement,
+  checkCallConnectionRequest,
+  checkCallConnectionTrigger,
+  defaultCallConnectionDraft,
+  isCallConnectionSelectable,
+  isCallConnectionStepKey,
+  rewriteCallConnectionStepKey,
+  usesStepOutput,
+  type CallConnectionDraft,
+} from '../callConnectionAuthoring'
 import {
   RUN_INTEGRATION_JOB_ACTION_TYPE,
   RUN_INTEGRATION_JOB_AUTHORABLE_APPLY_MODE,
@@ -2275,10 +2308,15 @@ const fwbWritebackEnabled = computed(() => featureFlags.hasFeature('approvalFwbW
 // R-69 1b-iii: run_integration_job is offered for a NEW selection only while the server switch is on
 // (INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED, surfaced as the session feature integrationAutomationRunAction).
 const integrationRunActionEnabled = computed(() => featureFlags.hasFeature('integrationAutomationRunAction'))
+// iPaaS S3-b1: call_connection is offered for a NEW selection only while both the action switch and,
+// for step names / earlier-step numbers, the step-output switch, are on. A loaded action stays listed.
+const callConnectionEnabled = computed(() => featureFlags.hasFeature('integrationAutomationCallConnection'))
+const stepOutputsEnabled = computed(() => featureFlags.hasFeature('automationStepOutputs'))
 // R-69 I6d fix round 2 (F2): run_integration_job is its rule's ONLY action (server: validateRunIntegrationJobSoleAction).
 // While the draft carries one, no action is added beside it; a LOADED rule that already has others is shown whole
 // and blocked at save (runIntegrationJobSaveBlockReasons) until they are removed.
 const draftCarriesRunIntegrationJob = computed(() => draft.value.actions.some((action) => action.type === RUN_INTEGRATION_JOB_ACTION_TYPE))
+const draftCarriesCallConnection = computed(() => draft.value.actions.some((action) => action.type === CALL_CONNECTION_ACTION_TYPE))
 // Integration assistant 1b (R-99 ③): which layout the actions section shows. Form is the default and the
 // only place config is edited; Flow is a second view of the same draft (see MetaAutomationFlowEditPanel).
 const EDITOR_MODES = ['form', 'flow'] as const
@@ -2670,6 +2708,20 @@ function selectableActionTypes(
   // R-69 I6d fix round 2 (F2): and only on a rule with ONE action row — the job is its rule's only action.
   if (isRunIntegrationJobSelectable(integrationRunActionEnabled.value, draft.value.triggerType, currentType, actionCount)) {
     if (!types.includes(RUN_INTEGRATION_JOB_ACTION_TYPE)) types.push(RUN_INTEGRATION_JOB_ACTION_TYPE)
+  }
+  // iPaaS S3-b1: new rows only with the switch on, a cron or interval trigger, and no suspending sibling.
+  // A row that already is call_connection stays listed so a loaded rule is never quietly dropped.
+  if (isCallConnectionSelectable({
+    switchOn: callConnectionEnabled.value,
+    triggerType: draft.value.triggerType,
+    currentType,
+    siblingTypes: callConnectionSiblingTypes(currentType),
+  })) {
+    if (!types.includes(CALL_CONNECTION_ACTION_TYPE)) types.push(CALL_CONNECTION_ACTION_TYPE)
+  }
+  if (draftCarriesCallConnection.value) {
+    return types.filter((type) => type === currentType || !CALL_CONNECTION_SUSPENDING_TYPES.includes(type))
+      .concat(isUnsupportedSelectableActionType(currentType) && !types.includes(currentType) ? [currentType] : [])
   }
   if (isUnsupportedSelectableActionType(currentType) && !types.includes(currentType)) {
     types.push(currentType)
@@ -3588,6 +3640,10 @@ function draftConfigFromAction(type: AutomationActionType, config: Record<string
     // R-69 1b-iii: UI keys only (rij*); the stamped `binding` is not carried — the server re-stamps it.
     return { ...runIntegrationJobDraftFromConfig(config) }
   }
+  if (type === CALL_CONNECTION_ACTION_TYPE) {
+    // Client draft keys only. Server-stamped fields stay on originalConfig and are not sent back.
+    return { ...callConnectionDraftFromConfig(config) }
+  }
   return { ...config }
 }
 
@@ -4365,7 +4421,13 @@ function buildActionSummarySnapshot(action: DraftAction): ActionSummarySnapshot 
 }
 
 const actionSummaries = computed<string[]>(() =>
-  draft.value.actions.map((action) => summarizeAutomationAction(buildActionSummarySnapshot(action), isZh.value)),
+  draft.value.actions.map((action) => {
+    if (action.type === CALL_CONNECTION_ACTION_TYPE) {
+      const label = typeof action.config.ccObjectLabel === 'string' ? action.config.ccObjectLabel : ''
+      return callConnectionSummaryText(label, isZh.value)
+    }
+    return summarizeAutomationAction(buildActionSummarySnapshot(action), isZh.value)
+  }),
 )
 
 // G-B2-25: per-action collapse state. DEFAULT policy: an action loaded from an already-saved rule
@@ -4442,6 +4504,7 @@ const FLOW_LIBRARY_CATALOG: readonly AutomationActionType[] = [
   ...SUPPORTED_SELECTABLE_ACTION_TYPES,
   FWB_ACTION_TYPE,
   RUN_INTEGRATION_JOB_ACTION_TYPE,
+  CALL_CONNECTION_ACTION_TYPE,
 ]
 
 function flowLibraryLockReasonFor(type: AutomationActionType): string {
@@ -4453,6 +4516,11 @@ function flowLibraryLockReasonFor(type: AutomationActionType): string {
     deletedTriggerBlocked: isDeletedTriggerBlockedActionType,
     fwb: { flagOn: fwbWritebackEnabled.value, triggerType: draft.value.triggerType, outcomes: approvalCompletedOutcomes.value },
     runIntegrationJob: { switchOn: integrationRunActionEnabled.value, triggerType: draft.value.triggerType, actionCount: nextCount },
+    callConnection: {
+      switchOn: callConnectionEnabled.value,
+      triggerType: draft.value.triggerType,
+      blockedBySuspending: draft.value.actions.some((action) => CALL_CONNECTION_SUSPENDING_TYPES.includes(action.type)),
+    },
   }, isZh.value)
 }
 
@@ -4633,6 +4701,167 @@ function runIntegrationJobCouplingBlockText(code: string): string {
     : 'Run integration job needs the schedule trigger to declare a timezone: use "switch to business time" first.'
 }
 
+function callConnectionSiblingTypes(currentType: string): string[] {
+  const types = draft.value.actions.map((action) => action.type)
+  const idx = types.indexOf(currentType as AutomationActionType)
+  if (idx < 0) return types
+  return types.filter((_, index) => index !== idx)
+}
+
+function callConnectionEarlierSteps(index: number): Array<{ stepKey: string; columns: string[] }> {
+  const steps: Array<{ stepKey: string; columns: string[] }> = []
+  for (let i = 0; i < index; i += 1) {
+    const action = draft.value.actions[i]
+    if (action.type !== CALL_CONNECTION_ACTION_TYPE) continue
+    const stepKey = action.config.ccStepKey
+    if (typeof stepKey !== 'string' || !isCallConnectionStepKey(stepKey)) continue
+    const columns = Array.isArray(action.config.ccColumns)
+      ? action.config.ccColumns.filter((column): column is string => typeof column === 'string')
+      : []
+    steps.push({ stepKey, columns })
+  }
+  return steps
+}
+
+function onCallConnectionRename(index: number, payload: { from: string; to: string }): void {
+  draft.value.actions.forEach((action, actionIndex) => {
+    if (actionIndex === index || action.type !== CALL_CONNECTION_ACTION_TYPE) return
+    const key = action.config.ccKey
+    if (typeof key !== 'string') return
+    action.config.ccKey = rewriteCallConnectionStepKey(key, payload.from, payload.to)
+  })
+}
+
+function callConnectionTriggerConfigForCheck(): Record<string, unknown> {
+  const triggerConfig: Record<string, unknown> = { ...draft.value.triggerConfig }
+  if (draft.value.triggerType === 'schedule.cron' && cronPreset.value !== 'custom') {
+    triggerConfig.cron = cronPreset.value
+  }
+  if (draft.value.triggerType === 'schedule.interval') {
+    delete triggerConfig.intervalMs
+    const minutes = triggerConfig.intervalMinutes
+    if (typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0) {
+      const ms = Math.round(minutes * 60_000)
+      if (Number.isFinite(ms) && ms >= 1000) triggerConfig.intervalMs = ms
+    }
+  }
+  if (draft.value.triggerType === 'schedule.cron' || draft.value.triggerType === 'schedule.interval') {
+    const timezone = triggerTimezoneForSave({
+      triggerType: draft.value.triggerType,
+      draftTimezone: triggerConfig.timezone,
+      storedRule: props.rule ?? null,
+    })
+    if (timezone) triggerConfig.timezone = timezone
+  }
+  return triggerConfig
+}
+
+function callConnectionDraftOf(action: DraftAction): CallConnectionDraft {
+  return action.config as unknown as CallConnectionDraft
+}
+
+const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
+  const actions = draft.value.actions
+  const indexes = actions
+    .map((action, idx) => (action.type === CALL_CONNECTION_ACTION_TYPE ? idx : -1))
+    .filter((idx) => idx >= 0)
+  const reasons: SaveBlockReason[] = []
+  const anchorFor = (idx: number) => `[data-action-index="${idx}"] [data-action-config="call_connection"]`
+  if (indexes.length === 0) {
+    if (stepOutputsEnabled.value && actions.some((action) => usesStepOutput(action.config))) {
+      const idx = actions.findIndex((action) => usesStepOutput(action.config))
+      reasons.push({
+        key: 'callConnection:foreign_steps',
+        message: callConnectionBlockText('foreign_steps', idx >= 0 ? idx : null, isZh.value),
+        anchor: idx >= 0 ? `[data-action-index="${idx}"]` : undefined,
+      })
+    }
+    return reasons
+  }
+  const push = (key: string, code: string, index: number | null) => {
+    reasons.push({
+      key,
+      message: callConnectionBlockText(code, index, isZh.value),
+      anchor: index === null ? anchorFor(indexes[0]) : anchorFor(index),
+    })
+  }
+  if (!callConnectionEnabled.value) push('callConnection:switch', 'switch_off', null)
+  const shape = {
+    actionType: actions[0]?.type ?? '',
+    actionConfig: actions[0]?.type === CALL_CONNECTION_ACTION_TYPE
+      ? buildCallConnectionConfig(actions[0].config)
+      : actions[0]?.config,
+    actions: actions.map((action) => ({
+      type: action.type,
+      config: action.type === CALL_CONNECTION_ACTION_TYPE ? buildCallConnectionConfig(action.config) : action.config,
+    })),
+  }
+  const placement = checkCallConnectionPlacement(shape)
+  if (placement) push(`callConnection:placement:${placement.code}`, placement.code, indexes[0])
+  const built = indexes.map((idx) => ({ idx, config: buildCallConnectionConfig(actions[idx].config) }))
+  let anyStepOutputs = false
+  for (const entry of built) {
+    const parsed = checkCallConnectionRequest(entry.config, `actions[${entry.idx}].config`)
+    if (!('request' in parsed)) {
+      const code = parsed.code === 'config_id' || parsed.code === 'not_object' || parsed.code === 'kind' || parsed.code === 'operation_required'
+        ? 'choose_read'
+        : parsed.code === 'step_key'
+          ? 'step_key'
+          : parsed.code === 'key_reference' || parsed.code === 'key_type'
+            ? 'key_reference'
+            : parsed.code === 'key_plain'
+              ? 'key_plain'
+              : 'invalid'
+      push(`callConnection:${code}:${entry.idx}`, code, entry.idx)
+      continue
+    }
+    if (parsed.request.stepKey !== undefined || (parsed.request.inputs.key?.includes('{{') ?? false)) anyStepOutputs = true
+    const draftRow = callConnectionDraftOf(actions[entry.idx])
+    if (draftRow.ccNeedsKey !== null) {
+      const keyUse = callConnectionKeyUseMessage(
+        `actions[${entry.idx}].config`,
+        draftRow.ccNeedsKey,
+        parsed.request.inputs.key !== undefined,
+      )
+      if (keyUse) {
+        const code = draftRow.ccNeedsKey ? 'key_required' : 'key_unused'
+        push(`callConnection:${code}:${entry.idx}`, code, entry.idx)
+      }
+    }
+  }
+  if (!stepOutputsEnabled.value && anyStepOutputs) push('callConnection:stepOutputs', 'step_outputs', null)
+  const referenceIssue = checkCallConnectionDraftReferences(actions.map((action) => {
+    if (action.type !== CALL_CONNECTION_ACTION_TYPE) {
+      const stepKey = action.config.stepKey
+      return { type: action.type, ...(typeof stepKey === 'string' && stepKey !== '' ? { stepKey } : {}), columns: null }
+    }
+    const row = callConnectionDraftOf(action)
+    return {
+      type: action.type,
+      ...(row.ccStepKey !== '' ? { stepKey: row.ccStepKey } : {}),
+      ...(row.ccKey !== '' ? { key: row.ccKey } : {}),
+      columns: row.ccColumnsKnown ? row.ccColumns : null,
+    }
+  }))
+  if (referenceIssue) {
+    push(`callConnection:${referenceIssue.code}:${referenceIssue.index}`, referenceIssue.code, referenceIssue.index)
+  }
+  const trigger = checkCallConnectionTrigger(draft.value.triggerType, callConnectionTriggerConfigForCheck())
+  if (trigger) {
+    const code = trigger.code === 'too_often'
+      ? (draft.value.triggerType === 'schedule.interval' ? 'too_often_interval' : 'too_often_cron')
+      : trigger.code
+    push(`callConnection:trigger:${code}`, code, null)
+  }
+  const conditions = checkCallConnectionConditions(
+    draft.value.conditions.conditions.length > 0
+      ? { conjunction: draft.value.conditions.conjunction, conditions: draft.value.conditions.conditions }
+      : null,
+  )
+  if (conditions) push('callConnection:conditions', 'conditions', null)
+  return reasons
+})
+
 // G-B2-22: saveBlockReasons is the single source of truth for "why can't I save" — canSave is
 // derived from it below so the button's disabled state and the reasons shown to the author can
 // never disagree. See automationSaveBlockReasons.ts for the aggregation itself; every condition
@@ -4666,7 +4895,7 @@ const saveBlockReasons = computed<SaveBlockReason[]>(() => {
     actions: saveBlockActionSnapshots.value,
     // #5742: client mirror of the backend select-option check on the approval-result writeback.
     startApprovalOutcomeValueBlocks: resultWritebackOutcomeBlocks.value,
-  }).concat(runIntegrationJobSaveBlockReasons.value).concat(integrationRunFinishedBlockReason.value
+  }).concat(runIntegrationJobSaveBlockReasons.value).concat(callConnectionSaveBlockReasons.value).concat(integrationRunFinishedBlockReason.value
     ? [{ key: 'integrationRunFinished', message: integrationRunFinishedBlockReason.value, anchor: '[data-field="integrationRunFinishedBlockReason"]' }]
     : [])
 })
@@ -5580,6 +5809,8 @@ function defaultConfigForActionType(type: AutomationActionType): DraftActionConf
       }
     case 'run_integration_job':
       return { ...defaultRunIntegrationJobDraft() }
+    case 'call_connection':
+      return { ...defaultCallConnectionDraft() }
     default:
       return {}
   }
@@ -6359,6 +6590,10 @@ function buildPayload(): Partial<AutomationRule> {
       // actionId? }, timeoutMs }. No binding (server-stamped from the rule's creator), no retry (reserved).
       return { type: action.type, config: buildRunIntegrationJobConfig(action.config) }
     }
+    if (action.type === CALL_CONNECTION_ACTION_TYPE) {
+      // Client half only. contentKey / rowSource / connection / output / binding are server-stamped.
+      return { type: action.type, config: buildCallConnectionConfig(action.config) }
+    }
     // Passthrough types (send_webhook, lock_record, wait_for_callback, send_dingtalk_approval_card,
     // record_click): there is NO rebuild, so nothing can be dropped — `draftConfigFromAction` returns
     // `{ ...loadedConfig }` for them and the template edits the few modelled keys (url/method/locked) in
@@ -6401,7 +6636,10 @@ function buildPayload(): Partial<AutomationRule> {
   // R-69 1b-ii (owner-approved 2026-11-11): a job rule cannot carry conditions, and the server judges the NEXT stored
   // conditions (incoming ?? stored). An omitted key keeps the stored ones, so a job rule whose conditions the author
   // removed sends an explicit `null` — the clearing the server allows. Other rules keep the omit-when-empty payload.
-  if (payload.conditions === undefined && actions.some((action) => action.type === RUN_INTEGRATION_JOB_ACTION_TYPE)) {
+  if (
+    payload.conditions === undefined
+    && actions.some((action) => action.type === RUN_INTEGRATION_JOB_ACTION_TYPE || action.type === CALL_CONNECTION_ACTION_TYPE)
+  ) {
     (payload as Record<string, unknown>).conditions = null
   }
   return payload

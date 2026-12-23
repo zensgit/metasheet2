@@ -1,0 +1,800 @@
+/**
+ * iPaaS S3-b1 — rule-editor support for the `call_connection` automation action.
+ *
+ * PURE MODULE: no runtime import (no Vue, no store, no labels module). The server/client parity test
+ * (packages/core-backend/tests/unit/automation-call-connection-web-parity.test.ts) imports this file live
+ * next to the server's save validators and asserts byte-identical answers, so a drift on either side goes red.
+ *
+ * The mirror follows packages/core-backend/src/multitable/automation-call-connection.ts
+ * (parse, placement, trigger, conditions, the cron-gap, the plan messages) and the two switch sentences in
+ * automation-call-connection-save.ts. What the client sends is only stepKey?, operation { kind, configId,
+ * workspaceId } and inputs { key?, pageIndex? }. contentKey, rowSource, connection, output and binding are
+ * readable on a loaded rule and are never sent back.
+ */
+
+export const CALL_CONNECTION_ACTION_TYPE = 'call_connection'
+
+export const CALL_CONNECTION_MAX_STEPS = 8
+export const CALL_CONNECTION_MIN_INTERVAL_MINUTES = 15
+/** External-system kind a listed read must belong to. Matched through the workbench system list. */
+export const CALL_CONNECTION_READ_KIND = 'data-source:sql-readonly'
+export const CALL_CONNECTION_READ_MODES: readonly string[] = Object.freeze(['single_record', 'list_page'])
+export const CALL_CONNECTION_SUSPENDING_TYPES: readonly string[] = Object.freeze(['start_approval', 'wait_for_callback'])
+
+export const CALL_CONNECTION_DISABLED_MESSAGE =
+  "call_connection is disabled on this deployment (INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED is not 'true')"
+export const CALL_CONNECTION_STEP_OUTPUTS_DISABLED_MESSAGE =
+  "step outputs are disabled on this deployment (AUTOMATION_STEP_OUTPUTS_ENABLED is not 'true'): remove stepKey and every steps.* value"
+
+const DAY_MINUTES = 24 * 60
+const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding'])
+const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'workspaceId', 'contentKey'])
+const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
+const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
+const CONFIG_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
+const ID = /^(?!\s)[^\u0000-\u001f\u007f]{1,255}(?<!\s)$/
+const MAX_PAGE_INDEX = 10
+const STEP_TEMPLATE = /\{\{\s*steps\s*\./
+const BARE_STEP_PATH = /^\s*steps\.\w+\./
+const SUSPENDING_TYPES: ReadonlySet<string> = new Set(CALL_CONNECTION_SUSPENDING_TYPES)
+const COLUMN_SHAPE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+const ACTION_TYPE_SHAPE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
+const RESERVED_NAMES: ReadonlySet<string> = new Set(['__proto__', 'prototype', 'constructor'])
+const REFERENCE_SHAPE = /^\{\{steps\.([A-Za-z][A-Za-z0-9_]{0,31})\.output\.(?:(count)|first\.([A-Za-z_][A-Za-z0-9_]{0,63}))\}\}$/
+const REFERENCE_MAX_LENGTH = 128
+const BUSINESS_KEY_MAX_LENGTH = 128
+const STEP_KEY_MAX_PER_RULE = 8
+const PRODUCER_TYPES: ReadonlySet<string> = new Set(['call_connection', 'transform_records'])
+const STEP_DESCRIPTION_KEYS = Object.freeze(['type', 'stepKey', 'output', 'scalarRefs', 'rowRefs'])
+
+const PLAN_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
+  RUN_VALUE_STEP_KEY_INVALID: 'only a call_connection step can carry a stepKey',
+  RUN_VALUE_STEP_KEY_DUPLICATE: 'two steps of the rule use the same stepKey',
+  RUN_VALUE_REF_UNKNOWN: 'a steps.* value names a step or a column that does not exist',
+  RUN_VALUE_REF_SELF: 'a step cannot use its own output',
+  RUN_VALUE_FORWARD_REF: 'a step can only use the output of an earlier step',
+})
+
+export interface CallConnectionRequest {
+  stepKey?: string
+  operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null }
+  inputs: { key?: string; pageIndex?: number }
+}
+
+export interface CallConnectionRuleShape {
+  actionType: string
+  actionConfig: Record<string, unknown> | null | undefined
+  actions: ReadonlyArray<{ type: string; config?: unknown }> | null | undefined
+}
+
+export interface CallConnectionCheck<C extends string> {
+  code: C
+  /** Byte-identical to the server's message for the same input and `path`. */
+  message: string
+}
+
+export type CallConnectionParseCode =
+  | 'not_object'
+  | 'unknown_key'
+  | 'step_key'
+  | 'operation_required'
+  | 'operation_key'
+  | 'write_kind'
+  | 'kind'
+  | 'config_id'
+  | 'workspace'
+  | 'inputs_type'
+  | 'inputs_key'
+  | 'key_type'
+  | 'key_reference'
+  | 'key_plain'
+  | 'page_index'
+
+export type CallConnectionPlacementCode = 'nested' | 'pair' | 'max' | 'suspending' | 'foreign_steps'
+export type CallConnectionTriggerCode = 'too_often' | 'trigger_type' | 'timezone' | 'cron'
+export type CallConnectionConditionsCode = 'conditions'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function unknownKey(value: Record<string, unknown>, allowed: ReadonlySet<string>): string | undefined {
+  return Object.keys(value).find((key) => !allowed.has(key))
+}
+
+/** A string (trimmed: 1..128 chars, no control characters) or a finite number. Mirrors isUsableBusinessKey. */
+export function isUsableBusinessKey(value: unknown): value is string | number {
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (typeof value !== 'string') return false
+  const raw = value.trim()
+  if (raw.length === 0 || raw.length > BUSINESS_KEY_MAX_LENGTH) return false
+  for (let index = 0; index < raw.length; index += 1) {
+    const code = raw.charCodeAt(index)
+    if (code < 0x20 || code === 0x7f) return false
+  }
+  return true
+}
+
+export function describeCallConnectionReference(value: string): { stepKey: string; column: string | null } | null {
+  if (typeof value !== 'string' || value.length > REFERENCE_MAX_LENGTH) return null
+  const match = REFERENCE_SHAPE.exec(value)
+  if (!match) return null
+  const stepKey = match[1]
+  if (RESERVED_NAMES.has(stepKey)) return null
+  if (match[2] === 'count') return { stepKey, column: null }
+  const column = match[3]
+  if (RESERVED_NAMES.has(column)) return null
+  return { stepKey, column }
+}
+
+export function isStepReference(value: string): boolean {
+  return describeCallConnectionReference(value) !== null
+}
+
+/** A step name the editor will treat as complete: the grammar, and not a reserved name. */
+export function isCallConnectionStepKey(value: string): boolean {
+  return STEP_KEY.test(value) && !RESERVED_NAMES.has(value)
+}
+
+export function checkCallConnectionRequest(
+  config: unknown,
+  path: string,
+): CallConnectionCheck<CallConnectionParseCode> | { request: CallConnectionRequest } {
+  const fail = (code: CallConnectionParseCode, text: string) => ({ code, message: `${path}${text}` })
+  if (!isRecord(config)) return fail('not_object', ' must be an object')
+  const extra = unknownKey(config, CONFIG_KEYS)
+  if (extra !== undefined) return fail('unknown_key', `.${extra} is not an accepted key (accepted: stepKey, operation, inputs)`)
+  if (config.stepKey !== undefined && (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey))) {
+    return fail('step_key', '.stepKey must start with a letter and use at most 32 letters, digits or underscores')
+  }
+  const { operation } = config
+  if (!isRecord(operation)) return fail('operation_required', '.operation is required')
+  const extraOperation = unknownKey(operation, OPERATION_KEYS)
+  if (extraOperation !== undefined) return fail('operation_key', `.operation.${extraOperation} is not an accepted key`)
+  if (operation.kind === 'write_target_config') {
+    return fail('write_kind', '.operation.kind write_target_config is not available: a connection step only reads')
+  }
+  if (operation.kind !== 'read_source_config') return fail('kind', '.operation.kind must be read_source_config')
+  if (typeof operation.configId !== 'string' || !CONFIG_ID.test(operation.configId)) {
+    return fail('config_id', '.operation.configId is required')
+  }
+  const workspaceId = operation.workspaceId ?? null
+  if (workspaceId !== null && (typeof workspaceId !== 'string' || !ID.test(workspaceId))) {
+    return fail('workspace', '.operation.workspaceId must be an identifier')
+  }
+  const inputs = config.inputs ?? {}
+  if (!isRecord(inputs)) return fail('inputs_type', '.inputs must be an object')
+  const extraInput = unknownKey(inputs, INPUT_KEYS)
+  if (extraInput !== undefined) return fail('inputs_key', `.inputs.${extraInput} is not an accepted key (accepted: key, pageIndex)`)
+  const { key, pageIndex } = inputs
+  if (key !== undefined) {
+    if (typeof key !== 'string') return fail('key_type', '.inputs.key must be text')
+    if (/\{\{|\}\}/.test(key)) {
+      if (!isStepReference(key)) {
+        return fail('key_reference', '.inputs.key must be exactly one {{steps.<name>.output.first.<column>}} or {{steps.<name>.output.count}} reference, or plain text')
+      }
+    } else if (!isUsableBusinessKey(key)) {
+      return fail('key_plain', '.inputs.key must be 1 to 128 characters without control characters')
+    }
+  }
+  if (pageIndex !== undefined && (!Number.isInteger(pageIndex) || (pageIndex as number) < 1 || (pageIndex as number) > MAX_PAGE_INDEX)) {
+    return fail('page_index', `.inputs.pageIndex must be an integer from 1 to ${MAX_PAGE_INDEX}`)
+  }
+  return {
+    request: {
+      ...(config.stepKey !== undefined ? { stepKey: config.stepKey as string } : {}),
+      operation: { kind: 'read_source_config', configId: operation.configId as string, workspaceId: workspaceId as string | null },
+      inputs: {
+        ...(key !== undefined ? { key: key as string } : {}),
+        ...(pageIndex !== undefined ? { pageIndex: pageIndex as number } : {}),
+      },
+    },
+  }
+}
+
+/** Same signature and answers as the server's parseCallConnectionRequest. */
+export function parseCallConnectionRequest(config: unknown, path: string): { request: CallConnectionRequest } | { error: string } {
+  const checked = checkCallConnectionRequest(config, path)
+  if ('request' in checked) return { request: checked.request }
+  return { error: checked.message }
+}
+
+export function usesStepOutputs(request: Pick<CallConnectionRequest, 'stepKey' | 'inputs'>): boolean {
+  return request.stepKey !== undefined || (request.inputs.key?.includes('{{') ?? false)
+}
+
+export function topLevelSteps(shape: CallConnectionRuleShape): Array<{ type: string; config: unknown }> {
+  const list = shape.actions ?? []
+  return list.length > 0
+    ? list.map((action) => ({ type: action?.type, config: action?.config }))
+    : [{ type: shape.actionType, config: shape.actionConfig ?? {} }]
+}
+
+function branchActions(config: unknown): Array<Record<string, unknown>> {
+  const found: Array<Record<string, unknown>> = []
+  const pending: unknown[] = [config]
+  const visited = new Set<unknown>()
+  while (pending.length > 0) {
+    const current = pending.pop()
+    if (!isRecord(current) || visited.has(current)) continue
+    visited.add(current)
+    const holders = [...(Array.isArray(current.branches) ? current.branches : []), current.defaultBranch]
+    for (const holder of holders) {
+      if (!isRecord(holder) || !Array.isArray(holder.actions)) continue
+      for (const action of holder.actions) {
+        if (!isRecord(action)) continue
+        found.push(action)
+        pending.push(action.config)
+      }
+    }
+  }
+  return found
+}
+
+export function ruleCarriesCallConnection(shape: CallConnectionRuleShape): boolean {
+  if (shape.actionType === CALL_CONNECTION_ACTION_TYPE) return true
+  const configs = [shape.actionConfig, ...(shape.actions ?? []).map((action) => action?.config)]
+  return (shape.actions ?? []).some((action) => action?.type === CALL_CONNECTION_ACTION_TYPE)
+    || configs.some((config) => branchActions(config).some((action) => action.type === CALL_CONNECTION_ACTION_TYPE))
+}
+
+export function checkCallConnectionPlacement(
+  shape: CallConnectionRuleShape,
+): CallConnectionCheck<CallConnectionPlacementCode> | null {
+  const steps = topLevelSteps(shape)
+  const nested = [shape.actionConfig, ...steps.map((step) => step.config)].flatMap(branchActions)
+  if (nested.some((action) => action.type === CALL_CONNECTION_ACTION_TYPE)) {
+    return { code: 'nested', message: 'call_connection must be a top-level action (not inside a condition_branch / parallel_branch)' }
+  }
+  if ((shape.actionType === CALL_CONNECTION_ACTION_TYPE) !== (steps[0]?.type === CALL_CONNECTION_ACTION_TYPE)) {
+    return { code: 'pair', message: 'actionType call_connection must match the first action of the rule' }
+  }
+  if (steps.filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE).length > CALL_CONNECTION_MAX_STEPS) {
+    return { code: 'max', message: `a rule can have at most ${CALL_CONNECTION_MAX_STEPS} call_connection actions` }
+  }
+  if ([...steps, ...nested].some((action) => SUSPENDING_TYPES.has(String(action.type)))) {
+    return { code: 'suspending', message: 'call_connection cannot share a rule with start_approval or wait_for_callback' }
+  }
+  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && usesStepOutput(step.config))) {
+    return { code: 'foreign_steps', message: 'only call_connection inputs can use a steps.* value; remove it from the other actions of the rule' }
+  }
+  return null
+}
+
+export function validateCallConnectionPlacement(shape: CallConnectionRuleShape): string | null {
+  return checkCallConnectionPlacement(shape)?.message ?? null
+}
+
+export function usesStepOutput(value: unknown): boolean {
+  const pending: unknown[] = [value]
+  const visited = new Set<unknown>()
+  while (pending.length > 0) {
+    const current = pending.pop()
+    if (typeof current === 'string') {
+      if (STEP_TEMPLATE.test(current) || BARE_STEP_PATH.test(current)) return true
+    } else if (typeof current === 'object' && current !== null && !visited.has(current)) {
+      visited.add(current)
+      pending.push(...Object.values(current))
+    }
+  }
+  return false
+}
+
+/** Mirror of automation-scheduler.ts parseCronField. Invalid day fields make the whole expression null. */
+function parseCronField(
+  raw: string,
+  min: number,
+  max: number,
+  options: { sundaySeven?: boolean } = {},
+): { values: Set<number>; wildcard: boolean } | null {
+  if (!raw) return null
+  const values = new Set<number>()
+  const wildcard = raw === '*'
+  for (const piece of raw.split(',')) {
+    if (!piece) return null
+    const [rangePart, stepPart] = piece.split('/')
+    if (piece.split('/').length > 2) return null
+    const step = stepPart === undefined ? 1 : Number(stepPart)
+    if (!Number.isInteger(step) || step < 1) return null
+    let start: number
+    let end: number
+    if (rangePart === '*') {
+      start = min
+      end = max
+    } else if (rangePart.includes('-')) {
+      const [a, b] = rangePart.split('-')
+      if (!a || !b || rangePart.split('-').length !== 2) return null
+      start = Number(a)
+      end = Number(b)
+    } else {
+      start = Number(rangePart)
+      end = start
+    }
+    if (!Number.isInteger(start) || !Number.isInteger(end)) return null
+    if (start < min || start > max || end < min || end > max) return null
+    if (start > end) return null
+    for (let v = start; v <= end; v += step) values.add(options.sundaySeven && v === 7 ? 0 : v)
+  }
+  if (values.size === 0) return null
+  return { values, wildcard }
+}
+
+function parseCronExpression(expression: string): { minute: Set<number>; hour: Set<number> } | null {
+  const parts = expression.trim().split(/\s+/)
+  if (parts.length !== 5) return null
+  const [minuteRaw, hourRaw, domRaw, monthRaw, dowRaw] = parts
+  const minute = parseCronField(minuteRaw, 0, 59)
+  const hour = parseCronField(hourRaw, 0, 23)
+  const dayOfMonth = parseCronField(domRaw, 1, 31)
+  const month = parseCronField(monthRaw, 1, 12)
+  const dayOfWeek = parseCronField(dowRaw, 0, 7, { sundaySeven: true })
+  if (!minute || !hour || !dayOfMonth || !month || !dayOfWeek) return null
+  return { minute: minute.values, hour: hour.values }
+}
+
+/** Smallest wall-clock gap between two fires, over minutes × hours, midnight included. */
+export function smallestCallConnectionCronGapMinutes(expression: string): number | null {
+  const parsed = parseCronExpression(expression)
+  if (!parsed) return null
+  const fires = [...parsed.hour].flatMap((hour) => [...parsed.minute].map((minute) => hour * 60 + minute)).sort((a, b) => a - b)
+  return Math.min(...fires.map((fire, index) => (index + 1 < fires.length ? fires[index + 1] : fires[0] + DAY_MINUTES) - fire))
+}
+
+export function isValidIanaTimeZone(timeZone: string): boolean {
+  if (typeof timeZone !== 'string' || !timeZone.trim()) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: timeZone.trim() }).format(0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function checkCallConnectionTrigger(
+  triggerType: string,
+  triggerConfig: Record<string, unknown> | null | undefined,
+): CallConnectionCheck<CallConnectionTriggerCode> | null {
+  const config = triggerConfig ?? {}
+  const tooOften = `call_connection rules must run at least ${CALL_CONNECTION_MIN_INTERVAL_MINUTES} minutes apart`
+  if (triggerType === 'schedule.interval') {
+    const { intervalMs } = config
+    return typeof intervalMs === 'number' && intervalMs >= CALL_CONNECTION_MIN_INTERVAL_MINUTES * 60_000
+      ? null
+      : { code: 'too_often', message: tooOften }
+  }
+  if (triggerType !== 'schedule.cron') {
+    return { code: 'trigger_type', message: 'call_connection is only allowed on a schedule.cron or schedule.interval trigger' }
+  }
+  const timezone = typeof config.timezone === 'string' ? config.timezone.trim() : ''
+  if (!timezone || !isValidIanaTimeZone(timezone)) {
+    return { code: 'timezone', message: 'call_connection rules on schedule.cron need a valid IANA triggerConfig.timezone' }
+  }
+  const expression = typeof config.expression === 'string' ? config.expression : typeof config.cron === 'string' ? config.cron : ''
+  const gap = smallestCallConnectionCronGapMinutes(expression)
+  if (gap === null) return { code: 'cron', message: 'call_connection rules need a valid five-field cron expression' }
+  return gap >= CALL_CONNECTION_MIN_INTERVAL_MINUTES ? null : { code: 'too_often', message: tooOften }
+}
+
+export function validateCallConnectionTrigger(
+  triggerType: string,
+  triggerConfig: Record<string, unknown> | null | undefined,
+): string | null {
+  return checkCallConnectionTrigger(triggerType, triggerConfig)?.message ?? null
+}
+
+export function checkCallConnectionConditions(conditions: unknown): CallConnectionCheck<CallConnectionConditionsCode> | null {
+  if (!conditions) return null
+  if (isRecord(conditions) && Array.isArray(conditions.conditions) && conditions.conditions.length === 0) return null
+  return { code: 'conditions', message: 'call_connection rules cannot carry conditions (a schedule trigger has no record)' }
+}
+
+export function validateCallConnectionConditions(conditions: unknown): string | null {
+  return checkCallConnectionConditions(conditions)?.message ?? null
+}
+
+/** The stamp's key-use sentences. `needsKey` is describeRead's answer; the editor uses the listed row. */
+export function callConnectionKeyUseMessage(path: string, needsKey: boolean, keyPresent: boolean): string | null {
+  if (needsKey && !keyPresent) return `${path}.inputs.key is required by this operation`
+  if (!needsKey && keyPresent) return `${path}.inputs.key is not used by this operation`
+  return null
+}
+
+// ── Plan mirror (deriveCallConnectionPlan → deriveStepOutputPlan, codes only) ────────────────────────────
+
+function failCode(code: string): string {
+  return code
+}
+
+function plainRecord(value: unknown, allowed: readonly string[]): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return null
+  const out: Record<string, unknown> = Object.create(null)
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string' || !allowed.includes(key)) return null
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (!descriptor || !descriptor.enumerable || !Object.prototype.hasOwnProperty.call(descriptor, 'value')) return null
+    out[key] = descriptor.value
+  }
+  return out
+}
+
+function plainArray(value: unknown): unknown[] | null {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return null
+  const out: unknown[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, index)
+    if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, 'value')) return null
+    out.push(descriptor.value)
+  }
+  return out
+}
+
+function has(record: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key)
+}
+
+function isPlanStepKey(value: unknown): value is string {
+  return typeof value === 'string' && STEP_KEY.test(value) && !RESERVED_NAMES.has(value)
+}
+
+function isColumnName(value: unknown): value is string {
+  return typeof value === 'string' && COLUMN_SHAPE.test(value) && !RESERVED_NAMES.has(value)
+}
+
+function parseColumns(value: unknown): readonly string[] | string {
+  const output = plainRecord(value, ['columns'])
+  if (!output || !has(output, 'columns')) return failCode('RUN_VALUE_COLUMN_INVALID')
+  const columns = plainArray(output.columns)
+  if (!columns || columns.length === 0) return failCode('RUN_VALUE_COLUMN_INVALID')
+  const seen = new Set<string>()
+  for (const column of columns) {
+    if (!isColumnName(column) || seen.has(column)) return failCode('RUN_VALUE_COLUMN_INVALID')
+    seen.add(column)
+  }
+  return Object.freeze([...seen])
+}
+
+function parseReferenceOrCode(text: unknown): { stepKey: string; column: string | null } | string {
+  if (typeof text !== 'string') return failCode('RUN_VALUE_REF_SYNTAX')
+  const described = describeCallConnectionReference(text)
+  if (!described) return failCode('RUN_VALUE_REF_SYNTAX')
+  return described
+}
+
+/**
+ * The server's deriveCallConnectionPlan, reduced to the error code (null when the plan is accepted).
+ * A missing `output` on a call_connection step throws, the same way the server's cast does.
+ */
+export function callConnectionPlanErrorCode(steps: ReadonlyArray<{ type: string; config: unknown }>): string | null {
+  const mapped = steps.map((step) => {
+    if (step.type !== CALL_CONNECTION_ACTION_TYPE) {
+      const named = isRecord(step.config) && step.config.stepKey !== undefined
+      return { type: step.type, ...(named ? { stepKey: (step.config as { stepKey: string }).stepKey } : {}) }
+    }
+    const { stepKey, output, inputs } = step.config as { stepKey?: string; output: { columns: string[] }; inputs?: { key?: string } }
+    return {
+      type: step.type,
+      ...(stepKey !== undefined ? { stepKey } : {}),
+      output: { columns: output.columns },
+      ...(typeof inputs?.key === 'string' && inputs.key.includes('{{') ? { scalarRefs: [inputs.key] } : {}),
+    }
+  })
+  const top = plainRecord({ steps: mapped }, ['steps'])
+  if (!top || !has(top, 'steps')) return 'RUN_VALUE_INPUT'
+  const list = plainArray(top.steps)
+  if (!list) return 'RUN_VALUE_INPUT'
+  type Parsed = { position: number; stepKey: string | null; columns: readonly string[] | null; scalarRefs: unknown; rowRefs: unknown }
+  const parsed: Parsed[] = []
+  for (let position = 0; position < list.length; position += 1) {
+    const step = plainRecord(list[position], STEP_DESCRIPTION_KEYS)
+    if (!step || typeof step.type !== 'string' || !ACTION_TYPE_SHAPE.test(step.type)) return 'RUN_VALUE_INPUT'
+    const producerType = PRODUCER_TYPES.has(step.type)
+    let stepKey: string | null = null
+    if (has(step, 'stepKey')) {
+      if (!producerType || !isPlanStepKey(step.stepKey)) return 'RUN_VALUE_STEP_KEY_INVALID'
+      stepKey = step.stepKey
+    }
+    let columns: readonly string[] | null = null
+    if (has(step, 'output')) {
+      if (!producerType) return 'RUN_VALUE_INPUT'
+      const columnsResult = parseColumns(step.output)
+      if (typeof columnsResult === 'string') return columnsResult
+      columns = columnsResult
+    }
+    if (stepKey !== null && columns === null) return 'RUN_VALUE_COLUMN_INVALID'
+    parsed.push({ position, stepKey, columns, scalarRefs: step.scalarRefs, rowRefs: step.rowRefs })
+  }
+  const keyed = parsed.filter((step) => step.stepKey !== null)
+  if (keyed.length > STEP_KEY_MAX_PER_RULE) return 'RUN_VALUE_PLAN_TOO_LARGE'
+  const byKey = new Map<string, { position: number; columns: readonly string[] }>()
+  for (const step of keyed) {
+    if (byKey.has(step.stepKey as string)) return 'RUN_VALUE_STEP_KEY_DUPLICATE'
+    byKey.set(step.stepKey as string, { position: step.position, columns: step.columns as readonly string[] })
+  }
+  const link = (consumer: number, stepKey: string, column: string | null): string | null => {
+    const producer = byKey.get(stepKey)
+    if (!producer) return 'RUN_VALUE_REF_UNKNOWN'
+    if (producer.position === consumer) return 'RUN_VALUE_REF_SELF'
+    if (producer.position > consumer) return 'RUN_VALUE_FORWARD_REF'
+    if (column !== null && !producer.columns.includes(column)) return 'RUN_VALUE_REF_UNKNOWN'
+    return null
+  }
+  for (const step of parsed) {
+    if (step.scalarRefs !== undefined) {
+      const refs = plainArray(step.scalarRefs)
+      if (!refs) return 'RUN_VALUE_INPUT'
+      for (const text of refs) {
+        const ref = parseReferenceOrCode(text)
+        if (typeof ref === 'string') return ref
+        const linked = link(step.position, ref.stepKey, ref.column)
+        if (linked) return linked
+      }
+    }
+    if (step.rowRefs !== undefined) {
+      const refs = plainArray(step.rowRefs)
+      if (!refs) return 'RUN_VALUE_INPUT'
+      for (const raw of refs) {
+        const record = plainRecord(raw, ['fromStep'])
+        if (!record || !has(record, 'fromStep') || !isPlanStepKey(record.fromStep)) return 'RUN_VALUE_REF_SYNTAX'
+        const linked = link(step.position, record.fromStep as string, null)
+        if (linked) return linked
+      }
+    }
+  }
+  return null
+}
+
+/** `call_connection: ` plus the server's plan sentence (or the raw code when the sentence table has no row). */
+export function callConnectionPlanMessage(steps: ReadonlyArray<{ type: string; config: unknown }>): string | null {
+  const code = callConnectionPlanErrorCode(steps)
+  if (!code) return null
+  return `call_connection: ${PLAN_MESSAGES[code] ?? code}`
+}
+
+// ── Draft <-> the client's half of the config ─────────────────────────────────────────────────────────
+
+export interface CallConnectionDraft {
+  ccConfigId: string
+  ccWorkspaceId: string | null
+  ccObjectLabel: string
+  ccMode: string
+  ccKeyMode: 'literal' | 'reference'
+  ccKey: string
+  ccStepKey: string
+  ccStepKeyApplied: string
+  ccPageIndex?: number
+  /** true: the number is required; false: the read has no number column; null: not known yet. */
+  ccNeedsKey: boolean | null
+  ccColumns: string[]
+  /** False while the selected read's columns are not known. A loaded output's columns count as known. */
+  ccColumnsKnown: boolean
+}
+
+export function defaultCallConnectionDraft(): CallConnectionDraft {
+  return {
+    ccConfigId: '',
+    ccWorkspaceId: null,
+    ccObjectLabel: '',
+    ccMode: '',
+    ccKeyMode: 'literal',
+    ccKey: '',
+    ccStepKey: '',
+    ccStepKeyApplied: '',
+    ccNeedsKey: null,
+    ccColumns: [],
+    ccColumnsKnown: false,
+  }
+}
+
+export function callConnectionDraftFromConfig(config: Record<string, unknown>): CallConnectionDraft {
+  const operation = isRecord(config.operation) ? config.operation : {}
+  const inputs = isRecord(config.inputs) ? config.inputs : {}
+  const key = typeof inputs.key === 'string' ? inputs.key : ''
+  const stepKey = typeof config.stepKey === 'string' ? config.stepKey : ''
+  const output = isRecord(config.output) ? config.output : null
+  const rawColumns = output && Array.isArray(output.columns) ? output.columns : null
+  const columns = rawColumns
+    ? rawColumns.filter((column): column is string => typeof column === 'string' && isColumnName(column))
+    : []
+  const draft: CallConnectionDraft = {
+    ccConfigId: typeof operation.configId === 'string' ? operation.configId : '',
+    ccWorkspaceId: typeof operation.workspaceId === 'string' ? operation.workspaceId : null,
+    ccObjectLabel: '',
+    ccMode: '',
+    ccKeyMode: key !== '' && isStepReference(key) ? 'reference' : 'literal',
+    ccKey: key,
+    ccStepKey: stepKey,
+    ccStepKeyApplied: isCallConnectionStepKey(stepKey) ? stepKey : '',
+    ccNeedsKey: key !== '' ? true : null,
+    ccColumns: columns,
+    ccColumnsKnown: rawColumns !== null,
+  }
+  if (typeof inputs.pageIndex === 'number') draft.ccPageIndex = inputs.pageIndex
+  return draft
+}
+
+/** The object the save sends. Server-stamped keys and the cc* draft keys are omitted. */
+export function buildCallConnectionConfig(draft: Partial<CallConnectionDraft> | Record<string, unknown>): Record<string, unknown> {
+  const stepKey = typeof draft.ccStepKey === 'string' ? draft.ccStepKey : ''
+  const key = typeof draft.ccKey === 'string' ? draft.ccKey : ''
+  const inputs: Record<string, unknown> = {}
+  if (draft.ccNeedsKey !== false && key !== '') inputs.key = key
+  if (typeof draft.ccPageIndex === 'number') inputs.pageIndex = draft.ccPageIndex
+  return {
+    ...(stepKey !== '' ? { stepKey } : {}),
+    operation: {
+      kind: 'read_source_config',
+      configId: typeof draft.ccConfigId === 'string' ? draft.ccConfigId : '',
+      workspaceId: typeof draft.ccWorkspaceId === 'string' ? draft.ccWorkspaceId : null,
+    },
+    inputs,
+  }
+}
+
+export function isCallConnectionSelectable(input: {
+  switchOn: boolean
+  triggerType: string
+  currentType: string
+  siblingTypes: readonly string[]
+}): boolean {
+  if (input.currentType === CALL_CONNECTION_ACTION_TYPE) return true
+  if (!input.switchOn) return false
+  if (input.triggerType !== 'schedule.cron' && input.triggerType !== 'schedule.interval') return false
+  if (input.siblingTypes.some((type) => SUSPENDING_TYPES.has(type))) return false
+  return true
+}
+
+/** Whole-value reference only. Anything else, including a reference buried in text, is left as it is. */
+export function rewriteCallConnectionStepKey(value: string, from: string, to: string): string {
+  const described = describeCallConnectionReference(value)
+  if (!described || described.stepKey !== from || from === to) return value
+  return value.replace(`{{steps.${from}.`, `{{steps.${to}.`)
+}
+
+export interface CallConnectionDraftStep {
+  type: string
+  stepKey?: string
+  key?: string
+  /** null: column names are not known, so a column reference is not judged. */
+  columns: readonly string[] | null
+}
+
+export interface CallConnectionDraftIssue {
+  code: 'step_key_duplicate' | 'step_key_invalid' | 'foreign_step_key' | 'ref_self' | 'forward' | 'ref_unknown'
+  index: number
+}
+
+/**
+ * Reference and step-name checks the editor can decide without describeRead.
+ * Column membership is judged only when that earlier step's columns are known.
+ */
+export function checkCallConnectionDraftReferences(steps: readonly CallConnectionDraftStep[]): CallConnectionDraftIssue | null {
+  const producers = new Map<string, { index: number; columns: readonly string[] | null }>()
+  for (let index = 0; index < steps.length; index += 1) {
+    const step = steps[index]
+    const named = typeof step.stepKey === 'string' && step.stepKey !== ''
+    if (!named) continue
+    if (step.type !== CALL_CONNECTION_ACTION_TYPE) return { code: 'foreign_step_key', index }
+    if (!isCallConnectionStepKey(step.stepKey as string)) return { code: 'step_key_invalid', index }
+    if (producers.has(step.stepKey as string)) return { code: 'step_key_duplicate', index }
+    producers.set(step.stepKey as string, { index, columns: step.columns })
+  }
+  for (let index = 0; index < steps.length; index += 1) {
+    const step = steps[index]
+    if (step.type !== CALL_CONNECTION_ACTION_TYPE || typeof step.key !== 'string' || step.key === '') continue
+    if (!isStepReference(step.key)) continue
+    const ref = describeCallConnectionReference(step.key)
+    if (!ref) continue
+    const producer = producers.get(ref.stepKey)
+    if (!producer) return { code: 'ref_unknown', index }
+    if (producer.index === index) return { code: 'ref_self', index }
+    if (producer.index > index) return { code: 'forward', index }
+    if (ref.column !== null && producer.columns !== null && !producer.columns.includes(ref.column)) {
+      return { code: 'ref_unknown', index }
+    }
+  }
+  return null
+}
+
+// ── Approved-read list (the panel's filter; the fetch stays in the component) ────────────────────────
+
+export interface CallConnectionReadRow {
+  id: string
+  systemId: string
+  object: string
+  mode: string
+  status?: string
+}
+
+export interface CallConnectionSystemRow {
+  id: string
+  kind?: string | null
+}
+
+/**
+ * Keep approved reads whose system kind is data-source:sql-readonly and whose mode is single_record or
+ * list_page. A row whose system is missing or has no kind is counted in `unmatched` and not listed.
+ * A known kind that is something else is dropped and not counted. Any other mode is neither.
+ */
+export function partitionCallConnectionReads<T extends CallConnectionReadRow>(
+  rows: readonly T[],
+  systems: readonly CallConnectionSystemRow[],
+): { listed: T[]; unmatched: number } {
+  const kindById = new Map<string, string | null>()
+  for (const system of systems) {
+    if (!system || typeof system.id !== 'string' || kindById.has(system.id)) continue
+    kindById.set(system.id, typeof system.kind === 'string' && system.kind !== '' ? system.kind : null)
+  }
+  const listed: T[] = []
+  let unmatched = 0
+  for (const row of rows) {
+    if (!row || typeof row.id !== 'string' || row.id === '') continue
+    if (row.status !== undefined && row.status !== 'approved') continue
+    if (row.mode !== 'single_record' && row.mode !== 'list_page') continue
+    if (!kindById.has(row.systemId) || kindById.get(row.systemId) == null) {
+      unmatched += 1
+      continue
+    }
+    if (kindById.get(row.systemId) !== CALL_CONNECTION_READ_KIND) continue
+    listed.push(row)
+  }
+  return { listed, unmatched }
+}
+
+function own(record: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key)
+}
+
+/** The list row's own workspaceId when it is a string; otherwise null (missing property included). */
+export function workspaceIdOfListedRead(row: object): string | null {
+  if (!own(row, 'workspaceId')) return null
+  const value = (row as { workspaceId?: unknown }).workspaceId
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+/**
+ * The number column of a listed read.
+ * undefined: the row does not say. null: it says there is none. A string: that column.
+ */
+export function keyFieldOfListedRead(row: object): string | null | undefined {
+  const read = (source: object): string | null | undefined => {
+    if (!own(source, 'keyField')) return undefined
+    const value = (source as { keyField?: unknown }).keyField
+    return typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+  }
+  const config = (row as { config?: unknown }).config
+  if (isRecord(config)) {
+    const nested = read(config)
+    if (nested !== undefined) return nested
+  }
+  return read(row)
+}
+
+/** Field-map target names that can be a column reference. null when the row carries no field map. */
+export function fieldMapTargetsOfListedRead(row: object): string[] | null {
+  const read = (source: object): string[] | null => {
+    if (!own(source, 'fieldMap')) return null
+    const map = (source as { fieldMap?: unknown }).fieldMap
+    if (!Array.isArray(map)) return []
+    const targets: string[] = []
+    for (const entry of map) {
+      if (!isRecord(entry) || typeof entry.target !== 'string') continue
+      if (!isColumnName(entry.target) || targets.includes(entry.target)) continue
+      targets.push(entry.target)
+    }
+    return targets
+  }
+  const config = (row as { config?: unknown }).config
+  if (isRecord(config) && own(config, 'fieldMap')) return read(config)
+  if (own(row, 'fieldMap')) return read(row)
+  return null
+}
+
+/** single_record always needs a number. list_page needs one only when a number column is known. */
+export function listedReadNeedsKey(mode: string, keyField: string | null | undefined): boolean | null {
+  if (mode === 'single_record') return true
+  if (mode !== 'list_page') return null
+  if (keyField === undefined) return null
+  return keyField !== null
+}
