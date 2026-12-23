@@ -272,6 +272,31 @@ describe('registered preview routes of a New York company', () => {
     expect(items.map(item => item.status === 'invalid')).toEqual([...UNREADABLE.map(() => true), ...NO_PUNCH.map(() => false)])
   })
 
+  // The commit aborts the whole batch on such a date, so the preview must show the row.
+  it.each([
+    ['rows', (workDate: string, userId: string) => ({ rows: [{ workDate, userId, fields: { firstInAt: '09:05' } }] })],
+    ['entries', (workDate: string, userId: string) => ({ entries: [{ workDate, userId, column: 'firstInAt', value: '09:05' }] })],
+  ])('reports a work date with the year last sent as %s and reads a year-first one', async (_lane, build) => {
+    const read = async (workDate: string) => {
+      const response = await invoke('import/preview', { userId: USER, ...build(workDate, USER) })
+      return response.body.data.items.map(item => [item.workDate, item.status, item.warnings])
+    }
+    for (const workDate of ['03/04/2026', '3/4/2026', '3/4/26', '04.03.2026', '03/04/2026 09:05']) {
+      expect(await read(workDate), workDate).toEqual([['', 'invalid', ['Missing workDate']]])
+    }
+    for (const workDate of ['2026-03-04', '2026/3/4', '2026.03.04', '20260304']) {
+      expect((await read(workDate)).map(([date]) => date), workDate).toEqual(['2026-03-04'])
+    }
+  })
+
+  it('reports each entry whose work date has the year last', async () => {
+    const response = await invoke('import/preview', {
+      userId: USER,
+      entries: ['03/04/2026', '03/05/2026'].map(workDate => ({ workDate, userId: USER, column: 'firstInAt', value: '09:05' })),
+    })
+    expect(response.body.data.items.map(item => item.status)).toEqual(['invalid', 'invalid'])
+  })
+
   it('does not check the group membership of a row that will not be imported', async () => {
     const [item] = await previewRows(
       [{ workDate: '2026-03-04', fields: { firstInAt: '9点05', attendanceGroup: 'synthetic group' } }],

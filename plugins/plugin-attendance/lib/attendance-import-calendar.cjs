@@ -33,6 +33,9 @@ function parseImportPunchInstant(value) {
 // Day zero of a spreadsheet program: a cell that holds only a time but is shown with a date.
 const IMPORT_ZERO_DATE = /^(?:1\/0\/00|1900[-/]0?1[-/]0?0|1899[-/]12[-/]3[01])(?=[T\s])/
 
+// A date that does not start with a four-digit year. The order of its parts is not known.
+const IMPORT_SHORT_DATE = /^(\d{1,2})([-/.])(\d{1,2})\2(\d{4}|\d{2})(?!\d)/
+
 // The date written in a punch cell. `date: null` means the row's own work date, so a night shift still moves the
 // time to the next day. Null means the date cannot be used.
 function readImportCellDate(text, workDate) {
@@ -48,7 +51,7 @@ function readImportCellDate(text, workDate) {
   }
   // 03/04/2026 can be 4 March or 3 April. It is never guessed: one of its readings must be the row's own work date
   // or the day after it (a checkout after midnight).
-  const yearLast = /^(\d{1,2})([-/.])(\d{1,2})\2(\d{4}|\d{2})(?!\d)/.exec(text)
+  const yearLast = IMPORT_SHORT_DATE.exec(text)
   if (yearLast) {
     const [matched, first, , second, last] = yearLast
     const year = last.length === 2 ? `20${last}` : last
@@ -215,12 +218,13 @@ async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce,
         if (matches.length) workDate = matches[0].workDate
       }
     }
-    const next = { ...row, workDate: workDate ?? '' }
+    // 03/04/2026 can be 4 March or 3 April. Without a date every lane reports the row, as the CSV lane always did.
+    const next = { ...row, workDate: IMPORT_SHORT_DATE.test(workDate) ? '' : workDate ?? '' }
     if (!coalesce) {
       normalized.push(next)
       continue
     }
-    const key = `${row.userId ?? row.fields?.sourceUserKey ?? 'unknown'}|${next.workDate}`
+    const key = `${row.userId ?? row.fields?.sourceUserKey ?? 'unknown'}|${workDate ?? ''}`
     const previous = byDay.get(key)
     if (previous) {
       previous.fields = { ...next.fields, ...previous.fields }

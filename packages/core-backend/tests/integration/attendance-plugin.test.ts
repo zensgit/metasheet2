@@ -18529,7 +18529,11 @@ attendanceIntegrationDescribe(
       return cursor.toISOString().slice(0, 10)
     }
 
-    async function setupCalendarImportOrg(subjectIds: string[]): Promise<CalendarImportCtx> {
+    // The zone belongs to the first save: changing it later is refused while a shift of the old zone is running.
+    async function setupCalendarImportOrg(
+      subjectIds: string[],
+      rule: Record<string, unknown> = { timezone: 'UTC', workStartTime: '09:00', workEndTime: '18:00', lateGraceMinutes: 10 },
+    ): Promise<CalendarImportCtx> {
       const dbUrl = process.env.ATTENDANCE_TEST_DATABASE_URL || process.env.DATABASE_URL
       if (!dbUrl) throw new Error('calendar policy on import requires a database URL')
       const orgId = randomUUID()
@@ -18549,7 +18553,7 @@ attendanceIntegrationDescribe(
         const ruleRes = await requestJson(`${baseUrl}/api/attendance/rules/default`, {
           method: 'PUT',
           headers: orgHeaders,
-          body: JSON.stringify({ orgId, timezone: 'UTC', workStartTime: '09:00', workEndTime: '18:00', lateGraceMinutes: 10 }),
+          body: JSON.stringify({ orgId, ...rule }),
         })
         expect(ruleRes.status, ruleRes.raw).toBe(200)
         return { orgId, token, orgHeaders, pool, previousRbacBypass }
@@ -18821,6 +18825,32 @@ attendanceIntegrationDescribe(
       }
     }, CALENDAR_IMPORT_TEST_TIMEOUT_MS)
 
+    // 04/03/2030 can be 3 April or 4 March. One such row used to abort the whole commit after a preview without an error.
+    it('punch time spelling on import: a work date with the year last is a row error, /import/commit', async () => {
+      const user = randomUUID()
+      let ctx: CalendarImportCtx | undefined
+      try {
+        ctx = await setupCalendarImportOrg([user])
+        const rows: CalendarImportRow[] = [
+          { userId: user, workDate: '04/03/2030', fields: { firstInAt: '2030-03-04T09:00:00Z', lastOutAt: '2030-03-04T18:00:00Z' } },
+          { userId: user, workDate: '2030-03-05', fields: { firstInAt: '09:00', lastOutAt: '18:00' } },
+        ]
+        const items = await previewCalendarImport(ctx, rows)
+        const commitToken = await prepareCalendarImportToken(ctx)
+        const res = await requestJson(`${baseUrl}/api/attendance/import/commit`, {
+          method: 'POST',
+          headers: ctx.orgHeaders,
+          body: JSON.stringify({ rows, mode: 'override', commitToken }),
+        })
+        expect(res.status, res.raw).toBe(200)
+        const records = await ctx.pool.query('SELECT work_date::text FROM attendance_records WHERE org_id = $1', [ctx.orgId])
+        expect(records.rows).toEqual([{ work_date: '2030-03-05' }])
+        expect(items.map((item) => item.warnings)).toEqual([['Missing workDate'], []])
+      } finally {
+        await teardownCalendarImportOrg(ctx)
+      }
+    }, CALENDAR_IMPORT_TEST_TIMEOUT_MS)
+
     // A New York company imports a winter day, a summer day and an unreadable time through each commit lane.
     for (const lane of ['import', 'import/commit', 'import/commit-async']) {
       it(`punch time spelling on import: 9:05 is read in the company zone and 9点05 is reported, /${lane}`, async () => {
@@ -18833,14 +18863,10 @@ attendanceIntegrationDescribe(
         const warning = `Unreadable time "9点05" in column "${checkIn}", data row 2 (第 2 行「${checkIn}」的时间无法识别)`
         let ctx: CalendarImportCtx | undefined
         try {
-          ctx = await setupCalendarImportOrg([user])
-          const { orgId, orgHeaders, token, pool } = ctx
-          const ruleRes = await requestJson(`${baseUrl}/api/attendance/rules/default`, {
-            method: 'PUT',
-            headers: orgHeaders,
-            body: JSON.stringify({ orgId, timezone: 'America/New_York', workStartTime: '09:00', workEndTime: '18:00', lateGraceMinutes: 0, earlyGraceMinutes: 0 }),
+          ctx = await setupCalendarImportOrg([user], {
+            timezone: 'America/New_York', workStartTime: '09:00', workEndTime: '18:00', lateGraceMinutes: 0, earlyGraceMinutes: 0,
           })
-          expect(ruleRes.status, ruleRes.raw).toBe(200)
+          const { orgId, orgHeaders, token, pool } = ctx
           const rows: CalendarImportRow[] = [
             { userId: user, workDate: winter, fields: { [checkIn]: '9:05', [checkOut]: '18:05' } },
             { userId: user, workDate: unreadable, fields: { [checkIn]: '9点05', [checkOut]: '18:05' } },
