@@ -18,8 +18,7 @@
  *  - a 视图管理 config save and a 配置历史 revert of the CURRENT view discard the toolbar's staged, unapplied
  *    sort/filter edits instead of PATCHing them over what the dialog / revert just wrote;
  *  - in personal mode, a column drag while the view's load is in flight writes no personal column order.
- * The MetaGridTable stub renders the sortRules the workbench hands it (data-sort-rules), so every staged edit is
- * asserted to have really happened before the step that must not persist it.
+ * The toolbar holds staged edits. The MetaGridTable stub renders the applied rules in data-sort-rules.
  *
  * #6075 review round 3 (third describe): a rejected toolbar write shows the values-free toast (S2); the 视图管理 save and
  * the 配置历史 revert discard BEFORE their write, so a realtime reload inside that window PATCHes nothing, discard again
@@ -382,8 +381,12 @@ function createWorkbenchApp() {
 }
 
 // What the workbench currently hands the (stubbed) grid table as sortRules.
-const gridSortRules = (root: HTMLElement) =>
+const appliedSortRules = (root: HTMLElement) =>
   JSON.parse((root.querySelector('[data-stub-MetaGridTable]') as HTMLElement).getAttribute('data-sort-rules') ?? 'null')
+// The toolbar's sort rules, staged edits included. (The grid table is handed the applied ones.)
+const gridSortRules = (root: HTMLElement) => JSON.parse(JSON.stringify(
+  (root.querySelector('.meta-toolbar') as HTMLElement & { __vueParentComponent: { props: { sortRules: unknown } } }).__vueParentComponent.props.sortRules,
+))
 // Remove every rule from the toolbar's sort panel — staged, NOT applied (MetaToolbar remove-sort → grid.removeSortRule).
 async function stageRemoveAllSorts(root: HTMLElement) {
   sortTrigger(root).click()
@@ -700,8 +703,10 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
       }
     })
 
-    it('leaves a staged sort in the toolbar until the user applies it', async () => {
+    it('refreshes the rows but leaves a staged sort in the toolbar until the user applies it', async () => {
       const env = await mountWorkbench()
+      const applied = appliedSortRules(container!)
+      expect(applied).toHaveLength(3)
       await stageRemoveAllSorts(container!)
       expect(gridSortRules(container!)).toEqual([])
       env.loadView.mockClear()
@@ -709,13 +714,15 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
       recovery.notify!(event)
       await flushUi()
       expect(env.updateView).not.toHaveBeenCalled()
-      expect(env.loadView).not.toHaveBeenCalled()
+      expect(env.loadView).toHaveBeenCalledTimes(1)
       expect(env.store.view_grid).toEqual(allRecords())
       expect(gridSortRules(container!)).toEqual([])
-      expect(showSuccessSpy).toHaveBeenCalledTimes(event === 'executed' ? 1 : 0)
-      if (event === 'executed') expect(showSuccessSpy.mock.calls[0][0]).toMatch(/apply your filter\/sort/i)
+      expect(appliedSortRules(container!)).toEqual(applied)
+      expect(showSuccessSpy.mock.calls.map(([message]) => message))
+        .toEqual(event === 'executed' ? ['Archive recovery completed.'] : [])
       await clickSortApply(container!)
       expect(env.updateView.mock.calls).toEqual([['view_grid', { sortInfo: { rules: [] } }]])
+      expect(appliedSortRules(container!)).toEqual([])
     })
 
     it('waits for the requested page and refreshes its installed offset', async () => {
@@ -891,8 +898,7 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
   })
 
   // N4: only a save that rewrites the CURRENT view's sort/filter discards the toolbar's staged edits. Otherwise the
-  // save's reload keeps them — and, as every reload does (pre-existing; PR body "Known follow-ups"), flushes them into
-  // the current view. A discard would instead have re-synced the toolbar to All Records' 3 stored rules.
+  // save's reload keeps them staged, unsaved, until 应用. A discard would instead have re-synced the toolbar to All Records' 3 stored rules.
   it('N4: renaming the CURRENT view (no sort/filter in the save) keeps the staged toolbar edit', async () => {
     const env = await mountWorkbench()
     await stageRemoveAllSorts(container!)
@@ -900,6 +906,8 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
 
     expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { name: 'All Records 2' }]])
     expect(gridSortRules(container!)).toEqual([])
+    expect(env.updateView).not.toHaveBeenCalled()
+    await clickSortApply(container!)
     expect(env.updateView.mock.calls).toEqual([['view_grid', { sortInfo: { rules: [] } }]])
   })
 
@@ -916,6 +924,8 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
 
     expect(env.workbenchUpdateView.mock.calls).toEqual([['view_other', { sortInfo: { rules: [{ fieldId: 'fld_title', desc: false }] } }]])
     expect(gridSortRules(container!)).toEqual([])
+    expect(env.updateView).not.toHaveBeenCalled()
+    await clickSortApply(container!)
     expect(env.updateView.mock.calls).toEqual([['view_grid', { sortInfo: { rules: [] } }]])
     expect(env.store.view_other.sortInfo).toEqual({ rules: [{ fieldId: 'fld_title', desc: false }] })
   })
