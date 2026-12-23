@@ -1751,6 +1751,107 @@ describe('ApprovalDetailView — T4b form user (人员) values render names, nev
     expect(apiFetchMock.mock.calls.filter((call) => String(call[0]).startsWith('/api/attendance/requests/'))).toEqual([])
   })
 
+  describe('zone lines directly under the requested times', () => {
+    const REQUESTED_OUT = '2026-12-05T10:00:00.000Z'
+    const LISTED = ['Asia/Tokyo', 'America/New_York']
+    const inOrder = { attendanceRequestId: 'req_att_1', workDate: '2026-12-05', requestType: 'missed_check_in',
+      requestedInAt: ATTENDANCE_IN, requestedOutAt: REQUESTED_OUT, reason: '忘记打卡', minutes: 30, orgId: 'org_att' }
+    // JSONB returns its own key order (shorter keys first), not the order the server wrote.
+    const jsonbOrder = { orgId: 'org_att', reason: '忘记打卡', minutes: 30, workDate: '2026-12-05', requestType: 'missed_check_in',
+      requestedOutAt: REQUESTED_OUT, requestedInAt: ATTENDANCE_IN, attendanceRequestId: 'req_att_1' }
+    const plain = (node: Element | null | undefined) => node?.textContent?.replace(/\s/g, ' ') ?? null
+    const otherZones = () => plain(container!.querySelector('[data-attendance-other-zones]'))
+    const snapshotLabels = () => Array.from(container!.querySelector('.approval-detail__snapshot')!.children).map(node =>
+      node.matches('[data-attendance-request-zone]') ? 'request zone' : node.matches('[data-attendance-other-zones]') ? 'other zones'
+        : node.querySelector('.approval-detail__label')?.textContent?.trim())
+    const attendanceReads = () => apiFetchMock.mock.calls.map((call) => String(call[0])).filter((url) => url.startsWith('/api/attendance/'))
+    async function openRequest(formSnapshot: Record<string, unknown>, displayTimezones?: string[], requestZone: string | null = 'Asia/Tokyo') {
+      mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+      apiFetchMock.mockClear()
+      apiFetchMock.mockImplementation(async (path: string) => {
+        const url = String(path)
+        if (url.startsWith('/api/attendance/rules/me')) return okJson({ ...SHANGHAI_RULES_ME, ...(displayTimezones ? { displayTimezones } : {}) })
+        if (url.startsWith('/api/attendance/requests/')) return okJson(attendanceRequestRow(requestZone))
+        return new Response('{}', { status: 404 })
+      })
+      mockActiveApproval.value = attendanceInstance({ formSnapshot })
+      await mountView()
+      await vi.waitFor(() => expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)'))
+      await vi.waitFor(() => expect(attendanceReads()).toHaveLength(2))
+      await flushUi(12)
+    }
+
+    it.each([
+      ['as written', inOrder, ['attendanceRequestId', 'workDate', 'requestType', '开始／申请上班时间', '结束／申请下班时间', 'request zone', 'other zones', 'reason', 'minutes', 'orgId']],
+      ['as JSONB returns them', jsonbOrder, ['orgId', 'reason', 'minutes', 'workDate', 'requestType', '结束／申请下班时间', '开始／申请上班时间', 'request zone', 'other zones', 'attendanceRequestId']],
+    ])('request zone, then other zones, whatever comes after: keys %s', async (_name, snapshot, order) => {
+      await openRequest(snapshot, LISTED)
+      expect(snapshotLabels()).toEqual(order)
+      expect(plain(container!.querySelector('[data-attendance-request-zone]'))).toBe('申请时区 2026/12/5 10:00:00 – 2026/12/5 19:00:00（+09:00 · 东京）')
+      expect(otherZones()).toBe('其他时区：东京 12/05 10:00 – 19:00 · 纽约 12/04 20:00 – 12/05 05:00')
+    })
+
+    it('without a list: no new element, the same field rows and the same requests as with one', async () => {
+      await openRequest(inOrder)
+      expect(container!.querySelector('[data-attendance-other-zones]')).toBeNull()
+      const without = snapshotLabels()
+      const fields = container!.querySelectorAll('.approval-detail__field').length
+      const reads = attendanceReads()
+      app!.unmount()
+      container!.remove()
+      await openRequest(inOrder, LISTED)
+      expect(snapshotLabels().filter((label) => label !== 'other zones')).toEqual(without)
+      expect(snapshotLabels()).toHaveLength(without.length + 1)
+      expect(container!.querySelectorAll('.approval-detail__field')).toHaveLength(fields)
+      expect(attendanceReads()).toEqual(reads)
+    })
+
+    it('a request with one end shows that end, in English too', async () => {
+      useLocale().setLocale('en')
+      try {
+        mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+        apiFetchMock.mockImplementation(async (path: string) => String(path).startsWith('/api/attendance/rules/me')
+          ? okJson({ ...rulesMeIn('America/New_York'), displayTimezones: ['Europe/London', 'Asia/Kolkata'] }) : new Response('{}', { status: 404 }))
+        mockActiveApproval.value = attendanceInstance({ formSnapshot: { ...inOrder, requestedInAt: '2026-07-06T13:00:00.000Z', requestedOutAt: null } })
+        await mountView()
+        await vi.waitFor(() => expect(otherZones()).toBe('Other zones: London 2:00 PM · Kolkata 6:30 PM'))
+        expect(snapshotLabels().slice(3, 6)).toEqual(['Start / requested in', 'End / requested out', 'other zones'])
+      } finally {
+        useLocale().setLocale('zh-CN')
+      }
+    })
+
+    it('the copied summary does not carry the zones', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText } })
+      const copied: string[] = []
+      for (const listed of [undefined, LISTED]) {
+        await openRequest(inOrder, listed)
+        q(container!, 'approval-copy-summary-button')!.click()
+        await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(copied.length + 1))
+        copied.push(String(writeText.mock.calls.at(-1)![0]))
+        if (listed) break
+        app!.unmount()
+        container!.remove()
+      }
+      expect(copied[1]).toBe(copied[0])
+      expect(copied[0]).toContain('2026/12/5 10:00:00 (+08:00 · 北京)')
+    })
+
+    it.each([
+      ['another organization answered', () => okJson({ ...SHANGHAI_RULES_ME, orgId: 'org_other', displayTimezones: LISTED })],
+      ['the company zone is not set', () => okJson({ ...rulesMeIn('UTC'), displayTimezones: LISTED })],
+      ['the read failed', () => new Response('{}', { status: 503 })],
+    ])('no listed zones when %s, because the times are this device\'s', async (_name, answer) => {
+      mockDeviceZone.value = 'Asia/Tokyo'
+      serveRulesMe(answer)
+      mockActiveApproval.value = attendanceInstance({ formSnapshot: inOrder })
+      await mountView()
+      await vi.waitFor(() => expect(formValue('开始／申请上班时间')).toBe('2026/12/5 10:00:00 (+09:00 · 东京)'))
+      expect(container!.querySelector('[data-attendance-other-zones]')).toBeNull()
+    })
+  })
+
   it('S2: shows a placeholder, never the device zone, while the company zone is loading', async () => {
     mockDeviceZone.value = 'Asia/Tokyo'
     mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
