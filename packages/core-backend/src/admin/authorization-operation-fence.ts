@@ -212,10 +212,20 @@ function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
 // org_directory_sources, seven triggers, and the seven public trigger functions they call. Everything else the
 // slice adds lives outside `public` (schema `mo`) or on unfenced tables. A permission operation only reads these
 // tables, so it never fires the triggers. As with the precedents above: the addition may be absent (an image that
-// runs before the migration), and when present it must match this digest in full, measured on PostgreSQL 14.
-const DIRECTORY_SOURCES_CATALOG_ADDITIONS = '9974214b8f5f0bd9e84ca3c8508a46d32d65241a3fb76e4368b8cfa0a6e12e07'
+// runs before the migration), and when present it must match one of these digests in full, measured on PostgreSQL 14:
+// - MO-A1a as merged;
+// - after its case-fold repair (zzzz20261223090000_org_directory_sources_case_fold): two more generated columns on
+//   directory_integrations (`source_provider`, `source_tenant_key`, the folded key the connection hangs under), the two
+//   connection foreign keys moved onto them, new bodies for public.mo_di_triple_change / public.mo_dsr_pin_source /
+//   public.mo_dsr_source_fixed, and the dsr_pin_source trigger firing on UPDATE OF status as well.
+//   Both shapes are accepted, so an image of either side runs against a database on either side of the repair.
+const DIRECTORY_SOURCES_CATALOG_ADDITIONS = new Set([
+  '9974214b8f5f0bd9e84ca3c8508a46d32d65241a3fb76e4368b8cfa0a6e12e07',
+  '17c9b8df22b6fec67289d41cc51f5939762f40e10066967c0eb4a0fa44441824',
+])
 const DIRECTORY_SOURCES_COLUMNS = new Set([
   'directory_integrations.source_live',
+  'directory_integrations.source_provider', 'directory_integrations.source_tenant_key',
   'directory_sync_runs.source_org_id', 'directory_sync_runs.source_provider',
   'directory_sync_runs.source_tenant_key', 'directory_sync_runs.source_run_live',
 ])
@@ -349,7 +359,7 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   if (ownerReviewForeignKeys.length > 0 && schemaDigest(ownerReviewForeignKeys) !== DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE) return undefined
   if (webLoginForeignKeys.length > 0 && schemaDigest(webLoginForeignKeys) !== DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE) return undefined
   if (directorySources.some(section => section.length > 0)
-    && schemaDigest(directorySources) !== DIRECTORY_SOURCES_CATALOG_ADDITIONS) return undefined
+    && !DIRECTORY_SOURCES_CATALOG_ADDITIONS.has(schemaDigest(directorySources))) return undefined
   if (orgRegistry.some(section => section.length > 0)
     && schemaDigest(orgRegistry) !== ORG_REGISTRY_CATALOG_ADDITIONS) return undefined
   if (schemaDigest(additions) === B2_CATALOG_ADDITIONS

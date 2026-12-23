@@ -196,6 +196,7 @@ import {
   MANUAL_ROW_KEY_V1_PREFIX,
   carryManualRowPolicy,
   comparableManualRowCode,
+  isBlankManualRowParentValue,
   isClearingManualRowValue,
   isManualSupplementRow,
   stripManualRowPolicyKey,
@@ -9356,6 +9357,14 @@ async function buildManualRowCopyData(
   return copyData
 }
 
+/** The source row's parent is not, or may not be, the one the user saw when copying. Says nothing about either. */
+function sendStaleManualRowParent(res: Response) {
+  return res.status(409).json({
+    ok: false,
+    error: { code: 'STALE_MANUAL_ROW_PARENT', message: '无法确认父组件归属，请刷新后重新选择源行。' },
+  })
+}
+
 async function prepareManualRowCopy(
   req: Request,
   query: QueryFn,
@@ -9500,6 +9509,23 @@ export function createManualRecordWriter(req: Request): RecordWriteService {
   const service = new RecordWriteService(pool, eventBus, createRecordWriteHelpers(req, pool))
   if (yjsInvalidator) service.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
   return service
+}
+
+// Keep the fresh-sheet JSON writer independently reviewable. Use the very same
+// transaction and recheck the winning row in the INSERT, including after a savepoint rollback.
+function insertFreshSheetDefaultView(
+  query: QueryFn, defaultViewId: string, sheetId: string, baseId: string, creationXid: string, xmin: string,
+) {
+  return query(
+    `INSERT INTO public.meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
+     SELECT $1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb
+     FROM public.meta_sheets
+     WHERE id = $2 AND base_id = $10 AND deleted_at IS NULL AND recovery_writer_state IS NULL
+       AND pg_current_xact_id()::text = $11 AND xmin::text = $12
+     ON CONFLICT (id) DO NOTHING
+     RETURNING id`,
+    [defaultViewId, sheetId, '默认视图', 'grid', '{}', '{}', '{}', '[]', '{}', baseId, creationXid, xmin],
+  )
 }
 
 export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router {
@@ -18270,16 +18296,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // same default Grid view the /views fallback would create.
         const defaultViewId = buildId('view')
         const defaultViewInsert = freshCreation
-          ? await query(
-            `INSERT INTO public.meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
-             SELECT $1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb
-             FROM public.meta_sheets
-             WHERE id = $2 AND base_id = $10 AND deleted_at IS NULL AND recovery_writer_state IS NULL
-               AND pg_current_xact_id()::text = $11 AND xmin::text = $12
-             ON CONFLICT (id) DO NOTHING
-             RETURNING id`,
-            [defaultViewId, sheetId, '默认视图', 'grid', '{}', '{}', '{}', '[]', '{}', baseId, creationXid, created!.xmin],
-          )
+          ? await insertFreshSheetDefaultView(query, defaultViewId, sheetId, baseId, creationXid!, created!.xmin as string)
           : await query(
             `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
              VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)
@@ -22761,7 +22778,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       expectedParent: z.object({
         code: z.string().refine(value => value === '' || value.trim().length > 0),
         name: z.string().nullable(),
-      }).optional(),
+      }).nullable().optional(), // null: the user saw that this row carries no parent
+      // The source row's version as the user saw it. Parents can share both texts, so the pair alone does not tell them apart.
+      expectedVersion: z.number().int().nonnegative().optional(),
     }).safeParse(req.body ?? {})
     if (!parsed.success) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
@@ -22771,8 +22790,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const query = pool.query.bind(pool)
       const sourceLookup = parsed.data.sheetId
-        ? await pool.query('SELECT id, sheet_id, data FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, parsed.data.sheetId])
-        : await pool.query('SELECT id, sheet_id, data FROM meta_records WHERE id = $1', [recordId])
+        ? await pool.query('SELECT id, sheet_id, data, version, created_by FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, parsed.data.sheetId])
+        : await pool.query('SELECT id, sheet_id, data, version, created_by FROM meta_records WHERE id = $1', [recordId])
       const sourceRow: any = sourceLookup.rows[0]
       if (!sourceRow) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Record not found: ${recordId}` } })
@@ -22795,17 +22814,32 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // If the pair was masked, the same refusal applies regardless of its stored value.
       const expected = parsed.data.expectedParent
       const parent = sheet.derived.parent
-      if (expected && ((data[parent.code] ?? '') !== expected.code || data[parent.name] !== expected.name || (!expected.code && !sourceLink))) {
-        return res.status(409).json({
-          ok: false,
-          error: { code: 'STALE_MANUAL_ROW_PARENT', message: '无法确认父组件归属，请刷新后重新选择源行。' },
+      const carriesParent = [parent.code, parent.name].some(fieldId => !isBlankManualRowParentValue(data[fieldId]))
+      const seenVersion = parsed.data.expectedVersion
+      // The parent link was read after the row: an unchanged version now means the two belong together. (The create
+      // transaction checks the link once more.)
+      const now = await query('SELECT version FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, sheetId])
+      let stale = Number((now.rows[0] as { version?: unknown } | undefined)?.version) !== Number(sourceRow.version)
+      if (expected === null) {
+        // Whatever the version: a page can hold a row's newest version with cells read before it.
+        stale ||= carriesParent
+      } else if (expected) {
+        stale ||= (data[parent.code] ?? '') !== expected.code || data[parent.name] !== expected.name || (!expected.code && !sourceLink)
+      }
+      if (seenVersion !== undefined && seenVersion !== Number(sourceRow.version) && expected !== null) {
+        // The row changed since. Without a parent then and now it can still be copied, and so can a PLM row with the
+        // same pair: its parent IS the pair. Where the sheet links parents, a manual row's pair does not identify it.
+        stale ||= !expected || !!sheet.stableParentOptions && isManualSupplementRow({
+          objectId: sheet.hostObjectId, createdBy: sourceRow.created_by, recordId, key: normalizeJson(sourceRow.data)[sheet.derived.key],
         })
       }
+      if (stale) return sendStaleManualRowParent(res)
       const record = await createManualSupplementRow(req, pool, { sheetId, access, capabilities, data, origin: 'copy', fields, sheet, fieldScopeMap,
         ...(sourceLink && Object.prototype.hasOwnProperty.call(data, parent.code) ? { parentRef: { kind: 'parent', id: sourceLink.parent_id }, copySourceId: recordId } : {}),
       })
       return res.json({ ok: true, data: { record } })
     } catch (err) {
+      if (err instanceof ManualParentIdentityError && err.status === 409) return sendStaleManualRowParent(res)
       const refusal = sendManualRowWriteError(res, err)
       if (refusal) return refusal
       console.error('[univer-meta] copy manual row failed:', err)
