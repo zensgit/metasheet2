@@ -13,6 +13,16 @@ suite('permission exceptions through the fenced command',()=>{
   const body={targetUserId:target,action:{kind:'direct.grant',code},admissionChanges:[],reason:'synthetic review'}
   const preview=(value:unknown=body,auth=token)=>request(app).post(`${path}/preview`).auth(auth,{type:'bearer'}).send(value)
   const commit=(value:Record<string,unknown>,version:string,id:string,auth=token)=>request(app).post(path).auth(auth,{type:'bearer'}).send({...value,expectedVersion:version,clientOperationId:id})
+  async function maintainFixture(table: 'user_roles' | 'users') {
+    await db.query("SET statement_timeout = '3s'")
+    try {
+      await db.query(table === 'user_roles'
+        ? 'VACUUM (ANALYZE, TRUNCATE FALSE) public.user_roles'
+        : 'VACUUM (ANALYZE, TRUNCATE FALSE) public.users')
+    } finally {
+      await db.query('RESET statement_timeout')
+    }
+  }
   beforeAll(async()=>{
     db=new Client({connectionString:url});await db.connect()
     await db.query("INSERT INTO users(id,email,name,password_hash,role,is_admin) VALUES ($1,$2,'actor','synthetic','admin',true),($3,$4,'raw','synthetic','admin',true),($5,$6,'target','synthetic','user',false)",[actor,`${actor}@example.test`,raw,`${raw}@example.test`,target,`${target}@example.test`])
@@ -22,6 +32,9 @@ suite('permission exceptions through the fenced command',()=>{
     app=express();app.use(express.json());app.use(adminUsersRouter())
     const jwt=(id:string)=>authService.createToken({id,email:`${id}@example.test`,name:'synthetic',role:'user',permissions:[],created_at:new Date(),updated_at:new Date()})
     token=jwt(actor);rawToken=jwt(raw);close=()=>poolManager.close()
+    // Earlier suites churn role memberships in this shared fixture. Finish
+    // maintenance before the first preview, never retry a fenced command.
+    await maintainFixture('user_roles')
   })
   beforeEach(async()=>{
     await db.query('DELETE FROM authorization_operation_audit WHERE actor_id=ANY($1::text[])',[[actor,raw]])
@@ -90,6 +103,7 @@ suite('permission exceptions through the fenced command',()=>{
     await db.query("INSERT INTO authorization_operation_receipts(actor_id,client_operation_id,request_digest,expected_version,target_user_id,action,receipt) VALUES ($1,$2,'legacy','legacy',$3,'{}','{}')",[actor,id,target])
     const get=await request(app).get(`${path}/${id}`).auth(token,{type:'bearer'});expect(get.status).toBe(200);expect(get.body.status).toBe('unknown_or_pending')
     const p=await preview();expect(p.status).toBe(200);const done=await commit(body,p.body.expectedVersion,id);expect(done.status).toBe(409)
+    expect(done.body.error.code).toBe('IDEMPOTENCY_CONFLICT')
     expect((await db.query('SELECT count(*)::int n FROM user_permissions WHERE user_id=$1',[target])).rows[0].n).toBe(0)
   })
   ;(process.env.PERMISSION_COMMAND_TEST_FAULT==='legacy_corrupt' ? it : it.skip)('rejects a post-write legacy non-string mutation and rolls back',async()=>{
@@ -103,12 +117,7 @@ suite('permission exceptions through the fenced command',()=>{
     // Earlier suites churn users in this isolated fixture. Run maintenance
     // before preview to reduce races with the audit fault. The command still
     // takes its own NOWAIT lock once, on a separate connection.
-    await db.query("SET statement_timeout = '3s'")
-    try {
-      await db.query('VACUUM (ANALYZE, TRUNCATE FALSE) public.users')
-    } finally {
-      await db.query('RESET statement_timeout')
-    }
+    await maintainFixture('users')
     const p=await preview();expect(p.status).toBe(200);const id=randomUUID()
     const seen:Array<{client:unknown,sql:string}>=[], prototype=Client.prototype as unknown as {query:(...args:unknown[])=>unknown},original=prototype.query
     prototype.query=function(this:unknown,...args:unknown[]) {const sql=typeof args[0]==='string'?args[0]:(args[0] as {text?:unknown}|undefined)?.text;if(typeof sql==='string')seen.push({client:this,sql});return original.apply(this,args)}
