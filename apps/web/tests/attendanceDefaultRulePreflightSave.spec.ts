@@ -220,6 +220,36 @@ describe('default rule save preflight', () => {
     expect(container!.textContent).toContain('规则已更新。')
   }, 30000)
 
+  it.each([8_100, 7_000])('gives the read after a save its own 8 seconds (first read: %i ms)', async (firstRead) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let release!: (value: Response) => void
+      const base = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        if (String(input).includes('/api/attendance/rules/me')) return new Promise(resolve => { release = resolve })
+        if (String(input).includes('/api/attendance/settings')) {
+          return jsonResponse(200, { ok: true, data: { holidaySync: { lastRun: { ranAt: '2026-01-14T00:00:00.000Z', success: true } } } })
+        }
+        return base(input, init)
+      })
+      await mountAdmin()
+      const stamp = () => container!.querySelector('[data-attendance-holiday-sync-last-run]')?.textContent
+      await vi.advanceTimersByTimeAsync(firstRead)
+      release(jsonResponse(503, { ok: false }))
+      await flushUi(10)
+      saveButton().click()
+      await vi.waitFor(() => expect(container!.textContent).toContain('规则已更新。'))
+      await flushUi(10)
+      expect(stamp()).toContain('…')
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(stamp()).toContain('…')
+      await vi.advanceTimersByTimeAsync(6_100)
+      expect(stamp()).toContain('+08:00 · 北京')
+    } finally {
+      vi.useRealTimers()
+    }
+  }, 30000)
+
   it.each([404, 503])('still PUTs when the preview answers %s', async (status) => {
     previewResult = () => jsonResponse(status, {
       ok: false,

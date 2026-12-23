@@ -1189,10 +1189,20 @@ describe('Attendance self-service dashboard', () => {
 
     it.each([
       ['not set', () => companyRules('UTC'), "The company timezone is not set yet. Times below use each record's attendance timezone."],
+      ['never saved', () => jsonResponse(422, { ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } }),
+        "The company timezone is not set yet. Times below use each record's attendance timezone."],
       ['not readable', () => jsonResponse(503, { ok: false }), "The company timezone could not be read. Times below use each record's attendance timezone."],
       ['for another organization', () => companyRules('Asia/Shanghai', 'org-other'), "The company timezone could not be read. Times below use each record's attendance timezone."],
     ])('names the zone on every day when the company zone is %s', async (label, answer, expected) => {
       if (label === 'for another organization') authMockState.sessionOrgId = 'default'
+      if (label === 'never saved') {
+        // This answer names no organization: it counts for the one the session is in.
+        localStorage.setItem('auth_token', 'synthetic-session')
+        const base = vi.mocked(apiFetch).getMockImplementation()!
+        vi.mocked(apiFetch).mockImplementation(async (input, init) => input === '/api/auth/session-orgs'
+          ? jsonResponse(200, { success: true, data: { orgs: ['default'], currentOrgId: 'default' } })
+          : base(input, init))
+      }
       installRecords([tokyoDay, day('2026-04-14', 'Asia/Shanghai', '2026-04-14T01:00:00.000Z', null)], async () => answer())
       await mountReports()
       expect(sentence()).toContain(expected)
@@ -1246,6 +1256,74 @@ describe('Attendance self-service dashboard', () => {
       container!.querySelector<HTMLButtonElement>('[data-report-card="records"] .attendance__pagination button:last-of-type')!.click()
       await flushUi(12)
       expect(container!.querySelector('.attendance__status')?.textContent?.trim()).toBe(`Records page 2/2 loaded. · ${expected}`)
+    })
+
+    it.each([
+      ['en', 'Asia/Shanghai', 'Counted in the company timezone: +08:00 · Asia/Shanghai · '],
+      ['en', 'Asia/Tokyo', 'Records timezone context: +09:00 · Asia/Tokyo · '],
+      ['en', 'Mars/Base', 'Records timezone context: '],
+      ['zh-CN', 'Asia/Shanghai', '按公司时区 +08:00 · 北京 统计 · '],
+      ['zh-CN', 'Asia/Tokyo', '记录时区上下文: +09:00 · 东京 · '],
+    ] as const)('names the company zone after a reload only when no listed day has another (%s, %s)', async (locale, timezone, expected) => {
+      useLocale().setLocale(locale)
+      installRecords([{ ...tokyoDay, workday_context: { timezone } }])
+      await mountReports()
+      container!.querySelector<HTMLButtonElement>('.attendance__filters > button.attendance__btn')!.click()
+      await flushUi(12)
+      const message = container!.querySelector('.attendance__status')?.textContent?.trim()
+      expect(message).toMatch(locale === 'en' ? /^Reports refreshed/ : /^报表已刷新/)
+      expect(message?.split('. · ').at(-1)?.split('。 · ').at(-1)).toContain(expected)
+    })
+
+    it('uses the company zone only for the organization in the Org ID box, during the read and after it', async () => {
+      let release!: (value: Response) => void
+      installRecords([tokyoDay], () => new Promise(resolve => { release = resolve }))
+      await mountReports()
+      const setOrg = async (value: string) => {
+        setFormValue(container!, '#attendance-org-id', value)
+        await flushUi(12)
+      }
+      await setOrg('org-other')
+      expect(sentence()).toContain('Records timezone context: +09:00 · Asia/Tokyo')
+      release(companyRules('Asia/Tokyo'))
+      await flushUi(12)
+      expect(sentence()).toContain('The company timezone could not be read.')
+      expect(zoneLabel(0)).toBe('+09:00 · Asia/Tokyo')
+      await setOrg('default')
+      expect(sentence()).toContain('Times below are in the company timezone: +09:00 · Asia/Tokyo')
+      expect(zoneLabel(0)).toBeNull()
+      await setOrg('org-other')
+      expect(sentence()).toContain('The company timezone could not be read.')
+      expect(zoneLabel(0)).toBe('+09:00 · Asia/Tokyo')
+    })
+
+    it('shows the records report in Chinese', async () => {
+      useLocale().setLocale('zh-CN')
+      installRecords([tokyoDay, day('2026-04-14', 'Asia/Shanghai', '2026-04-14T01:00:00.000Z', '2026-04-14T10:00:00.000Z')])
+      await mountReports()
+      expect(sentence()).toContain('以下时间为公司时区 +08:00 · 北京，旁边标注了其他时区的除外')
+      expect([zoneLabel(0), zoneLabel(1)]).toEqual(['+09:00 · 东京', null])
+      expect(punchCell(0).title).toBe('2026/4/15 10:18:00 (+09:00 · 东京) / 2026/4/15 18:42:00 (+09:00 · 东京)')
+      findButton(container!, '详情').click()
+      await flushUi()
+      expect(container!.querySelector('[data-attendance-punch-zone]')?.textContent?.trim())
+        .toBe('打卡时区 2026/4/15 09:18:00（+08:00 · 北京）')
+      expect(container!.querySelector('[data-report-card="records"]')?.textContent).not.toMatch(/utc|gmt/i)
+    })
+
+    it('stops waiting for a company zone that does not answer, and still uses a late answer', async () => {
+      let release!: (value: Response) => void
+      installRecords([tokyoDay], () => new Promise(resolve => { release = resolve }))
+      await mountReports()
+      await vi.advanceTimersByTimeAsync(7_000)
+      expect(sentence()).toContain('Records timezone context: +09:00 · Asia/Tokyo')
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(sentence()).toContain('The company timezone could not be read.')
+      expect(zoneLabel(0)).toBe('+09:00 · Asia/Tokyo')
+      release(companyRules('Asia/Tokyo'))
+      await flushUi(12)
+      expect(sentence()).toContain('Times below are in the company timezone: +09:00 · Asia/Tokyo')
+      expect(zoneLabel(0)).toBeNull()
     })
 
     it.each([

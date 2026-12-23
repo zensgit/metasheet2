@@ -13108,6 +13108,11 @@ const recordsZoneHint = computed(() => {
 const recordsStatusContext = computed(() => reportHasInvalidRecordTimezone.value || recordsHaveOtherZoneDays.value
   ? recordsTimezoneContextHint.value
   : companyZoneStatusHint(pageCompanyTimezone.value, new Date(), isZh.value) ?? recordsTimezoneContextHint.value)
+// The reload message covers requests and records: it names one zone only when every listed day fits it.
+// (After a failed reload no day is listed.)
+const reportsStatusContext = computed(() => reportHasInvalidRecordTimezone.value || recordsHaveOtherZoneDays.value
+  ? recordsTimezoneContextHint.value
+  : requestReportTimezoneContextHint.value)
 const holidaySyncAutoTimezoneLabel = computed(() => displayTimezone(settingsForm.holidaySyncAutoTimezone))
 // What the server holds for the default rule, not the zone currently picked in the form.
 const ruleSavedState = ref<AttendanceDefaultRuleState | null>(null)
@@ -15979,8 +15984,18 @@ const pageCompanyZoneRead = useAttendanceCompanyTimezone({
   enabled: () => showReports.value || showAdmin.value,
   isCurrent: () => attendanceSessionGuard.isCurrent(),
 })
+// A read that hangs must not hide the times for good: after 8 seconds the page shows what it shows
+// for a zone it could not read. A later answer still applies.
+const pageCompanyZoneOverdue = ref(false)
+watch(pageCompanyZoneRead.state, (state, _previous, onCleanup) => {
+  pageCompanyZoneOverdue.value = false
+  if (state !== 'loading') return
+  const timer = setTimeout(() => { pageCompanyZoneOverdue.value = true }, 8_000)
+  onCleanup(() => clearTimeout(timer))
+}, { immediate: true })
 const pageCompanyZoneState = computed<AttendanceCompanyTimezoneState>(() => {
   const state = pageCompanyZoneRead.state.value
+  if (state === 'loading' && pageCompanyZoneOverdue.value) return 'unavailable'
   if (state !== 'ready' && state !== 'unset') return state
   // The answer "no default rule saved" names no organization; it is about the session's own.
   const answeredOrg = pageCompanyZoneRead.serverOrgId.value ?? sessionOrgId.value
@@ -24529,7 +24544,7 @@ async function reloadReportsWithStatus() {
           `Reports refreshed (${requestReportTotal.value} requests / ${recordsTotal.value} records).`,
           `报表已刷新（${requestReportTotal.value} 条申请 / ${recordsTotal.value} 条记录）。`,
         ),
-        `${requestReportTimezoneContextHint.value} · ${reportRangeLabel.value}`,
+        `${reportsStatusContext.value} · ${reportRangeLabel.value}`,
       ),
     )
   } catch (error: any) {

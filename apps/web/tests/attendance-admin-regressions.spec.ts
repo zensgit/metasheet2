@@ -5786,6 +5786,24 @@ describe('Attendance admin regressions', () => {
       expect(runs()).toContain('6/14/2026, 8:00:00 AM (+08:00 · Asia/Shanghai)')
     })
 
+    it('names the device zone after 8 seconds without an answer, and still uses a late one', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        let release!: (value: Response) => void
+        await mountWithZone(() => new Promise(resolve => { release = resolve }))
+        await vi.advanceTimersByTimeAsync(7_900)
+        expect(runs()).toContain('…')
+        await vi.advanceTimersByTimeAsync(200)
+        await flushUi(4)
+        expect(runs()).toContain('6/14/2026, 8:00:00 AM (+08:00 · Asia/Shanghai)')
+        release(companyZoneAnswer('Europe/London'))
+        await flushUi(10)
+        expect(runs()).toContain('6/14/2026, 1:00:00 AM (+01:00 · Europe/London)')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('names the device zone when the read fails, and reads again when another section opens', async () => {
       let answer = () => jsonResponse(503, { ok: false })
       await mountWithZone(async () => answer())
@@ -5828,6 +5846,9 @@ describe('Attendance admin regressions', () => {
                 granted_at: '2026-01-14T00:00:00.000Z', expires_at: '2026-12-31' },
               { id: 'lot-2', source_type: 'grant', amount_minutes: 60, remaining_minutes: 60, source_id: null, status: 'active',
                 granted_at: null, expires_at: null },
+              // What the accrual run stores: the first instant of the next year in the company zone.
+              { id: 'lot-3', source_type: 'annual_accrual', amount_minutes: 60, remaining_minutes: 60, source_id: null, status: 'active',
+                granted_at: null, expires_at: '2027-01-01T05:00:00.000Z' },
             ],
             recentEvents: [{ event_type: 'grant', delta_minutes: 4800, source_type: 'grant', occurred_at: '2026-06-14T00:00:00.000Z' }],
             eventLimit: 50,
@@ -5849,6 +5870,7 @@ describe('Attendance admin regressions', () => {
       expect(cells).toContain('1/13/2026, 7:00:00 PM (-05:00 · America/New_York)')
       expect(cells).toContain('6/13/2026, 8:00:00 PM (-04:00 · America/New_York)')
       expect(cells).toContain('2026-12-31')
+      expect(cells).toContain('1/1/2027, 12:00:00 AM (-05:00 · America/New_York)')
       expect(cells).toContain('Never')
       expect(cells.join()).not.toContain('T00:00:00')
     })
