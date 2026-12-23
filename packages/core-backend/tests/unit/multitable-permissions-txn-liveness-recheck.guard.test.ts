@@ -117,13 +117,15 @@ const RAW_LOCK_LEDGER = new Map<string, string>([])
  * #6085 follow-up: the recognizer (`censusLocksSheetRow`) is main's plus two additions, (a) the
  * schema-qualified `public.meta_sheets` / `"public"."meta_sheets"` and (b) `JOIN meta_sheets <alias>` locked
  * `FOR … OF <alias>`. Every site only those additions see carries an explicit liveness verdict below:
- * IN-statement, the separately proved owned authority, or `KNOWN_SHEET_LIVENESS_GAPS`.
+ * IN-statement, separately proved owner operations, or `KNOWN_SHEET_LIVENESS_GAPS`.
  */
 const CLEANING_AUTHORITY_JOIN_LOCK = "attendance/attendance-multitable-cleaning-authority.ts :: SELECT sheet.id AS sheet_id, registry.project_id FROM meta_records projection JOIN meta_sheets sheet ON sheet.id = projection.sheet_id AND sheet.deleted_at IS NULL JOIN plugin_multitable_object_registry registry ON registry.sheet_id = sheet.id WHERE projection.id = $1 AND registry.plugin_name = 'plugin-attendance' AND registry.object_id = 'attendance_report_records' AND registry.project_id = $2 FOR SHARE OF sheet, registry"
 const DERIVED_PROCESSOR_SCOPE_LOCK = 'multitable/recovery-archive-derived-processor.ts :: SELECT sheet.id FROM public.meta_sheets sheet JOIN public.meta_bases base ON base.id=sheet.base_id WHERE sheet.id=ANY($1::text[]) AND sheet.deleted_at IS NULL AND base.deleted_at IS NULL ORDER BY base.id,sheet.id FOR SHARE OF base,sheet NOWAIT'
 const RESTORE_JOB_BLOCK_LOCK = "multitable/recovery-archive-restore-jobs.ts :: SELECT id FROM public.meta_sheets WHERE id = $1 AND recovery_writer_state = 'archiving' AND recovery_writer_owner_kind = 'restore_job' AND recovery_writer_owner_id = $2 AND recovery_writer_owner_fence = $3::bigint AND recovery_writer_lease_until > clock_timestamp() FOR UPDATE"
-const OWNED_ARCHIVE_CLEANUP_LOCK = 'multitable/recovery-archive-owned-cleanup.ts :: SELECT recovery_writer_state AS state,recovery_writer_owner_kind AS kind, recovery_writer_owner_id AS id,recovery_writer_owner_fence::text AS fence,recovery_writer_lease_until::text AS lease, recovery_writer_updated_at::text AS updated,recovery_writer_lease_until<=clock_timestamp() AS expired FROM public.meta_sheets WHERE id=$1 AND deleted_at IS NULL FOR UPDATE'
+const RESTORE_JOB_CLEANUP_LOCK = "multitable/recovery-archive-restore-jobs.ts :: SELECT id FROM public.meta_sheets WHERE id = $1 AND recovery_writer_state = 'archiving' AND recovery_writer_owner_kind = 'restore_job' AND recovery_writer_owner_id = $2 AND recovery_writer_owner_fence = $3::bigint AND ($4::boolean OR recovery_writer_lease_until > clock_timestamp()) FOR UPDATE NOWAIT"
+const OWNED_ARCHIVE_CLEANUP_LOCK = 'multitable/recovery-archive-owned-cleanup.ts :: SELECT recovery_writer_state AS state,recovery_writer_owner_kind AS kind, recovery_writer_owner_id AS id,recovery_writer_owner_fence::text AS fence,recovery_writer_lease_until::text AS lease, recovery_writer_updated_at::text AS updated,recovery_writer_lease_until<=clock_timestamp() AS expired FROM public.meta_sheets WHERE id=$1 AND deleted_at IS NULL FOR UPDATE NOWAIT'
 const OWNED_ARCHIVE_AUTHORITY_LOCK = 'multitable/recovery-archive-owned-authority.ts :: SELECT id FROM public.meta_sheets WHERE id=$1 FOR UPDATE'
+const OWNED_ARCHIVE_ABANDON_LOCK = OWNED_ARCHIVE_AUTHORITY_LOCK + ' NOWAIT'
 const EMPTY_TABLE_REPLAY_JOIN_LOCK = 'multitable/business-assistant-empty-table.ts :: SELECT v.id FROM meta_views v JOIN meta_sheets s ON s.id = v.sheet_id WHERE v.id = $1 AND s.id = $2 AND s.base_id = $3 AND s.deleted_at IS NULL FOR SHARE OF v, s'
 const FOLLOW_UP_TARGET_JOIN_LOCK = "multitable/business-assistant-follow-up.ts :: SELECT s.base_id,t.actor_id,t.source,t.disclosure,t.field_ids,v.hidden_field_ids, s.system_kind,s.description,s.row_level_read_permissions_enabled,s.conditional_read_rules, v.filter_info,v.sort_info,v.group_info,s.grid_export_closure IS NULL AS grid_export_open FROM business_assistant_follow_up_tables t JOIN meta_sheets s ON s.id=t.sheet_id JOIN meta_views v ON v.id=t.view_id AND v.sheet_id=s.id WHERE t.tenant_id=$1 AND s.id=$2 AND v.id=$3 AND v.type='grid' AND s.deleted_at IS NULL AND NOT s.business_assistant_disabled FOR SHARE OF s,v,t"
 
@@ -250,11 +252,18 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
     + 'RECORD-restore path, not a permission write. It does not read `deleted_at`: SHEET-LIVENESS-GAP-1 below.',
   ],
   [
+    RESTORE_JOB_CLEANUP_LOCK,
+    'Only cancellation and expiry may release the persisted job block. No permission or record restore '
+    + 'uses this cleanup lock. Expiry alone may lock an expired lease. The AST check pins both callers.',
+  ],
+  [
     OWNED_ARCHIVE_AUTHORITY_LOCK,
-    'Owned archive authority has two calls of this statement: normal recheck reads the shared live binding '
-    + 'after taking this lock, on the same RC query/xid, before any phase write. Exact-owner abandonment '
-    + 'only terminalizes/releases its persisted owner, deliberately without current liveness or admission. '
-    + 'The dedicated AST proof below checks both uses; neither is an IN-statement liveness claim or a GAP.',
+    'Normal recheck reads the shared live binding after taking this lock on the same RC query/xid before any phase write.',
+  ],
+  [
+    OWNED_ARCHIVE_ABANDON_LOCK,
+    'Exact-owner abandonment only terminalizes/releases its persisted owner, deliberately without current liveness '
+    + 'or admission. The AST proof below checks that it fails on contention and still uses the full owner CAS.',
   ],
   [
     EMPTY_TABLE_REPLAY_JOIN_LOCK,
@@ -818,11 +827,12 @@ describe('#6085 follow-up — the census adds (a) schema-qualified and (b) JOIN 
     expect(mainTree.filter((k) => !tree.includes(k))).toEqual([])
   })
 
-  it('every site only (a)/(b) finds has a verdict: IN-statement liveness, the proved owned authority, or a ledgered GAP', () => {
+  it('every site only (a)/(b) finds has a verdict: IN-statement liveness, proved owner operations, or a ledgered GAP', () => {
     const main = new Set(mainTree)
     const added = tree.filter((k) => !main.has(k))
     const inStatement = [...SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT.keys()]
-    expect(added).toEqual([...inStatement, OWNED_ARCHIVE_AUTHORITY_LOCK, ...KNOWN_SHEET_LIVENESS_GAPS.map((g) => g.site)].sort())
+    expect(added).toEqual([...inStatement, OWNED_ARCHIVE_AUTHORITY_LOCK, OWNED_ARCHIVE_ABANDON_LOCK,
+      RESTORE_JOB_CLEANUP_LOCK, ...KNOWN_SHEET_LIVENESS_GAPS.map((g) => g.site)].sort())
     // A verdict is checked against the statement text, never taken from prose alone.
     for (const [key, predicate] of SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT) {
       expect(predicate).toMatch(/\bdeleted_at\b/)
@@ -849,9 +859,10 @@ describe('#6085 follow-up — the census adds (a) schema-qualified and (b) JOIN 
   })
 })
 
-describe('owned archive authority — the exact shared lock has two mechanically checked uses', () => {
+describe('archive authority — normal admission and owner cleanup use distinct locks', () => {
   const authority = readFileSync(join(SRC, 'multitable/recovery-archive-owned-authority.ts'), 'utf8')
   const capture = readFileSync(join(SRC, 'multitable/recovery-archive-owned-capture.ts'), 'utf8')
+  const jobs = readFileSync(join(SRC, 'multitable/recovery-archive-restore-jobs.ts'), 'utf8')
   const printer = ts.createPrinter({ removeComments: true })
   const parse = (text: string) => ts.createSourceFile('owned.ts', text, ts.ScriptTarget.Latest, true)
   const printed = (node: ts.Node, source: ts.SourceFile) => collapse(printer.printNode(ts.EmitHint.Unspecified, node, source))
@@ -918,7 +929,7 @@ describe('owned archive authority — the exact shared lock has two mechanically
     // permission, key or lease-validity gate here would strand safety cleanup and must also red.
     expect(body(text, 'abandonRecoveryArchiveOwnedClaim')).toEqual(expected(`
       await prepareArchiveWriterBlockCleanupTransaction(query, claim.identity.sheetId)
-      await query('SELECT id FROM public.meta_sheets WHERE id=$1 FOR UPDATE', [claim.identity.sheetId])
+      await query('SELECT id FROM public.meta_sheets WHERE id=$1 FOR UPDATE NOWAIT', [claim.identity.sheetId])
       const owner = claim.generationOwner
       await query(\`UPDATE public.meta_recovery_archives SET build_status='abandoned'
         WHERE generation_id=$1::uuid AND state='building' AND build_status='active' AND coverage_status='incomplete'
@@ -939,13 +950,55 @@ describe('owned archive authority — the exact shared lock has two mechanically
     `))
   }
 
+  function assertJobCleanup(text: string): void {
+    const source = parse(text)
+    const sql = RESTORE_JOB_CLEANUP_LOCK.split(' :: ')[1]
+    const pins = literalsIn(source).filter(l => l.text === sql)
+    expect(pins).toHaveLength(1)
+    const calls: string[] = []
+    const visit = (node: ts.Node, owner: string): void => {
+      if (ts.isFunctionDeclaration(node)) owner = node.name?.text ?? ''
+      if (node === pins[0].node) {
+        expect(owner).toBe('lockCleanupJobBlock')
+        expect(ts.isCallExpression(node.parent)).toBe(true)
+        expect(printed(node.parent, source)).toBe(
+          "query(`" + sql + "`, [expected.sheetId, expected.jobId, expected.blockFence, mode === 'sweep'])",
+        )
+      }
+      if (ts.isCallExpression(node) && node.expression.getText(source) === 'lockCleanupJobBlock') {
+        calls.push(owner + ' :: ' + printed(node, source))
+      }
+      ts.forEachChild(node, child => visit(child, owner))
+    }
+    visit(source, '')
+    expect(calls).toEqual([
+      "cancelRecoveryArchiveRestoreJob :: lockCleanupJobBlock(query, candidate, 'cancel')",
+      "sweepExpiredRecoveryArchiveRestoreJobs :: lockCleanupJobBlock(query, candidate, 'sweep')",
+    ])
+  }
+
+  it('only the expiry sweep may relax the live-lease condition in the cleanup lock', () => {
+    assertJobCleanup(jobs)
+  })
+
+  it.each([
+    ['skip a busy owner', 'FOR UPDATE NOWAIT', 'FOR UPDATE SKIP LOCKED'],
+    ['disable lease check', "mode === 'sweep'", 'true'],
+    ['cancel with expiry authority', "lockCleanupJobBlock(query, candidate, 'cancel')", "lockCleanupJobBlock(query, candidate, 'sweep')"],
+  ])('the job cleanup proof rejects %s', (_label, before, after) => {
+    expect(jobs.split(before)).toHaveLength(2)
+    expect(() => assertJobCleanup(jobs.replace(before, after))).toThrow()
+  })
+
   it('normal recheck reads the live binding on the locked RC query/xid before returning to its writer', () => {
     assertNormalRecheck(authority, capture)
   })
 
-  it('the only two calls of this lock are the checked normal recheck and exact-owner cleanup', () => {
-    const lock = OWNED_ARCHIVE_AUTHORITY_LOCK.split(' :: ')[1]
-    expect(literalsIn(parse(authority)).filter((l) => l.text === lock)).toHaveLength(2)
+  it('each pinned builder lock occurs exactly once in its intended path', () => {
+    for (const site of [OWNED_ARCHIVE_AUTHORITY_LOCK, OWNED_ARCHIVE_ABANDON_LOCK]) {
+      const lock = site.split(' :: ')[1]
+      expect(literalsIn(parse(authority)).filter((l) => l.text === lock)).toHaveLength(1)
+    }
     assertOwnerCleanup(authority)
   })
 
@@ -966,6 +1019,7 @@ describe('owned archive authority — the exact shared lock has two mechanically
   })
 
   it.each([
+    ['blocking abandonment', 'FOR UPDATE NOWAIT', 'FOR UPDATE'],
     ['lost owner fence', 'AND recovery_writer_owner_fence=$4::bigint', ''],
     ['current lease gate', "AND state='building' AND build_status='active'", "AND lease_expires_at>clock_timestamp() AND state='building' AND build_status='active'"],
     ['extra write', 'await releaseRecoveryArchiveOwnedBlock(query, claim)', "await query('UPDATE meta_records SET data = data'); await releaseRecoveryArchiveOwnedBlock(query, claim)"],
