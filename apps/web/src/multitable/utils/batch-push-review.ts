@@ -80,8 +80,13 @@ function fieldValuesDiffer(
   formatValue: BatchPushFormatValue,
 ): boolean {
   if (records.length < 2) return false
-  const first = reviewCellText(records[0]!, field, formatValue)
-  return records.slice(1).some(record => reviewCellText(record, field, formatValue) !== first)
+  const first = records[0]!
+  const firstText = reviewCellText(first, field, formatValue)
+  return records.slice(1).some(record => {
+    if (reviewCellText(record, field, formatValue) !== firstText) return true
+    // Display keeps the minute. A date-time that differs only in seconds is still different.
+    return field.type === 'dateTime' && !Object.is(record.data[field.id], first.data[field.id])
+  })
 }
 
 /**

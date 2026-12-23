@@ -32,6 +32,7 @@
           </template>
           <template v-else-if="!plan">
             <p>{{ tr(`已选 ${selection.length} 条记录`, `${selection.length} records selected`) }}</p>
+            <p v-if="selection.length > previewRecordLimit" role="alert">{{ tr('一次最多 500 条记录，请关闭窗口后减少勾选。', 'At most 500 records at a time. Close this window and tick fewer rows.') }}</p>
             <button v-if="settingsFailed" :disabled="busy" @click="loadSettings">{{ tr('重新读取下推设置', 'Reload push settings') }}</button>
             <fieldset :disabled="busy || linkedOnly">
               <label><input v-model="mode" type="radio" value="together" />{{ tr('所选记录合为一批', 'All selected records in one batch') }}</label>
@@ -61,7 +62,7 @@
         </div>
         <footer>
           <MtButton :disabled="busy" @click="close">{{ tr('关闭', 'Close') }}</MtButton>
-          <MtButton v-if="!plan && !historyVisible" variant="primary" :disabled="busy || settingsFailed || linkedOnly || !selection.length || (mode === 'grouped' && !groupFieldIds.length)" data-testid="batch-push-preview" @click="preview">{{ tr('预览批次', 'Preview batches') }}</MtButton>
+          <MtButton v-if="!plan && !historyVisible" variant="primary" :disabled="busy || settingsFailed || linkedOnly || !selection.length || selection.length > previewRecordLimit || (mode === 'grouped' && !groupFieldIds.length)" data-testid="batch-push-preview" @click="preview">{{ tr('预览批次', 'Preview batches') }}</MtButton>
           <template v-if="plan">
             <MtButton v-if="historyVisible" :disabled="busy" @click="backToHistory">{{ tr('返回批次记录', 'Back to batch history') }}</MtButton>
             <MtButton :disabled="busy" @click="loadPlan(plan.id)">{{ tr('刷新状态', 'Refresh status') }}</MtButton>
@@ -92,10 +93,12 @@ import MetaBatchPushRecords from './MetaBatchPushRecords.vue'
 import MetaRecordApprovalSubmitDialog from './MetaRecordApprovalSubmitDialog.vue'
 import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
+import { formatDateTimeInZone, getBusinessTimezone } from '../utils/business-timezone'
 
 const props = defineProps<{ sheetId: string; fields: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number }>()
 const { isZh } = useLocale()
 const tr = (zh: string, en: string) => isZh.value ? zh : en
+const previewRecordLimit = 500
 const visible = ref(false); const formVisible = ref(false); const historyVisible = ref(false); const maximized = ref(false)
 const busy = ref(false); const error = ref(''); const failures = ref<Record<string, string>>({})
 const settingsFailed = ref(false)
@@ -144,6 +147,7 @@ const sentCount = computed(() => plan.value?.groups.filter(group => group.instan
 const allUnsentSelected = computed(() => !!plan.value?.groups.filter(group => !group.instanceId).length && plan.value.groups.every(group => group.instanceId || selectedGroups.value.includes(group.id)))
 function valueText(value: unknown, type: string) {
   if (value == null || value === '' || (Array.isArray(value) && !value.length)) return tr('（空）', '(empty)')
+  if (type === 'dateTime') return formatDateTimeInZone(value, getBusinessTimezone()) ?? String(value)
   if (type === 'person') return formatUserFieldValue(value, getResolvedUserName, isZh.value)
   if (typeof value === 'boolean') return value ? tr('是', 'Yes') : tr('否', 'No')
   if (Array.isArray(value)) return value.filter(item => typeof item === 'string' || typeof item === 'number').join('、') || '—'
@@ -248,7 +252,7 @@ function install(value: BatchPushPlan, select = false) {
   selectedGroups.value = value.groups.filter(group => !group.instanceId && (select || selectedGroups.value.includes(group.id))).map(group => group.id)
 }
 async function preview() {
-  if (busy.value || settingsFailed.value || linkedOnly.value) return
+  if (busy.value || settingsFailed.value || linkedOnly.value || selection.value.length > previewRecordLimit) return
   const fields = mode.value === 'grouped' ? [...groupFieldIds.value] : []
   const fingerprint = JSON.stringify([selection.value, fields])
   // A lost preview response reuses its operation id; changing the draft starts a different plan.
