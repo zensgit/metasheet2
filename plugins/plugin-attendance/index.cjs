@@ -16515,7 +16515,7 @@ function frozenDayTimezones(frozenTimezones, userId, workDate) {
 
 // The day that a row's text names, also when a time or a zone follows a date with slashes, dots or no separators.
 function importRowDay(workDate) {
-  const yearFirst = /^(?:\d{4}[/.]\d{1,2}[/.]\d{1,2}|\d{8})(?!\d)/.exec(workDate)
+  const yearFirst = /^(?:\d{4}[/.]\d{1,2}[/.]\d{1,2}|\d{8})/.exec(workDate)
   return yearFirst ? canonicalizeImportRowWorkDate(yearFirst[0]) : normalizeDateOnly(workDate) ?? workDate
 }
 
