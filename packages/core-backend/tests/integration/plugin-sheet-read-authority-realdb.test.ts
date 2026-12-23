@@ -10,9 +10,12 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 
+import type { EventBus } from '../../src/integration/events/event-bus'
 import type { LoadedPlugin } from '../../src/core/plugin-loader'
 import { MetaSheetServer } from '../../src/index'
 import { poolManager } from '../../src/integration/db/connection-pool'
+import { RecordService } from '../../src/multitable/record-service'
+import { deriveCapabilities, type AccessInfo } from '../../src/multitable/sheet-capabilities'
 import type { PluginContext } from '../../src/types/plugin'
 import {
   RUN,
@@ -224,6 +227,28 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
     await q(`UPDATE meta_fields SET property = '{"hidden":true}'::jsonb WHERE id = $1`, [w.name])
     expectRefused(await read(w))
     const outcome = await read(w, { fieldIdMap: { code: w.code } })
+    expect(codes(outcome)).toEqual(['MAT-1', 'MAT-2'])
+    expect(JSON.stringify(outcome)).not.toMatch(/Bolt|Nut/)
+  })
+
+  test('a row restored after a column was deleted: the read goes on without that column, though the config names it', async () => {
+    const w = await world('restored', { operator: ADMIN })
+    const r1 = id(`r1_${w.n}`)
+    const access: AccessInfo = { userId: w.operatorId, permissions: ['multitable:read', 'multitable:write'], isAdminRole: true }
+    const records = new RecordService(
+      poolManager.get() as unknown as ConstructorParameters<typeof RecordService>[0],
+      { emit: () => undefined } as unknown as EventBus,
+    )
+    const step = { recordId: r1, actorId: w.operatorId, access, resolveSheetAccess: async () => ({ capabilities: deriveCapabilities(access.permissions, true) }) }
+    await records.deleteRecord(step)
+    // What deleting the column does to the sheet: the definition goes, and the key of every row that is there.
+    await q('DELETE FROM meta_fields WHERE id = $1', [w.name])
+    await q('UPDATE meta_records SET data = data - $1 WHERE sheet_id = $2', [w.name, w.sheetId])
+    expect(codes(await read(w))).toEqual(['MAT-2'])
+    await records.restoreRecord(step)
+    expect((await q('SELECT data FROM meta_records WHERE id = $1', [r1])).rows).toEqual([{ data: { [w.code]: 'MAT-1', [w.name]: 'Bolt' } }])
+
+    const outcome = await read(w)
     expect(codes(outcome)).toEqual(['MAT-1', 'MAT-2'])
     expect(JSON.stringify(outcome)).not.toMatch(/Bolt|Nut/)
   })

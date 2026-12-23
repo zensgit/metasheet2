@@ -285,7 +285,7 @@ const readTests = {
   },
   async 'the authority fails, or answers something else than a field list: the same refusal'() {
     const denied = await refusal(readWorld({ port: sheetReadPort(null) }).read())
-    for (const answer of [() => { throw new Error('host text') }, true, {}, { readableFieldIds: 'fld_code' }]) {
+    for (const answer of [() => { throw new Error('host text') }, true, {}, { readableFieldIds: 'fld_code' }, { ...READABLE, hiddenFieldIds: undefined }]) {
       const world = readWorld({ port: sheetReadPort(answer) })
       const error = await refusal(world.read())
       assert.equal(error.message, denied.message)
@@ -315,7 +315,7 @@ const readTests = {
     }
   },
   async 'a hidden column the config names: the read is refused, by alias and by declared field'() {
-    const hiddenName = sheetReadPort({ readableFieldIds: ['fld_code'] })
+    const hiddenName = sheetReadPort({ readableFieldIds: ['fld_code'], hiddenFieldIds: ['fld_name'] })
     await refusal(readWorld({ port: hiddenName }).read())
     // Declared under its own stored id, with no alias.
     await refusal(readWorld({ port: hiddenName, object: { fieldIdMap: { code: 'fld_code' }, fieldDetails: [{ id: 'code' }, { id: 'fld_name' }] } }).read())
@@ -323,8 +323,14 @@ const readTests = {
   },
   async 'a hidden column the config does not name: left out, the read goes on'() {
     const rows = [{ id: 'r1', sheetId: 'sheet_materials', version: 1, data: { fld_code: 'MAT-001', fld_other: 'not for this reader' } }]
-    const page = await readWorld({ rows }).read()
+    const page = await readWorld({ rows, port: sheetReadPort({ ...READABLE, hiddenFieldIds: ['fld_other'] }) }).read()
     assert.deepEqual(page.records, [{ fld_code: 'MAT-001', code: 'MAT-001', _metaRecordId: 'r1', _metaRecordVersion: 1, _metaSheetId: 'sheet_materials' }])
+  },
+  // A row restored after a column was deleted still stores that column's key.
+  async 'a stored key that is no column of the sheet: left out, also when the config names it'() {
+    const port = sheetReadPort({ readableFieldIds: ['fld_code'], hiddenFieldIds: [] })
+    const page = await readWorld({ port }).read()
+    assert.deepEqual(page.records.map((record) => [record.code, 'name' in record, 'fld_name' in record]), [['MAT-001', false, false], ['MAT-002', false, false], ['MAT-003', false, false]])
   },
   async 'a row that carries no data object yields only its record fields'() {
     const page = await readWorld({ rows: [{ id: 'r1', sheetId: 'sheet_materials', version: 1, fld_other: 'not for this reader' }] }).read()

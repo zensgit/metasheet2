@@ -5,14 +5,18 @@
 
 const OPERATOR_ID = 'u_operator'
 
-/** A port that records its calls and answers `answer` (a value, or a function of the input and the call number). */
+/**
+ * A port that records its calls and answers `answer` (a value, or a function of the input and the call number). An
+ * answer that says nothing about hidden columns means the sheet has none.
+ */
 function sheetReadPort(answer) {
   const calls = []
   return {
     calls,
     async authorize(input) {
       calls.push({ ...input })
-      return typeof answer === 'function' ? answer(input, calls.length) : answer
+      const given = typeof answer === 'function' ? answer(input, calls.length) : answer
+      return given && given.readableFieldIds && !('hiddenFieldIds' in given) ? { ...given, hiddenFieldIds: [] } : given
     },
   }
 }
