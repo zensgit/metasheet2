@@ -85,6 +85,7 @@ const {
   readAttendanceSessionOrgEnforceFlagV1,
   readAttendanceJobOrgFanoutFlagV1,
   createAttendanceSessionOrgResolverV1,
+  attendanceSessionOrgMissingRefusalV1,
   formatAttendanceSessionOrgStatusLineV1,
 } = attendanceSessionOrgModule
 // AOI-0 shadow v2 (§3.5). Every entry point returns at once when the recorder is null (mode off).
@@ -668,6 +669,8 @@ let importUploadCleanupInterval = null
 // of `activate()` (see that call site's own P3-1 comment), and again in `deactivate()`, so a
 // throwing reactivation can never leak the prior activation's interval.
 let attendanceSessionOrgShadowRecorder = null
+// The session-org enforcement value read at activation, for the module-level helpers.
+let activatedAttendanceSessionOrgEnforce = false
 let autoShiftAutoWriteSchedulerUnregister = null
 let attendanceReportDigestSchedulerUnregister = null
 let reportSyncScheduledTriggerSchedulerUnregister = null
@@ -6706,7 +6709,8 @@ function attendanceImportOrgSelectorMismatches(req, orgId) {
 }
 
 function rejectUnauthenticatedAttendanceImportOrg(res) {
-  res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Authenticated organization not found' } })
+  const { status, code, message } = attendanceSessionOrgMissingRefusalV1(activatedAttendanceSessionOrgEnforce)
+  res.status(status).json({ ok: false, error: { code, message } })
 }
 
 function rejectMismatchedAttendanceImportOrg(res) {
@@ -6743,7 +6747,7 @@ function resolveAttendanceGroupRouteActorContext(req, res) {
 
   const orgId = getAuthenticatedOrgId(req)
   if (!orgId) {
-    res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Authenticated organization not found' } })
+    rejectUnauthenticatedAttendanceImportOrg(res)
     return null
   }
 
@@ -25945,6 +25949,8 @@ module.exports = {
       },
     })
 
+    activatedAttendanceSessionOrgEnforce = attendanceSessionOrgEnforce
+
     // Slotted create handlers record their own outcome. Ordinary route families count once
     // here, after resolution, using the org actually chosen (or the refusal) on this request.
     async function resolveAttendanceRouteScope(req, res, routeFamily, kind = 'selfService', validatedBody) {
@@ -26930,7 +26936,7 @@ module.exports = {
       }
       const orgId = getAuthenticatedOrgId(req)
       if (!orgId) {
-        res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Authenticated organization not found' } })
+        rejectUnauthenticatedAttendanceImportOrg(res)
         return null
       }
 
@@ -32007,7 +32013,7 @@ module.exports = {
     )
 
       const handleAttendanceRecordsGet = withPermission('attendance:read', async (req, res) => {
-        const identity = resolveAttendanceRecordReadIdentity(req, res)
+        const identity = resolveAttendanceRecordReadIdentity(req, res, attendanceSessionOrgEnforce)
         if (!identity) return
         const schema = z.object({
           userId: z.string().optional(),
@@ -48498,6 +48504,7 @@ module.exports = {
           body: req.body,
           query: req.query,
           headers: req.headers,
+          sessionOrgEnforced: attendanceSessionOrgEnforce,
         })
         if (!identity.ok) {
           res.status(identity.status).json({ ok: false, error: { code: identity.code, message: identity.message } })
@@ -53723,7 +53730,7 @@ module.exports = {
           return
         }
 
-        const identity = resolveAttendanceRecordReadIdentity(req, res)
+        const identity = resolveAttendanceRecordReadIdentity(req, res, attendanceSessionOrgEnforce)
         if (!identity) return
         const requesterId = identity.actorId
         const orgId = identity.orgId

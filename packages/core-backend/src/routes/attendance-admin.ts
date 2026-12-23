@@ -78,6 +78,7 @@ import {
   createAttendanceGroupEffectivePolicyAggregateService,
   type AttendanceGroupEffectivePolicyFserServiceLike,
 } from '../attendance/w6-group-effective-policy-aggregate'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { requirePluginAttendanceLib } from '../util/resolve-plugin-attendance-lib'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -119,6 +120,9 @@ const attendanceGroupFixedScheduleProducerKeyLib = requirePluginAttendanceLib<{
     endDate: string | null
   }) => string
 }>(__dirname, 'attendance-group-fixed-schedule-producer-key.cjs')
+const attendanceSessionOrgLib = requirePluginAttendanceLib<{
+  attendanceSessionOrgMissingRefusalV1: (enforce: boolean) => { status: number; code: string; message: string }
+}>(__dirname, 'attendance-session-org.cjs')
 
 /**
  * One injected clock for both timestamps in a `/effective-policy` body: the
@@ -1973,7 +1977,10 @@ export function attendanceAdminRouter(): Router {
         if (!userId) return jsonError(res, 401, 'UNAUTHENTICATED', 'Authentication required')
 
         const orgId = getAuthenticatedAttendanceGroupEffectivePolicyOrgId(req)
-        if (!orgId) return jsonError(res, 403, 'FORBIDDEN', 'Authenticated organization not found')
+        if (!orgId) {
+          const refusal = attendanceSessionOrgLib.attendanceSessionOrgMissingRefusalV1(readAttendanceSessionOrgEnforceFlagV1())
+          return jsonError(res, refusal.status, refusal.code, refusal.message)
+        }
         if (attendanceGroupEffectivePolicyOrgSelectorMismatch(req, orgId)) {
           return jsonError(res, 403, 'FORBIDDEN', 'Insufficient permissions')
         }
