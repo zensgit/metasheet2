@@ -1,5 +1,5 @@
 const crypto = require('crypto')
-const { parseImportAbsoluteDate, normalizeImportCalendarRows, iterateImportCalendarRows } = require('./lib/attendance-import-calendar.cjs')
+const { parseImportAbsoluteDate, canonicalizeImportRowWorkDate, normalizeImportCalendarRows, iterateImportCalendarRows } = require('./lib/attendance-import-calendar.cjs')
 const {
   previousCalendarDates, createDailyCalendarScheduler,
   loadDailyCalendarDefaultRule, loadDailyCalendarOrgPlans,
@@ -16513,12 +16513,18 @@ function frozenDayTimezones(frozenTimezones, userId, workDate) {
   return zones
 }
 
+// The day that a row's text names, also when a time or a zone follows a date with slashes, dots or no separators.
+function importRowDay(workDate) {
+  const yearFirst = /^(?:\d{4}[/.]\d{1,2}[/.]\d{1,2}|\d{8})(?!\d)/.exec(workDate)
+  return yearFirst ? canonicalizeImportRowWorkDate(yearFirst[0]) : normalizeDateOnly(workDate) ?? workDate
+}
+
 // A row on a frozen day whose text is not the day itself, for example with a zone suffix, is refused: clocks and
 // weekdays are calculated from that text. In both languages, because the web page shows the sentence as it is.
 function importWorkDateFormatMessage(rowNumber, workDate) {
   const text = String(workDate).slice(0, 40)
-  return `Data row ${rowNumber}: the work date "${text}" cannot be used, because the timezone of this day is frozen. Write it as YYYY-MM-DD, for example 2026-07-08. `
-    + `第 ${rowNumber} 行数据：这一天的时区已经冻结，不能使用工作日期“${text}”。请写成“年-月-日”，例如 2026-07-08。`
+  return `Data row ${rowNumber}: the work date "${text}" cannot be used, because the timezone of this day is frozen. Write every work date of the import as YYYY-MM-DD, for example 2026-07-08. `
+    + `第 ${rowNumber} 行数据：这一天的时区已经冻结，不能使用工作日期“${text}”。请把本次导入的所有工作日期写成“年-月-日”，例如 2026-07-08。`
 }
 
 async function resolveImportRowWorkDateAttribution(options) {
@@ -30331,7 +30337,7 @@ module.exports = {
 	        }
 	        // The day as this import's writer names it: a plan carries the normalized day, the direct writer
 	        // below binds the row's own text, which PostgreSQL may read as another day.
-	        const writtenDay = (workDate) => (prepareOnly ? normalizeDateOnly(workDate) ?? workDate : workDate)
+	        const writtenDay = (workDate) => (prepareOnly ? importRowDay(workDate) : workDate)
 	        // Days with a frozen timezone: past the prefetch limits each row reads its own.
 	        const scopeFrozenTimezones = shouldPrefetchWorkContext
 	          ? await readFrozenTimezones(trx, {
@@ -44643,7 +44649,7 @@ module.exports = {
               enforceSessionOrg: attendanceSessionOrgEnforce,
             })
             // As in the import commit: a frozen day keeps its frozen zone, everything else is today's.
-            const frozenDay = normalizeDateOnly(workDate) ?? workDate
+            const frozenDay = importRowDay(workDate)
             const frozenTimezone = (await readFrozenTimezones(db, { orgId, days: [{ userId: rowUserId, workDate: frozenDay }] }))
               .get(`${rowUserId}:${frozenDay}`)
             if (frozenTimezone && frozenDay !== workDate) {

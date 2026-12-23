@@ -48,8 +48,8 @@ const live = createOnlinePunchDbFixture({ retainHistoryInIsolatedDatabase: true 
 const FROZEN_CONFLICT = 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'
 // The answer for a row on a frozen day whose text is not the day itself. The text is cut after 40 characters.
 const TEXT_REFUSED = 'IMPORT_WORK_DATE_FORMAT_UNSUPPORTED'
-const textRefusal = (row: number, text: string) => `Data row ${row}: the work date "${text}" cannot be used, because the timezone of this day is frozen. Write it as YYYY-MM-DD, for example 2026-07-08. `
-  + `第 ${row} 行数据：这一天的时区已经冻结，不能使用工作日期“${text}”。请写成“年-月-日”，例如 2026-07-08。`
+const textRefusal = (row: number, text: string) => `Data row ${row}: the work date "${text}" cannot be used, because the timezone of this day is frozen. Write every work date of the import as YYYY-MM-DD, for example 2026-07-08. `
+  + `第 ${row} 行数据：这一天的时区已经冻结，不能使用工作日期“${text}”。请把本次导入的所有工作日期写成“年-月-日”，例如 2026-07-08。`
 
 // Every case owns its own past work date, later than the previous case's, so no case
 // touches another case's day, and the punch seam clock is only set within the current
@@ -861,6 +861,27 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
         expect(await state(), `${path} ${what}`).toEqual(before)
       }
     }
+    // Dates that start with the year, with slashes, dots or no separators, name the same day.
+    const yearFirst = ['2026/06/03 08:00:00+08:00', '2026/6/3T08:00:00+08:00', '2026/6/3Z', '2026.6.3 08:00+08', '20260603 08:00', '20260603T080000Z']
+    for (const text of yearFirst) {
+      for (const path of ['/commit', '/commit-async', '']) {
+        const response = await send(path, admin.token, [first, { userId: worked.userId, workDate: text, fields: { firstInAt: at(day, '10:00'), lastOutAt: '18:00' } }])
+        expect(refusal(response), `${path} ${text}: ${response.raw}`).toEqual(asExpected(text))
+      }
+      const shown = await send('/preview', admin.token, [first, { userId: worked.userId, workDate: text, fields: { firstInAt: at(day, '10:00'), lastOutAt: '18:00' } }])
+      expect(shown.status, shown.raw).toBe(200)
+      expect(shown.json.data.items.map((item: Record<string, unknown>) => [item.workDate, item.status, item.warnings]), text).toEqual([[day, 'normal', []], [text, 'invalid', [textRefusal(2, text)]]])
+      expect(await state(), text).toEqual(before)
+    }
+    // Not covered: a date that only PostgreSQL reads as this day, and a longer number, keep main's answers.
+    const rowWith = (workDate: string) => [{ userId: worked.userId, workDate, fields: { firstInAt: at(day, '10:00'), lastOutAt: '18:00' } }]
+    for (const text of ['06/03/2026 08:00', '20260603083000']) {
+      const unread = await send('/commit', admin.token, rowWith(text))
+      expect([unread.status, codeOf(unread)], unread.raw).toEqual([500, 'INTERNAL_ERROR'])
+    }
+    const unreadShown = await send('/preview', admin.token, rowWith('06/03/2026 08:00'))
+    expect(unreadShown.json.data.items.map((item: Record<string, unknown>) => [item.status, item.warnings]), unreadShown.raw).toEqual([['off', []]])
+    expect(await state()).toEqual(before)
     // The message shows the first 40 characters of the text.
     const long = `${day} 00:00:00.${'0'.repeat(40)}+08`
     const cut = await send('/commit', admin.token, [first, { userId: free.userId, workDate: long, fields: { workMinutes: 480 } }])
