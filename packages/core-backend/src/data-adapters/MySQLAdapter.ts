@@ -58,6 +58,29 @@ import {
   DataSourceConfig as _DataSourceConfig
 } from './BaseAdapter'
 import { startSchemaDetailBudget } from './schema-detail-budget'
+import { calendarDateToUtc } from './calendar-date'
+
+interface MySQLTypeCastField {
+  type: string
+  string(): string | null | undefined
+}
+
+/** mysql2's dateStrings: true for every date type, or a list of the types to leave as text. */
+function answersDateAsText(dateStrings: unknown): boolean {
+  return Array.isArray(dateStrings) ? dateStrings.includes('DATE') : Boolean(dateStrings)
+}
+
+/**
+ * mysql2 reads a DATE as midnight in the server's timezone, so east of UTC its ISO text names the day
+ * before. Only DATE is taken over; every other type goes to the driver untouched.
+ */
+export function castMySQLCalendarDate(field: MySQLTypeCastField, next: () => unknown): unknown {
+  if (field.type !== 'DATE') return next()
+  const text = field.string()
+  if (text === null) return null
+  // '0000-00-00' (sent as no text at all) and the like have no calendar day: an invalid Date.
+  return calendarDateToUtc(text ?? '') ?? new Date(NaN)
+}
 
 export class MySQLAdapter extends BaseDataAdapter {
   protected override pool: MySQLPool | null = null
@@ -210,6 +233,8 @@ export class MySQLAdapter extends BaseDataAdapter {
         queueLimit: 0,
         enableKeepAlive: true,
         keepAliveInitialDelay: 0,
+        // A source configured with dateStrings already gets the calendar day as text.
+        ...(answersDateAsText(this.config.options?.dateStrings) ? {} : { typeCast: castMySQLCalendarDate }),
         ...this.config.options
       })
 

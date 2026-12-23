@@ -21,6 +21,7 @@ import {
 } from './BaseAdapter'
 import type { Transaction } from './BaseAdapter'
 import { startSchemaDetailBudget } from './schema-detail-budget'
+import { calendarDateToUtc } from './calendar-date'
 
 // Dynamic pg import
 let pg: typeof import('pg') | null = null
@@ -29,6 +30,35 @@ try {
   pg = require('pg')
 } catch {
   // pg not installed
+}
+
+const PG_DATE_OID = 1082
+const PG_DATE_ARRAY_OID = 1182
+
+/**
+ * Type parsing for THIS adapter's external pool only — never `pg.types.setTypeParser`, which would
+ * change every pool in the process, the platform's own database included.
+ *
+ * pg reads a `date` as midnight in the server's timezone, so east of UTC its ISO text names the day
+ * before. Everything calendarDateToUtc does not recognise (infinity, BC) stays with pg.
+ */
+export const externalPgTypes = {
+  getTypeParser(oid: number, format?: 'text' | 'binary'): (value: never) => unknown {
+    const fallback = pg!.types.getTypeParser(oid, format as 'text') as (value: string) => unknown
+    if (format === 'binary') return fallback
+    if (oid === PG_DATE_OID) {
+      return (value: string) => calendarDateToUtc(value) ?? fallback(value)
+    }
+    if (oid === PG_DATE_ARRAY_OID) {
+      const parseDate = pg!.types.getTypeParser(PG_DATE_OID, 'text') as (value: string) => unknown
+      const parseTextArray = pg!.types.getTypeParser(1009 as number, 'text') as unknown as (value: string) => unknown
+      const convert = (entry: unknown): unknown => Array.isArray(entry)
+        ? entry.map(convert)
+        : typeof entry === 'string' ? calendarDateToUtc(entry) ?? parseDate(entry) : entry
+      return (value: string) => convert(parseTextArray(value))
+    }
+    return fallback
+  }
 }
 
 interface PgColumnRow {
@@ -88,7 +118,8 @@ export class PostgresAdapter extends BaseDataAdapter {
         max: this.config.poolConfig?.max || 20,
         min: this.config.poolConfig?.min || 2,
         idleTimeoutMillis: this.config.poolConfig?.idleTimeout || 10000,
-        connectionTimeoutMillis: this.config.poolConfig?.acquireTimeout || 30000
+        connectionTimeoutMillis: this.config.poolConfig?.acquireTimeout || 30000,
+        types: externalPgTypes
       })
 
       // Test connection
