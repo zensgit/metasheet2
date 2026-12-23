@@ -1438,8 +1438,19 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'medium',
     purpose:
-      "iPaaS step 7 (b) — a condition_branch condition may name an earlier read or convert step's row count or the column of its only row, so what an external system answers decides which branch's actions run (packages/core-backend/src/multitable/automation-step-condition-values.ts#matchBranch). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 STEP_CONDITIONS_DISABLED) and when the branch is decided, live and in a preview (OFF: the step fails and none of its actions run). A value that is not there fails the step too, before any condition is judged. A preview runs no branch action. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED and AUTOMATION_STEP_OUTPUTS_ENABLED it opens nothing.",
+      "iPaaS step 7 (b) — a condition_branch condition may name an earlier read or convert step's row count or the column of its only row, so what an external system answers decides which branch's actions run (packages/core-backend/src/multitable/automation-step-condition-values.ts#matchBranch). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 STEP_CONDITIONS_DISABLED) and when the branch is decided, live and in a preview (OFF: the step fails and none of its actions run). A value that is not there fails the step too, before any condition is judged. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED and AUTOMATION_STEP_OUTPUTS_ENABLED it opens nothing.",
     source: 'packages/core-backend/src/multitable/automation-step-condition-values.ts#isStepConditionsEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "iPaaS E3 — the selected condition branch, including the default branch, can read and convert rows. Outputs stay in that branch. Previews run only reads and conversions. Default OFF, exact literal 'true' only. OFF refuses save and enable with 403 BRANCH_STEPS_DISABLED and fails a stored branch step with action_disabled before any request. The call_connection and step output checks still apply.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isBranchStepsEnabled',
   },
   {
     key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED',

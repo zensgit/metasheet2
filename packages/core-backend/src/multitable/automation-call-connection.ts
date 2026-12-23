@@ -20,7 +20,7 @@ import {
   type StepOutputReason,
   type StepOutputRuleStep,
 } from './automation-step-outputs'
-import { stepConditionField, stepConditionIds, stepConditionReferences, withoutStepConditions } from './automation-step-condition-values'
+import { CONDITION_BRANCH_ACTION_TYPE, stepConditionField, stepConditionIds, stepConditionReferences, withoutStepConditions } from './automation-step-condition-values'
 
 export const CALL_CONNECTION_ACTION_TYPE = 'call_connection'
 /** The two types that share this file's rules: a transform only ever stands behind a read. */
@@ -48,6 +48,10 @@ export function isRowWriteBackEnabled(env: NodeJS.ProcessEnv = process.env): boo
 /** Off: `onError: 'continue'` cannot be saved, and a stored one stops the rule like any other step. */
 export function isStepOnErrorEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED === 'true'
+}
+
+export function isBranchStepsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED === 'true'
 }
 
 /** Do the reads and conversions after this failed step still run? Nothing else ever does. */
@@ -286,6 +290,66 @@ export function topLevelSteps(shape: CallConnectionRuleShape): Array<{ type: str
     : [{ type: shape.actionType, config: shape.actionConfig ?? {} }]
 }
 
+type RuleStep = { type: string; config?: unknown }
+
+export interface ScopedStep {
+  type: string
+  config: unknown
+  index: number
+  stepPath: string
+  scope?: string
+  configPath: string
+}
+
+function branchHolders(config: Record<string, unknown>) {
+  const list: unknown[] = Array.isArray(config.branches) ? config.branches : []
+  return [...list, config.defaultBranch].flatMap((holder, index) => (
+    isRecord(holder) && Array.isArray(holder.actions)
+      ? [{ key: holder.key, actions: holder.actions as RuleStep[], path: index === list.length ? 'defaultBranch' : `branches[${index}]` }]
+      : []
+  ))
+}
+
+/** The array index is the plan ordinal. Paths stay fixed even when a branch is not taken. */
+export function scopedSteps(steps: readonly RuleStep[], listed = true): ScopedStep[] {
+  const result: ScopedStep[] = []
+  for (const [index, step] of steps.entries()) {
+    const configPath = listed ? `actions[${index}].config` : 'actionConfig'
+    result.push({ type: step.type, config: step.config, index, stepPath: String(index), configPath })
+    if (step.type !== CONDITION_BRANCH_ACTION_TYPE || !isRecord(step.config)) continue
+    const holders = branchHolders(step.config)
+    if (!holders.some(({ actions }) => actions.some((action) => isReadStepType(action?.type)))) continue
+    for (const { key, actions, path } of holders) {
+      const scope = `${index}.branch.${typeof key === 'string' ? key : ''}`
+      for (const [j, child] of actions.entries()) {
+        result.push({
+          type: child?.type, config: child?.config, index, scope, stepPath: `${scope}.${j}`,
+          configPath: `${configPath}.${path}.actions[${j}].config`,
+        })
+      }
+    }
+  }
+  return result
+}
+
+export function carriesBranchSteps(shape: CallConnectionRuleShape): boolean {
+  return scopedSteps(topLevelSteps(shape)).some((step) => step.scope !== undefined)
+}
+
+/** Rebuild both branch lists without mutating the incoming rule. */
+export function mapBranchActions(config: Record<string, unknown>, map: (action: RuleStep, key: string, j: number) => unknown) {
+  const update = (holder: unknown) => {
+    if (!isRecord(holder) || !Array.isArray(holder.actions)) return holder
+    const key = typeof holder.key === 'string' ? holder.key : ''
+    return { ...holder, actions: holder.actions.map((action, j) => map(action, key, j)) }
+  }
+  return {
+    ...config,
+    ...(Array.isArray(config.branches) ? { branches: config.branches.map(update) } : {}),
+    ...(config.defaultBranch ? { defaultBranch: update(config.defaultBranch) } : {}),
+  }
+}
+
 /** Every action inside a branch list of `config`, at any depth, by position. */
 function branchActions(config: unknown): Array<Record<string, unknown>> {
   const found: Array<Record<string, unknown>> = []
@@ -328,14 +392,43 @@ function ruleCarries(shape: CallConnectionRuleShape, type: string): boolean {
 export function validateCallConnectionPlacement(shape: CallConnectionRuleShape): string | null {
   const steps = topLevelSteps(shape)
   const nested = [shape.actionConfig, ...steps.map((step) => step.config)].flatMap(branchActions)
+  const flat = scopedSteps(steps)
   const inBranch = nested.find((action) => STEP_TYPES.has(String(action.type)))
-  if (inBranch) return `${String(inBranch.type)} must be a top-level action (not inside a condition_branch / parallel_branch)`
+  if (inBranch) {
+    // Only direct children of a condition branch are in the plan. The legacy pair mirrors the first step.
+    const nestedCount = (config: unknown) => branchActions(config).filter((action) => STEP_TYPES.has(String(action.type))).length
+    const planned = flat.filter((step) => step.scope && isReadStepType(step.type))
+    if (steps.reduce((n, step) => n + nestedCount(step.config), 0) !== planned.length
+      || (nestedCount(shape.actionConfig) && (shape.actionType !== CONDITION_BRANCH_ACTION_TYPE || !planned.some((step) => step.index === 0)))) {
+      return `${String(inBranch.type)} must be a top-level action or inside a condition_branch`
+    }
+    for (const [index, step] of steps.entries()) {
+      if (step.type !== CONDITION_BRANCH_ACTION_TYPE || !isRecord(step.config)) continue
+      const holders = branchHolders(step.config)
+      for (const { key, actions } of holders) {
+        if (!actions.some((action) => isReadStepType(action?.type))) continue
+        if (typeof key !== 'string' || !key || holders.filter((other) => other.key === key).length !== 1
+          || !/^[A-Za-z0-9_:.-]{1,128}$/.test(`${index}.branch.${key}.${actions.length - 1}`)) {
+          return 'a branch with a read or convert step needs a unique key that fits its step path'
+        }
+      }
+    }
+    const reads = flat.filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE)
+    const first = reads.find((step) => !step.scope)
+    if (reads.some((step) => step !== first && isRecord(step.config) && step.config.rowInput !== undefined)) {
+      return 'rowInput belongs on the first top-level call_connection step of the rule'
+    }
+    if (isRecord(first?.config) && isRecord(first.config.rowInput) && first.config.rowInput.writeBack !== undefined
+      && flat.filter((step) => isReadStepType(step.type)).at(-1)?.scope) {
+      return 'rowInput.writeBack needs a final top-level read or convert step'
+    }
+  }
   if (shape.actionType === TRANSFORM_RECORDS_ACTION_TYPE) return 'transform_records cannot be the first action of a rule'
   // The executor runs the list and ignores the pair, so a pair that says something else would hide the rule's kind.
   if ((shape.actionType === CALL_CONNECTION_ACTION_TYPE) !== (steps[0]?.type === CALL_CONNECTION_ACTION_TYPE)) {
     return 'actionType call_connection must match the first action of the rule'
   }
-  if (steps.filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE).length > CALL_CONNECTION_MAX_STEPS) {
+  if (flat.filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE).length > CALL_CONNECTION_MAX_STEPS) {
     return `a rule can have at most ${CALL_CONNECTION_MAX_STEPS} call_connection actions`
   }
   if ([...steps, ...nested].some((action) => SUSPENDING_TYPES.has(String(action.type)))) {
@@ -343,10 +436,16 @@ export function validateCallConnectionPlacement(shape: CallConnectionRuleShape):
   }
   const malformed = steps.flatMap(stepConditionIds).find((id) => stepConditionField(id) === null)
   if (malformed !== undefined) return 'a condition_branch condition names a step the wrong way: use steps.<name>.output.count or steps.<name>.output.first.<column>'
-  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && usesStepOutput(withoutStepConditions(step)))) {
+  const rest = steps.filter((step) => step.type !== CALL_CONNECTION_ACTION_TYPE).map((step) => {
+    const config = withoutStepConditions(step)
+    return inBranch && step.type === CONDITION_BRANCH_ACTION_TYPE && isRecord(config)
+      ? mapBranchActions(config, (action) => action?.type === CALL_CONNECTION_ACTION_TYPE ? null : action)
+      : config
+  })
+  if (rest.some(usesStepOutput)) {
     return 'only call_connection inputs and condition_branch conditions can use a steps.* value; remove it from the other actions of the rule'
   }
-  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && holdsText(step.config, (text) => ROW_TEMPLATE.test(text)))) {
+  if (rest.some((config) => holdsText(config, (text) => ROW_TEMPLATE.test(text)))) {
     return 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule'
   }
   return null
@@ -354,7 +453,7 @@ export function validateCallConnectionPlacement(shape: CallConnectionRuleShape):
 
 /** Does the STORED rule wait for a picked row? Such a rule is for previews and never enabled. */
 export function ruleTakesPickedRow(shape: CallConnectionRuleShape): boolean {
-  return topLevelSteps(shape).some((step) => step.type === CALL_CONNECTION_ACTION_TYPE && isRecord(step.config) && step.config.rowInput !== undefined)
+  return scopedSteps(topLevelSteps(shape)).some((step) => step.type === CALL_CONNECTION_ACTION_TYPE && isRecord(step.config) && step.config.rowInput !== undefined)
 }
 
 export function usesStepOutput(value: unknown): boolean {
@@ -409,26 +508,31 @@ export function validateCallConnectionConditions(conditions: unknown): string | 
 }
 
 /** The rule's reference graph over STAMPED configs. Throws RunValueStoreError; its code is the whole message. */
-export function deriveCallConnectionPlan(steps: ReadonlyArray<{ type: string; config: unknown }>): StepOutputPlan {
+export function deriveCallConnectionPlan(steps: readonly RuleStep[]): StepOutputPlan {
+  return deriveScopedPlan(scopedSteps(steps))
+}
+
+export function deriveScopedPlan(steps: readonly ScopedStep[]): StepOutputPlan {
   return deriveStepOutputPlan({
     steps: steps.map((step): StepOutputRuleStep => {
+      const location = step.scope ? { scope: step.scope } : {}
       if (step.type === TRANSFORM_RECORDS_ACTION_TYPE) {
         const { stepKey, source, output } = step.config as TransformRecordsConfig
-        return { type: step.type, stepKey, output: { columns: output.columns }, rowRefs: [{ fromStep: source.fromStep }] }
+        return { ...location, type: step.type, stepKey, output: { columns: output.columns }, rowRefs: [{ fromStep: source.fromStep }] }
       }
       if (step.type !== CALL_CONNECTION_ACTION_TYPE) {
         // Only a producing step may be named; the plan refuses a stepKey on any other.
         const named = isRecord(step.config) && step.config.stepKey !== undefined
         const scalarRefs = stepConditionReferences(step)
         return {
-          type: step.type,
+          ...location, type: step.type,
           ...(named ? { stepKey: (step.config as { stepKey: string }).stepKey } : {}),
           ...(scalarRefs.length > 0 ? { scalarRefs } : {}),
         }
       }
       const { stepKey, output, inputs } = step.config as CallConnectionConfig
       return {
-        type: step.type,
+        ...location, type: step.type,
         ...(stepKey !== undefined ? { stepKey } : {}),
         output: { columns: output.columns },
         ...(typeof inputs.key === 'string' && inputs.key.includes('{{') && rowReferenceColumn(inputs.key) === null ? { scalarRefs: [inputs.key] } : {}),

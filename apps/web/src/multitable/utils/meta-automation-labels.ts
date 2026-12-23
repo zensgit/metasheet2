@@ -222,6 +222,8 @@ export type AutomationLabelKey =
   | 'callConnection.continueOnErrorOff'
   | 'conditionBranch.stepRowCount'
   | 'conditionBranch.stepOff'
+  | 'conditionBranch.continueNote'
+  | 'conditionBranch.stepsOff'
   | 'conditionBranch.stepMissing'
   | 'reshape.disabledCall'
   | 'reshape.disabledStepOutputs'
@@ -819,6 +821,8 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.continueOnErrorOff',
   'conditionBranch.stepRowCount',
   'conditionBranch.stepOff',
+  'conditionBranch.continueNote',
+  'conditionBranch.stepsOff',
   'conditionBranch.stepMissing',
   'reshape.disabledCall',
   'reshape.disabledStepOutputs',
@@ -1389,7 +1393,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'editor.libraryDescTransformRecords': { en: 'Turn the rows an earlier step read into the columns you name', zh: '把前面读到的数据整理成你指定的列' },
   'editor.libraryLockTransformSwitchOff': { en: 'Reading an external connection is switched off, so reshaping those rows is not offered (integrationAutomationCallConnection)', zh: '本部署没有开启「读取外部连接」，所以不能加「转换读到的数据」（integrationAutomationCallConnection）' },
   'editor.libraryLockTransformStepOutputsOff': { en: 'Step results are off, so reshaping those rows is not offered (automationStepOutputs)', zh: '本部署没有开步骤结果，所以不能加「转换读到的数据」（automationStepOutputs）' },
-  'editor.libraryLockTransformNeedsEarlier': { en: 'Add it after a named Read an external connection, or a named reshape step. It cannot be the first action, and it cannot go inside a branch.', zh: '要放在已经起了名的「读取外部连接」或「转换读到的数据」后面。它不能是第一个动作，也不能放进分支。' },
+  'editor.libraryLockTransformNeedsEarlier': { en: 'Choose an earlier named read or conversion. This cannot be the first action or run in a parallel branch.', zh: '前面要有起了名的读取或转换。不能是第一个动作，也不能放进并行分支。' },
   'callConnection.disabled': { en: 'This deployment has not enabled reading an external connection. The action stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这条规则里的动作会原样显示，但不能保存。' },
   'callConnection.stepOutputsOff': { en: 'Step results are off on this deployment. The step name and any number taken from an earlier step stay as they are, and the rule cannot be saved.', zh: '本部署没有开步骤结果。步骤名和用前面步骤填的编号都先留着，但不能保存。' },
   'callConnection.readLabel': { en: 'Approved read', zh: '已批准的读取' },
@@ -1434,6 +1438,8 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.continueOnErrorOff': { en: 'Turned off on this deployment. Clear the box to save the rule.', zh: '本部署没有开启。取消勾选才能保存规则。' },
   'conditionBranch.stepRowCount': { en: 'number of rows', zh: '行数' },
   'conditionBranch.stepOff': { en: "Conditions on a step's result are turned off on this deployment. Choose another field to save the rule.", zh: '本部署没有开启「按步骤结果判断」。换一个字段才能保存规则。' },
+  'conditionBranch.continueNote': { en: 'Only later reads and conversions in this branch will run. The rule still fails.', zh: '只继续本分支后面的读取和转换。规则仍算失败。' },
+  'conditionBranch.stepsOff': { en: 'Reads and conversions in branches are off. Remove those steps to save.', zh: '本部署没有开启分支内的读取和转换。请先移除这些步骤。' },
   'conditionBranch.stepMissing': { en: 'This step, or its column, is not among the steps before this branch.', zh: '这个分支前面没有这一步，或者这一步没有这一列。' },
   'reshape.disabledCall': { en: 'This deployment has not enabled reading an external connection. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这一步会原样显示，但不能保存。' },
   'reshape.disabledStepOutputs': { en: 'Step results are off on this deployment. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开步骤结果。这一步会原样显示，但不能保存。' },
@@ -2296,9 +2302,15 @@ export function callConnectionBlockText(code: string, index: number | null, isZh
         ? '带「读取外部连接」的规则不能设置条件。定时触发没有记录可判断，请去掉所有条件。'
         : 'A rule that reads an external connection cannot have conditions. A schedule has no record to test, so remove every condition.'
     case 'nested':
-      return zh
-        ? '「读取外部连接」和「转换读到的数据」只能放在最外层，不能放进分支里。'
-        : 'Read an external connection, and reshaping the rows that were read, can only stand at the top level, not inside a branch.'
+      return zh ? '读取和转换只能放在最外层或条件分支里。' : 'Reads and conversions belong at the top level or inside a condition branch.'
+    case 'branch_off':
+      return automationLabel('conditionBranch.stepsOff', zh)
+    case 'branch_key':
+      return zh ? '分支键必须唯一。请使用字母、数字、下划线或短横线。' : 'Use a unique branch key with letters, digits, underscores or hyphens.'
+    case 'branch_row_input':
+      return zh ? '点选行只能设在第一个顶层读取上。' : 'Set the picked row on the first top-level read.'
+    case 'ambiguous_write_back':
+      return zh ? '写回结果取决于分支。请在分支后加一个读取或转换。' : 'The result depends on the branch. Add a read or conversion after it to write back.'
     case 'pair':
       return zh
         ? '规则的第一个动作也必须是「读取外部连接」。'

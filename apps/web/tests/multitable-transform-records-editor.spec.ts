@@ -41,6 +41,7 @@ const listSystems = vi.hoisted(() => vi.fn())
 const flagState = vi.hoisted(() => ({
   integrationAutomationStepOnError: false,
   integrationAutomationStepConditions: false,
+  integrationAutomationBranchSteps: false,
   integrationAutomationRowWriteBack: false,
   integrationAutomationCallConnection: false as boolean,
   automationStepOutputs: false as boolean,
@@ -337,6 +338,7 @@ describe('transform_records rule editor', () => {
     flagState.integrationAutomationRowWriteBack = false
     flagState.integrationAutomationStepOnError = false
     flagState.integrationAutomationStepConditions = false
+    flagState.integrationAutomationBranchSteps = false
     listReads.mockReset()
     listSystems.mockReset()
     listReads.mockResolvedValue(READS)
@@ -422,7 +424,7 @@ describe('transform_records rule editor', () => {
     expect(blockText(onlyCall.container, 'reshape:disabled')).toContain('没有开步骤结果')
   }, 20000)
 
-  it('req 2: it can be picked only after a named read or reshape, never first, and never inside a branch', async () => {
+  it('req 2: it can be picked only after a named read or reshape, never first or inside a parallel branch', async () => {
     bothOn()
     const named = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall() }] }) })
     await flush()
@@ -450,9 +452,9 @@ describe('transform_records rule editor', () => {
     const reason = q(notify.container, '[data-library-entry="transform_records"] [data-library-reason-text="true"]')?.textContent ?? ''
     expect(reason).toContain('不能是第一个')
     expect(reason).toContain('起了名')
-    expect(reason).toContain('不能放进分支')
+    expect(reason).toContain('不能放进并行分支')
     expect(BRANCH_AUTHORABLE_ACTION_TYPES as readonly string[]).not.toContain('transform_records')
-    expect(CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES as readonly string[]).not.toContain('transform_records')
+    expect(CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES).toContain('transform_records')
 
     const first = mountEditor({
       rule: rule({ actions: [{ type: 'transform_records', config: storedTransform() }] }),
@@ -689,6 +691,113 @@ describe('transform_records rule editor', () => {
     expect(blockText(shifted.container, 'reshape:ref:forward:0')).toContain('orders')
     expect(blockText(shifted.container, 'reshape:ref:forward:0')).toContain('后面')
   }, 20000)
+
+  describe('reads and conversions in condition branches', () => {
+    const outerRead = { type: 'call_connection' as const, config: storedCall() }
+    const branchRead = { type: 'call_connection' as const, config: storedCall({ stepKey: 'local', inputs: { key: '{{steps.orders.output.count}}' } }) }
+    const branchTransform = { type: 'transform_records' as const, config: storedTransform({ source: { fromStep: 'local' } }) }
+    const alt = { type: 'transform_records' as const, config: storedTransform({ stepKey: 'alt' }) }
+    const branchStep = {
+      type: 'condition_branch' as const,
+      config: {
+        branches: [{ key: 'first', conditions: { conjunction: 'AND', conditions: [] }, actions: [branchRead, branchTransform] }],
+        defaultBranch: { key: 'other', actions: [alt] },
+      },
+    }
+    const options = (select: Element | null) => epOptions(select).map(({ value }) => value)
+    const branchRow = (container: ParentNode, index: number) => q(container, `[data-branch-action-index="${index}"]`)!
+    const fallback = (container: ParentNode) => q(container, '[data-default-branch-action-index="0"]')!
+    const from = (root: ParentNode) => q(root, '[data-field="reshapeFrom"]')
+
+    it('edits both scopes, follows visible renames, and sends the client half of the config', async () => {
+      bothOn()
+      flagState.integrationAutomationBranchSteps = true
+      flagState.integrationAutomationStepOnError = true
+      const saved = vi.fn()
+      const last = { type: 'transform_records' as const, config: storedTransform({ stepKey: 'tail' }) }
+      const { container } = mountEditor({ rule: rule({ actions: [outerRead, branchStep, last] }), onSave: saved })
+      await flush()
+      expect(options(from(branchRow(container, 1)))).toEqual(['orders', 'local'])
+      expect(options(from(fallback(container)))).toEqual(['orders'])
+      expect(options(from(row(container, 2)))).toEqual(['orders'])
+      expect(q(branchRow(container, 0), '[data-field="callConnectionRowInput"]')).toBeNull()
+      setInput(ccPanel(container), '[data-field="callConnectionStepKey"]', 'sales')
+      await flush()
+      setInput(branchRow(container, 0), '[data-field="callConnectionStepKey"]', 'detail')
+      await flush()
+      expect(epSelectValue(from(branchRow(container, 1)))).toBe('detail')
+      expect(epSelectValue(from(fallback(container)))).toBe('sales')
+      expect(epSelectValue(from(row(container, 2)))).toBe('sales')
+      clickBox(branchRow(container, 1), '[data-field="continueOnError"]')
+      await flush()
+      const sent = await save(container, saved)
+      const config = sent.actions[1].config as { branches: Array<{ actions: Array<{ config: Record<string, unknown> }> }>; defaultBranch: { actions: Array<{ config: Record<string, unknown> }> } }
+      const [read, convert] = config.branches[0].actions
+      expect(read.config).toEqual({ stepKey: 'detail', operation: branchRead.config.operation, inputs: { key: '{{steps.sales.output.count}}' } })
+      expect(convert.config).toEqual({ stepKey: 'tidy', source: { fromStep: 'detail' }, mapping: branchTransform.config.mapping, onError: 'continue' })
+      expect(config.defaultBranch.actions[0].config.source).toEqual({ fromStep: 'sales' })
+    })
+
+    it('offers a branch-only read and a conversion only after a named step, never in a sibling', async () => {
+      bothOn()
+      flagState.integrationAutomationBranchSteps = true
+      const update = { type: 'update_record', config: { fields: {} } }
+      const config = { branches: [{ key: 'a', actions: [update, update] }], defaultBranch: { key: 'b', actions: [update] } }
+      const { container } = mountEditor({ rule: rule({ actions: [{ type: 'condition_branch', config }] }) })
+      await flush()
+      const select = (root: ParentNode) => q(root, '.el-select')
+      expect(options(select(branchRow(container, 0)))).toContain('call_connection')
+      expect(options(select(branchRow(container, 0)))).not.toContain('transform_records')
+      epSetSelect(select(branchRow(container, 0)), 'call_connection')
+      await flush()
+      setInput(branchRow(container, 0), '[data-field="callConnectionStepKey"]', 'first')
+      await flush()
+      expect(options(select(branchRow(container, 1)))).toContain('transform_records')
+      expect(options(select(fallback(container)))).not.toContain('transform_records')
+      expect(options(select(fallback(container)))).not.toContain('wait_for_callback')
+      epSetSelect(select(branchRow(container, 1)), 'transform_records')
+      await flush()
+      expect(options(from(branchRow(container, 1)))).toEqual(['first'])
+      expect(blockText(container, 'callConnection:choose_read:1')).toContain('请选择')
+    })
+
+    it('blocks deletion or a cross-branch reference without changing the stored reference', async () => {
+      bothOn()
+      flagState.integrationAutomationBranchSteps = true
+      const loaded = mountEditor({ rule: rule({ actions: [outerRead, branchStep] }) })
+      await flush()
+      q(branchRow(loaded.container, 0), '[data-action="remove-branch-action"]')!.click()
+      await flush()
+      expect(epSelectValue(from(branchRow(loaded.container, 0)))).toBe('local')
+      expect(blockText(loaded.container, 'reshape:ref:ref_unknown:2')).toContain('local')
+      release(loaded)
+      const cross = { ...branchStep, config: { ...branchStep.config, defaultBranch: { key: 'b', actions: [{ ...alt, config: storedTransform({ stepKey: 'alt', source: { fromStep: 'local' } }) }] } } }
+      const sibling = mountEditor({ rule: rule({ actions: [outerRead, cross] }) })
+      await flush()
+      expect(blockText(sibling.container, 'reshape:ref:ref_unknown:4')).toContain('local')
+      setInput(branchRow(sibling.container, 0), '[data-field="callConnectionStepKey"]', 'detail')
+      await flush()
+      expect(epSelectValue(from(fallback(sibling.container)))).toBe('local')
+    })
+
+    it('keeps loaded steps visible with the switch off and refuses ambiguous write-back', async () => {
+      bothOn()
+      const off = mountEditor({ rule: rule({ actions: [outerRead, branchStep] }) })
+      await flush()
+      expect(fieldInput(branchRow(off.container, 0), 'callConnectionStepKey').disabled).toBe(true)
+      expect(blockText(off.container, 'callConnection:branch_off')).toContain('本部署没有开启')
+      expect(listReads, 'only the top-level panel asks for the read list').toHaveBeenCalledTimes(1)
+      expect(options(q(fallback(off.container), '.el-select'))).not.toContain('call_connection')
+      release(off)
+      flagState.integrationAutomationBranchSteps = true
+      flagState.integrationAutomationRowWriteBack = true
+      const rowInput = { columns: { value: 'fld_name' }, writeBack: { fld_flag: 'qty' } }
+      const first = { ...outerRead, config: storedCall({ rowInput }) }
+      const ambiguous = mountEditor({ rule: rule({ actions: [first, branchStep] }) })
+      await flush()
+      expect(blockText(ambiguous.container, 'callConnection:placement:ambiguous_write_back')).toContain('写回结果取决于分支')
+    })
+  })
 
   describe('writing the result back to the picked row', () => {
     const byRow = (writeBack?: Record<string, string>) => rule({

@@ -306,6 +306,7 @@ describe('integrationAutomationRunEvent feature flag', () => {
     ['integrationAutomationRowWriteBack', 'integrationAutomationCallConnection'],
     ['integrationAutomationStepOnError', 'integrationAutomationCallConnection'],
     ['integrationAutomationStepConditions', 'integrationAutomationStepOnError'],
+    ['integrationAutomationBranchSteps', 'integrationAutomationStepConditions'],
   ] as const)('%s turns on only from an explicit boolean true', async (feature, other) => {
     for (const [sent, expected] of [[undefined, false], ['true', false], [1, false], [false, false], [true, true]] as const) {
       vi.resetModules()
