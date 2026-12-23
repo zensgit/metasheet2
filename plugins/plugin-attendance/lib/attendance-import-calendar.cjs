@@ -99,8 +99,9 @@ function readImportCellDate(text, workDate) {
 // Between a date and its time: "2026/3/4, 9:05", "2026-03-04(周三)9:05", "2026/3/4 (Wed) 9:05".
 const IMPORT_DATE_TAIL = /^\s*(?:,|[(（](?:(?:星期|周)?[一二三四五六日天]|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*)[)）])/i
 
-// The number of a label, "上班1:09:05", or a day, "3/4:09:05". In "次日1:09:05" and "T9:05:30" the digit is the hour.
-const IMPORT_LABEL_NUMBER = /(?<=[\p{L}/])(?<!(?:^|[\d\s])T|[ap]\.?m|[日天晨早上午后间晚夜])\d[:：](?=\d{2}:\d{2})/giu
+// The number of a label, "上班1:09:05" to "下班3:18:05" as the import columns count them, or a day, "3/4:09:05".
+// In "签到9:05:00", "次日1:09:05" and "T1:05:30" the digit is the hour.
+const IMPORT_LABEL_NUMBER = /(?:(?<=\/)\d|(?<=\p{L})(?<!(?:^|[\d\s])T|[ap]\.?m|[日天晨早上午后间晚夜一二三四五六])[1-3])[:：](?=\d{2}:\d{2})/giu
 
 // The wall clock written in a punch cell as { date, time: 'HH:mm:ss' }, null when the text holds none, undefined for
 // an empty spreadsheet cell. Never `new Date(text)`: that reads in the server's zone. Next to a label, a remark, a

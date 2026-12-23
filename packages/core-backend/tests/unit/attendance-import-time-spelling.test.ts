@@ -91,7 +91,7 @@ add('day', 'out', D, [
   // The name of another day is ignored next to a two-digit time, as always.
   ['Mar 9, 2026 18:05', `${D}T18:05:00`],
 ])
-// A label before the time. Its number is not an hour, but in 次日1:09:05 and T9:05:30 the digit is one.
+// A label before the time. Its number is not an hour, but in 签到9:05:00, 次日1:09:05 and T1:05:30 the digit is one.
 add('day', 'in', D, [
   ['上班:09:05', `${D}T09:05:00`],
   ['签到：09:05', `${D}T09:05:00`],
@@ -101,7 +101,9 @@ add('day', 'in', D, [
   ['上班1：09:05', `${D}T09:05:00`],
   ['3/4:09:05', `${D}T09:05:00`],
   ['次日1:09:05', `${D}T01:09:05`],
-  ['2026/3/4T9:05:30', `${D}T09:05:30`],
+  ['星期三1:09:05', `${D}T01:09:05`],
+  ['签到9:05:00', `${D}T09:05:00`],
+  ['2026/3/4T1:05:30', `${D}T01:05:30`],
   ['上午:09:05 下午:18:05', `${D}T09:05:00`],
   ['09:05 下午:18:05', `${D}T09:05:00`],
   ['2026/03/04 09:05-18:05', `${D}T09:05:00`],
@@ -311,6 +313,15 @@ describe('registered preview routes of a New York company', () => {
   ])('counts 9:05 to 18:05 in %s as 540 minutes and 5 minutes late', async (_season, workDate, firstInAt, lastOutAt) => {
     const [item] = await previewRows([{ workDate, fields: { firstInAt: '9:05', lastOutAt: '18:05' } }])
     expect(item).toMatchObject({ workDate, firstInAt, lastOutAt, workMinutes: 540, lateMinutes: 5, warnings: [] })
+  })
+
+  it('imports a labelled time as before', async () => {
+    const [item] = await previewRows(
+      [{ workDate: D, fields: { 上班1打卡时间: '上班:09:05', 下班1打卡时间: '下班1:18:05' } }], { mappingProfileId: 'dingtalk_csv_daily_summary' },
+    )
+    expect(item).toMatchObject({
+      firstInAt: '2026-03-04T14:05:00.000Z', lastOutAt: '2026-03-04T23:05:00.000Z', workMinutes: 540, lateMinutes: 5, warnings: [],
+    })
   })
 
   it('makes a row with an unreadable time invalid and names the column and the row', async () => {
