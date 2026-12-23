@@ -106,6 +106,19 @@ describe('MetaBasePicker', () => {
     expect(root.querySelector<HTMLButtonElement>('[aria-label="取消收藏 Sales Base"]')).toBeTruthy()
   })
 
+  it('draws a glyph for a stored icon name, never the name itself', async () => {
+    const base = (id: string, name: string, icon?: string) => ({ id, name, icon, isFavorite: false, lastOpenedAt: null })
+    mountPicker({
+      bases: [base('b1', 'Migrated Base', 'table'), base('b2', '合同台账', 'contract'), base('b3', 'Rockets', '🚀'), base('b4', 'Plain')],
+      activeBaseId: 'b1',
+    })
+    await flushUi()
+    expect(container!.querySelector('.meta-base-picker__icon')?.textContent?.trim()).toBe('▦')
+    ;(container!.querySelector('.meta-base-picker__current') as HTMLElement).click()
+    await flushUi()
+    expect(Array.from(container!.querySelectorAll('.meta-base-picker__item-icon')).map((el) => el.textContent?.trim())).toEqual(['▦', '合', '🚀', '📋'])
+  })
+
   it('localizes the empty and no-active-base states', async () => {
     useLocale().setLocale('zh-CN')
     const root = mountPicker({
