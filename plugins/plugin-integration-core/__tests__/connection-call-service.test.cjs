@@ -33,14 +33,11 @@ function config(mode, extra = {}) {
     requiredKind: SQL,
     object: 'public.items',
     mode,
-    readPath: '/not-used-by-sql',
-    readMethod: 'GET',
     operations: ['read'],
-    containerPaths: ['rows'],
     fieldMap: [{ source: 'code', target: 'itemCode' }, { source: 'qty', target: 'qty' }],
     ...(mode === 'list_page' ? {} : { keyField: 'code' }),
     ...extra,
-  })
+  }, { authoring: true })
   assert.equal(result.valid, true, JSON.stringify(result.errors))
   return result.normalized
 }
@@ -49,7 +46,7 @@ const LIST = config('list_page')
 const CONFIGS = {
   list: { config: LIST },
   single: { config: config('single_record') },
-  resolver: { config: config('resolver_lookup', { resolverRule: 'exactly_one', fieldMap: [{ source: 'code', target: 'itemCode' }] }) },
+  resolver: { config: { ...LIST, mode: 'resolver_lookup' } },
   detail: { config: { ...LIST, mode: 'detail_with_lines' } },
   http: { config: { ...LIST, requiredKind: 'http' }, systemId: 'sys_http' },
   k3: { config: { ...LIST, requiredKind: 'erp:k3-wise-webapi' }, systemId: 'sys_k3' },
