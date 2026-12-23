@@ -94,11 +94,11 @@ function readImportWallClock(value, workDate) {
   if (minute > 59 || second > 59) return null
   if (mark) {
     const afternoon = /^[下p]/i.test(mark)
-    // 下午15:30 is ordinary Chinese for 15:30. "13:05 PM", 上午13:05 and "00:05 PM" contradict themselves.
-    if (hour > 23 || (hour > 12 && mark !== '下午') || (hour === 0 && afternoon)) return null
+    // 下午15:30 and "15:30 PM" are 15:30, as always. 上午13:05 and "00:05 PM" contradict themselves.
+    if (hour > 23 || (hour > 12 && !afternoon) || (hour === 0 && afternoon)) return null
     if (hour <= 12) hour = (hour % 12) + (afternoon ? 12 : 0)
-  } else if (hour > 23 && (hour !== 24 || minute || second)) {
-    // 24:00 is the midnight that ends the day.
+  } else if (hour > 47) {
+    // 24:00 ends the day and 25:30 is 01:30 on the next day, as always.
     return null
   }
   return { date: cell.date, time: `${pad2(hour)}:${pad2(minute)}:${pad2(second)}` }
@@ -219,12 +219,15 @@ async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce,
       }
     }
     // 03/04/2026 can be 4 March or 3 April. Without a date every lane reports the row, as the CSV lane always did.
-    const next = { ...row, workDate: IMPORT_SHORT_DATE.test(workDate) ? '' : workDate ?? '' }
+    // normalizeDateOnly reads 26-03-04 as 2026-03-04, but it also makes 2006-01-20 of 06-01-2020.
+    const short = IMPORT_SHORT_DATE.exec(String(row.workDate ?? '').trim())
+    const undated = short && (short[4].length === 4 || IMPORT_SHORT_DATE.test(workDate))
+    const next = { ...row, workDate: undated ? '' : workDate ?? '' }
     if (!coalesce) {
       normalized.push(next)
       continue
     }
-    const key = `${row.userId ?? row.fields?.sourceUserKey ?? 'unknown'}|${workDate ?? ''}`
+    const key = `${row.userId ?? row.fields?.sourceUserKey ?? 'unknown'}|${undated ? short[0] : next.workDate}`
     const previous = byDay.get(key)
     if (previous) {
       previous.fields = { ...next.fields, ...previous.fields }

@@ -88,6 +88,10 @@ add('day', 'in', D, [
   ['上午 09:05 下午 18:05', `${D}T09:05:00`],
   ['09:05 下午 18:05', `${D}T09:05:00`],
   ['24:00', `${NEXT}T00:00:00`],
+  // Hours after midnight and a 24-hour time with PM: imported like this today.
+  ['24:05', `${NEXT}T00:05:00`],
+  ['25:00', `${NEXT}T01:00:00`],
+  ['13:05 PM', `${D}T13:05:00`],
 ])
 add('night', 'in', D, [
   ['22:05', `${D}T22:05:00`],
@@ -112,7 +116,7 @@ add('night', 'out', D, [
 // Digits, but no readable time.
 const UNREADABLE = [
   '9:5', '905', '9点05', '9：05', '3天', '晚上 9:05', '次日5:55', '9:05Z', '0.378472', '2026-03-04', '2026/3/4',
-  '25:00', '24:05', '09:65', '09:05:60', '99:99', '13:05 PM', '13:05 AM', '00:05 PM', '上午13:05',
+  '48:00', '25:00 PM', '09:65', '09:05:60', '99:99', '13:05 AM', '00:05 PM', '上午13:05',
   '2026-02-30 09:05', '2026/2/30 9:05', '2026/13/4 9:05', '2026-02-30T09:05:00Z', '9999-99-99 99:99:99',
   '03/09/2026 9:05', '3/9/26 09:05',
 ]
@@ -254,7 +258,7 @@ describe('registered preview routes of a New York company', () => {
   it('makes a row with an unreadable time invalid and names the column and the row', async () => {
     const items = await previewRows([
       { workDate: '2026-03-02', fields: { 上班1打卡时间: '9:05', 下班1打卡时间: '18:05' } },
-      { workDate: '2026-03-03', fields: { 上班1打卡时间: '9点05', 下班1打卡时间: '25:00' } },
+      { workDate: '2026-03-03', fields: { 上班1打卡时间: '9点05', 下班1打卡时间: '18:65' } },
       { workDate: '2026-03-04', fields: { 上班1打卡时间: '未打卡', 下班1打卡时间: '18:05' } },
     ], { mappingProfileId: 'dingtalk_csv_daily_summary' })
     expect(items.map(({ workDate, status, firstInAt, lastOutAt }) => ({ workDate, status, firstInAt, lastOutAt }))).toEqual([
@@ -264,7 +268,7 @@ describe('registered preview routes of a New York company', () => {
     ])
     expect(items[1].warnings).toEqual([
       'Unreadable time "9点05" in column "上班1打卡时间", data row 2 (第 2 行「上班1打卡时间」的时间无法识别)',
-      'Unreadable time "25:00" in column "下班1打卡时间", data row 2 (第 2 行「下班1打卡时间」的时间无法识别)',
+      'Unreadable time "18:65" in column "下班1打卡时间", data row 2 (第 2 行「下班1打卡时间」的时间无法识别)',
     ])
   })
 
@@ -284,12 +288,19 @@ describe('registered preview routes of a New York company', () => {
       const response = await invoke('import/preview', { userId: USER, ...build(workDate, USER) })
       return response.body.data.items.map(item => [item.workDate, item.status, item.warnings])
     }
-    for (const workDate of ['03/04/2026', '3/4/2026', '3/4/26', '04.03.2026', '03/04/2026 09:05']) {
+    for (const workDate of ['03/04/2026', '3/4/2026', '3/4/26', '04.03.2026', '03/04/2026 09:05', '03-04-2026']) {
       expect(await read(workDate), workDate).toEqual([['', 'invalid', ['Missing workDate']]])
     }
     for (const workDate of ['2026-03-04', '2026/3/4', '2026.03.04', '20260304']) {
       expect((await read(workDate)).map(([date]) => date), workDate).toEqual(['2026-03-04'])
     }
+  })
+
+  it('still reads an entry whose work date starts with a two-digit year', async () => {
+    const response = await invoke('import/preview', {
+      userId: USER, entries: [{ workDate: '26-03-04', userId: USER, column: 'firstInAt', value: '09:05' }],
+    })
+    expect(response.body.data.items.map(item => [item.workDate, item.warnings])).toEqual([['2026-03-04', []]])
   })
 
   it('reports each entry whose work date has the year last', async () => {

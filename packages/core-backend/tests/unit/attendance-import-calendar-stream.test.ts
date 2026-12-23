@@ -179,11 +179,11 @@ describe('import row work date canonicalization', () => {
     })
 
     expect(result.rows).toHaveLength(3)
-    // Pin normalizeDateOnly's existing day-first behavior, a separate known issue that must stay unchanged.
+    // normalizeDateOnly makes 2006-01-20 of 06-01-2020. The row has no date instead, so that the import reports it.
     expect(result.rows.map((row: { workDate: string }) => row.workDate)).toEqual([
       '2026-01-05',
       '2026-01-05',
-      '2006-01-20',
+      '',
     ])
   })
 })

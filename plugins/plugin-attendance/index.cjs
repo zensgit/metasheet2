@@ -21577,9 +21577,17 @@ function toRawImportInstantIso(value) {
     return Number.isFinite(ms) ? value.toISOString() : null
   }
   if (typeof value === 'string') {
-    return parseImportPunchInstant(value)?.toISOString() ?? null
+    const trimmed = value.trim()
+    if (!trimmed) return null
+    const ms = Date.parse(trimmed)
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null
   }
   return null
+}
+
+// A punch text without an offset is not an instant. Date.parse would read it in the server's zone.
+function toRawImportPunchIso(value) {
+  return toRawImportInstantIso(typeof value === 'string' ? parseImportPunchInstant(value) : value)
 }
 
 function toRawImportNonNegInt(value) {
@@ -21778,10 +21786,10 @@ function buildRawImportEvidenceV1(options = {}) {
 
   const firstInIso = raw.firstInAt === undefined
     ? undefined
-    : toRawImportInstantIso(raw.firstInAt)
+    : toRawImportPunchIso(raw.firstInAt)
   const lastOutIso = raw.lastOutAt === undefined
     ? undefined
-    : toRawImportInstantIso(raw.lastOutAt)
+    : toRawImportPunchIso(raw.lastOutAt)
 
   const fields = {
     userId: rawImportFieldPresence(
