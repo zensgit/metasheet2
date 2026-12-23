@@ -74,6 +74,7 @@ describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('calendar dates o
     await postgres.query('SELECT 1', params)
     for await (const _row of postgres.stream('SELECT 1', params)) { /* no rows */ }
 
+    // Only what is bound: mysql2/promise itself has no .stream() on execute(), so stream() fails before and after.
     const execute = (_sql: string, values: unknown) => {
       seen.push(values)
       return Object.assign(Promise.resolve([[], []]), { stream: async function * () { /* no rows */ } })
@@ -85,6 +86,9 @@ describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('calendar dates o
 
     expect(seen).toEqual([bound, bound, bound, bound])
     expect(bindCalendarDates(undefined)).toBeUndefined()
+
+    day.setUTCHours(14, 30)
+    expect(bindCalendarDates([day])[0]).toBe(day)
   })
 })
 

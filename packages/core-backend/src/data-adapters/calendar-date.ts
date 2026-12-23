@@ -24,5 +24,8 @@ const calendarDates = new WeakSet<object>()
  */
 export function bindCalendarDates<P>(params: P): P {
   if (Array.isArray(params)) return params.map(bindCalendarDates) as P
-  return params instanceof Date && calendarDates.has(params) ? params.toISOString().slice(0, 10) as P : params
+  // Still midnight UTC: somebody may have set a time on it since, and then it is a moment.
+  return params instanceof Date && calendarDates.has(params) && params.getTime() % 86_400_000 === 0
+    ? params.toISOString().slice(0, 10) as P
+    : params
 }
