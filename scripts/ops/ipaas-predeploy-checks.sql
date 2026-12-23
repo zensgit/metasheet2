@@ -5,8 +5,9 @@
 -- 输出只有 id、类型、状态和字段名，没有连接地址、口令或业务数据；不要把它贴到公开的地方。
 --
 -- 还有一件事数据库答不了，要在「后端进程」所在的机器或容器里执行：
---   node -p "Intl.DateTimeFormat().resolvedOptions().timeZone + ' ' + new Date().getTimezoneOffset()"
--- 最后一个数是 0：#7395 不改变任何现有数据，第 1、2 项可以跳过。
+--   node -p "let n = 0; for (let t = Date.UTC(1900, 0, 1); t < Date.UTC(2100, 0, 1); t += 864e5) if (new Date(t).getTimezoneOffset() !== 0) n++; Intl.DateTimeFormat().resolvedOptions().timeZone + ' ' + n"
+-- 最后一个数是 1900 到 2100 年间偏移不为 0 的天数。只有它是 0，#7395 才不改变任何现有数据，第 1、2 项才可以跳过。
+-- 只看今天的偏移不够：伦敦冬天是 0，夏天的日期照样会变。
 
 \set ON_ERROR_STOP on
 BEGIN TRANSACTION READ ONLY;
