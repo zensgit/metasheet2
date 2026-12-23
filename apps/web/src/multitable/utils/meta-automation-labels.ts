@@ -2292,6 +2292,8 @@ export function callConnectionBlockText(code: string, index: number | null, isZh
         : `the number names a step or a column that does not exist${detail ? ` (step: ${detail})` : ''}.`)
     case 'ref_self':
       return step + (zh ? '不能用自己这一步的结果。' : 'a step cannot use its own result.')
+    case 'step_key_many':
+      return step + (zh ? '一条规则最多 8 个有步骤名的动作。' : 'a rule can have at most 8 actions with a step name.')
     case 'foreign_step_key':
       return step + (zh
         ? '只有「读取外部连接」和「转换读到的数据」可以填写步骤名。'

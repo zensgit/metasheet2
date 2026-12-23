@@ -16,6 +16,9 @@ import MetaAutomationRuleEditor from '../src/multitable/components/MetaAutomatio
 import { buildAutomationFlow } from '../src/multitable/automationFlowView'
 import { checkCallConnectionDraftReferences } from '../src/multitable/callConnectionAuthoring'
 import {
+  buildTransformRecordsConfig,
+  literalToValue,
+  transformRecordsDraftFromConfig,
   checkTransformColumns,
   parseTransformRecordsConfig,
 } from '../src/multitable/transformRecordsAuthoring'
@@ -212,11 +215,13 @@ function blockText(container: ParentNode, key: string): string {
   return q(container, `[data-action="save-block-reason"][data-reason-key="${key}"]`)?.textContent?.trim() ?? ''
 }
 
-function setInput(root: ParentNode, selector: string, value: string) {
+/** `done: false` is a name still being typed; a browser says `change` when the box is left. */
+function setInput(root: ParentNode, selector: string, value: string, done = true) {
   const el = root.querySelector(`${selector} input, input${selector}`) as HTMLInputElement | null
   if (!el) throw new Error(`input ${selector} missing`)
   el.value = value
   el.dispatchEvent(new Event('input', { bubbles: true }))
+  if (done) el.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
 function ccPanel(container: ParentNode, index = 0): HTMLElement {
@@ -247,6 +252,7 @@ function setControl(el: Element, value: string) {
   if (!(input instanceof HTMLInputElement)) throw new Error('input missing')
   input.value = value
   input.dispatchEvent(new Event('input', { bubbles: true }))
+  input.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
 function clickBox(root: ParentNode, selector: string) {
@@ -559,7 +565,6 @@ describe('transform_records rule editor', () => {
     ;(concat.querySelector('[data-reshape-concat-field="qty"] input') as HTMLInputElement).click()
     setInput(concat, '[data-field="reshapeConcatSeparator"]', '-')
     clickBox(concat, '[data-field="reshapeConcatCurrent"]')
-    clickBox(concat, '[data-field="reshapeConcatCurrent"]')
     for (let index = 0; index < 5; index += 1) {
       ;(concat.querySelector('[data-field="reshapeConcatValueAdd"]') as HTMLButtonElement).click()
     }
@@ -789,6 +794,8 @@ describe('transform_records rule editor', () => {
           { type: 'call_connection', config: storedCall({ stepKey: 'a', rowInput: { columns: { x: 'fld_name', xy: 'fld_name' } }, inputs: { key: '{{row.x}}' } }) },
           { type: 'transform_records', config: storedTransform({ stepKey: 'ab', source: { fromStep: 'a' } }) },
           { type: 'transform_records', config: storedTransform({ stepKey: 'c', source: { fromStep: 'a' } }) },
+          { type: 'transform_records', config: storedTransform({ stepKey: 'e', source: { fromStep: 'ab' } }) },
+          { type: 'call_connection', config: storedCall({ stepKey: 'f', inputs: { key: '{{row.xy}}' } }) },
         ],
       }),
     })
@@ -798,13 +805,102 @@ describe('transform_records rule editor', () => {
       setControl(names()[1], typed)
       await flush()
     }
-    expect(epSelectValue(ccPanel(container).querySelector('[data-field="callConnectionKeyRow"]'))).toBe('{{row.x}}')
+    const keyOf = (index: number) => epSelectValue(ccPanel(container, index).querySelector('[data-field="callConnectionKeyRow"]'))
+    expect([keyOf(0), keyOf(4)]).toEqual(['{{row.x}}', '{{row.xz}}'])
+    // The first line gives its name up, the second takes it: a use of it is the second line's from then on.
+    for (const [line, name] of [[0, ''], [1, 'x'], [0, 'w']] as const) {
+      setControl(names()[line], name)
+      await flush()
+    }
+    expect([keyOf(0), keyOf(4)]).toEqual(['{{row.x}}', '{{row.x}}'])
     for (const typed of ['a', 'ad']) {
       setInput(trPanel(container, 1), '[data-field="reshapeStepName"]', typed)
       await flush()
     }
     expect(epSelectValue(trPanel(container, 2).querySelector('[data-field="reshapeFrom"]'))).toBe('a')
+    expect(epSelectValue(trPanel(container, 3).querySelector('[data-field="reshapeFrom"]'))).toBe('ad')
   }, 20000)
+
+  it('a picked-row name never takes over a column that was read, nor a step the name of another', async () => {
+    bothOn()
+    const mapping = (sourceField: string) => ({ dialect: 'field_mappings_v1', fieldMappings: [{ sourceField, targetField: 'result' }] })
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall({ rowInput: { columns: { qtyA: 'fld_name' } }, inputs: { key: 'SO-1' } }) },
+          { type: 'transform_records', config: storedTransform({ stepKey: 'tidy', source: { fromStep: 'orders', withRow: true }, mapping: mapping('qty') }) },
+          { type: 'transform_records', config: storedTransform({ stepKey: 'last', source: { fromStep: 'orders', withRow: true }, mapping: mapping('qtyA') }) },
+        ],
+      }),
+    })
+    await flush()
+    const source = (index: number) => epSelectValue(trPanel(container, index).querySelector('[data-field="reshapeSource"]'))
+    const rowName = () => ccPanel(container).querySelector('[data-field="callConnectionRowName"]') as Element
+    for (const typed of ['qty', 'qtyB']) {
+      setControl(rowName(), typed)
+      await flush()
+    }
+    expect([source(1), source(2)]).toEqual(['qty', 'qtyB'])
+
+    const from = () => epSelectValue(trPanel(container, 2).querySelector('[data-field="reshapeFrom"]'))
+    setInput(trPanel(container, 1), '[data-field="reshapeStepName"]', '')
+    await flush()
+    setInput(ccPanel(container), '[data-field="callConnectionStepKey"]', 'tidy')
+    await flush()
+    setInput(trPanel(container, 1), '[data-field="reshapeStepName"]', 'other')
+    await flush()
+    expect(from()).toBe('tidy')
+  }, 20000)
+
+  it('a stored date step without a format keeps the time, and a join says what it will include', async () => {
+    bothOn()
+    const stored = storedTransform({ mapping: { dialect: 'field_mappings_v1', fieldMappings: [
+      { sourceField: 'orderNo', targetField: 'day', transform: [{ fn: 'toDate' }] },
+      { sourceField: 'orderNo', targetField: 'joined', transform: [{ fn: 'concat', args: { fields: ['gone'], separator: '-' } }] },
+    ] } })
+    const saved = vi.fn()
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall() }, { type: 'transform_records', config: stored }] }), onSave: saved })
+    await flush()
+    const panel = trPanel(container, 1)
+    expect(epSelectValue(panel.querySelector('[data-field="reshapeDateFormat"]'))).toBe('datetime')
+    expect((panel.querySelector('[data-field="reshapeConcatCurrent"] input') as HTMLInputElement).checked).toBe(true)
+    expect(blockText(container, 'reshape:column_missing:1')).toContain('gone')
+    clickBox(panel, '[data-reshape-concat-field="gone"]')
+    await flush()
+    clickBox(panel, '[data-reshape-concat-field="qty"]')
+    await flush()
+    const payload = await save(container, saved)
+    const mappings = (payload.actions as Array<{ config: { mapping: { fieldMappings: Array<{ transform: unknown }> } } }>)[1].config.mapping.fieldMappings
+    expect(mappings[0].transform).toEqual([{ fn: 'toDate' }])
+    expect(mappings[1].transform).toEqual([{ fn: 'concat', args: { fields: ['qty'], separator: '-' } }])
+  }, 20000)
+
+  it('a second line with the same row name counts as an edit', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name' } }, inputs: { key: 'SO-1' } }) }] }),
+    })
+    await flush()
+    const testRun = () => q(container, '[data-action="test"]') as HTMLButtonElement
+    expect(testRun().disabled).toBe(false)
+    ;(ccPanel(container).querySelector('[data-field="callConnectionRowAdd"]') as HTMLButtonElement).click()
+    await flush()
+    setControl([...ccPanel(container).querySelectorAll('[data-field="callConnectionRowName"]')][1], 'item')
+    epSetSelect([...ccPanel(container).querySelectorAll('[data-field="callConnectionRowField"]')][1], 'fld_name')
+    await flush()
+    expect(testRun().disabled).toBe(true)
+  }, 20000)
+
+  it('refuses numbers it would change, keeps every table entry, and counts named steps as the server does', () => {
+    const number = (text: string) => literalToValue({ kind: 'number', text: '', number: text })
+    for (const changed of ['9007199254740993', '-9007199254740993', '1e-400', '1e999']) expect(number(changed), changed).toEqual({ ok: false })
+    for (const [text, value] of [['0', 0], ['-0.0', -0], ['0e5', 0], ['1.5', 1.5], ['9007199254740991', 9007199254740991]] as const) expect(number(text), text).toEqual({ ok: true, value })
+    const table = storedTransform({ mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'qty', targetField: 'qty', transform: [{ fn: 'dictMap', args: { map: Object.fromEntries([['__proto__', 'X']]) } }] }] } })
+    expect(JSON.stringify(buildTransformRecordsConfig(transformRecordsDraftFromConfig(table)))).toContain('{"__proto__":"X"}')
+    const named = (count: number) => Array.from({ length: count }, (_, index) => ({ type: index < 4 ? 'call_connection' : 'transform_records', stepKey: `s${index}`, columns: null }))
+    expect(checkCallConnectionDraftReferences(named(8))).toBeNull()
+    expect(checkCallConnectionDraftReferences(named(9))).toEqual({ code: 'step_key_many', index: 8 })
+  })
 
   it('a new rule that reads a picked row is sent switched off; another new rule says nothing about it', async () => {
     bothOn()

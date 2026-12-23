@@ -58,17 +58,20 @@ function sourceOptions(current: string): string[] {
   return options
 }
 
-function onStepKeyInput(value: string): void {
-  cfg.trStepKey = value
-  // While the name typed so far is another step's, a reference to it is that step's: nothing follows yet.
+/** Runs when the author has finished the name (left the box or pressed Enter), never on what is typed on the way. */
+function onStepKeyDone(): void {
+  const value = cfg.trStepKey
   if (!isTransformStepKey(value) || props.takenNames.includes(value)) return
   const from = cfg.trStepKeyApplied
-  if (!isTransformStepKey(from) || from === value) {
-    cfg.trStepKeyApplied = value
-    return
-  }
-  emit('rename-step', { from, to: value })
   cfg.trStepKeyApplied = value
+  // The earlier name may have gone to another step meanwhile: a reference to it is that step's now.
+  if (!isTransformStepKey(from) || from === value || props.takenNames.includes(from)) return
+  emit('rename-step', { from, to: value })
+}
+
+/** The source's columns, and any still chosen that the source no longer has, so that it can be unticked. */
+function joinableColumns(fn: TransformFnDraft): string[] {
+  return [...new Set([...sourceColumns.value, ...fn.fields])]
 }
 
 function onFill(): void {
@@ -152,7 +155,8 @@ function literalKind(draft: TransformLiteralDraft): TransformLiteralDraft['kind'
       class="ms-tr__control"
       :disabled="readOnly"
       data-field="reshapeStepName"
-      @update:model-value="onStepKeyInput(String($event ?? ''))"
+      @update:model-value="cfg.trStepKey = String($event ?? '')"
+      @change="onStepKeyDone"
     />
     <div v-if="!readOnly" class="ms-tr__hint" data-field="reshapeStepNameHint">
       {{ automationLabel('reshape.stepNameHint', isZh) }}
@@ -236,7 +240,7 @@ function literalKind(draft: TransformLiteralDraft): TransformLiteralDraft['kind'
         <template v-if="fn.fn === 'toDate'">
           <label class="ms-tr__label">{{ automationLabel('reshape.dateFormat', isZh) }}</label>
           <el-select
-            :model-value="fn.format"
+            :model-value="fn.format || 'datetime'"
             class="ms-tr__control"
             :disabled="readOnly"
             data-field="reshapeDateFormat"
@@ -284,7 +288,7 @@ function literalKind(draft: TransformLiteralDraft): TransformLiteralDraft['kind'
 
         <template v-else-if="fn.fn === 'concat'">
           <div class="ms-tr__label">{{ automationLabel('reshape.concatFields', isZh) }}</div>
-          <label v-for="column in sourceColumns" :key="column" class="ms-tr__check" :data-reshape-concat-field="column">
+          <label v-for="column in joinableColumns(fn)" :key="column" class="ms-tr__check" :data-reshape-concat-field="column">
             <input
               type="checkbox"
               :disabled="readOnly"
@@ -305,7 +309,7 @@ function literalKind(draft: TransformLiteralDraft): TransformLiteralDraft['kind'
             class="ms-tr__check"
             data-field="reshapeConcatCurrent"
             :disabled="readOnly"
-            :model-value="fn.includeCurrent === true"
+            :model-value="fn.includeCurrent !== false"
             @update:model-value="fn.includeCurrent = $event === true"
           >
             {{ automationLabel('reshape.concatCurrent', isZh) }}

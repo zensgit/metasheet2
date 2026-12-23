@@ -35,6 +35,8 @@ const props = defineProps<{
   /** Both switches on: the picked-row editor can be changed. */
   rowInputOn: boolean
   isFirstRead: boolean
+  /** Columns of the steps some later step reads together with the picked row. */
+  mergedColumns: readonly string[]
   /** The columns the first read declares: any read of the rule may use one as its number. */
   sharedRowColumns: ReadonlyArray<{ name: string; type: string }>
 }>()
@@ -131,15 +133,17 @@ function removeRowColumn(index: number): void {
   appliedRowNames.splice(index, 1)
 }
 
-function onRowNameInput(index: number, value: string): void {
+/** Runs when the author has finished the name (left the box or pressed Enter), never on what is typed on the way. */
+function onRowNameDone(index: number): void {
   const row = cfg.ccRowColumns?.[index]
   if (!row) return
-  row.name = value
-  // While the name typed so far is another line's, a use of it is that line's: nothing follows yet.
-  if (!isUsableColumnName(value) || rowColumns.value.some((other, at) => at !== index && other.name === value)) return
+  const value = row.name
+  const taken = (name: string) => rowColumns.value.some((other, at) => at !== index && other.name === name)
+  // A name another line has, or a column read beside this row has, cannot be saved: a use of it would be ambiguous.
+  if (!isUsableColumnName(value) || taken(value) || props.mergedColumns.includes(value)) return
   const from = appliedRowNames[index] ?? ''
   appliedRowNames[index] = value
-  if (!isUsableColumnName(from) || from === value) return
+  if (!isUsableColumnName(from) || from === value || taken(from)) return
   emit('rename-row-column', { from, to: value })
 }
 
@@ -392,7 +396,8 @@ onMounted(() => {
           class="ms-cc__control"
           :disabled="rowControlsDisabled"
           data-field="callConnectionRowName"
-          @update:model-value="onRowNameInput(index, String($event ?? ''))"
+          @update:model-value="column.name = String($event ?? '')"
+          @change="onRowNameDone(index)"
         />
         <label class="ms-cc__label">{{ automationLabel('callConnection.rowField', isZh) }}</label>
         <el-select

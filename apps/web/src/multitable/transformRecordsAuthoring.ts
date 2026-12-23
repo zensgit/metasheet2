@@ -314,6 +314,8 @@ export function literalToValue(draft: TransformLiteralDraft): { ok: true; value:
   if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)) return { ok: false }
   const value = Number(raw)
   if (!Number.isFinite(value)) return { ok: false }
+  // A number the browser would quietly turn into another one: such a value belongs in a text.
+  if ((Number.isInteger(value) && !Number.isSafeInteger(value)) || (value === 0 && /^[^e]*[1-9]/i.test(raw))) return { ok: false }
   return { ok: true, value }
 }
 
@@ -340,7 +342,8 @@ function fnFromStored(raw: unknown): TransformFnDraft {
   const record = isRecord(raw) ? raw : {}
   const fn = typeof record.fn === 'string' ? record.fn : 'trim'
   const draft = blankFunction(fn)
-  if (fn !== 'toDate') draft.format = ''
+  // Left out means date and time; it stays left out.
+  draft.format = ''
   const args = isRecord(record.args) ? record.args : {}
   if (typeof args.format === 'string') draft.format = args.format
   if (has(args, 'value')) draft.value = literalFromValue(args.value)
@@ -414,12 +417,10 @@ function buildFn(fn: TransformFnDraft): Record<string, unknown> {
     if (fn.separator !== '') args.separator = fn.separator
     if (fn.includeCurrent !== null) args.includeCurrent = fn.includeCurrent
   } else if (fn.fn === 'dictMap') {
-    const map: Record<string, unknown> = {}
-    for (const pair of fn.pairs) {
+    args.map = Object.fromEntries(fn.pairs.map((pair) => {
       const value = literalToValue(pair.to)
-      map[pair.from] = value.ok ? value.value : Number.NaN
-    }
-    args.map = map
+      return [pair.from, value.ok ? value.value : Number.NaN]
+    }))
     if (fn.hasFallback) putLiteral(args, 'defaultValue', fn.fallback)
   }
   if (Object.keys(args).length > 0) out.args = args

@@ -1550,6 +1550,7 @@
               :earlier-steps="producerStepsBefore(idx)"
               :taken-names="takenStepNames(idx)"
               :shared-row-columns="pickedRowColumnsForReshape()"
+              :merged-columns="columnsReadWithPickedRow()"
               :is-zh="isZh"
               :fields="fields"
               :row-input-on="callConnectionEnabled && stepOutputsEnabled"
@@ -3276,7 +3277,7 @@ const isDraftDirty = computed(() => draftFingerprint() !== draftSnapshot.value)
 function draftFingerprint(): string {
   return JSON.stringify({
     ...draft.value,
-    actions: draft.value.actions.map((action) => (action.type === CALL_CONNECTION_ACTION_TYPE ? { ...action, config: buildCallConnectionConfig(action.config) } : action)),
+    actions: draft.value.actions.map((action) => (action.type === CALL_CONNECTION_ACTION_TYPE ? { ...action, config: buildCallConnectionConfig(action.config), rowLines: action.config.ccRowColumns ?? [] } : action)),
   })
 }
 const testRunBlockedBySavedRuleDirty = computed(() => !!props.rule?.id && isDraftDirty.value)
@@ -4817,6 +4818,13 @@ function pickedRowColumnsForReshape(): Array<{ name: string; type: string }> {
       name: column.name,
       type: props.fields.find((field) => field.id === column.fieldId)?.type ?? '',
     }))
+}
+
+function columnsReadWithPickedRow(): string[] {
+  return draft.value.actions.flatMap(({ type, config }, index) => {
+    if (type !== TRANSFORM_RECORDS_ACTION_TYPE || config.trWithRow !== true) return []
+    return producerStepsBefore(index).find(({ stepKey }) => stepKey === config.trFromStep)?.columns ?? []
+  })
 }
 
 function takenStepNames(index: number): string[] {

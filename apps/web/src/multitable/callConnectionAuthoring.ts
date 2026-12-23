@@ -719,12 +719,11 @@ export function buildCallConnectionConfig(draft: Partial<CallConnectionDraft> | 
   const rowColumns = Array.isArray(draft.ccRowColumns) ? draft.ccRowColumns as CallConnectionRowColumn[] : null
   let rowInput: Record<string, unknown> | undefined
   if (rowColumns && rowColumns.length > 0) {
-    const columns: Record<string, string> = {}
-    for (const entry of rowColumns) {
-      if (!entry || typeof entry.name !== 'string') continue
-      columns[entry.name] = typeof entry.fieldId === 'string' ? entry.fieldId : ''
+    rowInput = {
+      columns: Object.fromEntries(rowColumns
+        .filter((entry) => typeof entry?.name === 'string')
+        .map((entry) => [entry.name, typeof entry.fieldId === 'string' ? entry.fieldId : ''])),
     }
-    rowInput = { columns }
   } else if (isRecord(draft.ccRowInput)) {
     rowInput = draft.ccRowInput
   }
@@ -771,7 +770,7 @@ export interface CallConnectionDraftStep {
 }
 
 export interface CallConnectionDraftIssue {
-  code: 'step_key_duplicate' | 'step_key_invalid' | 'foreign_step_key' | 'ref_self' | 'forward' | 'ref_unknown'
+  code: 'step_key_duplicate' | 'step_key_many' | 'step_key_invalid' | 'foreign_step_key' | 'ref_self' | 'forward' | 'ref_unknown'
   index: number
   /** The step name the reference uses, when there is one. */
   name?: string
@@ -810,6 +809,7 @@ export function checkCallConnectionDraftReferences(steps: readonly CallConnectio
     if (!isCallConnectionStepKey(step.stepKey as string)) return { code: 'step_key_invalid', index }
     if (producers.has(step.stepKey as string)) return { code: 'step_key_duplicate', index }
     producers.set(step.stepKey as string, { index, columns: step.columns })
+    if (producers.size > STEP_KEY_MAX_PER_RULE) return { code: 'step_key_many', index }
   }
   for (let index = 0; index < steps.length; index += 1) {
     const step = steps[index]
