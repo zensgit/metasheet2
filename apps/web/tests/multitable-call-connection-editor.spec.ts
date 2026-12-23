@@ -265,9 +265,9 @@ describe('call_connection rule editor', () => {
     expect(fieldInput(box, 'callConnectionKey').value).toBe('SO-100')
     expect(fieldInput(box, 'callConnectionStepKey').value).toBe('orders')
     const readSelect = box.querySelector('[data-field="callConnectionRead"]')
-    expect(readSelect?.classList.contains('is-disabled')
-      || readSelect?.querySelector('input')?.hasAttribute('disabled')
-      || readSelect?.getAttribute('aria-disabled')).not.toBe(false)
+    expect(readSelect).not.toBeNull()
+    expect(fieldInput(box, 'callConnectionKey').disabled).toBe(true)
+    expect(fieldInput(box, 'callConnectionStepKey').disabled).toBe(true)
     const saveBtn = q(loaded.container, '[data-action="save"]') as HTMLButtonElement
     expect(saveBtn.disabled).toBe(true)
     expect(blockText(loaded.container, 'callConnection:switch')).toContain('本部署没有开启「读取外部连接」')
@@ -634,7 +634,7 @@ describe('call_connection rule editor', () => {
       rule: rule({
         actions: [{
           type: 'call_connection',
-          config: storedCall({ inputs: { key: 'SO-1', pageIndex: 2 } }),
+          config: storedCall({ inputs: { key: 'SO-1' } }),
         }],
       }),
       onSave: saved,
@@ -647,7 +647,7 @@ describe('call_connection rule editor', () => {
     expect(config).toEqual({
       stepKey: 'orders',
       operation: { kind: 'read_source_config', configId: 'cfg_orders', workspaceId: 'ws_1' },
-      inputs: { key: 'SO-42', pageIndex: 2 },
+      inputs: { key: 'SO-42' },
     })
     expect(payload.conditions).toBeNull()
     const serialized = JSON.stringify(payload)
@@ -701,6 +701,55 @@ describe('call_connection rule editor', () => {
     await flush()
     expect((q(invalidPage.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
     expect(blockKeys(invalidPage.container).some((key) => key.startsWith('callConnection:'))).toBe(true)
+  })
+
+  it('a name typed letter by letter past another step\'s name leaves that step\'s references alone', async () => {
+    flagState.integrationAutomationCallConnection = true
+    flagState.automationStepOutputs = true
+    listReads.mockResolvedValue([ORDERS])
+    listSystems.mockResolvedValue(SYSTEMS)
+    const step = (stepKey: string, key: string) => ({ type: 'call_connection' as const, config: storedCall({ stepKey, inputs: { key } }) })
+    const { container } = mountEditor({ rule: rule({ actions: [step('a', 'SO-1'), step('ab', 'SO-2'), step('c', '{{steps.a.output.count}}')] }) })
+    await flush()
+    for (const typed of ['a', 'ac']) {
+      setInput(panel(container, 1), '[data-field="callConnectionStepKey"]', typed)
+      await flush()
+    }
+    expect(epSelectValue(panel(container, 2).querySelector('[data-field="callConnectionKeyRef"]'))).toBe('{{steps.a.output.count}}')
+  })
+
+  it('a list chosen away from for a single record drops the page number', async () => {
+    flagState.integrationAutomationCallConnection = true
+    listReads.mockResolvedValue(READS)
+    listSystems.mockResolvedValue(SYSTEMS)
+    const saved = vi.fn()
+    const { container } = mountEditor({
+      rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: undefined, inputs: { pageIndex: 1 }, operation: { kind: 'read_source_config', configId: 'cfg_lines', workspaceId: null } }) }] }),
+      onSave: saved,
+    })
+    await flush()
+    epSetSelect(panel(container).querySelector('[data-field="callConnectionRead"]'), 'cfg_orders')
+    await flush()
+    setInput(panel(container), '[data-field="callConnectionKey"]', 'SO-7')
+    await flush()
+    const payload = await save(container, saved)
+    expect((payload.actions as Array<{ config: Record<string, unknown> }>)[0].config.inputs).toEqual({ key: 'SO-7' })
+  })
+
+  it('a rule only opened is not an edited one, also after the list of reads has come', async () => {
+    flagState.integrationAutomationCallConnection = true
+    flagState.automationStepOutputs = true
+    listReads.mockResolvedValue(READS)
+    listSystems.mockResolvedValue(SYSTEMS)
+    const { container } = mountEditor({ rule: rule(), onTest: vi.fn() })
+    const testRun = () => q(container, '[data-action="test"]') as HTMLButtonElement
+    await flush()
+    await flush()
+    expect(panel(container).textContent).toContain('销售订单')
+    expect(testRun().disabled).toBe(false)
+    setInput(panel(container), '[data-field="callConnectionKey"]', 'SO-8')
+    await flush()
+    expect(testRun().disabled).toBe(true)
   })
 
   it('asks for the reads of the workspace the workbench is on', async () => {

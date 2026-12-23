@@ -1548,6 +1548,8 @@
               :read-only="!callConnectionEnabled"
               :step-outputs-on="stepOutputsEnabled"
               :earlier-steps="producerStepsBefore(idx)"
+              :taken-names="takenStepNames(idx)"
+              :shared-row-columns="pickedRowColumnsForReshape()"
               :is-zh="isZh"
               :fields="fields"
               :row-input-on="callConnectionEnabled && stepOutputsEnabled"
@@ -1563,6 +1565,7 @@
               :is-zh="isZh"
               :earlier-steps="producerStepsBefore(idx)"
               :row-columns="pickedRowColumnsForReshape()"
+              :taken-names="takenStepNames(idx)"
               :disabled-because="!callConnectionEnabled ? 'call' : !stepOutputsEnabled ? 'steps' : ''"
               @rename-step="onProducerRename(idx, $event)"
             />
@@ -2128,7 +2131,6 @@ import {
   rewriteCallConnectionRowColumn,
   rewriteCallConnectionStepKey,
   rowReferenceColumn,
-  usesStepOutput,
   usesStepOutputs,
   type CallConnectionDraft,
   type CallConnectionDraftStep,
@@ -3269,7 +3271,14 @@ const savedRuleHasDingTalkActions = computed(() => ruleHasDingTalkActions(props.
 // so an already-saved rule with unsaved draft edits must not offer Test Run — it would silently
 // run the stale saved version (e.g. empty notification recipients) instead of what's on screen.
 // Reuses the B1-07 open-time snapshot as the dirty baseline (same one requestClose() uses).
-const isDraftDirty = computed(() => JSON.stringify(draft.value) !== draftSnapshot.value)
+const isDraftDirty = computed(() => draftFingerprint() !== draftSnapshot.value)
+/** The draft without what the connection panel only shows: its list arrives later and changes nothing the rule holds. */
+function draftFingerprint(): string {
+  return JSON.stringify({
+    ...draft.value,
+    actions: draft.value.actions.map((action) => (action.type === CALL_CONNECTION_ACTION_TYPE ? { ...action, config: buildCallConnectionConfig(action.config) } : action)),
+  })
+}
 const testRunBlockedBySavedRuleDirty = computed(() => !!props.rule?.id && isDraftDirty.value)
 function dingTalkTestRunConfirmMessage(): string {
   const separator = isZh.value ? '' : ' '
@@ -4054,7 +4063,7 @@ watch(
       draft.value = props.rule ? draftFromRule(props.rule) : props.seedRule ? draftFromTemplateSeed(props.seedRule) : emptyDraft()
       editorMode.value = 'form' // 1b: the layout is per open, never persisted
       cronPreset.value = cronPresetForDraft(draft.value)
-      draftSnapshot.value = JSON.stringify(draft.value) // B1-07: dirty baseline per open
+      draftSnapshot.value = draftFingerprint() // B1-07: dirty baseline per open
       resetDeleteRecordAcknowledgements()
       error.value = ''
       saving.value = false
@@ -4562,8 +4571,6 @@ const FLOW_LIBRARY_CATALOG: readonly AutomationActionType[] = [
   ...SUPPORTED_SELECTABLE_ACTION_TYPES,
   FWB_ACTION_TYPE,
   RUN_INTEGRATION_JOB_ACTION_TYPE,
-  CALL_CONNECTION_ACTION_TYPE,
-  TRANSFORM_RECORDS_ACTION_TYPE,
 ]
 
 function flowLibraryLockReasonFor(type: AutomationActionType): string {
@@ -4589,12 +4596,14 @@ function flowLibraryLockReasonFor(type: AutomationActionType): string {
 }
 
 const flowLibraryGroups = computed(() => buildFlowLibrary({
-  catalog: FLOW_LIBRARY_CATALOG,
+  catalog: callConnectionEnabled.value ? [...FLOW_LIBRARY_CATALOG, CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE] : FLOW_LIBRARY_CATALOG,
   isZh: isZh.value,
   lockReason: flowLibraryLockReasonFor,
 }))
 
-const flowLibraryComingSoonEntries = computed(() => flowLibraryComingSoon(isZh.value))
+const flowLibraryComingSoonEntries = computed(() => flowLibraryComingSoon(isZh.value)
+  // The real entries take their place.
+  .filter(({ id }) => !callConnectionEnabled.value || (id !== 'connection_call' && id !== 'field_transform')))
 
 // 1c: 上线门 — read-only; only the switches this editor already reads, plus the rule's loaded enabled state.
 const flowGates = computed(() => buildFlowGates({
@@ -4810,6 +4819,13 @@ function pickedRowColumnsForReshape(): Array<{ name: string; type: string }> {
     }))
 }
 
+function takenStepNames(index: number): string[] {
+  return draft.value.actions.flatMap(({ config }, position) => {
+    const name = config.ccStepKey ?? config.trStepKey ?? config.stepKey
+    return position !== index && typeof name === 'string' && name !== '' ? [name] : []
+  })
+}
+
 function onProducerRename(index: number, payload: { from: string; to: string }): void {
   draft.value.actions.forEach((action, actionIndex) => {
     if (actionIndex <= index) return
@@ -4920,6 +4936,19 @@ function reshapeSourceColumns(index: number, stepKey: string): { columns: readon
   return null
 }
 
+/** Two lines of one table for the same value: a save would keep the last one only. */
+function repeatedDictionaryValue(config: Record<string, unknown>): string | undefined {
+  const mappings = Array.isArray(config.trMappings) ? config.trMappings as TransformRecordsDraft['trMappings'] : []
+  for (const { fns } of mappings) {
+    for (const { fn, pairs } of fns) {
+      if (fn !== 'dictMap') continue
+      const repeated = pairs.find(({ from }, index) => pairs.findIndex((pair) => pair.from === from) !== index)
+      if (repeated) return repeated.from
+    }
+  }
+  return undefined
+}
+
 function repeatedTargetName(config: Record<string, unknown>): string | undefined {
   const mapping = isPlainRecord(config.mapping) ? config.mapping : null
   const rows = mapping && Array.isArray(mapping.fieldMappings) ? mapping.fieldMappings as Array<{ targetField?: unknown }> : []
@@ -4934,15 +4963,8 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
     .filter((idx) => idx >= 0)
   const reasons: SaveBlockReason[] = []
   const anchorFor = (idx: number) => `[data-action-index="${idx}"] [data-action-config="call_connection"]`
+  // A rule without the action is left to the server: its drafts keep earlier text the save does not send.
   if (indexes.length === 0) {
-    if (stepOutputsEnabled.value && actions.some((action) => usesStepOutput(action.config))) {
-      const idx = actions.findIndex((action) => usesStepOutput(action.config))
-      reasons.push({
-        key: 'callConnection:foreign_steps',
-        message: callConnectionBlockText('foreign_steps', idx >= 0 ? idx : null, isZh.value),
-        anchor: idx >= 0 ? `[data-action-index="${idx}"]` : undefined,
-      })
-    }
     if (actions.some((action) => action.type === TRANSFORM_RECORDS_ACTION_TYPE)) {
       pushReferenceIssue(reasons, checkCallConnectionDraftReferences(referenceStepsOf(actions)))
     }
@@ -4956,16 +4978,9 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
     })
   }
   if (!callConnectionEnabled.value) push('callConnection:switch', 'switch_off', null)
-  const shape = {
-    actionType: actions[0]?.type ?? '',
-    actionConfig: actions[0]?.type === CALL_CONNECTION_ACTION_TYPE
-      ? buildCallConnectionConfig(actions[0].config)
-      : actions[0]?.config,
-    actions: actions.map((action) => ({
-      type: action.type,
-      config: action.type === CALL_CONNECTION_ACTION_TYPE ? buildCallConnectionConfig(action.config) : action.config,
-    })),
-  }
+  // Judged on what the save would send, not on the draft.
+  const sent = buildPayload().actions ?? []
+  const shape = { actionType: sent[0]?.type ?? '', actionConfig: sent[0]?.config, actions: sent }
   const placement = checkCallConnectionPlacement(shape)
   if (placement && placement.code !== 'transform_first') push(`callConnection:placement:${placement.code}`, placement.code, indexes[0])
   const built = indexes.map((idx) => ({ idx, config: buildCallConnectionConfig(actions[idx].config) }))
@@ -5093,6 +5108,11 @@ const transformRecordsSaveBlockReasons = computed<SaveBlockReason[]>(() => {
         message: transformBlockText(code, idx, isZh.value, code === 'duplicate_target' ? repeatedTargetName(built) : undefined),
         anchor: anchorFor(idx),
       })
+      continue
+    }
+    const repeated = repeatedDictionaryValue(actions[idx].config)
+    if (repeated !== undefined) {
+      reasons.push({ key: `reshape:dict_duplicate:${idx}`, message: transformBlockText('dict_duplicate', idx, isZh.value, repeated), anchor: anchorFor(idx) })
       continue
     }
     const path = `actions[${idx}].config`
@@ -6908,6 +6928,8 @@ function buildPayload(): Partial<AutomationRule> {
   ) {
     (payload as Record<string, unknown>).conditions = null
   }
+  // The server switches a new rule on unless told otherwise, and refuses an enabled rule that reads a picked row.
+  if (!props.rule?.id && actions.some(({ config }) => isPlainRecord(config.rowInput))) payload.enabled = false
   return payload
 }
 

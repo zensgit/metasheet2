@@ -196,6 +196,26 @@ describe('where the values are', () => {
     expect(el('status')!.textContent).toContain('已取消')
   })
 
+  it('gone, and a late answer dropped, once the same rule is saved with other steps', async () => {
+    const saved = () => { state.rules = [{ ...rules[0], actions: [read({ columns: { item: 'fld_item' } }), read()] }, rules[1]] }
+    await previewed()
+    saved()
+    await flush()
+    expect(el<HTMLSelectElement>('rule')!.value).toBe('r_row')
+    expect(root.textContent).not.toContain(SENTINEL)
+    state.rules = rules
+    await flush()
+    let late = (_response: Response) => {}
+    answer = () => new Promise((resolve) => { late = resolve })
+    await choose('record', 'rec_1')
+    await click('run')
+    saved()
+    await flush()
+    late(json(200, { ok: true, preview: OK }))
+    await flush()
+    expect(root.textContent).not.toContain(SENTINEL)
+  })
+
   it('an answer for a rule that is no longer the chosen one is dropped', async () => {
     let late = (_response: Response) => {}
     answer = () => new Promise((resolve) => { late = resolve })

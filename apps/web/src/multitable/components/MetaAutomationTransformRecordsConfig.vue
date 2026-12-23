@@ -15,6 +15,8 @@ import { automationLabel, reshapeFunctionLabel } from '../utils/meta-automation-
 const props = defineProps<{
   config: Record<string, unknown>
   readOnly: boolean
+  /** Names the other steps of the rule have now. */
+  takenNames: readonly string[]
   isZh: boolean
   earlierSteps: ReadonlyArray<{ stepKey: string; columns: readonly string[] }>
   /** Picked-row columns, including checkbox fields. Shown only when this step opts in. */
@@ -58,7 +60,8 @@ function sourceOptions(current: string): string[] {
 
 function onStepKeyInput(value: string): void {
   cfg.trStepKey = value
-  if (!isTransformStepKey(value)) return
+  // While the name typed so far is another step's, a reference to it is that step's: nothing follows yet.
+  if (!isTransformStepKey(value) || props.takenNames.includes(value)) return
   const from = cfg.trStepKeyApplied
   if (!isTransformStepKey(from) || from === value) {
     cfg.trStepKeyApplied = value

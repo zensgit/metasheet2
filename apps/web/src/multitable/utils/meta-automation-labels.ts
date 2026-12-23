@@ -2177,6 +2177,8 @@ export function transformBlockText(code: string, index: number | null, isZh: boo
       return step + (zh ? `来源里没有${named}这一列。` : `the source has no column ${named}.`)
     case 'column_clash':
       return step + (zh ? `点选的那一行和来源步骤都有${named}这一列。` : `the picked row and the source step both have the column ${named}.`)
+    case 'dict_duplicate':
+      return step + (zh ? `对照表里原值「${detail ?? ''}」写了两行。` : `the table lists "${detail ?? ''}" twice.`)
     case 'with_row':
       return step + (zh ? '并入点选的那一行之前，要先在第一个读取上设好点选行。' : 'merging the picked row needs that row set on the first read.')
     case 'duplicate_target':

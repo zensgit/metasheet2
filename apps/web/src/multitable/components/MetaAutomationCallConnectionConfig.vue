@@ -27,12 +27,16 @@ const props = defineProps<{
   config: Record<string, unknown>
   readOnly: boolean
   stepOutputsOn: boolean
+  /** Names the other steps of the rule have now. */
+  takenNames: readonly string[]
   earlierSteps: ReadonlyArray<{ stepKey: string; columns: readonly string[] }>
   isZh: boolean
   fields: ReadonlyArray<{ id: string; name: string; type: string }>
   /** Both switches on: the picked-row editor can be changed. */
   rowInputOn: boolean
   isFirstRead: boolean
+  /** The columns the first read declares: any read of the rule may use one as its number. */
+  sharedRowColumns: ReadonlyArray<{ name: string; type: string }>
 }>()
 
 const cfg = props.config as unknown as CallConnectionDraft
@@ -89,15 +93,10 @@ const referenceChoices = computed(() => {
 const referenceModeDisabled = computed(() => controlsDisabled.value || (!props.stepOutputsOn && cfg.ccKeyMode !== 'reference') || referenceChoices.value.length === 0)
 const keyModeDisabled = computed(() => controlsDisabled.value || (cfg.ccKeyMode === 'row' && !props.rowInputOn))
 
-function fieldTypeOf(fieldId: string): string {
-  return props.fields.find((field) => field.id === fieldId)?.type ?? ''
-}
-
 const rowKeyChoices = computed(() => {
   const choices: Array<{ value: string; label: string }> = []
-  for (const column of rowColumns.value) {
-    if (!isUsableColumnName(column.name)) continue
-    if (fieldTypeOf(column.fieldId) === 'boolean') continue
+  for (const column of props.sharedRowColumns) {
+    if (column.type === 'boolean') continue
     choices.push({ value: `{{row.${column.name}}}`, label: column.name })
   }
   const current = cfg.ccKey
@@ -136,7 +135,8 @@ function onRowNameInput(index: number, value: string): void {
   const row = cfg.ccRowColumns?.[index]
   if (!row) return
   row.name = value
-  if (!isUsableColumnName(value)) return
+  // While the name typed so far is another line's, a use of it is that line's: nothing follows yet.
+  if (!isUsableColumnName(value) || rowColumns.value.some((other, at) => at !== index && other.name === value)) return
   const from = appliedRowNames[index] ?? ''
   appliedRowNames[index] = value
   if (!isUsableColumnName(from) || from === value) return
@@ -204,7 +204,10 @@ async function load(): Promise<void> {
 function onReadChange(configId: string): void {
   cfg.ccConfigId = configId
   const row = listed.value.find((entry) => entry.id === configId)
-  if (row) applyListedRow(row)
+  if (!row) return
+  applyListedRow(row)
+  // Only a list has pages, and no control here shows the number.
+  if (row.mode !== 'list_page') delete cfg.ccPageIndex
 }
 
 function onKeyModeChange(mode: 'literal' | 'reference' | 'row'): void {
@@ -222,7 +225,8 @@ function onKeyModeChange(mode: 'literal' | 'reference' | 'row'): void {
 
 function onStepKeyInput(value: string): void {
   cfg.ccStepKey = value
-  if (!isCallConnectionStepKey(value)) return
+  // While the name typed so far is another step's, a reference to it is that step's: nothing follows yet.
+  if (!isCallConnectionStepKey(value) || props.takenNames.includes(value)) return
   const from = cfg.ccStepKeyApplied
   if (!isCallConnectionStepKey(from) || from === value) {
     cfg.ccStepKeyApplied = value
@@ -329,7 +333,7 @@ onMounted(() => {
         v-else-if="cfg.ccKeyMode === 'row'"
         :model-value="cfg.ccKey"
         class="ms-cc__control"
-        :disabled="rowControlsDisabled"
+        :disabled="controlsDisabled || !rowInputOn"
         data-field="callConnectionKeyRow"
         @update:model-value="cfg.ccKey = String($event ?? '')"
       >
@@ -407,7 +411,7 @@ onMounted(() => {
             :label="field.label"
           />
         </el-select>
-        <button type="button" class="ms-cc__retry" data-field="callConnectionRowRemove" :disabled="rowControlsDisabled" @click="removeRowColumn(index)">
+        <button type="button" class="ms-cc__retry" data-field="callConnectionRowRemove" :disabled="controlsDisabled || !rowInputOn" @click="removeRowColumn(index)">
           {{ automationLabel('callConnection.rowRemove', isZh) }}
         </button>
       </div>

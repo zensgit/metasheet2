@@ -356,12 +356,10 @@ describe('transform_records rule editor', () => {
     expect(fieldInput(callOffPanel, 'reshapeTarget').value).toBe('qty')
     expect(epSelectValue(callOffPanel.querySelector('[data-field="reshapeFrom"]'))).toBe('orders')
     expect(blockText(callOff.container, 'reshape:disabled')).toContain('没有开启')
-    // The library lock is the switch, while the rule still has room for another step.
-    // At 3 steps the lock becomes the step cap and hides the switch name.
     flowMode(callOff.container)
     await flush()
-    expect(q(callOff.container, '[data-library-entry="transform_records"] [data-library-reason-text="true"]')?.textContent)
-      .toContain('integrationAutomationCallConnection')
+    expect(q(callOff.container, '[data-library-entry="transform_records"]'), 'off: the library is as it was').toBeNull()
+    expect(q(callOff.container, '[data-library-coming="field_transform"]')).not.toBeNull()
     await addAction(callOff.container)
     expect(actionTypeOptions(callOff.container, 2)).not.toContain('transform_records')
     expect(actionTypeOptions(callOff.container, 1)).toContain('transform_records')
@@ -396,8 +394,8 @@ describe('transform_records rule editor', () => {
     await flush()
     flowMode(onlySteps.container)
     await flush()
-    expect(q(onlySteps.container, '[data-library-entry="transform_records"] [data-library-reason-text="true"]')?.textContent)
-      .toContain('integrationAutomationCallConnection')
+    expect(q(onlySteps.container, '[data-library-entry="transform_records"]'), 'off: the library is as it was').toBeNull()
+    expect(q(onlySteps.container, '[data-library-coming="field_transform"]')).not.toBeNull()
     release(onlySteps)
 
     flagState.integrationAutomationCallConnection = true
@@ -759,6 +757,88 @@ describe('transform_records rule editor', () => {
     expect(epSelectValue(ccPanel(checked.container).querySelector('[data-field="callConnectionKeyRow"]'))).toBe('{{row.urgent}}')
     expect(blockText(checked.container, 'callConnection:row_checkbox:0')).toContain('勾选框')
   })
+
+  it('a later read can use a column of the picked row, and can drop a row it may not carry', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name', urgent: 'fld_flag' } }, inputs: { key: 'SO-1' } }) },
+          { type: 'call_connection', config: storedCall({ stepKey: 'lines', rowInput: { columns: { late: 'fld_name' } }, inputs: { key: 'SO-2' } }) },
+        ],
+      }),
+    })
+    await flush()
+    const second = ccPanel(container, 1)
+    epSetSelect(second.querySelector('[data-field="callConnectionKeyMode"]'), 'row')
+    await flush()
+    expect(epOptions(second.querySelector('[data-field="callConnectionKeyRow"]')).map((opt) => opt.value)).toEqual(['{{row.item}}'])
+    expect(epSelectValue(second.querySelector('[data-field="callConnectionKeyRow"]'))).toBe('{{row.item}}')
+    expect(blockText(container, 'callConnection:row_late:1')).not.toBe('')
+    ;(second.querySelector('[data-field="callConnectionRowRemove"]') as HTMLButtonElement).click()
+    await flush()
+    expect(q(container, '[data-action="save-block-reason"][data-reason-key="callConnection:row_late:1"]')).toBeNull()
+    expect(second.querySelector('[data-field="callConnectionRowName"]')).toBeNull()
+  }, 20000)
+
+  it('names typed letter by letter past another one leave the uses of that one alone', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall({ stepKey: 'a', rowInput: { columns: { x: 'fld_name', xy: 'fld_name' } }, inputs: { key: '{{row.x}}' } }) },
+          { type: 'transform_records', config: storedTransform({ stepKey: 'ab', source: { fromStep: 'a' } }) },
+          { type: 'transform_records', config: storedTransform({ stepKey: 'c', source: { fromStep: 'a' } }) },
+        ],
+      }),
+    })
+    await flush()
+    const names = () => [...ccPanel(container).querySelectorAll('[data-field="callConnectionRowName"]')]
+    for (const typed of ['x', 'xz']) {
+      setControl(names()[1], typed)
+      await flush()
+    }
+    expect(epSelectValue(ccPanel(container).querySelector('[data-field="callConnectionKeyRow"]'))).toBe('{{row.x}}')
+    for (const typed of ['a', 'ad']) {
+      setInput(trPanel(container, 1), '[data-field="reshapeStepName"]', typed)
+      await flush()
+    }
+    expect(epSelectValue(trPanel(container, 2).querySelector('[data-field="reshapeFrom"]'))).toBe('a')
+  }, 20000)
+
+  it('a new rule that reads a picked row is sent switched off; another new rule says nothing about it', async () => {
+    bothOn()
+    const seed = (config: Record<string, unknown>) => {
+      const { id: _id, sheetId: _sheet, enabled: _enabled, ...rest } = rule({ actions: [{ type: 'call_connection', config }] })
+      return rest
+    }
+    const picked = vi.fn()
+    const first = mountEditor({ rule: null, seedRule: seed(storedCall({ rowInput: { columns: { item: 'fld_name' } }, inputs: { key: '{{row.item}}' } })), onSave: picked })
+    await flush()
+    expect((await save(first.container, picked)).enabled).toBe(false)
+    release(first)
+    const plain = vi.fn()
+    const second = mountEditor({ rule: null, seedRule: seed(storedCall({ inputs: { key: 'SO-1' } })), onSave: plain })
+    await flush()
+    expect(await save(second.container, plain)).not.toHaveProperty('enabled')
+  }, 20000)
+
+  it('one value listed twice in a table blocks the save instead of losing a line', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall() },
+          { type: 'transform_records', config: storedTransform({ mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'qty', targetField: 'qty', transform: [{ fn: 'dictMap', args: { map: { 1: 'one', 2: 'two' } } }] }] } }) },
+        ],
+      }),
+    })
+    await flush()
+    expect(q(container, '[data-action="save-block-reason"][data-reason-key^="reshape:"]')).toBeNull()
+    setControl([...trPanel(container, 1).querySelectorAll('[data-field="reshapeDictFrom"]')][1], '1')
+    await flush()
+    expect(blockText(container, 'reshape:dict_duplicate:1')).toContain('「1」')
+  }, 20000)
 
   it('req 8: a rule that uses a picked row says it can only be previewed, and an enabled rule cannot be saved', async () => {
     bothOn()
