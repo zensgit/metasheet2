@@ -17,6 +17,8 @@ interface Options {
   canWrite: (recordId: string, field: MetaField) => boolean
   copyValue?: (row: MetaRecord, field: MetaField) => unknown
   copyMatrix?: (values: unknown[][]) => Promise<boolean>
+  /** Cell values behind a clipboard text, when that text was written for a spreadsheet. */
+  cellText?: (text: string) => string
   commit: (changes: RangeChange[]) => Promise<unknown>
   focus: (point: CellPoint) => void
 }
@@ -42,6 +44,7 @@ export function useGridRangeSelection(options: Options) {
   ]))
   let drag: Drag | null = null
   let generation = 0
+  let pasteTurn = 0
   let copying: symbol | null = null
   let clipboardRead: { offerShortcut: boolean } | null = null
   let nativePaste: PasteTarget | typeof STALE_PASTE | null = null
@@ -240,6 +243,7 @@ export function useGridRangeSelection(options: Options) {
   async function paste(read = readClipboardText) {
     if (!enabled.value || busy.value || options.editing() || !selection.value) return
     clearPendingPaste()
+    pasteTurn++
     const target = capturePasteTarget(selection.value)
     if (!canReadClipboardText()) {
       requestNativePaste(target)
@@ -300,7 +304,7 @@ export function useGridRangeSelection(options: Options) {
       }
       // The signature still matches, and the paste planner uses only row IDs, versions and locks.
       const plan = planRangePasteWithSkips({ rows: options.rows(), fields: options.fields(), target: target.range,
-        matrix: parseClipboardMatrix(text), canWrite: options.canWrite })
+        matrix: parseClipboardMatrix(options.cellText?.(text) ?? text), canWrite: options.canWrite })
       await commit(plan.changes, target.context, plan.skippedLockedCells)
     } catch (error) {
       if (canPasteInto(target)) reportError(error)
@@ -353,6 +357,6 @@ export function useGridRangeSelection(options: Options) {
   onBeforeUnmount(() => { clear(); window.removeEventListener('mouseup', pointerUp); window.removeEventListener('blur', cancelDrag) })
   return { enabled, selection, mode, busy, status, clear, select, pointerDown, pointerEnter, startFill,
     copy, paste, pasteText, pastePendingText, invalidatePaste, clearPendingPaste,
-    bindSelection, hasPendingPaste: () => nativePaste !== null || !!clipboardRead?.offerShortcut,
+    pasteTurn: () => pasteTurn, bindSelection, hasPendingPaste: () => nativePaste !== null || !!clipboardRead?.offerShortcut,
     keydown, selected, previewed, handleAt }
 }

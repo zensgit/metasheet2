@@ -2380,7 +2380,7 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     workbenchMock.client.copyAsManualRow
       .mockRejectedValueOnce(refusal(409, 'changed', 'STALE_MANUAL_ROW_PARENT')).mockResolvedValueOnce({ record: null })
     await pasteRows()
-    expect(confirm.mock.calls[0][0]).toContain('沿用各行的父组件')
+    expect(confirm.mock.calls[0][0]).toContain('进度与回复、PLM 身份列不复制），父组件能带上的一并带上')
     expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([
       [plm, { sheetId: 'sheet_wb', expectedVersion: 5, expectedParent: { code: 'A-1', name: 'Assembly A' } }, guard],
       // Copied while it had none: said too, so that it is not added under a parent it gets before the paste.

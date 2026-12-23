@@ -620,10 +620,11 @@ describe('row clipboard', () => {
     await openRowMenu(rowHeader(dataRows(root)[0]))
     await choose(count > 1 ? 'Copy selected rows (2)' : 'Copy row')
     await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
-    cellOf(dataRows(root)[1]).click()
+    // The first cell: from there the copied text would fit over the rows.
+    dataRows(root)[0].querySelector<HTMLElement>('.meta-grid__cell')!.click()
     await nextTick()
     pasteText(root, (writeText.mock.calls as unknown as string[][])[0][0])
-    await nextTick()
+    await new Promise(resolve => setTimeout(resolve))
     expect(on.onPasteRows.mock.calls).toEqual([['keyboard']])
     expect(on.commitRange).not.toHaveBeenCalled()
     expect(on.onPatchCell).not.toHaveBeenCalled()
@@ -645,13 +646,15 @@ describe('row clipboard', () => {
       { id: 'link', name: 'Link', type: 'link' },
       { id: 'who', name: 'Who', type: 'person' },
       { id: 'files', name: 'Files', type: 'attachment' },
+      { id: 'code', name: 'Code', type: 'autoNumber', property: { prefix: 'P-', digits: 4 } },
+      { id: 'count', name: 'Count', type: 'number' },
       { id: 'last', name: 'Last', type: 'string' },
     ]
     const rows: MetaRecord[] = [{
       id: 'r1', version: 1,
       data: {
         title: 'Alpha', at: '2026-12-24T01:00:00.000Z', made: '2026-12-23T17:30:00.000Z',
-        body: '<p>Hello <strong>Bob</strong></p>', tags: [], link: [], who: [], files: [], last: 'end',
+        body: '<p>Hello <strong>Bob</strong></p>', tags: [], link: [], who: [], files: [], code: 7, count: 1200, last: 'end',
       },
     }]
     const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, visibleFields, rows })
@@ -659,7 +662,7 @@ describe('row clipboard', () => {
     await choose('Copy row')
     await vi.waitFor(() => expect(writeText).toHaveBeenCalled())
     expect((writeText.mock.calls as unknown as string[][])[0][0].split('\t'))
-      .toEqual(['Alpha', '2026-12-24 09:00', '2026-12-24 01:30', 'Hello Bob', '', '', '', '', 'end'])
+      .toEqual(['Alpha', '2026-12-24 09:00', '2026-12-24 01:30', 'Hello Bob', '', '', '', '', 'P-0007', '1200', 'end'])
   })
 
   it.each(['multiSelect', 'link', 'person', 'attachment'] as const)('copies an empty %s cell like an empty text cell, not as a dash', async (type) => {
@@ -669,6 +672,100 @@ describe('row clipboard', () => {
     })
     await openRowMenu(cellOf(dataRows(root)[0]))
     await choose('Copy cell')
+    await vi.waitFor(() => expect(writeText.mock.calls).toEqual([['""']]))
+  })
+
+  it('keeps an option that is itself a dash', async () => {
+    const writeText = stubClipboard()
+    const x: MetaField = { id: 'x', name: 'X', type: 'multiSelect', options: [{ value: '—' }] }
+    const root = mountGrid({ contextMenuEnabled: true, visibleFields: [x], rows: [{ id: 'r1', version: 1, data: { x: ['—'] } }] })
+    await openRowMenu(cellOf(dataRows(root)[0]))
+    await choose('Copy cell')
+    await vi.waitFor(() => expect(writeText.mock.calls).toEqual([['—']]))
+  })
+
+  it('an empty copied row of one column is not pasted over cells', async () => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
+    stubClipboard()
+    const on = { onPasteRows: vi.fn(), commitRange: vi.fn(async () => undefined) }
+    const rows: MetaRecord[] = [{ id: 'r1', version: 1, data: { who: [] } }, { id: 'r2', version: 1, data: { who: ['p1'] } }]
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, visibleFields: [{ id: 'who', name: 'Who', type: 'person' }], rows, ...on })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    cellOf(dataRows(root)[1]).click()
+    await nextTick()
+    pasteText(root, '""')
+    await new Promise(resolve => setTimeout(resolve))
+    expect(on.commitRange).not.toHaveBeenCalled()
+    expect(on.onPasteRows.mock.calls).toEqual([['keyboard']])
+  })
+
+  const AT: MetaField = { id: 'at', name: 'At', type: 'dateTime' }
+  const TIMED: MetaRecord[] = [
+    { id: 'r1', version: 1, data: { title: 'Alpha', at: '2026-12-24T01:00:30.500Z' } },
+    { id: 'r2', version: 4, data: { title: 'Beta', at: null } },
+  ]
+  // The spreadsheet text is a wall clock without seconds or a zone. Cells still get the exact time.
+  it.each([true, false])('an explicit Paste of copied rows into cells keeps the exact time (range mode: %s)', async (enabled) => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', String(enabled))
+    const writeText = stubClipboard()
+    Object.assign(navigator.clipboard, { readText: async () => (writeText.mock.calls as unknown as string[][])[0][0] })
+    const on = { onPasteRows: vi.fn(), onPatchCell: vi.fn(), commitRange: vi.fn(async () => undefined) }
+    const visibleFields = enabled ? [TITLE_FIELD, AT] : [AT]
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, visibleFields, rows: TIMED, ...on })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    const target = dataRows(root)[1].querySelector<HTMLElement>('.meta-grid__cell')!
+    target.click()
+    await openRowMenu(target)
+    await choose('Paste')
+    if (enabled) {
+      await vi.waitFor(() => expect(on.commitRange).toHaveBeenCalledTimes(1))
+      const changes = (on.commitRange.mock.calls as unknown as { fieldId: string; value: unknown }[][][])[0][0]
+      expect(changes.map(change => change.fieldId)).toEqual(['title', 'at'])
+      expect(new Date(changes[1].value as string | number).toISOString()).toBe('2026-12-24T01:00:30.500Z')
+    } else {
+      await vi.waitFor(() => expect(on.onPatchCell).toHaveBeenCalledTimes(1))
+      expect(new Date(on.onPatchCell.mock.calls[0][2] as string | number).toISOString()).toBe('2026-12-24T01:00:30.500Z')
+    }
+    expect(on.onPasteRows).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('「Paste」 chosen while the rows are still being copied keeps its meaning (range mode: %s)', async (enabled) => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', String(enabled))
+    let finish!: () => void
+    vi.stubGlobal('navigator', { ...navigator, clipboard: {
+      writeText: () => new Promise<void>(resolve => { finish = resolve }), readText: async () => { throw new Error('denied') },
+    } })
+    const on = { onPasteRows: vi.fn(), onPatchCell: vi.fn(), commitRange: vi.fn(async () => undefined) }
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, ...on })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    const target = dataRows(root)[1].querySelector<HTMLElement>('.meta-grid__cell')!
+    target.click()
+    await openRowMenu(target)
+    await choose('Paste')
+    await new Promise(resolve => setTimeout(resolve))
+    finish()
+    await new Promise(resolve => setTimeout(resolve))
+    pasteText(root, 'Alpha\tA')
+    await new Promise(resolve => setTimeout(resolve))
+    expect(on.onPasteRows).not.toHaveBeenCalled()
+    expect(enabled ? on.commitRange : on.onPatchCell).toHaveBeenCalledTimes(1)
+  })
+
+  it('Ctrl+C of an empty link cell in range mode copies an empty cell, not brackets', async () => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
+    const writeText = stubClipboard()
+    const visibleFields: MetaField[] = [TITLE_FIELD, { id: 'x', name: 'X', type: 'link' }]
+    const root = mountGrid({ contextMenuEnabled: true, visibleFields, rows: [{ id: 'r1', version: 1, data: { title: 'A', x: [] } }], commitRange: vi.fn(async () => undefined) })
+    cellOf(dataRows(root)[0]).click()
+    await nextTick()
+    const grid = root.querySelector<HTMLElement>('.meta-grid')!
+    grid.focus()
+    grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }))
     await vi.waitFor(() => expect(writeText.mock.calls).toEqual([['""']]))
   })
 })

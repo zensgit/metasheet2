@@ -556,7 +556,7 @@ import { reactive } from 'vue'
 const gridClipboard = reactive({ sequence: 0, pending: false, uncertain: false })
 // What the last successful row copy put on the system clipboard, kept over a remount so that text is never pasted into
 // a cell. `waiting`: the rows the workbench holds are the rows of this text. Compared only, never shown.
-const rowsOnClipboard: { text: string | null; waiting: boolean } = { text: null, waiting: false }
+const rowsOnClipboard: { text: string | null; cells: string; waiting: boolean } = { text: null, cells: '', waiting: false }
 </script>
 
 <script setup lang="ts">
@@ -1878,7 +1878,11 @@ const range = useGridRangeSelection({
   contextKey: () => props.rangeContextKey ?? '',
   policyKey: () => JSON.stringify([props.canEdit, props.fieldReadOnlyIds, props.rowActionOverrides]),
   // Range copies do not require an inline editor; the planner checks field types and structural locks.
-  copyValue: (row, field) => cellDisplayValue(row, field.id),
+  copyValue: (row, field) => {
+    const value = cellDisplayValue(row, field.id)
+    return isEmptyCellValue(value) ? '' : value
+  },
+  cellText: text => cellTextOfCopiedRows(text),
   copyMatrix: async matrix => {
     const turn = rowCopyTurn
     const copied = await copyGridText(matrix)
@@ -2249,29 +2253,46 @@ function onContextSelect(item: MenuItem) {
 /** Keep the plain value usable for a round trip; render structured fields as their user-visible text. */
 function clipboardCellValue(row: MetaRecord, field: MetaField): unknown {
   const value = cellDisplayValue(row, field.id)
-  if (value === null || (typeof value !== 'object' && field.type !== 'createdBy' && field.type !== 'modifiedBy')) return value
-  const text = formatFieldDisplay({
+  // The formatter would write an empty cell, such as a link with nothing in it, as a dash.
+  if (isEmptyCellValue(value)) return ''
+  return typeof value === 'object' || field.type === 'createdBy' || field.type === 'modifiedBy' ? clipboardDisplayText(row, field, value) : value
+}
+
+function isEmptyCellValue(value: unknown): boolean {
+  const blank = (item: unknown) => item === null || item === undefined || item === ''
+  return Array.isArray(value) ? value.every(blank) : blank(value)
+}
+
+function clipboardDisplayText(row: MetaRecord, field: MetaField, value: unknown): string {
+  return formatFieldDisplay({
     field, value, isZh: isZh.value,
     linkSummaries: props.linkSummaries?.[row.id]?.[field.id],
     personSummaries: props.personSummaries?.[row.id]?.[field.id],
     attachmentSummaries: props.attachmentSummaries?.[row.id]?.[field.id],
   })
-  // The formatter writes an empty cell (such as a link with nothing in it) as a dash. Copied, it is empty.
-  return text === '—' ? '' : text
 }
 
-/** A whole row is text for a spreadsheet, never a value for cells here: write the date-times and rich text the grid shows. */
+/** A copied row is read in a spreadsheet: date-times, numbered codes and rich text as the grid shows them. Plain numbers stay numbers. */
 function clipboardRowText(row: MetaRecord, field: MetaField): unknown {
   const value = cellDisplayValue(row, field.id)
   if (isRichLongTextField(field)) return richLongTextToPlainTextFE(value)
-  return dateTimeExportText(field, value) ?? clipboardCellValue(row, field)
+  return !isEmptyCellValue(value) && (field.type === 'autoNumber' || dateTimeExportText(field, value) !== null)
+    ? clipboardDisplayText(row, field, value) : clipboardCellValue(row, field)
 }
 
-/** Text of the last row copy. A value with no tab or line break is one plain cell and stays a cell paste. */
-function isCopiedRowsText(text: string): boolean {
+function isLastRowCopy(text: string): boolean {
   const plain = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\n$/, '')
-  const rows = rowsOnClipboard.text
-  return rows !== null && /[\t\n]/.test(rows) && plain(text) === plain(rows)
+  return rowsOnClipboard.text !== null && plain(text) === plain(rowsOnClipboard.text)
+}
+
+/** Text of the last row copy. One plain value (no tab or line break) stays a cell paste, but one empty value would only clear cells. */
+function isCopiedRowsText(text: string): boolean {
+  return isLastRowCopy(text) && /[\t\n]|^""$/.test(rowsOnClipboard.text!)
+}
+
+/** Copied rows put into cells with an explicit 「粘贴」 keep their exact values: the text above has no seconds or time zone. */
+function cellTextOfCopiedRows(text: string): string {
+  return isLastRowCopy(text) ? rowsOnClipboard.cells : text
 }
 
 /** The rows go to the row clipboard by id and, as the visible columns' text, to the system clipboard. */
@@ -2279,6 +2300,8 @@ async function copyContextRows(recordIds: string[]) {
   const rows = recordIds.flatMap(id => filteredRows.value.find(row => row.id === id) ?? [])
   if (!rows.length) return
   const matrix = rows.map(row => props.visibleFields.map(field => clipboardRowText(row, field)))
+  const cells = rows.map(row => props.visibleFields.map(field => clipboardCellValue(row, field)))
+  const [earlierCell, earlierRange] = [cellPasteIntent.value?.target, range.pasteTurn()]
   emit('copy-rows', rows.map(row => row.id))
   const sequence = ++clipboardSequence
   // Whole rows are never pasted back over cells, so the range limit (1000 cells: 25 rows of 40 columns) is not theirs.
@@ -2288,10 +2311,12 @@ async function copyContextRows(recordIds: string[]) {
   const copied = props.visibleFields.length > 0 && await copyGridText(matrix, Infinity)
   // After a failed copy the system clipboard may still hold the rows of an earlier one: keep recognizing that text.
   if (copied) {
-    Object.assign(rowsOnClipboard, { text: serializeClipboardMatrix(matrix, Infinity), waiting: turn === rowCopyTurn })
+    Object.assign(rowsOnClipboard, {
+      text: serializeClipboardMatrix(matrix, Infinity), cells: serializeClipboardMatrix(cells, Infinity), waiting: turn === rowCopyTurn,
+    })
     // A cell chosen with 「粘贴」 before this copy was meant for the earlier clipboard, not for these rows.
-    cellPasteIntent.value = null
-    range.clearPendingPaste()
+    if (cellPasteIntent.value?.target === earlierCell) cellPasteIntent.value = null
+    if (range.pasteTurn() === earlierRange) range.clearPendingPaste()
   }
   if (sequence !== clipboardSequence) return
   if (props.canCopyAsNewRow) contextClipboardStatus.value = copied ? 'grid.contextRowsCopied' : 'grid.contextRowsCopiedInApp'
@@ -2324,7 +2349,7 @@ function applyContextPaste(target: CellPasteTarget, text: string) {
     rejectContextPaste()
   } else if (text === '') {
     contextClipboardStatus.value = 'grid.contextClipboardEmpty'
-  } else if (!pasteCellText(cell.row, cell.field, text)) {
+  } else if (!pasteCellText(cell.row, cell.field, cellTextOfCopiedRows(text))) {
     contextClipboardStatus.value = 'grid.contextPasteInvalid'
   }
 }
