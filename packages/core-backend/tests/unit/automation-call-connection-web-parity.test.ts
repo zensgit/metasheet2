@@ -48,11 +48,12 @@ import {
 
 const DAY_MINUTES = 1440
 const PLAN_SENTENCES: Readonly<Record<string, string>> = {
-  RUN_VALUE_STEP_KEY_INVALID: 'only a call_connection step can carry a stepKey',
+  RUN_VALUE_STEP_KEY_INVALID: 'only a call_connection or transform_records step can carry a stepKey',
   RUN_VALUE_STEP_KEY_DUPLICATE: 'two steps of the rule use the same stepKey',
   RUN_VALUE_REF_UNKNOWN: 'a steps.* value names a step or a column that does not exist',
   RUN_VALUE_REF_SELF: 'a step cannot use its own output',
   RUN_VALUE_FORWARD_REF: 'a step can only use the output of an earlier step',
+  RUN_VALUE_PLAN_TOO_LARGE: 'a rule can have at most 8 named steps',
 }
 
 function serverGap(expression: string): number | null {
@@ -141,6 +142,13 @@ const PARSE_CASES: Array<[string, unknown, boolean]> = [
   ['key with a control character', stored({ inputs: { key: 'a\nb' } }), false],
   ['exact column reference', stored({ inputs: { key: '{{steps.orders.output.first.orderNo}}' } }), true],
   ['exact count reference', stored({ inputs: { key: '{{steps.orders.output.count}}' } }), true],
+  ['a picked row', stored({ rowInput: { columns: { item: 'fld_1' } }, inputs: { key: '{{row.item}}' } }), true],
+  ['a picked row with more than columns', stored({ rowInput: { columns: { item: 'fld_1' }, recordId: 'rec_1' } }), false],
+  ['a picked row without a column', stored({ rowInput: { columns: {} } }), false],
+  ['17 picked columns', stored({ rowInput: { columns: Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`c${i}`, 'f'])) } }), false],
+  ['a picked column with a dot', stored({ rowInput: { columns: { 'a.b': 'f' } } }), false],
+  ['a picked column with a reserved name', stored({ rowInput: { columns: { constructor: 'f' } } }), false],
+  ['a row value inside other text', stored({ inputs: { key: 'x {{row.item}}' } }), false],
   ['pageIndex 0', stored({ inputs: { pageIndex: 0 } }), false],
   ['pageIndex 1', stored({ inputs: { pageIndex: 1 } }), true],
   ['pageIndex 10', stored({ inputs: { pageIndex: 10 } }), true],
@@ -160,6 +168,10 @@ const PLACEMENT_CASES: Array<[string, Shape, boolean]> = [
   ['beside start_approval', shape([call(), { type: 'start_approval', config: {} }]), false],
   ['beside wait_for_callback', shape([call(), { type: 'wait_for_callback', config: {} }]), false],
   ['another action carries a steps template', shape([call(), { type: 'notify', config: { message: '{{steps.orders.output.count}}' } }]), false],
+  ['a transform in a branch', shape([call(), { type: 'condition_branch', config: { branches: [{ actions: [{ type: 'transform_records', config: {} }] }] } }]), false],
+  ['a transform first', shape([{ type: 'transform_records', config: {} }, call()]), false],
+  ['a transform after a read', shape([call(), { type: 'transform_records', config: { source: { fromStep: 'orders' } } }]), true],
+  ['another action carries a row template', shape([call(), { type: 'notify', config: { message: '{{ row.item }}' } }]), false],
   ['another action carries a bare steps path', shape([call(), { type: 'notify', config: { message: 'steps.orders.output.count' } }]), false],
 ]
 
@@ -231,6 +243,16 @@ const PLAN_CASES: Array<[string, Array<{ type: string; config: unknown }>, boole
     { type: 'call_connection', config: stored({ inputs: { key: 'SO-1' } }) },
     { type: 'notify', config: { stepKey: 'hello' } },
   ], false],
+  ['a transform of an earlier step, used by a later one', [
+    { type: 'call_connection', config: stored({ inputs: { key: '{{row.item}}' } }) },
+    { type: 'transform_records', config: { stepKey: 'shaped', source: { fromStep: 'orders' }, output: { columns: ['n'] } } },
+    { type: 'call_connection', config: stored({ stepKey: 'lines', inputs: { key: '{{steps.shaped.output.first.n}}' } }) },
+  ], true],
+  ['a transform of a later step', [
+    { type: 'transform_records', config: { stepKey: 'shaped', source: { fromStep: 'orders' }, output: { columns: ['n'] } } },
+    { type: 'call_connection', config: stored({ inputs: { key: 'SO-1' } }) },
+  ], false],
+  ['nine named steps', Array.from({ length: 9 }, (_, i) => ({ type: i === 0 ? 'call_connection' : 'transform_records', config: i === 0 ? stored({ stepKey: 's0', inputs: {} }) : { stepKey: `s${i}`, source: { fromStep: 's0' }, output: { columns: ['n'] } } })), false],
   ['constructor is reserved', [
     { type: 'call_connection', config: stored({ stepKey: 'constructor', inputs: { key: 'SO-1' } }) },
   ], false],

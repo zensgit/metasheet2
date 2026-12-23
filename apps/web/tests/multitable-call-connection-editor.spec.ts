@@ -42,7 +42,11 @@ vi.mock('../src/services/integration/readSourceConfigs', async () => {
   const actual = await vi.importActual<typeof import('../src/services/integration/readSourceConfigs')>(
     '../src/services/integration/readSourceConfigs',
   )
-  return { ...actual, listReadSourceConfigs: listReads }
+  return {
+    ...actual,
+    // Through the client's own row reader: a field it drops is one the panel never gets.
+    listReadSourceConfigs: async (...args: unknown[]) => (await listReads(...args) as unknown[]).flatMap((row) => actual.normalizeReadSourceConfigRow(row) ?? []),
+  }
 })
 
 vi.mock('../src/services/integration/workbench', async () => {
@@ -279,8 +283,8 @@ describe('call_connection rule editor', () => {
     listSystems.mockResolvedValue(SYSTEMS)
     const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: undefined, inputs: {} }) }] }) })
     await flush()
-    expect(listReads).toHaveBeenCalledWith({}, { status: 'approved' })
-    expect(listSystems).toHaveBeenCalledWith({})
+    expect(listReads).toHaveBeenCalledWith({ workspaceId: null }, { status: 'approved' })
+    expect(listSystems).toHaveBeenCalledWith({ workspaceId: null })
     const options = epOptions(panel(container).querySelector('[data-field="callConnectionRead"]'))
     expect(options.map((opt) => opt.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
       '销售订单 · 单条',
@@ -697,6 +701,50 @@ describe('call_connection rule editor', () => {
     await flush()
     expect((q(invalidPage.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
     expect(blockKeys(invalidPage.container).some((key) => key.startsWith('callConnection:'))).toBe(true)
+  })
+
+  it('asks for the reads of the workspace the workbench is on', async () => {
+    flagState.integrationAutomationCallConnection = true
+    localStorage.setItem('workspaceId', 'ws_7')
+    try {
+      mountEditor({ rule: rule() })
+      await flush()
+      expect(listReads).toHaveBeenCalledWith({ workspaceId: 'ws_7' }, { status: 'approved' })
+      expect(listSystems).toHaveBeenCalledWith({ workspaceId: 'ws_7' })
+    } finally {
+      localStorage.removeItem('workspaceId')
+    }
+  })
+
+  it('choosing another read asks again whether it needs a number', async () => {
+    flagState.integrationAutomationCallConnection = true
+    listReads.mockResolvedValue(READS)
+    listSystems.mockResolvedValue(SYSTEMS)
+    const { container } = mountEditor({
+      rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: undefined, inputs: {}, operation: { kind: 'read_source_config', configId: 'cfg_lines', workspaceId: null } }) }] }),
+    })
+    await flush()
+    expect(panel(container).querySelector('[data-field="callConnectionKey"]')).toBeNull()
+    epSetSelect(panel(container).querySelector('[data-field="callConnectionRead"]'), 'cfg_orders')
+    await flush()
+    expect(panel(container).querySelector('[data-field="callConnectionKey"]')).not.toBeNull()
+    expect(blockText(container, 'callConnection:key_required:0')).toContain('必须填写编号')
+  })
+
+  it('a rule that waits for a picked row keeps saying so after a save', async () => {
+    flagState.integrationAutomationCallConnection = true
+    flagState.automationStepOutputs = true
+    listReads.mockResolvedValue(READS)
+    listSystems.mockResolvedValue(SYSTEMS)
+    const saved = vi.fn()
+    const rowInput = { columns: { item: 'fld_name' } }
+    const { container } = mountEditor({
+      rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ rowInput, inputs: { key: '{{row.item}}' } }) }] }),
+      onSave: saved,
+    })
+    await flush()
+    const payload = await save(container, saved)
+    expect((payload.actions as Array<{ config: unknown }>)[0].config).toMatchObject({ rowInput, inputs: { key: '{{row.item}}' } })
   })
 
   it('req 11: everyday wording, and the panel styles use tokens', () => {

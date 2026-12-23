@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ReadSourceApiError, listReadSourceConfigs } from '../../services/integration/readSourceConfigs'
-import { listWorkbenchExternalSystems } from '../../services/integration/workbench'
+import { getDefaultIntegrationScope, listWorkbenchExternalSystems } from '../../services/integration/workbench'
 import {
   describeCallConnectionReference,
-  fieldMapTargetsOfListedRead,
+  columnsOfListedRead,
   isCallConnectionStepKey,
   isStepReference,
-  keyFieldOfListedRead,
   listedReadNeedsKey,
   partitionCallConnectionReads,
-  workspaceIdOfListedRead,
   type CallConnectionDraft,
   type CallConnectionReadRow,
 } from '../callConnectionAuthoring'
@@ -93,34 +91,26 @@ function isForbidden(error: unknown): boolean {
   return error instanceof ReadSourceApiError && error.status === 403
 }
 
-function applyListedRow(row: CallConnectionReadRow, previousId: string): void {
+function applyListedRow(row: CallConnectionReadRow): void {
   cfg.ccObjectLabel = row.object.trim() || automationLabel('callConnection.unnamedRead', props.isZh)
   cfg.ccMode = row.mode
-  cfg.ccWorkspaceId = workspaceIdOfListedRead(row)
-  const targets = fieldMapTargetsOfListedRead(row)
-  if (targets) {
-    cfg.ccColumns = targets
-    cfg.ccColumnsKnown = true
-  } else if (row.id !== previousId) {
-    cfg.ccColumns = []
-    cfg.ccColumnsKnown = false
-  }
-  const needsKey = listedReadNeedsKey(row.mode, keyFieldOfListedRead(row))
-  if (needsKey === false) {
-    cfg.ccNeedsKey = false
-    cfg.ccKey = ''
-    cfg.ccKeyMode = 'literal'
-    return
-  }
-  if (needsKey === true) cfg.ccNeedsKey = true
+  cfg.ccWorkspaceId = row.workspaceId
+  cfg.ccColumns = columnsOfListedRead(row)
+  cfg.ccColumnsKnown = true
+  cfg.ccNeedsKey = listedReadNeedsKey(row)
+  if (cfg.ccNeedsKey) return
+  cfg.ccKey = ''
+  cfg.ccKeyMode = 'literal'
 }
 
 async function load(): Promise<void> {
   const ticket = ++loadTicket
   listState.value = 'loading'
+  // The workspace the integration workbench is on, so that both show the same reads.
+  const { workspaceId } = getDefaultIntegrationScope()
   const [readsResult, systemsResult] = await Promise.allSettled([
-    listReadSourceConfigs({}, { status: 'approved' }),
-    listWorkbenchExternalSystems({}),
+    listReadSourceConfigs({ workspaceId }, { status: 'approved' }),
+    listWorkbenchExternalSystems({ workspaceId }),
   ])
   if (ticket !== loadTicket) return
   if (readsResult.status === 'rejected') {
@@ -136,15 +126,13 @@ async function load(): Promise<void> {
   unmatched.value = partitioned.unmatched
   listState.value = 'ready'
   const selected = partitioned.listed.find((row) => row.id === cfg.ccConfigId)
-  if (selected) applyListedRow(selected, cfg.ccConfigId)
+  if (selected) applyListedRow(selected)
 }
 
 function onReadChange(configId: string): void {
-  const previousId = cfg.ccConfigId
   cfg.ccConfigId = configId
   const row = listed.value.find((entry) => entry.id === configId)
-  if (!row) return
-  applyListedRow(row, previousId)
+  if (row) applyListedRow(row)
 }
 
 function onKeyModeChange(mode: 'literal' | 'reference'): void {

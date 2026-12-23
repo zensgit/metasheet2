@@ -1722,6 +1722,8 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # case-insensitive position before `multitable-capabilities`; no token contains it or is contained in it.
 # iPaaS S4-d (2026-12-23): `multitable-automation-steps-preview.spec.ts`, a full file name at its case-insensitive
 # position after `multitable-automation-rule-editor`; no token contains it or is contained in it.
+# iPaaS S3-b1 (2026-12-23): `multitable-call-connection-editor.spec.ts`, a full file name at its case-insensitive
+# position before `multitable-call-connection-step-view.spec.ts`; no token contains it or is contained in it.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -2013,6 +2015,7 @@ exec npx vitest run \
   multitable-button-run-client \
   multitable-calendar-drag-reschedule \
   multitable-calendar-view \
+  multitable-call-connection-editor.spec.ts \
   multitable-call-connection-step-view.spec.ts \
   multitable-capabilities \
   multitable-cell-button \
