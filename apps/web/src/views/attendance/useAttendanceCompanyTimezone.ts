@@ -1,7 +1,9 @@
 import { onScopeDispose, readonly, ref, watch } from 'vue'
 import { parseJwtPayload, readStoredToken } from '../../composables/authPrincipal'
 import type { ApiFetchOptions } from '../../utils/api'
-import { companyZoneFromDefaultRule, companyZoneFromRulesMe, type AttendanceCompanyTimezoneState } from './attendanceCompanyZoneDisplay'
+import {
+  companyZoneFromDefaultRule, companyZoneFromRulesMe, displayTimezonesFromRulesMe, type AttendanceCompanyTimezoneState,
+} from './attendanceCompanyZoneDisplay'
 import { parseAttendanceCurrentTimeContext } from './attendanceCurrentTimeContext'
 import { isAttendanceDefaultRulePlaceholderTimezone } from './attendanceDefaultRuleSource'
 import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from './rulesMeContract'
@@ -32,6 +34,9 @@ function sessionOrgClaim(): string {
  *    rule) is unavailable. The built-in UTC rule is never presented as the company zone.
  *
  * A failed read is repeated only when the page asks: its own refresh calls `retryIfUnavailable`.
+ *
+ * `displayTimezones`: the zones this organization chose to show besides the company zone, from the
+ * same rules/me body (no request of their own). Empty unless the company zone is `ready`.
  */
 export function useAttendanceCompanyTimezone(input: {
   send: CompanyZoneFetch
@@ -40,6 +45,7 @@ export function useAttendanceCompanyTimezone(input: {
   isCurrent?: () => boolean
 }) {
   const zone = ref<string | null>(null)
+  const displayTimezones = ref<string[]>([])
   const serverOrgId = ref<string | null>(null)
   const state = ref<AttendanceCompanyTimezoneState>('idle')
   let generation = 0
@@ -56,6 +62,7 @@ export function useAttendanceCompanyTimezone(input: {
 
   async function refresh(): Promise<void> {
     zone.value = null
+    displayTimezones.value = []
     serverOrgId.value = null
     state.value = input.enabled() ? 'loading' : 'idle'
     await read()
@@ -105,6 +112,7 @@ export function useAttendanceCompanyTimezone(input: {
       }
       serverOrgId.value = orgId
       zone.value = resolved
+      displayTimezones.value = resolved ? displayTimezonesFromRulesMe(data) : []
       state.value = resolved ? 'ready' : 'unavailable'
     } catch {
       if (current(seq)) state.value = 'unavailable'
@@ -116,5 +124,8 @@ export function useAttendanceCompanyTimezone(input: {
   const sources = input.expectedOrgId ? [input.enabled, input.expectedOrgId] : [input.enabled]
   watch(sources, () => { void refresh() }, { immediate: true })
   onScopeDispose(() => { generation++ })
-  return { zone: readonly(zone), serverOrgId: readonly(serverOrgId), state: readonly(state), refresh, retryIfUnavailable }
+  return {
+    zone: readonly(zone), displayTimezones: readonly(displayTimezones), serverOrgId: readonly(serverOrgId), state: readonly(state),
+    refresh, retryIfUnavailable,
+  }
 }

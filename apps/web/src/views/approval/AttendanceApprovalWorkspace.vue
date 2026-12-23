@@ -28,6 +28,7 @@
           <p data-attendance-request-time-hint>{{ requestTimeHint }}</p>
           <p data-attendance-request-time>{{ requestTimeLine }}</p>
           <p v-if="requestZoneLine" data-attendance-request-zone>{{ requestZoneLine }}</p>
+          <AttendanceOtherZonesLine :items="requestOtherZones" :is-zh="isZh" />
         </template>
         <AttendanceApprovalRequestDetails :request="item" :company-zone="companyZone" :company-zone-state="companyZoneState" @ready="detailsReady = $event" />
         <button v-if="confirmNextStep" type="button" @click="confirmNextStep = false">{{ tr('Review this step', '核对并办理当前步骤') }}</button>
@@ -80,10 +81,11 @@ import AttendanceCancelRoundApproverPanel from '../attendance/AttendanceCancelRo
 import AttendanceCancelRoundPanel from '../attendance/AttendanceCancelRoundPanel.vue'
 import { ATTENDANCE_TYPE_EN, ATTENDANCE_TYPE_ZH } from './approvalCenterLabels'
 import AttendanceApprovalRequestDetails from './AttendanceApprovalRequestDetails.vue'
+import AttendanceOtherZonesLine from '../attendance/AttendanceOtherZonesLine.vue'
 import { withdrawalResource, parseWithdrawalSnapshot, type RequestSnapshot } from './attendanceRequestWithdrawal'
 import {
   attendanceSnapshotInstantLabels, COMPANY_ZONE_LOADING_PLACEHOLDER, companyZoneDegradedHint, companyZonePageHint, companyZoneUnsetHint,
-  formatCompanyInstant, formatDeviceInstant, readDeviceTimezone, zoneSecondaryRangeLine,
+  formatCompanyInstant, formatDeviceInstant, otherZoneItems, readDeviceTimezone, zoneSecondaryRangeLine,
 } from '../attendance/attendanceCompanyZoneDisplay'
 import { normalizeAttendanceTimeZone } from '../attendance/attendanceDateTimePresentation'
 import { useAttendanceCompanyTimezone } from '../attendance/useAttendanceCompanyTimezone'
@@ -171,7 +173,7 @@ const detailsReady = ref(false)
 // company zone read for this session's organization (the guard's, else the token's: no check).
 const needsOrg = ref(false)
 const showApproverPanel = computed(() => activeTab.value === 'pending' && !needsOrg.value)
-const { zone: companyZone, state: companyZoneState, retryIfUnavailable: retryCompanyZone } = useAttendanceCompanyTimezone({
+const { zone: companyZone, displayTimezones, state: companyZoneState, retryIfUnavailable: retryCompanyZone } = useAttendanceCompanyTimezone({
   send,
   enabled: () => !!item.value || showApproverPanel.value,
   expectedOrgId: () => item.value ? (item.value.org_id ?? null) : (guard.orgId || undefined),
@@ -223,6 +225,10 @@ function formatCompanyStamp(value: string | null | undefined): string {
 }
 const requestZoneLine = computed(() => item.value && companyZone.value
   ? zoneSecondaryRangeLine(item.value.requested_in_at, item.value.requested_out_at, displayLocale.value, requestZone.value, companyZone.value, isZh.value)
+  : null)
+// The requested times in the zones this organization chose to show besides the company zone.
+const requestOtherZones = computed(() => item.value
+  ? otherZoneItems([item.value.requested_in_at, item.value.requested_out_at], displayTimezones.value, companyZone.value, isZh.value, 'request')
   : null)
 const confirmNextStep = ref(false)
 const busy = ref(false)
