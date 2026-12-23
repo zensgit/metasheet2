@@ -186,6 +186,10 @@ async function aSaveNeverUndoesAnother() {
   interleave(h, () => h.registry.upsertExternalSystem({ ...minimal, id, status: 'inactive' }))
   await assert.rejects(h.registry.upsertExternalSystem({ ...minimal, id, status: 'error' }), conflict('EXTERNAL_SYSTEM_CHANGED_MEANWHILE'))
   assert.equal(row.status, 'inactive', 'also when it is disabled while the save runs')
+  row.status = 'active'
+  interleave(h, () => h.registry.upsertExternalSystem({ ...minimal, id, status: 'inactive' }))
+  await h.registry.upsertExternalSystem({ ...minimal, id, status: 'error', expectedStatus: 'inactive' })
+  assert.equal(row.status, 'inactive', 'also when the caller expected it to be disabled')
   row.status = 'error'
   await assert.rejects(h.registry.upsertExternalSystem({ ...minimal, id, status: 'error', expectedStatus: 'active' }),
     conflict('EXTERNAL_SYSTEM_CHANGED_MEANWHILE'), 'the status a test started from is the one compared')
