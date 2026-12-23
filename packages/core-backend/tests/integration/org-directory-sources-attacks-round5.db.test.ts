@@ -4,7 +4,7 @@
  * 会让事务中止，后面的查询才能接着读）；以及在自己的临时库里跑（db:migrate 全量迁移）——
  * 用例要把整库切到 enforcing，FIX-A1A-1 还在提交的数据上切换，共用库里别的文件留下的冲突会让它们失真。
  * 复核 3d7f06146 时二阶探测又测出的 FIX-A1A-5a/5b（运行行的连接 id 可改）也原样收在这里。
- * 修复在 zzzz20261217100000_org_directory_sources_case_fold：认领编号前锁住同企业的其他认领、运行检查覆盖
+ * 修复在 zzzz20261223090000_org_directory_sources_case_fold：认领编号前锁住同企业的其他认领、运行检查覆盖
  * pending→running 与同步连接、空白键按任意空白判断、回退拒绝闩上与强制方式、运行行的连接 id 不可改。
  *
  *  1. FIX-A1A-1 (双会话竞态): 首认领未同步连接回收与第二组织并发认领同一企业，击穿 ods_claim_handover，
@@ -25,7 +25,7 @@ import path from 'node:path'
 import { Kysely, PostgresDialect } from 'kysely'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import * as caseFoldMigration from '../../src/db/migrations/zzzz20261217100000_org_directory_sources_case_fold'
+import * as caseFoldMigration from '../../src/db/migrations/zzzz20261223090000_org_directory_sources_case_fold'
 import { readDirectorySourcesReadiness } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 
@@ -88,6 +88,12 @@ suite('MO-A1a repair (#7296) cross-organization isolation attacks (reproducible 
       await c.query(`RELEASE SAVEPOINT ${sp}`)
       return { ok: false, error: errInfo(e) }
     }
+  }
+
+  /** MO-A2a holds a source row to the organization registry: register the organization before writing one directly. */
+  async function registered(c: Client, org: string): Promise<string> {
+    await c.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'backfill', 'atk') ON CONFLICT DO NOTHING`, [org])
+    return org
   }
 
   async function connection(
@@ -155,7 +161,8 @@ suite('MO-A1a repair (#7296) cross-organization isolation attacks (reproducible 
     await inRollbackTx(async c => {
       await connection(c, `oa-${uid()}`, `corp-${uid()}`)
       await c.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'atk' WHERE rule = 'directory_sources'`)
-      await c.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('multi_org_data', 'latched', 'atk')`)
+      await c.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('multi_org_data', 'latched', 'atk')
+        ON CONFLICT (rule) DO UPDATE SET mode = EXCLUDED.mode, changed_by = EXCLUDED.changed_by`)
 
       // Repository copy: a refused down aborts the transaction, so it runs under a savepoint (the attack ran it on a head
       // whose down went through).
@@ -296,7 +303,7 @@ suite('MO-A1a repair (#7296) cross-organization isolation attacks (reproducible 
       await c.query(
         `INSERT INTO org_directory_sources (org_id, provider, tenant_key, state, slot, created_by, updated_by)
          VALUES ($1, 'dingtalk', '\t', 'bound', 0, 'atk', 'atk')`,
-        [`oa-tab-${uid()}`],
+        [await registered(c, `oa-tab-${uid()}`)],
       )
       const readiness = await readDirectorySourcesReadiness((sql, params) => c.query(sql, params))
       shadowEmptyKeyCount = readiness.blockers.emptyEnterpriseKey
@@ -310,12 +317,13 @@ suite('MO-A1a repair (#7296) cross-organization isolation attacks (reproducible 
     let enforcingInsert: { ok: boolean; error: ReturnType<typeof errInfo> | null } = { ok: false, error: null }
     await inRollbackTx(async c => {
       await c.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'atk' WHERE rule = 'directory_sources'`)
+      const enforcingOrg = await registered(c, `oa-nl-enf-${uid()}`)
       enforcingInsert = await tryQuery(
         c,
         'sp_nl_ins',
         `INSERT INTO org_directory_sources (org_id, provider, tenant_key, state, slot, created_by, updated_by)
          VALUES ($1, 'dingtalk', '\n', 'bound', 0, 'atk', 'atk')`,
-        [`oa-nl-enf-${uid()}`],
+        [enforcingOrg],
       )
     })
 

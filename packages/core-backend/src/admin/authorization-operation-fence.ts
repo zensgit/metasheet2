@@ -200,7 +200,7 @@ function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
 // tables, so it never fires the triggers. As with the precedents above: the addition may be absent (an image that
 // runs before the migration), and when present it must match one of these digests in full, measured on PostgreSQL 14:
 // - MO-A1a as merged;
-// - after its case-fold repair (zzzz20261217100000_org_directory_sources_case_fold): two more generated columns on
+// - after its case-fold repair (zzzz20261223090000_org_directory_sources_case_fold): two more generated columns on
 //   directory_integrations (`source_provider`, `source_tenant_key`, the folded key the connection hangs under), the two
 //   connection foreign keys moved onto them, new bodies for public.mo_di_triple_change / public.mo_dsr_pin_source /
 //   public.mo_dsr_source_fixed, and the dsr_pin_source trigger firing on UPDATE OF status as well.

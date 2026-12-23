@@ -1,6 +1,6 @@
 /**
  * MO-A1a 回归基线用例（攻击测试第 4 轮 2026-12-16 交来，从前序会话 4f28d9f7 还原；主干 39a3417a6 上 8/8 全绿），原样收进仓库，
- * 随大小写折叠修复（zzzz20261217100000_org_directory_sources_case_fold）一起守住已修好的行为，包括 12-14 报的空企业号。
+ * 随大小写折叠修复（zzzz20261223090000_org_directory_sources_case_fold）一起守住已修好的行为，包括 12-14 报的空企业号。
  *
  * 覆盖：
  *  1. 影子方式下空企业键（'' 与 '   '）写入 ods_empty_key；
@@ -108,6 +108,8 @@ suite('MO-A1a recovered isolation regression (green baseline)', () => {
          VALUES ($1, 'dingtalk', $2, '', 'active', false)`,
         [org, `conn-${uid()}`],
       )
+      // MO-A2a holds a source row written directly to the organization registry.
+      await c.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'backfill', 'test')`, [`${org}-ws`])
       await c.query(
         `INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by)
          VALUES ($1, 'dingtalk', '   ', 0, 'test', 'test')`,

@@ -4,7 +4,7 @@
  *
  * Read-only and counts only: what turning `directory_sources` from `shadow` to `enforcing` would refuse today.
  * The four blockers are the same queries the switch guard runs (`mo.mo_oir_sources_guard`, B.2, as replaced by the
- * case-fold repair zzzz20261217100000), so a report with every blocker at zero is exactly a report the guard lets
+ * case-fold repair zzzz20261223090000), so a report with every blocker at zero is exactly a report the guard lets
  * through. An enterprise is its provider and key without regard to case (I-02): every comparison is case-folded. Nothing here names a person, an account or an
  * enterprise, an actor or a timestamp: the response type below is the whole allowed shape (the switch's mode, booleans
  * and counts), and the route tests assert its exact keys. Later slices add their own sections next to this one.

@@ -15,7 +15,7 @@
  * only its own switch row, registers an organization before writing a source row directly, and rolls MO-A2a back
  * first where it rolls MO-A1a back.
  *
- * Case-fold repair (zzzz20261217100000, attack round 4): one source per organization and case-folded enterprise, every
+ * Case-fold repair (zzzz20261223090000, attack round 4): one source per organization and case-folded enterprise, every
  * same-enterprise check case-folded, the claim handed over when its holder goes, and what MO-A1a left converged.
  */
 import { randomUUID } from 'node:crypto'
@@ -26,7 +26,7 @@ import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as migration from '../../src/db/migrations/zzzz20261211120100_org_directory_sources'
 import * as registry from '../../src/db/migrations/zzzz20261217100000_org_registry'
-import * as caseFold from '../../src/db/migrations/zzzz20261217100000_org_directory_sources_case_fold'
+import * as caseFold from '../../src/db/migrations/zzzz20261223090000_org_directory_sources_case_fold'
 import { listDirectorySources, listDirectorySourcesSnapshot, readDirectorySourcesReadinessSnapshot } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 
@@ -393,7 +393,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     it('refuses the switch on any claim but 0, also one whose holder is gone', async () => {
       await inTransaction(async c => {
         await c.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, tenant_claim, created_by, updated_by)
-          VALUES ($1, 'dingtalk', $2, 0, 2, 'test', 'test')`, [`o-${uid()}`, `corp-${uid()}`])
+          VALUES ($1, 'dingtalk', $2, 0, 2, 'test', 'test')`, [await registered(c, `o-${uid()}`), `corp-${uid()}`])
         const report = await readDirectorySourcesReadinessSnapshotOn(c)
         expect([report.ready, report.blockers.enterpriseInSeveralOrganizations]).toEqual([false, 1])
         await refused(enforce(c), 'oir_sources_tenant_conflict', '23514')
@@ -429,8 +429,9 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     const addAccount = (c: Client, integrationId: string, corp: string) => c.query(
       `INSERT INTO directory_accounts (integration_id, provider, corp_id, external_user_id, external_key, name)
        VALUES ($1, 'dingtalk', $2, $3, $3, 'synthetic')`, [integrationId, corp, `u-${uid()}`])
-    const directSource = (c: Client, org: string, key: string) => c.query(
-      `INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by) VALUES ($1, 'dingtalk', $2, 0, 'test', 'test')`, [org, key])
+    const directSource = async (c: Client, org: string, key: string) => c.query(
+      `INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by) VALUES ($1, 'dingtalk', $2, 0, 'test', 'test')`,
+      [await registered(c, org), key])
 
     it('treats a key of only tabs or newlines as empty: noted in shadow, counted, refused by the switch and in enforcing', async () => {
       await inTransaction(async c => {
@@ -647,7 +648,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       await inTransaction(async c => {
         const org = `o-${uid()}`
         await c.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by)
-          VALUES ($1, 'DingTalk', 'Corp-Direct', 0, 'test', 'test')`, [org])
+          VALUES ($1, 'DingTalk', 'Corp-Direct', 0, 'test', 'test')`, [await registered(c, org)])
         expect((await sourcesOn(c, org)).map(s => [s.provider, s.tenant_key])).toEqual([['dingtalk', 'corp-direct']])
         await refused(c.query(`UPDATE org_directory_sources SET tenant_key = 'CORP-DIRECT' WHERE org_id = $1`, [org]), 'ods_triple_immutable', '23514')
       })
@@ -863,7 +864,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     })
   })
 
-  // Case-fold repair (zzzz20261217100000): what MO-A1a left behind in a live database converges on up, and down goes back
+  // Case-fold repair (zzzz20261223090000): what MO-A1a left behind in a live database converges on up, and down goes back
   // to MO-A1a's exact keys only while every connection spells its enterprise in lower case.
   describe('converging what MO-A1a left (case-fold repair)', () => {
     it('merges the spellings of one organization (earliest history, claim 0), renumbers collided slots and orphaned claims, and folds run pins', async () => {
@@ -943,7 +944,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       })
       await inTransaction(async c => {
         await allowed(c)
-        await c.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('multi_org_data', 'latched', 'test')`)
+        await upsertRule(c, 'multi_org_data', 'latched')
         await expect(caseFold.down(kysely(c))).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/multi-organization data is latched/) })
       })
       await inTransaction(async c => {

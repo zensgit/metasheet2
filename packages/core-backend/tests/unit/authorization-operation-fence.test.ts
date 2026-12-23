@@ -403,7 +403,7 @@ describe.each(manifest.snapshots)('measured PostgreSQL $major authorization cata
 
 // MO-A1a (zzzz20261211120100_org_directory_sources): five columns, three foreign keys, seven triggers and seven
 // public trigger functions on the two fenced directory tables, measured with the production queries on PostgreSQL
-// 14.24 and 16.15 (identical rows; see the fixture README). Its case-fold repair (zzzz20261217100000) adds two
+// 14.24 and 16.15 (identical rows; see the fixture README). Its case-fold repair (zzzz20261223090000) adds two
 // generated columns, moves the two connection foreign keys onto them and replaces two function bodies (measured on
 // 14.24). Absent is accepted (an image that runs before the migration); present must match one of the two in full.
 const directorySourcesAdditions = [
@@ -509,7 +509,7 @@ describe('measured MO-A2a organization-registry addition', () => {
     // The partition picks exactly these rows out of a full catalog, nothing of MO-A1a or of the measured stack,
     // and MO-A1a's partition picks nothing of these.
     expect(authorizationOperationOrgRegistryAdditionRows(orgRegistry.rows)).toEqual(orgRegistry.rows)
-    expect(authorizationOperationOrgRegistryAdditionRows(directorySources.rows).flat()).toEqual([])
+    for (const sources of directorySourcesAdditions) expect(authorizationOperationOrgRegistryAdditionRows(sources.rows).flat(), sources.name).toEqual([])
     expect(authorizationOperationDirectorySourcesAdditionRows(orgRegistry.rows).flat()).toEqual([])
     expect(authorizationOperationOrgRegistryAdditionRows(stack.d21.rows).flat()).toEqual([])
     expect(authorizationOperationOrgRegistryAdditionRows(stack.yidaLayout.rows).flat()).toEqual([])
@@ -518,14 +518,19 @@ describe('measured MO-A2a organization-registry addition', () => {
 
 describe.each(manifest.snapshots)('MO-A2a organization-registry addition on the measured PostgreSQL $major catalog', ({ major }) => {
   const snapshot: CatalogSnapshot = JSON.parse(gunzipSync(readFileSync(new URL(`pg${major}.json.gz`, fixtureRoot))).toString('utf8'))
-  const full = (addition: CatalogRow[][] = orgRegistry.rows) => withOrgRegistry(withDirectorySources(withStack(snapshot.rows)), addition)
+  // The case-fold repair runs after MO-A2a, so a database holds either MO-A1a shape beside the registry.
+  const repaired = directorySourcesAdditions[1].rows
+  const full = (addition: CatalogRow[][] = orgRegistry.rows, sources: CatalogRow[][] = repaired) =>
+    withOrgRegistry(withDirectorySources(withStack(snapshot.rows), sources), addition)
 
   it(`accepts the measured addition with MO-A1a and keeps the original base profile (PG${major})`, async () => {
-    const result = await inspectCatalog(snapshot.database, full())
-    expect(result.baseDigest).toBe(snapshot.digests.base)
-    expect(isSupportedAuthorizationOperationSchema(result)).toBe(true)
-    // Absent stays accepted: the image ships before the migration runs (with or without MO-A1a).
-    expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(snapshot.database, withDirectorySources(withStack(snapshot.rows))))).toBe(true)
+    for (const sources of directorySourcesAdditions) {
+      const result = await inspectCatalog(snapshot.database, full(orgRegistry.rows, sources.rows))
+      expect(result.baseDigest, sources.name).toBe(snapshot.digests.base)
+      expect(isSupportedAuthorizationOperationSchema(result), sources.name).toBe(true)
+      // Absent stays accepted: the image ships before the migration runs (with or without MO-A1a).
+      expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(snapshot.database, withDirectorySources(withStack(snapshot.rows), sources.rows))), sources.name).toBe(true)
+    }
     expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(snapshot.database, withOrgRegistry(withStack(snapshot.rows))))).toBe(true)
   })
 

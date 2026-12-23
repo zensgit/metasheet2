@@ -71,7 +71,7 @@ must match its own digest.
 
 ## MO-A1a case-fold repair (`directory-sources-case-fold-addition.json`)
 
-Migration `zzzz20261217100000_org_directory_sources_case_fold` (attack round 4) keys a connection to its source by the
+Migration `zzzz20261223090000_org_directory_sources_case_fold` (attack round 4) keys a connection to its source by the
 case-folded enterprise: it adds two generated columns to `directory_integrations` (`source_provider` = lower(provider),
 `source_tenant_key` = lower(corp_id)), re-creates `di_source_fk` and `di_source_live_fk` on them, replaces the bodies
 of `public.mo_di_triple_change`, `public.mo_dsr_pin_source` and `public.mo_dsr_source_fixed` (a run's connection is
