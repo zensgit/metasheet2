@@ -186,6 +186,7 @@ export type AutomationLabelKey =
   | 'callConnection.readLabel'
   | 'callConnection.readPlaceholder'
   | 'callConnection.forbidden'
+  | 'callConnection.listEmpty'
   | 'callConnection.listError'
   | 'callConnection.retry'
   | 'callConnection.selectedKept'
@@ -768,6 +769,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.readLabel',
   'callConnection.readPlaceholder',
   'callConnection.forbidden',
+  'callConnection.listEmpty',
   'callConnection.listError',
   'callConnection.retry',
   'callConnection.selectedKept',
@@ -1365,6 +1367,10 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.readLabel': { en: 'Approved read', zh: '已批准的读取' },
   'callConnection.readPlaceholder': { en: 'Choose an approved read', zh: '请选择一个已批准的读取' },
   'callConnection.forbidden': { en: 'You cannot see read configurations. Ask an integration administrator.', zh: '你看不到读取配置，请联系集成管理员。' },
+  'callConnection.listEmpty': {
+    en: 'This workspace has no approved read of a database yet. Add one in the data workbench and approve it first.',
+    zh: '这个工作区还没有已批准的数据库读取。请先在数据工厂里新建并批准一个。',
+  },
   'callConnection.listError': { en: 'The list of reads did not load. Try again.', zh: '读取列表暂时没取到，可以再试一次。' },
   'callConnection.retry': { en: 'Try again', zh: '再试一次' },
   'callConnection.selectedKept': { en: 'The selected read', zh: '已选择的读取' },
