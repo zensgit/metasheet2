@@ -977,6 +977,7 @@ const {
   B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
   B2A_PURPOSE_STOCK_PREPARATION_MVP_PERSIST,
   B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN,
+  B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ,
   B2A_PURPOSE_PIPELINE_RUNNER_READ,
   B2A_PURPOSE_SEALED_SNAPSHOT_SQLSERVER,
   B2A_PURPOSE_STOCK_PREPARATION_LARGE_BOM,
@@ -2207,7 +2208,13 @@ function requestOfGovernedPrincipalContext(principalContext) {
 // iPaaS S1-a (ADR adr-ipaas-steps-s1-s4-20261116.md §3.1): the configured-read entry's two closed key sets.
 // The options set is S1-a's ONLY; every later member (S1-b's `readPurpose` / `rowCap`, the HTTP kind's
 // `transport`) is an explicit widening of this list with its own refusal test.
-const GOVERNED_CONFIGURED_READ_OPTION_KEYS = Object.freeze(['signal', 'checkpoint'])
+const {
+  CONFIGURED_READ_AUTOMATION_ROW_CAP,
+  admitConfiguredRead,
+  isAdmittedKind: isAutomationCallableKind,
+  isCallConnectionEnabled,
+} = require('./connection-call-admission.cjs')
+const GOVERNED_CONFIGURED_READ_OPTION_KEYS = Object.freeze(['signal', 'checkpoint', 'readPurpose', 'readRun', 'rowCap'])
 const GOVERNED_CONFIGURED_READ_REQUEST_KEYS = Object.freeze(['configId', 'workspaceId', 'inputs', 'rowSource'])
 
 /**
@@ -2226,10 +2233,36 @@ function normalizeGovernedConfiguredReadOptions(options) {
       throw new TypeError('governed entry options must be a plain object')
     }
     if (!Reflect.ownKeys(options).every((key) => GOVERNED_CONFIGURED_READ_OPTION_KEYS.includes(key))) {
-      throw new TypeError('configured read options accept only signal and checkpoint')
+      throw new TypeError('configured read options carry an unknown key')
     }
   }
   return normalizeGovernedEntryOptions(options)
+}
+
+/**
+ * iPaaS S1-b: what an automation caller adds to the configured read. `null` = none of it, today's behaviour.
+ * `readPurpose` (one constant) fences the read, `readRun` names the single run that fence authorizes and whether
+ * a person is waiting for it, and `rowCap` accepts one value only. The first two come together or not at all.
+ */
+function normalizeAutomationReadOptions(options) {
+  const { readPurpose, readRun, rowCap } = options || {}
+  if (rowCap !== undefined && rowCap !== CONFIGURED_READ_AUTOMATION_ROW_CAP) {
+    throw new TypeError('configured read rowCap accepts only the automation row cap')
+  }
+  if (readPurpose === undefined && readRun === undefined) {
+    return rowCap === undefined ? null : Object.freeze({ rowCap })
+  }
+  if (readPurpose !== B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ) {
+    throw new TypeError('configured read readPurpose is not an automation read purpose')
+  }
+  if (
+    !readRun || typeof readRun !== 'object'
+    || typeof readRun.runId !== 'string' || !readRun.runId || typeof readRun.attended !== 'boolean'
+    || Object.keys(readRun).length !== 2
+  ) {
+    throw new TypeError('configured read readRun is invalid')
+  }
+  return Object.freeze({ rowCap, readRun })
 }
 
 const MAX_LIST_LIMIT = 500
@@ -4638,6 +4671,8 @@ function describeAdapterKind(kind, adapterMetadata) {
     roles: Array.isArray(metadata.roles) ? [...metadata.roles] : [...DEFAULT_ADAPTER_ROLES],
     supports: Array.isArray(metadata.supports) ? [...metadata.supports] : [...DEFAULT_ADAPTER_SUPPORTS],
     advanced: metadata.advanced === true,
+    // True only where a rule can really use this kind today: the action's switch is on and the kind is admitted.
+    automationCallable: isCallConnectionEnabled() && isAutomationCallableKind(kind),
     ...(metadata.guardrails ? { guardrails: cloneJson(metadata.guardrails) } : {}),
   }
 }
@@ -9268,6 +9303,7 @@ function requireStockPreparationAudit() {
    */
   async function runGovernedConfiguredRead(principalContext, request, options) {
     const governedEntry = normalizeGovernedConfiguredReadOptions(options)
+    const automation = normalizeAutomationReadOptions(options)
     const req = principalContext
     requireAccess(req, 'read')
     // The closed request shape: the route's own body gate, with the route's code and reasons.
@@ -9309,39 +9345,145 @@ function requireStockPreparationAudit() {
       // Coarse, values-free reason only (never the stored config, key, or values).
       throw new HttpRouteError(400, 'READ_SOURCE_READ_CONTRACT_INVALID', 'configured read request is invalid', { reason: error && typeof error.reason === 'string' ? error.reason : 'invalid' })
     }
-    if (governedEntry) await passGovernedCheckpoint(governedEntry, 'load')
-    // Backend credential context via the stored systemId reference — resolution stays dynamic (lock 5).
-    const loadSystem = externalSystems.getExternalSystemForAdapter.bind(externalSystems)
-    const system = await loadSystem(scopedAdapterInput(req, { id: row.systemId, ...workspaceHint }))
-    if (!system || system.kind !== prepared.plan.requiredKind) {
-      throw new HttpRouteError(409, 'READ_SOURCE_READ_KIND_MISMATCH', 'external system kind does not match the approved config')
+    if (automation && automation.readRun) {
+      return await withConfiguredReadSlot(scopedInput(req).tenantId, row.systemId, (track) => executeRow(track))
     }
-    assertReadSourceSystemEnabled(system)
-    if (governedEntry) await passGovernedCheckpoint(governedEntry, 'read')
-    try {
-      return await executeConfiguredRead(
-        prepared,
-        {
-          system,
-          createAdapter: (adapterSystem) => adapterRegistry.createAdapter(adapterSystem, { principal: requestPrincipal(req) }),
-        },
-        rowSource === undefined ? undefined : { rowSource },
-      )
-    } catch (error) {
-      // Defense-in-depth only: the entry pre-checks kind above, so the executor's own kind re-check
-      // (same guard, second layer) is unreachable here unless the runtime module changes.
-      if (error instanceof ReadSourceProbeRuntimeError) {
+    return await executeRow(null)
+
+    async function executeRow(trackAdapter) {
+      if (governedEntry) await passGovernedCheckpoint(governedEntry, 'load')
+      const b2aAuthorization = trackAdapter
+        ? await assertB2aAutomationReadAuthorized(req, row, workspaceHint, automation.readRun)
+        : null
+      // Backend credential context via the stored systemId reference — resolution stays dynamic (lock 5).
+      const loadSystem = externalSystems.getExternalSystemForAdapter.bind(externalSystems)
+      const system = await loadSystem(scopedAdapterInput(req, { id: row.systemId, ...workspaceHint }))
+      if (!system || system.kind !== prepared.plan.requiredKind) {
         throw new HttpRouteError(409, 'READ_SOURCE_READ_KIND_MISMATCH', 'external system kind does not match the approved config')
       }
-      // The record plane is one flat page of rows: it cannot express the header/lines split of
-      // detail_with_lines, and resolver_lookup owns its own evaluator.
-      if (error instanceof ReadSourceProbeContractError) {
-        throw new HttpRouteError(400, 'READ_SOURCE_READ_CONTRACT_INVALID', 'configured read request is invalid', {
-          reason: typeof error.reason === 'string' ? error.reason : 'invalid',
-        })
+      assertReadSourceSystemEnabled(system)
+      if (governedEntry) await passGovernedCheckpoint(governedEntry, 'read')
+      try {
+        return await executeConfiguredRead(
+          prepared,
+          {
+            system,
+            createAdapter: (adapterSystem) => {
+              if (!trackAdapter) return adapterRegistry.createAdapter(adapterSystem, { principal: requestPrincipal(req) })
+              let adapter
+              try {
+                adapter = adapterRegistry.createAdapter(adapterSystem, {
+                  principal: requestPrincipal(req),
+                  ...(b2aAuthorization ? { b2aAuthorization } : {}),
+                })
+              } catch {
+                throw new HttpRouteError(409, 'CONFIGURED_READ_ADAPTER_REFUSED', 'the adapter refused this configuration')
+              }
+              return trackAdapter(adapter)
+            },
+          },
+          rowSource === undefined && !(automation && automation.rowCap) ? undefined : {
+            ...(rowSource === undefined ? {} : { rowSource }),
+            ...(automation && automation.rowCap ? { rowCap: automation.rowCap } : {}),
+          },
+        )
+      } catch (error) {
+        // Defense-in-depth only: the entry pre-checks kind above, so the executor's own kind re-check
+        // (same guard, second layer) is unreachable here unless the runtime module changes.
+        if (error instanceof ReadSourceProbeRuntimeError) {
+          throw new HttpRouteError(409, 'READ_SOURCE_READ_KIND_MISMATCH', 'external system kind does not match the approved config')
+        }
+        // The record plane is one flat page of rows: it cannot express the header/lines split of
+        // detail_with_lines, and resolver_lookup owns its own evaluator.
+        if (error instanceof ReadSourceProbeContractError) {
+          throw new HttpRouteError(400, 'READ_SOURCE_READ_CONTRACT_INVALID', 'configured read request is invalid', {
+            reason: typeof error.reason === 'string' ? error.reason : 'invalid',
+          })
+        }
+        throw error
       }
-      throw error
     }
+  }
+
+  // ONE automation read per (tenant, system) at a time. The slot is released when the source call SETTLES, not
+  // when the read's own timeout answers: the timeout does not stop the underlying request. In-process only —
+  // the deployment is a single fork.
+  const configuredReadSlots = new Set()
+  async function withConfiguredReadSlot(tenantId, systemId, run) {
+    const slot = JSON.stringify([tenantId, systemId])
+    if (configuredReadSlots.has(slot)) {
+      throw new HttpRouteError(409, 'CONFIGURED_READ_BUSY', 'a read of this system is already in progress')
+    }
+    configuredReadSlots.add(slot)
+    const release = () => { configuredReadSlots.delete(slot) }
+    let sourceCall = null
+    // The executor's whole use of an adapter is `read`.
+    const track = (adapter) => ({
+      read(request) {
+        sourceCall = Promise.resolve().then(() => adapter.read(request))
+        return sourceCall
+      },
+    })
+    try {
+      return await run(track)
+    } finally {
+      if (sourceCall) sourceCall.then(release, release)
+      else release()
+    }
+  }
+
+  // The B2a fence for an automation read, ahead of the credential load. Dormant deployment: null, no extra read.
+  // Armed: one registration authorizes one read, so an unattended (scheduled) read is refused without spending
+  // one until the owner rules otherwise (ADR §12 OQ8). The data scope is the approved config itself.
+  async function assertB2aAutomationReadAuthorized(req, row, workspaceHint, readRun) {
+    if (!b2aTrialRegistry) return null
+    if (!readRun.attended) {
+      throw new B2aReadAuthorizationError(403, 'B2A_REGISTRATION_REQUIRED', 'scheduled reads are not admitted on this deployment')
+    }
+    const scope = scopedInput(req, { id: row.systemId, ...workspaceHint })
+    const publicSystem = await externalSystems.getExternalSystem(scope)
+    return assertB2aReadAuthorization({
+      registry: b2aTrialRegistry,
+      store: context.storage,
+      operationClaim: b2aOperationClaim,
+      tenantScope: scope.tenantId,
+      sourceSystemType: publicSystem && publicSystem.kind,
+      sourceBindingRef: row.systemId,
+      dataScopeRef: row.id,
+      sourceObjects: await resolveB2aSourceObjects({
+        sourceObjects: [row.object],
+        sourceSystemType: publicSystem && publicSystem.kind,
+        loadSourceSystemConfig: b2aSourceSystemConfigLoader(req, row.systemId, workspaceHint),
+      }),
+      purpose: B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ,
+      runId: readRun.runId,
+      now: Date.now(),
+    })
+  }
+
+  /**
+   * iPaaS S1-b: the first half of the configured read plus the automation-only admission, with no outbound call
+   * and no credential load. Save, enable, retry and every trigger run it. Store refusals throw as they do above.
+   */
+  async function describeGovernedConfiguredRead(principalContext, { configId, workspaceId, pageIndex }) {
+    const req = principalContext
+    requireAccess(req, 'read')
+    let row
+    try {
+      row = await readSourceConfigs.getForRuntime(scopedInput(req, { id: configId, workspaceId }))
+    } catch (error) {
+      throw mapReadSourceConfigError(error)
+    }
+    const scope = scopedInput(req, { id: row.systemId, workspaceId })
+    const publicSystem = await externalSystems.getExternalSystem(scope)
+    const stored = await externalSystems.getExternalSystemAdapterConfig(scope)
+    return admitConfiguredRead({
+      row,
+      system: publicSystem,
+      ownerId: stored && stored.config ? stored.config.dataSourceOwnerId : null,
+      principalId: requestPrincipal(req),
+      pageIndex,
+    })
   }
 
   const VALID_TABLE_ACTION_DRY_RUN_JOB_QUERY_KEYS = new Set(['tenantId', 'workspaceId', 'projectNo', 'includeMissingComponents'])
@@ -17649,7 +17791,7 @@ function requireStockPreparationAudit() {
   // R-69 1b-i: the request-free governed entries, for an in-process caller (1b-ii's port). Non-enumerable,
   // so nothing that walks the handler map (route registration, guards) sees an extra entry.
   Object.defineProperty(handlers, 'governedEntries', {
-    value: Object.freeze({ runGovernedStockPrepPull, runGovernedPipeline, runGovernedConfiguredRead }),
+    value: Object.freeze({ runGovernedStockPrepPull, runGovernedPipeline, runGovernedConfiguredRead, describeGovernedConfiguredRead }),
     enumerable: false,
   })
   return handlers

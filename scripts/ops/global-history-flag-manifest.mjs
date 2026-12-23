@@ -1385,6 +1385,18 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
       "R-69 unattended NON-DRY pipeline runs (ADR Q12b; owner layer O ②/③). REGISTERED, NOT READ in 1b-ii: the pipeline job kind is refused at save in this slice and the port only ever calls the dry-run path (dryRun: true, no C6 write-lifecycle marker), so no code consults this switch (automation-run-integration-job.ts). Default OFF; exact literal 'true' only. A later, owner-approved slice adds the read points (save validation of dryRun:false and the trigger-time check). danger=high: once read, ON lets an automation rule run a pipeline that writes its target (multitable rows, or an allow-listed HTTP target) unattended.",
     source: 'packages/core-backend/src/multitable/automation-run-integration-job.ts#INTEGRATION_AUTOMATION_RUN_FLAGS_NOT_READ_IN_1B_II',
   },
+  // iPaaS S1-b (ADR adr-ipaas-steps-s1-s4-20261116 §7.8): switch 1 of the connection-call line.
+  {
+    key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS S1-b — an automation step may read an external system through an APPROVED configured read. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ by plugin-integration-core before every outbound call of the ConnectionCallPort (lib/connection-call-service.cjs) and by the adapter listing, which reports automationCallable=false while it is OFF. Off: callRead answers action_disabled before any lookup. On: reads only (kind data-source:sql-readonly, modes single_record and list_page, at most 99 rows per call), never a write. DORMANT in S1-b: no rule action calls the port yet; the core save and trigger read points arrive with S3. It implies no other switch. danger=high: ON lets a saved rule read a bound external system.",
+    source: 'plugins/plugin-integration-core/lib/connection-call-admission.cjs#isCallConnectionEnabled',
+  },
   {
     key: 'ENABLE_SCHEDULER_LEADER_LOCK',
     type: 'boolean',
