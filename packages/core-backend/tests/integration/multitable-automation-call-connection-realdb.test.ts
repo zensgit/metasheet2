@@ -5,12 +5,18 @@
  * Two-point wired (plugin-tests.yml multitable real-DB step + vitest.config.ts exclude); EXPECT_DB sentinel.
  */
 import { randomUUID } from 'node:crypto'
+import type { Request } from 'express'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearConnectionCallPortForTest, registerConnectionCallPort } from '../../src/core/connection-call-port'
 import { db } from '../../src/db/db'
+import { registry } from '../../src/metrics/metrics'
+import { CALL_CONNECTION_STEP_TIMEOUT_MS } from '../../src/multitable/automation-call-connection-run'
 import { down, up } from '../../src/db/migrations/zzzz20261223120000_add_call_connection_automation_action'
+import { down as transformDown, up as transformUp } from '../../src/db/migrations/zzzz20261223130000_add_transform_records_automation_action'
+import { readPickedRow } from '../../src/integration/automation-picked-row'
+import { createYidaSheetSourceHostDependencies } from '../../src/integration/yida-sheet-source-host'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { EventBus } from '../../src/integration/events/event-bus'
 import { AutomationService, parseCreateRuleInput, parseUpdateRuleInput, toExecutorRule } from '../../src/multitable/automation-service'
@@ -25,6 +31,7 @@ itIfExpectDb('sentinel: EXPECT_DB lane must have DATABASE_URL (a DB-expected run
 const RUN = randomUUID().slice(0, 8)
 const TENANT = `tenant_cc_${RUN}`
 const SHEET = `sheet_cc_${RUN}`
+const OTHER_SHEET = `sheet_cc_other_${RUN}`
 const CREATOR = `u_cc_creator_${RUN}`
 const ADMIN_ELSEWHERE = `u_cc_admin_${RUN}`
 const ROLE = `role_cc_${RUN}`
@@ -97,6 +104,9 @@ describeIfDatabase('call_connection rules on real tables', () => {
     }
     await q(`DELETE FROM multitable_automation_executions WHERE sheet_id = $1`, [SHEET])
     await q(`DELETE FROM automation_rules WHERE sheet_id = $1`, [SHEET])
+    await q(`DELETE FROM meta_records WHERE sheet_id = ANY($1)`, [[SHEET, OTHER_SHEET]])
+    await q(`DELETE FROM meta_fields WHERE sheet_id = ANY($1)`, [[SHEET, OTHER_SHEET]])
+    await q(`DELETE FROM meta_sheets WHERE id = ANY($1)`, [[SHEET, OTHER_SHEET]])
     await q(`DELETE FROM integration_stock_prep_project_target WHERE sheet_id = $1`, [SHEET])
     await q(`DELETE FROM user_roles WHERE role_id = $1`, [ROLE])
     await q(`DELETE FROM role_permissions WHERE role_id = $1`, [ROLE])
@@ -105,8 +115,8 @@ describeIfDatabase('call_connection rules on real tables', () => {
     await q(`DELETE FROM users WHERE id = ANY($1)`, [[CREATOR, ADMIN_ELSEWHERE]])
   })
 
-  const create = (actions: Array<{ type: string; config: unknown }>) => service.createRule(SHEET, parseCreateRuleInput({
-    name: 'x', ...trigger, actions, actionType: actions[0].type, actionConfig: actions[0].config,
+  const create = (actions: Array<{ type: string; config: unknown }>, extra: Record<string, unknown> = {}) => service.createRule(SHEET, parseCreateRuleInput({
+    name: 'x', ...trigger, ...extra, actions, actionType: actions[0].type, actionConfig: actions[0].config,
   }, CREATOR))
   const patch = (id: string, body: Record<string, unknown>) => service.updateRule(id, SHEET, parseUpdateRuleInput(body)!, CREATOR)
   const stored = async (id: string) => (await q(`SELECT * FROM automation_rules WHERE id = $1`, [id])).rows[0] as Record<string, unknown>
@@ -209,13 +219,18 @@ describeIfDatabase('call_connection rules on real tables', () => {
       const lookup = call('keyed_1')
       const rule = await create([
         { ...list, config: { ...list.config, stepKey: 'list' } },
-        { ...lookup, config: { ...lookup.config, inputs: { key: '{{steps.list.output.first.code}}' } } },
-      ])
+        { type: 'transform_records', config: { stepKey: 'shaped', source: { fromStep: 'list' }, mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'code', targetField: 'item', transform: [{ fn: 'trim' }] }] } } },
+        { ...lookup, config: { ...lookup.config, inputs: { key: '{{steps.shaped.output.first.item}}' } } },
+      ], { executionMode: 'workflow_job_v1' })
+      const setTimer = globalThis.setTimeout
+      spies.push(vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => setTimer(run, ms === CALL_CONNECTION_STEP_TIMEOUT_MS ? 150 : ms, ...args)) as never) as never)
+      let answerLate = () => {}
       const outcomes: Array<[() => Promise<unknown>, string]> = [
         [async () => answer(`${SENTINEL}-second`), 'success'],
         [async () => { throw Object.assign(new Error(`${SENTINEL}-message`), { cause: `${SENTINEL}-cause` }) }, 'failed(source_error)'],
         [async () => ({ reason: 'source_error', errorClass: `${SENTINEL}-class`, detail: `${SENTINEL}-detail` }), 'failed(source_error)'],
-        [async () => ({ reason: 'timeout', data: { columns: ['code'], rows: [{ code: `${SENTINEL}-late` }] } }), 'failed(timeout)'],
+        // Really runs out of time; its answer comes after the step has ended.
+        [() => new Promise((resolve) => { answerLate = () => resolve(answer(`${SENTINEL}-late`)) }), 'failed(timeout)'],
       ]
       for (const [second, verdict] of outcomes) {
         read = async ({ inputs }) => {
@@ -225,14 +240,19 @@ describeIfDatabase('call_connection rules on real tables', () => {
         }
         const execution = await fire(rule.id)
         executions.push(execution.id)
-        expect(verdicts(execution)).toEqual(['success', verdict])
+        expect(verdicts(execution)).toEqual(['success', 'success', verdict])
       }
+      answerLate()
+      await new Promise((resolve) => setTimer(resolve, 20))
     } finally {
       for (const spy of spies) spy.mockRestore()
     }
     // The value did flow from one step to the next, so the searches below have something to miss.
     expect(keysAsked).toEqual([SENTINEL, SENTINEL, SENTINEL, SENTINEL])
     expect(logged.join('\n')).not.toContain(SENTINEL)
+    expect(await registry.metrics()).not.toContain(SENTINEL)
+    const { rows: jobs } = await q(`SELECT result FROM multitable_automation_jobs WHERE execution_id = ANY($1)`, [executions])
+    expect(jobs, 'one job row per step').toHaveLength(12)
 
     const { rows: stepRows } = await q(`SELECT steps FROM multitable_automation_executions WHERE id = ANY($1)`, [executions])
     expect(stepRows).toHaveLength(4)
@@ -242,10 +262,116 @@ describeIfDatabase('call_connection rules on real tables', () => {
     expect(await holding(executions[0]), 'the search finds what is there').toContainEqual({ name: 'public.multitable_automation_executions' })
   })
 
+  describe('the manual preview', () => {
+    const FIELD = `fld_cc_${RUN}`
+    const ITEM = `item${RUN}`
+    const FOUND = `found${RUN}`
+    const recordOf = (sheet: string) => `rec_${sheet}`
+    const request = { user: { id: CREATOR }, authenticatedTenantId: TENANT } as unknown as Request
+    const preview = (ruleId: string, recordId?: string, actorId = CREATOR) => service.previewSteps(
+      { actorId, tenantId: TENANT, sheetId: SHEET, ruleId }, recordId === undefined ? {} : { recordId },
+      { readRow: (id, wanted) => readPickedRow(request, { sheetId: SHEET, recordId: id, columns: wanted }, createYidaSheetSourceHostDependencies()) },
+    )
+    const refusalOf = (work: Promise<unknown>) => work.then(() => 'answered', (error: Error) => error.message)
+    let ruleId = ''
+    let calls: unknown[] = []
+
+    beforeAll(async () => {
+      await q(`INSERT INTO permissions (code, name) SELECT c, c FROM unnest($1::varchar[]) c WHERE NOT EXISTS (SELECT 1 FROM permissions p WHERE p.code = c)`, [['multitable:read', 'multitable:write']])
+      await q(`INSERT INTO role_permissions (role_id, permission_code) SELECT $1, c FROM unnest($2::varchar[]) c`, [ROLE, ['multitable:read', 'multitable:write']])
+      for (const sheet of [SHEET, OTHER_SHEET]) {
+        await q(`INSERT INTO meta_sheets (id, name) VALUES ($1, $1)`, [sheet])
+        await q(`INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, $3::jsonb)`, [recordOf(sheet), sheet, JSON.stringify({ [FIELD]: ITEM })])
+      }
+      await q(`INSERT INTO meta_fields (id, sheet_id, name, type, "order") VALUES ($1, $2, 'Item', 'string', 1)`, [FIELD, SHEET])
+      const keyed = call('keyed_p')
+      ruleId = (await create([
+        { ...keyed, config: { ...keyed.config, stepKey: 'found', rowInput: { columns: { item: FIELD } }, inputs: { key: '{{row.item}}' } } },
+        { type: 'transform_records', config: { stepKey: 'shaped', source: { fromStep: 'found', withRow: true }, mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'item', targetField: 'asked' }, { sourceField: 'code', targetField: 'answer' }] } } },
+      ], { enabled: false })).id
+    })
+    beforeEach(() => {
+      calls = []
+      read = async ({ inputs }) => { calls.push(inputs.key); return answer(FOUND) }
+    })
+
+    it('reads by the picked row, returns the rows, and leaves one summary without a value anywhere', async () => {
+      const result = await preview(ruleId, recordOf(SHEET))
+      expect(result).toMatchObject({ reason: 'ok', columns: ['asked', 'answer'], rows: [{ asked: ITEM, answer: FOUND }] })
+      expect(calls).toEqual([ITEM])
+      const { rows } = await q(`SELECT id, status, error, trigger_event, rule_snapshot, initiated_by, steps FROM multitable_automation_executions WHERE rule_id = $1 AND triggered_by = 'steps_preview'`, [ruleId])
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ status: 'success', error: null, trigger_event: null, rule_snapshot: null, initiated_by: CREATOR })
+      expect((rows[0] as { steps: Array<{ actionType: string }> }).steps.map(({ actionType }) => actionType)).toEqual(['call_connection', 'transform_records'])
+      const tables = (await q(`SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')`)).rows as Array<{ name: string }>
+      const holding = async (text: string) => (await q(tables.map(({ name }) => `SELECT '${name}' AS name WHERE EXISTS (SELECT 1 FROM ${name} t WHERE t::text LIKE '%' || $1 || '%')`).join(' UNION ALL '), [text])).rows
+      expect(await holding(FOUND)).toEqual([])
+      expect(await holding(ITEM), 'only the record it was picked from').toEqual([{ name: 'public.meta_records' }])
+      // Not a run of the rule: not counted, not listed, not retryable.
+      expect((await service.logs.getStats(ruleId)).total).toBe(0)
+      expect((await service.logs.getRecent(200)).some(({ ruleId: id }) => id === ruleId)).toBe(false)
+      expect(await service.retryExecution((rows[0] as { id: string }).id, CREATOR)).not.toMatchObject({ ok: true })
+      expect(calls).toHaveLength(1)
+    })
+
+    it('a record of another sheet, one that is gone, or one this person may not read sends nothing', async () => {
+      for (const recordId of [recordOf(OTHER_SHEET), 'rec_gone']) expect(await preview(ruleId, recordId)).toMatchObject({ reason: 'row_unavailable' })
+      await q(`DELETE FROM role_permissions WHERE role_id = $1 AND permission_code LIKE 'multitable:%'`, [ROLE])
+      try {
+        expect(await preview(ruleId, recordOf(SHEET))).toMatchObject({ reason: 'row_unavailable' })
+      } finally {
+        await q(`INSERT INTO role_permissions (role_id, permission_code) SELECT $1, c FROM unnest($2::varchar[]) c`, [ROLE, ['multitable:read', 'multitable:write']])
+      }
+      expect(calls).toEqual([])
+    })
+
+    it('only the owner may ask, and only on the rule\'s own live sheet', async () => {
+      expect(await refusalOf(preview(ruleId, recordOf(SHEET), ADMIN_ELSEWHERE))).toBe('STEPS_PREVIEW_DENIED')
+      await q(`UPDATE meta_sheets SET deleted_at = now() WHERE id = $1`, [SHEET])
+      try {
+        expect(await refusalOf(preview(ruleId, recordOf(SHEET)))).toBe('STEPS_PREVIEW_NOT_FOUND')
+      } finally {
+        await q(`UPDATE meta_sheets SET deleted_at = NULL WHERE id = $1`, [SHEET])
+      }
+      expect(calls).toEqual([])
+    })
+
+    it.each([
+      ['membership', `UPDATE user_orgs SET is_active = false WHERE user_id = $1`, `UPDATE user_orgs SET is_active = true WHERE user_id = $1`],
+      ['role', `DELETE FROM user_roles WHERE user_id = $1`, `INSERT INTO user_roles (user_id, role_id) VALUES ($1, '${ROLE}')`],
+      ['ownership', `UPDATE automation_rules SET created_by = 'someone' WHERE created_by = $1 AND enabled = false`, `UPDATE automation_rules SET created_by = $1 WHERE created_by = 'someone'`],
+    ])('%s taken away while the read is out: the rows are withheld', async (_name, revoke, restore) => {
+      read = async () => { calls.push('sent'); await q(revoke, [CREATOR]); return answer(FOUND) }
+      try {
+        expect(await refusalOf(preview(ruleId, recordOf(SHEET)))).toBe('STEPS_PREVIEW_DENIED')
+      } finally {
+        await q(restore, [CREATOR])
+      }
+      expect(calls).toEqual(['sent'])
+    })
+  })
+
+  const constraintDef = async () => String(((await q(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'chk_automation_action_type'`)).rows[0] as { def: string }).def)
+
+  it('the transform migration refuses to be undone while a rule uses it', async () => {
+    const list = call('cfg_list')
+    const rule = await create([
+      { ...list, config: { ...list.config, stepKey: 'list' } },
+      { type: 'transform_records', config: { stepKey: 'shaped', source: { fromStep: 'list' }, mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'code', targetField: 'item' }] } } },
+    ])
+    await expect(db.transaction().execute((trx) => transformDown(trx as never))).rejects.toThrow('transform_records rules still exist')
+    expect(await constraintDef()).toContain('transform_records')
+    await q(`DELETE FROM automation_rules WHERE id = $1`, [rule.id])
+  })
+
   it('the migration admits the type, refuses to be undone while a rule uses it, and round-trips', async () => {
+    // The later migration of the same CHECK is undone first and redone last, as the migrator would.
+    await q(`DELETE FROM automation_rules WHERE sheet_id = $1`, [SHEET])
+    await db.transaction().execute((trx) => transformDown(trx as never))
+    expect(await constraintDef()).not.toContain('transform_records')
     const rule = await create([{ type: 'record_click', config: {} }, call('cfg_e')])
     await q(`DELETE FROM automation_rules WHERE sheet_id = $1 AND id <> $2`, [SHEET, rule.id])
-    const constraint = async () => String(((await q(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'chk_automation_action_type'`)).rows[0] as { def: string }).def)
+    const constraint = constraintDef
     await expect(db.transaction().execute((trx) => down(trx as never))).rejects.toThrow('call_connection rules still exist')
     expect(await constraint(), 'the refused down changed nothing').toContain('call_connection')
     await q(`DELETE FROM automation_rules WHERE id = $1 OR (sheet_id = $2 AND action_type = 'call_connection')`, [rule.id, SHEET])
@@ -256,7 +382,9 @@ describeIfDatabase('call_connection rules on real tables', () => {
       expect(def).toContain('run_integration_job')
     } finally {
       await up(db as never)
+      await transformUp(db as never)
     }
     expect(await constraint()).toContain('call_connection')
+    expect(await constraint()).toContain('transform_records')
   })
 })

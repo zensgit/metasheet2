@@ -10,6 +10,7 @@
 import { buildIntegrationRunPrincipalContext, type IntegrationRunPrincipalResolution } from '../integration/automation-run-authority'
 import { sanitizeConnectionCallDescription, type ConnectionCallDescription, type ConnectionCallPort } from '../core/connection-call-port'
 import type { AutomationAction } from './automation-actions'
+import { parseTransformRecordsConfig, TRANSFORM_RECORDS_ACTION_TYPE, transformSourceColumns, type TransformRecordsConfig } from './automation-transform-records'
 import {
   CALL_CONNECTION_ACTION_TYPE,
   deriveCallConnectionPlan,
@@ -17,7 +18,9 @@ import {
   isCallConnectionActionEnabled,
   parseCallConnectionRequest,
   parsePersistedCallConnectionConfig,
+  rowReferenceColumn,
   ruleCarriesCallConnection,
+  ruleCarriesTransformRecords,
   stampCallConnectionConfig,
   topLevelSteps,
   usesStepOutput,
@@ -28,6 +31,7 @@ import {
   type CallConnectionRuleShape,
 } from './automation-call-connection'
 import { checkRunIntegrationJobRuleSheet, type RunIntegrationJobRuleSheetVerdict } from './automation-run-integration-job-rule-sheet'
+import { YIDA_SHEET_SOURCE_FIELD_TYPES as PICKED_ROW_FIELD_TYPES } from '../integration/yida-sheet-source'
 import type { ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
 import { isRunValueStoreError, type RunValueStoreErrorCode } from './automation-run-values'
 
@@ -37,6 +41,7 @@ export type CallConnectionRefusalCode =
   | 'STEP_OUTPUTS_DISABLED'
   | 'CALL_CONNECTION_OPERATION_UNAVAILABLE'
   | 'CALL_CONNECTION_USER_UNAUTHORIZED'
+  | 'ROW_INPUT_PREVIEW_ONLY'
 
 export type CallConnectionRefusal = Readonly<{ code: CallConnectionRefusalCode; message: string }>
 
@@ -67,6 +72,12 @@ const USER_UNAUTHORIZED: CallConnectionRefusal = Object.freeze({
   message: "you cannot use one of this rule's connection operations yourself, or that could not be checked; nothing was saved or run",
 })
 
+/** A rule that waits for a picked row has nothing to wait for on a schedule (ADR §6.4). */
+export const ROW_INPUT_PREVIEW_ONLY: CallConnectionRefusal = Object.freeze({
+  code: 'ROW_INPUT_PREVIEW_ONLY',
+  message: 'a rule that reads from a picked row can only be previewed; save it switched off',
+})
+
 const RULE_SHEET_MESSAGES: Readonly<Record<Exclude<RunIntegrationJobRuleSheetVerdict, { ok: true }>['refusal'], string>> = Object.freeze({
   switch_off: "call_connection rules need the project-sheet registry (MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED is not 'true'); the rule was not saved",
   unregistered: 'call_connection rules must live on an active registered project sheet; this sheet is not one; the rule was not saved',
@@ -76,11 +87,12 @@ const RULE_SHEET_MESSAGES: Readonly<Record<Exclude<RunIntegrationJobRuleSheetVer
 })
 
 const PLAN_MESSAGES: Partial<Record<RunValueStoreErrorCode, string>> = {
-  RUN_VALUE_STEP_KEY_INVALID: 'only a call_connection step can carry a stepKey',
+  RUN_VALUE_STEP_KEY_INVALID: 'only a call_connection or transform_records step can carry a stepKey',
   RUN_VALUE_STEP_KEY_DUPLICATE: 'two steps of the rule use the same stepKey',
   RUN_VALUE_REF_UNKNOWN: 'a steps.* value names a step or a column that does not exist',
   RUN_VALUE_REF_SELF: 'a step cannot use its own output',
   RUN_VALUE_FORWARD_REF: 'a step can only use the output of an earlier step',
+  RUN_VALUE_PLAN_TOO_LARGE: 'a rule can have at most 8 named steps',
 }
 
 const invalid = (message: string): CallConnectionRefusal => ({ code: 'VALIDATION_ERROR', message })
@@ -113,6 +125,39 @@ async function describeAs(principal: CallConnectionBinding, deps: CallConnection
   }
 }
 
+type Requests = Iterable<{ path: string; request: CallConnectionRequest }>
+const firstRowInput = (requests: Requests) => [...requests][0]?.request.rowInput
+
+/** The picked row is declared once, on the first read, and used only where it is declared. */
+async function rowInputError(
+  sheetId: string,
+  requests: ReadonlyArray<{ path: string; request: CallConnectionRequest }>,
+  transforms: ReadonlyArray<{ path: string; config: TransformRecordsConfig }>,
+  query: ManualRowsQueryFn,
+): Promise<string | null> {
+  const late = requests.slice(1).find(({ request }) => request.rowInput)
+  if (late) return `${late.path}.rowInput belongs on the first call_connection step of the rule`
+  const columns = firstRowInput(requests)?.columns
+  for (const { path, request } of requests) {
+    const column = request.inputs.key === undefined ? null : rowReferenceColumn(request.inputs.key)
+    if (column !== null && !Object.prototype.hasOwnProperty.call(columns ?? {}, column)) return `${path}.inputs.key names a row column that rowInput does not declare`
+  }
+  if (!columns) {
+    const waiting = transforms.find(({ config }) => config.source.withRow)
+    return waiting ? `${waiting.path}.source.withRow needs a rowInput on the first call_connection step` : null
+  }
+  const fieldIds = [...new Set(Object.values(columns))]
+  const { rows } = await query('SELECT id, type FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, fieldIds])
+  const types = new Map((rows as Array<{ id: string; type: string }>).map(({ id, type }) => [id, type]))
+  const wrong = Object.entries(columns).find(([, fieldId]) => !PICKED_ROW_FIELD_TYPES.has(types.get(fieldId) ?? ''))
+  if (wrong) return `${requests[0].path}.rowInput.columns.${wrong[0]} must be a plain text, number, date or choice field of this sheet`
+  const ticked = requests.find(({ request: { inputs: { key } } }) => {
+    const column = key === undefined ? null : rowReferenceColumn(key)
+    return column !== null && types.get(columns[column]) === 'boolean'
+  })
+  return ticked ? `${ticked.path}.inputs.key cannot use a checkbox field: yes or no is not a key to look up` : null
+}
+
 export interface StampedCallConnectionShape {
   actionConfig: Record<string, unknown>
   actions: AutomationAction[] | null
@@ -130,6 +175,7 @@ export async function gateCallConnectionSave(
 ): Promise<StampedCallConnectionShape | { refusal: CallConnectionRefusal } | null> {
   const steps = topLevelSteps(input)
   if (!ruleCarriesCallConnection(input)) {
+    if (ruleCarriesTransformRecords(input)) return { refusal: invalid('transform_records needs an earlier call_connection step in the same rule') }
     // Where step outputs exist at all, a leftover reference would silently render as blank text.
     return isAutomationStepOutputsEnabled() && steps.some((step) => usesStepOutput(step.config))
       ? { refusal: invalid('only call_connection inputs can use a steps.* value; remove it from the other actions of the rule') }
@@ -140,18 +186,27 @@ export async function gateCallConnectionSave(
   if (placementError) return { refusal: invalid(placementError) }
 
   const requests = new Map<number, { path: string; request: CallConnectionRequest }>()
+  const transforms = new Map<number, { path: string; config: TransformRecordsConfig }>()
   for (const [index, step] of steps.entries()) {
-    if (step.type !== CALL_CONNECTION_ACTION_TYPE) continue
     const path = input.actions?.length ? `actions[${index}].config` : 'actionConfig'
+    if (step.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+      const parsed = parseTransformRecordsConfig(step.config, path)
+      if ('error' in parsed) return { refusal: invalid(parsed.error) }
+      transforms.set(index, { path, config: parsed.config })
+    }
+    if (step.type !== CALL_CONNECTION_ACTION_TYPE) continue
     const parsed = parseCallConnectionRequest(step.config, path)
     if ('error' in parsed) return { refusal: invalid(parsed.error) }
     requests.set(index, { path, request: parsed.request })
   }
-  if (!isAutomationStepOutputsEnabled() && [...requests.values()].some(({ request }) => usesStepOutputs(request))) return { refusal: STEP_OUTPUTS_DISABLED }
+  if (!isAutomationStepOutputsEnabled() && (transforms.size > 0 || [...requests.values()].some(({ request }) => usesStepOutputs(request)))) return { refusal: STEP_OUTPUTS_DISABLED }
 
   const binding = await deps.resolveBinding()
   const sheet = await checkRunIntegrationJobRuleSheet(deps.query, { sheetId: input.sheetId, tenantId: binding.tenantId })
   if (sheet.ok === false) return { refusal: invalid(RULE_SHEET_MESSAGES[sheet.refusal]) }
+
+  const rowError = await rowInputError(input.sheetId, [...requests.values()], [...transforms.values()], deps.query)
+  if (rowError) return { refusal: invalid(rowError) }
 
   const describe = await describeAs(binding, deps)
   const stamped = steps.map((step) => ({ type: step.type, config: step.config }))
@@ -164,11 +219,21 @@ export async function gateCallConnectionSave(
     if (!parsePersistedCallConnectionConfig(result.config)) return { refusal: unavailable(path, 'config_invalid') }
     stamped[index] = { type: CALL_CONNECTION_ACTION_TYPE, config: result.config }
   }
+  for (const [index, { config }] of transforms) stamped[index] = { type: TRANSFORM_RECORDS_ACTION_TYPE, config }
+  let plan
   try {
-    deriveCallConnectionPlan(stamped)
+    plan = deriveCallConnectionPlan(stamped)
   } catch (error) {
     if (!isRunValueStoreError(error)) throw error
     return { refusal: invalid(`call_connection: ${PLAN_MESSAGES[error.code] ?? error.code}`) }
+  }
+  for (const { path, config } of transforms.values()) {
+    const source = plan.producers.find(({ stepKey }) => stepKey === config.source.fromStep)
+    const rowColumns = config.source.withRow ? Object.keys(firstRowInput(requests.values())?.columns ?? {}) : []
+    const twice = rowColumns.find((column) => source?.columns.includes(column))
+    if (twice !== undefined) return { refusal: invalid(`${path}.source.withRow: the picked row and the source step both have a column ${twice}`) }
+    const unknown = transformSourceColumns(config).find(({ column }) => !source?.columns.includes(column) && !rowColumns.includes(column))
+    if (unknown) return { refusal: invalid(`${path}${unknown.at} names a column the source step does not have`) }
   }
 
   const listed = Boolean(input.actions?.length)
@@ -177,7 +242,7 @@ export async function gateCallConnectionSave(
     // The pair mirrors the first step, so both columns always say the same.
     actionConfig: pairIsCall ? stamped[0].config as Record<string, unknown> : input.actionConfig,
     actions: listed
-      ? input.actions!.map((action, index) => (requests.has(index) ? { ...action, config: stamped[index].config as Record<string, unknown> } : action))
+      ? input.actions!.map((action, index) => (requests.has(index) || transforms.has(index) ? { ...action, config: stamped[index].config as Record<string, unknown> } : action))
       : input.actions,
     stampedTopLevel: pairIsCall,
     stampedActions: listed,

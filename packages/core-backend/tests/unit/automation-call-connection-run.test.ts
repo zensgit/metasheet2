@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionCallPort } from '../../src/core/connection-call-port'
-import { runCallConnectionStep, type CallConnectionRunDeps } from '../../src/multitable/automation-call-connection-run'
+import { runCallConnectionStep, runningConnectionRunCount, type CallConnectionRunDeps } from '../../src/multitable/automation-call-connection-run'
 import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
 import { activeStepOutputExecutionCount } from '../../src/multitable/automation-step-outputs'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
@@ -128,6 +128,7 @@ describe('one step', () => {
     ['a cell is not a scalar', 'output_not_scalar', () => answer([{ code: { a: 1 }, qty: 1 }])],
     ['more than 100 rows come back', 'output_too_large', () => answer(Array.from({ length: 101 }, () => ONE[0]))],
     ['more than 1 MiB comes back', 'output_too_large', () => answer([{ code: 'x'.repeat(1024 * 1024), qty: 1 }])],
+    ['one cell alone is past 1 MiB', 'output_too_large', () => answer([{ code: 'x'.repeat(1024 * 1024 + 1), qty: 1 }])],
   ])('fails after sending when %s: %s', async (_name, reason, produce) => {
     readAnswer = produce
     const output = await step()
@@ -147,6 +148,38 @@ describe('one step', () => {
     await expect(reads[0].checkpoint()).rejects.toThrow()
     release(answer(ONE))
     await tracked[0]
+  })
+
+  it.each([
+    ['the sheet check', { query: () => new Promise(() => {}) }],
+    ['the authority check', { readAuthority: () => new Promise(() => {}) }],
+  ])('the time limit covers %s', async (_name, extra) => {
+    expect(await step(undefined, { timeoutMs: 20, ...extra } as never)).toMatchObject({ reason: 'timeout' })
+    expect([descriptions, reads.length]).toEqual([0, 0])
+  })
+
+  it('an answer after the limit is late even if the timer could not fire', async () => {
+    readAnswer = () => {
+      const until = performance.now() + 40
+      while (performance.now() < until) { /* the event loop is blocked */ }
+      return answer(ONE)
+    }
+    expect(await step(undefined, { timeoutMs: 30 })).toMatchObject({ outcome: 'failed', reason: 'timeout' })
+    expect(reads).toHaveLength(1)
+  })
+
+  it('leaves nothing attached to the service\'s shutdown signal', async () => {
+    const { signal } = new AbortController()
+    const [added, removed] = [vi.spyOn(signal, 'addEventListener'), vi.spyOn(signal, 'removeEventListener')]
+    await step(undefined, { shutdownSignal: signal })
+    expect(added).toHaveBeenCalledTimes(1)
+    expect(removed.mock.calls.map(([, listener]) => listener)).toEqual(added.mock.calls.map(([, listener]) => listener))
+  })
+
+  it('a clock set back does not cost the step its result', async () => {
+    let now = 1_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => { now -= 1000; return now })
+    try { expect(await step()).toMatchObject({ reason: 'ok' }) } finally { clock.mockRestore() }
   })
 
   it('a shutdown stops it before and during the read', async () => {
@@ -203,7 +236,7 @@ describe('a rule', () => {
   it.each([
     ['a later step', [lookup('{{steps.list.output.first.code}}'), list()], 'not_started(input_unresolved)'],
     ['a step that does not exist', [lookup('{{steps.gone.output.count}}'), list()], 'not_started(input_unresolved)'],
-    ['itself', [list({ inputs: { key: '{{steps.list.output.count}}' } })], 'not_started(config_invalid)'],
+    ['itself', [list({ inputs: { key: '{{steps.list.output.count}}' } })], 'not_started(input_unresolved)'],
     ['a column it does not have', [lookup('{{steps.list.output.first.price}}'), list()], 'not_started(input_unresolved)'],
   ])('a stored rule that skipped the save gate cannot use %s', async (_name, actions, error) => {
     expect((await fire(actions)).steps[0]).toBe(`failed ${error}`)
@@ -240,6 +273,97 @@ describe('a rule', () => {
     expect([descriptions, reads.length]).toEqual([0, 0])
   })
 
+  describe('with a transform', () => {
+    const shape = (fieldMappings: unknown[], extra: Config = {}) => ({
+      type: 'transform_records',
+      config: {
+        stepKey: 'shaped', source: { fromStep: 'list' }, mapping: { dialect: 'field_mappings_v1', fieldMappings },
+        output: { columns: fieldMappings.map((entry) => (entry as { targetField: string }).targetField) }, ...extra,
+      },
+    })
+    const number = shape([{ sourceField: 'code', targetField: 'n', transform: [{ fn: 'toNumber' }] }])
+
+    it('turns the rows and hands them on, with counts only in the record', async () => {
+      readAnswer = () => answer([{ code: 'SENTINEL-1 ', qty: 7 }])
+      const { execution, steps } = await fire([list(), shape([{ sourceField: 'code', targetField: 'clean', transform: [{ fn: 'trim' }, { fn: 'lower' }] }]), lookup('{{steps.shaped.output.first.clean}}')])
+      expect(steps).toEqual(['success', 'success', 'success'])
+      expect(reads[1].inputs.key).toBe('sentinel-1')
+      expect(execution.steps[1].output).toEqual({
+        outcome: 'completed', reason: 'ok', counts: { rows: 1, columns: 1, bytes: JSON.stringify([{ clean: 'sentinel-1' }]).length },
+        capReached: false, complete: true, durationMs: expect.any(Number),
+      })
+      expect(JSON.stringify(execution)).not.toMatch(/sentinel/i)
+    })
+
+    it('one bad row stops the rule; neither its value nor the engine\'s text is recorded', async () => {
+      readAnswer = () => answer([{ code: '1', qty: 1 }, { code: 'SENTINEL-2', qty: 1 }])
+      const { execution, steps } = await fire([list(), number, lookup('{{steps.shaped.output.count}}')])
+      expect(steps).toEqual(['success', 'failed failed(transform_failed)', 'skipped'])
+      expect(reads).toHaveLength(1)
+      expect(JSON.stringify(execution)).not.toMatch(/SENTINEL|toNumber failed/)
+    })
+
+    it('an engine that throws or cannot be loaded is the same refusal', async () => {
+      // A row the real engine converts, so that only the replaced engine can fail it.
+      readAnswer = () => answer([{ code: '1', qty: 1 }])
+      expect((await fire([list(), number])).steps[1]).toBe('success')
+      for (const loadTransformRecord of [async () => () => { throw new Error('SENTINEL') }, async () => { throw new Error('SENTINEL') }]) {
+        const { execution, steps } = await fire([list(), number], 'live', { loadTransformRecord: loadTransformRecord as never })
+        expect(steps[1]).toBe('failed failed(transform_failed)')
+        expect(JSON.stringify(execution)).not.toContain('SENTINEL')
+      }
+    })
+
+    it('its output has the same size limit as a read', async () => {
+      readAnswer = () => answer([{ code: 'x'.repeat(700 * 1024), qty: 1 }])
+      const twice = shape([{ sourceField: 'code', targetField: 'a' }, { sourceField: 'code', targetField: 'b' }])
+      expect((await fire([list(), twice])).steps[1]).toBe('failed failed(output_too_large)')
+    })
+
+    it.each([
+      ['a column the source lacks', [list(), shape([{ sourceField: 'price', targetField: 'p' }])], 'not_started(config_invalid)'],
+      ['no stamped columns', [list(), shape([{ sourceField: 'code', targetField: 'c' }], { output: undefined })], 'not_started(config_invalid)'],
+      ['a source that does not exist', [list(), shape([{ sourceField: 'code', targetField: 'c' }], { source: { fromStep: 'gone' } })], 'not_started(config_invalid)'],
+    ])('a stored rule that skipped the save gate cannot use %s', async (_name, actions, error) => {
+      const { steps } = await fire(actions)
+      expect(steps).toContain(`failed ${error}`)
+      expect(steps).not.toEqual(['success', 'success'])
+    })
+
+    it('a column the source lacks is refused also when the read found nothing', async () => {
+      readAnswer = () => answer([])
+      const { steps } = await fire([list(), shape([{ sourceField: 'price', targetField: 'p' }]), lookup('{{steps.shaped.output.count}}')])
+      expect(steps).toEqual(['success', 'failed not_started(config_invalid)', 'skipped'])
+      expect(reads).toHaveLength(1)
+    })
+
+    it('leaves nothing in memory, whether it worked or not', async () => {
+      await fire([list(), shape([{ sourceField: 'code', targetField: 'c' }])])
+      await fire([list(), number], 'live', { loadTransformRecord: (async () => { throw new Error('x') }) as never })
+      expect(runningConnectionRunCount()).toBe(0)
+    })
+
+    it.each([CALL_FLAG, OUTPUTS_FLAG])('does not run once %s is off', async (flag) => {
+      readAnswer = () => { vi.stubEnv(flag, 'false'); return answer(ONE) }
+      expect((await fire([list(), shape([{ sourceField: 'code', targetField: 'c' }])])).steps).toEqual(['success', 'failed skipped(action_disabled)'])
+    })
+
+    it('a simulation names the target columns only', async () => {
+      const { execution } = await fire([list(), number], 'simulate')
+      expect(execution.steps[1]).toMatchObject({ status: 'success', simulated: true })
+      expect(execution.steps[1].output).toStrictEqual({ dryRun: true, dispatched: false, plan: { targetFields: ['n'] } })
+      expect(reads).toHaveLength(0)
+    })
+  })
+
+  it('a stored rule that waits for a picked row reads nothing when it fires', async () => {
+    const rowInput = { columns: { item: 'fld_item' } }
+    for (const inputs of [{}, { key: '{{row.item}}' }]) {
+      expect((await fire([list({ rowInput, inputs })])).steps).toEqual(['failed not_started(input_unresolved)'])
+    }
+    expect(reads).toHaveLength(0)
+  })
+
   it('two executions at once do not see each other\'s values', async () => {
     let turn = 0
     readAnswer = ({ inputs }) => (inputs.key === undefined ? answer([{ code: `run-${turn += 1}`, qty: 1 }]) : answer(ONE))
@@ -262,7 +386,7 @@ describe('the only way out', () => {
   })
 
   it('the action\'s modules send nothing themselves', () => {
-    for (const name of ['automation-call-connection.ts', 'automation-call-connection-save.ts', 'automation-call-connection-run.ts']) {
+    for (const name of ['automation-call-connection.ts', 'automation-call-connection-save.ts', 'automation-call-connection-run.ts', 'automation-transform-records.ts']) {
       expect(readFileSync(path.join(src, 'multitable', name), 'utf8'), name).not.toMatch(OUTBOUND)
     }
     expect("await fetch('x')").toMatch(OUTBOUND)

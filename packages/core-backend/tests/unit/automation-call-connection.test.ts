@@ -115,6 +115,10 @@ function makeService(options: { memberships?: string[]; registeredTenant?: strin
   const { memberships = [TENANT], registeredTenant = TENANT } = options
   const queryFn = vi.fn(async (sql: string, params: unknown[] = []) => {
     if (/FROM user_orgs/i.test(sql)) return { rows: memberships.map((org_id) => ({ org_id })), rowCount: memberships.length }
+    if (/FROM meta_fields WHERE sheet_id = \$1 AND id = ANY/.test(sql) && params[0] === SHEET) {
+      const known: Record<string, string> = { fld_item: 'string', fld_done: 'boolean', fld_files: 'attachment' }
+      return { rows: (params[1] as string[]).flatMap((id) => (known[id] ? [{ id, type: known[id] }] : [])), rowCount: 0 }
+    }
     if (/FROM integration_stock_prep_project_target WHERE sheet_id = \$1/.test(sql) && params[0] === SHEET && registeredTenant) {
       return { rows: [{ sheet_id: SHEET, tenant_id: registeredTenant, project_no: 'P-1', status: 'active', object_id: 'obj_1' }], rowCount: 1 }
     }
@@ -229,7 +233,7 @@ describe('the switches', () => {
 })
 
 describe('the closed config', () => {
-  it.each(['url', 'baseUrl', 'host', 'path', 'method', 'headers', 'body', 'query', 'timeoutMs', 'credentials', 'rowCap', 'limit', 'rowInput'])('refuses %s anywhere', async (key) => {
+  it.each(['url', 'baseUrl', 'host', 'path', 'method', 'headers', 'body', 'query', 'timeoutMs', 'credentials', 'rowCap', 'limit'])('refuses %s anywhere', async (key) => {
     const h = makeService()
     for (const action of [
       call('cfg_list', { [key]: 'x' }),
@@ -288,6 +292,104 @@ describe('the reference graph', () => {
   it('leaves such text alone in ordinary rules while step outputs are off', async () => {
     vi.stubEnv(OUTPUTS_FLAG, 'false')
     await makeService().create(body([notify({ text: 'steps.items.output.count' })]))
+  })
+})
+
+describe('a transform behind a read', () => {
+  const items = call('cfg_list', { stepKey: 'items' })
+  const shape = (extra: Record<string, unknown> = {}, mapping: Record<string, unknown> = {}): Action => ({
+    type: 'transform_records',
+    config: {
+      stepKey: 'shaped', source: { fromStep: 'items' },
+      mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'itemCode', targetField: 'code', ...mapping }] }, ...extra,
+    },
+  })
+
+  it('is stored with its columns, and a later call can use them', async () => {
+    const h = makeService()
+    const rule = await h.create(body([items, shape({ output: { columns: ['forged'] } }), call('cfg_keyed', { inputs: { key: '{{steps.shaped.output.first.code}}' } })]))
+    expect((h.rules.get(rule.id)!.actions as Action[])[1]).toEqual({ type: 'transform_records', config: { ...shape().config, output: { columns: ['code'] } } })
+  })
+
+  it.each([
+    ['a column the source does not have', [items, shape({}, { sourceField: 'price' })], 'fieldMappings[0].sourceField names a column the source step does not have'],
+    ['such a column inside concat', [items, shape({}, { transform: [{ fn: 'concat', args: { fields: ['price'] } }] })], 'transform[0].args.fields names a column'],
+    ['a source that comes later', [call('cfg_list'), shape(), items], 'earlier step'],
+    ['a source that does not exist', [items, shape({ source: { fromStep: 'other' } })], 'does not exist'],
+    ['itself as source', [items, shape({ source: { fromStep: 'shaped' } })], 'its own output'],
+    ['the first place in the rule', [shape(), items], 'transform_records cannot be the first action'],
+    ['no read in the rule', [notify(), shape()], 'needs an earlier call_connection'],
+    ['a malformed config', [items, shape({ url: 'x' })], 'actions[1].config.url is not an accepted key'],
+    ['a branch', [items, { type: 'condition_branch', config: { branches: [{ key: 'a', conditions: { conjunction: 'AND', conditions: [{ fieldId: 'f', operator: 'equals', value: 'x' }] }, actions: [shape()] }] } }], 'transform_records must be a top-level action'],
+  ])('refuses %s', async (_label, actions, needle) => {
+    const h = makeService()
+    expect(await refusal(h, h.create(body(actions as Action[], { executionMode: 'workflow_job_v1' })))).toContain(needle)
+  })
+
+  it('needs both switches', async () => {
+    vi.stubEnv(OUTPUTS_FLAG, 'false')
+    const h = makeService()
+    expect(await refusal(h, h.create(body([call(), shape()])))).toMatch(/^STEP_OUTPUTS_DISABLED: /)
+    vi.stubEnv(CALL_FLAG, 'false')
+    expect(await refusal(h, h.create(body([call(), shape()])))).toMatch(/^CALL_CONNECTION_DISABLED: /)
+  })
+})
+
+describe('a rule that reads from a picked row', () => {
+  const rowInput = { columns: { item: 'fld_item' } }
+  const byRow = (extra: Record<string, unknown> = {}) => call('cfg_keyed', { stepKey: 'found', rowInput, inputs: { key: '{{row.item}}' }, ...extra })
+  const shape = (source: Record<string, unknown>, sourceField: string) => ({
+    type: 'transform_records', config: { stepKey: 'shaped', source, mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField, targetField: 'out' }] } },
+  })
+  const off = { enabled: false }
+
+  it('is stored switched off, and its row columns can join a transform', async () => {
+    const h = makeService()
+    const rule = await h.create(body([byRow(), shape({ fromStep: 'found', withRow: true }, 'item')], off))
+    const stored = h.rules.get(rule.id)!
+    expect(stored).toMatchObject({ enabled: false, action_config: { rowInput, inputs: { key: '{{row.item}}' } } })
+    expect((stored.actions as Action[])[1].config.source).toEqual({ fromStep: 'found', withRow: true })
+  })
+
+  it('is never switched on: not when created, not later, not together with an edit', async () => {
+    const h = makeService()
+    expect(await refusal(h, h.create(body([byRow()])))).toMatch(/^ROW_INPUT_PREVIEW_ONLY: /)
+    expect(await refusal(h, h.create(body([byRow()], { enabled: true })))).toMatch(/^ROW_INPUT_PREVIEW_ONLY: /)
+    const config = stamped('cfg_keyed', { rowInput, inputs: { key: '{{row.item}}' } })
+    h.seed({ enabled: false, action_config: config, actions: [{ type: 'call_connection', config }] })
+    expect(await refusal(h, h.patch({ enabled: true }))).toMatch(/^ROW_INPUT_PREVIEW_ONLY: /)
+    expect(await refusal(h, h.patch({ enabled: true, actions: [byRow()] }))).toMatch(/^ROW_INPUT_PREVIEW_ONLY: /)
+    h.seed()
+    expect(await refusal(h, h.patch({ actions: [byRow()] })), 'an enabled rule cannot become one').toMatch(/^ROW_INPUT_PREVIEW_ONLY: /)
+    h.seed({ enabled: false, action_config: config, actions: [{ type: 'call_connection', config }] })
+    await h.patch({ name: 'renamed' })
+  })
+
+  it.each([
+    ['an undeclared row column', [byRow({ inputs: { key: '{{row.other}}' } })], 'does not declare'],
+    ['an inherited name', [byRow({ inputs: { key: '{{row.toString}}' } })], 'does not declare'],
+    ['a row value without a declaration', [call('cfg_keyed', { inputs: { key: '{{row.item}}' } })], 'does not declare'],
+    ['part text, part row value', [byRow({ inputs: { key: 'A-{{row.item}}' } })], 'must be exactly one'],
+    ['a declaration on a later read', [call('cfg_list'), byRow()], 'belongs on the first call_connection'],
+    ['a field of another sheet', [byRow({ rowInput: { columns: { item: 'fld_other' } } })], 'field of this sheet'],
+    ['a field of the wrong kind', [byRow({ rowInput: { columns: { item: 'fld_files' } } })], 'field of this sheet'],
+    ['a checkbox as the key', [byRow({ rowInput: { columns: { item: 'fld_done' } } })], 'cannot use a checkbox field'],
+    ['17 columns', [byRow({ rowInput: { columns: Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`c${i}`, 'fld_item'])) } })], '1 to 16'],
+    ['a column name with a dot', [byRow({ rowInput: { columns: { 'a.b': 'fld_item' } } })], 'must map names'],
+    ['more than columns', [byRow({ rowInput: { ...rowInput, recordId: 'rec_1' } })], '.rowInput must be'],
+    ['withRow without a declaration', [call('cfg_list', { stepKey: 'found' }), shape({ fromStep: 'found', withRow: true }, 'qty')], 'needs a rowInput'],
+    ['a row column that is also read', [byRow({ rowInput: { columns: { item: 'fld_item', name: 'fld_item' } } }), shape({ fromStep: 'found', withRow: true }, 'name')], 'both have a column name'],
+    ['a row column without withRow', [byRow(), shape({ fromStep: 'found' }, 'item')], 'names a column the source step does not have'],
+    ['a row value in another action', [byRow(), notify({ text: 'Hi {{ row.item }}' })], 'only call_connection inputs can use a row.* value'],
+  ])('refuses %s', async (_label, actions, needle) => {
+    const h = makeService()
+    expect(await refusal(h, h.create(body(actions as Action[], off)))).toContain(needle)
+  })
+
+  it('needs the step-output switch', async () => {
+    vi.stubEnv(OUTPUTS_FLAG, 'false')
+    const h = makeService()
+    expect(await refusal(h, h.create(body([call('cfg_list', { rowInput })], off)))).toMatch(/^STEP_OUTPUTS_DISABLED: /)
   })
 })
 
@@ -455,7 +557,7 @@ describe('whose authority', () => {
 
   it('only a call_connection step can carry a stepKey', async () => {
     const h = makeService()
-    expect(await refusal(h, h.create(body([call('cfg_list', { stepKey: 'a' }), notify({ stepKey: 'a' })])))).toContain('only a call_connection step can carry a stepKey')
+    expect(await refusal(h, h.create(body([call('cfg_list', { stepKey: 'a' }), notify({ stepKey: 'a' })])))).toContain('only a call_connection or transform_records step can carry a stepKey')
   })
 
   it('a workspace id may hold spaces and non-ASCII letters, not control characters', async () => {
