@@ -1119,6 +1119,15 @@ C-a 只做了停用即停读。仍未解决的是：测试失败会把 `active` 
 - 上面各切片的规模是估计；R-a 没有原型。
 - 现场有没有依赖「给 SQL 登记换库」的操作习惯，没有计数。
 
+### 15.7 S1-b 落地后对 §3 的更正（以本节为准）
+
+- **入口的 `options` 多一个键 `readRun: { runId, attended }`，必须与 `readPurpose` 同时给。** 只给用途，入口拿不到 §3.2 要求的「每次触发、每个步骤唯一」的 `runId`，也分不出定时读与人点的读。
+- **`callRead` 不回 `evidence` 与 `status`。** 回的是闭合的 `reason`（`outcome` 由 core 按 §4.8 的表推出）、钳过的 `errorClass`、`capReached`、`complete`、`durationMs` 与成功时的 `data`。`step.output` 只用到这些，没有消费方的成员不出端口。
+- **B2a 的数据范围取已批准配置的 id**（§3.2 留给 S1-b 的那一格）。
+- **日期列以 ISO 文本出端口**，与 HTTP 路由的 JSON 响应相同。
+- `describeRead` 多拒三种形状：带业务键的旧形状 SQL 列表（它要键却不按键过滤，`mode_not_admitted`）；登记系统带 `lookupProjection`（`system_overrides_request`）；单条读带任何页号（`page_not_admitted`）。
+- 在途槽位是进程级的，插件重载不清空。
+
 ## 附注：未能核实的事项
 
 1. **（原「R-94 的行文未核」一条撤销。）** R-93 / R-94 / R-95 与 Grok 接入说明已在 main `09dda5149`，本稿按行引用（`decision-register.md:98-100`）；保留这个编号只为不动后面各条的序号。
