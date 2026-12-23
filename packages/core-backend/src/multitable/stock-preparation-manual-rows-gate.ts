@@ -56,6 +56,7 @@
  * VALUES-FREE. Refusals carry a closed code, a fixed message and a closed reason token — never a sheet, project number,
  * key or value. Their reader already holds create / edit capability on the sheet.
  */
+import type { FieldValidationError } from './field-validation'
 import { humanWriteLockKindOfProperty, stripHumanWriteLockKey } from './human-write-lock'
 import { fieldsCarryExactStockPreparationStanza, resolvePlmKeyFieldIds } from './plm-row-delete-guard'
 import { getObjectFieldId } from './provisioning'
@@ -82,6 +83,7 @@ import {
   MANUAL_ROW_TEMPLATE_CLASSES,
   MANUAL_ROWS_POLICY_DISABLED,
   isBlankManualRowParentValue,
+  isClearingManualRowValue,
   isManualRowSelfParent,
   isManualSupplementRow,
   isNonBlankString,
@@ -93,7 +95,7 @@ import {
   type ManualRowTemplateClass,
 } from './stock-preparation-manual-rows'
 
-import type { ManualParentBinding } from './stock-preparation-parent-identity'
+import { ManualParentIdentityError, type ManualParentBinding } from './stock-preparation-parent-identity'
 
 export type ManualRowsQueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>
 
@@ -765,6 +767,9 @@ export async function resolveGenericCreateRefusal(
 
 export type ManualRowCreateOrigin = 'create' | 'copy'
 
+/** 「复制为新行」: the source row, at the version its cells and its parent link were read at. */
+export type ManualRowCopySource = Readonly<{ recordId: string; version: number }>
+
 /** Minted only here. Carries the sheet and the host registry identity the gate saw; no capability of any kind. */
 export type ManualRowCreateExtension = Readonly<{
   sheetId: string
@@ -772,12 +777,13 @@ export type ManualRowCreateExtension = Readonly<{
   hostObjectId: string
   origin: ManualRowCreateOrigin
   binding?: ManualParentBinding
+  copySource?: ManualRowCopySource
 }>
 
 const MINTED_MANUAL_ROW_EXTENSIONS = new WeakSet<object>()
 
-export function mintManualRowCreateExtension(sheet: ManualRowsSheet, origin: ManualRowCreateOrigin, binding?: ManualParentBinding): ManualRowCreateExtension {
-  const extension = Object.freeze({ sheetId: sheet.sheetId, hostProjectId: sheet.hostProjectId, hostObjectId: sheet.hostObjectId, origin, ...(binding ? { binding } : {}) })
+export function mintManualRowCreateExtension(sheet: ManualRowsSheet, origin: ManualRowCreateOrigin, binding?: ManualParentBinding, copySource?: ManualRowCopySource): ManualRowCreateExtension {
+  const extension = Object.freeze({ sheetId: sheet.sheetId, hostProjectId: sheet.hostProjectId, hostObjectId: sheet.hostObjectId, origin, ...(binding ? { binding } : {}), ...(copySource ? { copySource } : {}) })
   MINTED_MANUAL_ROW_EXTENSIONS.add(extension)
   return extension
 }
@@ -794,6 +800,11 @@ export function isMintedManualRowCreateExtension(value: unknown): value is Manua
  * `submittedFieldIds`: the field ids of the create's own data. When they name the parent pair, the pair's condition
  * (both columns present and locked, ADR §12.3) is re-checked here too, on the same re-read fields — derived from the
  * data itself, never from a flag on the extension.
+ *
+ * A copy's source row must still be at the version the copy was built from. Read WITHOUT a row lock: an edit that
+ * assigns a linked parent holds the fence until it commits, so this read sees it; any edit that commits later comes
+ * after the copy. A lock here would precede the INSERT's own lock on the sheet row, while the edit route locks the
+ * sheet row first and then the record: a deadlock.
  */
 export async function assertManualRowCreateInTransaction(
   query: ManualRowsQueryFn,
@@ -808,6 +819,13 @@ export async function assertManualRowCreateInTransaction(
   const target = isManualRowsProjectSheetHost(host) ? await readManualRowsProjectTarget(query, extension.sheetId) : null
   const sheet = assertManualRowsAllowed(evaluateManualRowsGate({ sheetId: extension.sheetId, fields: fieldRows, host, target, mode: 'create', submittedFieldIds }))
   if (sheet.projectNo === null) throw new StockPrepManualRowsRefusedError('contract_mismatch')
+  const { copySource } = extension
+  if (copySource) {
+    const source = await query('SELECT version FROM meta_records WHERE sheet_id = $1 AND id = $2', [extension.sheetId, copySource.recordId])
+    if (Number((source.rows[0] as { version?: unknown } | undefined)?.version) !== copySource.version) {
+      throw new ManualParentIdentityError(409, '源行已变更，请刷新后重新选择。')
+    }
+  }
   return sheet
 }
 
@@ -987,6 +1005,23 @@ export function manualRowCopyParentPair(input: {
   if (isBlankManualRowParentValue(sourceCode) && !input.stableParent) return {}
   if (isManualRowSelfParent(sourceCode, input.copyComponentCode)) return {}
   return { [code]: sourceCode, [name]: sourceName }
+}
+
+/**
+ * 用量 and 总用量 take a finite number on the three manual-row routes. The web and the pull both write numbers, so text
+ * that looks like one is refused too. A blank value is left to the `required` / not-clearable rules. The message is zh,
+ * shown as-is by the web.
+ */
+export function manualRowQuantityErrors(
+  sheet: ManualRowsSheet,
+  fields: ReadonlyArray<{ id: string; name: string; type: string }>,
+  data: Readonly<Record<string, unknown>>,
+): FieldValidationError[] {
+  const { rawQuantity, totalQuantity } = sheet.derived.byLogical
+  return fields
+    .filter(({ id, type }) => (id === rawQuantity || id === totalQuantity) && type === 'number'
+      && hasOwn(data, id) && !isClearingManualRowValue(data[id]) && !Number.isFinite(data[id]))
+    .map(({ id, name }) => ({ fieldId: id, fieldName: name, rule: 'number', message: `${name} 必须是数字` }))
 }
 
 /** The validation a manual-row create runs: `required` dropped from componentSourceId / path, added to 名称. */

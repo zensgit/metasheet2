@@ -33,6 +33,7 @@ import {
   MR_PROJECT_NO,
   MR_SWITCH,
   createManualRowsFakePool,
+  type FakeRecord,
   type FakeSheet,
 } from '../utils/stock-prep-manual-rows-fake-pg'
 import { RecordService } from '../../src/multitable/record-service'
@@ -379,6 +380,32 @@ describe('C — 新增: POST /sheets/:sheetId/manual-rows', () => {
     expect(recordsOf(S.PREG)).toEqual([])
   })
 
+  it.each([
+    ['text', 'unknown'],
+    ['a number sent as text', '3'],
+    ['a boolean', true],
+    ['an object', { a: 1 }],
+    ['an array', ['x']],
+  ])('C-15b 用量 and 总用量 take a number only — %s: 422 naming both columns, nothing written', async (_label, value) => {
+    const quantities = [ph(S.PREG, 'rawQuantity'), ph(S.PREG, 'totalQuantity')]
+    const res = await createRow(S.PREG, minimal(S.PREG, Object.fromEntries(quantities.map((id) => [id, value]))))
+    expect(res.status, JSON.stringify(res.body)).toBe(422)
+    expect(res.body.error.code).toBe('VALIDATION_ERROR')
+    expect(res.body.error.fieldErrors).toEqual({ [quantities[0]]: 'Raw Quantity 必须是数字', [quantities[1]]: 'Total Quantity 必须是数字' })
+    expect(recordsOf(S.PREG)).toEqual([])
+  })
+
+  it('C-15c every number is still accepted (0, a fraction, a negative one), a blank 用量 is still "not filled", and a blank 总用量 is still "required"', async () => {
+    for (const value of [0, 1.5, -5]) {
+      const res = await createRow(S.PREG, minimal(S.PREG, { [ph(S.PREG, 'rawQuantity')]: value, [ph(S.PREG, 'totalQuantity')]: value }))
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+      expect(fake.records.get(res.body.data.record.id)!.data[ph(S.PREG, 'totalQuantity')]).toBe(value)
+    }
+    expect((await createRow(S.PREG, minimal(S.PREG, { [ph(S.PREG, 'rawQuantity')]: null }))).status).toBe(200)
+    const blank = await createRow(S.PREG, minimal(S.PREG, { [ph(S.PREG, 'totalQuantity')]: '   ' }))
+    expect(blank.body.error.fieldErrors).toEqual({ [ph(S.PREG, 'totalQuantity')]: 'Total Quantity is required' })
+  })
+
   it('C-16 generic POST /records on the same P_reg sheet is refused BY STATE since B3 (ADR §3.1): 409 STOCK_PREP_PROJECT_SHEET_CREATE_USE_MANUAL_ROW, whatever the body — the full table lives in stock-preparation-manual-rows-generic-create.test.ts', async () => {
     const locked = await http().post('/api/multitable/records').send({ sheetId: S.PREG.sheetId, data: { [ph(S.PREG, 'componentName')]: 'SYN' } })
     expect(locked.status).toBe(409)
@@ -607,6 +634,26 @@ describe('Y — 复制为新行: POST /records/:recordId/manual-copy', () => {
     expect(copy.data[ph(sheet, 'idempotencyKey')]).toBe(`manual:v1:${res.body.data.record.id}`)
   })
 
+  it('Y-09 a source row whose 总用量 holds text is not copied: 422 naming the column, nothing written', async () => {
+    const source = fake.addRecord(S.PREG, 'rec_mrb2_copy_text_quantity', { ...SOURCE_CELLS, totalQuantity: 'unknown' }, null)
+    const res = await copyRow(source.id)
+    expect(res.status, JSON.stringify(res.body)).toBe(422)
+    expect(res.body.error.fieldErrors).toEqual({ [ph(S.PREG, 'totalQuantity')]: 'Total Quantity 必须是数字' })
+    expect(recordsOf(S.PREG).map((r) => r.id)).toEqual([source.id])
+  })
+
+  it.each([
+    ['changed', (source: FakeRecord) => { source.version += 1 }],
+    ['deleted', (source: FakeRecord) => { fake.records.delete(source.id) }],
+  ])('Y-10 a source row %s between the route\'s reads and the create transaction: 409 STALE_MANUAL_ROW_PARENT, no new row', async (_label, change) => {
+    const source = fake.addRecord(S.PREG, 'rec_mrb2_copy_moved', { ...SOURCE_CELLS, parentComponentCode: null, parentComponentName: null }, null)
+    fake.setOnTransactionFieldRead(() => change(source))
+    const res = await copyRow(source.id)
+    expect(res.status, JSON.stringify(res.body)).toBe(409)
+    expect(res.body.error.code).toBe('STALE_MANUAL_ROW_PARENT')
+    expect(recordsOf(S.PREG).filter((r) => r.id !== source.id)).toEqual([])
+  })
+
   it('Y-07 deployment switch off: 409 project_sheets_off', async () => {
     const source = fake.addRecord(S.PREG, 'rec_mrb2_copy_off', SOURCE_CELLS, null)
     delete process.env[MR_SWITCH]
@@ -681,6 +728,29 @@ describe('E — 修改: PATCH /records/:recordId/manual-fields', () => {
     expect(res.status).toBe(422)
     expect(Object.keys(res.body.error.fieldErrors)).toEqual([ph(S.PREG, logical)])
     expect(fake.records.get(row.id)).toEqual(before)
+  })
+
+  it.each([
+    ['rawQuantity', 'Raw Quantity', '"unknown"'],
+    ['totalQuantity', 'Total Quantity', '"7"'],
+    ['totalQuantity', 'Total Quantity', 'true'],
+    // JSON reads this as Infinity, which would be stored as null: 总用量 cleared.
+    ['totalQuantity', 'Total Quantity', '1e999'],
+  ])('E-04b %s (%s) to %s, which is not a number: 422, nothing written', async (logical, name, json) => {
+    const row = manualRow(S.PREG, 'rec_mrb2_edit_quantity')
+    const before = structuredClone(row)
+    const res = await http().patch(`/api/multitable/records/${row.id}/manual-fields`).type('json').send(`{"data":{"${ph(S.PREG, logical)}":${json}}}`)
+    expect(res.status, JSON.stringify(res.body)).toBe(422)
+    expect(res.body.error.fieldErrors).toEqual({ [ph(S.PREG, logical)]: `${name} 必须是数字` })
+    expect(fake.records.get(row.id)).toEqual(before)
+  })
+
+  it('E-04c 用量 can still be cleared, and a text 总用量 already stored can be corrected', async () => {
+    const row = manualRow(S.PREG, 'rec_mrb2_edit_quantity_fix')
+    row.data[ph(S.PREG, 'totalQuantity')] = 'unknown'
+    const res = await editRow(row.id, { [ph(S.PREG, 'rawQuantity')]: null, [ph(S.PREG, 'totalQuantity')]: 2 })
+    expect(res.status, JSON.stringify(res.body)).toBe(200)
+    expect(fake.records.get(row.id)!.data[ph(S.PREG, 'totalQuantity')]).toBe(2)
   })
 
   it('E-05 clearing a clearable fillable column (规格) is fine', async () => {
