@@ -425,6 +425,17 @@ describe('row clipboard', () => {
     expect((writeText.mock.calls as unknown as string[][])[0][0].split('\t')).toHaveLength(1100)
   })
 
+  it('pasting more than 1000 cells into one cell takes the first of them, not the whole text', async () => {
+    const onPatchCell = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, onPatchCell })
+    dataRows(root)[1].querySelector<HTMLElement>('.meta-grid__cell')!.click()
+    await nextTick()
+    root.querySelector<HTMLElement>('.meta-grid')!.focus()
+    pasteText(root, ['"a\tb"', ...Array.from({ length: 1000 }, (_, i) => `v${i}`)].join('\t'))
+    await nextTick()
+    expect(onPatchCell.mock.calls.map(([record, , value]) => [record, value])).toEqual([['r2', 'a\tb']])
+  })
+
   it('copying a cell afterwards withdraws the waiting rows', async () => {
     stubClipboard()
     const onCopyRows = vi.fn()
@@ -707,7 +718,7 @@ describe('row clipboard', () => {
 
   const AT: MetaField = { id: 'at', name: 'At', type: 'dateTime' }
   const TIMED: MetaRecord[] = [
-    { id: 'r1', version: 1, data: { title: 'Alpha', at: '2026-12-24T01:00:00.000Z' } },
+    { id: 'r1', version: 1, data: { title: 'Alpha', at: '2026-12-24T01:00:30.500Z' } },
     { id: 'r2', version: 4, data: { title: 'Beta', at: null } },
   ]
   // The copied text is what the grid shows: a wall clock in the zone of the field, to the minute.
