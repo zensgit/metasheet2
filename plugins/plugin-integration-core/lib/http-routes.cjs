@@ -2214,6 +2214,7 @@ const {
   isAdmittedKind: isAutomationCallableKind,
   isCallConnectionEnabled,
 } = require('./connection-call-admission.cjs')
+const CONFIGURED_READ_SLOTS = Symbol.for('metasheet.integration-core.configured-read-slots')
 const GOVERNED_CONFIGURED_READ_OPTION_KEYS = Object.freeze(['signal', 'checkpoint', 'readPurpose', 'readRun', 'rowCap'])
 const GOVERNED_CONFIGURED_READ_REQUEST_KEYS = Object.freeze(['configId', 'workspaceId', 'inputs', 'rowSource'])
 
@@ -9353,7 +9354,7 @@ function requireStockPreparationAudit() {
     async function executeRow(trackAdapter) {
       if (governedEntry) await passGovernedCheckpoint(governedEntry, 'load')
       const b2aAuthorization = trackAdapter
-        ? await assertB2aAutomationReadAuthorized(req, row, workspaceHint, automation.readRun)
+        ? await assertB2aAutomationReadAuthorized(req, row, workspaceHint, automation.readRun, governedEntry && governedEntry.signal)
         : null
       // Backend credential context via the stored systemId reference — resolution stays dynamic (lock 5).
       const loadSystem = externalSystems.getExternalSystemForAdapter.bind(externalSystems)
@@ -9407,8 +9408,9 @@ function requireStockPreparationAudit() {
 
   // ONE automation read per (tenant, system) at a time. The slot is released when the source call SETTLES, not
   // when the read's own timeout answers: the timeout does not stop the underlying request. In-process only —
-  // the deployment is a single fork.
-  const configuredReadSlots = new Set()
+  // the deployment is a single fork. Process-wide, because a plugin reload purges this module while a request
+  // it started may still be running at the source.
+  const configuredReadSlots = (globalThis[CONFIGURED_READ_SLOTS] ??= new Set())
   async function withConfiguredReadSlot(tenantId, systemId, run) {
     const slot = JSON.stringify([tenantId, systemId])
     if (configuredReadSlots.has(slot)) {
@@ -9435,13 +9437,20 @@ function requireStockPreparationAudit() {
   // The B2a fence for an automation read, ahead of the credential load. Dormant deployment: null, no extra read.
   // Armed: one registration authorizes one read, so an unattended (scheduled) read is refused without spending
   // one until the owner rules otherwise (ADR §12 OQ8). The data scope is the approved config itself.
-  async function assertB2aAutomationReadAuthorized(req, row, workspaceHint, readRun) {
+  async function assertB2aAutomationReadAuthorized(req, row, workspaceHint, readRun, signal) {
     if (!b2aTrialRegistry) return null
     if (!readRun.attended) {
       throw new B2aReadAuthorizationError(403, 'B2A_REGISTRATION_REQUIRED', 'scheduled reads are not admitted on this deployment')
     }
     const scope = scopedInput(req, { id: row.systemId, ...workspaceHint })
     const publicSystem = await externalSystems.getExternalSystem(scope)
+    const sourceObjects = await resolveB2aSourceObjects({
+      sourceObjects: [row.object],
+      sourceSystemType: publicSystem && publicSystem.kind,
+      loadSourceSystemConfig: b2aSourceSystemConfigLoader(req, row.systemId, workspaceHint),
+    })
+    // A caller that stopped during the lookups above must not spend its registration.
+    if (signal) await passGovernedCheckpoint({ signal }, 'load')
     return assertB2aReadAuthorization({
       registry: b2aTrialRegistry,
       store: context.storage,
@@ -9450,11 +9459,7 @@ function requireStockPreparationAudit() {
       sourceSystemType: publicSystem && publicSystem.kind,
       sourceBindingRef: row.systemId,
       dataScopeRef: row.id,
-      sourceObjects: await resolveB2aSourceObjects({
-        sourceObjects: [row.object],
-        sourceSystemType: publicSystem && publicSystem.kind,
-        loadSourceSystemConfig: b2aSourceSystemConfigLoader(req, row.systemId, workspaceHint),
-      }),
+      sourceObjects,
       purpose: B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ,
       runId: readRun.runId,
       now: Date.now(),
@@ -9480,7 +9485,7 @@ function requireStockPreparationAudit() {
     return admitConfiguredRead({
       row,
       system: publicSystem,
-      ownerId: stored && stored.config ? stored.config.dataSourceOwnerId : null,
+      systemConfig: stored && stored.config,
       principalId: requestPrincipal(req),
       pageIndex,
     })

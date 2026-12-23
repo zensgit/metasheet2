@@ -59,11 +59,16 @@ const CONFIGS = {
   reserved: { config: { ...LIST, fieldMap: [{ source: 'code', target: 'constructor' }] } },
   digit: { config: { ...LIST, fieldMap: [{ source: 'code', target: '1code' }] } },
   workspace: { config: LIST, workspaceId: 'ws_a' },
+  legacy_list: { config: { ...LIST, readPath: '/api/items', readMethod: 'GET', containerPaths: ['Rows'], keyField: 'code' } },
+  projected: { config: LIST, systemId: 'sys_projected' },
+  moved: { config: LIST, systemId: 'sys_moved' },
 }
 const SYSTEMS = {
   sys_sql: { kind: SQL, owner: OWNER },
   sys_inactive: { kind: SQL, owner: OWNER, status: 'inactive' },
   sys_foreign: { kind: SQL, owner: 'u_other' },
+  sys_projected: { kind: SQL, owner: OWNER, config: { lookupProjection: { maxRows: 3 } } },
+  sys_moved: { kind: SQL, owner: OWNER },
   sys_http: { kind: 'http' },
   sys_k3: { kind: 'erp:k3-wise-webapi' },
   sys_bridge: { kind: 'bridge:legacy-sql-readonly' },
@@ -114,7 +119,7 @@ function registration(overrides = {}) {
   }
 }
 
-function mount({ rows = 3, select, registrations, env = { [FLAG]: 'true' }, breakAdapter = false } = {}) {
+function mount({ rows = 3, select, registrations, env = { [FLAG]: 'true' }, breakAdapter = false, onMetadata = () => {}, createHandlers: create = createHandlers } = {}) {
   const log = { describe: 0, credentials: 0, selects: [] }
   const facade = {
     async test() { return { success: true } },
@@ -133,7 +138,7 @@ function mount({ rows = 3, select, registrations, env = { [FLAG]: 'true' }, brea
     if (!system) throw Object.assign(new Error(SENTINEL), { name: 'ExternalSystemNotFoundError' })
     return {
       id: input.id, tenantId: TENANT, kind: system.kind, status: system.status || 'active',
-      config: { dataSourceId: 'ds_1', ...(system.owner ? { dataSourceOwnerId: system.owner } : {}) },
+      config: { dataSourceId: 'ds_1', ...(system.owner ? { dataSourceOwnerId: system.owner } : {}), ...system.config },
     }
   }
   const createSqlAdapter = createDataSourceSqlReadonlySourceAdapterFactory({ context: { api: { dataSources: facade } } })
@@ -159,10 +164,14 @@ function mount({ rows = 3, select, registrations, env = { [FLAG]: 'true' }, brea
       },
       externalSystemRegistry: {
         ...harness.inertService(['upsertExternalSystem', 'deleteExternalSystem', 'listExternalSystems']),
-        async getExternalSystem(input) { return systemRow(input) },
+        async getExternalSystem(input) { onMetadata(); return systemRow(input) },
         async getExternalSystemAdapterConfig(input) { return systemRow(input) },
         async getExternalSystemForAdapter(input) {
           log.credentials += 1
+          // What the registry throws when the live connection no longer belongs to this principal.
+          if (input.id === 'sys_moved') {
+            throw Object.assign(new Error(SENTINEL), { name: 'ExternalSystemValidationError', details: { field: 'connectionId' } })
+          }
           return systemRow(input)
         },
       },
@@ -176,7 +185,7 @@ function mount({ rows = 3, select, registrations, env = { [FLAG]: 'true' }, brea
       b2aOperationClaim: b2a.createB2aOperationClaim({ db: claimDb }),
     },
   })
-  const handlers = createHandlers(h.services, {
+  const handlers = create(h.services, {
     context: {
       ...h.context,
       storage: consumableMap(),
@@ -237,6 +246,7 @@ const tests = [
       ['http', 'kind_not_admitted'], ['k3', 'kind_not_admitted'], ['bridge', 'kind_not_admitted'],
       ['wrong_kind', 'system_unavailable'], ['absent', 'system_unavailable'], ['foreign', 'system_unavailable'],
       ['inactive', 'system_inactive'], ['resolver', 'mode_not_admitted'], ['detail', 'mode_not_admitted'],
+      ['legacy_list', 'mode_not_admitted'], ['projected', 'system_overrides_request'],
       ['dotted', 'columns_not_admitted'], ['reserved', 'columns_not_admitted'], ['digit', 'columns_not_admitted'],
     ]) {
       assert.deepEqual(await m.describe(id), { ok: false, reason }, id)
@@ -245,6 +255,7 @@ const tests = [
     assert.deepEqual(await m.describe('list', { inputs: { pageIndex: 2 } }), { ok: false, reason: 'page_not_admitted' })
     assert.equal((await m.describe('list', { inputs: { pageIndex: 1 } })).ok, true)
     assert.equal((await m.call('list', { inputs: { pageIndex: 2 } })).reason, 'page_not_admitted')
+    assert.deepEqual(await m.describe('single', { inputs: { pageIndex: 1 } }), { ok: false, reason: 'page_not_admitted' }, 'a keyed read has no pages')
     const reader = { context: principal(OWNER, ['multitable:read']), operation: operationOf('list') }
     assert.deepEqual(await m.port.describeRead(reader), { ok: false, reason: 'principal_unauthorized' })
     assert.equal(m.log.credentials, 0)
@@ -323,6 +334,10 @@ const tests = [
       assert.deepEqual(result, { reason: 'adapter_refused', capReached: false, complete: false })
       assert.equal((await m.call('list')).reason, 'adapter_refused', 'a refused adapter does not hold the slot')
     })
+    await withMount({}, async (m) => {
+      const { durationMs, ...result } = await m.call('moved')
+      assert.deepEqual(result, { reason: 'system_unavailable', capReached: false, complete: false }, 'the live owner check refuses')
+    })
   }],
 
   ['P-11 one read per system at a time; the slot is held until the source call settles', async () => {
@@ -335,6 +350,15 @@ const tests = [
       assert.equal(timedOut.reason, 'timeout')
       assert.equal((await m.call('list')).reason, 'busy', 'the timed-out request is still running at the source')
       assert.equal(m.log.selects.length, 1)
+      const libModules = Object.keys(require.cache).filter((file) => file.startsWith(LIB))
+      const kept = libModules.map((file) => [file, require.cache[file]])
+      for (const file of libModules) delete require.cache[file]
+      try {
+        const reloaded = mount({ createHandlers: require(path.join(LIB, 'http-routes.cjs')).createHandlers })
+        try { assert.equal((await reloaded.call('list')).reason, 'busy', 'a plugin reload does not forget it') } finally { reloaded.restore() }
+      } finally {
+        for (const [file, cached] of kept) require.cache[file] = cached
+      }
       finish({ data: [] })
       await new Promise((resolve) => setImmediate(resolve))
       const next = m.call('list')
@@ -355,9 +379,10 @@ const tests = [
 
   ['P-13 the port is closed: two methods, no extra operation, input or automation key', () => withMount({}, async (m) => {
     assert.deepEqual(Object.keys(m.port).sort(), ['callRead', 'describeRead'])
-    for (const extra of [{ operation: { url: 'x' } }, { inputs: { rowCap: 5 } }, { automation: { runAs: 'x' } }, { automation: { origin: 'button' } }]) {
+    for (const extra of [{ rowCap: 5 }, { operation: { url: 'x' } }, { inputs: { rowCap: 5 } }, { automation: { runAs: 'x' } }, { automation: { origin: 'button' } }]) {
       await assert.rejects(m.call('list', extra), TypeError, JSON.stringify(extra))
     }
+    await assert.rejects(m.describe('list', { rowCap: 5 }), TypeError)
     const source = fs.readFileSync(path.join(LIB, 'connection-call-service.cjs'), 'utf8')
       + fs.readFileSync(path.join(LIB, 'connection-call-admission.cjs'), 'utf8')
     assert.doesNotMatch(source, /\.upsert\(|testConnection\(|fetch\(|require\('(?:node:)?https?'\)/)
@@ -368,9 +393,17 @@ const tests = [
       assert.equal((await m.call('list')).reason, 'read_authorization_required', 'another purpose does not cover it')
       assert.equal(m.log.credentials, 0)
     })
-    await withMount({ registrations: [registration()] }, async (m) => {
+    // describe reads the system once, the fence once more: the caller stops during the second.
+    let metadataReads = 0
+    let metadataHook = () => {}
+    await withMount({ registrations: [registration()], onMetadata: () => metadataHook() }, async (m) => {
       assert.equal((await m.call('list', { automation: { origin: 'schedule' } })).reason, 'read_authorization_required')
       assert.equal(m.claimDb.rows.length, 0, 'a scheduled read spends no registration')
+      const stop = new AbortController()
+      metadataHook = () => { if (++metadataReads === 2) stop.abort() }
+      await assert.rejects(m.call('list', { signal: stop.signal }), { name: 'GovernedEntryAbortError' })
+      metadataHook = () => {}
+      assert.equal(m.claimDb.rows.length, 0, 'a call stopped before the claim spends no registration')
       assert.equal(m.log.credentials, 0)
       assert.equal((await m.call('list')).reason, 'ok')
       assert.equal(m.log.selects[0].armed, true, 'the SQL adapter gets the armed floors')

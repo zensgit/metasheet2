@@ -18,6 +18,8 @@ const { B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ } = require('./b2a-trial-reg
 
 const OPERATION_KEYS = ['kind', 'configId', 'workspaceId', 'contentKey']
 const INPUT_KEYS = ['key', 'pageIndex']
+const DESCRIBE_KEYS = ['context', 'operation', 'inputs']
+const CALL_KEYS = ['context', 'operation', 'inputs', 'rowSource', 'signal', 'checkpoint', 'automation']
 const ORIGINS = new Set(['schedule', 'steps_preview', 'steps_draft'])
 const ID_SHAPE = /^[A-Za-z0-9_:.-]{1,128}$/
 
@@ -40,6 +42,7 @@ function reasonOfThrown(error) {
   if (error && (error.status === 401 || error.status === 403)) return 'principal_unauthorized'
   // The registry and the connection resolver refuse a missing, foreign or dead connection while loading.
   if (name === 'ExternalSystemNotFoundError' || /^Connection/.test(name)) return 'system_unavailable'
+  if (name === 'ExternalSystemValidationError' && error.details && error.details.field === 'connectionId') return 'system_unavailable'
   return 'source_error'
 }
 
@@ -98,13 +101,15 @@ function createConnectionCallPort({ governedEntries, env = process.env } = {}) {
   }
 
   return Object.freeze({
-    async describeRead({ context, operation, inputs } = {}) {
+    async describeRead(request = {}) {
+      const { context, operation, inputs } = closedObject(request, DESCRIBE_KEYS, 'request')
       operationOf(operation)
       closedObject(inputs || {}, INPUT_KEYS, 'inputs')
       return describe(context, operation, inputs ? inputs.pageIndex : undefined)
     },
 
-    async callRead({ context, operation, inputs, rowSource, signal, checkpoint, automation } = {}) {
+    async callRead(request = {}) {
+      const { context, operation, inputs, rowSource, signal, checkpoint, automation } = closedObject(request, CALL_KEYS, 'request')
       const startedAt = Date.now()
       const settle = (reason, extra = {}) => ({
         reason, capReached: false, complete: false, durationMs: Date.now() - startedAt, ...extra,
