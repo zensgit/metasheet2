@@ -42,16 +42,16 @@ function fixture(t) {
   write('scripts/ops/multitable-onprem-deploy-launcher.ps1', 'synthetic launcher')
   write('apps/web/dist/index.html', '<script src="/assets/entry.js"></script>')
   write('apps/web/dist/assets/entry.js', 'void 0')
-  // No migration implementation, site state or database is needed to check a name-only ledger.
+  // Use the reviewed release inventory, not a date cutoff on today's checkout.
+  // Later commits can introduce migrations whose timestamp sorts before the R90 tail.
   const backend = 'packages/core-backend/'
-  for (const dir of ['migrations', 'src/db/migrations']) {
-    for (const filename of fs.readdirSync(path.join(repo, backend, dir))) {
-      if (filename.endsWith('.sql')) write(backend + dir + '/' + filename, '')
-      if (dir === 'src/db/migrations' && filename.endsWith('.ts') &&
-          filename <= 'zzzz20261221100000_stock_prep_selected_reduction_receipt.ts') {
-        write(backend + 'dist/src/db/migrations/' + path.parse(filename).name + '.js', '')
-      }
-    }
+  const names = fs.readFileSync(new URL('./fixtures/migration-names.txt', import.meta.url), 'utf8').trimEnd().split(/\r?\n/)
+  assert.equal(names.length, 551)
+  assert.deepEqual(names, [...new Set(names)].sort())
+  for (const dir of ['migrations', 'src/db/migrations']) fs.mkdirSync(path.join(app, backend, dir), { recursive: true })
+  for (const migration of names) {
+    assert.match(migration, /^[\w.-]+$/)
+    write(backend + 'dist/src/db/migrations/' + migration + '.js', '')
   }
   for (const [suffix, data] of [['.zip', 'synthetic archive'], ['-deploy-bootstrap.ps1', 'synthetic launcher'],
     ['-deploy-bootstrap.bat', 'synthetic wrapper']]) {
@@ -84,5 +84,8 @@ test('reject mismatched provenance, an altered ledger and bad transport checksum
   fs.appendFileSync(path.join(root, name + '.zip'), 'changed')
   assert.throws(() => buildKit(app, root, commit), assert.AssertionError)
   write('packages/core-backend/dist/src/db/migrations/unknown.js', '')
+  assert.throws(() => migrationLedger(app, commit), /Unexpected R90 migration set/)
+  fs.unlinkSync(path.join(app, 'packages/core-backend/dist/src/db/migrations/unknown.js'))
+  write('packages/core-backend/dist/src/db/migrations/zzzz20261217100000_later_registration.js', '')
   assert.throws(() => migrationLedger(app, commit), /Unexpected R90 migration set/)
 })
