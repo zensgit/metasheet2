@@ -42,7 +42,8 @@ const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'worksp
 const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
 const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
 const CONFIG_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
-const ID = /^[!-~]{1,255}$/
+/** Any identifier the stores accept: a workspace or tenant id may hold spaces or non-ASCII letters. */
+const ID = /^(?!\s)[^\u0000-\u001f\u007f]{1,255}(?<!\s)$/
 const MAX_PAGE_INDEX = 10
 /** Both spellings an existing action would silently render as blank: a template, and a bare path expression. */
 const STEP_TEMPLATE = /\{\{\s*steps\s*\./
@@ -130,6 +131,11 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
       },
     },
   }
+}
+
+/** Does this step name its output, or use another step's? */
+export function usesStepOutputs(request: Pick<CallConnectionRequest, 'stepKey' | 'inputs'>): boolean {
+  return request.stepKey !== undefined || (request.inputs.key?.includes('{{') ?? false)
 }
 
 export function isStepReference(value: string): boolean {
@@ -306,7 +312,11 @@ export function validateCallConnectionConditions(conditions: unknown): string | 
 export function deriveCallConnectionPlan(steps: ReadonlyArray<{ type: string; config: unknown }>): StepOutputPlan {
   return deriveStepOutputPlan({
     steps: steps.map((step): StepOutputRuleStep => {
-      if (step.type !== CALL_CONNECTION_ACTION_TYPE) return { type: step.type }
+      if (step.type !== CALL_CONNECTION_ACTION_TYPE) {
+        // Only a producing step may be named; the plan refuses a stepKey on any other.
+        const named = isRecord(step.config) && step.config.stepKey !== undefined
+        return { type: step.type, ...(named ? { stepKey: (step.config as { stepKey: string }).stepKey } : {}) }
+      }
       const { stepKey, output, inputs } = step.config as CallConnectionConfig
       return {
         type: step.type,

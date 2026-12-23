@@ -180,6 +180,7 @@ import {
 } from './automation-call-connection'
 import {
   gateCallConnectionActor,
+  gateCallConnectionEnable,
   gateCallConnectionSave,
   type CallConnectionReadDeps,
   type CallConnectionRefusalCode,
@@ -2327,6 +2328,11 @@ export class AutomationService {
       const nextActionType = legacyNormalizedUpdate.actionType
       const nextActionConfig = legacyNormalizedUpdate.actionConfig
       const nextActions = input.actions !== undefined ? input.actions : existing.actions ?? null
+      // The list is what runs, and the pair only mirrors its first step: a new pair alone would be dropped silently.
+      if (input.actionConfig !== undefined && input.actions === undefined && nextActions?.length
+        && ruleCarriesCallConnection({ actionType: nextActionType, actionConfig: nextActionConfig, actions: nextActions })) {
+        throw new AutomationRuleValidationError('a rule with call_connection is edited through its actions list; send actions together with actionConfig')
+      }
       const nextExecutionMode = input.executionMode !== undefined
         ? normalizeExecutionMode(input.executionMode)
         : existing.execution_mode ?? null
@@ -2803,9 +2809,13 @@ export class AutomationService {
       bindingTenantId: runFinishedBindingTenantId,
     })
     // iPaaS S3-a1: likewise for call_connection — whatever this PATCH touches, an ENABLED rule is left behind only by
-    // a user who may use its connection operations themself.
-    if (input.enabled !== undefined ? input.enabled : boundRule.enabled !== false) {
+    // a user who may use its connection operations themself. An edit of the actions asks that of a disabled rule too:
+    // it was just described with the CREATOR's access, and the answer goes back to this user.
+    if (nextActionShapeForConditions || (input.enabled !== undefined ? input.enabled : boundRule.enabled !== false)) {
       const refusal = await gateCallConnectionActor(authoringActorId, resultingShape, this.callConnectionReadDeps('save'))
+        ?? (input.enabled === true && !nextActionShapeForConditions
+          ? await gateCallConnectionEnable({ sheetId: boundRule.sheet_id, shape: resultingShape }, this.queryFn)
+          : null)
       if (refusal) throw new AutomationRuleValidationError(refusal.message, refusal.code)
     }
 

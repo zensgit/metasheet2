@@ -3076,7 +3076,10 @@ export class AutomationExecutor {
         case 'call_connection':
           // iPaaS S3-a1: a rule can be saved; running it arrives with S3-a2. Until then the step fails, which stops
           // the rule, and no port is asked for.
-          result = { actionType: 'call_connection', status: 'failed', error: 'not_started(port_inactive)' }
+          result = {
+            actionType: 'call_connection', status: 'failed', error: 'not_started(port_inactive)',
+            output: { outcome: 'not_started', reason: 'port_inactive' },
+          }
           break
         default:
           result = {

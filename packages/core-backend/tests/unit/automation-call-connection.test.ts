@@ -302,8 +302,8 @@ describe('where the action may stand', () => {
     for (const actions of [[branch([call()])], [call(), branch([call()])]]) {
       expect(await refusal(h, h.create(body(actions, { executionMode: 'workflow_job_v1' })))).toContain('must be a top-level action')
     }
-    const parallel = { type: 'parallel_branch', config: { branches: [{ key: 'a', actions: [call()] }, { key: 'b', actions: [notify()] }] } }
-    expect(await refusal(h, h.create(body([parallel], { executionMode: 'workflow_job_v1' })))).toMatch(/^VALIDATION_ERROR: /)
+    const parallel = { type: 'parallel_branch', config: { joinMode: 'all', branches: [{ key: 'a', actions: [call()] }, { key: 'b', actions: [notify()] }] } }
+    expect(await refusal(h, h.create(body([parallel], { executionMode: 'workflow_job_v1' })))).toContain('cannot contain call_connection')
   })
 
   it('not beside a step that suspends, at the top or in a branch', async () => {
@@ -419,6 +419,51 @@ describe('whose authority', () => {
     await h.patch({ enabled: false }, OUTSIDER)
     expect(h.rules.get('atr_1')!.enabled).toBe(false)
     expect(await refusal(h, h.patch({ enabled: true }))).toMatch(/^CALL_CONNECTION_DISABLED: /)
+  })
+
+  it('switching off in the same request does not let an outsider rewrite the actions', async () => {
+    const h = makeService()
+    h.seed()
+    const edit = { enabled: false, actions: [call('cfg_keyed', { inputs: { key: 'A' } })], actionType: 'call_connection' }
+    expect(await refusal(h, h.patch(edit, OUTSIDER))).toMatch(/^CALL_CONNECTION_USER_UNAUTHORIZED: /)
+    await h.patch(edit, COLLEAGUE)
+    expect(h.rules.get('atr_1')!.enabled).toBe(false)
+  })
+
+  it('switching on asks again what may have changed since the save', async () => {
+    const named = stamped('cfg_list', { stepKey: 'orders' })
+    const seed = { enabled: false, action_config: named, actions: [{ type: 'call_connection', config: named }] }
+    const h = makeService()
+    h.seed(seed)
+    vi.stubEnv(OUTPUTS_FLAG, 'false')
+    expect(await refusal(h, h.patch({ enabled: true }))).toMatch(/^STEP_OUTPUTS_DISABLED: /)
+    vi.stubEnv(OUTPUTS_FLAG, 'true')
+    await h.patch({ enabled: true })
+    const archived = makeService({ registeredTenant: null })
+    archived.seed(seed)
+    expect(await refusal(archived, archived.patch({ enabled: true }))).toContain('active registered project sheet')
+  })
+
+  it('a new pair without the list is refused, not dropped', async () => {
+    const h = makeService()
+    h.seed()
+    expect(await refusal(h, h.patch({ actionConfig: call('cfg_keyed', { inputs: { key: 'A' } }).config }))).toContain('send actions together')
+    h.seed({ actions: null })
+    await h.patch({ actionConfig: call('cfg_keyed', { inputs: { key: 'A' } }).config })
+    expect(h.rules.get('atr_1')!.action_config).toEqual(stamped('cfg_keyed', { inputs: { key: 'A' } }))
+  })
+
+  it('only a call_connection step can carry a stepKey', async () => {
+    const h = makeService()
+    expect(await refusal(h, h.create(body([call('cfg_list', { stepKey: 'a' }), notify({ stepKey: 'a' })])))).toContain('only a call_connection step can carry a stepKey')
+  })
+
+  it('a workspace id may hold spaces and non-ASCII letters, not control characters', async () => {
+    const h = makeService()
+    const at = (workspaceId: string) => call('cfg_list', { operation: { kind: 'read_source_config', configId: 'cfg_list', workspaceId } })
+    await h.create(body([at('\u4e00\u53f7 \u5de5\u4f5c\u533a')]))
+    expect(port.described[0].workspaceId).toBe('\u4e00\u53f7 \u5de5\u4f5c\u533a')
+    for (const bad of ['a\nb', '', ' a']) expect(await refusal(h, h.create(body([at(bad)])))).toContain('workspaceId must be an identifier')
   })
 
   it('a stored config without its binding cannot be left enabled', async () => {

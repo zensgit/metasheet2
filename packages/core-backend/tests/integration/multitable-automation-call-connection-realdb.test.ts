@@ -152,9 +152,10 @@ describeIfDatabase('call_connection rules on real tables', () => {
   })
 
   it('the migration admits the type, refuses to be undone while a rule uses it, and round-trips', async () => {
-    const rule = await create([call('cfg_e')])
+    const rule = await create([{ type: 'record_click', config: {} }, call('cfg_e')])
+    await q(`DELETE FROM automation_rules WHERE sheet_id = $1 AND id <> $2`, [SHEET, rule.id])
     const constraint = async () => String(((await q(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'chk_automation_action_type'`)).rows[0] as { def: string }).def)
-    await expect(db.transaction().execute((trx) => down(trx as never))).rejects.toThrow(/chk_automation_action_type/)
+    await expect(db.transaction().execute((trx) => down(trx as never))).rejects.toThrow('call_connection rules still exist')
     expect(await constraint(), 'the refused down changed nothing').toContain('call_connection')
     await q(`DELETE FROM automation_rules WHERE id = $1 OR (sheet_id = $2 AND action_type = 'call_connection')`, [rule.id, SHEET])
     await db.transaction().execute((trx) => down(trx as never))

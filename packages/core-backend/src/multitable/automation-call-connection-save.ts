@@ -21,6 +21,7 @@ import {
   stampCallConnectionConfig,
   topLevelSteps,
   usesStepOutput,
+  usesStepOutputs,
   validateCallConnectionPlacement,
   type CallConnectionBinding,
   type CallConnectionRequest,
@@ -75,6 +76,7 @@ const RULE_SHEET_MESSAGES: Readonly<Record<Exclude<RunIntegrationJobRuleSheetVer
 })
 
 const PLAN_MESSAGES: Partial<Record<RunValueStoreErrorCode, string>> = {
+  RUN_VALUE_STEP_KEY_INVALID: 'only a call_connection step can carry a stepKey',
   RUN_VALUE_STEP_KEY_DUPLICATE: 'two steps of the rule use the same stepKey',
   RUN_VALUE_REF_UNKNOWN: 'a steps.* value names a step or a column that does not exist',
   RUN_VALUE_REF_SELF: 'a step cannot use its own output',
@@ -145,8 +147,7 @@ export async function gateCallConnectionSave(
     if ('error' in parsed) return { refusal: invalid(parsed.error) }
     requests.set(index, { path, request: parsed.request })
   }
-  const usesOutputs = [...requests.values()].some(({ request }) => request.stepKey !== undefined || request.inputs.key?.includes('{{'))
-  if (usesOutputs && !isAutomationStepOutputsEnabled()) return { refusal: STEP_OUTPUTS_DISABLED }
+  if (!isAutomationStepOutputsEnabled() && [...requests.values()].some(({ request }) => usesStepOutputs(request))) return { refusal: STEP_OUTPUTS_DISABLED }
 
   const binding = await deps.resolveBinding()
   const sheet = await checkRunIntegrationJobRuleSheet(deps.query, { sheetId: input.sheetId, tenantId: binding.tenantId })
@@ -181,6 +182,23 @@ export async function gateCallConnectionSave(
     stampedTopLevel: pairIsCall,
     stampedActions: listed,
   }
+}
+
+/**
+ * What switching a STORED rule on asks again, because it may have changed since the rule was saved: the step-output
+ * switch and the sheet's registration. A config that no longer parses is gateCallConnectionActor's to refuse.
+ */
+export async function gateCallConnectionEnable(
+  input: { sheetId: string; shape: CallConnectionRuleShape },
+  query: ManualRowsQueryFn,
+): Promise<CallConnectionRefusal | null> {
+  const configs = topLevelSteps(input.shape)
+    .filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE)
+    .flatMap((step) => parsePersistedCallConnectionConfig(step.config) ?? [])
+  if (configs.length === 0) return null
+  if (!isAutomationStepOutputsEnabled() && configs.some(usesStepOutputs)) return STEP_OUTPUTS_DISABLED
+  const sheet = await checkRunIntegrationJobRuleSheet(query, { sheetId: input.sheetId, tenantId: configs[0].binding.tenantId })
+  return sheet.ok === false ? invalid(RULE_SHEET_MESSAGES[sheet.refusal]) : null
 }
 
 /**
