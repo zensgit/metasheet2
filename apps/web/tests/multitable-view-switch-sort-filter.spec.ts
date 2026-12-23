@@ -218,7 +218,7 @@ function mountHarness(
       grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed })
       // Same call sequence as MultitableWorkbench.vue onToggleSort (header click) / onUpdateSort / onClearFilters.
       function onToggleSort(fieldId: string) {
-        const ex = grid.sortRules.value.find((r) => r.fieldId === fieldId)
+        const ex = grid.appliedSortRules.value.find((r) => r.fieldId === fieldId)
         if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
         else if (ex.direction === 'asc') grid.addSortRule({ fieldId, direction: 'desc' })
         else grid.removeSortRule(fieldId)
@@ -240,7 +240,7 @@ function mountHarness(
           onClearFilters, onApplySortFilter: grid.applySortFilter,
         }),
         h(MetaGridTable, {
-          rows: grid.rows.value, visibleFields: FIELDS, sortRules: grid.sortRules.value, loading: false,
+          rows: grid.rows.value, visibleFields: FIELDS, sortRules: grid.appliedSortRules.value, loading: false,
           currentPage: 1, totalPages: 1, startIndex: 0, canEdit: true, searchText: '', rowDensity: 'normal',
           enableMultiSelect: false,
           onToggleSort,
@@ -727,7 +727,7 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
   // #6075 round 3 (S2) corrected this test's claim: the rollback keeps the edit staged for a retry only when the reload
   // after the failed PATCH ALSO fails (as here). When that reload succeeds, its re-sync replaces the edit — see the
   // round-3 "PATCH 403 + GET OK" test, which asserts the failure is surfaced instead.
-  it('a FAILED write whose reload ALSO fails is rolled back: the edit stays staged and the next load retries it', async () => {
+  it('a FAILED write whose reload ALSO fails is rolled back: the edit stays staged and 应用 retries it', async () => {
     const server = makeServer()
     const onFailed = vi.fn()
     const { grid } = mountHarness(server, 'view_all', undefined, onFailed)
@@ -746,10 +746,14 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     expect(grid().sortRules.value).toEqual([]) // the user's edit is still on screen…
     expect(grid().sortFilterDirty.value).toBe(true) // …and staged again
 
-    // The network is back: the next load retries exactly the failed write.
+    // The network is back: a reload keeps the edit staged, and 应用 retries exactly the failed write.
     server.heldUpdateViews.clear()
     server.failingLoads.clear()
     await grid().loadViewData(0)
+    await flush()
+    expect(server.updateView).toHaveBeenCalledTimes(1)
+    expect(grid().sortRules.value).toEqual([])
+    grid().applySortFilter()
     await flush()
     expect(server.updateView).toHaveBeenCalledTimes(2)
     expect(server.updateView.mock.calls[1]).toEqual(['view_all', { sortInfo: { rules: [] } }])
@@ -774,8 +778,8 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     server.landUpdate() // A's PATCH finally lands
     await flush()
     expect(grid().sortFilterDirty.value).toBe(true)
-    // …so B's next load still applies B's staged edit — into B only.
-    await grid().loadViewData(0)
+    // …so 应用 still saves B's staged edit — into B only.
+    grid().applySortFilter()
     await flush()
     expect(server.updateView).toHaveBeenCalledTimes(2)
     expect(server.updateView.mock.calls[1]).toEqual(['view_new', { sortInfo: { rules: [{ fieldId: 'fld_qty', desc: true }] } }])
@@ -805,6 +809,249 @@ describe('#6075 round 2: in-flight writes, discarded edits, and the column / gro
     expect(server.updateView.mock.calls[1]).toEqual(['view_new', { sortInfo: { rules: [{ fieldId: 'fld_qty', desc: false }] } }])
     expect(server.store.view_new.sortInfo).toEqual({ rules: [{ fieldId: 'fld_qty', desc: false }] })
     expect(server.store.view_all).toEqual(viewA())
+  })
+
+  it('a read never saves a staged edit: it stays staged, and only the facet not edited follows the server', async () => {
+    const server = makeServer()
+    const { container, grid } = mountHarness(server)
+    await flush()
+    removeAllSorts(grid())
+    // Someone else changes the view's filter meanwhile.
+    const theirs = { conjunction: 'and', conditions: [{ fieldId: 'fld_key', operator: 'is', value: 'K' }] }
+    server.store.view_all.filterInfo = theirs
+    await grid().loadViewData(0)
+    await flush()
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(server.store.view_all.sortInfo).toEqual(viewA().sortInfo)
+    expect(grid().sortRules.value).toEqual([])
+    expect(grid().filterRules.value).toEqual([{ fieldId: 'fld_key', operator: 'is', value: 'K' }])
+    expect(grid().sortFilterDirty.value).toBe(true)
+    expect(badgeOf(sortTrigger(container))).toBeNull()
+
+    grid().applySortFilter()
+    await flush()
+    // Only the edited facet goes out: the other person's filter is not written back.
+    expect(server.updateView.mock.calls).toEqual([['view_all', { sortInfo: { rules: [] } }]])
+    expect(server.store.view_all.filterInfo).toEqual(theirs)
+    expect(grid().sortFilterDirty.value).toBe(false)
+  })
+
+  it('an edit staged WHILE a page loads is still there, unsaved, when the page arrives', async () => {
+    const server = makeServer()
+    const { grid } = mountHarness(server)
+    await flush()
+    const loading = grid().loadViewData(0)
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'K' })
+    await loading
+    await flush()
+    expect(grid().filterRules.value).toHaveLength(2)
+    expect(grid().sortFilterDirty.value).toBe(true)
+    expect(server.updateView).not.toHaveBeenCalled()
+  })
+
+  it('an edit staged while 应用 is being saved is not part of it, and stays staged', async () => {
+    const server = makeServer()
+    const { grid } = mountHarness(server)
+    await flush()
+    server.heldUpdateViews.add('view_all')
+    removeAllSorts(grid())
+    grid().applySortFilter()
+    await flush()
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'K' })
+    server.landUpdate()
+    await flush()
+    expect(server.updateView.mock.calls).toEqual([['view_all', { sortInfo: { rules: [] } }]])
+    expect(grid().sortRules.value).toEqual([])
+    expect(grid().filterRules.value).toHaveLength(2)
+    expect(grid().sortFilterDirty.value).toBe(true)
+  })
+
+  it('the header shows the sort the rows were read with, and a click goes on from there', async () => {
+    const server = makeServer()
+    const { container, grid } = mountHarness(server)
+    await flush()
+    const shown = headerArrows(container)
+    const applied = grid().appliedFilter.value
+    grid().addSortRule({ fieldId: 'fld_qty', direction: 'desc' })
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'K' })
+    await grid().loadViewData(0)
+    await flush()
+    // The toolbar replaces a rule in place (onUpdateSort).
+    grid().sortRules.value[0] = { fieldId: 'fld_proj', direction: 'desc' }
+    await flush()
+    expect(headerArrows(container)).toEqual(shown)
+    expect(grid().appliedFilter.value).toEqual(applied)
+    grid().sortRules.value[0] = { fieldId: 'fld_proj', direction: 'asc' }
+    expect(applied!.fieldIds).toEqual(['fld_proj'])
+    grid().applySortFilter()
+    await flush()
+    expect(headerArrows(container)).toEqual(['▼', '▲', '▼'])
+    expect(grid().appliedFilter.value!.fieldIds).toEqual(['fld_proj', 'fld_key'])
+  })
+
+  it('an edit staged by one account is not taken over by the next one reading the same view', async () => {
+    const signIn = (sub: string) => localStorage.setItem('auth_token', `test.${btoa(JSON.stringify({ sub }))}.test`)
+    signIn('user-a')
+    try {
+      const server = makeServer()
+      const { grid } = mountHarness(server)
+      await flush()
+      grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'A only' })
+      signIn('user-b')
+      await grid().loadViewData(0)
+      await flush()
+      expect(grid().filterRules.value).toHaveLength(1)
+      expect(grid().sortFilterDirty.value).toBe(false)
+      expect(server.updateView).not.toHaveBeenCalled()
+    } finally { localStorage.removeItem('auth_token') }
+  })
+
+  it.each(['reload', '应用'])('an edit staged on a personal config never reaches the shared view after a reset (%s)', async (next) => {
+    const server = makeServer()
+    let personal = true
+    const { grid } = mountHarness(server, 'view_all', () => personal)
+    await flush()
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'private' })
+    personal = false
+    if (next === 'reload') await grid().loadViewData(0)
+    else grid().applySortFilter()
+    await flush()
+    expect(grid().filterRules.value).toHaveLength(1)
+    expect(grid().sortFilterDirty.value).toBe(false)
+    expect(server.updateView).not.toHaveBeenCalled()
+  })
+
+  it('leaving personal mode drops what was staged in it at once, also when nothing was ever saved there', async () => {
+    const server = makeServer()
+    const personal = ref(false)
+    const { grid } = mountHarness(server, 'view_all', () => personal.value)
+    await flush()
+    personal.value = true
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'private' })
+    // A context refresh finds no saved override: back in shared mode, without a read of the rows.
+    personal.value = false
+    expect(grid().filterRules.value).toHaveLength(1)
+    expect(grid().sortFilterDirty.value).toBe(false)
+    grid().addSortRule({ fieldId: 'fld_qty', direction: 'desc' })
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView).toHaveBeenCalledTimes(1)
+    expect(Object.keys(server.updateView.mock.calls[0][1] as object)).toEqual(['sortInfo'])
+  })
+
+  it('after leaving personal mode the shared rules are read, so the next header click is saved', async () => {
+    const server = makeServer()
+    const personal = ref(true)
+    const { container, grid } = mountHarness(server, 'view_new', () => personal.value)
+    await flush()
+    personal.value = false
+    await flush()
+    headerByName(container, '数量').click()
+    await flush()
+    expect(server.updateView.mock.calls).toEqual([['view_new', { sortInfo: { rules: [{ fieldId: 'fld_qty', desc: false }] } }]])
+    expect(grid().sortFilterDirty.value).toBe(false)
+  })
+
+  it('a staged filter on a column deleted since is dropped, and does not block the next sort', async () => {
+    const server = makeServer()
+    const { grid } = mountHarness(server, 'view_new')
+    await flush()
+    grid().addFilterRule({ fieldId: 'fld_gone', operator: 'isEmpty' })
+    await grid().loadViewData(0)
+    await flush()
+    expect(grid().filterRules.value).toEqual([])
+    expect(grid().sortFilterDirty.value).toBe(false)
+  })
+
+  it('a personal write still waiting when the view goes back to shared is not sent to it', async () => {
+    const server = makeServer()
+    const personal = ref(true)
+    vi.spyOn(server.client, 'getPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
+    let land!: () => void
+    const put = vi.spyOn(server.client, 'putPersonalViewConfig').mockReturnValueOnce(new Promise((resolve) => { land = () => resolve({} as never) }))
+    const onFailed = vi.fn()
+    const { grid } = mountHarness(server, 'view_all', () => personal.value, onFailed)
+    await flush()
+    removeAllSorts(grid())
+    grid().applySortFilter()
+    await flush()
+    grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'private' })
+    grid().applySortFilter()
+    await flush()
+    personal.value = false
+    land()
+    await flush()
+    expect(put).toHaveBeenCalledTimes(1)
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(onFailed).toHaveBeenCalledTimes(1)
+  })
+
+  it('another account whose read fails does not see the edits staged before it', async () => {
+    const signIn = (sub: string) => localStorage.setItem('auth_token', `test.${btoa(JSON.stringify({ sub }))}.test`)
+    signIn('user-a')
+    try {
+      const server = makeServer()
+      const { grid } = mountHarness(server)
+      await flush()
+      grid().addFilterRule({ fieldId: 'fld_key', operator: 'is', value: 'A only' })
+      signIn('user-b')
+      server.failingLoads.add('view_all')
+      await grid().loadViewData(0)
+      await flush()
+      expect(grid().filterRules.value).toEqual([])
+      expect(grid().sortFilterDirty.value).toBe(false)
+    } finally { localStorage.removeItem('auth_token') }
+  })
+
+  it('an 应用 that is refused gives way to the stored rules, also when another read lands instead of its own', async () => {
+    const server = makeServer()
+    const onFailed = vi.fn()
+    const { container, grid } = mountHarness(server, 'view_all', undefined, onFailed)
+    await flush()
+    const shown = headerArrows(container)
+    server.heldUpdateViews.add('view_all')
+    removeAllSorts(grid())
+    grid().applySortFilter()
+    await flush()
+    const search = grid().loadViewData(0)
+    server.failUpdate()
+    await search
+    await flush()
+    expect(onFailed).toHaveBeenCalledTimes(1)
+    expect(grid().sortRules.value).toHaveLength(3)
+    expect(grid().sortFilterDirty.value).toBe(false)
+    expect(headerArrows(container)).toEqual(shown)
+  })
+
+  it.each(['after', 'before'])('undoing an 应用 stays staged when a read overtakes its write, which lands %s that read', async (lands) => {
+    vi.useFakeTimers()
+    const server = makeServer()
+    const { grid } = mountHarness(server)
+    await flush()
+    const stored = [...grid().sortRules.value]
+    server.heldUpdateViews.add('view_all')
+    removeAllSorts(grid())
+    grid().applySortFilter()
+    await flush()
+    for (const rule of stored) grid().addSortRule(rule)
+    const old = JSON.parse(JSON.stringify(server.store.view_all))
+    let answer!: () => void
+    server.loadView.mockImplementationOnce(() => new Promise((resolve) => {
+      answer = () => resolve({ fields: FIELDS, rows: [], view: old, page: { offset: 0, limit: 50, total: 0, hasMore: false } } as never)
+    }))
+    const search = grid().loadViewData(0)
+    await vi.advanceTimersByTimeAsync(SORT_FILTER_WRITE_WAIT_MS)
+    server.heldUpdateViews.clear()
+    if (lands === 'before') { server.landUpdate(); await flush() }
+    answer()
+    await search
+    expect(grid().sortFilterDirty.value).toBe(true)
+    if (lands === 'after') { server.landUpdate(); await flush() }
+    expect(server.store.view_all.sortInfo).toEqual({ rules: [] })
+    grid().applySortFilter()
+    await flush()
+    expect(server.store.view_all.sortInfo).toEqual(viewA().sortInfo)
+    expect(grid().sortFilterDirty.value).toBe(false)
   })
 
   it('discardUnappliedSortFilterEdits (视图管理 save / revert): the reload re-syncs from the saved view and PATCHes nothing', async () => {
@@ -1145,7 +1392,7 @@ describe('#6075 round 3: bounded read-after-write, surfaced write failures, disc
     expect(onFailed.mock.calls).toEqual([['view_all']])
   })
 
-  it('S3: restore() after a FAILED dialog save puts the staged edit back — the next load PATCHes it as before', async () => {
+  it('S3: restore() after a FAILED dialog save puts the staged edit back — 应用 PATCHes it as before', async () => {
     const server = makeServer()
     const { container, grid } = mountHarness(server)
     await flush()
@@ -1157,9 +1404,9 @@ describe('#6075 round 3: bounded read-after-write, surfaced write failures, disc
     expect(grid().sortFilterDirty.value).toBe(false)
     restore()
     expect(grid().sortFilterDirty.value).toBe(true)
-    // The toolbar still shows the staged removal, and the next load applies it into A — against A's real baseline.
+    // The toolbar still shows the staged removal, and 应用 saves it into A — against A's real baseline.
     expect(badgeOf(sortTrigger(container))).toBeNull()
-    await grid().loadViewData(0)
+    grid().applySortFilter()
     await flush()
     expect(server.updateView.mock.calls).toEqual([['view_all', { sortInfo: { rules: [] } }]])
     expect(server.store.view_all.sortInfo).toEqual({ rules: [] })

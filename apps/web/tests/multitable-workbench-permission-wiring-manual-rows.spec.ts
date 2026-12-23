@@ -2473,7 +2473,7 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(showSuccessSpy.mock.calls.map(call => call[0])).toEqual(['已新增 1 行'])
   })
 
-  const pasteThenFinish = async (meanwhile: () => void, answer?: Error) => {
+  const pasteThenFinish = async (meanwhile: () => void) => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mount('grid', withBlock())
     await copyRows(['a'])
@@ -2484,25 +2484,17 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     meanwhile()
     await flushUi()
     gridMock.loadViewData.mockClear()
-    finish(answer ? Promise.reject(answer) : { record: null })
+    finish({ record: null })
     await flushUi()
     return { running }
   }
   const said = () => showSuccessSpy.mock.calls.map(call => call[0])
 
-  it('sort/filter edits not applied yet are never saved by the refresh after a paste', async () => {
+  it('the rows are read again also while sort/filter edits are staged: a read does not save them', async () => {
     try {
       await (await pasteThenFinish(() => { gridMock.sortFilterDirty.value = true })).running
-      expect(gridMock.loadViewData).not.toHaveBeenCalled()
-      expect(said()).toEqual(['已新增 1 行（表中暂未刷新，请先应用筛选/排序更改再核对）'])
-    } finally { gridMock.sortFilterDirty.value = false }
-  })
-
-  it('a row that may have been added is not to be looked for in rows read before it', async () => {
-    try {
-      await (await pasteThenFinish(() => { gridMock.sortFilterDirty.value = true }, refusal(502, '网关错误'))).running
-      expect(gridMock.loadViewData).not.toHaveBeenCalled()
-      expect(showErrorSpy.mock.calls.at(-1)![0]).toMatch(/1 行结果不明.*表中暂未刷新，请先应用筛选\/排序更改再核对/)
+      expect(gridMock.loadViewData).toHaveBeenCalledTimes(1)
+      expect(said()).toEqual(['已新增 1 行'])
     } finally { gridMock.sortFilterDirty.value = false }
   })
 
