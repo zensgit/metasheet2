@@ -2569,6 +2569,12 @@ jobs:
             tests/integration/b2a-operation-claim-078-realdb.test.ts \
             --reporter=dot
 
+      # The selected dispatch suite owns its schema, including rollback probes.
+      - name: Verify selected stock preparation dispatch in isolated PostgreSQL
+        run: |
+          node --test scripts/ops/stock-preparation-dispatch-report.test.mjs
+          node scripts/ops/run-stock-preparation-dispatch-realdb.mjs
+
       - name: Upload multitable-db test results
         if: always()
         uses: actions/upload-artifact@v4
