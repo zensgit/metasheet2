@@ -470,6 +470,13 @@
             {{ tr('Clear filters', '清除筛选') }}
           </button>
         </div>
+        <p
+          v-if="!reportsUnavailable"
+          class="attendance__field-hint"
+          data-reports-kpi-note
+        >
+          {{ tr('Flagged and Early leave count only the records on this page, not the whole date range. Early leave counts only records whose final status is Early leave; Adjusted and Late + Early records are not included, even when they have early-leave minutes. In the table, the Early leave column shows early-leave minutes, and the Early leave count column counts one whenever a record has early-leave minutes.', '「异常」「早退」只统计本页记录，不是整段日期的汇总。「早退」只数最终状态为「早退」的记录，「已调整」「迟到+早退」的记录即使有早退分钟也不计入。表格的「早退」列是早退分钟，「早退次数」列有早退分钟就记一次。') }}
+        </p>
         <details class="attendance__reports-caliber" data-reports-insight="caliber-guide" data-attendance-caliber-guide>
           <summary>{{ tr('Caliber guide', '口径说明') }}</summary>
           <p class="attendance__field-hint">
