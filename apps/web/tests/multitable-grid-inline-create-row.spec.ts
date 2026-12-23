@@ -42,48 +42,15 @@ function mountGrid(props: Record<string, unknown>) {
   return container
 }
 
-describe('MetaGridTable inline create row', () => {
-  const btnText = (root: HTMLElement) =>
-    (root.querySelector('.meta-grid__add-row-btn')?.textContent ?? '').replace(/\s+/g, ' ').trim()
-
-  it('renders the "+" add-row when canCreate and rows exist (single + glyph, no duplicate)', () => {
-    const root = mountGrid({ canCreate: true, rows: ONE_ROW })
-    expect(root.querySelector('.meta-grid__add-row-btn')).not.toBeNull()
-    // exact normalized text — guards against the "+ +" glyph/label duplication
-    expect(btnText(root)).toBe('+ New record')
-  })
-
-  it('localizes the add-row label in zh-CN (single + glyph)', () => {
-    useLocale().setLocale('zh-CN')
-    const root = mountGrid({ canCreate: true, rows: ONE_ROW })
-    expect(btnText(root)).toBe('+ 新建记录')
-  })
-
-  it('hides the add-row when canCreate is false (capability gate)', () => {
-    const root = mountGrid({ canCreate: false, rows: ONE_ROW })
-    expect(root.querySelector('.meta-grid__add-row-btn')).toBeNull()
-  })
-
-  it('hides the add-row when there are no rows (empty-state CTA owns that case)', () => {
-    const root = mountGrid({ canCreate: true, rows: [] })
-    expect(root.querySelector('.meta-grid__add-row-btn')).toBeNull()
-    // empty state still shown
-    expect(root.textContent ?? '').toContain('No records yet')
-  })
-
-  it('emits create-record on click (wired to the gated create path)', async () => {
-    const onCreateRecord = vi.fn()
-    const root = mountGrid({ canCreate: true, rows: ONE_ROW, onCreateRecord })
-    const btn = root.querySelector('.meta-grid__add-row-btn') as HTMLButtonElement
-    btn.click()
-    expect(onCreateRecord).toHaveBeenCalledTimes(1)
-  })
+// Owner 2026-12-22: the toolbar's and the last-row 「+ 新建记录」 duplicated the footer's. The footer keeps the only one.
+it.each([['with rows', ONE_ROW], ['empty', []]])('%s: no create button sits inside the scrolling table', (_label, rows) => {
+  const root = mountGrid({ canCreate: true, rows })
+  expect(root.querySelector('.meta-grid__table-wrap .meta-grid__add-row-btn')).toBeNull()
+  expect(root.querySelectorAll('.meta-grid__footer-add-btn')).toHaveLength(1)
 })
 
-// 客户反馈 2026-10-27 (R74): 「页面拉到底才有新增记录，如有1000行，我一定要拉到1000行后才可以新增」. The inline row above
-// only appears once every row is loaded (the flat grid appends as it scrolls), so the footer — outside the scroll
-// area, always on screen — carries its own 「+ 新建记录」, under the same canCreate gate (which the workbench already
-// turns off when a sheet's required columns are PLM-locked, R68).
+// 客户反馈 2026-10-27 (R74): 「如有1000行，我一定要拉到1000行后才可以新增」. The footer is outside the scroll area, always
+// on screen, under the canCreate gate the workbench turns off when a sheet's required columns are PLM-locked (R68).
 describe('MetaGridTable footer add-record entry', () => {
   const footerBtn = (root: HTMLElement) => root.querySelector('[data-testid="grid-footer-add-record"]') as HTMLButtonElement | null
   const text = (el: Element | null) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim()
@@ -100,7 +67,7 @@ describe('MetaGridTable footer add-record entry', () => {
     expect(onCreateRecord).toHaveBeenCalledTimes(1)
   })
 
-  it('stays in the footer while the flat grid has more rows to scroll-load (where the inline row is not reachable yet)', () => {
+  it('stays in the footer while the flat grid has more rows to scroll-load', () => {
     const root = mountGrid({ canCreate: true, rows: ONE_ROW, canLoadMore: true, infiniteScroll: true, totalPages: 20, currentPage: 1, totalRows: 1000, pageSize: 50 })
     expect(footerBtn(root)).not.toBeNull()
   })
@@ -111,9 +78,14 @@ describe('MetaGridTable footer add-record entry', () => {
     expect(root.querySelector('.meta-grid__pagination')).toBeNull()
   })
 
-  it('is hidden on an empty sheet (the empty state owns that case)', () => {
-    const root = mountGrid({ canCreate: true, rows: [] })
-    expect(footerBtn(root)).toBeNull()
+  it.each([
+    ['an empty sheet', { rows: [] }],
+    ['a search without matches', { searchText: 'no such value', totalRows: 0 }],
+  ])('stays on %s, where no other create entry is left', (_label, props) => {
+    const onCreateRecord = vi.fn()
+    const root = mountGrid({ canCreate: true, onCreateRecord, ...props })
+    footerBtn(root)!.click()
+    expect(onCreateRecord).toHaveBeenCalledTimes(1)
   })
 
   it('zh: 「+ 新建记录」', () => {

@@ -55,10 +55,10 @@ export function rangeContains(range: CellRange, point: CellPoint): boolean {
 }
 export function rangeSize(range: CellRange): number { return (range.bottom - range.top + 1) * (range.right - range.left + 1) }
 
-function matrixShape(matrix: unknown[][]): { height: number; width: number } {
+function matrixShape(matrix: unknown[][], limit = LIMIT): { height: number; width: number } {
   const height = matrix.length, width = matrix[0]?.length ?? 0
   if (!height || !width || matrix.some(row => row.length !== width)) fail('INVALID_CLIPBOARD')
-  if (height * width > LIMIT) fail('TOO_LARGE')
+  if (height * width > limit) fail('TOO_LARGE')
   return { height, width }
 }
 
@@ -96,8 +96,9 @@ export function parseClipboardMatrix(text: string): string[][] {
   return matrix
 }
 
-export function serializeClipboardMatrix(values: unknown[][]): string {
-  const { width, height } = matrixShape(values)
+/** `limit` bounds the cells of a range copy, which can be pasted back over cells. A copy of whole rows passes Infinity. */
+export function serializeClipboardMatrix(values: unknown[][], limit = LIMIT): string {
+  const { width, height } = matrixShape(values, limit)
   return values.map((row, index) => row.map(value => {
     const text = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)
     // A bare final newline terminates the previous row. A tab already marks a multi-column blank row.
