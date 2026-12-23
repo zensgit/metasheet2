@@ -20,7 +20,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vit
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { createRecoveryArchiveWorkerAuthorization, createRecoveryArchiveWorkerCallbacks, createRecoveryArchiveDerivedProcessor, createRecoveryComputedHelpers, setYjsInvalidatorForRoutes, univerMetaRouter } from '../../src/routes/univer-meta'
-import { activateCheckpoint, type QueryFn } from '../../src/multitable/history-trust-checkpoint'
+import type { QueryFn } from '../../src/multitable/permission-service'
+import type { UniverMetaField } from '../../src/multitable/record-write-service'
+import { activateCheckpoint } from '../../src/multitable/history-trust-checkpoint'
 import * as exactApply from '../../src/multitable/exact-anchor-recovery-execute'
 import * as realtimeMod from '../../src/multitable/realtime-publish'
 import { eventBus } from '../../src/integration/events/event-bus'
@@ -556,7 +558,7 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
     enableRecoveryExecute()
     const rtSpy = vi.spyOn(realtimeMod, 'publishMultitableSheetRealtime')
     const busSpy = vi.spyOn(eventBus, 'emit')
-    const yjsSpy = vi.fn(async (_ids: string[]) => {})
+    const yjsSpy = vi.fn(async (_ids: string[], _owners?: Array<{ recordId: string; incarnation: string | null }>) => {})
     setYjsInvalidatorForRoutes(yjsSpy)
     try {
       const { anchorOp } = await seedWorld({ withSideEffects: true })
@@ -692,15 +694,17 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
       expect(String((notifRows.rows[0] as { revision_id: unknown }).revision_id)).toBe(String(revId))
       expect((notifRows.rows[0] as { event_type: string }).event_type).toBe('record.updated')
 
-      // Yjs invalidation: exact affected source + related record ids (not unrelated)
+      // Document targets include the authoritative source and its changed mirror edges.
       expect(yjsSpy).toHaveBeenCalled()
       const yjsIds = new Set((yjsSpy.mock.calls as Array<[string[]]>).flatMap((c) => c[0] ?? []))
-      expect(yjsIds.has(REC_A)).toBe(true)
-      expect(yjsIds.has(REC_REL)).toBe(true)
-      expect(yjsIds.has(REC_TGT_ANCHOR)).toBe(true)
-      expect(yjsIds.has(REC_TGT_LIVE)).toBe(true)
-      expect(yjsIds.has(REC_REL_UNRELATED)).toBe(false)
-      expect(yjsIds.has(REC_B)).toBe(false)
+      expect(yjsIds).toEqual(new Set([REC_A, REC_TGT_ANCHOR, REC_TGT_LIVE]))
+      const observed = await q(`SELECT id AS "recordId", yjs_incarnation AS incarnation, version::int AS "committedVersion",
+        (SELECT s.epoch FROM meta_record_yjs_states s WHERE s.record_id = meta_records.id) AS "documentEpoch"
+        FROM meta_records WHERE id = ANY($1::text[])`, [[REC_A, REC_TGT_ANCHOR, REC_TGT_LIVE]])
+      expect(observed.rows).toHaveLength(3)
+      const expected = observed.rows.map(({ documentEpoch, ...owner }) =>
+        owner.recordId === REC_A ? owner : { ...owner, documentEpoch })
+      expect(new Set(yjsSpy.mock.calls.flatMap(call => call[1] ?? []))).toEqual(new Set(expected))
 
       // Negative golden: unrelated related-sheet row untouched
       const unrelAfter = (await q('SELECT data FROM meta_records WHERE id = $1', [REC_REL_UNRELATED])).rows[0] as {
@@ -775,10 +779,13 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
   test('RESET LINK INVALIDATION: deleting a target invalidates the surviving inbound source record', async () => {
     enableRecoveryExecute()
     const rtSpy = vi.spyOn(realtimeMod, 'publishMultitableSheetRealtime')
-    const yjsSpy = vi.fn(async (_ids: string[]) => {})
+    const yjsSpy = vi.fn(async (_ids: string[], _owners?: Array<{ recordId: string; incarnation: string | null }>) => {})
     setYjsInvalidatorForRoutes(yjsSpy)
     try {
       const { anchorOp } = await seedWorld({ withSideEffects: true })
+      const prior = await q(`SELECT id AS "recordId", yjs_incarnation AS incarnation, version::int AS "committedVersion",
+        (SELECT s.epoch FROM meta_record_yjs_states s WHERE s.record_id = meta_records.id) AS "documentEpoch"
+        FROM meta_records WHERE id = ANY($1::text[])`, [[REC_B, REC_REL]])
       await q('DELETE FROM meta_links WHERE field_id = $1', [F_REL_LINK])
       await q('INSERT INTO meta_links (field_id, record_id, foreign_record_id) VALUES ($1,$2,$3)', [
         F_REL_LINK,
@@ -808,6 +815,11 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
       expect(related!.recordPatches).toBeUndefined()
       const yjsIds = new Set((yjsSpy.mock.calls as Array<[string[]]>).flatMap((call) => call[0] ?? []))
       expect(yjsIds.has(REC_REL)).toBe(true)
+      expect(prior.rows).toHaveLength(2)
+      const expected = prior.rows.map(row => row.recordId === REC_B
+        ? { recordId: row.recordId, incarnation: row.incarnation, retired: true }
+        : row)
+      expect(yjsSpy.mock.calls.flatMap(call => call[1] ?? [])).toEqual(expect.arrayContaining(expected))
       expect((await q(
         'SELECT 1 FROM meta_links WHERE field_id = $1 AND record_id = $2 AND foreign_record_id = $3',
         [F_REL_LINK, REC_REL, REC_B],
@@ -1323,7 +1335,7 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
       await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [REC_A, JSON.stringify({ [F_NUM]: 10 })])
       await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [recordId, JSON.stringify({ [formulaId]: 100 })])
       const authority = await resolveDatabaseRecoverySheetAuthority(q, SHEET, ACTOR)
-      const fields = (await q('SELECT id,name,type,property FROM meta_fields WHERE sheet_id=$1', [SHEET])).rows
+      const fields = (await poolManager.get().query<UniverMetaField>('SELECT id,name,type,property FROM meta_fields WHERE sheet_id=$1', [SHEET])).rows
         .filter(field => field.type !== 'formula' || field.id === formulaId)
       const compute = async (strict: boolean) => {
         const helpers = createRecoveryComputedHelpers(authority.access, strict)
@@ -1365,7 +1377,8 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
       await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [REC_A, JSON.stringify({ [F_NUM]: 10 })])
       const processWork = createRecoveryArchiveDerivedProcessor({ query: q, transaction: fn => txn(async query => {
         expect(await fn(query)).toBe(true)
-        expect((await query('SELECT data FROM meta_records WHERE id=$1', [REC_A])).rows[0].data[F_FORMULA]).toBe(11)
+        const result = await query('SELECT data FROM meta_records WHERE id=$1', [REC_A])
+        expect(result.rows[0]).toMatchObject({ data: { [F_FORMULA]: 11 } })
         throw new Error('synthetic_derived_commit_failure')
       }) })
       await expect(processWork(work)).rejects.toThrow('synthetic_derived_commit_failure')
@@ -1395,7 +1408,7 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
     let running: Promise<boolean> | undefined
     try {
       await q('INSERT INTO meta_sheets (id,base_id,name) VALUES ($1,$2,$3)', [extraSheet, BASE, 'Scope fixture'])
-      const transaction = (run: (query: QueryFn) => Promise<boolean>) => txn(query => run(async (statement, params) => {
+      const transaction = <T>(run: (query: QueryFn) => Promise<T>) => txn(query => run(async (statement, params) => {
         if (!paused && statement === 'SELECT pg_advisory_xact_lock(hashtext($1))') {
           paused = true
           reached()
@@ -1499,7 +1512,7 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
     const relatedFormula = `fld_earw_processor_formula_${TS}`
     const otherBase = `${BASE}_processor_other`
     const processWork = createRecoveryArchiveDerivedProcessor({ query: q, transaction: txn })
-    const emit = vi.spyOn(eventBus, 'emit').mockReturnValue(true)
+    const emit = vi.spyOn(eventBus, 'emit').mockImplementation(() => {})
     const publish = vi.spyOn(realtimeMod, 'publishMultitableSheetRealtime').mockImplementation(() => {})
     const invalidate = vi.fn(async (_ids: string[]) => {})
     setYjsInvalidatorForRoutes(invalidate)
@@ -1553,7 +1566,7 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
       if (scenario === 'delete') {
         expect((await q('SELECT id FROM meta_records WHERE id=$1', [REC_A])).rows).toEqual([])
         expect((await q('SELECT data FROM meta_records WHERE id=$1', [REC_REL])).rows[0].data[relatedFormula]).toBe(1)
-        expect(invalidate.mock.calls[0][0]).toContain(REC_REL)
+        expect(publish.mock.calls.some(([payload]) => payload.recordIds?.includes(REC_REL))).toBe(true)
       } else {
         const data = (await q('SELECT data FROM meta_records WHERE id=$1', [REC_A])).rows[0].data
         expect(data[F_FORMULA]).toBe(11)
@@ -1562,7 +1575,8 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
       expect(emit).not.toHaveBeenCalled()
       expect(publish).toHaveBeenCalled()
       expect(publish.mock.calls.every(([payload]) => payload.recordPatches === undefined)).toBe(true)
-      expect(invalidate.mock.calls[0][0]).toContain(REC_A)
+      expect(publish.mock.calls.some(([payload]) => payload.recordIds?.includes(REC_A))).toBe(true)
+      expect(invalidate).not.toHaveBeenCalled()
     } finally {
       emit.mockRestore()
       publish.mockRestore()
@@ -1584,7 +1598,7 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
     const oldWorkspace = (await q('SELECT workspace_id FROM meta_bases WHERE id=$1', [BASE])).rows[0].workspace_id
     const identity = Object.freeze({ jobId: randomUUID(), workspaceId: `workspace_effects_${TS}`, baseId: BASE, sheetId: SHEET, actorId: ACTOR })
     const callbacks = createRecoveryArchiveWorkerCallbacks({ query: q, transaction: txn })
-    const emit = vi.spyOn(eventBus, 'emit').mockReturnValue(true)
+    const emit = vi.spyOn(eventBus, 'emit').mockImplementation(() => {})
     const publish = vi.spyOn(realtimeMod, 'publishMultitableSheetRealtime').mockImplementation(() => {})
     const invalidate = vi.fn(async (_recordIds: string[]) => {})
     setYjsInvalidatorForRoutes(invalidate)

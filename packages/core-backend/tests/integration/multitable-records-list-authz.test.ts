@@ -41,6 +41,25 @@ const SHEET_ID = `sheet_f0a_${TS}`
 const FLD_VISIBLE = `fld_f0a_visible_${TS}` // never denied — the positive control
 const FLD_SECRET = `fld_f0a_secret_${TS}` // denied to USER_ID via field_permissions.visible=false (layer-3 only)
 const REC_ID = `rec_f0a_${TS}`
+const PAGING_SHEET_ID = `sheet_f0a_paging_${TS}`
+const PAGING_FIELD_ID = `fld_f0a_paging_${TS}`
+const PAGING_RECORD_IDS = Array.from({ length: 5 }, (_, index) => `rec_f0a_paging_${TS}_${index}`)
+const CURSOR_SHEET_ID = `sheet_f0a_cursor_${TS}`
+const CURSOR_FIELD_ID = `fld_f0a_cursor_${TS}`
+const CURSOR_RECORD_DATA: Array<Record<string, unknown>> = [
+  { [CURSOR_FIELD_ID]: '' },
+  { [CURSOR_FIELD_ID]: 'a' },
+  { [CURSOR_FIELD_ID]: 'tie' },
+  { [CURSOR_FIELD_ID]: 'tie' },
+  { [CURSOR_FIELD_ID]: 'tie' },
+  { [CURSOR_FIELD_ID]: 'z' },
+  {},
+  { [CURSOR_FIELD_ID]: null },
+  {},
+  { [CURSOR_FIELD_ID]: { nested: 'object' } },
+  { [CURSOR_FIELD_ID]: ['array'] },
+]
+const CURSOR_RECORD_IDS = CURSOR_RECORD_DATA.map((_, index) => `rec_f0a_cursor_${TS}_${index}`)
 const USER_ID = `u_f0a_${TS}` // FLD_SECRET denied to this subject
 const USER_ID_2 = `u_f0a_other_${TS}` // NO deny row → must still see FLD_SECRET (per-subject, grant-additive)
 const VISIBLE_VALUE = 10
@@ -55,6 +74,15 @@ const recordsReq = (query: Record<string, string>) =>
   request(app).get('/api/multitable/records').query(query)
 const recOf = (res: { body: { data?: { records?: Array<{ id: string }> } } }) =>
   res.body.data?.records?.find((r) => r.id === REC_ID)
+const cursorSortedIds = async (direction: 'asc' | 'desc') => {
+  const result = await q(
+    `SELECT id FROM meta_records
+     WHERE sheet_id = $1
+     ORDER BY data ->> $2 ${direction.toUpperCase()} NULLS LAST, id ASC`,
+    [CURSOR_SHEET_ID, CURSOR_FIELD_ID],
+  )
+  return result.rows.map((row: { id: unknown }) => String(row.id))
+}
 
 describeIfDatabase('F0a GET /records authz + field mask (real DB)', () => {
   beforeAll(async () => {
@@ -74,6 +102,30 @@ describeIfDatabase('F0a GET /records authz + field mask (real DB)', () => {
     await q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1,$2,$3::jsonb,1)', [REC_ID, SHEET_ID, JSON.stringify({ [FLD_VISIBLE]: VISIBLE_VALUE, [FLD_SECRET]: SECRET_CANARY })])
     // The real field-read deny gate: subject-scoped, layer-3. USER_ID_2 gets NO row (T6 control).
     await q('INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1,$2,$3,$4,$5,$6)', [SHEET_ID, FLD_SECRET, 'user', USER_ID, false, false])
+
+    await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [PAGING_SHEET_ID, BASE_ID, 'Paging Sheet'])
+    await q(
+      'INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
+      [PAGING_FIELD_ID, PAGING_SHEET_ID, 'Sort Key', 'string', '{}', 1],
+    )
+    await q(
+      `INSERT INTO meta_records (id, sheet_id, data, version)
+       SELECT id, $1, jsonb_build_object($2::text, sort_key), 1
+       FROM unnest($3::text[], $4::text[]) AS records(id, sort_key)`,
+      [PAGING_SHEET_ID, PAGING_FIELD_ID, PAGING_RECORD_IDS, ['c', 'a', 'e', 'b', 'd']],
+    )
+
+    await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [CURSOR_SHEET_ID, BASE_ID, 'Cursor Boundary Sheet'])
+    await q(
+      'INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
+      [CURSOR_FIELD_ID, CURSOR_SHEET_ID, 'Cursor Sort Key', 'string', '{}', 1],
+    )
+    await q(
+      `INSERT INTO meta_records (id, sheet_id, data, version)
+       SELECT id, $1, data, 1
+       FROM unnest($2::text[], $3::jsonb[]) AS records(id, data)`,
+      [CURSOR_SHEET_ID, CURSOR_RECORD_IDS, CURSOR_RECORD_DATA.map((data) => JSON.stringify(data))],
+    )
   })
 
   afterAll(async () => {
@@ -82,6 +134,12 @@ describeIfDatabase('F0a GET /records authz + field mask (real DB)', () => {
     await q('DELETE FROM meta_records WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_fields WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_sheets WHERE id = $1', [SHEET_ID]).catch(() => {})
+    await q('DELETE FROM meta_records WHERE sheet_id = $1', [PAGING_SHEET_ID]).catch(() => {})
+    await q('DELETE FROM meta_fields WHERE sheet_id = $1', [PAGING_SHEET_ID]).catch(() => {})
+    await q('DELETE FROM meta_sheets WHERE id = $1', [PAGING_SHEET_ID]).catch(() => {})
+    await q('DELETE FROM meta_records WHERE sheet_id = $1', [CURSOR_SHEET_ID]).catch(() => {})
+    await q('DELETE FROM meta_fields WHERE sheet_id = $1', [CURSOR_SHEET_ID]).catch(() => {})
+    await q('DELETE FROM meta_sheets WHERE id = $1', [CURSOR_SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_bases WHERE id = $1', [BASE_ID]).catch(() => {})
   })
 
@@ -181,5 +239,150 @@ describeIfDatabase('F0a GET /records authz + field mask (real DB)', () => {
     expect(res.status).toBe(403) // identical to T1's existing-but-denied sheet → indistinguishable, no 500
     expect(JSON.stringify(res.body)).not.toContain(SECRET_CANARY)
     testPerms = ['multitable:read']
+  })
+
+  test.each<{ order: string; sort: Record<string, string>; expectedPages: number[][] }>([
+    { order: 'default record order', sort: {}, expectedPages: [[0, 1], [2, 3], [4]] },
+    { order: 'default record order with ignored sortDir', sort: { sortDir: 'desc' }, expectedPages: [[0, 1], [2, 3], [4]] },
+    { order: 'ascending field order', sort: { sortField: PAGING_FIELD_ID, sortDir: 'asc' }, expectedPages: [[1, 3], [0, 4], [2]] },
+    { order: 'descending field order', sort: { sortField: PAGING_FIELD_ID, sortDir: 'desc' }, expectedPages: [[2, 4], [0, 3], [1]] },
+  ])('lists each record once across three pages in $order', async ({ sort, expectedPages }) => {
+    testUserId = USER_ID
+    testPerms = ['multitable:read']
+
+    const query: Record<string, string> = { sheetId: PAGING_SHEET_ID, limit: '2', ...sort }
+    for (const [index, expectedRecords] of expectedPages.entries()) {
+      const res = await recordsReq(query)
+      expect(res.status).toBe(200)
+      const { records, nextCursor, hasMore } = res.body.data
+      expect(records.map((record: { id: string }) => record.id)).toEqual(
+        expectedRecords.map((recordIndex) => PAGING_RECORD_IDS[recordIndex]),
+      )
+      if (index === expectedPages.length - 1) {
+        expect(hasMore).toBe(false)
+        expect(nextCursor).toBeNull()
+      } else {
+        expect(hasMore).toBe(true)
+        expect(nextCursor).toEqual(expect.any(String))
+        query.cursor = nextCursor
+      }
+    }
+  })
+
+  test.each(['asc', 'desc'] as const)('C1: %s sorted pages include structured values, ties, empty strings and nulls without repeats or skips', async (direction) => {
+    testUserId = USER_ID
+    testPerms = ['multitable:read']
+
+    const expectedIds = await cursorSortedIds(direction)
+    const query: Record<string, string> = {
+      sheetId: CURSOR_SHEET_ID,
+      sortField: CURSOR_FIELD_ID,
+      sortDir: direction,
+      limit: '2',
+    }
+    const seen: string[] = []
+    const dataById = new Map<string, Record<string, unknown>>()
+
+    for (let offset = 0; offset < expectedIds.length; offset += 2) {
+      const res = await recordsReq(query)
+      expect(res.status).toBe(200)
+      const { records, nextCursor, hasMore } = res.body.data as {
+        records: Array<{ id: string; data: Record<string, unknown> }>
+        nextCursor: string | null
+        hasMore: boolean
+      }
+      expect(records.map((record) => record.id)).toEqual(expectedIds.slice(offset, offset + 2))
+      seen.push(...records.map((record) => record.id))
+      for (const record of records) dataById.set(record.id, record.data)
+
+      if (offset + 2 >= expectedIds.length) {
+        expect(hasMore).toBe(false)
+        expect(nextCursor).toBeNull()
+      } else {
+        expect(hasMore).toBe(true)
+        expect(nextCursor).toEqual(expect.any(String))
+        query.cursor = nextCursor
+      }
+    }
+
+    expect(seen).toEqual(expectedIds)
+    expect(new Set(seen).size).toBe(CURSOR_RECORD_IDS.length)
+    expect(dataById.get(CURSOR_RECORD_IDS[0])?.[CURSOR_FIELD_ID]).toBe('')
+    expect(dataById.get(CURSOR_RECORD_IDS[6])).toEqual({})
+    expect(dataById.get(CURSOR_RECORD_IDS[7])?.[CURSOR_FIELD_ID]).toBeNull()
+    expect(dataById.get(CURSOR_RECORD_IDS[9])?.[CURSOR_FIELD_ID]).toEqual({ nested: 'object' })
+    expect(dataById.get(CURSOR_RECORD_IDS[10])?.[CURSOR_FIELD_ID]).toEqual(['array'])
+  })
+
+  test.each([
+    ['asc', 9], ['desc', 9],
+    ['asc', 10], ['desc', 10],
+  ] as const)('C1: %s legacy structured anchor %i resumes at the SQL boundary', async (direction, index) => {
+    testUserId = USER_ID
+    testPerms = ['multitable:read']
+    const id = CURSOR_RECORD_IDS[index]
+    // The previous writer stringified the mapped JS value, not the PostgreSQL sort key.
+    const sv = String(CURSOR_RECORD_DATA[index][CURSOR_FIELD_ID])
+    const cursor = Buffer.from(JSON.stringify({ id, sv })).toString('base64url')
+    const ids = await cursorSortedIds(direction)
+    const anchor = ids.indexOf(id)
+    expect(anchor).toBeGreaterThanOrEqual(0)
+
+    const res = await recordsReq({ sheetId: CURSOR_SHEET_ID, sortField: CURSOR_FIELD_ID, sortDir: direction, cursor })
+    expect(res.status).toBe(200)
+    expect(res.body.data.records.map((record: { id: string }) => record.id)).toEqual(ids.slice(anchor + 1))
+    expect(res.body.data.hasMore).toBe(false)
+    expect(res.body.data.nextCursor).toBeNull()
+  })
+
+  test('C1: a legacy empty token with an actual empty anchor keeps the non-null boundary', async () => {
+    const anchorId = CURSOR_RECORD_IDS[0]
+    const legacyCursor = Buffer.from(JSON.stringify({ id: anchorId, sv: '' })).toString('base64url')
+    const expectedIds = await cursorSortedIds('asc')
+    const anchorIndex = expectedIds.indexOf(anchorId)
+    expect(anchorIndex).toBeGreaterThanOrEqual(0)
+
+    const res = await recordsReq({
+      sheetId: CURSOR_SHEET_ID,
+      sortField: CURSOR_FIELD_ID,
+      sortDir: 'asc',
+      limit: '2',
+      cursor: legacyCursor,
+    })
+    expect(res.status).toBe(200)
+    expect(res.body.data.records.map((record: { id: string }) => record.id)).toEqual(
+      expectedIds.slice(anchorIndex + 1, anchorIndex + 3),
+    )
+  })
+
+  test.each(['asc', 'desc'] as const)('C1: %s legacy empty token uses an existing null anchor boundary', async (direction) => {
+    const anchorId = CURSOR_RECORD_IDS[6]
+    const legacyCursor = Buffer.from(JSON.stringify({ id: anchorId, sv: '' })).toString('base64url')
+    const expectedIds = await cursorSortedIds(direction)
+    const anchorIndex = expectedIds.indexOf(anchorId)
+    expect(anchorIndex).toBeGreaterThanOrEqual(0)
+
+    const res = await recordsReq({
+      sheetId: CURSOR_SHEET_ID,
+      sortField: CURSOR_FIELD_ID,
+      sortDir: direction,
+      limit: '2',
+      cursor: legacyCursor,
+    })
+    expect(res.status).toBe(200)
+    expect(res.body.data.records.map((record: { id: string }) => record.id)).toEqual(
+      expectedIds.slice(anchorIndex + 1, anchorIndex + 3),
+    )
+    expect(res.body.data.hasMore).toBe(false)
+    expect(res.body.data.nextCursor).toBeNull()
+  })
+
+  test.each([
+    'not-valid-json!!!',
+    Buffer.from(JSON.stringify({ id: 'rec_bad', sv: 1 })).toString('base64url'),
+  ])('C1: malformed cursor %s gets a validation error', async (cursor) => {
+    const res = await recordsReq({ sheetId: CURSOR_SHEET_ID, limit: '2', cursor })
+    expect(res.status).toBe(400)
+    expect(res.body.error).toEqual({ code: 'VALIDATION_ERROR', message: 'Invalid cursor format' })
   })
 })

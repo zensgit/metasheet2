@@ -231,26 +231,4 @@ function createAttendanceTimezoneReadContext({ runtime, acquireLocks, validateIa
   return { assertMembers, readCurrentTimezoneContext, readCalendarContexts, readStoredContexts, readCalendarSettings }
 }
 
-function withTimezoneExportColumns(fields) {
-  const required = [
-    ['work_date', 'Work date'], ['first_in_at', 'First in (UTC)'], ['last_out_at', 'Last out (UTC)'],
-    ['timezone', 'Attendance timezone'], ['timezone_source', 'Timezone source'],
-  ]
-  const requiredCodes = new Set(required.map(([code]) => code))
-  const keys = new Set(fields.map(field => field.exportKey || field.code))
-  const result = fields.map(field => {
-    const key = field.exportKey || field.code
-    if (!requiredCodes.has(key) || (field.code === key && field.formulaEnabled !== true)) return field
-    // Keep configured values under a distinct key; reserved identity columns
-    // always come from the stored record, never a configured formula.
-    let exportKey = 'configured_' + key
-    for (let suffix = 2; keys.has(exportKey); suffix += 1) exportKey = 'configured_' + key + '_' + suffix
-    keys.add(exportKey)
-    return { ...field, exportKey }
-  })
-  const authoritativeKeys = new Set(result.map(field => field.exportKey || field.code))
-  for (const [code, name] of required) if (!authoritativeKeys.has(code)) result.push({ code, exportKey: code, name })
-  return result
-}
-
-module.exports = { createAttendanceTimezoneReadContext, withTimezoneExportColumns }
+module.exports = { createAttendanceTimezoneReadContext }

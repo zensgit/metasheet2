@@ -17,6 +17,10 @@
 // exactly as it was — see "a cancelled context switch leaves the dashboard open" below.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { useMultitableSheetRealtime } from '../src/multitable/composables/useMultitableSheetRealtime'
+import { useLocale } from '../src/composables/useLocale'
+import type { GridLoadError } from '../src/multitable/composables/useMultitableGrid'
+import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -297,7 +301,31 @@ vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: 
 vi.mock('../src/multitable/components/MetaToolbar.vue', () => ({ default: stubComponent('MetaToolbar') }))
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({ default: stubComponent('MetaGridTable') }))
 vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: stubComponent('MetaFormView') }))
-vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({ default: stubComponent('MetaRecordInspector') }))
+vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({
+  default: defineComponent({
+    props: { visible: Boolean, record: Object },
+    emits: ['update:comment-draft'],
+    setup(props, { emit }) {
+      return () => props.visible ? h('div', { 'data-stub-MetaRecordInspector': props.record?.id ?? '' }, [
+        h('button', {
+          'data-testid': 'stub-start-comment',
+          onClick: () => emit('update:comment-draft', 'Draft'),
+        }),
+      ]) : null
+    },
+  }),
+}))
+vi.mock('../src/multitable/components/MetaMentionPopover.vue', () => ({
+  default: defineComponent({
+    emits: ['select-record'],
+    setup(_, { emit }) {
+      return () => h('button', {
+        'data-testid': 'stub-select-mentioned-record',
+        onClick: () => emit('select-record', { rowId: 'record-a', fieldId: null, mentionedFieldIds: [] }),
+      })
+    },
+  }),
+}))
 vi.mock('../src/multitable/components/MetaCommentsDrawer.vue', () => ({ default: stubComponent('MetaCommentsDrawer') }))
 vi.mock('../src/multitable/components/MetaLinkPicker.vue', () => ({ default: stubComponent('MetaLinkPicker') }))
 vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({ default: stubMetaFieldManagerDirty() }))
@@ -313,12 +341,14 @@ vi.mock('../src/multitable/components/MetaViewManager.vue', () => ({ default: st
 vi.mock('../src/multitable/components/HistoryCenterModal.vue', () => ({ default: stubHistoryCenterModal() }))
 vi.mock('../src/multitable/components/MetaTemplateCard.vue', () => ({ default: stubMetaTemplateCard() }))
 
+const showWorkbenchError = vi.fn()
+
 vi.mock('../src/multitable/components/MetaToast.vue', () => ({
   default: defineComponent({
     name: 'MetaToast',
     setup(_, { expose }) {
       expose({
-        showError: vi.fn(),
+        showError: showWorkbenchError,
         showSuccess: vi.fn(),
       })
       return () => h('div', { 'data-toast': 'true' })
@@ -471,11 +501,15 @@ function createGridMock() {
     setGroupField: vi.fn(), setGroupFields: vi.fn(),
     goToPage: vi.fn(),
     patchCell: vi.fn(),
+    captureWriteIdentity: vi.fn(() => ({ principal: 'account-a', tenant: 'org-a', orgClaim: '' })),
+    isRowsIdentity: vi.fn(() => true),
+    isWriteIdentityCurrent: vi.fn(() => true),
     createRecord: vi.fn(),
     deleteRecord: vi.fn(),
     resolveRowActions: vi.fn(() => null),
     loadViewData: vi.fn().mockResolvedValue(true),
     reloadCurrentPage: vi.fn(),
+    lastBatchId: ref<string | null>(null),
     dismissConflict: vi.fn(),
     retryConflict: vi.fn(),
     setColumnWidth: vi.fn(),
@@ -509,11 +543,12 @@ describe('MultitableWorkbench dashboard exit (A2)', () => {
     vi.clearAllMocks()
   })
 
-  function mountWorkbench(): HTMLDivElement {
+  function mountWorkbench(recordId?: string): HTMLDivElement {
     const Host = defineComponent({
       setup() {
         return () => h(MultitableWorkbench as Component, {
           ref: (el: any) => { workbenchInstance = el },
+          recordId,
         })
       },
     })
@@ -818,5 +853,350 @@ describe('MultitableWorkbench dashboard exit (A2)', () => {
     expect(workbenchMock.selectView).not.toHaveBeenCalled()
     expect(isDashboardShown(root)).toBe(true)
     expect(isGridShown(root)).toBe(false)
+  })
+
+  describe('view read failure state', () => {
+    const locale = useLocale()
+    let previousLocale: typeof locale.locale.value
+    const failureBlock = (root: HTMLDivElement) => root.querySelector('[data-testid="workbench-view-load-error"]')
+    const drawerRecord = (root: HTMLDivElement) => root.querySelector('[data-stub-MetaRecordInspector]')?.getAttribute('data-stub-MetaRecordInspector')
+    const rows = [{ id: 'record-a', version: 1, data: {} }]
+
+    beforeEach(() => {
+      previousLocale = locale.locale.value
+      locale.setLocale('en')
+    })
+
+    afterEach(() => { locale.setLocale(previousLocale) })
+
+    it.each(['denied', 'failed'] as const)('shows %s and suppresses an empty record view', async (kind) => {
+      gridMock.loadError = ref<GridLoadError>({ kind })
+      gridMock.error.value = 'Raw error text'
+      const root = mountWorkbench()
+      await flushUi()
+      const block = failureBlock(root)
+      expect(block?.textContent).toContain(workbenchLabel(kind === 'denied' ? 'viewLoad.denied' : 'viewLoad.failed', false))
+      expect(block?.textContent).not.toContain(gridMock.error.value)
+      expect(block?.getAttribute('role')).toBe('alert')
+      expect(block?.getAttribute('data-load-error-kind')).toBe(kind)
+      expect(isGridShown(root)).toBe(false)
+    })
+
+    it('keeps the grid mounted and labels held rows after a temporary failure', async () => {
+      gridMock.loadError = ref<GridLoadError>({ kind: 'failed' })
+      gridMock.rows.value = rows
+      const root = mountWorkbench()
+      await flushUi()
+      expect(failureBlock(root)?.textContent).toContain(workbenchLabel('viewLoad.failed', false))
+      expect(failureBlock(root)?.textContent).toContain(workbenchLabel('viewLoad.staleRows', false))
+      expect(isGridShown(root)).toBe(true)
+    })
+
+    it('replaces the mounted grid with the denial when a re-read clears its rows', async () => {
+      const loadError = ref<GridLoadError | null>(null)
+      gridMock.loadError = loadError
+      gridMock.rows.value = rows
+      const root = mountWorkbench()
+      await flushUi()
+      expect(isGridShown(root)).toBe(true)
+      loadError.value = { kind: 'denied' }
+      gridMock.rows.value = []
+      await flushUi()
+      expect(failureBlock(root)?.textContent).toContain(workbenchLabel('viewLoad.denied', false))
+      expect(failureBlock(root)?.textContent).not.toContain(workbenchLabel('viewLoad.staleRows', false))
+      expect(isGridShown(root)).toBe(false)
+    })
+
+    it.each(['failed', 'denied'] as const)('offers retry and a way out of the manual row filter after a %s read', async (kind) => {
+      workbenchMock.capabilities.value.stockPreparationManualRowsFilter = true
+      gridMock.manualRowsOnly = ref(true)
+      gridMock.setManualRowsOnly = vi.fn()
+      gridMock.loadError = ref<GridLoadError>({ kind })
+      const root = mountWorkbench()
+      await flushUi()
+      expect(isGridShown(root)).toBe(false)
+      const retry = root.querySelector<HTMLButtonElement>('[data-testid="workbench-view-load-error-retry"]')!
+      retry.click()
+      expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(1)
+      expect(gridMock.setManualRowsOnly).not.toHaveBeenCalled()
+      const exit = root.querySelector<HTMLButtonElement>('[data-testid="workbench-view-load-error-show-all"]')
+      expect(exit?.textContent?.trim()).toBe('Show all')
+      exit!.click()
+      expect(gridMock.setManualRowsOnly.mock.calls).toEqual([[false]])
+    })
+
+    it.each([
+      { available: true, filtered: false, held: false },
+      { available: false, filtered: true, held: false },
+      { available: true, filtered: true, held: true },
+    ])('omits the manual row filter exit in the error message with available=$available, filtered=$filtered, held=$held', async ({ available, filtered, held }) => {
+      workbenchMock.capabilities.value.stockPreparationManualRowsFilter = available
+      gridMock.manualRowsOnly = ref(filtered)
+      gridMock.rows.value = held ? rows : []
+      gridMock.loadError = ref<GridLoadError>({ kind: 'failed' })
+      const root = mountWorkbench()
+      await flushUi()
+      expect(failureBlock(root)).toBeTruthy()
+      expect(isGridShown(root)).toBe(held)
+      expect(root.querySelector('[data-testid="workbench-view-load-error-show-all"]')).toBeNull()
+    })
+
+    it('keeps the selected form record when a view read is denied', async () => {
+      gridMock.loadError = ref(null)
+      workbenchMock.views.value.push({ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' })
+      workbenchMock.activeViewId.value = 'view_form'
+      const read = workbenchMock.client.loadFormContext
+      read.mockResolvedValueOnce({ record: rows[0] }).mockResolvedValue({})
+      const root = mountWorkbench()
+      await flushUi()
+      const record = () => root.querySelector('[data-stub-MetaFormView]')?.getAttribute('record')
+      expect(record()).toBe('[object Object]')
+      const reads = read.mock.calls.length
+      gridMock.loadError.value = { kind: 'denied' }
+      await flushUi()
+      expect(record()).toBe('[object Object]')
+      expect(read).toHaveBeenCalledTimes(reads)
+    })
+
+    it('keeps the selected drawer record on the dashboard when a view read is denied', async () => {
+      gridMock.loadError = ref(null)
+      gridMock.rows.value = rows
+      const root = mountWorkbench('record-a')
+      await flushUi()
+      toggleButton(root).click()
+      await flushUi()
+      expect(isDashboardShown(root)).toBe(true)
+      expect(drawerRecord(root)).toBe('record-a')
+      gridMock.loadError.value = { kind: 'denied' }
+      await flushUi()
+      expect(drawerRecord(root)).toBe('record-a')
+    })
+
+    it('leaves the grid selection empty when rows return after a denied read', async () => {
+      gridMock.loadError = ref(null)
+      gridMock.rows.value = rows
+      const root = mountWorkbench('record-a')
+      await flushUi()
+      const selection = () => root.querySelector('[data-stub-MetaGridTable]')?.getAttribute('selected-record-id')
+      expect(selection()).toBe('record-a')
+      gridMock.loadError.value = { kind: 'denied' }
+      gridMock.rows.value = []
+      await flushUi()
+      gridMock.reloadCurrentPage.mockImplementationOnce(() => {
+        gridMock.loadError.value = null
+        gridMock.rows.value = rows
+      })
+      root.querySelector<HTMLButtonElement>('[data-testid="workbench-view-load-error-retry"]')!.click()
+      await flushUi()
+      expect(selection()).toBeNull()
+    })
+
+    it('does not show the old linked record when a mention reopens it during retry', async () => {
+      gridMock.loadError = ref(null)
+      workbenchMock.client.getRecord.mockResolvedValue({ record: rows[0] })
+      const root = mountWorkbench('record-a')
+      await flushUi()
+      expect(drawerRecord(root)).toBe('record-a')
+      gridMock.loadError.value = { kind: 'denied' }
+      await flushUi()
+      gridMock.loadError.value = null
+      gridMock.loading.value = true
+      await flushUi()
+      root.querySelector<HTMLButtonElement>('[data-testid="stub-select-mentioned-record"]')!.click()
+      await flushUi()
+      expect(drawerRecord(root)).toBe('')
+    })
+
+    it.each(['reloadSelectedRecordContext', 'mergeRemoteRecord'] as const)('ignores a late %s reply when a mention reopens the same record during retry', async (method) => {
+      gridMock.loadError = ref(null)
+      gridMock.mergeRemoteRecord = vi.fn().mockReturnValue(false)
+      workbenchMock.client.getRecord.mockResolvedValueOnce({ record: rows[0] })
+      const root = mountWorkbench('record-a')
+      await flushUi()
+      expect(drawerRecord(root)).toBe('record-a')
+      const realtime = vi.mocked(useMultitableSheetRealtime).mock.lastCall![0]
+      let resolveRead!: (value: { record: typeof rows[number] }) => void
+      workbenchMock.client.getRecord.mockReturnValueOnce(new Promise(resolve => { resolveRead = resolve }))
+      const beforeDenial = realtime[method]!('record-a')
+      expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(2)
+      gridMock.loadError.value = { kind: 'denied' }
+      await flushUi()
+      expect(drawerRecord(root)).toBeUndefined()
+      gridMock.loadError.value = null
+      gridMock.loading.value = true
+      await flushUi()
+      root.querySelector<HTMLButtonElement>('[data-testid="stub-select-mentioned-record"]')!.click()
+      await flushUi()
+      expect(drawerRecord(root)).toBe('')
+      resolveRead({ record: rows[0] })
+      const result = await beforeDenial
+      await flushUi()
+      expect(drawerRecord(root)).toBe('')
+      expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+      if (method === 'mergeRemoteRecord') expect(result).toBe(true)
+    })
+
+    it.each([true, false])('requests a page refresh for a failed record merge only if still current (denied=%s)', async (denied) => {
+      gridMock.loadError = ref(null)
+      gridMock.rows.value = rows
+      mountWorkbench()
+      await flushUi()
+      const realtime = vi.mocked(useMultitableSheetRealtime).mock.lastCall![0]
+      let failRead!: (reason: Error) => void
+      workbenchMock.client.getRecord.mockReturnValueOnce(new Promise((_, reject) => { failRead = reject }))
+      const pending = realtime.mergeRemoteRecord!('record-a')
+      expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(1)
+      if (denied) {
+        gridMock.loadError.value = { kind: 'denied' }
+        gridMock.rows.value = []
+        await flushUi()
+        gridMock.loadError.value = null
+        gridMock.loading.value = true
+      }
+      failRead(new Error('Record read failed'))
+      expect(await pending).toBe(denied)
+    })
+
+    it('does not read a linked record when the view is already denied', async () => {
+      gridMock.loadError = ref<GridLoadError>({ kind: 'denied' })
+      const root = mountWorkbench('record-a')
+      await flushUi()
+      expect(failureBlock(root)?.getAttribute('data-load-error-kind')).toBe('denied')
+      expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    })
+
+    it('skips the discard prompt when a linked record arrives as the view is denied', async () => {
+      gridMock.loadError = ref(null)
+      gridMock.rows.value = rows
+      const root = mountWorkbench('record-a')
+      await flushUi()
+      let finishRead!: (value: { record: typeof rows[number] }) => void
+      workbenchMock.client.getRecord = () => new Promise((resolve) => { finishRead = resolve })
+      root.querySelector<HTMLButtonElement>('[data-testid="stub-notification-navigate-same-sheet"]')!.click()
+      await flushUi()
+      expect(finishRead).toBeTypeOf('function')
+      root.querySelector<HTMLButtonElement>('[data-testid="stub-start-comment"]')!.click()
+      await flushUi()
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      try {
+        finishRead({ record: { id: 'rec_1', version: 1, data: {} } })
+        gridMock.loadError.value = { kind: 'denied' }
+        await flushUi()
+        expect(confirm).not.toHaveBeenCalled()
+        expect(root.querySelector('[data-stub-MetaRecordInspector]')).toBeNull()
+      } finally {
+        confirm.mockRestore()
+      }
+    })
+
+    it('drops an independently loaded drawer after denial and keeps it closed during retry', async () => {
+      const loadError = ref<GridLoadError | null>(null)
+      gridMock.loadError = loadError
+      gridMock.rows.value = rows
+      workbenchMock.client.getRecord.mockResolvedValue({
+        record: { id: 'off-page-record', version: 1, data: {} },
+      })
+      const root = mountWorkbench('off-page-record')
+      await flushUi()
+      const inspector = () => root.querySelector('[data-stub-MetaRecordInspector]')
+      expect(inspector()?.getAttribute('data-stub-MetaRecordInspector')).toBe('off-page-record')
+      loadError.value = { kind: 'failed' }
+      await flushUi()
+      expect(inspector()?.getAttribute('data-stub-MetaRecordInspector')).toBe('off-page-record')
+      loadError.value = { kind: 'denied' }
+      gridMock.rows.value = []
+      await flushUi()
+      expect(inspector()).toBeNull()
+      loadError.value = null
+      gridMock.loading.value = true
+      await flushUi()
+      expect(inspector()).toBeNull()
+    })
+
+    it.each(['fulfilled', 'rejected'] as const)('ignores a %s drawer read already in flight at the time of denial', async (outcome) => {
+      const loadError = ref<GridLoadError | null>(null)
+      gridMock.loadError = loadError
+      let finishRead!: (value: { record: { id: string; version: number; data: Record<string, unknown> } }) => void
+      let failRead!: (reason: Error) => void
+      workbenchMock.client.getRecord.mockReturnValue(new Promise((resolve, reject) => {
+        finishRead = resolve
+        failRead = reject
+      }))
+      const root = mountWorkbench('off-page-record')
+      await flushUi()
+      expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(1)
+      loadError.value = { kind: 'denied' }
+      await flushUi()
+      loadError.value = null
+      gridMock.loading.value = true
+      if (outcome === 'fulfilled') finishRead({ record: { id: 'off-page-record', version: 1, data: {} } })
+      else failRead(new Error('Record read failed'))
+      await flushUi()
+      expect(root.querySelector('[data-stub-MetaRecordInspector]')).toBeNull()
+      expect(showWorkbenchError).not.toHaveBeenCalled()
+    })
+
+    it('does not queue an inspector open from a mention while the view is denied', async () => {
+      const loadError = ref<GridLoadError | null>({ kind: 'denied' })
+      gridMock.loadError = loadError
+      const root = mountWorkbench()
+      await flushUi()
+      root.querySelector<HTMLButtonElement>('[data-testid="stub-select-mentioned-record"]')!.click()
+      await flushUi()
+      loadError.value = null
+      gridMock.loading.value = true
+      await flushUi()
+      expect(root.querySelector('[data-stub-MetaRecordInspector]')).toBeNull()
+    })
+
+    it.each(['denied', 'failed'] as const)('retries the current page from a %s result', async (kind) => {
+      gridMock.loadError = ref<GridLoadError>({ kind })
+      const root = mountWorkbench()
+      await flushUi()
+      const retry = root.querySelector<HTMLButtonElement>('[data-testid="workbench-view-load-error-retry"]')!
+      expect(retry.textContent).toContain(workbenchLabel('viewLoad.retry', false))
+      gridMock.reloadCurrentPage.mockClear()
+      retry.click()
+      expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['null', 'absent'] as const)('shows the normal grid when the load error is %s', async (state) => {
+      if (state === 'null') gridMock.loadError = ref(null)
+      const root = mountWorkbench()
+      await flushUi()
+      expect(failureBlock(root)).toBeNull()
+      expect(isGridShown(root)).toBe(true)
+    })
+
+    it('shows the message in place of an empty kanban', async () => {
+      workbenchMock.views.value.push({ id: 'view_kanban', sheetId: 'sheet_orders', name: 'Kanban', type: 'kanban' })
+      workbenchMock.activeViewId.value = 'view_kanban'
+      gridMock.loadError = ref<GridLoadError>({ kind: 'failed' })
+      const root = mountWorkbench()
+      await flushUi()
+      expect(failureBlock(root)?.textContent).toContain(workbenchLabel('viewLoad.failed', false))
+      expect(root.querySelector('[data-stub-MetaKanbanView]')).toBeNull()
+    })
+
+    it('keeps the dashboard visible without a view read message', async () => {
+      gridMock.loadError = ref<GridLoadError>({ kind: 'failed' })
+      const root = mountWorkbench()
+      await flushUi()
+      expect(failureBlock(root)).toBeTruthy()
+      toggleButton(root).click()
+      await flushUi()
+      expect(failureBlock(root)).toBeNull()
+      expect(isDashboardShown(root)).toBe(true)
+    })
+
+    it('keeps the form visible without a view read message', async () => {
+      workbenchMock.views.value.push({ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' })
+      workbenchMock.activeViewId.value = 'view_form'
+      gridMock.loadError = ref<GridLoadError>({ kind: 'failed' })
+      const root = mountWorkbench()
+      await flushUi()
+      expect(failureBlock(root)).toBeNull()
+      expect(root.querySelector('[data-stub-MetaFormView]')).toBeTruthy()
+    })
   })
 })

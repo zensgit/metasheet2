@@ -111,3 +111,58 @@ it('preserves valid merged membership order and the existing primary-department 
     summary: { membershipsWritten: 2, accountsWithPrimary: 1, accountsWithoutKnownDepartment: 0 },
   })
 })
+
+it('keeps the same account and one primary row after a normal transfer into the remaining department', async () => {
+  const directoryDepartments = departments()
+  directoryDepartments.set('3', { id: '3', parentId: null, name: 'Second synthetic department', order: 0, source: {} })
+  const accounts = new Map([['u1', { id: 'account-1' }]])
+  const localDepartments = new Map([['2', 'department-2'], ['3', 'department-3']])
+
+  const pull = async (deptIds: number[]) => {
+    const memberOf = new Set(deptIds.map(String))
+    const listDepts: string[] = []
+    let detailCalls = 0
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const endpoint = new URL(input).pathname
+      if (endpoint === '/topapi/v2/user/list') {
+        const departmentId = String(JSON.parse(String(init?.body)).dept_id)
+        listDepts.push(departmentId)
+        const members = memberOf.has(departmentId) ? [{ ...listRow, dept_id_list: [departmentId] }] : []
+        return { ok: true, status: 200, json: async () => ({ errcode: 0, result: { list: members, has_more: false } }) }
+      }
+      if (endpoint !== '/topapi/v2/user/get') throw new Error('Unexpected directory request')
+      detailCalls++
+      // Both department memberships must come from the list responses.
+      return { ok: true, status: 200, json: async () => ({ errcode: 0, result: { ...detailRow, dept_id_list: [] } }) }
+    })
+    const users = await fetchAllUsers(config, directoryDepartments)
+    return {
+      users,
+      listDepts,
+      detailCalls,
+      rows: buildDirectoryAccountDepartmentRows(users.values(), accounts, localDepartments),
+    }
+  }
+
+  const before = await pull([2, 3])
+  expect(before.listDepts.sort()).toEqual(['2', '3'])
+  expect(before.detailCalls).toBe(1)
+  expect([...before.users.keys()]).toEqual(['u1'])
+  expect(before.rows).toEqual({
+    accountIds: ['account-1', 'account-1'],
+    departmentIds: ['department-2', 'department-3'],
+    isPrimary: [true, false],
+    summary: { membershipsWritten: 2, accountsWithPrimary: 1, accountsWithoutKnownDepartment: 0 },
+  })
+
+  const after = await pull([3])
+  expect(after.listDepts.sort()).toEqual(['2', '3'])
+  expect(after.detailCalls).toBe(1)
+  expect([...after.users.keys()]).toEqual(['u1'])
+  expect(after.rows).toEqual({
+    accountIds: ['account-1'],
+    departmentIds: ['department-3'],
+    isPrimary: [true],
+    summary: { membershipsWritten: 1, accountsWithPrimary: 1, accountsWithoutKnownDepartment: 0 },
+  })
+})

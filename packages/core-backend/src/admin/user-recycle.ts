@@ -7,7 +7,7 @@
  */
 import { auditLog } from '../audit/audit'
 import { buildUnusablePasswordHash } from '../auth/user-activation'
-import { revokeUserSessions } from '../auth/session-revocation'
+import { sessionRevocationFailedItem, revokeUserSessions, sessionWatermarkOutcome } from '../auth/session-revocation'
 import {
   completeIdentityDeletion,
   credentialRevocationFlagOn,
@@ -17,8 +17,10 @@ import {
 } from '../auth/strict-credential-chain'
 import { Logger } from '../core/logger'
 import { ADMIN_USER_BATCH_LIMIT, type BatchItemResult } from './user-batch-plan'
-import { query, transaction } from '../db/pg'
-import { lockUsersForAccessGraphWrite, supersedeDeprovisionEvidenceForAccessGraphWrite } from '../directory/access-graph-mutex'
+import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE } from '../auth/user-access-lock'
+import { transaction } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
+import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite, supersedeDeprovisionEvidenceForAccessGraphWrite } from '../directory/access-graph-mutex'
 import { lockNamespaceAdmissionWrites, disableNamespaceAdmissionsWithoutRoles, listRoleNamespaces } from '../rbac/namespace-admission'
 import { unassignUserRoles } from '../rbac/role-assignment'
 import { invalidateUserPerms } from '../rbac/service'
@@ -281,6 +283,8 @@ export async function applyRecycleMove(
   input: { userId: string; actorId: string; retentionDays: number; index: number; now?: Date },
 ): Promise<BatchItemResult> {
   const now = input.now ?? new Date()
+  // The account is declared before any other lock of the transaction.
+  await declareUsersForAccessGraphWrite(client, [input.userId])
   await lockPlatformAdminInvariant(client)
   await lockNamespaceAdmissionWrites(client, input.userId)
   await lockUsersForAccessGraphWrite(client, [input.userId])
@@ -336,6 +340,8 @@ export async function applyRecycleRestore(
   input: { userId: string; actorId: string; index: number; now?: Date },
 ): Promise<BatchItemResult> {
   const now = input.now ?? new Date()
+  // The account is declared before any other lock of the transaction.
+  await declareUsersForAccessGraphWrite(client, [input.userId])
   await lockNamespaceAdmissionWrites(client, input.userId)
   await lockUsersForAccessGraphWrite(client, [input.userId])
   const locked = await client.query(
@@ -379,6 +385,8 @@ export async function applyRecyclePurge(
   input: { userId: string; actorId: string; index: number; now?: Date; passwordHash?: string; expectedDeletedAt?: string; dueBefore?: Date },
 ): Promise<BatchItemResult> {
   const now = input.now ?? new Date()
+  // The account is declared before any other lock of the transaction.
+  await declareUsersForAccessGraphWrite(client, [input.userId])
   await lockNamespaceAdmissionWrites(client, input.userId)
   await lockUsersForAccessGraphWrite(client, [input.userId])
   const locked = await client.query(
@@ -504,6 +512,8 @@ export async function applyRecycleRescrub(
   client: RecycleClient,
   input: { userId: string; actorId: string; index: number; now?: Date },
 ): Promise<BatchItemResult> {
+  // The account is declared before any other lock of the transaction.
+  await declareUsersForAccessGraphWrite(client, [input.userId])
   await lockNamespaceAdmissionWrites(client, input.userId)
   await lockUsersForAccessGraphWrite(client, [input.userId])
   const locked = await client.query(
@@ -1018,12 +1028,13 @@ async function auditRecycle(
   })
 }
 
-async function revokeQuietly(userId: string, actorId: string, reason: string): Promise<void> {
-  try {
-    await revokeUserSessions(userId, { updatedBy: actorId, reason })
-  } catch {
-    // The account is already inactive. Session revoke is best-effort.
-  }
+
+/**
+ * The answer of one item whose wait for the account ran out before its transaction wrote anything.
+ * The item may be submitted again as it is; the items after it still run.
+ */
+function recycleBusyItem(row: { index: number; userId: string }): BatchItemResult {
+  return { index: row.index, ok: false, email: null, userId: row.userId, code: USER_ACCESS_BUSY_HTTP_CODE, message: '账号正忙，请稍后重试', retryable: true }
 }
 
 export async function moveUsersToRecycleBin(input: {
@@ -1035,21 +1046,34 @@ export async function moveUsersToRecycleBin(input: {
   const retentionDays = input.retentionDays ?? resolveUserRecycleRetentionDays()
   const results: BatchItemResult[] = []
   for (const row of input.rows) {
-    const outcome = await transaction((client) => applyRecycleMove(client, {
-      userId: row.userId,
-      actorId: input.actorId,
-      retentionDays,
-      index: row.index,
-      now: input.now,
-    }))
-    if (outcome.ok && outcome.code !== 'ALREADY_IN_RECYCLE') {
-      await revokeQuietly(row.userId, input.actorId, 'user-recycled')
+    let outcome: BatchItemResult
+    try {
+      outcome = await transaction((client) => applyRecycleMove(client, {
+        userId: row.userId,
+        actorId: input.actorId,
+        retentionDays,
+        index: row.index,
+        now: input.now,
+      }))
+    } catch (error) {
+      if (!isUserAccessBusyError(error)) throw error
+      results.push(recycleBusyItem(row))
+      continue
     }
+    // An account that is in the recycle bin has its watermark written, also when it was already
+    // there: submitting the item again completes a watermark that was not written the first time.
+    const watermark = outcome.ok
+      ? await sessionWatermarkOutcome(() => revokeUserSessions(row.userId, { updatedBy: input.actorId, reason: 'user-recycled' }))
+      : null
+    const revocationFailed = watermark !== null && !watermark.written
     await auditRecycle(input.actorId, 'user', 'delete', row.userId, {
       outcome: outcome.ok ? (outcome.code ?? 'recycled') : outcome.code,
       retentionDays,
+      ...(revocationFailed ? { sessionRevocationFailed: true } : {}),
     })
-    results.push(outcome)
+    results.push(revocationFailed
+      ? { index: outcome.index, email: outcome.email, userId: outcome.userId, ...sessionRevocationFailedItem({ recycled: true }) }
+      : outcome)
   }
   return results
 }
@@ -1061,12 +1085,19 @@ export async function restoreRecycleUsers(input: {
 }): Promise<BatchItemResult[]> {
   const results: BatchItemResult[] = []
   for (const row of input.rows) {
-    const outcome = await transaction((client) => applyRecycleRestore(client, {
-      userId: row.userId,
-      actorId: input.actorId,
-      index: row.index,
-      now: input.now,
-    }))
+    let outcome: BatchItemResult
+    try {
+      outcome = await transaction((client) => applyRecycleRestore(client, {
+        userId: row.userId,
+        actorId: input.actorId,
+        index: row.index,
+        now: input.now,
+      }))
+    } catch (error) {
+      if (!isUserAccessBusyError(error)) throw error
+      results.push(recycleBusyItem(row))
+      continue
+    }
     await auditRecycle(input.actorId, 'user', 'restore', row.userId, {
       outcome: outcome.ok ? 'restored' : outcome.code,
     })
@@ -1086,24 +1117,38 @@ export async function purgeRecycleUsers(input: {
   const results: BatchItemResult[] = []
   for (const row of input.rows) {
     const passwordHash = await buildUnusablePasswordHash()
-    const outcome = await transaction((client) => applyRecyclePurge(client, {
-      userId: row.userId,
-      actorId: input.actorId,
-      index: row.index,
-      now: input.now,
-      passwordHash,
-      expectedDeletedAt: row.expectedDeletedAt,
-      dueBefore: input.dueBefore,
-    }))
-    if (outcome.ok) {
-      invalidateUserPerms(row.userId)
-      await revokeQuietly(row.userId, input.actorId, 'user-purged')
+    let outcome: BatchItemResult
+    try {
+      outcome = await transaction((client) => applyRecyclePurge(client, {
+        userId: row.userId,
+        actorId: input.actorId,
+        index: row.index,
+        now: input.now,
+        passwordHash,
+        expectedDeletedAt: row.expectedDeletedAt,
+        dueBefore: input.dueBefore,
+      }))
+    } catch (error) {
+      // The sweep takes the account up again on its next round.
+      if (!isUserAccessBusyError(error)) throw error
+      results.push(recycleBusyItem(row))
+      continue
     }
+    if (outcome.ok) invalidateUserPerms(row.userId)
+    // A purged account has its watermark written, also when it was purged before: submitting the
+    // item again completes a watermark that was not written the first time.
+    const watermark = outcome.ok || outcome.code === 'ALREADY_PURGED'
+      ? await sessionWatermarkOutcome(() => revokeUserSessions(row.userId, { updatedBy: input.actorId, reason: 'user-purged' }))
+      : null
+    const revocationFailed = watermark !== null && !watermark.written
     await auditRecycle(input.actorId, actorType, 'delete', row.userId, {
       outcome: outcome.ok ? 'purged' : outcome.code,
       tombstone: outcome.ok,
+      ...(revocationFailed ? { sessionRevocationFailed: true } : {}),
     })
-    results.push(outcome)
+    results.push(revocationFailed
+      ? { index: outcome.index, email: outcome.email, userId: outcome.userId, ...sessionRevocationFailedItem({ purged: true }) }
+      : outcome)
   }
   return results
 }
@@ -1126,6 +1171,10 @@ export async function rescrubPurgedUsers(input: {
     } catch (error) {
       if (error instanceof RescrubReceiptError) {
         results.push(item(row.index, row.userId, null, false, 'RESCRUB_RECEIPT_FAILED', '重新清理的记录没有写入，本次清理已撤销'))
+        continue
+      }
+      if (isUserAccessBusyError(error)) {
+        results.push(recycleBusyItem(row))
         continue
       }
       throw error
@@ -1173,7 +1222,45 @@ export async function countLivePlatformAdmins(): Promise<number> {
   return readCount(result.rows as Array<Record<string, unknown>>)
 }
 
+/**
+ * Purged accounts whose session watermark is not written: no watermark row, or one that is older
+ * than the purge (the epoch placeholder is older than every purge). Oldest purge first, bounded.
+ */
+export async function listPurgedUsersWithoutWatermark(client: RecycleClient, limit = USER_RECYCLE_SWEEP_BATCH): Promise<string[]> {
+  const result = await client.query(
+    `SELECT u.id
+     FROM users u
+     LEFT JOIN user_session_revocations r ON r.user_id = u.id
+     WHERE u.purged_at IS NOT NULL
+       AND (r.user_id IS NULL OR r.revoked_after < u.purged_at)
+     ORDER BY u.purged_at ASC, u.id ASC
+     LIMIT $1`,
+    [limit],
+  )
+  return result.rows.flatMap(row => {
+    const id = textOrNull(row.id)
+    return id ? [id] : []
+  })
+}
+
+/**
+ * The sweep completes what an earlier purge left open: a purged account whose watermark was not
+ * written is not selected for purging again, so its watermark is written here. Returns how many
+ * were written; an account whose watermark still cannot be written is picked up by the next sweep.
+ */
+export async function completePurgedUserWatermarks(actorId = 'system:user-recycle'): Promise<number> {
+  const userIds = await listPurgedUsersWithoutWatermark({ query }, USER_RECYCLE_SWEEP_BATCH)
+  let written = 0
+  for (const userId of userIds) {
+    const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(userId, { updatedBy: actorId, reason: 'user-purged' }))
+    if (watermark.written) written += 1
+  }
+  return written
+}
+
 export async function purgeDueRecycleUsers(now = new Date()): Promise<number> {
+  // First what an earlier sweep or a manual purge left open, then the accounts that are due now.
+  await completePurgedUserWatermarks()
   const candidates = await listDueRecycleUsers({ query }, now, USER_RECYCLE_SWEEP_BATCH)
   if (candidates.length === 0) return 0
   const actorId = 'system:user-recycle'

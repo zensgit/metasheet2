@@ -1,0 +1,3 @@
+const a = req.headers['X-Org-Id']
+const b = req.get('X-ORG-ID')
+const c = req.header("x-Org-ID")

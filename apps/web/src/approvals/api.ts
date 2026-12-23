@@ -5,7 +5,8 @@
  * Uses apiFetch/apiGet/apiPost from project utils.
  * Includes mock fallback for development when backend is not available.
  */
-import { apiFetch, apiGet, apiPost } from '../utils/api'
+import { todoSessionGuard } from '../todo/session'
+import { apiFetch, apiGet, apiPost, type ApiFetchOptions } from '../utils/api'
 import { useLocale } from '../composables/useLocale'
 import type {
   ApprovalTemplateListItemDTO,
@@ -87,6 +88,7 @@ function mockFormFields(): FormField[] {
 function mockTemplateDetail(id: string): ApprovalTemplateDetailDTO {
   return {
     ...mockTemplateListItem(1),
+    revision: 'mock-revision',
     id,
     category: '请假',
     status: 'published',
@@ -359,6 +361,12 @@ export interface ApprovalListQuery {
   templateId?: string
   createdFrom?: string
   createdTo?: string
+  /**
+   * Narrow the feed to one workflow (server: exact match on `workflow_key`). The approval center
+   * uses it for its 考勤 filter (`attendance.request`). Reaches the CSV export through the shared
+   * param mapping, the same route reading the same query key.
+   */
+  workflowKey?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -1004,6 +1012,7 @@ export async function listApprovals(
 ): Promise<{ data: UnifiedApprovalDTO[]; total: number }> {
   if (USE_MOCK) {
     let items = Array.from({ length: 25 }, (_, i) => mockApproval(i + 1))
+    if (query?.workflowKey) items = items.filter(a => a.workflowKey === query.workflowKey)
     if (query?.tab === 'pending') items = items.filter((a) => a.status === 'pending')
     else if (query?.tab === 'mine') items = items.filter((a) => a.requester?.id === 'user_1')
     else if (query?.tab === 'cc') items = items.slice(0, 3)
@@ -1019,15 +1028,25 @@ export async function listApprovals(
       items = items.filter((a) => (a.title ?? '').toLowerCase().includes(q) || (a.requestNo ?? '').toLowerCase().includes(q))
     }
     if (query?.templateId) items = items.filter((a) => a.templateId === query.templateId)
-    if (query?.createdFrom) items = items.filter((a) => a.createdAt >= query.createdFrom!)
-    if (query?.createdTo) items = items.filter((a) => a.createdAt <= query.createdTo!)
+    // Compare instants, not strings: the end bound has six fractional digits (`...59.999999Z`) and a
+    // same-millisecond `...59.999Z` sorts after it as a string ('Z' > '9').
+    if (query?.createdFrom) {
+      const from = Date.parse(query.createdFrom)
+      items = items.filter((a) => Date.parse(a.createdAt) >= from)
+    }
+    if (query?.createdTo) {
+      const to = Date.parse(query.createdTo)
+      items = items.filter((a) => Date.parse(a.createdAt) <= to)
+    }
     const page = query?.page ?? 1
     const pageSize = query?.pageSize ?? 10
     const start = (page - 1) * pageSize
     return { data: items.slice(start, start + pageSize), total: items.length }
   }
   const qs = approvalListSearchParams(query, true).toString()
-  return apiGet(`/api/approvals${qs ? `?${qs}` : ''}`)
+  const path = `/api/approvals${qs ? `?${qs}` : ''}`
+  if (query?.workflowKey === 'attendance.request') return getApprovalJson(path)
+  return apiGet(path)
 }
 
 /**
@@ -1048,6 +1067,7 @@ function approvalListSearchParams(query: ApprovalListQuery | undefined, includeP
   if (query?.templateId) params.set('templateId', query.templateId)
   if (query?.createdFrom) params.set('createdFrom', query.createdFrom)
   if (query?.createdTo) params.set('createdTo', query.createdTo)
+  if (query?.workflowKey) params.set('workflowKey', query.workflowKey)
   return params
 }
 
@@ -1276,15 +1296,18 @@ export async function approvalRequestError(response: Response): Promise<never> {
   throw new ApprovalApiError(message, response.status, payload?.error?.code, details)
 }
 
+export type ApprovalGroupSessionCheck = NonNullable<ApiFetchOptions['assertSession']>
+
 /**
  * POST + parse-JSON, surfacing a failed response via `approvalRequestError` instead of the
  * generic `apiPost` throw. Used by `createApproval` and `dispatchAction` — the two write paths
  * B1-04 covers; every other approval-template endpoint below is unchanged.
  */
-async function postApprovalJson<T>(path: string, payload: unknown): Promise<T> {
+async function postApprovalJson<T>(path: string, payload: unknown, assertSession?: ApprovalGroupSessionCheck): Promise<T> {
   const response = await apiFetch(path, {
     method: 'POST',
     body: JSON.stringify(payload),
+    assertSession,
   })
   if (!response.ok) {
     await approvalRequestError(response)
@@ -1299,18 +1322,19 @@ async function postApprovalJson<T>(path: string, payload: unknown): Promise<T> {
  * (acceptance J's session-org retry flow branches on `SESSION_ORG_REQUIRED`), which the generic
  * `apiGet`/`apiPost` (utils/api.ts) do not preserve.
  */
-async function getApprovalJson<T>(path: string): Promise<T> {
-  const response = await apiFetch(path)
+async function getApprovalJson<T>(path: string, assertSession?: ApprovalGroupSessionCheck): Promise<T> {
+  const response = await apiFetch(path, assertSession ? { assertSession } : undefined)
   if (!response.ok) {
     await approvalRequestError(response)
   }
   return response.json()
 }
 
-async function patchApprovalJson<T>(path: string, payload: unknown): Promise<T> {
+async function patchApprovalJson<T>(path: string, payload: unknown, assertSession?: ApprovalGroupSessionCheck): Promise<T> {
   const response = await apiFetch(path, {
     method: 'PATCH',
     body: JSON.stringify(payload),
+    assertSession,
   })
   if (!response.ok) {
     await approvalRequestError(response)
@@ -1478,15 +1502,16 @@ export function describeApprovalTemplateGroupError(
  * branches on `.code === 'SESSION_ORG_REQUIRED'` (acceptance J); the sections view reads only
  * `.message`, so both callers are served by this one implementation.
  */
-export async function listApprovalTemplateGroups(): Promise<ApprovalTemplateGroupDTO[]> {
-  const data = await getApprovalJson<{ groups: ApprovalTemplateGroupDTO[] }>('/api/approval-template-groups')
+export async function listApprovalTemplateGroups(assertSession?: ApprovalGroupSessionCheck): Promise<ApprovalTemplateGroupDTO[]> {
+  const data = await getApprovalJson<{ groups: ApprovalTemplateGroupDTO[] }>('/api/approval-template-groups', assertSession)
   return data.groups
 }
 
-export async function createApprovalTemplateGroup(name: string): Promise<ApprovalTemplateGroupDTO> {
+export async function createApprovalTemplateGroup(name: string, assertSession?: ApprovalGroupSessionCheck): Promise<ApprovalTemplateGroupDTO> {
   const data = await postApprovalJson<{ group: ApprovalTemplateGroupDTO }>(
     '/api/approval-template-groups',
     { name },
+    assertSession,
   )
   return data.group
 }
@@ -1494,26 +1519,30 @@ export async function createApprovalTemplateGroup(name: string): Promise<Approva
 export async function renameApprovalTemplateGroup(
   groupId: string,
   name: string,
+  assertSession?: ApprovalGroupSessionCheck,
 ): Promise<ApprovalTemplateGroupDTO> {
   const data = await patchApprovalJson<{ group: ApprovalTemplateGroupDTO }>(
     `/api/approval-template-groups/${encodeURIComponent(groupId)}`,
     { name },
+    assertSession,
   )
   return data.group
 }
 
-export async function archiveApprovalTemplateGroup(groupId: string): Promise<ApprovalTemplateGroupDTO> {
+export async function archiveApprovalTemplateGroup(groupId: string, assertSession?: ApprovalGroupSessionCheck): Promise<ApprovalTemplateGroupDTO> {
   const data = await postApprovalJson<{ group: ApprovalTemplateGroupDTO }>(
     `/api/approval-template-groups/${encodeURIComponent(groupId)}/archive`,
     {},
+    assertSession,
   )
   return data.group
 }
 
-export async function unarchiveApprovalTemplateGroup(groupId: string): Promise<ApprovalTemplateGroupDTO> {
+export async function unarchiveApprovalTemplateGroup(groupId: string, assertSession?: ApprovalGroupSessionCheck): Promise<ApprovalTemplateGroupDTO> {
   const data = await postApprovalJson<{ group: ApprovalTemplateGroupDTO }>(
     `/api/approval-template-groups/${encodeURIComponent(groupId)}/unarchive`,
     {},
+    assertSession,
   )
   return data.group
 }
@@ -1631,7 +1660,7 @@ export async function getPendingCount(
     return { count: fallback, unreadCount: fallback }
   }
   const qs = sourceSystem ? `?sourceSystem=${encodeURIComponent(sourceSystem)}` : ''
-  return apiGet(`/api/approvals/pending-count${qs}`)
+  return apiGet(`/api/approvals/pending-count${qs}`, { assertSession: todoSessionGuard() })
 }
 
 /**
@@ -1726,6 +1755,10 @@ export type RemindApprovalResult =
         remindedAt: string
         bridged: boolean
         sourceSystem: string | null
+        /** 写了几条站内通知（当前节点的用户席位，不含催办人）。老版本服务端不带。 */
+        notifiedUserCount?: number
+        /** 按角色指派、本轮不发站内通知的席位数。老版本服务端不带。 */
+        skippedRoleSeatCount?: number
       }
     }
   | {
@@ -2169,6 +2202,7 @@ export type ApprovalBulkReassignSkipReason =
   | 'not-found'
   | 'not-pending'
   | 'not-assigned'
+  | 'batch-post-fixed'
   | 'target-is-requester'
   | 'target-already-assignee'
   | 'target-user-invalid'

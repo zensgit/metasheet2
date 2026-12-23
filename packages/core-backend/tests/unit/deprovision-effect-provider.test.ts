@@ -26,6 +26,8 @@ const dbMocks = vi.hoisted(() => ({
 }))
 const mutexMocks = vi.hoisted(() => ({
   lockUsersForAccessGraphWrite: vi.fn(),
+  // The declaration of the account: recorded here, its statements are not part of these cases.
+  declareUsersForAccessGraphWrite: vi.fn(async () => undefined),
 }))
 const rbacMocks = vi.hoisted(() => ({
   invalidateUserPerms: vi.fn(),
@@ -37,6 +39,7 @@ vi.mock('../../src/db/pg', () => ({
 }))
 vi.mock('../../src/directory/access-graph-mutex', () => ({
   lockUsersForAccessGraphWrite: mutexMocks.lockUsersForAccessGraphWrite,
+  declareUsersForAccessGraphWrite: mutexMocks.declareUsersForAccessGraphWrite,
 }))
 vi.mock('../../src/rbac/service', () => ({
   invalidateUserPerms: rbacMocks.invalidateUserPerms,
@@ -73,6 +76,9 @@ function statementShape(sql: string): string {
     if (sql.includes('"kysely_migration"')) return 'scope_ledger'
     return 'scope_catalog'
   }
+  // D21 (Y5a): lockCandidateUser bumps the subject authorization version row as its first statement, before the
+  // users FOR UPDATE (zzzz20261106110500); a lock-taking upsert that returns no row.
+  if (/^\s*INSERT INTO subject_authorization_versions\b/.test(sql)) return 'bump_subject_version'
   if (/^\s*SELECT id FROM users WHERE id = \$1::text\s+FOR UPDATE/.test(sql)) return 'lock_user'
   if (/FROM users candidate_user/.test(sql)) return 'read_state'
   if (/^\s*UPDATE users\s+SET access_generation/.test(sql)) return 'bump_generation'
@@ -99,6 +105,8 @@ function writerClient(options: {
     query: async (sql: string, params?: unknown[]) => {
       recorded.push({ sql, params })
       switch (statementShape(sql)) {
+        case 'bump_subject_version':
+          return { rows: [] }
         case 'scope_schema':
         case 'scope_ledger':
         case 'scope_catalog':
@@ -294,6 +302,8 @@ describe('provider-column probe', () => {
 
 describe('statement sequence', () => {
   const WRITE_SEQUENCE_BEFORE_COLUMN = [
+    // D21 (Y5a): the subject version row first, then the users row lock.
+    'bump_subject_version',
     'lock_user',
     'read_state',
     'bump_generation',
@@ -337,12 +347,19 @@ function recordedClient(answer: (shape: string, params: unknown[] | undefined) =
     recorded,
     query: vi.fn(async (sql: string, params?: unknown[]) => {
       recorded.push({ sql, params })
-      return answer(evidenceShape(sql), params)
+      const installation = strictLoginUninstalledRows(sql)
+      if (installation !== undefined) return { rows: installation }
+      const shape = evidenceShape(sql)
+      // D21 (Y5a): the restore / compensation transactions bump the subject version row before their users lock.
+      if (shape === 'bump_subject_version') return { rows: [] }
+      return answer(shape, params)
     }),
   }
 }
 
 function evidenceShape(sql: string): string {
+  if (/^\s*INSERT INTO subject_authorization_versions\b/.test(sql)) return 'bump_subject_version'
+  if (strictLoginUninstalledRows(sql) !== undefined) return 'read_installation'
   if (/^\s*SELECT local_user_id\s+FROM directory_deprovision_events/.test(sql)) return 'event_owner'
   if (/FROM users\s+WHERE id = \$1::text\s+FOR UPDATE/.test(sql)) return 'lock_user'
   if (/FROM directory_deprovision_events\s+WHERE id = \$1::uuid\s+FOR UPDATE/.test(sql)) return 'read_event'
@@ -359,24 +376,37 @@ function evidenceShape(sql: string): string {
   if (/^\s*UPDATE directory_deprovision_effects\s+SET status = 'compensated'/.test(sql)) return 'compensate_effect'
   if (/^\s*UPDATE users\s+SET access_generation/.test(sql)) return 'bump_generation'
   if (/^\s*UPDATE directory_deprovision_events\s+SET status = 'fully_resolved'/.test(sql)) return 'resolve_event'
+  if (/SELECT i.id FROM directory_integrations i[\s\S]+FOR SHARE OF i, account NOWAIT$/.test(sql.trim())) return 'scope_integration'
   throw new Error(`Unhandled SQL in evidence fake:\n${sql}`)
+}
+
+/** The owner of the event is read on the pool before the transaction, to be declared as its first lock. */
+function answerEventOwnerRead(owner = 'user-1'): void {
+  dbMocks.query.mockReset()
+  mutexMocks.declareUsersForAccessGraphWrite.mockClear()
+  dbMocks.query.mockImplementation(async (sql: string) => (
+    /^\s*SELECT local_user_id\s+FROM directory_deprovision_events/.test(sql) ? { rows: [{ local_user_id: owner }] } : { rows: [] }
+  ))
 }
 
 describe('restore acts on the provider the effect row witnesses', () => {
   beforeEach(() => {
     dbMocks.transaction.mockReset()
     rbacMocks.invalidateUserPerms.mockReset()
+    answerEventOwnerRead()
   })
 
   async function restoreWith(effect: { provider: string | null; grantRowCreated: boolean }) {
     const client = recordedClient((shape, params) => {
       switch (shape) {
+        case 'scope_integration':
+          return { rows: [{ id: 'int-1' }] }
         case 'event_owner':
           return { rows: [{ local_user_id: 'user-1' }] }
         case 'lock_user':
           return { rows: [{ id: 'user-1', email: null, username: null, mobile: null, activation_status: 'activated', is_active: true, access_generation: 3 }] }
         case 'read_event':
-          return { rows: [{ id: 'ev-1', integration_id: 'int-1', directory_account_id: 'acct-1', local_user_id: 'user-1', access_generation_at_apply: 3, status: 'applied' }] }
+          return { rows: [{ id: 'ev-1', org_id: 'org-1', integration_id: 'int-1', directory_account_id: 'acct-1', local_user_id: 'user-1', access_generation_at_apply: 3, status: 'applied' }] }
         case 'read_effects':
           return { rows: [{
             id: 'fx-1',
@@ -408,6 +438,50 @@ describe('restore acts on the provider the effect row witnesses', () => {
     await restoreDeprovisionEvent({ eventId: 'ev-1', mode: 'admin_force', adminUserId: 'admin', confirm: true, note: 'owner approved restore' })
     return client.recorded
   }
+
+  it('the owner of the event is read before the transaction and declared before the first statement of it', async () => {
+    let statementsAtDeclaration = -1
+    let client: { recorded: Recorded[] } | undefined
+    mutexMocks.declareUsersForAccessGraphWrite.mockImplementationOnce(async (declaring: unknown) => {
+      client = declaring as { recorded: Recorded[] }
+      statementsAtDeclaration = client.recorded.length
+    })
+    const recorded = await restoreWith({ provider: null, grantRowCreated: false })
+    expect(dbMocks.query.mock.calls.map(([sql]) => evidenceShape(String(sql)))).toEqual(['event_owner'])
+    expect(mutexMocks.declareUsersForAccessGraphWrite.mock.calls.map(([, userIds]) => userIds)).toEqual([['user-1']])
+    expect(statementsAtDeclaration).toBe(0)
+    // Inside the transaction the owner is read again, and the row is locked only after that.
+    const shapes = recorded.map(({ sql }) => evidenceShape(sql))
+    expect(shapes.indexOf('event_owner')).toBe(0)
+    expect(shapes.indexOf('lock_user')).toBeGreaterThan(shapes.indexOf('event_owner'))
+  })
+
+  it('an event whose owner inside the transaction is not the declared one stops before any row lock', async () => {
+    // The event did not exist when it was read ahead, or belongs to another account now.
+    for (const ahead of ['', 'someone-else']) {
+      answerEventOwnerRead(ahead)
+      const rows: Recorded[] = []
+      const client = recordedClient((shape) => {
+        if (shape === 'event_owner') return { rows: [{ local_user_id: 'user-1' }] }
+        throw new Error(`unexpected ${shape}`)
+      })
+      dbMocks.transaction.mockImplementation(async (handler: (c: typeof client) => Promise<unknown>) => handler(client))
+      await expect(restoreDeprovisionEvent({ eventId: 'ev-1', mode: 'admin_force', adminUserId: 'admin', confirm: true, note: 'owner approved restore' }))
+        .rejects.toMatchObject({ code: 'DRIFT_CONFLICT' })
+      rows.push(...client.recorded)
+      expect(rows.map(({ sql }) => evidenceShape(sql))).toEqual(['event_owner'])
+      expect(mutexMocks.declareUsersForAccessGraphWrite.mock.calls.map(([, userIds]) => userIds)).toEqual(ahead ? [[ahead]] : [])
+    }
+  })
+
+  it('refuses a restore when the scope catalog cannot be verified', async () => {
+    const store = await import('../../src/auth/strict-login-grant-store')
+    const failed = vi.spyOn(store, 'readConnectionLoginScope').mockRejectedValueOnce(new Error('scope-probe-failed'))
+    try {
+      await expect(restoreWith({ provider: null, grantRowCreated: false })).rejects.toThrow('scope-probe-failed')
+      expect(rbacMocks.invalidateUserPerms).not.toHaveBeenCalled()
+    } finally { failed.mockRestore() }
+  })
 
   it('a NULL witness (pre-column row) reads and flips the default provider row', async () => {
     const recorded = await restoreWith({ provider: null, grantRowCreated: false })
@@ -446,6 +520,7 @@ describe('compensation acts on the provider the creation effect witnesses', () =
     dbMocks.transaction.mockReset()
     mutexMocks.lockUsersForAccessGraphWrite.mockReset()
     rbacMocks.invalidateUserPerms.mockReset()
+    answerEventOwnerRead()
     mutexMocks.lockUsersForAccessGraphWrite.mockResolvedValue(
       new Map([['user-1', { id: 'user-1', isActive: true, activationStatus: 'activated', accessGeneration: 7 }]]),
     )
@@ -454,6 +529,8 @@ describe('compensation acts on the provider the creation effect witnesses', () =
   async function compensateWith(options: { provider: string | null; status: 'superseded' | 'compensated'; residual?: boolean }) {
     const client = recordedClient((shape, params) => {
       switch (shape) {
+        case 'scope_integration':
+          return { rows: [{ id: 'int-1' }] }
         case 'event_owner':
           return { rows: [{ local_user_id: 'user-1' }] }
         case 'read_event':
@@ -483,6 +560,35 @@ describe('compensation acts on the provider the creation effect witnesses', () =
     const outcome = compensateSupersededDenyGrant({ eventId: 'ev-1', adminUserId: 'admin', confirm: true, note: 'owner approved cleanup' })
     return { outcome, recorded: client.recorded }
   }
+
+  it('the owner of the event is declared before the first statement, and an owner that is another one inside the transaction stops the compensation before any row lock', async () => {
+    const { outcome, recorded } = await compensateWith({ provider: null, status: 'superseded' })
+    await outcome
+    expect(mutexMocks.declareUsersForAccessGraphWrite.mock.calls.map(([, userIds]) => userIds)).toEqual([['user-1']])
+    expect(mutexMocks.declareUsersForAccessGraphWrite.mock.invocationCallOrder[0]).toBeLessThan(mutexMocks.lockUsersForAccessGraphWrite.mock.invocationCallOrder[0])
+    expect(evidenceShape(recorded[0].sql)).toBe('event_owner')
+
+    for (const ahead of ['', 'someone-else']) {
+      answerEventOwnerRead(ahead)
+      mutexMocks.lockUsersForAccessGraphWrite.mockClear()
+      const stopped = await compensateWith({ provider: null, status: 'superseded' })
+      await expect(stopped.outcome).rejects.toMatchObject({ code: 'DRIFT_CONFLICT' })
+      expect(stopped.recorded.map(({ sql }) => evidenceShape(sql))).toEqual(['event_owner'])
+      expect(mutexMocks.lockUsersForAccessGraphWrite).not.toHaveBeenCalled()
+      expect(mutexMocks.declareUsersForAccessGraphWrite.mock.calls.map(([, userIds]) => userIds)).toEqual(ahead ? [[ahead]] : [])
+    }
+  })
+
+  it('refuses a compensation when the scope catalog cannot be verified', async () => {
+    const store = await import('../../src/auth/strict-login-grant-store')
+    const failed = vi.spyOn(store, 'readConnectionLoginScope').mockRejectedValueOnce(new Error('scope-probe-failed'))
+    try {
+      const { outcome, recorded } = await compensateWith({ provider: null, status: 'superseded' })
+      await expect(outcome).rejects.toThrow('scope-probe-failed')
+      expect(recorded.some(entry => evidenceShape(entry.sql) === 'delete_grant')).toBe(false)
+      expect(rbacMocks.invalidateUserPerms).not.toHaveBeenCalled()
+    } finally { failed.mockRestore() }
+  })
 
   it('DELETE branch: a NULL witness deletes the default provider row', async () => {
     const { outcome, recorded } = await compensateWith({ provider: null, status: 'superseded' })

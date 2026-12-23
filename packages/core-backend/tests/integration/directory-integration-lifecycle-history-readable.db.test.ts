@@ -21,6 +21,7 @@ import {
   listDirectoryIntegrations,
 } from '../../src/directory/directory-sync'
 import { getOrgTransfer } from '../../src/directory/org-transfer-service'
+import { poolManager } from '../../src/integration/db/connection-pool'
 import { executeDingTalkApprovalCardCallback } from '../../src/integrations/dingtalk/interactive-card-callback'
 import { resolveApprovalCardLinkSecret } from '../../src/integrations/dingtalk/approval-card-config'
 import { insertDingTalkApprovalCardDelivery } from '../../src/integrations/dingtalk/approval-card-deliveries'
@@ -864,14 +865,29 @@ describeIfDatabase('directory integration lifecycle: history readable in the ret
   })
 
   it('T-45 an active integration is preferred over the retired one when no integration is named', async () => {
-    const status = await getDingTalkWorkNotificationRuntimeStatusFromStore()
-    expect(status.integration).toMatchObject({ id: ctx.s.id, status: 'active' })
-    const previous = process.env.APPROVAL_CARD_LINK_SECRET
-    delete process.env.APPROVAL_CARD_LINK_SECRET
-    try {
-      expect(await resolveApprovalCardLinkSecret()).toBe(`${TAG}-link-s`)
-    } finally {
-      if (previous !== undefined) process.env.APPROVAL_CARD_LINK_SECRET = previous
-    }
+    await transaction(async (client) => {
+      // The unnamed readers select across all organisations. Give them the two real
+      // rows this case compares on one connection, leaving the shared fixture table alone.
+      await client.query(
+        `CREATE TEMP TABLE directory_integrations ON COMMIT DROP AS
+         SELECT * FROM public.directory_integrations WHERE id = ANY($1::uuid[])`,
+        [[ctx.r.id, ctx.s.id]],
+      )
+      await client.query('SET LOCAL search_path TO pg_temp, pg_catalog')
+      const candidates = await client.query('SELECT status FROM directory_integrations ORDER BY updated_at DESC')
+      expect(candidates.rows).toEqual([{ status: 'retired' }, { status: 'active' }])
+
+      const reader = vi.spyOn(poolManager.get(), 'query').mockImplementation((sql, params) => client.query(sql, params))
+      const previous = process.env.APPROVAL_CARD_LINK_SECRET
+      try {
+        delete process.env.APPROVAL_CARD_LINK_SECRET
+        const status = await getDingTalkWorkNotificationRuntimeStatusFromStore()
+        expect(status.integration).toMatchObject({ id: ctx.s.id, status: 'active' })
+        expect(await resolveApprovalCardLinkSecret()).toBe(`${TAG}-link-s`)
+      } finally {
+        if (previous !== undefined) process.env.APPROVAL_CARD_LINK_SECRET = previous
+        reader.mockRestore()
+      }
+    })
   })
 })

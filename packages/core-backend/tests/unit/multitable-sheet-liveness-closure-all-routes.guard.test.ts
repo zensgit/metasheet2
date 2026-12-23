@@ -1073,7 +1073,273 @@ const COMMENT_ID_ROUTES = [
   'POST /api/comments/:commentId/resolve',
 ]
 
+// Batch routes throw typed HTTP errors from a shared helper, often inside transaction callbacks.
+// The general scanner recognizes inline responses. Pin the throwing equivalents, their order,
+// and the sheet each caller passes using the scanner's comment-free, lexically resolved code.
+const BATCH_ROUTES = 'routes/multitable-batch-push.ts'
+function batchGateOrder(code: string, ...steps: string[]): boolean {
+  const text = code.replace(/\s+/g, ' ')
+  let offset = 0
+  for (const step of steps) {
+    const index = text.indexOf(step, offset)
+    if (index < 0) return false
+    offset = index + step.length
+  }
+  return true
+}
+
+function batchSourceGate(h: RouteHandler): boolean {
+  const source = h.helpers.get('loadBatchSources') ?? ''
+  return !!h.helpers.get('denied')?.includes("throw new BatchPushError(403, 'FORBIDDEN'")
+    && !!h.helpers.get('missing')?.includes("throw new BatchPushError(404, 'NOT_FOUND'")
+    && batchGateOrder(source,
+      'loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!)',
+      'if (!access.userId) denied(); const auth = await resolveSheetCapabilitiesForAccess(query, sheetId, access); '
+        + 'if (!auth.capabilities.canRead || (submit && !auth.capabilities.canSubmitApproval)) denied(); '
+        + "if (auth.sheetLiveness !== 'live') missing(); const grants = await loadRecordPermissionScopeMap(",
+      'loadReadableRecordFieldIdsForAccess(query, sheetId, access, auth.capabilities)',
+      'FROM meta_fields WHERE sheet_id=$1', 'FROM meta_records WHERE sheet_id=$1')
+}
+
+function batchRoute(...steps: string[]): Required<Exemption> {
+  return {
+    reason: 'The transaction calls loadBatchSources for the sheet supplied by the request. '
+      + 'The helper throws 403 on capability denial, then 404 for a non-live sheet before reading records.',
+    stillTrue: h => batchSourceGate(h) && h.code.includes('res.json(')
+      && batchGateOrder(h.code.split('res.json(')[0]!, ...steps),
+  }
+}
+
+function batchPlanRoute(...steps: string[]): Exemption {
+  const route = batchRoute('await loadPlan(query, req.params.pushId, access)', ...steps)
+  return {
+    reason: 'The URL names a push. loadPlan binds it to the current actor and calls loadBatchSources on its stored '
+      + 'sheet before the handler can preview, submit, refresh or present any of its groups.',
+    stillTrue: h => route.stillTrue(h) && batchGateOrder(h.helpers.get('loadPlan') ?? '',
+      'FROM multitable_batch_pushes WHERE id=$1 AND actor_id=$2', '[pushId, access.userId]', 'if (!plan) return missing()',
+      'await loadBatchSources(query, access, plan.sheet_id, groups.flatMap(', 'return { plan, groups, source }'),
+  }
+}
+
+function batchContextRoute(...steps: string[]): Exemption {
+  const route = batchRoute(...steps)
+  return {
+    reason: 'The instance determines the batch group through a server-side join. Its sheet and original records '
+      + 'pass through loadBatchSources before returning the context or accepting results.',
+    stillTrue: h => route.stillTrue(h)
+      && batchGateOrder(h.helpers.get('resultAuthority') ?? '',
+        'await loadBatchSources(query, await actor(req), group.sheet_id, ids, false)', 'await buildRecordPatchContext(')
+      && batchGateOrder(h.helpers.get('resultGroup') ?? '',
+        'SELECT g.*,p.sheet_id,p.actor_id FROM multitable_batch_push_groups g',
+        'JOIN multitable_batch_pushes p ON p.id=g.push_id WHERE g.instance_id=$1', '[instanceId]'),
+  }
+}
+
+// The three item endpoints use the same transactional source-and-target check before egress or mutation.
+function guardedFollowUp(operation: string) {
+  return {
+    reason: 'The item operation resolves scopedItems, which requires a live target grid and a live, readable registered procurement source.',
+    stillTrue: (h: { code: string }) => {
+      const module = 'multitable/business-assistant-follow-up.ts'
+      const scoped = functionCode(module, 'scopedItems')
+      return h.code.includes(operation + '(') && functionCode(module, operation).includes('scopedItems(')
+        && scoped.includes('targetAccess(') && scoped.includes('resolveAssistantProcurementSource(')
+        && functionCode(module, 'targetAccess').includes('s.deleted_at IS NULL')
+        && functionCode('multitable/business-assistant-procurement-source.ts', 'resolveAssistantProcurementContext').includes("sheetLiveness !== 'live'")
+    },
+  }
+}
+
+// The router delegates to an injected settings port. Pin the production binding and the live-sheet
+// check across that boundary. The HTTP real-DB fixture also denies all four operations on a non-live sheet.
+function guardedYidaSettings(): Exemption {
+  return {
+    reason: 'The shared settings handler checks owner, live sheet, read and export access before the settings transaction.',
+    stillTrue: h => {
+      const module = 'integration/yida-target-settings.ts'
+      const host = functionCode('integration/yida-sheet-source-host.ts', 'resolveAccess')
+      const access = functionCode(module, 'access').replace(/\s+/g, ' ')
+      const execute = functionCode(module, 'execute')
+      const sheet = execute.indexOf('const sheetId = text(action.sheetId)')
+      const check = execute.indexOf('await access(req, actor, sheet, sheetId, next)')
+      const wiring = readSource('index.ts')
+      return h.code.includes('targetSettings.execute(req, owner, sheetSource, targets, input, signal,')
+        && wiring.includes('this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(),')
+        && wiring.includes('this.yidaSetupDraftRuntime, createYidaTargetSettings({')
+        && host.includes('const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, query, sheetId)')
+        && host.includes("live: sheetLiveness === 'live'")
+        && access.includes('const rights = await sheet.resolveAccess(req, sheetId); '
+          + "if (rights.userId !== actor.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')")
+        && sheet >= 0 && check > sheet
+        && execute.indexOf('await transaction(') > check
+        && execute.indexOf('await readYidaSelectedRow(') > check
+    },
+  }
+}
+
+const privateGradeRoute: Exemption = {
+  reason: 'The gradebook dispatcher reads req.params.tableId for private grade workspaces only. '
+    + 'Those ids reference elearning_private_grade_tables within the current org, independent of multitable sheets.',
+  stillTrue: h => {
+    const workspace = readSource('services/elearning-grade-workspace.ts')
+    const sharing = readSource('services/elearning-grade-sharing.ts')
+    return h.code.includes('req.params.tableId ?? req.params.courseVersionId')
+      && workspace.includes('FROM elearning_private_grade_tables')
+      && workspace.includes('WHERE org_id = $1 AND owner_id = $2 AND id = $3')
+      && sharing.includes('FROM elearning_private_grade_tables t')
+      && sharing.includes('JOIN elearning_grade_table_members m ON m.org_id=t.org_id AND m.table_id=t.id')
+      && [h.code, workspace, sharing, readSource('services/elearning-gradebook.ts').replace('../multitable/xlsx-service', '')]
+        .every(source => !/\b(?:meta_sheets|meta_records|meta_bases|sheet_id|multitable)\b/.test(source))
+  },
+}
+
 const COVERED: Record<string, CoveredFile> = {
+  'routes/elearning-assignment-results.ts': {
+    minHandlers: 3,
+    minInScope: 1,
+    exempt: {
+      'GET /api/elearning/assignment-results/exports/:sheetId': {
+        reason: 'The private export reader verifies the owner and locks the target, then checks its live base and sheet '
+          + 'and the complete assignment scope before reading the stored rows. An absent binding is a 404.',
+        stillTrue: h => batchGateOrder(h.code, 'const { sheetId } = req.params',
+          'const result = await readAssignmentResultsAnalysis(tx, actor, sheetId)',
+          "if (!result) throw new ExportRequestError(404, 'not_found')")
+          && batchGateOrder(functionCode('services/elearning-assignment-results-analysis.ts', 'readAssignmentResultsAnalysis'),
+            'await lockResultSnapshotTarget(tx, discovered)', 'const binding = await loadAssignmentResultsBinding(query, { sheetId })',
+            'if (!binding || binding.orgId !== actor.orgId || binding.actorId !== actor.actorId',
+            '|| binding.assignmentId !== discovered.assignmentId) return null',
+            'await authorizeElearningAssignmentResultsInTransaction(tx, context, binding.learnerIds)',
+            'FROM meta_records WHERE sheet_id = $1', '[sheetId, ids, ASSIGNMENT_RESULTS_SYSTEM_OWNER]')
+          && batchGateOrder(functionCode('multitable/elearning-assignment-results-identity.ts', 'loadAssignmentResultsBinding'),
+            'JOIN meta_bases base ON base.id = binding.base_id AND base.deleted_at IS NULL',
+            'JOIN meta_sheets sheet ON sheet.id = binding.sheet_id AND sheet.base_id = base.id AND sheet.deleted_at IS NULL',
+            'if (result.rows.length !== 1) return null'),
+      },
+    },
+  },
+  'routes/elearning-gradebook.ts': {
+    minHandlers: 11,
+    minInScope: 11,
+    exempt: {
+      'GET /api/elearning/admin/gradebook/courses': privateGradeRoute,
+      'GET /api/elearning/admin/gradebook/:courseVersionId': privateGradeRoute,
+      'POST /api/elearning/admin/gradebook/:courseVersionId/export': privateGradeRoute,
+      'POST /api/elearning/admin/gradebook/:courseVersionId/private-table': privateGradeRoute,
+      'GET /api/elearning/admin/gradebook/private-tables/:tableId': privateGradeRoute,
+      'PATCH /api/elearning/admin/gradebook/private-tables/:tableId': privateGradeRoute,
+      'GET /api/elearning/admin/gradebook/private-tables/:tableId/members': privateGradeRoute,
+      'PATCH /api/elearning/admin/gradebook/private-tables/:tableId/members': privateGradeRoute,
+      'GET /api/elearning/grade-tables': privateGradeRoute,
+      'GET /api/elearning/grade-tables/:tableId': privateGradeRoute,
+      'PATCH /api/elearning/grade-tables/:tableId': privateGradeRoute,
+    },
+  },
+  [BATCH_ROUTES]: {
+    minHandlers: 16,
+    minInScope: 16,
+    exempt: {
+      'GET /sheets/:sheetId/batch-workflow-links': batchRoute(
+        'await loadBatchSources(query, await actor(req), req.params.sheetId, [], false)',
+        'if (!auth.capabilities.canManageAutomation) denied()', "await linkedProject(query, req.params.sheetId, source.access, 'manage')",
+        'presentWorkflowLinks(query, req.params.sheetId,'),
+      'PUT /sheets/:sheetId/batch-workflow-links': batchRoute(
+        'const before = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)',
+        'if (!initial.capabilities.canManageAutomation) denied()', 'await lockSharedBatchConfig(query,', 'sheetId: req.params.sheetId',
+        'const source = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)',
+        'if (!auth.capabilities.canManageAutomation) denied()', "await linkedProject(query, req.params.sheetId, source.access, 'manage')",
+        'await buildRecordPatchContext(req, query, req.params.sheetId,',
+        'saveWorkflowLinks(query, req.params.sheetId,'),
+      'GET /sheets/:sheetId/batch-workflow-options': batchRoute(
+        'await loadAuthorizedApprovalActor(access.userId!)',
+        'await loadBatchSources(query, access, req.params.sheetId, [])',
+        'await presentWorkflowLinks(query, req.params.sheetId,', 'await workflowSelection(query, req.params.sheetId,'),
+      'GET /sheets/:sheetId/batch-result-config': batchRoute(
+        'await loadBatchSources(query, await actor(req), req.params.sheetId, [], false)',
+        'if (!auth.capabilities.canManageAutomation) denied()', 'FROM multitable_batch_result_configs'),
+      'PUT /sheets/:sheetId/batch-result-config': batchRoute(
+        'const initialSource = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)',
+        'const initialAuth = await resolveSheetCapabilitiesForAccess(query, req.params.sheetId, initialSource.access)',
+        'if (!initialAuth.capabilities.canManageAutomation) denied()',
+        'SELECT base_id FROM meta_sheets WHERE id=$1 AND deleted_at IS NULL', 'if (!baseId) missing()',
+        'await lockSharedBatchConfig(query,', 'sheetId: req.params.sheetId',
+        'const source = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)',
+        'const auth = await resolveSheetCapabilitiesForAccess(query, req.params.sheetId, source.access)',
+        'if (!auth.capabilities.canManageAutomation) denied()', 'INSERT INTO multitable_batch_result_configs'),
+      'GET /sheets/:sheetId/batch-push-settings': batchRoute(
+        'await loadBatchSources(query, await actor(req), req.params.sheetId, [])', 'await loadWorkflow('),
+      'GET /sheets/:sheetId/batch-workflow-template/:templateId': batchRoute(
+        'await loadBatchSources(query, await actor(req), req.params.sheetId, [], false)',
+        'if (!auth.capabilities.canManageAutomation && !auth.capabilities.canSubmitApproval) denied()', 'await workflowTemplate('),
+      'POST /sheets/:sheetId/batch-workflow-dry-run': batchRoute(
+        'await loadBatchSources(query, access, req.params.sheetId, input.recordIds)',
+        'if (!auth.capabilities.canManageAutomation) denied()', 'await loadWorkflow(', 'await snapshot()', 'await snapshot()'),
+      'POST /sheets/:sheetId/batch-pushes/preview': batchRoute(
+        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds)',
+        'await resolveWorkflowLink(query, req.params.sheetId,', 'await workflowSelection(query, req.params.sheetId, source, link)',
+        'await createBatchPlan(', 'await resolveWorkflowLink(query, req.params.sheetId,', 'await loadWorkflow(', 'await createBatchPlan('),
+      'GET /sheets/:sheetId/batch-pushes': batchRoute(
+        'await loadBatchSources(query, access, req.params.sheetId, [])', 'FROM multitable_batch_pushes p'),
+      'GET /batch-pushes/:pushId': batchPlanRoute(),
+      'POST /batch-pushes/:pushId/route-preview': batchPlanRoute('await product.previewApprovalRoute('),
+      'POST /batch-pushes/:pushId/groups/:groupId/refresh': batchPlanRoute('UPDATE multitable_batch_push_groups SET records='),
+      'POST /batch-pushes/:pushId/groups/:groupId/send': batchPlanRoute(
+        'await submitBatchGroup(', 'async authorize(q, records, pinned)', 'await lockRecordLinkMultiTargetCreatePathOnQuery(q,',
+        'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id))', 'UPDATE multitable_batch_push_groups'),
+      'GET /batch-push-context/:instanceId': batchContextRoute(
+        'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()',
+        'const group = await resultGroup(query, req.params.instanceId)',
+        'const ids = group.records.map(record => record.id)',
+        'await loadBatchSources(query, requestAccess, group.sheet_id, ids.filter(id => !invisible.has(id)), false)', 'await completedBatchResults('),
+      'POST /batch-push-context/:instanceId/results': batchContextRoute(
+        'const storedGroup = await resultGroup(query, req.params.instanceId)', 'const group = { ...storedGroup,',
+        'await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false)',
+        'input.rows.some(row => !group.records.some(member => member.id === row.id))',
+        'await activeResultRound(', 'const preWriteGuard = async', 'await resultAuthority(req, q, group, [row.id])', 'await receipt.insert('),
+    },
+  },
+  'routes/integration-yida-owner.ts': {
+    minHandlers: 29,
+    minInScope: 4,
+    exempt: {
+      'POST /target-settings/list': guardedYidaSettings(),
+      'POST /target-settings/save': guardedYidaSettings(),
+      'POST /target-settings/state': guardedYidaSettings(),
+      'POST /target-settings/draft': guardedYidaSettings(),
+      'POST /target-settings/history': guardedYidaSettings(),
+      'POST /target-settings/review': guardedYidaSettings(),
+    },
+  },
+  'routes/stock-preparation-row-handoffs.ts': {
+    minHandlers: 11,
+    minInScope: 11,
+    exempt: {
+      'GET /stock-prep-flow-context/:instanceId': {
+        reason: 'INSTANCE-ADDRESSED read: first admits the native approval, then resolves the original sheet only '
+          + 'from its live server-owned handoff binding. Inside the read transaction, explicit capability denial '
+          + 'and SheetNotLiveError precede every material/field read. The generic sheet-address scanner cannot '
+          + 'propagate the nested transaction callback; pin that complete sequence here.',
+        stillTrue: (h) => {
+          const code = h.code.replace(/\s+/g, ' ')
+          const admission = code.indexOf('canReadApprovalInstance(')
+          const binding = code.indexOf('WHERE f.instance_id=$1 AND h.project_sealed_at IS NULL')
+          const capability = code.indexOf('resolveSheetCapabilitiesForAccess(query, linked.sheet_id, access)')
+          const denial = code.indexOf("if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN'")
+          const liveness = code.indexOf("if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(linked.sheet_id, auth.sheetLiveness)")
+          const read = code.indexOf('loadItems(query, linked.id)')
+          return admission >= 0 && binding > admission && capability > binding && denial > capability
+            && liveness > denial && read > liveness
+        },
+      },
+    },
+  },
+  'routes/business-assistant-follow-up.ts': {
+    minHandlers: 5, minInScope: 3, exempt: {
+      'GET /sheets/:sheetId/business-assistant/follow-up': guardedFollowUp('listFollowUp'),
+      'GET /sheets/:sheetId/business-assistant/follow-up/items/:id/source': guardedFollowUp('openFollowUpSource'),
+      'PATCH /sheets/:sheetId/business-assistant/follow-up/items/:id': guardedFollowUp('patchFollowUpItem'),
+    },
+  },
+  'routes/business-assistant.ts': { minHandlers: 7, minInScope: 7, exempt: {} },
   'routes/api-tokens.ts': {
     minHandlers: 15,
     minInScope: 7,
@@ -1128,7 +1394,7 @@ const COVERED: Record<string, CoveredFile> = {
       named: {
         'GET /api/comments/inbox': {
           reason: INBOX_SCOPE_REASON,
-          stillTrue: (h) => inboxRouteScoped(h, /\bcommentService\.getInbox\(inbox\.userId, \{ limit, offset \}, inbox\.scope\)/)
+          stillTrue: (h) => inboxRouteScoped(h, /\bcommentService\.getInbox\(inbox\.userId, \{ limit, offset, includeAuthorNames \}, inbox\.scope\)/)
             && commentServiceScoped('getInbox'),
         },
         'GET /api/comments/unread-count': {
@@ -1360,6 +1626,7 @@ const CHECKER_REFUSALS: Record<string, { refusal: string; why: string }> = {
     refusal: '{ canRead: false, canWrite: false }',
     why: 'null means "record not found" (NOT_FOUND) to the adapter; a caller without read gets this object (FORBIDDEN)',
   },
+  'index.ts yjsWsAdapter.setFieldWriteChecker': { refusal: 'false', why: 'boolean: false = this realtime change is not written' },
 }
 
 function checkerFindings(rel: string, sf: ScannedRouteFile['sourceFile'], refusals = CHECKER_REFUSALS): { found: string[]; keys: string[]; problems: string[] } {
@@ -1487,6 +1754,66 @@ const GATE_HELPER = [
 ]
 
 describe('sheet-liveness closure over EVERY route file', () => {
+  const handoffFile = 'routes/stock-preparation-row-handoffs.ts'
+  const executionPath = '/sheets/:sheetId/stock-prep-execution-checks'
+
+  // The shared handler receives opposite modes from two public POST registrations. Pin the
+  // routing decision independently of the scanner's generic proof of their authorize middleware.
+  it.each([
+    { path: executionPath + '/read', write: false },
+    { path: executionPath, write: true },
+  ])('stock-prep execution checks at $path enforce their own transaction mode', ({ path, write }) => {
+    const matches = scan(handoffFile).handlers.filter(h => h.key === 'POST ' + path)
+    expect(matches).toHaveLength(1)
+    const [h] = matches
+    expect(guardOf(handoffFile, h!)).toBeTruthy()
+    const router = functionCode(handoffFile, 'stockPreparationRowHandoffsRouter')
+    expect(router).toContain(`router.post('${path}', authorize, executionRoute(${write}))`)
+    const route = h!.code.replace(/\s+/g, ' ')
+    const check = h!.helpers.get('executionCheck')!.replace(/\s+/g, ' ')
+    expect(route).toContain('write ? checkChange.safeParse(req.body) : checkRef.safeParse(req.body)')
+    expect(route).toMatch(/transaction\(async \(\{ query \}\) => \{ if \(!write\) await query\('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'\); return executionCheck\(req, query, deps, res.locals.stockPrepHandoffScope, parsed.data, write \? parsed.data as z.infer<typeof checkChange> : undefined\)/)
+    expect(check).toMatch(/if \(change\) await assertSheetLiveForUpdate\(q, initial.sheet\); const s = await scope\(req, q, 'fill'\)/)
+    const readOrWrite = check.indexOf('change ? await changeExecutionCheck(q, b, owners, s.actor,')
+    expect(readOrWrite).toBeGreaterThan(check.indexOf('await scope('))
+    expect(check.slice(readOrWrite)).toContain(': await readExecutionChecks(q, b, owners, s.actor)')
+  })
+
+  it('stock-prep fill progress rechecks the sheet inside the read-only snapshot before reading the visible rows', () => {
+    const matches = scan(handoffFile).handlers.filter(h => h.key === 'POST /sheets/:sheetId/stock-prep-fill-progress')
+    expect(matches).toHaveLength(1)
+    expect(guardOf(handoffFile, matches[0]!)).toBeTruthy()
+    const route = matches[0]!.code.replace(/\s+/g, ' ')
+    expect(route).toMatch(/transaction\(async \(\{ query \}\) => \{ await query\('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'\); const s = await scope\(req, query, 'fill'\)/)
+    expect(route).toMatch(/if \(!s \|\| !initial .*?\) return \{ available: false \}; return readFillProgress\(req, query, deps, s,/)
+  })
+
+  it('BATCH: detects an ignored refusal, a different sheet, or a missing check on either side of the configuration lock', () => {
+    const source = readSource(BATCH_ROUTES)
+    const check = (text: string, key: string) => {
+      const handler = scanRouteSource(BATCH_ROUTES, text).handlers.find(h => h.key === key)!
+      return COVERED[BATCH_ROUTES]!.exempt[key]!.stillTrue!(handler)
+    }
+    const links = 'PUT /sheets/:sheetId/batch-workflow-links'
+    const save = 'PUT /sheets/:sheetId/batch-result-config'
+    const plan = 'GET /batch-pushes/:pushId'
+    const context = 'GET /batch-push-context/:instanceId'
+    for (const key of [save, links, plan, context]) expect(check(source, key), key).toBe(true)
+    for (const [key, from, to] of [
+      [links, 'if (!initial.capabilities.canManageAutomation) denied()', ''],
+      [links, 'if (!auth.capabilities.canManageAutomation) denied()\n        await linkedProject(query, req.params.sheetId, source.access, \'manage\')\n        const editor', 'const editor'],
+      [save, "if (auth.sheetLiveness !== 'live') missing()", "if (auth.sheetLiveness !== 'live') void 0"],
+      [save, 'if (!initialAuth.capabilities.canManageAutomation) denied()', ''],
+      [save, 'if (!auth.capabilities.canManageAutomation) denied()\n        const ctx', 'const ctx'],
+      [plan, 'loadBatchSources(query, access, plan.sheet_id,', 'loadBatchSources(query, access, pushId,'],
+      [context, 'loadBatchSources(query, requestAccess, group.sheet_id,', 'loadBatchSources(query, requestAccess, req.params.instanceId,'],
+    ] as const) {
+      const changed = normalizeEol(source).replace(from, to)
+      expect(changed, from).not.toBe(normalizeEol(source))
+      expect(check(changed, key), from).toBe(false)
+    }
+  })
+
   it('checker classification detects removed liveness and caller visibility checks', () => {
     const route = readSource('routes/permissions.ts')
     const module = readSource('rbac/business-check.ts')
@@ -3082,12 +3409,13 @@ describe('sheet-liveness closure over EVERY route file', () => {
       if (!keys.has(key)) problems.push(`CHECKER_REFUSALS ${key}: no such checker (dead entry)`)
     }
     expect(problems, problems.join('\n')).toEqual([])
-    // Population: the four index.ts seams (sheet room, comment room, comment-mention notify, Yjs subscribe).
+    // Population: the five index.ts seams (sheet room, comment room, comment-mention notify, Yjs subscribe, Yjs field write).
     expect(found.filter((f) => f.startsWith('src/index.ts:')).map((f) => f.replace(/^src\/index\.ts:\d+ /, ''))).toEqual([
       'collabService.setSheetRoomAuthChecker',
       'collabService.setCommentRoomAuthChecker',
       'commentService.setCommentTargetReadChecker',
       'yjsWsAdapter.setAuthChecker',
+      'yjsWsAdapter.setFieldWriteChecker',
     ])
   })
 })

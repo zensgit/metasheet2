@@ -81,9 +81,13 @@ import {
   createStockPreparationLargeBomJobApi,
   runStockPreparationLargeBomPull,
   type StockPreparationLargeBomJobApi,
+  type StockPreparationLargeBomPullOptions,
   type StockPreparationLargeBomPullState,
 } from '../../../services/integration/stockPreparation/largeBomPull'
-import { STOCK_PREPARATION_PULL_BOM_ACTION_ID } from '../../../services/integration/stockPreparation/projectSync'
+import {
+  STOCK_PREPARATION_PULL_BOM_ACTION_ID,
+  STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE,
+} from '../../../services/integration/stockPreparation/projectSync'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import { stockPrepPullBatchOutcomeLine } from '../../../services/integration/stockPreparation/pullBatch'
 import type { StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
@@ -97,6 +101,7 @@ import {
 const props = withDefaults(
   defineProps<{
     projectNo: string
+    confirmWrite?: StockPreparationLargeBomPullOptions['confirmWrite']
     scope?: IntegrationScope
     actionId?: string
     /** Test seam ONLY — production always builds its own client from `scope`/`actionId`. */
@@ -181,7 +186,11 @@ const statusText = computed<string>(() => {
 })
 
 const statusNext = computed<string>(() => {
-  if (state.phase === 'failed') return ''
+  if (state.phase === 'failed') {
+    if (state.errorCode !== STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE) return ''
+    const plain = stockPrepLargeBomErrorPlain(state.errorCode, state.errorReason)
+    return bi(plain.zhNext ?? '', plain.enNext ?? '')
+  }
   const plain = stockPrepLargeBomPhasePlain(state.phase)
   return plain ? bi(plain.zhNext ?? '', plain.enNext ?? '') : ''
 })
@@ -208,6 +217,7 @@ let announcedCompletion = false
 onMounted(async () => {
   const api = props.api ?? createStockPreparationLargeBomJobApi(props.scope, props.actionId)
   await runStockPreparationLargeBomPull(api, props.projectNo, {
+    confirmWrite: props.confirmWrite,
     onUpdate: (next) => {
       Object.assign(state, next)
       // ROWS ARE IN THE SHEET -> tell the parent, so the board re-reads. Guarded by `cancelled` for

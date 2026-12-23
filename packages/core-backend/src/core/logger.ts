@@ -138,6 +138,13 @@ export class Logger {
     }
   }
 
+  /** Write an event whose caller has already selected its approved fields. */
+  logWithoutRequestContext(level: 'info' | 'warn', message: string, meta: Record<string, unknown>): void {
+    if (this.writePrivateObservation(level)) return
+    if (level === 'warn') this.winston.warn(message, meta)
+    else this.winston.info(message, meta)
+  }
+
   error(message: string, error?: Error): void {
     if (this.writePrivateObservation('error')) return
     this.winston.error(message, mergeMeta({ error: error?.message, stack: error?.stack }))

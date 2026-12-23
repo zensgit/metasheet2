@@ -37,6 +37,12 @@ describe('selectTodayAttendanceRecord', () => {
     expect(selectTodayAttendanceRecord([yesterdayComplete], '')).toBeNull()
   })
 
+  it('ignores an overtime-only report row on the current work date', () => {
+    const overtimeOnly = { work_date: TODAY, overtime_only: true }
+    expect(selectTodayAttendanceRecord([overtimeOnly], TODAY)).toBeNull()
+    expect(selectTodayAttendanceRecord([overtimeOnly, todayPartial], TODAY)).toBe(todayPartial)
+  })
+
   it('returns the row whose work_date is the rule-timezone today key', () => {
     expect(selectTodayAttendanceRecord([yesterdayComplete, todayPartial], TODAY)).toEqual(todayPartial)
     expect(selectTodayAttendanceRecord([todayPartial, yesterdayComplete], TODAY)).toEqual(todayPartial)

@@ -89,6 +89,7 @@ function storeRowFor(id) {
     case 'rsc_list': return { config: CONFIGS.list, systemId: 'sys_s1a' }
     case 'rsc_resolver': return { config: CONFIGS.resolver, systemId: 'sys_s1a' }
     case 'rsc_wrong_kind': return { config: CONFIGS.single, systemId: 'sys_s1a_http' }
+    case 'rsc_disabled': return { config: CONFIGS.single, systemId: 'sys_s1a_disabled' }
     case 'rsc_no_system': return { config: CONFIGS.single, systemId: 'sys_s1a_absent' }
     case 'rsc_draft': {
       const error = new ReadSourceConfigNotApprovedError('read-source config version is not approved', { id, status: 'draft' })
@@ -140,7 +141,7 @@ function mountConfiguredRead(routesModule = httpRoutes) {
           log.systems.push(JSON.parse(JSON.stringify(input)))
           if (input.id === 'sys_s1a_absent') return null
           const kind = input.id === 'sys_s1a_http' ? 'http' : 'erp:k3-wise-webapi'
-          return { id: input.id, tenantId: TENANT, kind, credentials: { bearerToken: 'synthetic-s1a-credential' }, config: { objects: {} } }
+          return { id: input.id, tenantId: TENANT, kind, ...(input.id === 'sys_s1a_disabled' ? { status: 'inactive' } : {}), credentials: { bearerToken: 'synthetic-s1a-credential' }, config: { objects: {} } }
         },
       },
       adapterRegistry: {
@@ -474,6 +475,22 @@ const tests = [
     }
   }],
 
+  ['C-13 a disabled system is refused on the entry and on the route alike, before any adapter exists', async () => {
+    const m = mountConfiguredRead()
+    try {
+      const refused = await rejection(entryOf(m)(readerContext(), { configId: 'rsc_disabled', inputs: { key: 'M-001' } }))
+      assert.equal(refused.status, 409)
+      assert.equal(refused.code, 'READ_SOURCE_SYSTEM_INACTIVE')
+      const res = await m.http({ user: READER, params: { id: 'rsc_disabled' }, body: { inputs: { key: 'M-001' } } })
+      assert.equal(res.statusCode, 409)
+      assert.equal(res.body.error.code, 'READ_SOURCE_SYSTEM_INACTIVE')
+      assert.equal(m.log.systems.length, 2, 'calibration: both calls loaded the system')
+      assert.equal(m.log.adapters.length, 0)
+      assert.equal(m.log.reads.length, 0)
+    } finally {
+      m.h.restore()
+    }
+  }],
   ['C-07 a refusing checkpoint: at load => zero system loads; at read => zero outbound reads; the positive control runs both, in order', async () => {
     const m = mountConfiguredRead()
     try {

@@ -1,0 +1,132 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { batchOwnerIds, type BatchWorkflowConfig } from './batch-workflow'
+import type { ApprovalCreateTransactionBinding } from '../services/ApprovalProductService'
+import { allBatchResultFields, type BatchResultSnapshot } from './batch-results'
+
+export type BatchQuery = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
+export type BatchSource = { id: string; version: number; data: Record<string, unknown> }
+export type BatchField = { id: string; name: string; type: string }
+// Optional only while reading legacy prepared requests. New HTTP requests require a definition.
+export type BatchRequest = { templateId: string; formData: Record<string, unknown>; definitionId?: string }
+export type BatchGroup = {
+  id: string; push_id: string; position: number; group_values: unknown[]
+  records: Array<{ id: string; version: number }>; request: BatchRequest | null
+  instance_id: string | null; error_code: string | null; status?: string | null
+  owner_ids?: string[] | null
+}
+export class BatchPushError extends Error {
+  constructor(public status: number, public code: string, message: string) { super(message) }
+}
+
+export const BATCH_GROUP_TYPES = new Set(['string', 'longText', 'number', 'boolean', 'date', 'dateTime', 'select', 'multiSelect', 'person'])
+
+function groupValue(value: unknown): unknown {
+  if (value == null || value === '' || (Array.isArray(value) && !value.length)) return null
+  if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) return value
+  if (Array.isArray(value) && value.every(item => typeof item === 'string')) return [...new Set(value)].sort()
+  throw new BatchPushError(400, 'BATCH_GROUP_VALUE_INVALID', '分组字段包含无法分组的值，请先检查记录')
+}
+
+/** One record belongs to exactly one group, including multi-person / multi-select values. */
+export function planBatchGroups(rows: BatchSource[], fields: BatchField[], groupFieldIds: string[]) {
+  if (!rows.length || rows.length > 500 || groupFieldIds.length > 3
+    || new Set(rows.map(row => row.id)).size !== rows.length
+    || new Set(groupFieldIds).size !== groupFieldIds.length) throw new BatchPushError(400, 'BATCH_INVALID', '请选择 1–500 条记录和最多 3 个分组字段')
+  if (groupFieldIds.some(id => !fields.some(field => field.id === id && BATCH_GROUP_TYPES.has(field.type)))) {
+    throw new BatchPushError(400, 'BATCH_GROUP_FIELD_INVALID', '分组字段不可用，请重新选择')
+  }
+  const groups = new Map<string, { values: unknown[]; records: Array<{ id: string; version: number }> }>()
+  for (const row of rows) {
+    if (!Number.isSafeInteger(row.version) || row.version < 0) throw new BatchPushError(409, 'BATCH_SOURCE_CHANGED', '记录已变化，请重新预览')
+    const values = groupFieldIds.map(id => groupValue(row.data[id]))
+    const key = JSON.stringify(values)
+    if (!groups.has(key)) groups.set(key, { values, records: [] })
+    groups.get(key)!.records.push({ id: row.id, version: row.version })
+  }
+  if (groups.size > 100) throw new BatchPushError(400, 'BATCH_TOO_MANY_GROUPS', '分组超过 100 组，请缩小选择范围')
+  return [...groups.values()]
+}
+
+export async function createBatchPlan(query: BatchQuery, input: { id: string; sheetId: string; actorId: string; groupFieldIds: string[]; workflowConfig?: BatchWorkflowConfig }, rows: BatchSource[], fields: BatchField[]) {
+  const link = input.workflowConfig?.templateLink
+  // Older operation hashes remain valid. A linked operation also pins the selected template,
+  // publication, settings revision and business batch. A retry cannot substitute any of them.
+  const selection: unknown[] = [input.sheetId, input.actorId, input.groupFieldIds, rows.map(row => row.id)]
+  if (link) selection.push(link.templateId, link.definitionId, link.version, link.pullBatch?.fieldId, link.pullBatch?.value)
+  const hash = createHash('sha256').update(JSON.stringify(selection)).digest('hex')
+  await query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['batch-plan:' + input.id])
+  const prior = (await query('SELECT actor_id, sheet_id, selection_hash FROM multitable_batch_pushes WHERE id=$1', [input.id])).rows[0] as { actor_id: string; sheet_id: string; selection_hash: string } | undefined
+  if (prior) {
+    if (prior.actor_id !== input.actorId || prior.sheet_id !== input.sheetId || prior.selection_hash !== hash) throw new BatchPushError(409, 'BATCH_PLAN_CHANGED', '此批次已保存，不能更换记录或分组方式')
+    return
+  }
+  const groups = planBatchGroups(rows, fields, input.groupFieldIds)
+  await query('INSERT INTO multitable_batch_pushes(id,sheet_id,actor_id,selection_hash,group_field_ids,workflow_config) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb)', [input.id, input.sheetId, input.actorId, hash, JSON.stringify(input.groupFieldIds), JSON.stringify(input.workflowConfig ?? {})])
+  for (const [position, group] of groups.entries()) {
+    const ownerField = input.workflowConfig?.ownerFieldId
+    const owners = ownerField ? batchOwnerIds(group.records.map(record => rows.find(row => row.id === record.id)?.data[ownerField])) : null
+    await query('INSERT INTO multitable_batch_push_groups(id,push_id,position,group_values,records,owner_ids) VALUES($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb)', [randomUUID(), input.id, position, JSON.stringify(group.values), JSON.stringify(group.records), owners === null ? null : JSON.stringify(owners)])
+  }
+}
+
+export async function readBatchGroups(query: BatchQuery, pushId: string): Promise<BatchGroup[]> {
+  return (await query(`SELECT g.*, i.status FROM multitable_batch_push_groups g
+    LEFT JOIN approval_instances i ON i.id=g.instance_id WHERE g.push_id=$1 ORDER BY g.position`, [pushId])).rows as BatchGroup[]
+}
+
+class AlreadyBound extends Error {}
+
+/** The binding and approval instance COMMIT together. A lost response / process restart cannot duplicate a group. */
+export async function submitBatchGroup(query: BatchQuery, group: BatchGroup, request: BatchRequest | undefined, deps: {
+  authorize: (query: BatchQuery, records: BatchGroup['records'], request: BatchRequest) => Promise<void>
+  validateCreated?: (query: BatchQuery, instanceId: string, request: BatchRequest) => Promise<void>
+  createApproval: (request: BatchRequest, binding: ApprovalCreateTransactionBinding) => Promise<unknown>
+}): Promise<BatchGroup> {
+  if (request) {
+    const pinned = await query(`UPDATE multitable_batch_push_groups SET request=$2::jsonb, updated_at=now()
+      WHERE id=$1 AND (request IS NULL OR request=$2::jsonb
+        OR (instance_id IS NULL AND NOT (request ? 'definitionId'))) RETURNING id`, [group.id, JSON.stringify(request)])
+    if (!pinned.rows.length) throw new BatchPushError(409, 'BATCH_REQUEST_CHANGED', '此组的流程和填写内容已固定，请重试原请求')
+  }
+  const load = async () => (await readBatchGroups(query, group.push_id)).find(item => item.id === group.id)!
+  let current = await load()
+  if (current.instance_id) return current
+  if (!current.request) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程并填写发起内容')
+  const capturedRequest = current.request
+  try {
+    await deps.createApproval(capturedRequest, {
+      multitableBatchGroupId: group.id,
+      async lock(q) {
+        await q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['batch-group:' + group.id])
+        const locked = (await q('SELECT *,request=$2::jsonb AS request_matches FROM multitable_batch_push_groups WHERE id=$1 FOR UPDATE', [group.id, JSON.stringify(capturedRequest)])).rows[0] as BatchGroup & { request_matches: boolean }
+        if (locked.instance_id) throw new AlreadyBound()
+        if (!locked.request_matches) throw new BatchPushError(409, 'BATCH_REQUEST_CHANGED', '本组发起内容已调整，请重新确认')
+        await deps.authorize(q, locked.records, capturedRequest)
+      },
+      async bind(q, created) {
+        await deps.validateCreated?.(q, created.instanceId, capturedRequest)
+        const configured = (await q('SELECT result_fields,handler_results FROM multitable_batch_push_groups WHERE id=$1', [group.id])).rows[0] as BatchResultSnapshot
+        if (configured && allBatchResultFields(configured).length) {
+          const runtime = (await q(`SELECT d.runtime_graph FROM approval_instances i JOIN approval_published_definitions d ON d.id=i.published_definition_id WHERE i.id=$1`, [created.instanceId])).rows[0] as { runtime_graph?: { nodes?: Array<{ type: string }> } } | undefined
+          if (!runtime?.runtime_graph?.nodes?.some(node => node.type === 'handler')) throw new BatchPushError(400, 'BATCH_HANDLER_REQUIRED', '已配置结果列，请选择包含办理环节的流程')
+        }
+        await q('UPDATE multitable_batch_push_groups SET instance_id=$2,error_code=NULL,updated_at=now() WHERE id=$1 AND instance_id IS NULL', [group.id, created.instanceId])
+      },
+    })
+  } catch (error) {
+    // createApproval may fail AFTER its commit (e.g. a post-commit delivery). The journal is authoritative.
+    current = await load()
+    if (current.instance_id) return current
+    if (error instanceof AlreadyBound) throw new BatchPushError(409, 'BATCH_BUSY', '此组正在下推，请稍后重试')
+    const code = error instanceof BatchPushError ? error.code : 'BATCH_SUBMIT_FAILED'
+    const invalidRequest = code === 'BATCH_WORKFLOW_VERSION_CHANGED'
+      || [400, 404, 422].includes(error instanceof BatchPushError ? error.status : (error as { statusCode?: number })?.statusCode ?? 0)
+    // A permanently invalid form must remain correctable. The final request comparison above fences
+    // a concurrent old attempt; a successful commit always wins and is never reset here.
+    await query(`UPDATE multitable_batch_push_groups SET error_code=$2,updated_at=now(),
+      request=CASE WHEN $4 THEN NULL ELSE request END
+      WHERE id=$1 AND instance_id IS NULL AND request=$3::jsonb`, [group.id, code, JSON.stringify(capturedRequest), invalidRequest])
+    throw error
+  }
+  return load()
+}

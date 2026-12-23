@@ -19,7 +19,8 @@ const routeState = reactive<{
   params: {},
 })
 
-const replaceSpy = vi.fn(async (location: { query?: Record<string, unknown> }) => {
+const replaceSpy = vi.fn(async (location: { name?: string, query?: Record<string, unknown> }) => {
+  if (location.name === 'approval-attendance') return
   if (Object.prototype.hasOwnProperty.call(location, 'query')) {
     routeState.query = location.query ?? {}
   }
@@ -37,9 +38,14 @@ vi.mock('vue-router', () => ({
   // registration is a no-op here; the guard's real behavior is covered with a memory router in
   // attendance-setup-templates.spec.ts.
   onBeforeRouteLeave: () => {},
+  // The same view registers a route-update confirm for the top bar's section links. Same story:
+  // a no-op under this fully mocked router, exercised with a memory router in
+  // attendance-setup-templates.spec.ts.
+  onBeforeRouteUpdate: () => {},
 }))
 
 const adminFeatureEnabled = ref(true)
+const centerEnabled = ref(false)
 const workflowFeatureEnabled = ref(true)
 // Fix 1 (retargeted per GATE-5086): hoisted so specific tests can flip the override gate and
 // assert on the local-override write, mirroring adminFeatureEnabled/workflowFeatureEnabled above.
@@ -51,6 +57,7 @@ vi.mock('../src/stores/featureFlags', () => ({
   useFeatureFlags: () => ({
     hasFeature: (feature: string) => {
       if (feature === 'attendanceAdmin') return adminFeatureEnabled.value
+      if (feature === 'attendanceApprovalCenter') return centerEnabled.value
       if (feature === 'workflow') return workflowFeatureEnabled.value
       return false
     },
@@ -139,6 +146,7 @@ describe('Attendance experience entrypoints', () => {
     routeState.name = undefined
     routeState.params = {}
     adminFeatureEnabled.value = true
+    centerEnabled.value = false
     workflowFeatureEnabled.value = true
     overrideAllowedRef.value = false
     loadProductFeaturesSpy.mockClear()
@@ -159,13 +167,57 @@ describe('Attendance experience entrypoints', () => {
     container = null
   })
 
-  it('renders explicit reports and import entry tabs when features are available', async () => {
+  // The page used to draw a row of section buttons (Overview / Reports / Admin Center / Import /
+  // Workflow Designer) above its content, on every section. Those are entries of the top bar now
+  // (App.vue; shell-attendance-nav.spec.ts pins them there). What is pinned here is that the page
+  // itself no longer draws them, with every feature on — the case that drew the longest row.
+  it('draws no row of section buttons of its own: the sections are entries of the top bar', async () => {
     app = createApp(AttendanceExperienceView)
     app.mount(container!)
     await flushUi()
 
-    const labels = Array.from(container!.querySelectorAll('.attendance-shell__tab')).map(node => node.textContent?.trim())
-    expect(labels).toEqual(['Overview', 'Reports', 'Admin Center', 'Import', 'Workflow Designer'])
+    // Positive control: the page did render, on its default section.
+    expect(container!.querySelector('[data-view="overview"]')).toBeTruthy()
+
+    expect(container!.querySelector('.attendance-shell__tabs')).toBeNull()
+    expect(container!.querySelectorAll('.attendance-shell__tab')).toHaveLength(0)
+    expect(container!.querySelector('nav')).toBeNull()
+    const controlLabels = Array.from(container!.querySelectorAll('button, a, [role="tab"]'))
+      .map(node => node.textContent?.trim())
+    for (const label of ['Overview', 'Reports', 'Admin Center', 'Import', 'Workflow Designer']) {
+      expect(controlLabels, label).not.toContain(label)
+    }
+  })
+
+  // A top-bar entry is a plain link to `/attendance?tab=<id>`: the page is told by the route and
+  // nothing else. It shows the section the route names and leaves a valid URL exactly as it is.
+  it('follows the route when a top-bar entry navigates to another section, without rewriting the URL', async () => {
+    app = createApp(AttendanceExperienceView)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('[data-view="overview"]')).toBeTruthy()
+
+    routeState.query = { tab: 'reports' }
+    await flushUi(4)
+    expect(container!.querySelector('[data-view="reports"]')).toBeTruthy()
+    expect(container!.querySelector('[data-view="overview"]')).toBeNull()
+
+    routeState.query = { tab: 'admin' }
+    await flushUi(4)
+    expect(container!.querySelector('[data-view="admin"]')).toBeTruthy()
+    expect(container!.querySelector('[data-view="reports"]')).toBeNull()
+
+    routeState.query = { tab: 'workflow' }
+    await flushUi(4)
+    expect(container!.querySelector('[data-view="workflow"]')).toBeTruthy()
+
+    routeState.query = { tab: 'overview' }
+    await flushUi(4)
+    expect(container!.querySelector('[data-view="overview"]')).toBeTruthy()
+
+    expect(replaceSpy).not.toHaveBeenCalled()
+    expect(pushSpy).not.toHaveBeenCalled()
+    expect(container!.querySelector('[data-attendance-tab-unavailable-banner]')).toBeNull()
   })
 
   it('routes the import entrypoint into the admin import section', async () => {
@@ -178,6 +230,42 @@ describe('Attendance experience entrypoints', () => {
     const adminView = container!.querySelector<HTMLElement>('[data-view="admin"]')
     expect(adminView).toBeTruthy()
     expect(adminView?.dataset.section).toBe('attendance-admin-import')
+  })
+
+  // 导入 has no entry in the top bar any more, and that must not turn its URL into a capability
+  // the account "lacks": what a URL may open and what the bar offers are two different sets
+  // (attendanceShellSections.ts). An administrator's `?tab=import` link or bookmark opens the
+  // import section as before — no bounce to Overview, no denial banner, URL left as it is.
+  it('keeps ?tab=import openable although the top bar has no entry for it', async () => {
+    routeState.query = { tab: 'import' }
+
+    app = createApp(AttendanceExperienceView)
+    app.mount(container!)
+    await flushUi()
+
+    expect(container!.querySelector<HTMLElement>('[data-view="admin"]')?.dataset.section).toBe('attendance-admin-import')
+    expect(container!.querySelector('[data-view="overview"]')).toBeNull()
+    expect(container!.querySelector('[data-attendance-tab-unavailable-banner]')).toBeNull()
+    expect(replaceSpy).not.toHaveBeenCalled()
+    expect(routeState.query).toEqual({ tab: 'import' })
+  })
+
+  // ...and it is still a gated section, not an always-open one: without the admin capability it
+  // is denied exactly like the admin center it belongs to.
+  it('still denies ?tab=import to an account without the admin capability, naming it in the banner', async () => {
+    routeState.query = { tab: 'import' }
+    adminFeatureEnabled.value = false
+
+    app = createApp(AttendanceExperienceView)
+    app.mount(container!)
+    await flushUi()
+
+    expect(replaceSpy).toHaveBeenCalledWith({ query: { tab: 'overview' } })
+    expect(container!.querySelector('[data-view="overview"]')).toBeTruthy()
+    expect(container!.querySelector('[data-view="admin"]')).toBeNull()
+    const banner = container!.querySelector('[data-attendance-tab-unavailable-banner]')
+    expect(banner).toBeTruthy()
+    expect(banner!.textContent).toContain('Import')
   })
 
   it('routes admin section shortcuts into the requested admin section', async () => {
@@ -239,17 +327,20 @@ describe('Attendance experience entrypoints', () => {
     expect(container!.querySelector<HTMLElement>('[data-view="admin"]')?.dataset.section).toBe('')
   })
 
-  it('routes the attendance approval queue shortcut into the overview requests section', async () => {
+  it.each([false, true])('routes the attendance request shortcut according to the handling flag (%s)', async enabled => {
+    centerEnabled.value = enabled
     routeState.query = { section: 'attendance-overview-requests', requestId: 'request-123' }
 
     app = createApp(AttendanceExperienceView)
     app.mount(container!)
     await flushUi()
 
-    const overviewView = container!.querySelector<HTMLElement>('[data-view="overview"]')
-    expect(overviewView).toBeTruthy()
-    expect(overviewView?.dataset.section).toBe('attendance-overview-requests')
-    expect(overviewView?.dataset.requestId).toBe('request-123')
+    const target = { name: 'approval-attendance', query: { requestId: 'request-123' } }
+    if (enabled) expect(replaceSpy).toHaveBeenCalledWith(target)
+    else {
+      expect(replaceSpy).not.toHaveBeenCalledWith(target)
+      expect(container!.querySelector('[data-view="overview"]')).toBeTruthy()
+    }
   })
 
   it('routes the attendance anomaly shortcut into the overview anomaly section', async () => {
@@ -276,68 +367,102 @@ describe('Attendance experience entrypoints', () => {
     expect(container!.querySelector('[data-view="overview"]')).toBeNull()
   })
 
-  it('updates the route query when selecting the explicit reports tab', async () => {
-    app = createApp(AttendanceExperienceView)
-    app.mount(container!)
-    await flushUi()
+  // selectTab() — fix 3's query handling. Its callers used to be the page's own section buttons;
+  // those are top-bar links now and never call it. What still does: the desktop-only hint's
+  // "Back to Overview" (a mobile runtime on a desktop-only section) and the capability banner's
+  // retry / enable-locally. The assertions are the ones the section buttons were checked with,
+  // driven through those remaining callers.
+  function useMobileRuntime(): void {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('max-width: 899px') || query.includes('pointer: coarse'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+  }
 
-    const reportsTab = Array.from(container!.querySelectorAll<HTMLButtonElement>('.attendance-shell__tab'))
-      .find(button => button.textContent?.trim() === 'Reports')
-    expect(reportsTab).toBeTruthy()
-
-    reportsTab!.click()
-    await flushUi(2)
-
-    expect(replaceSpy).toHaveBeenCalledWith({ query: { tab: 'reports' } })
-  })
+  function backToOverviewButton(): HTMLButtonElement | undefined {
+    return Array.from(container!.querySelectorAll<HTMLButtonElement>('button'))
+      .find(button => button.textContent?.trim() === 'Back to Overview')
+  }
 
   it('gives Overview an explicit ?tab=overview so it is linkable (fix 3)', async () => {
-    routeState.query = { tab: 'reports' }
+    routeState.query = { tab: 'workflow' }
+    useMobileRuntime()
 
     app = createApp(AttendanceExperienceView)
     app.mount(container!)
     await flushUi()
+    // The desktop-only hint is what offers the button here.
+    expect(container!.textContent).toContain('Desktop recommended')
+    expect(backToOverviewButton()).toBeTruthy()
 
-    const overviewTab = Array.from(container!.querySelectorAll<HTMLButtonElement>('.attendance-shell__tab'))
-      .find(button => button.textContent?.trim() === 'Overview')
-    expect(overviewTab).toBeTruthy()
-
-    overviewTab!.click()
+    backToOverviewButton()!.click()
     await flushUi(2)
 
     expect(replaceSpy).toHaveBeenCalledWith({ query: { tab: 'overview' } })
+    expect(container!.querySelector('[data-view="overview"]')).toBeTruthy()
   })
 
   it('merges a tab switch onto UNRELATED existing query params instead of discarding them (fix 3)', async () => {
     routeState.query = { tab: 'admin', surface: 'assignments', returnTo: '/attendance?tab=admin' }
+    useMobileRuntime()
 
     app = createApp(AttendanceExperienceView)
     app.mount(container!)
     await flushUi()
 
-    const reportsTab = Array.from(container!.querySelectorAll<HTMLButtonElement>('.attendance-shell__tab'))
-      .find(button => button.textContent?.trim() === 'Reports')
-    reportsTab!.click()
+    backToOverviewButton()!.click()
     await flushUi(2)
 
     expect(replaceSpy).toHaveBeenCalledWith({
-      query: { tab: 'reports', surface: 'assignments', returnTo: '/attendance?tab=admin' },
+      query: { tab: 'overview', surface: 'assignments', returnTo: '/attendance?tab=admin' },
     })
   })
 
   it('drops the TAB-SCOPED section/requestId params on a tab switch (fix 3)', async () => {
     routeState.query = { tab: 'admin', section: 'attendance-admin-assignments', requestId: 'request-123' }
+    useMobileRuntime()
 
     app = createApp(AttendanceExperienceView)
     app.mount(container!)
     await flushUi()
 
-    const reportsTab = Array.from(container!.querySelectorAll<HTMLButtonElement>('.attendance-shell__tab'))
-      .find(button => button.textContent?.trim() === 'Reports')
-    reportsTab!.click()
+    backToOverviewButton()!.click()
     await flushUi(2)
 
-    expect(replaceSpy).toHaveBeenCalledWith({ query: { tab: 'reports' } })
+    expect(replaceSpy).toHaveBeenCalledWith({ query: { tab: 'overview' } })
+  })
+
+  // The same merge, towards a section other than Overview: the banner's retry is the caller that
+  // can name one.
+  it('keeps unrelated query params when a banner retry lands on the requested tab (fix 3)', async () => {
+    routeState.query = { tab: 'admin', surface: 'assignments', returnTo: '/attendance?tab=admin' }
+    adminFeatureEnabled.value = false
+
+    app = createApp(AttendanceExperienceView)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('[data-attendance-tab-unavailable-banner]')).toBeTruthy()
+    replaceSpy.mockClear()
+
+    adminFeatureEnabled.value = true
+    container!.querySelector<HTMLButtonElement>('[data-attendance-capability-retry]')!.click()
+    await flushUi(4)
+
+    expect(replaceSpy).toHaveBeenCalledTimes(1)
+    expect(replaceSpy).toHaveBeenCalledWith({
+      query: { tab: 'admin', surface: 'assignments', returnTo: '/attendance?tab=admin' },
+    })
+    expect(container!.querySelector('[data-view="admin"]')).toBeTruthy()
   })
 
   it('self-corrects to Overview (never renders a blank/unexplained state) when a tab\'s gating flag turns off while it is active', async () => {

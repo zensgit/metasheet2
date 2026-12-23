@@ -1,0 +1,268 @@
+/**
+ * Readiness report (ADR v5 C.1): the directory-sources section of MO-A1a, the registry and isolation sections of
+ * MO-A2a.
+ *
+ * Read-only and counts only: what turning `directory_sources` from `shadow` to `enforcing` would refuse today.
+ * The four blockers are the same queries the switch guard runs (`mo.mo_oir_sources_guard`, B.2), so a report with
+ * every blocker at zero is exactly a report the guard lets through. Nothing here names a person, an account or an
+ * enterprise, an actor or a timestamp: the response type below is the whole allowed shape (the switch's mode, booleans
+ * and counts), and the route tests assert its exact keys. Later slices add their own sections next to this one.
+ */
+import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
+
+export interface DirectorySourcesBlockers {
+  /** Source rows whose enterprise (case-folded) another organization claimed earlier. A second spelling inside one
+   *  organization also carries a claim number above 0, but is not held elsewhere and is not counted. */
+  enterpriseInSeveralOrganizations: number
+  /** Source rows with an empty enterprise key. */
+  emptyEnterpriseKey: number
+  /** Enterprises (organization, provider, key) with more than one sync-enabled connection. */
+  severalSyncConnections: number
+  /** Enterprises whose accounts are not all owned by one connection. */
+  accountsSplitAcrossConnections: number
+}
+
+export interface DirectorySourcesReadiness {
+  /** The persisted `directory_sources` switch mode (`shadow` / `enforcing`), or null before its row exists. */
+  mode: string | null
+  /** True when every blocker is zero: the switch guard would accept `shadow -> enforcing`. */
+  ready: boolean
+  blockers: DirectorySourcesBlockers
+  /** What enforcing mode would have refused so far: a count per rule of the shadow log. */
+  shadowLog: Array<{ rule: string; count: number }>
+  /** Organizations holding more than one bound enterprise (case-folded) of some provider (today's union semantics), each counted once. */
+  organizationsWithSeveralEnterprises: number
+  /** Enterprise transfers not yet applied or cancelled (`failed` can be scanned again); counted only, no production adapter exists. */
+  unfinishedEnterpriseTransfers: number
+  /** Sources that have never completed a sync. */
+  neverSyncedSources: number
+  sources: { total: number; bound: number; unbound: number }
+}
+
+const BLOCKER_SQL = `SELECT
+  (SELECT count(*) FROM org_directory_sources s WHERE EXISTS (SELECT 1 FROM org_directory_sources o
+      WHERE lower(o.provider) = lower(s.provider) AND lower(o.tenant_key) = lower(s.tenant_key)
+        AND o.org_id <> s.org_id AND o.tenant_claim < s.tenant_claim)) AS tenant_conflict,
+  (SELECT count(*) FROM org_directory_sources WHERE btrim(tenant_key) = '') AS empty_key,
+  (SELECT count(*) FROM (SELECT 1 FROM directory_integrations WHERE sync_enabled
+      GROUP BY org_id, provider, corp_id HAVING count(*) > 1) s) AS sync_split,
+  (SELECT count(*) FROM (SELECT DISTINCT j.org_id, j.provider, j.corp_id FROM directory_integrations j
+      WHERE EXISTS (SELECT 1 FROM directory_accounts a WHERE a.integration_id = j.id)
+        AND EXISTS (SELECT 1 FROM directory_integrations k
+                     WHERE k.org_id = j.org_id AND k.provider = j.provider AND k.corp_id = j.corp_id
+                       AND k.id <> j.id
+                       AND (k.sync_enabled OR EXISTS (SELECT 1 FROM directory_accounts b WHERE b.integration_id = k.id)))) o)
+    AS owner_split`
+
+const SUMMARY_SQL = `SELECT
+  (SELECT count(DISTINCT org_id) FROM (SELECT org_id FROM org_directory_sources WHERE state = 'bound'
+      GROUP BY org_id, lower(provider) HAVING count(DISTINCT lower(tenant_key)) > 1) m) AS several_enterprises,
+  (SELECT count(*) FROM provider_org_transfers WHERE status NOT IN ('applied', 'cancelled')) AS unfinished_transfers,
+  (SELECT count(*) FROM org_directory_sources WHERE first_synced_at IS NULL) AS never_synced,
+  (SELECT count(*) FROM org_directory_sources) AS total,
+  (SELECT count(*) FROM org_directory_sources WHERE state = 'bound') AS bound,
+  (SELECT count(*) FROM org_directory_sources WHERE state = 'unbound') AS unbound`
+
+const SHADOW_SQL = `SELECT rule, count(*) AS count FROM org_directory_source_shadow_log GROUP BY rule ORDER BY rule`
+
+const n = (value: unknown): number => Number(value ?? 0)
+
+/** Run inside one read-only snapshot so the counts agree with each other. */
+export async function readDirectorySourcesReadiness(query: IsolationRulesQuery): Promise<DirectorySourcesReadiness> {
+  const rule = await readIsolationRule(query, 'directory_sources')
+  const b = (await query(BLOCKER_SQL)).rows[0] ?? {}
+  const s = (await query(SUMMARY_SQL)).rows[0] ?? {}
+  const shadow = (await query(SHADOW_SQL)).rows
+  const blockers: DirectorySourcesBlockers = {
+    enterpriseInSeveralOrganizations: n(b.tenant_conflict),
+    emptyEnterpriseKey: n(b.empty_key),
+    severalSyncConnections: n(b.sync_split),
+    accountsSplitAcrossConnections: n(b.owner_split),
+  }
+  return {
+    mode: rule?.mode ?? null,
+    ready: Object.values(blockers).every(count => count === 0),
+    blockers,
+    shadowLog: shadow.map(row => ({ rule: String(row.rule), count: n(row.count) })),
+    organizationsWithSeveralEnterprises: n(s.several_enterprises),
+    unfinishedEnterpriseTransfers: n(s.unfinished_transfers),
+    neverSyncedSources: n(s.never_synced),
+    sources: { total: n(s.total), bound: n(s.bound), unbound: n(s.unbound) },
+  }
+}
+
+export interface DirectorySourceRow {
+  id: string
+  orgId: string
+  provider: string
+  tenantKey: string
+  state: 'bound' | 'unbound'
+  slot: number | null
+  claim: number
+  firstSyncedAt: string | null
+  integrationCount: number
+  revision: number
+  updatedAt: string
+}
+
+/** The source rows with how many connections hang under each; platform administrators only (route gate). */
+export async function listDirectorySources(query: IsolationRulesQuery): Promise<DirectorySourceRow[]> {
+  const result = await query(`SELECT s.id, s.org_id, s.provider, s.tenant_key, s.state, s.slot, s.tenant_claim,
+      s.first_synced_at, s.revision, s.updated_at,
+      (SELECT count(*) FROM directory_integrations i
+        WHERE i.org_id = s.org_id AND i.provider = s.provider AND i.corp_id = s.tenant_key) AS integration_count
+    FROM org_directory_sources s ORDER BY s.org_id, s.provider, s.slot NULLS LAST, s.tenant_key`)
+  const iso = (value: unknown): string | null => value == null ? null : value instanceof Date ? value.toISOString() : String(value)
+  return result.rows.map(row => ({
+    id: String(row.id),
+    orgId: String(row.org_id),
+    provider: String(row.provider),
+    tenantKey: String(row.tenant_key),
+    state: row.state === 'unbound' ? 'unbound' : 'bound',
+    slot: row.slot == null ? null : Number(row.slot),
+    claim: n(row.tenant_claim),
+    firstSyncedAt: iso(row.first_synced_at),
+    integrationCount: n(row.integration_count),
+    revision: n(row.revision),
+    updatedAt: iso(row.updated_at) ?? '',
+  }))
+}
+
+type ReadClient = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }
+type ReadTransaction = <T>(handler: (client: ReadClient) => Promise<T>) => Promise<T>
+
+async function inReadOnlySnapshot<T>(transaction: ReadTransaction, read: (query: IsolationRulesQuery) => Promise<T>): Promise<T> {
+  return transaction(async client => {
+    await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+    return read((sql, params) => client.query(sql, params))
+  })
+}
+
+/** The readiness section in one read-only snapshot. */
+export function readDirectorySourcesReadinessSnapshot(transaction: ReadTransaction): Promise<DirectorySourcesReadiness> {
+  return inReadOnlySnapshot(transaction, readDirectorySourcesReadiness)
+}
+
+/**
+ * MO-A2a: the registry section (ADR v5 B.1, C.1 MO-A2a). Counts only, no organization id: what closing the registry
+ * would refuse (the same two queries as `mo.mo_oir_registry_guard`), how many organizations the registry holds and
+ * where they came from, the ids known only from business tables, and whether turning isolation on here latches.
+ */
+export interface RegistryReadiness {
+  /** The persisted `registry` switch mode (`open` / `closed`). */
+  mode: string | null
+  /** True when both blockers are zero: the registry guard would accept `open -> closed`. */
+  closeReady: boolean
+  blockers: {
+    /** Ids that are empty, carry white space around them, hold a control character or are longer than 512 characters
+     *  (`NOT shape_ok`). */
+    malformedIds: number
+    /** Ids that differ from an earlier one only by letter case (`ci_rank > 0`). */
+    caseConflicts: number
+  }
+  /** Registered organizations, by where they came from and by status. */
+  organizations: { total: number; backfill: number; auto: number; api: number; active: number; suspended: number; closed: number }
+  /** Organizations other than `default` with no membership, no directory connection and no profile: ids that only
+   *  business tables carry. Each needs an owner decision before a second organization goes live (O-2). */
+  onlyInBusinessTables: number
+  /** Two or more organizations are registered: turning isolation on here latches multi-organization data, one way. */
+  enablingIsolationLatches: boolean
+}
+
+/** MO-A2a: the isolation switch and the evidence ledger (E5), counts only; same function as the switch guard. */
+export interface IsolationReadiness {
+  /** The persisted `isolation` switch mode (`shadow` / `enforcing`). */
+  mode: string | null
+  /** The persisted `multi_org_data` latch (`absent` / `latched`). */
+  multiOrgData: string | null
+  /** Tables registered in `org_scoped_tables`. */
+  scopedTables: number
+  blockers: {
+    /** Scoped tables the switch guard does not check yet (registered outside the tables MO-A2a's guard reads). */
+    uncheckedTables: number
+    /** Rows without a valid organization: an empty anchor where it is forbidden, an organization id that is empty or
+     *  not registered, and attributed rows whose attribution is legacy or disagrees with the anchor. */
+    unattributedRows: number
+    /** Rows whose ownership evidence is a conflict, mixed or unassignable. */
+    unresolvedEvidenceRows: number
+    /** Rows whose organization differs from their latest settled verdict. */
+    evidenceDriftRows: number
+  }
+}
+
+export interface OrganizationReadiness { registry: RegistryReadiness; isolation: IsolationReadiness }
+
+const REGISTRY_SQL = `SELECT
+  count(*) FILTER (WHERE NOT shape_ok) AS malformed,
+  count(*) FILTER (WHERE ci_rank > 0) AS case_conflicts,
+  count(*) AS total,
+  count(*) FILTER (WHERE origin = 'backfill') AS backfill,
+  count(*) FILTER (WHERE origin = 'auto') AS auto,
+  count(*) FILTER (WHERE origin = 'api') AS api,
+  count(*) FILTER (WHERE status = 'active') AS active,
+  count(*) FILTER (WHERE status = 'suspended') AS suspended,
+  count(*) FILTER (WHERE status = 'closed') AS closed,
+  count(*) FILTER (WHERE org_id <> 'default'
+    AND NOT EXISTS (SELECT 1 FROM user_orgs m WHERE m.org_id = o.org_id)
+    AND NOT EXISTS (SELECT 1 FROM directory_integrations i WHERE i.org_id = o.org_id)
+    AND NOT EXISTS (SELECT 1 FROM org_profiles p WHERE p.org_id = o.org_id)) AS only_business
+  FROM orgs o`
+
+const ISOLATION_SQL = `SELECT count(*) AS scoped, count(*) FILTER (WHERE NOT checked) AS unchecked, COALESCE(sum(unattributed), 0) AS unattributed,
+  COALESCE(sum(unresolved), 0) AS unresolved, COALESCE(sum(drift), 0) AS drift
+  FROM mo.mo_scoped_table_blockers()`
+
+/** Null on a database the MO-A2a migration has not reached yet (an image that runs before it). */
+export async function readOrganizationReadiness(query: IsolationRulesQuery): Promise<OrganizationReadiness | null> {
+  const present = (await query(`SELECT to_regclass('public.orgs') IS NOT NULL AS present`)).rows[0]
+  if (present?.present !== true) return null
+  const rules = await readIsolationRules(query)
+  const mode = (rule: string): string | null => rules.find(state => state.rule === rule)?.mode ?? null
+  const r = (await query(REGISTRY_SQL)).rows[0] ?? {}
+  const i = (await query(ISOLATION_SQL)).rows[0] ?? {}
+  const blockers = { malformedIds: n(r.malformed), caseConflicts: n(r.case_conflicts) }
+  return {
+    registry: {
+      mode: mode('registry'),
+      closeReady: blockers.malformedIds === 0 && blockers.caseConflicts === 0,
+      blockers,
+      organizations: {
+        total: n(r.total), backfill: n(r.backfill), auto: n(r.auto), api: n(r.api),
+        active: n(r.active), suspended: n(r.suspended), closed: n(r.closed),
+      },
+      onlyInBusinessTables: n(r.only_business),
+      enablingIsolationLatches: n(r.total) >= 2,
+    },
+    isolation: {
+      mode: mode('isolation'),
+      multiOrgData: mode('multi_org_data'),
+      scopedTables: n(i.scoped),
+      blockers: {
+        uncheckedTables: n(i.unchecked),
+        unattributedRows: n(i.unattributed), unresolvedEvidenceRows: n(i.unresolved), evidenceDriftRows: n(i.drift),
+      },
+    },
+  }
+}
+
+/** The whole report: the directory-sources section with the registry and isolation sections (null before MO-A2a). */
+export type ReadinessReport = DirectorySourcesReadiness & { registry: RegistryReadiness | null; isolation: IsolationReadiness | null }
+
+export async function readReadiness(query: IsolationRulesQuery): Promise<ReadinessReport> {
+  const sources = await readDirectorySourcesReadiness(query)
+  const organization = await readOrganizationReadiness(query)
+  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null }
+}
+
+/** The whole report in one read-only snapshot, so the sections agree with each other (route entry point). */
+export function readReadinessSnapshot(transaction: ReadTransaction): Promise<ReadinessReport> {
+  return inReadOnlySnapshot(transaction, readReadiness)
+}
+
+/** The source rows and the switch in one read-only snapshot (route entry point). */
+export function listDirectorySourcesSnapshot(transaction: ReadTransaction): Promise<{ mode: string | null; items: DirectorySourceRow[] }> {
+  return inReadOnlySnapshot(transaction, async query => ({
+    mode: (await readIsolationRule(query, 'directory_sources'))?.mode ?? null,
+    items: await listDirectorySources(query),
+  }))
+}

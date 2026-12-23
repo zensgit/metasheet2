@@ -168,6 +168,31 @@ test('actual create composition binds the ledger digest to exactly the submitted
   assert.deepEqual(h.db.rows(AUDIT).map((row) => row.event), ['prepare', 'claim', 'acknowledgement'])
 })
 
+test('#7251: a source-only create requires both matching digests and submits exactly the five configured controls', async t => {
+  const h = await harness(t)
+  const { config, row } = h.snapshot
+  config.businessKey = ['idempotencyKey']
+  config.emptyKeyFields = []
+  config.fieldMap = config.fieldMap.slice(0, 5)
+  config.fieldCatalog = config.fieldCatalog.slice(0, 5)
+  row.idempotencyKey = hash('synthetic-registration')
+  await rejects(h.runner.run(request()), 'SNAPSHOT')
+  h.snapshot.sourceRecordDigest = hash('synthetic-physical-record')
+  h.snapshot.creationIdentityDigest = hash('another-registration')
+  await rejects(h.runner.run(request()), 'SNAPSHOT')
+  assert.deepEqual([h.tokenFetches.length, h.businessFetches.length, h.db.rows().length], [0, 0, 0])
+  h.snapshot.creationIdentityDigest = row.idempotencyKey
+  safeResult(await h.runner.run(request()), 'acknowledged', true)
+  assert.equal(h.businessFetches.length, 1)
+  const body = JSON.parse(h.businessFetches[0][1].body)
+  assert.deepEqual(JSON.parse(body.formDataJson), Object.fromEntries(config.fieldMap.map(field => [field.target, row[field.source]])))
+  assert.equal(JSON.stringify(body).includes(row.idempotencyKey), false)
+  const ledger = h.db.rows()[0]
+  assert.equal(ledger.creation_identity_digest, row.idempotencyKey)
+  assert.equal(ledger.business_key_digest, hash(JSON.stringify(['yida-source-identity-v1', config.target.appType,
+    config.target.formUuid, row.idempotencyKey])))
+})
+
 test('actual update composes a PUT and reports HTTP acknowledgement, never business verification', async (t) => {
   const h = await harness(t)
   h.snapshot.config.intent = 'update'
@@ -547,6 +572,42 @@ test('R-71 ⑦.3: a v3 snapshot that loses its concat-only columns after the tok
     const next = copy(h.snapshot)
     // All three concat-only columns gone: the row still plans, but without blankSize.
     if (h.snapshots.length === 2) for (const column of ['ext_blankLength', 'ext_blankWidth', 'ext_blankThickness']) delete next.row[column]
+    return next
+  }
+  await rejects(h.runner.run(request()), 'CHANGED')
+  assert.equal(h.db.rows()[0].status, 'prepared')
+  assert.equal(h.businessFetches.length, 0)
+})
+
+// R-71 ⑦.4 (Y6): the shipped v3 example carries the generated material code (one preset part). The runner never
+// stores or receives a code: it re-plans the snapshot row, so the form body carries the code recomputed from the
+// snapshot, byte-equal to an independent oracle (node:crypto SHA-1, RFC 4122 UUIDv5 layout, frozen name layout).
+function oracleMaterialCode(keyValue, projectNo) {
+  const digest = createHash('sha1').update(Buffer.from('6d37f698e75c4b5e8eefb702478a1cfb', 'hex'))
+    .update(Buffer.from(JSON.stringify(['metasheet.stock-prep.yida-material-code', 'v1', keyValue, projectNo]), 'utf8')).digest().subarray(0, 16)
+  digest[6] = (digest[6] & 0x0f) | 0x50
+  digest[8] = (digest[8] & 0x3f) | 0x80
+  const h = digest.toString('hex')
+  return `WLBH-${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`.toUpperCase()
+}
+
+test('R-71 ⑦.4: a v3 snapshot with a generated entry sends the code recomputed from the snapshot row', async (t) => {
+  const h = await v3Harness(t)
+  assert.equal(h.snapshot.config.fieldMap.some((entry) => entry.transform === 'generated'), true)
+  safeResult(await h.runner.run(request()), 'acknowledged', true)
+  assert.equal(h.businessFetches.length, 1)
+  const sent = JSON.parse(JSON.parse(h.businessFetches[0][1].body).formDataJson)
+  assert.equal(sent.materialCodeText, oracleMaterialCode(h.snapshot.row.idempotencyKey, h.snapshot.row.projectNo))
+  assert.equal(sent.materialCodeText, h.plan().rows[0].payload.materialCodeText)
+  assert.deepEqual(sent, h.plan().rows[0].payload)
+})
+
+test('R-71 ⑦.4: a v3 snapshot whose code input changes after the token sends nothing', async (t) => {
+  const h = await v3Harness(t)
+  h.resolver = async () => {
+    const next = copy(h.snapshot)
+    // The project of the code changes between the two reads: another code, so the verified payload no longer matches.
+    if (h.snapshots.length === 2) next.row.projectNo = 'DEMO-P9'
     return next
   }
   await rejects(h.runner.run(request()), 'CHANGED')

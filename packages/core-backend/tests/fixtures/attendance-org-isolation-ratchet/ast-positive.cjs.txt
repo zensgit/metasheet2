@@ -1,0 +1,53 @@
+// AOI-0 round 3 (I1): each marked line holds exactly one occurrence of the form named in its block.
+// request-org-member
+const a1 = req.params.orgId
+const a2 = req.query.filter.orgId
+const a3 = req.body.scope.orgId
+const a4 = parsed.data?.orgId
+const a5 = (req.query
+  || {}).orgId
+const a6 = (requestOptions.body || {}).orgId
+const a7 = [.../[//]/.exec(p), req.query.orgId][1]
+const a8 = [.../[/*]/.exec(p), req.query.orgId][1] // */
+const a9 = req.user?.tenantId
+const a10 = request['params']['organizationId']
+const a11 = (req.headers ?? fallback).workspaceId
+const a12 = (cond ? req.query : other).ORGID
+const a13 = (await req.body).orgId
+const a14 = request.clone().organizationId
+// request-org-binding
+const {
+  body: {
+    orgId,
+  },
+  query: {
+    page,
+  },
+} = req
+const { orgId: b2 }
+  = req.query
+const { body: { nested: { tenantId: b3 } } } = request
+const [{ orgId: b4 }] = req.body.items
+for (const { orgId: b5 } of req.body.items) {}
+;({ orgId: b6 } = req.query)
+async function b7() {
+  const { orgId } = await
+    req.body
+  return orgId
+}
+const { 'organizationId': b8 } = req.params
+// org-header-read
+const c1 = req.headers['X-Org-Id']
+const c2 = req.get('x-tenant-id')
+const c3 = req.header('X-ORG-ID')
+const c4 = res.getHeader('x-org-id')
+const { 'x-org-id': c5 } = req.headers
+const c6 = incoming?.['X-Tenant-ID']
+// helper-call
+getOrgId(req)
+helpers.resolveAttendanceRecordReadIdentity(req)
+extractRequestedPunchOrgIdV1?.(req)
+getOrgId.call(null, req)
+// attendanceOrgId
+const d1 = input.attendanceOrgId
+const d2 = row['ATTENDANCEORGID'] // a string spelling counts in a structural position (round-4 ruling J3)

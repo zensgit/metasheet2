@@ -22,6 +22,7 @@
  * Paths are relative to the repository root.
  */
 import type { AuthorizationInputIntent } from './authorization-input-lock'
+import { MO_A2A_ORGANIZATION_ID_TABLES } from '../db/migrations/_org-registry-columns'
 
 export type AuthorizationInputWriteVerb = 'INSERT' | 'UPDATE' | 'DELETE' | 'TRUNCATE' | 'MERGE' | 'COPY'
 
@@ -62,6 +63,7 @@ export type AuthorizationInputWriterEntry = Readonly<{
 }>
 
 const SRC = 'packages/core-backend/src'
+const MO_A2A_MIGRATION = `${SRC}/db/migrations/zzzz20261217100000_org_registry.ts`
 
 const st = (table: string, verb: AuthorizationInputWriteVerb, count = 1): AuthorizationInputWriterStatement => Object.freeze({ table, verb, count })
 
@@ -95,6 +97,7 @@ export const AUTHORIZATION_INPUT_WRITERS: readonly AuthorizationInputWriterEntry
   entry({ id: 'W-19', file: `${SRC}/routes/roles.ts`, symbol: 'callback:transaction', intent: 'EDIT_ROLE_CONTENT', class: 'W+', statements: [st('roles', 'INSERT'), st('role_permissions', 'INSERT')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'W-20', file: `${SRC}/routes/roles.ts`, symbol: 'callback:transaction', intent: 'EDIT_ROLE_CONTENT', class: 'W+', statements: [st('roles', 'UPDATE', 2), st('role_permissions', 'DELETE'), st('role_permissions', 'INSERT')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'W-21', file: `${SRC}/routes/roles.ts`, symbol: 'callback:transaction', intent: 'DELETE_ROLE', class: 'X', statements: [st('role_permissions', 'DELETE'), st('roles', 'DELETE')], actor: 'human', slice: 'AIS-3a' }),
+  entry({ id: 'W-27', file: `${SRC}/rbac/role-assignment.ts`, symbol: 'unassignOrdinaryRoleMembers', intent: 'DELETE_ROLE', class: 'X', statements: [st('user_roles', 'DELETE')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'W-22', file: `${SRC}/services/PluginRbacProvisioningService.ts`, symbol: 'applyRoleMatrix', intent: 'EDIT_ROLE_CONTENT', class: 'W+', statements: [st('roles', 'INSERT'), st('role_permissions', 'INSERT')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'W-23', file: `${SRC}/services/stock-preparation-members.ts`, symbol: 'callback:runLockedWrite', intent: 'EDIT_ROLE_CONTENT', class: 'W+', statements: [st('roles', 'INSERT'), st('roles', 'UPDATE'), st('role_permissions', 'INSERT', 2), st('role_permissions', 'DELETE')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'W-25', file: `${SRC}/routes/admin-routes.ts`, symbol: 'callback:router.put', intent: 'SET_ADMIN_PROFILE', class: 'D', statements: [], dynamic: { form: 'query_builder_non_literal', count: 1 }, actor: 'human', slice: 'AIS-2a' }),
@@ -115,6 +118,7 @@ export const AUTHORIZATION_INPUT_WRITERS: readonly AuthorizationInputWriterEntry
   entry({ id: 'P-03', file: `${SRC}/directory/directory-sync.ts`, symbol: 'syncProjectedDepartmentMemberGroupsInTransaction', intent: null, class: 'P', statements: [st('platform_member_groups', 'INSERT'), st('platform_member_groups', 'UPDATE')], actor: 'n/a', slice: 'none' }),
   entry({ id: 'P-04', file: `${SRC}/directory/local-directory-org.ts`, symbol: 'callback:withLocalAnchorTransaction', intent: null, class: 'P', statements: [st('directory_departments', 'INSERT'), st('directory_departments', 'UPDATE', 2)], actor: 'human', slice: 'none' }),
   entry({ id: 'P-05', file: `${SRC}/routes/admin-users.ts`, symbol: 'callback:r.post', intent: null, class: 'P', statements: [st('platform_member_groups', 'INSERT')], actor: 'human', slice: 'none' }),
+  entry({ id: 'P-06', file: `${SRC}/directory/single-member-intake.ts`, symbol: 'ensureDepartmentPaths', intent: null, class: 'P', statements: [st('directory_departments', 'INSERT')], actor: 'human', slice: 'none' }),
   entry({ id: 'D-01', file: `${SRC}/auth/admin-grant-local-credential.ts`, symbol: 'adminGrantCredentialStatements', intent: null, class: 'D', statements: [], dynamic: { form: 'template_substitution', count: 1 }, actor: 'human', slice: 'none' }),
 ])
 
@@ -187,6 +191,11 @@ export const AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS: readonly AuthorizationInput
   exemption({ id: 'DX-17', file: `${SRC}/auth/strict-login-grant-store.ts`, form: 'template_substitution', count: 6, reachableTables: ['directory_connection_login_scope', 'user_external_identity_evidence', 'user_external_identity_login_grants', 'user_session_revocations', 'user_sessions'], reason: 'schema-qualified strict login scope, revocation and session writes named by imported or same-file constants' }),
   exemption({ id: 'DX-18', file: `${SRC}/auth/admin-grant-local-credential.ts`, form: 'template_substitution', count: 3, reachableTables: ['user_local_credential_establishments', 'user_session_revocations'], reason: 'schema-qualified credential watermark and establishment writes; the users update is the separate checked writer' }),
   exemption({ id: 'DX-19', file: `${SRC}/auth/strict-login-grant-bundle.ts`, form: 'template_substitution', count: 2, reachableTables: ['admin_login_grant_command_receipts', 'user_external_identity_login_grants'], reason: 'cold consumed-proof bundle inserts only the receipt and grants named by imported constants' }),
+  // DX-20 (MO-A2a): the registry backfill union (reads the organization-id columns that exist, inserts into orgs only)
+  // and the isolation switch guard's two counts per table (reads only, in scoped tables among the same tables, joined
+  // with orgs and the evidence ledger; any other scoped table is refused unchecked). The reach is the frozen list of the slice's organization-id columns, imported by name:
+  // none is an input or a cascade parent (tests/unit/org-registry-columns.guard.test.ts pins it).
+  exemption({ id: 'DX-20', file: MO_A2A_MIGRATION, form: 'dynamic_statement', count: 3, reachableTables: [...MO_A2A_ORGANIZATION_ID_TABLES, 'org_backfill_evidence', 'orgs'], reason: 'registry backfill and isolation switch guard over the frozen organization-id tables' }),
 ])
 
 /**
@@ -373,6 +382,10 @@ export const AUTHORIZATION_INPUT_SCRIPT_CLASSES: readonly AuthorizationInputScri
       'scripts/ops/dingtalk-lifecycle-staging-canary-remote.sh',
       'scripts/ops/attendance-staging-window-runner-remote.sh',
       'scripts/ops/stock-preparation-synth-large-bom.mjs',
+      // The Qian runner builds an isolated loopback cluster. The fixture owns
+      // the connection and calls the source helper in its seed transaction.
+      'scripts/ops/qian-cross-system-fixture.mjs',
+      'scripts/ops/qian-cross-system-source.mjs',
       'scripts/ops/run-sealed-export-s2-sqlserver-evidence.cjs',
       'packages/core-backend/scripts/verify-',
       'packages/core-backend/scripts/cleanup-attendance-test-users.mjs',

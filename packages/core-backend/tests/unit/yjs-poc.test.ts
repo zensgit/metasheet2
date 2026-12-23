@@ -3,8 +3,15 @@ import * as Y from 'yjs'
 import * as syncProtocol from 'y-protocols/sync'
 import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
-import { YjsSyncService } from '../../src/collab/yjs-sync-service'
 import { YjsPersistenceAdapter } from '../../src/collab/yjs-persistence-adapter'
+import { YjsSyncService } from '../../src/collab/yjs-sync-service'
+import { MemoryYjsDocumentStore, seededMemoryStore } from '../helpers/yjs-memory-document-store'
+import type { MemoryDocumentWorld } from '../helpers/yjs-memory-document-store'
+
+/** A second store over the same stored state, the way a second service of the same deployment sees it. */
+function seededMemoryStoreOver(world: MemoryDocumentWorld) {
+  return new MemoryYjsDocumentStore(world)
+}
 
 /** Wrap raw sync protocol bytes with a MSG_SYNC varuint prefix */
 function wrapSyncMessage(syncData: Uint8Array): Uint8Array {
@@ -14,57 +21,22 @@ function wrapSyncMessage(syncData: Uint8Array): Uint8Array {
   return encoding.toUint8Array(enc)
 }
 
-// ── Mock persistence adapter ────────────────────────────────────────
-function createMockPersistence(): YjsPersistenceAdapter & {
-  _loadDocResult: Uint8Array | null
-  _storedUpdates: { recordId: string; update: Uint8Array }[]
-} {
-  const mock = {
-    _loadDocResult: null as Uint8Array | null,
-    _storedUpdates: [] as { recordId: string; update: Uint8Array }[],
-    loadDoc: vi.fn(async () => mock._loadDocResult),
-    storeUpdate: vi.fn(async (recordId: string, update: Uint8Array) => {
-      mock._storedUpdates.push({ recordId, update })
-    }),
-    storeSnapshot: vi.fn(async () => {}),
-  } as any
-  return mock
-}
-
-// ── Mock Kysely for persistence adapter tests ───────────────────────
-function createMockDb() {
-  const mockChain = {
-    select: vi.fn().mockReturnThis(),
-    where: vi.fn().mockReturnThis(),
-    orderBy: vi.fn().mockReturnThis(),
-    executeTakeFirst: vi.fn().mockResolvedValue(null),
-    execute: vi.fn().mockResolvedValue([]),
-    values: vi.fn().mockReturnThis(),
-    onConflict: vi.fn().mockReturnThis(),
-    column: vi.fn().mockReturnThis(),
-    doUpdateSet: vi.fn().mockReturnThis(),
-  }
-  return {
-    selectFrom: vi.fn(() => mockChain),
-    insertInto: vi.fn(() => mockChain),
-    _chain: mockChain,
-  }
-}
-
 // ═══════════════════════════════════════════════════════════════════
 // YjsSyncService tests
 // ═══════════════════════════════════════════════════════════════════
 describe('YjsSyncService', () => {
-  let persistence: ReturnType<typeof createMockPersistence>
+  let documents: MemoryDocumentWorld
   let service: YjsSyncService
 
   beforeEach(() => {
-    persistence = createMockPersistence()
-    service = new YjsSyncService(persistence)
+    // The document store kept in memory; every record exists and is empty.
+    const made = seededMemoryStore()
+    documents = made.world
+    service = new YjsSyncService(made.store)
   })
 
-  afterEach(() => {
-    service.destroy()
+  afterEach(async () => {
+    await service.destroy()
   })
 
   it('getOrCreateDoc returns a Y.Doc', async () => {
@@ -87,9 +59,12 @@ describe('YjsSyncService', () => {
   it('releaseDoc snapshots and removes the doc from cache', async () => {
     await service.getOrCreateDoc('rec-1')
     expect(service.size).toBe(1)
-    await service.releaseDoc('rec-1')
+    expect(await service.releaseDoc('rec-1')).toBe('released')
     expect(service.size).toBe(0)
-    expect(persistence.storeSnapshot).toHaveBeenCalledWith('rec-1', expect.anything())
+    // The snapshot is stored and confirmed, and nobody holds the document any more.
+    const control = documents.control.get('rec-1')!
+    expect(control).toMatchObject({ writtenSeq: 2, confirmedSeq: 2, owner: null, claim: null })
+    expect(documents.snapshots.get('rec-1')).toMatchObject({ epoch: control.epoch, seq: 2 })
   })
 
   it('cleanupIdleDocs removes docs idle longer than threshold', async () => {
@@ -106,29 +81,32 @@ describe('YjsSyncService', () => {
     } finally {
       Date.now = originalNow
     }
+    expect(documents.log).toEqual(['open:rec-1', 'release:rec-1'])
   })
 
-  it('doc update triggers persistence storeUpdate', async () => {
+  it('doc update is stored under the generation and the claim the document was opened with', async () => {
     const doc = await service.getOrCreateDoc('rec-1')
     const text = doc.getText('test')
     text.insert(0, 'hello')
 
-    // storeUpdate is called asynchronously; wait a tick
+    // The store is reached asynchronously; wait a tick
     await new Promise((r) => setTimeout(r, 10))
-    expect(persistence.storeUpdate).toHaveBeenCalled()
-    const call = persistence.storeUpdate.mock.calls[0]
-    expect(call[0]).toBe('rec-1')
-    expect(call[1]).toBeInstanceOf(Uint8Array)
+    const control = documents.control.get('rec-1')!
+    expect(documents.updates).toHaveLength(1)
+    expect(documents.updates[0]).toMatchObject({ recordId: 'rec-1', epoch: control.epoch, seq: 2 })
+    expect(documents.updates[0].update).toBeInstanceOf(Uint8Array)
+    // Stored, not yet confirmed.
+    expect(control).toMatchObject({ writtenSeq: 2, confirmedSeq: 1, owner: service.instanceId })
   })
 
-  it('loads persisted state when creating doc', async () => {
-    // Create a doc with some content and encode it
-    const sourceDoc = new Y.Doc()
+  it('loads the stored state of a generation that was given up clean', async () => {
+    // A document with some content, given up by an earlier service.
+    const earlier = new YjsSyncService(seededMemoryStoreOver(documents))
+    const sourceDoc = await earlier.getOrCreateDoc('rec-2')
     sourceDoc.getText('test').insert(0, 'persisted')
-    const state = Y.encodeStateAsUpdate(sourceDoc)
-    sourceDoc.destroy()
-
-    persistence._loadDocResult = state
+    await new Promise((r) => setTimeout(r, 10))
+    expect(await earlier.releaseDoc('rec-2')).toBe('released')
+    await earlier.destroy()
 
     const doc = await service.getOrCreateDoc('rec-2')
     expect(doc.getText('test').toString()).toBe('persisted')
@@ -136,97 +114,7 @@ describe('YjsSyncService', () => {
 })
 
 // ═══════════════════════════════════════════════════════════════════
-// YjsPersistenceAdapter tests (with mock Kysely)
-// ═══════════════════════════════════════════════════════════════════
-describe('YjsPersistenceAdapter', () => {
-  it('loadDoc returns null when no state exists', async () => {
-    const mockDb = createMockDb()
-    const adapter = new YjsPersistenceAdapter(mockDb as any)
-
-    const result = await adapter.loadDoc('nonexistent')
-    expect(result).toBeNull()
-  })
-
-  it('loadDoc applies snapshot and incremental updates', async () => {
-    // Create a base doc
-    const baseDoc = new Y.Doc()
-    baseDoc.getText('name').insert(0, 'base')
-    const baseState = Y.encodeStateAsUpdate(baseDoc)
-
-    // Create an incremental update
-    const updateDoc = new Y.Doc()
-    Y.applyUpdate(updateDoc, baseState)
-    updateDoc.getText('name').insert(4, '-ext')
-    // Capture just the latest update by encoding state diff
-    const fullState = Y.encodeStateAsUpdate(updateDoc)
-
-    const mockDb = createMockDb()
-    // First call (selectFrom meta_record_yjs_states) returns snapshot
-    mockDb._chain.executeTakeFirst.mockResolvedValueOnce({
-      doc_state: Buffer.from(baseState),
-    })
-    // Second call (selectFrom meta_record_yjs_updates) returns incremental
-    // Since mock chain is shared, we need to handle the second execute call
-    const incrUpdate = Y.encodeStateAsUpdate(updateDoc, Y.encodeStateVector(baseDoc))
-    mockDb._chain.execute.mockResolvedValueOnce([
-      { update_data: Buffer.from(incrUpdate) },
-    ])
-
-    const adapter = new YjsPersistenceAdapter(mockDb as any)
-    const result = await adapter.loadDoc('rec-1')
-
-    expect(result).not.toBeNull()
-    // Verify the merged doc contains both base + incremental
-    const verifyDoc = new Y.Doc()
-    Y.applyUpdate(verifyDoc, result!)
-    expect(verifyDoc.getText('name').toString()).toBe('base-ext')
-    verifyDoc.destroy()
-
-    baseDoc.destroy()
-    updateDoc.destroy()
-  })
-
-  it('storeUpdate inserts into yjs_updates table', async () => {
-    const mockDb = createMockDb()
-    mockDb._chain.execute.mockResolvedValueOnce([])
-
-    const adapter = new YjsPersistenceAdapter(mockDb as any)
-    const update = new Uint8Array([1, 2, 3])
-    await adapter.storeUpdate('rec-1', update)
-
-    expect(mockDb.insertInto).toHaveBeenCalledWith('meta_record_yjs_updates')
-    expect(mockDb._chain.values).toHaveBeenCalled()
-    const valuesArg = mockDb._chain.values.mock.calls[0][0]
-    expect(valuesArg.record_id).toBe('rec-1')
-    expect(Buffer.isBuffer(valuesArg.update_data)).toBe(true)
-  })
-
-  it('storeSnapshot upserts into yjs_states table', async () => {
-    const mockDb = createMockDb()
-    // Chain mock for onConflict
-    mockDb._chain.onConflict.mockImplementation((fn: any) => {
-      fn({ column: vi.fn().mockReturnValue({ doUpdateSet: vi.fn().mockReturnValue(mockDb._chain) }) })
-      return mockDb._chain
-    })
-
-    const adapter = new YjsPersistenceAdapter(mockDb as any)
-    const doc = new Y.Doc()
-    doc.getText('test').insert(0, 'hello')
-
-    await adapter.storeSnapshot('rec-1', doc)
-
-    expect(mockDb.insertInto).toHaveBeenCalledWith('meta_record_yjs_states')
-    expect(mockDb._chain.values).toHaveBeenCalled()
-    const valuesArg = mockDb._chain.values.mock.calls[0][0]
-    expect(valuesArg.record_id).toBe('rec-1')
-    expect(Buffer.isBuffer(valuesArg.doc_state)).toBe(true)
-    expect(Buffer.isBuffer(valuesArg.state_vector)).toBe(true)
-    doc.destroy()
-  })
-})
-
-// ═══════════════════════════════════════════════════════════════════
-// Yjs sync protocol integration tests
+// Yjs sync protocol
 // ═══════════════════════════════════════════════════════════════════
 describe('Yjs sync protocol', () => {
   it('two Y.Docs can sync via encoded messages', () => {
@@ -586,46 +474,7 @@ describe('sheet-capabilities write-own', () => {
 })
 
 // ═══════════════════════════════════════════════════════════════════
-// YjsPersistenceAdapter: crash recovery (updates-only, no snapshot)
-// ═══════════════════════════════════════════════════════════════════
-describe('YjsPersistenceAdapter crash recovery', () => {
-  it('loadDoc recovers from updates-only when no snapshot exists', async () => {
-    // Simulate crash: updates were persisted but storeSnapshot never ran
-    const { YjsPersistenceAdapter } = await import('../../src/collab/yjs-persistence-adapter')
-
-    // Create a Y.Doc and encode an update
-    const srcDoc = new Y.Doc()
-    srcDoc.getText('field').insert(0, 'crash-test')
-    const update = Y.encodeStateAsUpdate(srcDoc)
-    srcDoc.destroy()
-
-    // Mock DB: no snapshot, but one update row
-    const mockChain = {
-      select: vi.fn().mockReturnThis(),
-      where: vi.fn().mockReturnThis(),
-      orderBy: vi.fn().mockReturnThis(),
-      executeTakeFirst: vi.fn().mockResolvedValue(null), // no snapshot
-      execute: vi.fn().mockResolvedValue([{ update_data: Buffer.from(update) }]), // one update
-    }
-    const mockDb = {
-      selectFrom: vi.fn(() => mockChain),
-    }
-
-    const adapter = new YjsPersistenceAdapter(mockDb as any)
-    const result = await adapter.loadDoc('rec-crash')
-
-    expect(result).not.toBeNull()
-
-    // Verify the recovered doc has the right content
-    const recovered = new Y.Doc()
-    Y.applyUpdate(recovered, result!)
-    expect(recovered.getText('field').toString()).toBe('crash-test')
-    recovered.destroy()
-  })
-})
-
-// ═══════════════════════════════════════════════════════════════════
-// YjsRecordBridge: multi-actor merge window
+// YjsRecordBridge: every contributor of a merge window is tracked
 // ═══════════════════════════════════════════════════════════════════
 describe('YjsRecordBridge multi-actor', () => {
   it('tracks all actorIds in merge window, not just the last one', async () => {
@@ -795,5 +644,147 @@ describe('YjsRecordBridge doc lifecycle', () => {
 
     bridge.destroy()
     doc.destroy()
+  })
+})
+
+function createMockDb() {
+  const mockChain = {
+    select: vi.fn().mockReturnThis(),
+    where: vi.fn().mockReturnThis(),
+    orderBy: vi.fn().mockReturnThis(),
+    executeTakeFirst: vi.fn().mockResolvedValue(null),
+    execute: vi.fn().mockResolvedValue([]),
+    values: vi.fn().mockReturnThis(),
+    onConflict: vi.fn().mockReturnThis(),
+    column: vi.fn().mockReturnThis(),
+    doUpdateSet: vi.fn().mockReturnThis(),
+  }
+  return {
+    selectFrom: vi.fn(() => mockChain),
+    insertInto: vi.fn(() => mockChain),
+    _chain: mockChain,
+  }
+}
+
+describe('YjsPersistenceAdapter', () => {
+  it('loadDoc returns null when no state exists', async () => {
+    const mockDb = createMockDb()
+    const adapter = new YjsPersistenceAdapter(mockDb as any)
+
+    const result = await adapter.loadDoc('nonexistent')
+    expect(result).toBeNull()
+  })
+
+  it('loadDoc applies snapshot and incremental updates', async () => {
+    // Create a base doc
+    const baseDoc = new Y.Doc()
+    baseDoc.getText('name').insert(0, 'base')
+    const baseState = Y.encodeStateAsUpdate(baseDoc)
+
+    // Create an incremental update
+    const updateDoc = new Y.Doc()
+    Y.applyUpdate(updateDoc, baseState)
+    updateDoc.getText('name').insert(4, '-ext')
+    // Capture just the latest update by encoding state diff
+    const fullState = Y.encodeStateAsUpdate(updateDoc)
+
+    const mockDb = createMockDb()
+    // First call (selectFrom meta_record_yjs_states) returns snapshot
+    mockDb._chain.executeTakeFirst.mockResolvedValueOnce({
+      doc_state: Buffer.from(baseState),
+    })
+    // Second call (selectFrom meta_record_yjs_updates) returns incremental
+    // Since mock chain is shared, we need to handle the second execute call
+    const incrUpdate = Y.encodeStateAsUpdate(updateDoc, Y.encodeStateVector(baseDoc))
+    mockDb._chain.execute.mockResolvedValueOnce([
+      { update_data: Buffer.from(incrUpdate) },
+    ])
+
+    const adapter = new YjsPersistenceAdapter(mockDb as any)
+    const result = await adapter.loadDoc('rec-1')
+
+    expect(result).not.toBeNull()
+    // Verify the merged doc contains both base + incremental
+    const verifyDoc = new Y.Doc()
+    Y.applyUpdate(verifyDoc, result!)
+    expect(verifyDoc.getText('name').toString()).toBe('base-ext')
+    verifyDoc.destroy()
+
+    baseDoc.destroy()
+    updateDoc.destroy()
+  })
+
+  it('storeUpdate inserts into yjs_updates table', async () => {
+    const mockDb = createMockDb()
+    mockDb._chain.execute.mockResolvedValueOnce([])
+
+    const adapter = new YjsPersistenceAdapter(mockDb as any)
+    const update = new Uint8Array([1, 2, 3])
+    await adapter.storeUpdate('rec-1', update)
+
+    expect(mockDb.insertInto).toHaveBeenCalledWith('meta_record_yjs_updates')
+    expect(mockDb._chain.values).toHaveBeenCalled()
+    const valuesArg = mockDb._chain.values.mock.calls[0][0]
+    expect(valuesArg.record_id).toBe('rec-1')
+    expect(Buffer.isBuffer(valuesArg.update_data)).toBe(true)
+  })
+
+  it('storeSnapshot upserts into yjs_states table', async () => {
+    const mockDb = createMockDb()
+    // Chain mock for onConflict
+    mockDb._chain.onConflict.mockImplementation((fn: any) => {
+      fn({ column: vi.fn().mockReturnValue({ doUpdateSet: vi.fn().mockReturnValue(mockDb._chain) }) })
+      return mockDb._chain
+    })
+
+    const adapter = new YjsPersistenceAdapter(mockDb as any)
+    const doc = new Y.Doc()
+    doc.getText('test').insert(0, 'hello')
+
+    await adapter.storeSnapshot('rec-1', doc)
+
+    expect(mockDb.insertInto).toHaveBeenCalledWith('meta_record_yjs_states')
+    expect(mockDb._chain.values).toHaveBeenCalled()
+    const valuesArg = mockDb._chain.values.mock.calls[0][0]
+    expect(valuesArg.record_id).toBe('rec-1')
+    expect(Buffer.isBuffer(valuesArg.doc_state)).toBe(true)
+    expect(Buffer.isBuffer(valuesArg.state_vector)).toBe(true)
+    doc.destroy()
+  })
+})
+
+describe('YjsPersistenceAdapter crash recovery', () => {
+  it('loadDoc recovers from updates-only when no snapshot exists', async () => {
+    // Simulate crash: updates were persisted but storeSnapshot never ran
+    const { YjsPersistenceAdapter } = await import('../../src/collab/yjs-persistence-adapter')
+
+    // Create a Y.Doc and encode an update
+    const srcDoc = new Y.Doc()
+    srcDoc.getText('field').insert(0, 'crash-test')
+    const update = Y.encodeStateAsUpdate(srcDoc)
+    srcDoc.destroy()
+
+    // Mock DB: no snapshot, but one update row
+    const mockChain = {
+      select: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+      orderBy: vi.fn().mockReturnThis(),
+      executeTakeFirst: vi.fn().mockResolvedValue(null), // no snapshot
+      execute: vi.fn().mockResolvedValue([{ update_data: Buffer.from(update) }]), // one update
+    }
+    const mockDb = {
+      selectFrom: vi.fn(() => mockChain),
+    }
+
+    const adapter = new YjsPersistenceAdapter(mockDb as any)
+    const result = await adapter.loadDoc('rec-crash')
+
+    expect(result).not.toBeNull()
+
+    // Verify the recovered doc has the right content
+    const recovered = new Y.Doc()
+    Y.applyUpdate(recovered, result!)
+    expect(recovered.getText('field').toString()).toBe('crash-test')
+    recovered.destroy()
   })
 })

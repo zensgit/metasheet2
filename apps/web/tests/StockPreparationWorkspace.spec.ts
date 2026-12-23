@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h as vh, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createApp, h as vh, nextTick, ref, type App as VueApp, type Component, type FunctionalComponent } from 'vue'
 import { readFileSync } from 'node:fs'
 import {
   ATTENDANCE_FOCUS_ALLOWED_PATHS,
@@ -892,6 +892,20 @@ describe('StockPreparationWorkspace shell', () => {
   // and the retirement contract below now covers `?tab=dashboard`. StockPreparationDashboardView.spec.ts
   // still covers the unwired component itself.
 
+  it.each([
+    ['zh-CN', '归档快照数', '拉取成功也可能没有新快照'],
+    ['en', 'archived snapshots', 'A successful pull may leave the archive unchanged'],
+  ])('distinguishes project archives from successful pulls in %s', async (locale, count, archive) => {
+    h.locale = locale
+    const root = await mountShell()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-project-workspace"]')!.click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-desc-project-workspace"]')?.textContent).toContain(count)
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-bom-snapshot-diff"]')!.click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-desc-bom-snapshot-diff"]')?.textContent).toContain(archive)
+  })
+
   it('shows a concrete view panel as a readonly GET placeholder and switches on tab click', async () => {
     const root = await mountShell()
     const projectTab = root.querySelector('[data-testid="stock-prep-tab-project-workspace"]') as HTMLButtonElement
@@ -1164,14 +1178,14 @@ describe('StockPreparationWorkspace shell', () => {
   const SYNC_ACTION_BASE = '/api/integration/table-actions/plm.stock-preparation.pull-bom.v1'
 
   /** Directory (the handle) + the two sync calls a PLAN_READY -> IMPORTED run makes. Values-free. */
-  function mockWorkspaceSyncReads(fillTarget: { sheetId: string; viewId: string } | null): void {
+  function mockWorkspaceSyncReads(fillTarget: { sheetId: string; viewId: string } | null, tenantId = 'default'): void {
     h.apiFetch.mockImplementation(async (url: string) => {
       const target = String(url)
       if (target.includes('/operator/projects')) {
         return new Response(JSON.stringify({
           ok: true,
           data: {
-            tenantId: 'tenant-a',
+            tenantId,
             directoryReady: true,
             ledgerReady: true,
             projectCount: 0,
@@ -1273,6 +1287,16 @@ describe('StockPreparationWorkspace shell', () => {
     const pushed = h.router.push.mock.calls.map((call: unknown[]) => String((call[0] as { path?: string })?.path ?? ''))
     expect(pushed.some((path: string) => path.startsWith('/multitable/'))).toBe(false)
   })
+  it('does not reuse a fill target returned for a different tenant', async () => {
+    resetStockPreparationOperatorHomeDirectoryThrottle()
+    mockWorkspaceSyncReads({ sheetId: 'other_sheet', viewId: 'other_view' }, 'other-tenant')
+    const link = await openMultitableLinkOnProjectWorkspace(await mountShell())
+    expect(link.getAttribute('data-fill-target')).toBe('none')
+    link.click()
+    await flushUi()
+    expect(h.router.push).toHaveBeenCalledWith({ path: '/multitable' })
+  })
+
   it('shares the projectId selected in view 1 with view 2 — no re-select needed', async () => {
     mockStockPrepReads()
     const root = await mountShell()
@@ -1317,6 +1341,68 @@ describe('StockPreparationWorkspace shell', () => {
     )
     // …but stays values-free in the DOM: the internal handle is never rendered.
     expect(root.textContent || '').not.toContain('proj-alpha')
+  })
+
+  it('drops the snapshot handle when the operator opens a different project by number', async () => {
+    mockStockPrepReads()
+    h.route.query = { projectId: 'proj-alpha' }
+    const root = await mountShell()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-bom-snapshot-diff"]')!.click()
+    await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
+
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-home"]')!.click()
+    const input = await waitForSelector(root, '[data-testid="stock-prep-project-board-input"]') as HTMLInputElement
+    input.value = 'SYN-BETA'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-open"]')!.click()
+    await nextTick()
+    expect.soft(h.router.replace).toHaveBeenCalledWith({ query: { projectNo: 'SYN-BETA' } })
+
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-bom-snapshot-diff"]')!.click()
+    await flushUi()
+    expect.soft(root.querySelector('[data-testid="stock-prep-snapshot-no-project"]')).not.toBeNull()
+    expect(h.apiFetch.mock.calls.filter(([url]) => String(url).includes('/snapshot-batches'))).toHaveLength(1)
+  })
+
+  it('clears the previous pull queue when a different project is selected in the project workspace', async () => {
+    mockStockPrepReads()
+    h.route.query = { projectNo: 'SYN-BETA', tab: 'project-workspace' }
+    const root = await mountShell()
+    const select = await waitForSelector(root, '[data-testid="stock-prep-project-select"]') as HTMLButtonElement
+    select.click()
+    await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
+    expect.soft(h.router.replace).toHaveBeenCalledWith({ query: { tab: 'project-workspace', projectId: 'proj-alpha' } })
+
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-refresh-queue"]')!.click()
+    await flushUi()
+    expect.soft(root.querySelector('[data-testid="stock-prep-refresh-queue"]')?.getAttribute('data-refresh-rendering')).toBe('no_project')
+    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/refresh/holds'))).toBe(false)
+  })
+
+  it('keeps the project number when the existing snapshot selection is repeated', async () => {
+    mockStockPrepReads()
+    h.route.query = { tab: 'project-workspace', projectNo: 'SYN-ALPHA', projectId: 'proj-alpha' }
+    const root = await mountShell()
+    const select = await waitForSelector(root, '[data-testid="stock-prep-project-select"]') as HTMLButtonElement
+    select.click()
+    await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
+    expect.soft(h.router.replace).toHaveBeenCalledWith({ query: h.route.query })
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-refresh-queue"]')!.click()
+    await nextTick()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-project"]')?.textContent).toBe('SYN-ALPHA')
+  })
+
+  it('keeps the snapshot handle when the current project number is reopened', async () => {
+    mockStockPrepReads()
+    h.route.query = { projectNo: 'SYN-ALPHA', projectId: 'proj-alpha' }
+    const root = await mountShell()
+    const open = await waitForSelector(root, '[data-testid="stock-prep-project-board-open"]:enabled') as HTMLButtonElement
+    open.click()
+    await nextTick()
+    expect(h.router.replace).toHaveBeenCalledWith({ query: h.route.query })
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-bom-snapshot-diff"]')!.click()
+    await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
   })
 
   it('shares the projectId with views 3 and 4 — confirmation views open already scoped', async () => {
@@ -1696,14 +1782,12 @@ describe('App nav entry for Stock Preparation', () => {
     container = document.createElement('div')
     document.body.appendChild(container)
     app = createApp(App as Component)
-    app.component('router-view', { render: () => null })
+    app.component('RouterView', () => null)
     // Anchor stub so each nav link's href + label text are queryable.
-    app.component('router-link', {
-      props: ['to'],
-      render() {
-        return vh('a', { href: this.$props.to }, this.$slots.default ? this.$slots.default() : [])
-      },
-    })
+    const link: FunctionalComponent<{ to: string | object }> = (props, { slots }) =>
+      vh('a', { href: props.to }, slots.default?.() ?? [])
+    link.props = ['to']
+    app.component('RouterLink', link)
     app.mount(container)
   }
 
@@ -1790,7 +1874,11 @@ describe('App nav entry for Stock Preparation', () => {
 describe('Stock Preparation per-view service stubs (readonly GET, values-free)', () => {
   beforeEach(() => {
     h.apiFetch.mockReset()
-    h.apiFetch.mockResolvedValue(new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 }))
+    // Each GET needs its own consumable body, including in the parallel readonly-method check.
+    h.apiFetch.mockImplementation(async (path: string) => {
+      const data = path.split('?')[0].endsWith('/snapshot-batches') ? { projectId: 'p1', batchCount: 0, batches: [] } : {}
+      return new Response(JSON.stringify({ ok: true, data }), { status: 200 })
+    })
   })
 
   function lastCall(): [string, unknown?] {
@@ -1810,11 +1898,19 @@ describe('Stock Preparation per-view service stubs (readonly GET, values-free)',
     await listStockPreparationSnapshotBatches({ projectId: 'p1' })
     expect(lastCall()[0]).toContain('/api/integration/stock-preparation/snapshot-batches')
     expect(lastCall()[0]).toContain('projectId=p1')
-    expect(lastCall()[1]).toBeUndefined()
+    const read = { cache: 'no-store', signal: expect.any(AbortSignal), assertSession: expect.any(Function) }
+    expect(lastCall()[1]).toEqual(read)
 
+    h.apiFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: {
+      snapshotBatchId: 'batch-1', baseSnapshotBatchId: null, blockingExceptionCount: 0,
+      changeCounts: {
+        added: 2, removed: 0, quantityChanged: 0, unitChanged: 0, versionChanged: 0, pathChanged: 0,
+        missingChildBom: 0, fingerprintChanged: 0, componentCodeChanged: 0, materialChanged: 0,
+      },
+    } })))
     await getStockPreparationSnapshotDiff('batch-1')
     expect(lastCall()[0]).toContain('/api/integration/stock-preparation/snapshot-batches/batch-1/diff')
-    expect(lastCall()[1]).toBeUndefined()
+    expect(lastCall()[1]).toEqual({ ...read, headers: { 'X-Stock-Prep-Snapshot-Spec': '1' } })
   })
 
   it('materialMapping GETs the mapping summary (readonly)', async () => {

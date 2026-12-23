@@ -10,13 +10,13 @@ on:
         required: false
         default: 'main'
       required_checks_csv:
-        description: 'Comma-separated required checks'
+        description: 'Override the main policy with a comma-separated list of required checks'
         required: false
-        default: 'contracts (strict),contracts (dashboard),pr-validate,test (20.x),contracts (openapi)'
+        default: ''
       require_strict:
-        description: 'Require required_status_checks.strict=true (true/false)'
+        description: 'Expected required_status_checks.strict value (true/false)'
         required: false
-        default: 'true'
+        default: 'false'
       require_enforce_admins:
         description: 'Require enforce_admins.enabled=true (true/false)'
         required: false
@@ -64,8 +64,8 @@ jobs:
       GH_TOKEN: ${{ secrets.ATTENDANCE_ADMIN_GH_TOKEN || github.token }}
       GH_TOKEN_FALLBACK: ${{ github.token }}
       BRANCH: ${{ inputs.branch || 'main' }}
-      REQUIRED_CHECKS_CSV: ${{ inputs.required_checks_csv || 'contracts (strict),contracts (dashboard)' }}
-      REQUIRE_STRICT: ${{ inputs.require_strict || 'true' }}
+      REQUIRED_CHECKS_CSV: ${{ inputs.required_checks_csv }}
+      REQUIRE_STRICT: ${{ inputs.require_strict || 'false' }}
       REQUIRE_ENFORCE_ADMINS: ${{ inputs.require_enforce_admins || 'true' }}
       REQUIRE_PR_REVIEWS: ${{ inputs.require_pr_reviews || 'false' }}
       MIN_APPROVING_REVIEW_COUNT: ${{ inputs.min_approving_review_count || '1' }}
@@ -99,7 +99,7 @@ jobs:
             MIN_APPROVING_REVIEW_COUNT="${MIN_APPROVING_REVIEW_COUNT}" \
             REQUIRE_CODE_OWNER_REVIEWS="${REQUIRE_CODE_OWNER_REVIEWS}" \
             OUTPUT_JSON="output/branch-protection/protection.json" \
-            ./scripts/ops/attendance-check-branch-protection.sh 2>&1 | tee -a "$log_file"
+            ./scripts/ops/attendance-check-branch-protection.sh --require-main-approval-ruleset 2>&1 | tee -a "$log_file"
             return "${PIPESTATUS[0]}"
           }
 
@@ -160,8 +160,8 @@ jobs:
             echo "- Status: **${status}**"
             echo "- Failure reason: \`${reason}\`"
             echo "- Branch: \`${BRANCH}\`"
-            echo "- Required checks: \`${REQUIRED_CHECKS_CSV}\`"
-            echo "- Require strict: \`${REQUIRE_STRICT}\`"
+            echo "- Required checks: \`${REQUIRED_CHECKS_CSV:-scripts/ops/attendance-main-required-checks.txt}\`"
+            echo "- Expected strict: \`${REQUIRE_STRICT}\`"
             echo "- Require enforce admins: \`${REQUIRE_ENFORCE_ADMINS}\`"
             echo "- Require PR reviews: \`${REQUIRE_PR_REVIEWS}\`"
             echo "- Min approving reviews: \`${MIN_APPROVING_REVIEW_COUNT}\`"

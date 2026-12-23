@@ -37,7 +37,8 @@ function assertContext(tx: AuthorizationInputTx, context: PlatformRoleUnassignCo
     || !Object.isFrozen(context.plan.witness?.userIds) || !Object.isFrozen(context.plan.witness?.admissionUserIds)
     || context.plan.roleIds?.length !== 1 || context.plan.roleIds[0] !== context.roleId
     || context.plan.platformAdminInvariant !== (context.roleId === 'admin' ? true : undefined)
-    || !matches(context.plan.userIds) || !matches(context.plan.admissionUserIds)
+    || context.plan.userIds?.length !== 1 || context.plan.userIds[0] !== context.userId
+    || context.plan.admissionUserIds?.length !== 1 || context.plan.admissionUserIds[0] !== context.userId
     || !matches(context.plan.witness?.userIds) || !matches(context.plan.witness?.admissionUserIds)
     || tx.roleRows.size !== 1 || (roleState !== 'held' && roleState !== 'missing')
     || subjects.some(id => !tx.witnessed.admissionUserIds.has(id))) invalidContext()
@@ -60,11 +61,14 @@ async function stabilizeMembership(tx: AuthorizationInputTx, context: PlatformRo
 export async function unassignPlatformUserRoleCommand(input: PlatformRoleUnassignInput): Promise<PlatformRoleUnassignResult> {
   const { actorId, userId, roleId } = input
   const subjects = Object.freeze([...new Set([actorId, userId])].sort())
+  // The user whose membership is written is the target of the plan; the operator is named only as a
+  // witness: it is read as the basis of the decision. An operator acting on itself is a target.
+  const targets = Object.freeze([userId])
   const plan: AuthorizationInputPlan = Object.freeze({
     intent: 'REVOKE_ROLE',
     roleIds: Object.freeze([roleId]),
-    userIds: subjects,
-    admissionUserIds: subjects,
+    userIds: targets,
+    admissionUserIds: targets,
     witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),
     ...(roleId === 'admin' ? { platformAdminInvariant: true } : {}),
   })
@@ -81,6 +85,8 @@ export async function unassignPlatformUserRoleCommand(input: PlatformRoleUnassig
     assertContext(tx, context)
     if (!tx.locked.has(context.actorId) || !tx.locked.has(context.userId)
       || !tx.witnessed.userIds.has(context.actorId) || !tx.witnessed.userIds.has(context.userId)) invalidContext()
+    // A written user must be a target of the plan: a user named only as a witness is never written.
+    tx.requireWriteTargets([context.userId])
     const membership = await unassignUserRoles({
       userIds: [context.userId],
       roleId: context.roleId,

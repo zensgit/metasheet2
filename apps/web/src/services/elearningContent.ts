@@ -187,10 +187,11 @@ async function requestJson(
   path: string,
   expectedStatus: number,
   body: Record<string, unknown>,
+  send: typeof apiFetch,
 ): Promise<unknown> {
   let response: Response
   try {
-    response = await apiFetch(path, {
+    response = await send(path, {
       method: 'POST',
       body: JSON.stringify(body),
     })
@@ -317,6 +318,7 @@ function parseOpen(value: unknown, status: number): ElearningContentOpenResult {
 
 export async function createElearningContentRevision(
   input: ElearningContentRevisionRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningContentRevisionResult> {
   if (!isPlainObject(input) || !exactKeys(input, [
     'requestId',
@@ -335,12 +337,13 @@ export async function createElearningContentRevision(
   const payload = await requestJson('/api/elearning/admin/content-revisions', 201, {
     requestId,
     ...revision,
-  })
+  }, send)
   return parseRevision(payload, 201)
 }
 
 export async function publishElearningContentCourse(
   input: ElearningContentPublishRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningContentPublishResult> {
   if (!isPlainObject(input) || !exactKeys(input, ['requestId', 'title', 'items'])) failInput()
   const requestId = requireUuid(input.requestId, 400)
@@ -358,13 +361,14 @@ export async function publishElearningContentCourse(
     requestId,
     title,
     items,
-  })
+  }, send)
   return parsePublish(payload, 201)
 }
 
 export async function openElearningContentItem(
   itemId: string,
   requestId: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningContentOpenResult> {
   const canonicalItemId = requireUuid(itemId, 400)
   const canonicalRequestId = requireUuid(requestId, 400)
@@ -372,6 +376,7 @@ export async function openElearningContentItem(
     `/api/elearning/me/course-items/${encodeURIComponent(canonicalItemId)}/open`,
     200,
     { requestId: canonicalRequestId },
+    send,
   )
   const result = parseOpen(payload, 200)
   if (result.itemId !== canonicalItemId) failShape(200)
@@ -406,17 +411,27 @@ function parseAssigneeCandidate(value: unknown, status: number): ElearningAssign
  * Blank queries resolve to [] without a request; the server enforces the elearning:admin
  * guard and the org scope, this client only validates the closed response shape.
  */
-export async function searchElearningAssignees(
+export function searchElearningAssignees(
   query: string,
   limit = 20,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningAssigneeCandidate[]> {
+  return searchAssignees('/api/elearning/admin/assignees', query, limit, send)
+}
+
+export function searchElearningScopeAssignees(courseId: string, query: string, send: typeof apiFetch = apiFetch): Promise<ElearningAssigneeCandidate[]> {
+  const id = requireUuid(courseId, 400)
+  return searchAssignees(`/api/elearning/courses/${id}/scope/assignees`, query, 20, send)
+}
+
+async function searchAssignees(path: string, query: string, limit: number, send: typeof apiFetch): Promise<ElearningAssigneeCandidate[]> {
   const term = query.trim()
   if (term === '') return []
   if (term.length > ELEARNING_ASSIGNEE_SEARCH_MAX_QUERY_LENGTH) failInput()
   const params = new URLSearchParams({ q: term, limit: String(limit) })
   let response: Response
   try {
-    response = await apiFetch(`/api/elearning/admin/assignees?${params.toString()}`, { method: 'GET' })
+    response = await send(`${path}?${params.toString()}`, { method: 'GET' })
   } catch {
     fail('network_error', 0)
   }

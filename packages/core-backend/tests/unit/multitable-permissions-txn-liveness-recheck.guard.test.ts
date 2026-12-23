@@ -116,12 +116,45 @@ const RAW_LOCK_LEDGER = new Map<string, string>([])
  *
  * #6085 follow-up: the recognizer (`censusLocksSheetRow`) is main's plus two additions, (a) the
  * schema-qualified `public.meta_sheets` / `"public"."meta_sheets"` and (b) `JOIN meta_sheets <alias>` locked
- * `FOR … OF <alias>`. The three sites only those additions see are the last three entries, and each carries
- * a liveness verdict (`SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT` / `KNOWN_SHEET_LIVENESS_GAPS` below).
+ * `FOR … OF <alias>`. Each site detected only by these additions carries a liveness verdict
+ * (`SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT` / `KNOWN_SHEET_LIVENESS_GAPS` below).
  */
 const CLEANING_AUTHORITY_JOIN_LOCK = "attendance/attendance-multitable-cleaning-authority.ts :: SELECT sheet.id AS sheet_id, registry.project_id FROM meta_records projection JOIN meta_sheets sheet ON sheet.id = projection.sheet_id AND sheet.deleted_at IS NULL JOIN plugin_multitable_object_registry registry ON registry.sheet_id = sheet.id WHERE projection.id = $1 AND registry.plugin_name = 'plugin-attendance' AND registry.object_id = 'attendance_report_records' AND registry.project_id = $2 FOR SHARE OF sheet, registry"
 const DERIVED_PROCESSOR_SCOPE_LOCK = 'multitable/recovery-archive-derived-processor.ts :: SELECT sheet.id FROM public.meta_sheets sheet JOIN public.meta_bases base ON base.id=sheet.base_id WHERE sheet.id=ANY($1::text[]) AND sheet.deleted_at IS NULL AND base.deleted_at IS NULL ORDER BY base.id,sheet.id FOR SHARE OF base,sheet NOWAIT'
 const RESTORE_JOB_BLOCK_LOCK = "multitable/recovery-archive-restore-jobs.ts :: SELECT id FROM public.meta_sheets WHERE id = $1 AND recovery_writer_state = 'archiving' AND recovery_writer_owner_kind = 'restore_job' AND recovery_writer_owner_id = $2 AND recovery_writer_owner_fence = $3::bigint AND recovery_writer_lease_until > clock_timestamp() FOR UPDATE"
+const EMPTY_TABLE_REPLAY_JOIN_LOCK = 'multitable/business-assistant-empty-table.ts :: SELECT v.id FROM meta_views v JOIN meta_sheets s ON s.id = v.sheet_id WHERE v.id = $1 AND s.id = $2 AND s.base_id = $3 AND s.deleted_at IS NULL FOR SHARE OF v, s'
+const FOLLOW_UP_TARGET_JOIN_LOCK = "multitable/business-assistant-follow-up.ts :: SELECT s.base_id,t.actor_id,t.source,t.disclosure,t.field_ids,v.hidden_field_ids, s.system_kind,s.description,s.row_level_read_permissions_enabled,s.conditional_read_rules, v.filter_info,v.sort_info,v.group_info,s.grid_export_closure IS NULL AS grid_export_open FROM business_assistant_follow_up_tables t JOIN meta_sheets s ON s.id=t.sheet_id JOIN meta_views v ON v.id=t.view_id AND v.sheet_id=s.id WHERE t.tenant_id=$1 AND s.id=$2 AND v.id=$3 AND v.type='grid' AND s.deleted_at IS NULL AND NOT s.business_assistant_disabled FOR SHARE OF s,v,t"
+
+const STOCK_PREP_PROJECT_SCOPE_SQL = "SELECT 1 FROM integration_stock_prep_project_target t"
+  + " JOIN plugin_multitable_object_registry r ON r.sheet_id = t.sheet_id AND r.object_id = t.object_id"
+  + " JOIN meta_sheets s ON s.id = t.sheet_id AND s.deleted_at IS NULL"
+  + " WHERE t.tenant_id = $1 AND t.project_no = $2 AND t.id = $3 AND t.sheet_id = $4 AND t.status = 'active'"
+  + " AND r.plugin_name = 'plugin-integration-core' AND r.project_id = $5 AND r.object_id = $6"
+  + " FOR SHARE OF t, r, s"
+
+const STOCK_PREP_BATCH_SCOPE_LOCK = 'multitable/stock-preparation-selected-batch-history.ts :: ' + STOCK_PREP_PROJECT_SCOPE_SQL
+const STOCK_PREP_PROJECT_READER_LOCK = 'services/integration-selected-append-context.ts :: ' + STOCK_PREP_PROJECT_SCOPE_SQL
+
+const STOCK_PREP_REDUCTION_SCOPE_LOCK = "multitable/stock-preparation-selected-reduction-receipts.ts :: SELECT 1 FROM integration_stock_prep_project_target t"
+  + " JOIN plugin_multitable_object_registry r ON r.sheet_id=t.sheet_id AND r.object_id=t.object_id"
+  + " JOIN meta_sheets l ON l.id=t.sheet_id AND l.deleted_at IS NULL"
+  + " WHERE t.id=$1 AND t.tenant_id=$2 AND t.project_no=$3 AND t.sheet_id=$4 AND t.status='active'"
+  + " AND r.project_id=$5 AND r.object_id=$6 AND r.plugin_name='plugin-integration-core'"
+  + " AND ($7::text IS NULL OR EXISTS ("
+  + " SELECT 1 FROM public.integration_stock_prep_selected_source s"
+  + " WHERE s.registration_id=t.id AND s.tenant_id=t.tenant_id AND s.project_no=t.project_no"
+  + " AND s.sheet_id=t.sheet_id AND s.source_batch_id=$7 AND s.source_version=$8"
+  + " ))"
+  + " AND (NOT $9::boolean OR NOT EXISTS ("
+  + " SELECT 1 FROM integration_stock_prep_refresh_hold h"
+  + " WHERE h.tenant_id=t.tenant_id AND h.project_no=t.project_no AND h.sheet_id=t.sheet_id"
+  + " AND h.status='resolved' AND h.resolution='selected_reduction_applied'"
+  + " AND EXISTS (SELECT 1 FROM public.integration_stock_prep_selected_source_member m"
+  + " WHERE m.registration_id=t.id AND m.hold_id=h.id)"
+  + " AND NOT EXISTS (SELECT 1 FROM public.integration_stock_prep_selected_reduction_receipt a"
+  + " WHERE a.registration_id=t.id AND a.hold_id=h.id)"
+  + " ))"
+  + " FOR SHARE OF t,r,l"
 
 const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
   [
@@ -162,12 +195,36 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
     + 'permission write.',
   ],
   [
+    'multitable/authz-version-protocol.ts :: SELECT id FROM meta_sheets WHERE id = $1 FOR KEY SHARE',
+    'D21 field-row writer rule (`bumpSheetPermissionVersionBehindSheetRow`, Y5a) — FOR KEY SHARE, exactly the lock an FK '
+    + 'child insert (a new meta_fields row, an auto-number sequence row) takes on the sheet row by itself, taken BEFORE the '
+    + 'sheet version row so an ensureFields overwrite and a bumping PATCH /fields keep the sheet-layer order meta_sheets → '
+    + 'version row. A lock-ORDER pin on field-definition writers, not a permission write and not a liveness gate (their '
+    + 'callers gate liveness on their own paths; it does not read `deleted_at`).',
+  ],
+  [
+    'services/elearning-assignment-results-snapshot.ts :: SELECT id, system_kind, deleted_at FROM meta_sheets WHERE base_id = $1 ORDER BY id FOR UPDATE',
+    'Private assignment snapshot refresh checks the sole sheet ID, system kind and deleted_at under lock before writing records. It never writes permissions.',
+  ],
+  [
     'services/elearning-stats-multitable-projection.ts :: SELECT id, base_id, system_kind FROM meta_sheets WHERE id = $1 FOR UPDATE',
     'e-learning statistics projection — a SYSTEM-owned read model that CREATES the sheet it then locks in '
     + 'the same transaction, and re-derives `base_id` + `system_kind` under the lock. It writes meta_fields '
     + 'and meta_records, never a permission table. RESIDUAL: it does not read `deleted_at`, so a '
     + 'soft-deleted projection sheet would be re-populated rather than refused — a different issue from '
     + 'this one (nobody grants on it), reported rather than hidden.',
+  ],
+  [
+    STOCK_PREP_PROJECT_READER_LOCK,
+    'readProjectWithin pins the live tenant/project registration before exposing its scoped record and execution-evidence readers on the same checkout. A missing target is refused.',
+  ],
+  [
+    STOCK_PREP_BATCH_SCOPE_LOCK,
+    'Batch list and selected-batch history pin the active registration, registry and live sheet in lockBatchTarget. Both refuse before reading archive rows when the target no longer matches.',
+  ],
+  [
+    STOCK_PREP_REDUCTION_SCOPE_LOCK,
+    'Exact reduction recovery and paged history pin the active registration, registry and live sheet in lockReductionTarget. A missing target raises a conflict before any receipt is returned.',
   ],
   [
     CLEANING_AUTHORITY_JOIN_LOCK,
@@ -189,6 +246,16 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
     + 'owns its writer block (state, owner, fence, lease), else RECOVERY_ARCHIVE_RESTORE_JOB_BLOCK_LOST; a '
     + 'RECORD-restore path, not a permission write. It does not read `deleted_at`: SHEET-LIVENESS-GAP-1 below.',
   ],
+  [
+    EMPTY_TABLE_REPLAY_JOIN_LOCK,
+    'Empty-table replay locks the committed view and its live sheet in the draft transaction. '
+    + 'authorizeReplay refuses a missing row before returning the existing identifiers.',
+  ],
+  [
+    FOLLOW_UP_TARGET_JOIN_LOCK,
+    'Follow-up targetAccess locks the table registration, live sheet and grid view in the same '
+    + 'transaction as replay, item reads and item updates. A missing target stops the operation.',
+  ],
 ])
 
 /**
@@ -197,8 +264,13 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
  * in the statement text — a verdict cannot rest on prose alone. Every such site is here or in the GAP ledger.
  */
 const SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT = new Map<string, string>([
+  [STOCK_PREP_PROJECT_READER_LOCK, 's.deleted_at IS NULL'],
+  [STOCK_PREP_BATCH_SCOPE_LOCK, 's.deleted_at IS NULL'],
+  [STOCK_PREP_REDUCTION_SCOPE_LOCK, 'l.deleted_at IS NULL'],
   [CLEANING_AUTHORITY_JOIN_LOCK, 'sheet.deleted_at IS NULL'],
   [DERIVED_PROCESSOR_SCOPE_LOCK, 'sheet.deleted_at IS NULL'],
+  [EMPTY_TABLE_REPLAY_JOIN_LOCK, 's.deleted_at IS NULL'],
+  [FOLLOW_UP_TARGET_JOIN_LOCK, 's.deleted_at IS NULL'],
 ])
 
 /** One tracked gap, in the shape of an issue: what is missing under the lock, the candidate fix, who decides. */

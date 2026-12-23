@@ -1,0 +1,14 @@
+contracts (strict)
+contracts (dashboard)
+pr-validate
+test (20.x)
+contracts (openapi)
+web-tests
+stock-prep PowerShell 5.1 acceptance
+attendance-web-guard
+integration-guard
+ssh host-key pin contract (fail-closed known_hosts)
+observation-kit contract (read-only SQL census + runbook gating)
+recovery-schema-drift
+Approval browser verify (chromium)
+docker publish and deploy window contracts

@@ -15,12 +15,23 @@ import {
   AI_SHORTCUT_MAX_OPTIONS,
   AI_SHORTCUT_MAX_OPTION_LENGTH,
   AI_SHORTCUT_MAX_TARGET_LANG_LENGTH,
+  assistantReadableShortcutFields,
   buildAiShortcutPrompt,
   parseAiShortcutConfig,
   validateAiShortcutFieldProperty,
   validateAiShortcutSourceFields,
   type AiShortcutConfig,
 } from '../../src/multitable/ai-shortcut-config'
+
+it('requires a visible chain of inputs for every materialized AI field used in assistant queries', () => {
+  const field = (id: string, source?: string) => ({ id, type: 'longText', property: source ? { aiShortcut: { kind: 'summarize', sourceFieldIds: [source] } } : {} })
+  const fields = [field('reply'), field('summary', 'reply'), field('brief', 'summary'), field('loopA', 'loopB'), field('loopB', 'loopA'), field('missing', 'deleted')]
+  const allowed = new Set(fields.map(f => f.id))
+  expect([...assistantReadableShortcutFields(fields, allowed, [])]).toEqual(['reply', 'summary', 'brief'])
+  expect([...assistantReadableShortcutFields(fields, allowed, ['reply'])]).toEqual(['reply'])
+  allowed.delete('reply')
+  expect(assistantReadableShortcutFields(fields, allowed, []).size).toBe(0)
+})
 
 const VALID = { kind: 'summarize', sourceFieldIds: ['fld_a'] }
 

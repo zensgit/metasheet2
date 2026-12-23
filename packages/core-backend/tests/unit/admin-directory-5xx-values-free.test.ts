@@ -1,3 +1,4 @@
+import { DirectoryConnectionError } from '../../src/directory/connection-disable'
 /**
  * #6163 S6 — routes/admin-directory.ts (mounted at /api/admin/directory): no 5xx body carries caught error
  * text, and the status of a directory-sync failure comes from the error's TYPE, not from a regex over its text.
@@ -30,6 +31,15 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const intake = vi.hoisted(() => vi.fn())
+vi.mock('../../src/directory/single-member-intake', () => ({ claimDingTalkDirectoryMember: intake }))
+
+const memberComparisonMocks = vi.hoisted(() => ({
+  readDirectoryMemberComparison: vi.fn(),
+  applyDirectoryMemberBatch: vi.fn(),
+}))
+vi.mock('../../src/directory/member-comparison', () => memberComparisonMocks)
+
 const syncMocks = vi.hoisted(() => ({
   acknowledgeDirectorySyncAlert: vi.fn(),
   admitDirectoryAccountUser: vi.fn(),
@@ -54,6 +64,11 @@ const syncMocks = vi.hoisted(() => ({
   unbindDirectoryAccount: vi.fn(),
   updateDirectoryIntegration: vi.fn(),
   updateDirectoryIntegrationIdentity: vi.fn(),
+}))
+
+const webLoginMocks = vi.hoisted(() => ({
+  saveWebLoginSelection: vi.fn(),
+  webLoginSelection: vi.fn(),
 }))
 
 const alertDeliveryMocks = vi.hoisted(() => ({
@@ -100,12 +115,34 @@ const pgMocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }))
 
+const sourcesMocks = vi.hoisted(() => ({
+  listDirectorySourcesSnapshot: vi.fn(),
+  // MO-A2a: the readiness route serves the whole report (directory sources, registry, isolation) in one snapshot.
+  readReadinessSnapshot: vi.fn(),
+}))
+vi.mock('../../src/org/readiness', () => sourcesMocks)
+
+const ownerReviewMocks = vi.hoisted(() => ({
+  listDirectoryAccountOwnerConflicts: vi.fn(),
+  retainDirectoryAccountOwner: vi.fn(),
+}))
+vi.mock('../../src/directory/account-owner-review', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/directory/account-owner-review')>(), ...ownerReviewMocks,
+}))
+const connectionMocks = vi.hoisted(() => ({ previewDirectoryConnectionDisable: vi.fn(), disableDirectoryConnection: vi.fn() }))
+vi.mock('../../src/directory/connection-disable', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/directory/connection-disable')>(), ...connectionMocks,
+}))
+
 vi.mock('../../src/directory/directory-sync', async (importOriginal) => {
   // The REAL module, so the error classes the route checks with `instanceof` are the production ones;
   // only the service functions the router awaits are replaced.
   const actual = await importOriginal<typeof import('../../src/directory/directory-sync')>()
   return { ...actual, ...syncMocks }
 })
+vi.mock('../../src/auth/directory-web-login', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/auth/directory-web-login')>(), ...webLoginMocks,
+}))
 vi.mock('../../src/directory/directory-sync-alert-delivery', () => alertDeliveryMocks)
 vi.mock('../../src/integrations/dingtalk/work-notification-settings', () => workNotificationMocks)
 vi.mock('../../src/integrations/dingtalk/work-notification-verify', () => workNotificationVerifyMocks)
@@ -211,6 +248,18 @@ const ACCOUNT = { accountId: 'ac000000-0000-4000-8000-000000000001' }
 /** Every `catch (x)` clause of routes/admin-directory.ts, in source order. */
 const CATCH_SITES: Site[] = [
   {
+    owner: 'fn:handleDirectoryWebLogin',
+    calls: [
+      { method: 'get', path: '/integrations/:integrationId/web-login', params: INTEGRATION },
+      { method: 'put', path: '/integrations/:integrationId/web-login', params: INTEGRATION, body: { redirectUri: null } },
+    ],
+    fail: (error) => {
+      webLoginMocks.webLoginSelection.mockRejectedValue(error)
+      webLoginMocks.saveWebLoginSelection.mockRejectedValue(error)
+    },
+    outcome: { kind: 'fixed', status: 503, code: 'DIRECTORY_WEB_LOGIN', message: '无法读取或保存网页登录配置。', logged: false },
+  },
+  {
     owner: 'GET /dingtalk/work-notification',
     calls: [{ method: 'get', path: '/dingtalk/work-notification' }],
     fail: rejectWith(workNotificationMocks.getDingTalkWorkNotificationRuntimeStatusFromStore),
@@ -239,6 +288,18 @@ const CATCH_SITES: Site[] = [
     },
   },
   {
+    owner: 'GET /integrations/:integrationId/disable-preview',
+    calls: [{ method: 'get', path: '/integrations/:integrationId/disable-preview', params: INTEGRATION, query: { scope: 'integration' } }],
+    fail: rejectWith(connectionMocks.previewDirectoryConnectionDisable),
+    outcome: helper('DIRECTORY_DISABLE_PREVIEW_FAILED', 'Failed to preview connection disable'),
+  },
+  {
+    owner: 'POST /integrations/:integrationId/disable',
+    calls: [{ method: 'post', path: '/integrations/:integrationId/disable', params: INTEGRATION, body: { scope: 'integration' } }],
+    fail: rejectWith(connectionMocks.disableDirectoryConnection),
+    outcome: helper('DIRECTORY_DISABLE_FAILED', 'Failed to disable connection'),
+  },
+  {
     owner: 'POST /dingtalk/work-notification/verify',
     // The uuid check runs before the try: the body must carry a uuid-shaped integrationId for a probe to
     // reach the clause at all.
@@ -256,6 +317,18 @@ const CATCH_SITES: Site[] = [
     calls: [{ method: 'get', path: '/integrations' }],
     fail: rejectWith(syncMocks.listDirectoryIntegrations),
     outcome: helper('DIRECTORY_LIST_FAILED', 'Failed to load directory integrations'),
+  },
+  {
+    owner: 'GET /sources',
+    calls: [{ method: 'get', path: '/sources' }],
+    fail: rejectWith(sourcesMocks.listDirectorySourcesSnapshot),
+    outcome: helper('DIRECTORY_SOURCES_FAILED', 'Failed to load directory sources'),
+  },
+  {
+    owner: 'GET /sources/readiness',
+    calls: [{ method: 'get', path: '/sources/readiness' }],
+    fail: rejectWith(sourcesMocks.readReadinessSnapshot),
+    outcome: helper('DIRECTORY_SOURCES_READINESS_FAILED', 'Failed to load directory source readiness'),
   },
   {
     owner: 'POST /integrations',
@@ -359,6 +432,29 @@ const CATCH_SITES: Site[] = [
     outcome: helper('DIRECTORY_SYNC_PREVIEW_FAILED', 'Failed to preview directory sync'),
   },
   {
+    owner: 'GET /integrations/:integrationId/member-comparison',
+    calls: [{ method: 'get', path: '/integrations/:integrationId/member-comparison', params: INTEGRATION }],
+    fail: rejectWith(memberComparisonMocks.readDirectoryMemberComparison),
+    outcome: helper('DIRECTORY_MEMBER_COMPARISON_FAILED', 'Failed to compare directory members'),
+  },
+  {
+    owner: 'POST /integrations/:integrationId/member-batch',
+    calls: [{
+      method: 'post',
+      path: '/integrations/:integrationId/member-batch',
+      params: INTEGRATION,
+      body: { action: 'create', members: [{ externalUserId: 'member-1', selectionKey: '0'.repeat(64) }] },
+    }],
+    fail: rejectWith(memberComparisonMocks.applyDirectoryMemberBatch),
+    outcome: helper('DIRECTORY_MEMBER_BATCH_FAILED', 'Failed to process directory member selection'),
+  },
+  {
+    owner: 'POST /integrations/:integrationId/single-member-intake',
+    calls: [{ method: 'post', path: '/integrations/:integrationId/single-member-intake', params: INTEGRATION, body: { externalUserId: 'member-1' } }],
+    fail: rejectWith(intake),
+    outcome: helper('DIRECTORY_SINGLE_MEMBER_INTAKE_FAILED', 'Failed to take in directory member'),
+  },
+  {
     owner: 'GET /integrations/:integrationId/runs',
     calls: [{ method: 'get', path: '/integrations/:integrationId/runs', params: INTEGRATION }],
     fail: rejectWith(syncMocks.listDirectorySyncRuns),
@@ -369,6 +465,18 @@ const CATCH_SITES: Site[] = [
     calls: [{ method: 'get', path: '/integrations/:integrationId/runs/:runId', params: { ...INTEGRATION, runId: RUN_ID } }],
     fail: rejectWith(syncMocks.getDirectorySyncRun),
     outcome: helper('DIRECTORY_RUN_FAILED', 'Failed to load sync run'),
+  },
+  {
+    owner: 'GET /integrations/:integrationId/runs/:runId/ownership-conflicts',
+    calls: [{ method: 'get', path: '/integrations/:integrationId/runs/:runId/ownership-conflicts', params: { ...INTEGRATION, runId: RUN_ID } }],
+    fail: rejectWith(ownerReviewMocks.listDirectoryAccountOwnerConflicts),
+    outcome: helper('DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to load directory ownership conflicts'),
+  },
+  {
+    owner: 'POST /integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain',
+    calls: [{ method: 'post', path: '/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', params: { ...INTEGRATION, ...ACCOUNT, runId: RUN_ID } }],
+    fail: rejectWith(ownerReviewMocks.retainDirectoryAccountOwner),
+    outcome: helper('DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to retain directory account ownership'),
   },
   {
     owner: 'GET /integrations/:integrationId/schedule',
@@ -669,7 +777,7 @@ function collectStrings(value: unknown, out: string[] = []): string[] {
 const loggedTexts = (): string => collectStrings(warnSpy.mock.calls).join('\n')
 
 beforeEach(() => {
-  for (const group of [syncMocks, alertDeliveryMocks, workNotificationMocks, workNotificationVerifyMocks, approvalCardMocks, evidenceMocks, schedulerMocks, auditMocks]) {
+  for (const group of [ownerReviewMocks, memberComparisonMocks, connectionMocks, syncMocks, webLoginMocks, alertDeliveryMocks, workNotificationMocks, workNotificationVerifyMocks, approvalCardMocks, evidenceMocks, schedulerMocks, auditMocks]) {
     for (const fn of Object.values(group)) fn.mockReset()
   }
   workNotificationVerifyMocks.buildDingTalkWorkNotificationVerifyAuditMeta.mockReturnValue({})
@@ -720,7 +828,7 @@ describe('routes/admin-directory.ts — every catch clause is enumerated (#6163 
     expect(clauses.filter((c) => !c.binding).map((c) => c.owner)).toEqual(BARE_CATCH_SITES.map((s) => s.owner))
     // The plain-text count, so a clause the AST walk could misread still has to be listed.
     expect(ROUTE_SOURCE.split('catch (').length - 1).toBe(CATCH_SITES.length)
-    expect(CATCH_SITES.length).toBe(37)
+    expect(CATCH_SITES.length).toBe(47)
   })
 
   it('every sendDirectoryFailure call in the route is a helper site of the table, with its code and literal fallback', () => {
@@ -1137,5 +1245,32 @@ describe('non-vacuity', () => {
   it('the marker probes ran, one per responding call plus the 502 and the nothing-committed batches', () => {
     expect(markerProbesRun).toBeGreaterThan(0)
     expect(markerProbesRun).toBe(EXPECTED_MARKER_PROBES)
+  })
+})
+
+
+describe('connection disable API results', () => {
+  it('returns exact counts on a read-only preview', async () => {
+    connectionMocks.previewDirectoryConnectionDisable.mockResolvedValue({ integrationCount: 2, disabledCount: 0 })
+    const res = await invoke({ method: 'get', path: '/integrations/:integrationId/disable-preview', params: INTEGRATION, query: { scope: 'enterprise' } })
+    expect(res.body).toEqual({ ok: true, data: { integrationCount: 2, disabledCount: 0 } })
+    expect(connectionMocks.disableDirectoryConnection).not.toHaveBeenCalled()
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
+  })
+  it('refreshes only committed target schedules and emits a counts-only audit', async () => {
+    connectionMocks.disableDirectoryConnection.mockResolvedValue({ integrationIds: [INTEGRATION.integrationId], disabled: true })
+    const res = await invoke({ method: 'post', path: '/integrations/:integrationId/disable', params: INTEGRATION, body: { scope: 'enterprise' } })
+    expect(res.body).toEqual({ ok: true, data: { integrationIds: [INTEGRATION.integrationId], disabled: true } })
+    expect(schedulerMocks.refreshDirectoryIntegrationSchedule).toHaveBeenCalledWith(INTEGRATION.integrationId)
+    expect(auditMocks.auditLog.mock.calls[0][0].meta).toEqual({ scope: 'enterprise', integrationCount: 1 })
+  })
+  it.each([400, 404, 409])('maps a connection refusal to %s with a fixed code', async (status) => {
+    const code = status === 400 ? 'DIRECTORY_DISABLE_SCOPE_INVALID' : status === 404 ? 'DIRECTORY_CONNECTION_NOT_FOUND' : 'DIRECTORY_CONNECTION_BUSY'
+    connectionMocks.disableDirectoryConnection.mockRejectedValue(new DirectoryConnectionError(code, status))
+    const res = await invoke({ method: 'post', path: '/integrations/:integrationId/disable', params: INTEGRATION, body: { scope: 'integration' } })
+    expect(res.statusCode).toBe(status)
+    expect(res.body.error.code).toBe(code)
+    expect(schedulerMocks.refreshDirectoryIntegrationSchedule).not.toHaveBeenCalled()
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
   })
 })

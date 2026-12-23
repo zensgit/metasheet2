@@ -19,7 +19,8 @@
  * packages/core-backend/tests/unit/multitable-custom-template-routes.test.ts。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { computed, createApp, defineComponent, h, nextTick, reactive, ref, type App as VueApp, type Component } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import MultitableTemplateCenterView from '../src/views/MultitableTemplateCenterView.vue'
 import { useLocale } from '../src/composables/useLocale'
 import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
@@ -33,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   listBases: vi.fn(),
   createTemplateFromBase: vi.fn(),
   deleteTemplate: vi.fn(),
+  getBatchResultConfig: vi.fn(),
 }))
 
 vi.mock('vue-router', async () => {
@@ -118,7 +120,13 @@ vi.mock('../src/multitable/components/MetaCalendarView.vue', () => ({ default: s
 vi.mock('../src/multitable/components/MetaTimelineView.vue', () => ({ default: stubComponent('MetaTimelineView') }))
 vi.mock('../src/multitable/components/MetaImportModal.vue', () => ({ default: stubComponent('MetaImportModal') }))
 vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({ default: stubComponent('MetaBasePicker') }))
-vi.mock('../src/multitable/components/MetaToast.vue', () => ({ default: stubComponent('MetaToast') }))
+vi.mock('../src/multitable/components/MetaToast.vue', () => ({
+  default: defineComponent({
+    name: 'MetaToast',
+    methods: { show: vi.fn(), showError: vi.fn(), showSuccess: vi.fn(), dismiss: vi.fn() },
+    render() { return h('div', { 'data-stub-MetaToast': 'true' }) },
+  }),
+}))
 
 async function flushUi(cycles = 6): Promise<void> {
   for (let i = 0; i < cycles; i += 1) {
@@ -426,6 +434,9 @@ function createWorkbenchMock() {
       listTemplates: mocks.listTemplates,
       installTemplate: mocks.installTemplate,
       createTemplateFromBase: mocks.createTemplateFromBase,
+      getBatchResultConfig: mocks.getBatchResultConfig,
+      listAutomationRules: vi.fn().mockResolvedValue([]),
+      listDingTalkGroups: vi.fn().mockResolvedValue([]),
       loadFormContext: vi.fn(), getRecord: vi.fn(), createSheet: vi.fn(), createBase: vi.fn(),
       renameSheet: vi.fn(), createField: vi.fn(), preparePersonField: vi.fn(), updateField: vi.fn(),
       deleteField: vi.fn(), createView: vi.fn(), deleteView: vi.fn(), patchRecords: vi.fn(),
@@ -443,6 +454,7 @@ function createWorkbenchMock() {
       canManageSheetAccess: true, canManageViews: true, canComment: true, canManageAutomation: false,
       canExport: true, canSendNotification: true, canDeleteSheet: true,
     }),
+    capabilitiesSheetId: ref<string | null>(null),
     capabilityOrigin: ref(null), fieldPermissions: ref({}), viewPermissions: ref({}),
     activeView: computed(() => views.value.find((v) => v.id === activeViewId.value) ?? null),
     loading: ref(false), error: ref<string | null>(null),
@@ -501,6 +513,8 @@ describe('工作台 —— 把当前数据表存为模板(F7)', () => {
     gridMock = createGridMock()
     capsMock = createCapsMock()
     mocks.listTemplates.mockResolvedValue({ templates: [] })
+    mocks.getBatchResultConfig.mockReset()
+    mocks.getBatchResultConfig.mockResolvedValue({ version: 1, fields: [], workflow: null })
     container = document.createElement('div')
     document.body.appendChild(container)
   })
@@ -514,9 +528,18 @@ describe('工作台 —— 把当前数据表存为模板(F7)', () => {
     vi.clearAllMocks()
   })
 
-  async function mountWorkbench(): Promise<HTMLElement> {
+  async function mountWorkbench(options?: {
+    route?: { query: Record<string, string | string[]>; params: Record<string, string | string[]> }
+  }): Promise<HTMLElement> {
     const MultitableWorkbench = (await import('../src/multitable/views/MultitableWorkbench.vue')).default
     app = createApp(defineComponent({ setup() { return () => h(MultitableWorkbench as Component) } }))
+    if (options?.route) {
+      app.provide(routeLocationKey, reactive({
+        path: '/', fullPath: '/', hash: '', name: 'multitable', matched: [], meta: {}, redirectedFrom: undefined,
+        query: options.route.query,
+        params: options.route.params,
+      }))
+    }
     app.component('router-link', {
       props: ['to'],
       render() {
@@ -1004,6 +1027,236 @@ describe('工作台 —— 把当前数据表存为模板(F7)', () => {
       // 变异构建里若真在循环,让它下一轮成功、自行停下,不把失败请求漏到后面的用例。
       mocks.listTemplates.mockResolvedValue({ templates: [] })
       await new Promise((resolve) => setTimeout(resolve, 5))
+      cleanup()
+    }
+  }, WORKBENCH_MOUNT_TIMEOUT_MS)
+
+  function batchConfig(workflow: { templateId?: string | null; ownerFieldId?: string | null; groupFieldIds?: string[] } | null, fields: Array<{ id: string; type: string; required: boolean }> = []) {
+    return { version: 3, fields, workflow }
+  }
+
+  it('批次办理默认不勾,不读配置;勾选后缺字段会拦住保存,勾齐才带上 includeBatchWorkflow', async () => {
+    mocks.getBatchResultConfig.mockResolvedValue(batchConfig(
+      { templateId: 'flow', ownerFieldId: 'fld_owner', groupFieldIds: [] },
+      [{ id: 'fld_status', type: 'select', required: true }],
+    ))
+    mocks.createTemplateFromBase.mockResolvedValue({
+      template: {
+        ...makeTemplate({ id: 'mtpl_batch', name: '订单', custom: true }),
+        sheets: [{
+          id: 's1', name: '订单', fields: [], views: [],
+          batchWorkflow: { version: 1, definitionId: 'published', fields: [], workflow: { templateId: 'flow' }, handlerResults: null },
+        }],
+      },
+      warnings: [],
+    })
+    const root = await mountWorkbench()
+    const dialog = await openDialog(root)
+    expect(mocks.getBatchResultConfig).not.toHaveBeenCalled()
+    const batch = dialog.querySelector('[data-testid="save-sheet-as-template-batch"]') as HTMLInputElement
+    expect(batch.checked).toBe(false)
+
+    batch.click()
+    await flushUi()
+    expect(mocks.getBatchResultConfig).toHaveBeenCalledWith('sheet_orders')
+    for (const fieldId of ['fld_status', 'fld_owner']) {
+      ;(dialog.querySelector(`[data-save-template-field="${fieldId}"]`) as HTMLInputElement).click()
+    }
+    await flushUi()
+    const fieldError = dialog.querySelector('[data-testid="save-sheet-as-template-batch-fields"]')?.textContent ?? ''
+    expect(fieldError).toContain('状态')
+    expect(fieldError).toContain('负责人')
+    ;(dialog.querySelector('[data-action="save-sheet-as-template-submit"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(mocks.createTemplateFromBase).not.toHaveBeenCalled()
+
+    for (const fieldId of ['fld_status', 'fld_owner']) {
+      ;(dialog.querySelector(`[data-save-template-field="${fieldId}"]`) as HTMLInputElement).click()
+    }
+    await flushUi()
+    ;(dialog.querySelector('[data-action="save-sheet-as-template-submit"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(mocks.createTemplateFromBase.mock.calls[0][0]).toEqual({
+      baseId: 'base_ops',
+      name: '订单',
+      sheetIds: ['sheet_orders'],
+      fieldIds: ['fld_title', 'fld_status', 'fld_owner'],
+      visibility: 'private',
+      includeBatchWorkflow: true,
+    })
+    expect(dialog.querySelector('[data-testid="save-sheet-as-template-batch-note"]')?.textContent).toContain('批次办理设置已写入模板')
+  }, WORKBENCH_MOUNT_TIMEOUT_MS)
+
+  it('缺绑定列不在当前字段里时只提示不可用列数量，不写出字段编号', async () => {
+    mocks.getBatchResultConfig.mockResolvedValue(batchConfig(
+      { templateId: 'flow', ownerFieldId: 'fld_removed', groupFieldIds: [] },
+    ))
+    const root = await mountWorkbench()
+    const dialog = await openDialog(root)
+    ;(dialog.querySelector('[data-testid="save-sheet-as-template-batch"]') as HTMLInputElement).click()
+    await flushUi()
+    const fieldError = dialog.querySelector('[data-testid="save-sheet-as-template-batch-fields"]')?.textContent ?? ''
+    expect(fieldError).toContain('1')
+    expect(fieldError).toContain('已不可用')
+    expect(fieldError).not.toContain('fld_removed')
+    ;(dialog.querySelector('[data-action="save-sheet-as-template-submit"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(mocks.createTemplateFromBase).not.toHaveBeenCalled()
+    const submitError = dialog.querySelector('[data-testid="save-sheet-as-template-error"]')?.textContent
+      ?? dialog.textContent
+      ?? ''
+    expect(submitError).not.toContain('fld_removed')
+  }, WORKBENCH_MOUNT_TIMEOUT_MS)
+
+  it('读不到已发布流程或配置时不提交,换表后的迟到响应不能改当前表的勾选要求', async () => {
+    let resolveOrders: ((value: unknown) => void) | null = null
+    mocks.getBatchResultConfig.mockImplementation((sheetId: string) => {
+      if (sheetId === 'sheet_orders') return new Promise((resolve) => { resolveOrders = resolve })
+      return Promise.resolve(batchConfig({ templateId: 'flow-archive', ownerFieldId: null, groupFieldIds: [] }))
+    })
+    mocks.createTemplateFromBase.mockResolvedValue({
+      template: makeTemplate({ id: 'mtpl_archive', name: '归档', custom: true }),
+      warnings: [],
+    })
+    const root = await mountWorkbench()
+    const dialog = await openDialog(root)
+    ;(dialog.querySelector('[data-testid="save-sheet-as-template-batch"]') as HTMLInputElement).click()
+    await flushUi()
+    expect(dialog.querySelector('[data-testid="save-sheet-as-template-batch-loading"]')).toBeTruthy()
+
+    workbenchMock.activeSheetId.value = 'sheet_archive'
+    await flushUi()
+    resolveOrders?.(batchConfig(
+      { templateId: 'flow-orders', ownerFieldId: 'fld_owner', groupFieldIds: [] },
+      [{ id: 'fld_status', type: 'select', required: true }],
+    ))
+    await flushUi()
+    expect(dialog.querySelector('[data-testid="save-sheet-as-template-batch-fields"]')).toBeNull()
+    ;(dialog.querySelector('[data-action="save-sheet-as-template-submit"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(mocks.createTemplateFromBase.mock.calls[0][0]).toMatchObject({
+      sheetIds: ['sheet_archive'],
+      visibility: 'private',
+      includeBatchWorkflow: true,
+    })
+    expect(mocks.getBatchResultConfig).toHaveBeenCalledWith('sheet_archive')
+
+    ;(dialog.querySelector('[data-action="save-sheet-as-template-done"]') as HTMLButtonElement).click()
+    await flushUi()
+    mocks.createTemplateFromBase.mockClear()
+    mocks.getBatchResultConfig.mockReset()
+    mocks.getBatchResultConfig.mockRejectedValue(Object.assign(new Error('automation denied'), { name: 'MultitableApiError' }))
+    const denied = await openDialog(root)
+    ;(denied.querySelector('[data-testid="save-sheet-as-template-batch"]') as HTMLInputElement).click()
+    await flushUi()
+    expect(denied.querySelector('[data-testid="save-sheet-as-template-batch-error"]')?.textContent).toContain('读不到当前的批次办理设置')
+    ;(denied.querySelector('[data-action="save-sheet-as-template-submit"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(mocks.createTemplateFromBase).not.toHaveBeenCalled()
+
+    mocks.getBatchResultConfig.mockReset()
+    mocks.getBatchResultConfig.mockResolvedValue(batchConfig({ templateId: null, ownerFieldId: null, groupFieldIds: [] }))
+    ;(denied.querySelector('[data-testid="save-sheet-as-template-batch"]') as HTMLInputElement).click()
+    await flushUi()
+    ;(denied.querySelector('[data-testid="save-sheet-as-template-batch"]') as HTMLInputElement).click()
+    await flushUi()
+    expect(denied.querySelector('[data-testid="save-sheet-as-template-batch-error"]')?.textContent).toContain('已发布的常用流程')
+    ;(denied.querySelector('[data-action="save-sheet-as-template-submit"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(mocks.createTemplateFromBase).not.toHaveBeenCalled()
+  }, WORKBENCH_MOUNT_TIMEOUT_MS)
+
+  it('batchSetup=1 等到这张表自己的能力后才打开或说明权限,离开后不再打开', async () => {
+    const route = { query: { batchSetup: '1' }, params: { sheetId: 'sheet_orders' } }
+    capsMock.canManageAutomation.value = true
+    const waiting = await mountWorkbench({ route })
+    await flushUi()
+    expect(document.querySelector('.meta-automation')).toBeNull()
+    expect(waiting.querySelector('[data-testid="batch-setup-permission"]')).toBeNull()
+
+    workbenchMock.capabilitiesSheetId.value = 'sheet_archive'
+    await flushUi()
+    expect(document.querySelector('.meta-automation')).toBeNull()
+
+    workbenchMock.capabilitiesSheetId.value = 'sheet_orders'
+    await flushUi()
+    expect(document.querySelector('.meta-automation')).toBeTruthy()
+    expect(waiting.querySelector('[data-testid="batch-setup-permission"]')).toBeNull()
+    app?.unmount()
+    app = null
+
+    capsMock.canManageAutomation.value = false
+    workbenchMock.capabilitiesSheetId.value = null
+    const denied = await mountWorkbench({ route })
+    await flushUi()
+    expect(document.querySelector('.meta-automation')).toBeNull()
+    workbenchMock.capabilitiesSheetId.value = 'sheet_orders'
+    await flushUi()
+    expect(denied.querySelector('[data-testid="batch-setup-permission"]')?.textContent).toContain('没有自动化管理权限')
+    expect(document.querySelector('.meta-automation')).toBeNull()
+    capsMock.canManageAutomation.value = true
+    await flushUi()
+    expect(document.querySelector('.meta-automation')).toBeNull()
+    app?.unmount()
+    app = null
+
+    capsMock.canManageAutomation.value = true
+    workbenchMock.capabilitiesSheetId.value = null
+    const left = await mountWorkbench({ route })
+    await flushUi()
+    workbenchMock.activeSheetId.value = 'sheet_archive'
+    await flushUi()
+    workbenchMock.capabilitiesSheetId.value = 'sheet_orders'
+    await flushUi()
+    expect(document.querySelector('.meta-automation')).toBeNull()
+    expect(left.querySelector('[data-testid="batch-setup-permission"]')).toBeNull()
+    workbenchMock.activeSheetId.value = 'sheet_orders'
+    workbenchMock.capabilitiesSheetId.value = 'sheet_orders'
+    await flushUi()
+    expect(document.querySelector('.meta-automation')).toBeNull()
+  }, WORKBENCH_MOUNT_TIMEOUT_MS)
+
+  it('安装结果只有当前打开的表带 batchWorkflowPending 时才进入批次核对', async () => {
+    const cleanup = withTemplateLibraryAccess()
+    try {
+      mocks.listTemplates.mockResolvedValue({ templates: [makeTemplate({ id: 'project-tracker', name: 'Project Tracker' })] })
+      mocks.installTemplate.mockResolvedValue({
+        template: { id: 'project-tracker', name: 'Project Tracker' },
+        base: { id: 'base_new', name: 'Project Tracker Base' },
+        sheets: [
+          { id: 'sheet_plain', baseId: 'base_new', name: 'Plain' },
+          { id: 'sheet_pending', baseId: 'base_new', name: 'Pending', batchWorkflowPending: true },
+        ],
+        views: [{ id: 'view_new', sheetId: 'sheet_plain', name: 'Grid', type: 'grid' }],
+      })
+      workbenchMock.syncExternalContext.mockImplementation(async (ctx: { sheetId?: string }) => {
+        workbenchMock.activeSheetId.value = ctx.sheetId ?? null
+        workbenchMock.capabilitiesSheetId.value = ctx.sheetId ?? null
+        return true
+      })
+      capsMock.canManageAutomation.value = true
+      const root = await mountWorkbench()
+      root.querySelector<HTMLButtonElement>('[data-action="open-template-library"]')!.click()
+      await flushUi()
+      ;([...root.querySelectorAll('button')].find((button) => button.textContent?.trim() === '使用模板') as HTMLButtonElement).click()
+      await flushUi()
+      expect(document.querySelector('.meta-automation')).toBeNull()
+      expect(root.querySelector('[data-testid="batch-setup-permission"]')).toBeNull()
+
+      mocks.installTemplate.mockResolvedValue({
+        template: { id: 'project-tracker', name: 'Project Tracker' },
+        base: { id: 'base_pending', name: 'Pending Base' },
+        sheets: [{ id: 'sheet_pending', baseId: 'base_pending', name: 'Pending', batchWorkflowPending: true }],
+        views: [{ id: 'view_pending', sheetId: 'sheet_pending', name: 'Grid', type: 'grid' }],
+      })
+      capsMock.canManageAutomation.value = false
+      root.querySelector<HTMLButtonElement>('[data-action="open-template-library"]')!.click()
+      await flushUi()
+      ;([...root.querySelectorAll('button')].find((button) => button.textContent?.trim() === '使用模板') as HTMLButtonElement).click()
+      await flushUi()
+      expect(root.querySelector('[data-testid="batch-setup-permission"]')?.textContent).toContain('没有自动化管理权限')
+      expect(workbenchMock.activeSheetId.value).toBe('sheet_pending')
+    } finally {
       cleanup()
     }
   }, WORKBENCH_MOUNT_TIMEOUT_MS)

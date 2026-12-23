@@ -135,9 +135,10 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import { randomUuid } from '../utils/uuid'
-import { assignElearningDirect, ElearningApiError } from '../services/elearning'
+import { assignElearningDirect, ElearningApiError, type ElearningScopeCourse } from '../services/elearning'
 import ElearningAssigneePicker from './ElearningAssigneePicker.vue'
 import {
   createElearningContentRequestIdTracker,
@@ -154,6 +155,7 @@ import {
 } from './elearningLabels'
 
 defineProps<{ assignmentEnabled: boolean }>()
+const emit = defineEmits<{ published: [course: ElearningScopeCourse] }>()
 
 interface ContentDraft {
   localId: string
@@ -163,6 +165,7 @@ interface ContentDraft {
   externalUrl: string
 }
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const requestIds = createElearningContentRequestIdTracker()
 let localSerial = 0
@@ -253,7 +256,7 @@ function assignmentSourceKey(courseVersionId: string, targetUserId: string): str
 }
 
 async function publishCourse(): Promise<void> {
-  if (busy.value) return
+  if (busy.value || !draftSession.isCurrent()) return
   status.value = ''
   const invalid = validationError()
   if (invalid) {
@@ -269,7 +272,8 @@ async function publishCourse(): Promise<void> {
       revisions.push(await createElearningContentRevision({
         requestId: requestIds.forRevision(item.localId, draft),
         ...draft,
-      }))
+      }, draftSession.fetch))
+      if (!draftSession.isCurrent()) return
     }
     const publishDraft = {
       title: courseTitle.value.trim(),
@@ -281,7 +285,9 @@ async function publishCourse(): Promise<void> {
     const published = await publishElearningContentCourse({
       requestId: requestIds.forPublish(publishDraft),
       ...publishDraft,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    emit('published', { courseId: published.courseId, title: publishDraft.title })
     const target = targetUserId.value.trim()
     if (target !== '') {
       try {
@@ -289,11 +295,13 @@ async function publishCourse(): Promise<void> {
           targetUserId: target,
           courseVersionId: published.courseVersionId,
           sourceKey: assignmentSourceKey(published.courseVersionId, target),
-        })
+        }, draftSession.fetch)
+        if (!draftSession.isCurrent()) return
         statusTone.value = 'info'
         status.value = elearningLabel('admin.assignSuccess', isZh.value)
         return
       } catch (error) {
+        if (!draftSession.isCurrent()) return
         statusTone.value = 'partial'
         status.value = elearningAssignIncomplete(formatError(error), isZh.value)
         return
@@ -302,6 +310,7 @@ async function publishCourse(): Promise<void> {
     statusTone.value = 'info'
     status.value = elearningLabel('contentAdmin.publishSuccess', isZh.value)
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'error'
     status.value = formatError(error)
   } finally {

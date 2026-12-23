@@ -552,19 +552,20 @@ describeIfDatabase('Lock-11 §10 W-4 attendance writer org stamping — real-DB 
       return flow.body?.data?.id as string
     }
 
-    it('the dispatch TARGET (subject) org is stamped — never the actor\'s own org, never the session org', async () => {
+    it('the dispatch TARGET (subject) org is stamped — never the actor\'s own org', async () => {
       const prefix = freshId('g116')
       const actorId = `${prefix}-actor`
       const subjectId = `${prefix}-subject`
-      // Actor: full-admin bypass (RBAC_BYPASS=true), a DIFFERENT membership than the subject's,
-      // proving the actor's own org never appears on the stamp.
+      // Actor: a full attendance admin in this suite, member of the dispatching org AND of a second
+      // org, so an actor-keyed derivation would have no single org to stamp and would refuse.
       const actorToken = await mintTokenNoSeed(actorId, 'default')
       const orgActor = randomUUID()
+      await grantMembership(actorId, 'default')
       await grantMembership(actorId, orgActor)
-      // Subject: exactly ONE membership, distinct from both the actor's org and the session org
-      // ('default', from actorAccess.orgId — schedule-dispatch never treats it as "named").
-      const orgSubject = randomUUID()
-      await grantMembership(subjectId, orgSubject)
+      // Subject: exactly ONE membership. A dispatch filed for another employee carries an
+      // operation id, and both people must then be active members of the dispatching org.
+      await seedActiveUser(subjectId)
+      await grantMembership(subjectId, 'default')
       expect(await activeMembershipCount(subjectId)).toBe(1)
 
       const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
@@ -574,6 +575,7 @@ describeIfDatabase('Lock-11 §10 W-4 attendance writer org stamping — real-DB 
         method: 'POST',
         headers: authHeaders(actorToken),
         body: {
+          operationId: randomUUID(),
           userId: subjectId,
           targetScheduleGroupId: scheduleGroupId,
           targetShiftId: shiftId,
@@ -589,8 +591,82 @@ describeIfDatabase('Lock-11 §10 W-4 attendance writer org stamping — real-DB 
       createdInstanceIds.push(instanceId)
 
       const stampedOrg = await readInstanceOrg(instanceId)
-      expect(stampedOrg).toBe(orgSubject)
+      expect(stampedOrg).toBe('default')
       expect(stampedOrg).not.toBe(orgActor)
+    })
+
+    it('refuses a dispatch filed for an employee whose only membership is another org', async () => {
+      const prefix = freshId('g116-outside')
+      const actorId = `${prefix}-actor`
+      const subjectId = `${prefix}-subject`
+      const actorToken = await mintTokenNoSeed(actorId, 'default')
+      await grantMembership(actorId, 'default')
+      await seedActiveUser(subjectId)
+      await grantMembership(subjectId, randomUUID())
+      expect(await activeMembershipCount(subjectId)).toBe(1)
+
+      const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
+      const approvalFlowId = await seedDispatchFlow(actorToken, prefix)
+      const body = {
+        userId: subjectId,
+        targetScheduleGroupId: scheduleGroupId,
+        targetShiftId: shiftId,
+        startDate: '2049-05-11',
+        endDate: '2049-05-11',
+        approvalFlowId,
+      }
+      const post = (payload: Record<string, unknown>) => requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
+        method: 'POST',
+        headers: authHeaders(actorToken),
+        body: payload,
+      })
+
+      const withoutOperation = await post(body)
+      expect(withoutOperation.status, withoutOperation.raw).toBe(422)
+      expect(withoutOperation.body?.error?.code).toBe('W4C0_OPERATION_ID_REQUIRED')
+      const withOperation = await post({ ...body, operationId: randomUUID() })
+      expect(withOperation.status, withOperation.raw).toBe(403)
+      expect(withOperation.body?.error?.code).toBe('ATTENDANCE_WRITE_NOT_AUTHORIZED')
+      const filed = await pool.query('SELECT count(*)::int AS n FROM attendance_requests WHERE user_id = $1', [subjectId])
+      expect(filed.rows[0].n).toBe(0)
+    })
+
+    it('a dispatch the employee files for themselves stamps their own org — never the session org', async () => {
+      const prefix = freshId('g116-self')
+      const employeeId = `${prefix}-employee`
+      // One person files the dispatch and is its target: a full attendance admin in this suite whose
+      // only membership is NOT the session org (default, from the token tenant). Filing for oneself
+      // needs no operation id, so the request below carries none.
+      const employeeToken = await mintTokenNoSeed(employeeId, 'default')
+      const orgEmployee = randomUUID()
+      await grantMembership(employeeId, orgEmployee)
+      expect(await activeMembershipCount(employeeId)).toBe(1)
+
+      const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
+      const approvalFlowId = await seedDispatchFlow(employeeToken, prefix)
+
+      const create = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
+        method: 'POST',
+        headers: authHeaders(employeeToken),
+        body: {
+          userId: employeeId,
+          targetScheduleGroupId: scheduleGroupId,
+          targetShiftId: shiftId,
+          startDate: '2049-05-12',
+          endDate: '2049-05-12',
+          approvalFlowId,
+        },
+      })
+      expect(create.status, create.raw).toBe(201)
+      const requestId = create.body?.data?.request?.id as string
+      createdRequestIds.push(requestId)
+      const instanceId = await approvalInstanceIdForRequest(requestId)
+      createdInstanceIds.push(instanceId)
+
+      // A stamp that followed the session org would read default; the employee membership is the
+      // only other candidate.
+      const stampedOrg = await readInstanceOrg(instanceId)
+      expect(stampedOrg).toBe(orgEmployee)
       expect(stampedOrg).not.toBe('default')
     })
   })

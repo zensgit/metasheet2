@@ -11,16 +11,20 @@ import {
 import { applyAttendanceInOutMergePolicyPureV1 } from '../../src/attendance/w4c1-merge-policy'
 
 type Adapters = AttendanceW4LiveScheduledLegacyAdaptersV1
+type LiveRuleArgs = Parameters<Adapters['applyLivePunchLegacy']>[1] & { enforceSessionOrg: boolean }
+type FrozenRuleArgs = Parameters<Adapters['buildShadowFrozenContext']>[1] & { enforceSessionOrg: boolean }
 type LivePluginAdapters = {
   insertLivePunchEventV1: Adapters['insertLivePunchEvent']
-  deriveLivePunchWorkDateResolutionV1: Adapters['deriveLivePunchWorkDateResolution']
+  deriveLivePunchWorkDateResolutionV1: (trx: AttendancePluginShapedTrxV1, args: LiveRuleArgs) =>
+    ReturnType<Adapters['deriveLivePunchWorkDateResolution']>
   applyLivePunchProjectionLegacyV1: (
     trx: AttendancePluginShapedTrxV1,
-    args: Parameters<Adapters['applyLivePunchLegacy']>[1],
+    args: LiveRuleArgs,
     merge: typeof applyAttendanceInOutMergePolicyPureV1,
   ) => ReturnType<Adapters['applyLivePunchLegacy']>
   resolveW4LiveCandidateInTransactionV1: Adapters['resolveLiveCandidate']
-  buildW4ShadowFrozenContextV1: Adapters['buildShadowFrozenContext']
+  buildW4ShadowFrozenContextV1: (trx: AttendancePluginShapedTrxV1, args: FrozenRuleArgs) =>
+    ReturnType<Adapters['buildShadowFrozenContext']>
 }
 
 export interface LegacyLivePunchCommand {
@@ -51,11 +55,11 @@ export function createLegacyLivePunchBoundaryDriver(pool: Pool) {
       return { client: client as unknown as AttendanceW4TransactionClientV1, release: () => client.release() }
     },
     legacyAdapters: {
-      applyLivePunchLegacy: (trx, args) => adapters.applyLivePunchProjectionLegacyV1(trx, args, applyAttendanceInOutMergePolicyPureV1),
+      applyLivePunchLegacy: (trx, args) => adapters.applyLivePunchProjectionLegacyV1(trx, { ...args, enforceSessionOrg: false }, applyAttendanceInOutMergePolicyPureV1),
       insertLivePunchEvent: (trx, args) => adapters.insertLivePunchEventV1(trx, args),
-      deriveLivePunchWorkDateResolution: (trx, args) => adapters.deriveLivePunchWorkDateResolutionV1(trx, args),
+      deriveLivePunchWorkDateResolution: (trx, args) => adapters.deriveLivePunchWorkDateResolutionV1(trx, { ...args, enforceSessionOrg: false }),
       resolveLiveCandidate: (trx, args) => adapters.resolveW4LiveCandidateInTransactionV1(trx, args),
-      buildShadowFrozenContext: (trx, args) => adapters.buildW4ShadowFrozenContextV1(trx, args),
+      buildShadowFrozenContext: (trx, args) => adapters.buildW4ShadowFrozenContextV1(trx, { ...args, enforceSessionOrg: false }),
       issueFrozenContext: (trx, args) => issue(trx, args),
       // Never exercised by this live-only driver; fail loudly if that changes.
       applyScheduledAbsenceLegacy: async () => { throw new Error('LIVE_DRIVER_SCHEDULED_CALL') },

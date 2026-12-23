@@ -9,7 +9,7 @@ import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-
  * (src/tasks/tasksGroupBoard.ts). docs/development/task-m4-frontend-design-20261007.md §2.4, §4.4,
  * §4.6, §6, §10.1.
  *
- * Backend: the twelve group routes are PR-3a S8 (built on the PR-3a branch, not on main). These
+ * Backend: the group routes are PR-3a S8 plus the two C8 order actions. These
  * cells are coded to that contract (PR-3a verification §S8.10) and mock the transport.
  *
  * Mock face: `apiFetch` plays the backend by path over a small in-memory state that applies a
@@ -43,6 +43,8 @@ const h_ = vi.hoisted(() => ({
   userRenameReply: vi.fn(),
   /** `DELETE /api/task-groups/:groupId` (group id). */
   userDeleteReply: vi.fn(),
+  /** `PUT /api/task-groups/order` (serialized body). */
+  userOrderReply: vi.fn(),
   /** `GET /api/task-lists/:id` (list id). */
   listReply: vi.fn(),
   /** `PATCH /api/task-lists/:id` (list id, serialized body). */
@@ -65,10 +67,13 @@ const h_ = vi.hoisted(() => ({
   listGroupRenameReply: vi.fn(),
   /** `DELETE /api/task-lists/:id/groups/:groupId` (list id, group id). */
   listGroupDeleteReply: vi.fn(),
+  /** `PUT /api/task-lists/:id/groups/order` (list id, serialized body). */
+  listOrderReply: vi.fn(),
 }))
 
 vi.mock('../src/utils/api', () => ({
   apiFetch: h_.apiFetch,
+  authHeaders: () => ({}),
 }))
 
 vi.mock('../src/tasks/tasksContext', () => ({
@@ -107,6 +112,7 @@ import {
   shownIds,
 } from '../src/tasks/tasksGroupBoard'
 import type { TaskGroup, TaskListItem, TaskPlacement } from '../src/tasks/tasksApi'
+import { applyGroupOrder, planGroupOrderStep } from '../src/tasks/tasksGroupOrder'
 
 // ---------------------------------------------------------------------------------------------
 // Fixtures
@@ -274,7 +280,24 @@ function applyDelete(groups: Group[], placements: Placement[], groupId: string):
   return jsonResponse(200, { id: groupId, deleted: true, reassignedTo: groups.find((group) => group.isDefault)?.id })
 }
 
-type FetchInit = { method?: string; body?: string } | undefined
+function applyOrder(groups: Group[], rawBody: string | undefined): Response {
+  const input = JSON.parse(rawBody ?? '{}') as { expectedOrder?: unknown; order?: unknown }
+  const sorted = [...groups].sort((a, b) => a.position - b.position || compareText(a.id ?? '', b.id ?? ''))
+  const current = sorted.map((group) => group.id)
+  if (JSON.stringify(current) !== JSON.stringify(input.expectedOrder)) return codeResponse('GROUP_ORDER_CONFLICT', 409)
+  if (!Array.isArray(input.order) || input.order.length !== current.length || input.order.some((id) => !current.includes(id))) {
+    return codeResponse('INVALID_GROUP_ORDER')
+  }
+  const byId = new Map(groups.map((group) => [group.id, group]))
+  const items = input.order.map((id, position) => {
+    const group = byId.get(id) as Group
+    group.position = position
+    return group
+  })
+  return jsonResponse(200, { items, total: items.length })
+}
+
+type FetchInit = { method?: string; body?: string; assertSession?: () => void } | undefined
 
 /** Requests the fake backend has no route for. Checked empty after every cell. */
 let unexpected: string[] = []
@@ -300,6 +323,7 @@ async function fakeFetch(path: string, init?: FetchInit): Promise<Response> {
     return h_.userPlaceReply(decodeURIComponent(match[1]), init?.body)
   }
   if (method === 'POST' && pathname === '/api/task-groups') return h_.userCreateReply(init?.body)
+  if (method === 'PUT' && pathname === '/api/task-groups/order') return h_.userOrderReply(init?.body)
   if ((match = /^\/api\/task-groups\/([^/]+)$/.exec(pathname))) {
     const groupId = decodeURIComponent(match[1])
     if (method === 'PATCH') return h_.userRenameReply(groupId, init?.body)
@@ -322,6 +346,9 @@ async function fakeFetch(path: string, init?: FetchInit): Promise<Response> {
     const id = decodeURIComponent(match[1])
     if (method === 'GET') return h_.listGroupsReply(id, query)
     if (method === 'POST') return h_.listCreateReply(id, init?.body)
+  }
+  if (method === 'PUT' && (match = /^\/api\/task-lists\/([^/]+)\/groups\/order$/.exec(pathname))) {
+    return h_.listOrderReply(decodeURIComponent(match[1]), init?.body)
   }
   if ((match = /^\/api\/task-lists\/([^/]+)\/groups\/([^/]+)$/.exec(pathname))) {
     const id = decodeURIComponent(match[1])
@@ -640,6 +667,7 @@ beforeEach(() => {
   h_.userCreateReply.mockReset().mockImplementation((body: string) => applyCreate(userGroups, 'user', body))
   h_.userRenameReply.mockReset().mockImplementation((groupId: string, body: string) => applyRename(userGroups, groupId, body))
   h_.userDeleteReply.mockReset().mockImplementation((groupId: string) => applyDelete(userGroups, userPlacements, groupId))
+  h_.userOrderReply.mockReset().mockImplementation((body: string) => applyOrder(userGroups, body))
   h_.listReply.mockReset().mockImplementation((id: string) => (lists[id] ? jsonResponse(200, lists[id]) : NOT_FOUND()))
   h_.listRenameReply.mockReset().mockImplementation((id: string, body: string) => {
     lists[id] = { ...lists[id], name: JSON.parse(body).name }
@@ -669,10 +697,12 @@ beforeEach(() => {
   h_.listGroupDeleteReply.mockReset().mockImplementation((id: string, groupId: string) =>
     applyDelete(listGroups[id], listPlacements[id], groupId),
   )
+  h_.listOrderReply.mockReset().mockImplementation((id: string, body: string) => applyOrder(listGroups[id], body))
 })
 
 afterEach(() => {
   app?.unmount()
+  vi.useRealTimers()
   container?.remove()
   app = null
   container = null
@@ -930,7 +960,7 @@ describe('/tasks — the assigned view\'s states (design §2.4)', () => {
     h_.tasksReply.mockImplementation(() => jsonResponse(200, { items, total: items.length + 150 }))
     const el = await mountAt('/tasks')
     if (view !== 'assigned') await click(el, `tasks-view-switch-${view}`)
-    expect(must(el, 'tasks-list-truncated').textContent).toBe(`共 ${items.length + 150} 条任务，只显示最近更新的 ${items.length} 条；可按标题搜索查找其余任务`)
+    expect(must(el, 'tasks-list-truncated').textContent).toBe(`共 ${items.length + 150} 条任务，已加载 ${items.length} 条；可加载更多或按标题搜索`)
     h_.tasksReply.mockImplementation(() => jsonResponse(200, { items, total: items.length }))
     await click(el, view === 'assigned' ? 'tasks-view-switch-following' : 'tasks-view-switch-assigned')
     expect(shown(el, 'tasks-list-truncated')).toBeNull()
@@ -1567,6 +1597,144 @@ describe('/tasks — drag and drop (design §6.2)', () => {
   })
 })
 
+describe('group writes across accounts', () => {
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  it.each(['/tasks', '/task-lists/tl_1'])('does not submit the old group draft when %s detects a silent switch', async (path) => {
+    localStorage.setItem('auth_token', 'group-reader-a')
+    const el = await mountAt(path)
+    await typeInto(must(el, 'tasks-groups-create-input'), 'A group')
+    const readPath = path === '/tasks' ? USER_GROUPS : listGroupsRead()
+    const readsBefore = reads(readPath)
+    localStorage.setItem('auth_token', 'group-reader-b')
+    await submit(must(el, 'tasks-groups-create-form'))
+    expect(writes()).toEqual([])
+    expect(reads(readPath)).toBe(readsBefore + 1)
+    expect((must(el, 'tasks-groups-create-input') as HTMLInputElement).value).toBe('')
+  })
+})
+
+describe('account-scoped group responses', () => {
+  beforeEach(() => { localStorage.setItem('auth_token', 'group-reader-a') })
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  function switchBoard(path: string, notify = false): void {
+    const newRows = [row('b1', { title: 'Reader B row' })]
+    const newGroups = [path === '/tasks' ? userGroup('gb', 'Reader B group', 0, true) : listGroup('gb', 'Reader B group', 0, true)]
+    const newPlacements = [at('gb', 'b1', 0)]
+    if (path === '/tasks') {
+      assigned = newRows
+      userGroups = newGroups
+      userPlacements = newPlacements
+    } else {
+      listRows.tl_1 = newRows
+      listGroups.tl_1 = newGroups
+      listPlacements.tl_1 = newPlacements
+    }
+    localStorage.setItem('auth_token', 'group-reader-b')
+    if (notify) window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+  }
+
+  function expectSecondBoard(el: HTMLElement): void {
+    expect(sections(el).map((group) => group.name)).toEqual(['Reader B group'])
+    expect(layout(el)).toEqual([['gb', ['b1'], []]])
+    expect(el.textContent).toContain('Reader B row')
+    expect(el.textContent).not.toContain('Task One')
+  }
+
+  it.each(['groups', 'last placement page', 'first placement page'] as const)('rejects the old personal %s response after a silent switch', async (source) => {
+    const late = deferred<Response>()
+    const held = source === 'groups' ? h_.userGroupsReply : h_.userPlacementsReply
+    held.mockReturnValueOnce(late.promise)
+    const el = await mountAt('/tasks')
+    expect(reads(ASSIGNED)).toBe(1)
+    expect(reads(USER_GROUPS)).toBe(1)
+    expect(reads(USER_PLACEMENTS)).toBe(1)
+    switchBoard('/tasks')
+    const items = source === 'groups' ? [userGroup('ga', 'Late A group', 0, true)] : [at('ga', 't1', 0)]
+    late.resolve(jsonResponse(200, { items, total: source === 'first placement page' ? 2 : 1 }))
+    await flush()
+    expect(reads('/api/task-groups/items?limit=100&offset=1')).toBe(0)
+    expect(reads(ASSIGNED)).toBe(2)
+    expect(reads(USER_GROUPS)).toBe(2)
+    expect(reads(USER_PLACEMENTS)).toBe(2)
+    expectSecondBoard(el)
+  })
+
+  it('keeps the remounted personal board when both old reads settle after a notified switch', async () => {
+    const groups = deferred<Response>()
+    const placements = deferred<Response>()
+    h_.userGroupsReply.mockReturnValueOnce(groups.promise)
+    h_.userPlacementsReply.mockReturnValueOnce(placements.promise)
+    const el = await mountAt('/tasks')
+    switchBoard('/tasks', true)
+    await flush()
+    expectSecondBoard(el)
+    groups.resolve(jsonResponse(200, { items: [userGroup('ga', 'Late A group', 0, true)], total: 1 }))
+    placements.resolve(jsonResponse(200, { items: [at('ga', 't1', 0)], total: 2 }))
+    await flush()
+    expectSecondBoard(el)
+    expect(reads('/api/task-groups/items?limit=100&offset=1')).toBe(0)
+    expect([reads(ASSIGNED), reads(USER_GROUPS), reads(USER_PLACEMENTS)]).toEqual([2, 2, 2])
+  })
+
+  describe.each(['/tasks', '/task-lists/tl_1'])('%s', (path) => {
+    const personal = path === '/tasks'
+    const rowsPath = personal ? ASSIGNED : listItemsRead()
+    const groupsPath = personal ? USER_GROUPS : listGroupsRead()
+    const placementsPath = personal ? USER_PLACEMENTS : listPlacementsRead()
+    const createPath = personal ? '/api/task-groups' : '/api/task-lists/tl_1/groups'
+
+    it('finishes a same-account create and reloads only the group data', async () => {
+      const el = await mountAt(path)
+      await createGroup(el, 'Confirmed')
+      expect(writes()).toEqual(['POST ' + createPath + ' {"name":"Confirmed"}'])
+      expect(sections(el).map((group) => group.name)).toContain('Confirmed')
+      expect((must(el, 'tasks-groups-create-input') as HTMLInputElement).value).toBe('')
+      expect([reads(rowsPath), reads(groupsPath), reads(placementsPath)]).toEqual([1, 2, 2])
+    })
+
+    it('discards the old optimistic move and reads the new board once when a placement succeeds after a silent switch', async () => {
+      const late = deferred<Response>()
+      const place = personal ? h_.userPlaceReply : h_.listPlaceReply
+      place.mockReturnValueOnce(late.promise)
+      const el = await mountAt(path)
+      await clickIn(el, 't2', 'tasks-group-add-to-order')
+      const target = personal ? '/api/task-groups/items/t2' : '/api/task-lists/tl_1/group-items/t2'
+      expect(writes()).toEqual(['PUT ' + target + ' {"groupId":null,"position":0}'])
+      expect(layout(el)[0][1]).toEqual(['t2'])
+      switchBoard(path)
+      late.resolve(jsonResponse(200, { taskId: 't2', groupId: personal ? LANDED : 'tg_l1', position: 0 }))
+      await flush()
+      expect([reads(rowsPath), reads(groupsPath), reads(placementsPath)]).toEqual([2, 2, 2])
+      expectSecondBoard(el)
+      expect(writes()).toHaveLength(1)
+    })
+
+    it.each(['silent', 'notified'] as const)('discards a pending create response after a %s switch', async (mode) => {
+      const late = deferred<Response>()
+      const create = personal ? h_.userCreateReply : h_.listCreateReply
+      create.mockReturnValueOnce(late.promise)
+      const el = await mountAt(path)
+      await createGroup(el, 'Old group')
+      expect(writes()).toEqual(['POST ' + createPath + ' {"name":"Old group"}'])
+      const draft = mode === 'notified' ? 'B draft' : ''
+      switchBoard(path, mode === 'notified')
+      if (mode === 'notified') {
+        await flush()
+        expectSecondBoard(el)
+        await typeInto(must(el, 'tasks-groups-create-input'), draft)
+      }
+      late.resolve(jsonResponse(200, personal ? userGroup('old', 'Old group', 1) : listGroup('old', 'Old group', 1)))
+      await flush()
+      expect([reads(rowsPath), reads(groupsPath), reads(placementsPath)]).toEqual([2, 2, 2])
+      expectSecondBoard(el)
+      expect((must(el, 'tasks-groups-create-input') as HTMLInputElement).value).toBe(draft)
+      expect(writes()).toHaveLength(1)
+    })
+  })
+})
+
 describe('/tasks — group writes', () => {
   beforeEach(() => {
     seedGrouped()
@@ -1845,6 +2013,549 @@ describe('/tasks — focus when a group\'s rename or delete confirmation opens a
   })
 })
 
+describe('C8 — persistent group column order', () => {
+  it('the pure plan carries the exact baseline and target while item placements and the unsorted tail stay in their groups', () => {
+    const groups = [listGroup('tg_d', 'Default', 0, true), listGroup('tg_a', 'A', 1), listGroup('tg_b', 'B', 2)]
+    const placements = [at('tg_a', 'A', 0), at('tg_b', 'B', 0)]
+    const model = buildBoardModel(groups, placements, [row('A'), row('B'), row('T')])!
+    const plan = planGroupOrderStep(model.groups, 'tg_b', -1)
+    expect(plan).toEqual({ groupId: 'tg_b', expectedOrder: ['tg_d', 'tg_a', 'tg_b'], order: ['tg_d', 'tg_b', 'tg_a'] })
+    const applied = applyGroupOrder(model, plan!.order)
+    expect(applied.groups.map((group) => [group.id, group.position])).toEqual([['tg_d', 0], ['tg_b', 1], ['tg_a', 2]])
+    expect(applied.ordered).toEqual(model.ordered)
+    expect(applied.tail).toEqual(['T'])
+    expect(planGroupOrderStep([userGroup(null, 'Default', 0, true), userGroup('tg_a', 'A', 1)], 'tg_a', -1)).toBeNull()
+  })
+
+  it.each([
+    ['/tasks', 'tg_b', 'up', ['/api/tasks', '/api/task-groups', '/api/task-groups/items', '/api/task-groups/order']],
+    ['/task-lists/tl_1', 'tg_l1', 'down', ['/api/task-lists/tl_1', '/api/task-lists/tl_1/groups', '/api/task-lists/tl_1/items', '/api/task-lists/tl_1/groups/order']],
+  ] as const)('guards %s reads and order writes against a late denial after a login switch', async (path, group, direction, paths) => {
+    seedGrouped()
+    const previous = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'first-reader')
+      const el = await mountAt(path)
+      ;(must(section(el, group), 'tasks-group-column-' + direction) as HTMLButtonElement).click()
+      await flush()
+      const guards = paths.map(route => calls().find(([url]) => url.split('?')[0] === route)?.[1]?.assertSession)
+      for (const guard of guards) expect(guard).not.toThrow()
+      localStorage.setItem('auth_token', 'second-reader')
+      for (const guard of guards) expect(guard).toThrow('TODO_SESSION_CHANGED')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it('personal columns use native named buttons, persist the default in the exact permutation, retain every placement and tail, and restore keyboard focus', async () => {
+    seedGrouped()
+    const before = JSON.stringify(userPlacements)
+    const el = await mountAt('/tasks')
+    const betaDown = must(section(el, 'tg_b'), 'tasks-group-column-up')
+    expect(betaDown.tagName).toBe('BUTTON')
+    expect(betaDown.getAttribute('aria-label')).toBe('将分组「Beta」上移一位')
+    betaDown.focus()
+    ;(betaDown as HTMLButtonElement).click()
+    await flush()
+    expect(writes()).toEqual([
+      'PUT /api/task-groups/order {"expectedOrder":["tg_def","tg_a","tg_b"],"order":["tg_def","tg_b","tg_a"]}',
+    ])
+    expect(layout(el)).toEqual([GROUPED_LAYOUT[0], GROUPED_LAYOUT[2], GROUPED_LAYOUT[1]])
+    expect(JSON.stringify(userPlacements)).toBe(before)
+    expect(text(el, 'tasks-groups-live')).toBe('分组「Beta」已移到第 2 位')
+    expect(document.activeElement).toBe(must(section(el, 'tg_b'), 'tasks-group-column-up'))
+
+    ;(must(section(el, 'tg_def'), 'tasks-group-column-down') as HTMLButtonElement).click()
+    await flush()
+    expect(writes()[1]).toBe(
+      'PUT /api/task-groups/order {"expectedOrder":["tg_def","tg_b","tg_a"],"order":["tg_b","tg_def","tg_a"]}',
+    )
+    expect(layout(el)).toEqual([GROUPED_LAYOUT[2], GROUPED_LAYOUT[0], GROUPED_LAYOUT[1]])
+    expect(layout(el)[1][2]).toEqual(['t3'])
+    expect(JSON.stringify(userPlacements)).toBe(before)
+  })
+
+  it('list columns use the list action and keep the default group\'s unsorted tail with it', async () => {
+    const before = JSON.stringify(listPlacements.tl_1)
+    const el = await mountAt('/task-lists/tl_1')
+    ;(must(section(el, 'tg_l1'), 'tasks-group-column-down') as HTMLButtonElement).click()
+    await flush()
+    expect(writes()).toEqual([
+      'PUT /api/task-lists/tl_1/groups/order {"expectedOrder":["tg_l1","tg_x"],"order":["tg_x","tg_l1"]}',
+    ])
+    expect(layout(el)).toEqual([['tg_x', ['t3'], []], ['tg_l1', [], ['t1', 't2']]])
+    expect(JSON.stringify(listPlacements.tl_1)).toBe(before)
+  })
+
+  it('a stale baseline restores the server board, reloads group data, and names the conflict', async () => {
+    seedGrouped()
+    h_.userOrderReply.mockImplementationOnce(() => codeResponse('GROUP_ORDER_CONFLICT', 409))
+    const el = await mountAt('/tasks')
+    ;(must(section(el, 'tg_b'), 'tasks-group-column-up') as HTMLButtonElement).click()
+    await flush()
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    expect(text(el, 'tasks-groups-banner')).toBe('分组顺序已被他人更改，已载入最新顺序，请核对后再试')
+    expect(reads(USER_GROUPS)).toBe(2)
+    expect(reads(USER_PLACEMENTS)).toBe(2)
+    expect(reads(ASSIGNED)).toBe(1)
+  })
+
+  it.each([
+    ['ids outside the submitted order', () => ({ items: [userGroup('tg_def', 'Default', 0, true), userGroup('tg_a', 'Alpha', 1), userGroup('tg_b', 'Beta', 2)], total: 3 })],
+    ['a null persisted id', () => ({ items: [userGroup('tg_def', 'Default', 0, true), userGroup('tg_b', 'Beta', 1), userGroup(null, 'Alpha', 2)], total: 3 })],
+    ['duplicate ids', () => ({ items: [userGroup('tg_def', 'Default', 0, true), userGroup('tg_b', 'Beta', 1), userGroup('tg_b', 'Beta', 2)], total: 3 })],
+    ['no default group', () => ({ items: [userGroup('tg_def', 'Default', 0, false), userGroup('tg_b', 'Beta', 1), userGroup('tg_a', 'Alpha', 2)], total: 3 })],
+    ['a misleading total', () => ({ items: [userGroup('tg_def', 'Default', 0, true), userGroup('tg_b', 'Beta', 1), userGroup('tg_a', 'Alpha', 2)], total: 99 })],
+    ['non-dense positions', () => ({ items: [userGroup('tg_def', 'Default', 0, true), userGroup('tg_b', 'Beta', 4), userGroup('tg_a', 'Alpha', 2)], total: 3 })],
+  ] as const)('a 200 with %s is an error, never a successful optimistic reorder', async (_label, body) => {
+    seedGrouped()
+    h_.userOrderReply.mockImplementationOnce(() => jsonResponse(200, body()))
+    const el = await mountAt('/tasks')
+    ;(must(section(el, 'tg_b'), 'tasks-group-column-up') as HTMLButtonElement).click()
+    await flush()
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    expect(text(el, 'tasks-groups-banner')).toBe('操作失败，请稍后重试')
+    expect(text(el, 'tasks-groups-live')).toBe('')
+  })
+
+  it('synthetic-only, incomplete and shared-pending boards send no order write even when a control is forced enabled', async () => {
+    let el = await mountAt('/tasks')
+    const synthetic = must(section(el, ''), 'tasks-group-column-down') as HTMLButtonElement
+    expect(synthetic.disabled).toBe(true)
+    synthetic.disabled = false
+    synthetic.click()
+    await flush()
+    expect(writes()).toEqual([])
+    app?.unmount()
+
+    seedGrouped()
+    h_.userGroupsReply.mockImplementation(() => jsonResponse(200, { items: userGroups, total: 4 }))
+    el = await mountAt('/tasks')
+    const incomplete = must(section(el, 'tg_b'), 'tasks-group-column-up') as HTMLButtonElement
+    expect(incomplete.disabled).toBe(true)
+    incomplete.disabled = false
+    incomplete.click()
+    await flush()
+    expect(writes()).toEqual([])
+    app?.unmount()
+
+    userGroups = [userGroup('tg_def', '默认分组', 0, true), userGroup('tg_a', 'Alpha', 1), userGroup('tg_b', 'Beta', 2)]
+    const answer = deferred<Response>()
+    h_.userCreateReply.mockImplementationOnce(() => answer.promise)
+    el = await mountAt('/tasks')
+    await createGroup(el, 'Sprint')
+    const pending = must(section(el, 'tg_b'), 'tasks-group-column-up') as HTMLButtonElement
+    pending.disabled = false
+    pending.click()
+    await flush()
+    expect(writes()).toEqual(['POST /api/task-groups {"name":"Sprint"}'])
+    answer.resolve(applyCreate(userGroups, 'user', '{"name":"Sprint"}'))
+    await flush()
+  })
+})
+
+describe('C8 — automatic board refresh safety', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  it('does not read while hidden and refreshes once when visible again', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    try {
+      await mountAt('/tasks')
+      await vi.advanceTimersByTimeAsync(30_000)
+      window.dispatchEvent(new Event('focus'))
+      await flush()
+      expect(reads(ASSIGNED)).toBe(1)
+      expect(reads(USER_GROUPS)).toBe(1)
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flush()
+      expect(reads(ASSIGNED)).toBe(2)
+      expect(reads(USER_GROUPS)).toBe(2)
+    } finally {
+      visibility.mockRestore()
+    }
+  })
+
+  it('refreshes a visible first-page board with changes made elsewhere and keeps manual refresh available', async () => {
+    seedGrouped()
+    const el = await mountAt('/tasks')
+    userGroups = [userGroup('tg_def', '默认分组', 0, true), userGroup('tg_b', 'Beta', 1), userGroup('tg_a', 'Alpha', 2)]
+    assigned = assigned.map((item) => item.id === 't1' ? { ...item, title: 'Changed elsewhere' } : item)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(sections(el).map((group) => group.id)).toEqual(['tg_def', 'tg_b', 'tg_a'])
+    expect(el.textContent).toContain('Changed elsewhere')
+    expect(reads(ASSIGNED)).toBe(2)
+    await click(el, 'tasks-groups-refresh')
+    expect(reads(ASSIGNED)).toBe(3)
+  })
+
+  it('applies items-404 then list-404 as one revoke: stale title, rename, activity, manager controls, picker and board all retire', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    const items = deferred<Response>()
+    const list = deferred<Response>()
+    h_.itemsReply.mockImplementationOnce(() => items.promise)
+    h_.listReply.mockImplementationOnce(() => list.promise)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    items.resolve(NOT_FOUND())
+    await flush()
+    expect(text(el, 'tasks-list-detail-title')).toBe('Groceries')
+    list.resolve(NOT_FOUND())
+    await flush()
+    must(el, 'tasks-list-detail-not-found')
+    expect(text(el, 'tasks-list-detail-title')).toBe('任务清单')
+    expect(board(el)).toBeNull()
+    for (const testid of [
+      'tasks-list-detail-rename',
+      'tasks-list-detail-events-toggle',
+      'tasks-list-detail-pick-task',
+      'list-create-form',
+    ]) expect(shown(el, testid), testid).toBeNull()
+    expect(reads(listItemsRead())).toBe(2)
+  })
+
+  it('simultaneous offline failures retain the last good list, board, create/add drafts and picker; focus retries with newer data', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    await typeInto(must(el, 'list-create-title'), 'Unsaved create draft')
+    await typeInto(must(el, 'tasks-list-detail-add-task-input'), 'Unsaved add draft')
+    await click(el, 'tasks-list-detail-pick-task')
+    must(el, 'task-picker')
+    h_.listReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    h_.itemsReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    h_.listGroupsReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    h_.listPlacementsReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(text(el, 'tasks-list-detail-title')).toBe('Groceries')
+    expect(board(el)).not.toBeNull()
+    expect((must(el, 'list-create-title') as HTMLInputElement).value).toBe('Unsaved create draft')
+    expect((must(el, 'tasks-list-detail-add-task-input') as HTMLInputElement).value).toBe('Unsaved add draft')
+    must(el, 'task-picker')
+    expect(shown(el, 'tasks-list-detail-items-unavailable')).toBeNull()
+
+    lists.tl_1 = { ...lists.tl_1, name: 'Fresh after retry' }
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(text(el, 'tasks-list-detail-title')).toBe('Fresh after retry')
+    expect((must(el, 'list-create-title') as HTMLInputElement).value).toBe('Unsaved create draft')
+    expect((must(el, 'tasks-list-detail-add-task-input') as HTMLInputElement).value).toBe('Unsaved add draft')
+    must(el, 'task-picker')
+  })
+
+  it('retires a remove confirmation when its target disappears from a successful complete items read, without clearing other drafts', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    await typeInto(must(el, 'tasks-list-detail-add-task-input'), 'keep-this-draft')
+    await clickIn(el, 't2', 'tasks-list-detail-item-remove')
+    must(el, 'tasks-list-detail-item-remove-confirm')
+    listRows.tl_1 = listRows.tl_1.filter((item) => item.id !== 't2')
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(shown(el, 'tasks-list-detail-item-remove-confirm')).toBeNull()
+    expect(shown(el, 'tasks-list-detail-item-remove')).not.toBeNull()
+    expect((must(el, 'tasks-list-detail-add-task-input') as HTMLInputElement).value).toBe('keep-this-draft')
+    expect(must(el, 'tasks-list-detail').getAttribute('aria-busy')).toBe('false')
+
+    listRows.tl_1 = [...listRows.tl_1, row('t2')]
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(shown(el, 'tasks-list-detail-item-remove-confirm')).toBeNull()
+    expect((must(el, 'tasks-list-detail-add-task-input') as HTMLInputElement).value).toBe('keep-this-draft')
+  })
+
+  it('invalidates a snapshot that was already running when confirmation and picker opened, then applies downgrade without revival on restoration', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    const staleList = deferred<Response>()
+    h_.listReply.mockImplementationOnce(() => staleList.promise)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    await clickIn(el, 't2', 'tasks-list-detail-item-remove')
+    await click(el, 'tasks-list-detail-pick-task')
+    staleList.resolve(jsonResponse(200, listBody('tl_1', { name: 'Stale owner response', myRole: 'owner' })))
+    await flush()
+    expect(text(el, 'tasks-list-detail-title')).toBe('Groceries')
+    must(el, 'tasks-list-detail-item-remove-confirm')
+    must(el, 'task-picker')
+
+    lists.tl_1 = listBody('tl_1', { myRole: 'read', createdBy: 'u9', ownerId: 'u9' })
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(shown(el, 'tasks-list-detail-item-remove-confirm')).toBeNull()
+    expect(shown(el, 'task-picker')).toBeNull()
+    lists.tl_1 = listBody('tl_1', { myRole: 'owner' })
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(shown(el, 'tasks-list-detail-item-remove-confirm')).toBeNull()
+    expect(shown(el, 'task-picker')).toBeNull()
+  })
+
+  it('losing manage closes confirmation and picker without reviving them when edit returns, and preserves unrelated drafts', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    await typeInto(must(el, 'tasks-list-detail-add-task-input'), 'keep-this-draft')
+    await clickIn(el, 't2', 'tasks-list-detail-item-remove')
+    await click(el, 'tasks-list-detail-pick-task')
+    must(el, 'tasks-list-detail-item-remove-confirm')
+    must(el, 'task-picker')
+    lists.tl_1 = listBody('tl_1', { myRole: 'read', createdBy: 'u9', ownerId: 'u9' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(shown(el, 'tasks-list-detail-item-remove-confirm')).toBeNull()
+    expect(shown(el, 'task-picker')).toBeNull()
+    expect(shown(el, 'tasks-list-detail-pick-task')).toBeNull()
+
+    lists.tl_1 = listBody('tl_1', { myRole: 'owner' })
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    must(el, 'tasks-list-detail-pick-task')
+    expect(shown(el, 'tasks-list-detail-item-remove-confirm')).toBeNull()
+    expect(shown(el, 'task-picker')).toBeNull()
+    expect((must(el, 'tasks-list-detail-add-task-input') as HTMLInputElement).value).toBe('keep-this-draft')
+    expect(must(el, 'tasks-list-detail').getAttribute('aria-busy')).toBe('false')
+  })
+
+  it.each(['items', 'groups', 'placements'] as const)('personal automatic %s failure retains the previous successful board and a later focus retries', async (source) => {
+    seedGrouped()
+    const el = await mountAt('/tasks')
+    const reply = source === 'items' ? h_.tasksReply : source === 'groups' ? h_.userGroupsReply : h_.userPlacementsReply
+    reply.mockImplementationOnce(() => jsonResponse(503, {}))
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    expect(board(el)).not.toBeNull()
+    expect(shown(el, 'tasks-groups-unavailable')).toBeNull()
+    expect(shown(el, 'tasks-list-error')).toBeNull()
+
+    userGroups = [userGroup('tg_def', '默认分组', 0, true), userGroup('tg_b', 'Beta', 1), userGroup('tg_a', 'Alpha', 2)]
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(sections(el).map((group) => group.id)).toEqual(['tg_def', 'tg_b', 'tg_a'])
+  })
+
+  it.each(['org_missing', 'forbidden'] as const)('clears expanded personal rows on a %s group read', async (reason) => {
+    h_.tasksReply.mockImplementationOnce(() => jsonResponse(200, { items: assigned, total: 5 }))
+    const el = await mountAt('/tasks')
+    h_.tasksReply.mockImplementationOnce(() => jsonResponse(200, { items: [row('t5')], total: 5 }))
+    await click(el, 'tasks-list-load-more')
+    expect(rowOrder(el, 'tasks-list-item')).toHaveLength(5)
+    if (reason === 'org_missing') {
+      h_.userGroupsReply.mockImplementationOnce(() => jsonResponse(200, { items: [], degraded: true, reason }))
+    } else {
+      h_.userPlacementsReply.mockImplementationOnce(() => jsonResponse(403, {}))
+    }
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(rowOrder(el, 'tasks-list-item')).toEqual([])
+    must(el, reason === 'org_missing' ? 'tasks-view-org-missing' : 'tasks-list-error')
+    expect(writes()).toEqual([])
+  })
+
+  it.each(['role', 'item', 'replacement'] as const)('honors lost %s even if the simultaneous placement read fails', async (reason) => {
+    const el = await mountAt('/task-lists/tl_1')
+    await clickIn(el, 't2', 'tasks-list-detail-item-remove')
+    must(el, 'tasks-list-detail-item-remove-confirm')
+    if (reason === 'role') {
+      await click(el, 'tasks-list-detail-pick-task')
+      lists.tl_1 = listBody('tl_1', { myRole: 'read', createdBy: 'u9', ownerId: 'u9' })
+    } else {
+      listRows.tl_1 = listRows.tl_1.filter((item) => item.id !== 't2')
+      if (reason === 'replacement') listRows.tl_1.push(row('replacement'))
+    }
+    h_.listPlacementsReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(shown(el, 'tasks-list-detail-item-remove-confirm')).toBeNull()
+    if (reason === 'role') {
+      expect(shown(el, 'task-picker')).toBeNull()
+      expect(shown(el, 'tasks-list-detail-pick-task')).toBeNull()
+      lists.tl_1 = listBody('tl_1', { myRole: 'owner' })
+    } else {
+      expect(rowOrder(el, 'tasks-list-detail-item')).not.toContain('t2')
+      listRows.tl_1 = [...listRows.tl_1, row('t2')]
+    }
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(shown(el, 'tasks-list-detail-item-remove-confirm')).toBeNull()
+    expect(shown(el, 'task-picker')).toBeNull()
+    expect(writes()).toEqual([])
+  })
+
+  it('personal automatic org_missing still clears the board for org guidance', async () => {
+    seedGrouped()
+    const el = await mountAt('/tasks')
+    h_.tasksReply.mockImplementationOnce(() => jsonResponse(200, { items: [], degraded: true, reason: 'org_missing' }))
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    must(el, 'tasks-view-org-missing')
+    expect(board(el)).toBeNull()
+  })
+
+  it('a draft started during an automatic read supersedes its response and remains intact', async () => {
+    seedGrouped()
+    const el = await mountAt('/tasks')
+    const late = deferred<Response>()
+    h_.userGroupsReply.mockImplementationOnce(() => late.promise)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(reads(USER_GROUPS)).toBe(2)
+    await typeInto(must(el, 'tasks-groups-create-input'), 'Draft during refresh')
+    late.resolve(jsonResponse(503, {}))
+    await flush()
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    expect((must(el, 'tasks-groups-create-input') as HTMLInputElement).value).toBe('Draft during refresh')
+    expect(shown(el, 'tasks-groups-unavailable')).toBeNull()
+  })
+
+  it('a drag started during an automatic read supersedes its response and can still drop afterwards', async () => {
+    seedGrouped()
+    const el = await mountAt('/tasks')
+    const late = deferred<Response>()
+    h_.userGroupsReply.mockImplementationOnce(() => late.promise)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    const handle = inRow(el, 't2', 'tasks-group-drag-handle')
+    handle.dispatchEvent(dragEvent('dragstart'))
+    late.resolve(jsonResponse(200, { items: [userGroup('tg_def', '默认分组', 0, true)], total: 1 }))
+    await flush()
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    rowOf(el, 't6').dispatchEvent(dragEvent('drop', 1))
+    handle.dispatchEvent(dragEvent('dragend'))
+    await flush()
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":2}'])
+    expect(layout(el)[0]).toEqual(['tg_def', ['t5', 't6', 't2'], ['t3']])
+  })
+
+  it('a late automatic failure cannot replace a newer manual refresh result', async () => {
+    seedGrouped()
+    const el = await mountAt('/tasks')
+    const late = deferred<Response>()
+    h_.tasksReply.mockImplementationOnce(() => late.promise)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(reads(ASSIGNED)).toBe(2)
+    await click(el, 'tasks-groups-refresh')
+    expect(reads(ASSIGNED)).toBe(3)
+    late.resolve(jsonResponse(500, {}))
+    await flush()
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    expect(shown(el, 'tasks-list-error')).toBeNull()
+  })
+
+  it('does not interrupt Load More or collapse expanded rows on timer; the first-page manual reload still works', async () => {
+    const el = await mountAt('/tasks')
+    h_.tasksReply.mockImplementation(() => jsonResponse(200, { items: assigned, total: 105 }))
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    const nextPage = ASSIGNED + '&limit=100&offset=4'
+    const more = deferred<Response>()
+    h_.tasksReply.mockImplementationOnce(() => more.promise)
+    ;(must(el, 'tasks-list-load-more') as HTMLButtonElement).click()
+    await flush()
+    expect([reads(ASSIGNED), reads(nextPage)]).toEqual([2, 1])
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect([reads(ASSIGNED), reads(nextPage)]).toEqual([2, 1])
+    more.resolve(jsonResponse(200, { items: [row('t5')], total: 105 }))
+    await flush()
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't2', 't3', 't4', 't5'])
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect([reads(ASSIGNED), reads(nextPage)]).toEqual([2, 1])
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't2', 't3', 't4', 't5'])
+    await click(el, 'tasks-groups-refresh')
+    expect([reads(ASSIGNED), reads(nextPage)]).toEqual([3, 1])
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't2', 't3', 't4'])
+  })
+
+  it.each(['groups', 'placements'] as const)('keeps the newer automatic layout when the initial %s read resolves late', async (source) => {
+    const initial = deferred<Response>()
+    const reply = source === 'groups' ? h_.listGroupsReply : h_.listPlacementsReply
+    const stale = source === 'groups' ? listGroups.tl_1 : listPlacements.tl_1
+    reply.mockImplementationOnce(() => initial.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    expect(rowOrder(el, 'tasks-list-detail-item')).toEqual(['t1', 't2', 't3'])
+    expect(board(el)).toBeNull()
+
+    listGroups.tl_1 = [listGroup('tg_x', 'Doing', 0), listGroup('tg_l1', '默认分组', 1, true)]
+    listPlacements.tl_1 = [at('tg_x', 't1', 0), at('tg_x', 't3', 1)]
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    const fresh = [['tg_x', ['t1', 't3'], []], ['tg_l1', [], ['t2']]]
+    expect(layout(el)).toEqual(fresh)
+
+    initial.resolve(jsonResponse(200, { items: stale, total: stale.length }))
+    await flush()
+    expect(layout(el)).toEqual(fresh)
+    expect(writes()).toEqual([])
+  })
+
+  it('keeps the pending first read usable when an automatic snapshot is incomplete', async () => {
+    const initial = deferred<Response>()
+    h_.listGroupsReply.mockImplementationOnce(() => initial.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    h_.listPlacementsReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(reads(listGroupsRead())).toBe(2)
+    expect(board(el)).toBeNull()
+
+    initial.resolve(jsonResponse(200, { items: listGroups.tl_1, total: 2 }))
+    await flush()
+    expect(layout(el)).toEqual([['tg_l1', [], ['t1', 't2']], ['tg_x', ['t3'], []]])
+    expect(writes()).toEqual([])
+  })
+
+  it('retains the Load More failure message when an automatic read also fails', async () => {
+    h_.tasksReply.mockImplementationOnce(() => jsonResponse(200, { items: assigned, total: 5 }))
+    const el = await mountAt('/tasks')
+    h_.tasksReply.mockImplementation(() => jsonResponse(503, {}))
+    await click(el, 'tasks-list-load-more')
+    must(el, 'tasks-list-load-more-error')
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(2)
+    must(el, 'tasks-list-load-more-error')
+    expect(disabled(must(el, 'tasks-list-load-more'))).toBe(false)
+    expect(writes()).toEqual([])
+  })
+
+  it('lets Load More win over a pending focus refresh and keeps manual refresh unchanged', async () => {
+    h_.tasksReply.mockImplementationOnce(() => jsonResponse(200, { items: assigned, total: 5 }))
+    const el = await mountAt('/tasks')
+    must(el, 'tasks-list-load-more')
+
+    const automatic = deferred<Response>()
+    h_.tasksReply.mockImplementationOnce(() => automatic.promise)
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(2)
+    const loadMore = must(el, 'tasks-list-load-more') as HTMLButtonElement
+    expect(loadMore.disabled).toBe(false)
+
+    const nextPage = ASSIGNED + '&limit=100&offset=4'
+    h_.tasksReply.mockImplementationOnce(() => jsonResponse(200, { items: [row('t5')], total: 5 }))
+    loadMore.click()
+    loadMore.click()
+    await flush()
+    expect(reads(nextPage)).toBe(1)
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't2', 't3', 't4', 't5'])
+
+    automatic.resolve(jsonResponse(200, { items: assigned, total: 5 }))
+    await flush()
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't2', 't3', 't4', 't5'])
+
+    h_.tasksReply.mockImplementation(() => jsonResponse(200, { items: assigned, total: 5 }))
+    await click(el, 'tasks-groups-refresh')
+    expect([reads(ASSIGNED), reads(nextPage)]).toEqual([3, 1])
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't2', 't3', 't4'])
+    expect(disabled(must(el, 'tasks-list-load-more'))).toBe(false)
+    expect(writes()).toEqual([])
+  })
+})
+
 describe('/tasks — refresh', () => {
   beforeEach(() => {
     seedGrouped()
@@ -2022,6 +2733,7 @@ function pageControls(el: HTMLElement): Record<string, boolean> {
     rename: usable('tasks-list-detail-rename'),
     archive: usable('tasks-list-detail-archive'),
     addTask: usable('tasks-list-detail-add-task-input'),
+    pickTask: usable('tasks-list-detail-pick-task'),
     removeTask: shownAll(el, 'tasks-list-detail-item-remove').every((button) => !disabled(button)),
     members: usable('tasks-list-detail-members'),
   }
@@ -2084,7 +2796,7 @@ describe('/task-lists/:id — the reads', () => {
     must(el, 'tasks-list-detail-items')
     expect(rowOrder(el, 'tasks-list-detail-item')).toEqual(['t1', 't2', 't3'])
     expect(board(el)).toBeNull()
-    expect(pageControls(el)).toEqual({ rename: true, archive: true, addTask: true, removeTask: true, members: true })
+    expect(pageControls(el)).toEqual({ rename: true, archive: true, addTask: true, pickTask: true, removeTask: true, members: true })
   })
 
   it('a groups read that reports no org: the org guidance block', async () => {
@@ -2157,6 +2869,8 @@ describe('/task-lists/:id — who may change the groups', () => {
       'tasks-group-add-to-order',
       'tasks-group-move-to',
       'tasks-group-drag-handle',
+      'tasks-group-column-up',
+      'tasks-group-column-down',
       'tasks-groups-create-form',
       'tasks-group-rename',
       'tasks-group-delete',
@@ -2281,11 +2995,11 @@ describe('/task-lists/:id — one write at a time with the page', () => {
     h_.listPlaceReply.mockImplementationOnce(() => answer.promise)
     const el = await mountAt('/task-lists/tl_1')
     await clickIn(el, 't2', 'tasks-group-add-to-order')
-    expect(pageControls(el)).toEqual({ rename: false, archive: false, addTask: false, removeTask: false, members: true })
+    expect(pageControls(el)).toEqual({ rename: false, archive: false, addTask: false, pickTask: false, removeTask: false, members: true })
     expect(must(el, 'tasks-list-detail').getAttribute('aria-busy')).toBe('true')
     answer.resolve(applyPlace(listGroups.tl_1, listPlacements.tl_1, listRows.tl_1, 't2', '{"groupId":null,"position":0}'))
     await flush()
-    expect(pageControls(el)).toEqual({ rename: true, archive: true, addTask: true, removeTask: true, members: true })
+    expect(pageControls(el)).toEqual({ rename: true, archive: true, addTask: true, pickTask: true, removeTask: true, members: true })
   })
 
   it('a page write disables the board: no move, no handle, no group form; a dispatched move sends nothing', async () => {

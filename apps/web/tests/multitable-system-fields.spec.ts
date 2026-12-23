@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick } from 'vue'
+import { createApp, createVNode, h, nextTick, render } from 'vue'
 import MetaCellEditor from '../src/multitable/components/cells/MetaCellEditor.vue'
 import MetaCellRenderer from '../src/multitable/components/cells/MetaCellRenderer.vue'
 import MetaFieldManager from '../src/multitable/components/MetaFieldManager.vue'
 import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
+import MetaCalendarView from '../src/multitable/components/MetaCalendarView.vue'
+import MetaGalleryView from '../src/multitable/components/MetaGalleryView.vue'
+import MetaGanttView from '../src/multitable/components/MetaGanttView.vue'
+import MetaHierarchyView from '../src/multitable/components/MetaHierarchyView.vue'
+import MetaKanbanView from '../src/multitable/components/MetaKanbanView.vue'
+import MetaTimelineView from '../src/multitable/components/MetaTimelineView.vue'
 import { formatFieldDisplay } from '../src/multitable/utils/field-display'
 
 async function flushUi(cycles = 4) {
@@ -27,11 +33,12 @@ describe('multitable system fields', () => {
     const createdBy = formatFieldDisplay({
       field: { id: 'fld_created_by', name: 'Created by', type: 'createdBy' },
       value: 'user_1',
+      personSummaries: [{ id: 'user_1', display: 'Creator' }],
     })
 
     expect(createdTime).toContain('2026')
     expect(createdTime).not.toBe('2026-04-30T08:15:00.000Z')
-    expect(createdBy).toBe('user_1')
+    expect(createdBy).toBe('Creator')
   })
 
   it('formats autoNumber fields with prefix and zero padding', () => {
@@ -117,11 +124,21 @@ describe('multitable system fields', () => {
               version: 3,
               data: {
                 fld_created_at: '2026-04-30T08:15:00.000Z',
+                creator: 'user_1',
+                modifier: 'user_2',
               },
             },
           ],
+          personSummaries: {
+            rec_1: {
+              creator: [{ id: 'user_1', display: 'Creator' }],
+              owner: [{ id: 'user_2', display: 'Other field' }],
+            },
+          },
           visibleFields: [
             { id: 'fld_created_at', name: 'Created at', type: 'createdTime' },
+            { id: 'creator', name: 'Creator', type: 'createdBy' },
+            { id: 'modifier', name: 'Modifier', type: 'modifiedBy' },
           ],
           sortRules: [],
           loading: false,
@@ -144,6 +161,10 @@ describe('multitable system fields', () => {
 
     expect(container.querySelector('.meta-cell-editor')).toBeNull()
     expect(container.querySelector('.meta-cell-renderer__system')?.textContent).toContain('2026')
+    const actorCell = (name: string) => container.querySelector(`td[aria-label="${name}"] .meta-cell-renderer__system`)
+    expect(actorCell('Creator')?.textContent).toBe('Creator')
+    expect(actorCell('Modifier')?.textContent).toBe('Unknown user')
+    expect(actorCell('Modifier')?.getAttribute('title')).toBe('Unknown user')
     expect(patchSpy).not.toHaveBeenCalled()
 
     app.unmount()
@@ -263,5 +284,55 @@ describe('multitable system fields', () => {
 
     app.unmount()
     container.remove()
+  })
+})
+
+describe.each([
+  { name: 'calendar', view: MetaCalendarView, selector: '.meta-calendar__event-copy', viewConfig: { dateFieldId: 'day', titleFieldId: 'subject' } },
+  { name: 'gallery', view: MetaGalleryView, selector: '.meta-gallery__field-value', viewConfig: { titleFieldId: 'title', fieldIds: ['subject'] } },
+  { name: 'gantt', view: MetaGanttView, selector: '.meta-gantt__task-col strong', viewConfig: { startFieldId: 'day', endFieldId: 'day', titleFieldId: 'subject' } },
+  { name: 'hierarchy', view: MetaHierarchyView, selector: '.meta-hierarchy__title', viewConfig: { parentFieldId: 'parent', titleFieldId: 'subject' } },
+  { name: 'kanban', view: MetaKanbanView, selector: '.meta-kanban__card-field-copy', viewConfig: { groupFieldId: 'status', cardFieldIds: ['subject'] } },
+  { name: 'timeline', view: MetaTimelineView, selector: '.meta-timeline__label-copy', viewConfig: { startFieldId: 'day', endFieldId: 'day', labelFieldId: 'subject' } },
+])('$name system actors', ({ view, selector, viewConfig }) => {
+  it.each([
+    { type: 'createdBy', value: 'user_1', expected: 'Casey' },
+    { type: 'modifiedBy', value: 'user_1', expected: 'Casey' },
+    { type: 'modifiedBy', value: 'user_2', expected: 'Unknown user' },
+    // In these views native person fields have never used the grid's person summaries.
+    { type: 'person', value: ['user_1'], expected: 'user_1' },
+  ])('shows $expected for $type', async ({ type, value, expected }) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-02-14T12:00:00Z'))
+    const container = document.createElement('div')
+    const node = createVNode(view, {
+      loading: false,
+      ...(view === MetaGalleryView ? { currentPage: 1, totalPages: 1 } : {}),
+      viewConfig,
+      fields: [
+        { id: 'title', name: 'Title', type: 'string' },
+        { id: 'day', name: 'Day', type: 'date' },
+        { id: 'parent', name: 'Parent', type: 'link' },
+        { id: 'status', name: 'Status', type: 'select', options: [{ value: 'Doing' }] },
+        { id: 'subject', name: 'Subject', type },
+      ],
+      rows: [{ id: 'rec_1', version: 1, data: { title: 'Review', day: '2026-02-14', status: 'Doing', subject: value } }],
+      personSummaries: {
+        rec_1: {
+          subject: [{ id: 'user_1', display: 'Casey' }],
+          other: [{ id: 'user_2', display: 'Wrong field' }],
+        },
+        rec_2: { subject: [{ id: 'user_2', display: 'Wrong row' }] },
+      },
+    })
+    try {
+      render(node, container)
+      await flushUi()
+      const text = container.querySelector(selector)?.textContent?.trim()
+      expect(text).toBe(view === MetaKanbanView ? `Subject: ${expected}` : expected)
+    } finally {
+      render(null, container)
+      vi.useRealTimers()
+    }
   })
 })

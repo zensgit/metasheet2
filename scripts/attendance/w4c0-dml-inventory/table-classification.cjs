@@ -92,6 +92,15 @@ const TABLE_BUCKETS = Object.freeze({
   // result truth), cannot mint evidence, and must never be read by the W4 calculation path;
   // same posture as attendance_notification_deliveries above.
   attendance_org_resolution_shadow: 'operational',
+  // AOI-0 shadow v2 (env ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1=shadow, plugins/
+  // plugin-attendance/lib/attendance-session-org-shadow.cjs). Values-free observational
+  // bookkeeping: closed-category counters, one sample per user x route family x day x category
+  // fingerprint, and a heartbeat marker per activation. Written only on the recorder's own
+  // connections, never inside a business transaction; not source, effect or result truth, cannot
+  // mint evidence, and never read by the W4 calculation path.
+  attendance_session_org_shadow_counters: 'operational',
+  attendance_session_org_shadow_samples: 'operational',
+  attendance_session_org_shadow_runs: 'operational',
 
   // --- reference: org configuration/reference data, not calculation truth ------------------
   attendance_groups: 'reference',

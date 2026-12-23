@@ -22,6 +22,7 @@ const path = require('node:path')
 
 const LIB = path.join(__dirname, '..', '..', 'lib')
 const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
+const { REFRESH_DECISION_AUDIT } = require(path.join(LIB, 'stock-preparation-refresh-decisions.cjs'))
 const { STOCK_PREP_AUDIT_ACTIONS, __internals: auditInternals } = require(path.join(LIB, 'stock-preparation-audit-store.cjs'))
 const { createStockPreparationProjectTargetStore } = require(path.join(LIB, 'stock-preparation-project-target-store.cjs'))
 const { createStockPreparationPackInstallStore } = require(path.join(LIB, 'stock-preparation-pack-install-store.cjs'))
@@ -66,6 +67,9 @@ function makeMemoryDb() {
       const releases = []
       const trx = {
         ...api,
+        async setTransactionIsolationLevel(level) {
+          calls.push('isolation:' + level)
+        },
         async advisoryXactLock(key) {
           calls.push(`advisoryXactLock:${key}`)
           const previous = lockTails.get(key) || Promise.resolve()
@@ -507,6 +511,7 @@ function mountProjectSheetRoutes({
   sourceBindingStore = null,
   configExtras = {},
   serviceExtras = {},
+  writerActivity,
   // PR-4: options for the refresh governance wiring (e.g. `{ lockOnRefreshDb: true }`: one fake db for the store
   // and the REAL lock, so the decision routes' in-transaction bump runs on the store's handle).
   refreshOptions = {},
@@ -520,6 +525,7 @@ function mountProjectSheetRoutes({
   const source = makeSourceAdapter(projectNo)
   const db = makeMemoryDb()
   const context = {
+    services: { stockPreparationProjectWriterActivity: writerActivity },
     api: {
       http: { addRoute(method, routePath, handler) { routes.set(`${method.toUpperCase()} ${routePath}`, handler) } },
       // P1-a: the fake host declares + enforces the write fence, as the real host does.
@@ -594,6 +600,19 @@ function mountProjectSheetRoutes({
   const refresh = Object.prototype.hasOwnProperty.call(serviceExtras, 'stockPreparationRefreshGovernance')
     ? null
     : require('./stock-preparation-refresh-governance-wiring.cjs').wireRefreshGovernance(services, refreshOptions)
+  // This kit uses separate in-memory tables for the registry and governance. Route only the
+  // registry lock to its table, and require the caller's actual decision transaction first.
+  const registry = services.stockPreparationProjectTargetStore
+  const getActiveWithin = registry.getActiveRegistrationIdWithin
+  if (refresh) registry.getActiveRegistrationIdWithin = (input, trx) => {
+    assert.equal(trx, refresh.db.lastTransactionHandle)
+    return getActiveWithin(input, {
+      selectOneForUpdate(table, where) {
+        assert.equal(table, PROJECT_TARGET_TABLE)
+        return db.selectOneForUpdate(table, where)
+      },
+    })
+  }
   httpRoutes.registerIntegrationRoutes({ context, services, logger })
   return {
     routes, auditAppends, provisioning, records, source, db, context, staging, tenantDirectoryCalls,
@@ -633,6 +652,21 @@ function mountProjectSheetRoutes({
   }
 }
 
+// Exercise the route against the actual keep audit entries collected by the harness.
+// The database predicate and its parameter binding are covered separately by db.test.cjs.
+function observeKeptHoldReads(h) {
+  const reads = []
+  h.services.stockPreparationAuditStore.listKeptHoldIds = async (input) => {
+    reads.push(input)
+    const { tenantId, holdIds } = input
+    return h.auditAppends
+      .filter(row => row.tenantId === tenantId && row.action === REFRESH_DECISION_AUDIT.decisionAction
+        && row.mode === REFRESH_DECISION_AUDIT.modes.kept && holdIds.includes(row.subjectId))
+      .map(row => row.subjectId)
+  }
+  return reads
+}
+
 function createResponse() {
   return {
     statusCode: 200, body: undefined, headers: {},
@@ -648,6 +682,7 @@ async function call(routes, method, routePath, req = {}) {
   assert.ok(handler, `route ${method} ${routePath} is registered`)
   const res = createResponse()
   const request = { user: req.user, body: req.body || {}, query: req.query || {}, params: req.params || {} }
+  if (req.headers !== undefined) request.headers = req.headers
   if (req.authenticatedTenantId !== undefined) request.authenticatedTenantId = req.authenticatedTenantId
   await handler(request, res)
   return res
@@ -666,5 +701,6 @@ module.exports = {
   inertService,
   seedObject,
   mountProjectSheetRoutes,
+  observeKeptHoldReads,
   call,
 }

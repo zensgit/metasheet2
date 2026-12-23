@@ -788,15 +788,14 @@ function handoverProblems(source: string): string[] {
   const apply = namedFunction(tree, 'applyDirectoryHandover')
   const finish = namedFunction(tree, 'finishDirectoryHandover')
   if (!lock || !apply || !finish) return ['handover: missing function']
-  const queries = queryCalls(lock)
-  const identity = queries.filter((call) => {
-    const sql = call.arguments[0] ? sqlText(call.arguments[0]) : null
-    return sql !== null && sql.includes('directory:identity-maintenance')
-  })
-  if (identity.length !== 1 || !receiverParameter(identity[0], lock)) problems.push('handover: identity receiver')
-  if (identity.length === 1 && queries.some((call) => call !== identity[0] && call.getStart(tree) < identity[0].getStart(tree))) {
+  const identity = ownCalls(lock, 'lockDirectoryIdentitySources')
+  const receiver = identity[0]?.arguments[0]
+  if (identity.length !== 1 || !receiver || !ts.isIdentifier(receiver) || receiver.text !== lock.parameters[0].name.getText(tree)
+    || !lock.body || !directAwaitedCall(lock.body, identity[0])) problems.push('handover: identity receiver')
+  if (identity.length === 1 && queryCalls(lock).some((call) => call.getStart(tree) < identity[0].getStart(tree))) {
     problems.push('handover: identity order')
   }
+
   const applyProblem = handoverPair(apply, 'INSERT INTO directory_departments', false, tree)
   const finishProblem = handoverPair(finish, 'DELETE FROM directory_departments', true, tree)
   if (applyProblem) problems.push(`handover: apply ${applyProblem}`)
@@ -1075,8 +1074,8 @@ describe('authorization input caller binding', () => {
     expect(handoverProblems(source)).toEqual([])
     const identity = once(
       source,
-      'await c.query("SELECT pg_advisory_xact_lock(hashtext(\'directory:identity-maintenance\'))")',
-      'await pool.query("SELECT pg_advisory_xact_lock(hashtext(\'directory:identity-maintenance\'))")',
+      'await lockDirectoryIdentitySources(c, [p.sourceIntegrationId, p.targetIntegrationId])',
+      'await lockDirectoryIdentitySources(pool, [p.sourceIntegrationId, p.targetIntegrationId])',
     )
     expect(handoverProblems(identity)).toContain('handover: identity receiver')
     const applyReceiver = once(

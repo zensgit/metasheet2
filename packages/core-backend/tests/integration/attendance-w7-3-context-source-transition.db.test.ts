@@ -1833,6 +1833,44 @@ describeIfDatabase('W7-3 context-source transition boundary (real PG, dedicated 
       expect(await eventCount(orgId)).toBe(1)
     })
 
+    it('a holder of the W7 key that never releases makes the writer give up with its busy code at the end of its bounded wait, and the connection is left as it was', async () => {
+      const orgId = await preparedOrg()
+      __setAttendanceW7ContextSourceStateProducerDeliveryOverrideForTests({ group_shadow: true })
+      const w7Key = buildAttendanceW7ContextSourceAdvisoryKeyV1(orgId)
+
+      const holder = await pool.connect()
+      try {
+        await holder.query('SELECT pg_advisory_lock($1::bigint)', [w7Key.toString()])
+        const client = await pool.connect()
+        try {
+          const before = (await client.query('SHOW lock_timeout')).rows[0].lock_timeout
+          const pid = Number((await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+          const started = Date.now()
+          await expect(
+            transitionAttendanceW7ContextSourceV1(asTrx(client), input(orgId)),
+          ).rejects.toMatchObject({ code: 'W7_CONTEXT_SOURCE_TRANSITION_BUSY' })
+          const waited = Date.now() - started
+          // The wait is the 5 s of the writer: it neither returns at once nor outlasts its bound.
+          expect(waited).toBeGreaterThanOrEqual(4500)
+          expect(waited).toBeLessThan(10_000)
+          // The connection is as it was: its lock timeout, no open transaction, no session lock.
+          expect((await client.query('SHOW lock_timeout')).rows[0].lock_timeout).toBe(before)
+          const state = await pool.query(
+            `SELECT (SELECT count(*)::int FROM pg_locks WHERE locktype = 'advisory' AND pid = $1) AS advisory,
+                    (SELECT xact_start IS NULL FROM pg_stat_activity WHERE pid = $1) AS outside_transaction`,
+            [pid],
+          )
+          expect(state.rows).toEqual([{ advisory: 0, outside_transaction: true }])
+        } finally {
+          client.release()
+        }
+      } finally {
+        await holder.query('SELECT pg_advisory_unlock($1::bigint)', [w7Key.toString()]).catch(() => undefined)
+        holder.release()
+      }
+      expect(await eventCount(orgId)).toBe(0)
+    })
+
     it('the REVERSE order deadlocks DETERMINISTICALLY (40P01), so a future reverse site fails loudly', async () => {
       // The standing proof the census rests on. A site that took the W4 key and
       // then the W7 key would form a cycle with this writer's order. It is

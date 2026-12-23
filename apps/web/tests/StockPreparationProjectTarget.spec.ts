@@ -67,6 +67,8 @@ vi.mock('vue-router', () => ({
 }))
 
 import StockPreparationProjectSyncPanel from '../src/components/integration/stockPreparation/StockPreparationProjectSyncPanel.vue'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { readVerifiedDispatchPendingTarget } from '../src/services/integration/stockPreparation/dispatchPendingTarget'
 import StockPreparationProjectBoardView from '../src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'
 import StockPreparationOperatorHome from '../src/components/integration/stockPreparation/StockPreparationOperatorHome.vue'
 import StockPreparationProjectWorkspaceView from '../src/components/integration/stockPreparation/StockPreparationProjectWorkspaceView.vue'
@@ -259,6 +261,149 @@ afterEach(() => {
 // PT-CLIENT
 // ---------------------------------------------------------------------------
 
+describe('PT-TODO — verify the registered project’s pending view for an operator', () => {
+  const target = { ...targetState({ may: { create: false, archive: false, restore: false } }), projectNo: PROJECT }
+  const todo = { id: TODO_VIEW, sheetId: SHEET, type: 'grid', config: { stockPreparation: { todoView: { logicalId: 'prep-todo' } } } }
+  const context = {
+    sheet: { id: SHEET }, capabilities: { canRead: true }, views: [{ id: FILL_VIEW }, todo],
+    viewPermissions: { [TODO_VIEW]: { canAccess: true } },
+  }
+  const read = (current = () => true) => createStockPreparationProjectTargetApi(SCOPE).readVerifiedTodo!(PROJECT, SHEET, current)
+
+  const binding = { projectNo: PROJECT, sheetId: SHEET, registrationId: 'syn-registration' }
+  const registration = { projectNo: PROJECT, sheetId: SHEET, status: 'active', targetId: binding.registrationId }
+
+  it('checks dispatch target, private host view and final registration in order', async () => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok(context))
+    const rules = { read: vi.fn().mockResolvedValue(registration) }
+    expect(await readVerifiedDispatchPendingTarget(SCOPE, binding, rules, () => true)).toEqual({ sheetId: SHEET, viewId: TODO_VIEW })
+    expect(h.apiFetch.mock.calls.map(([path, init]) => [path, init.method ?? 'GET', init.cache, init.body])).toEqual([
+      [`/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`, 'GET', 'no-store', undefined],
+      [`/api/multitable/context?sheetId=${SHEET}&viewId=${TODO_VIEW}`, 'GET', 'no-store', undefined],
+    ])
+    expect(rules.read).toHaveBeenCalledWith(PROJECT)
+    expect(rules.read.mock.invocationCallOrder[0]).toBeGreaterThan(h.apiFetch.mock.invocationCallOrder[1])
+  })
+
+  it.each([401, 403])('propagates host refusal %i for a dispatch without reading rules', async status => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(refused(status, 'FORBIDDEN'))
+    const rules = { read: vi.fn().mockResolvedValue(registration) }
+    await expect(readVerifiedDispatchPendingTarget(SCOPE, binding, rules, () => true)).rejects.toMatchObject({ status })
+    expect(rules.read).not.toHaveBeenCalled()
+  })
+
+  it.each(['missing', 'hidden', 'principal', 'scope', 'selection'])('stops a dispatch before registration on %s context', async reason => {
+    const scope = { ...SCOPE }
+    let current = true
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockImplementationOnce(async () => {
+      if (reason === 'principal') notifyAuthPrincipalChange()
+      if (reason === 'scope') scope.workspaceId = 'another-workspace'
+      if (reason === 'selection') current = false
+      if (reason === 'missing') return refused(404, 'NOT_FOUND')
+      return ok(reason === 'hidden' ? { ...context, viewPermissions: {} } : context)
+    })
+    const rules = { read: vi.fn().mockResolvedValue(registration) }
+    expect(await readVerifiedDispatchPendingTarget(scope, binding, rules, () => current)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+    expect(rules.read).not.toHaveBeenCalled()
+  })
+
+  it('discards a dispatch if the bound registration changes during its final read', async () => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok(context))
+    const bound = { ...binding }
+    const rules = { read: vi.fn().mockImplementation(async () => {
+      bound.registrationId = 'new-registration'
+      return registration
+    }) }
+    expect(await readVerifiedDispatchPendingTarget(SCOPE, bound, rules, () => true)).toBeNull()
+  })
+
+  it('uses only private target and context GETs and returns just the two verified handles', async () => {
+    h.permissions = [...FLOOR]
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok(context))
+    expect(await read()).toEqual({ sheetId: SHEET, viewId: TODO_VIEW })
+    expect(h.apiFetch.mock.calls.map(([path, init]) => [path, init.method ?? 'GET', init.cache, init.body])).toEqual([
+      [`/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`, 'GET', 'no-store', undefined],
+      [`/api/multitable/context?sheetId=${SHEET}&viewId=${TODO_VIEW}`, 'GET', 'no-store', undefined],
+    ])
+  })
+
+  it.each([
+    { projectNo: undefined }, { projectNo: 'OTHER' }, { status: 'archived' }, { sheetId: 'other' },
+    { viewId: null }, { todoViewId: null }, { todoViewId: FILL_VIEW }, { todoViewId: SHEET },
+    { todoViewId: '..' }, { todoViewId: 'with/slash' }, { todoViewId: ' ' }, { may: null },
+  ])('stops before context on an unbound target %j', async patch => {
+    h.apiFetch.mockResolvedValueOnce(ok({ ...target, ...patch }))
+    expect(await read()).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { sheet: { id: 'elsewhere' } }, { capabilities: { canRead: false } }, { viewPermissions: {} },
+    { viewPermissions: { [TODO_VIEW]: { canAccess: 'true' } } }, { views: [] }, { views: [todo, { id: TODO_VIEW }] },
+    { views: [{ ...todo, sheetId: 'elsewhere' }] }, { views: [{ ...todo, type: 'kanban' }] },
+    { views: [{ ...todo, config: null }] },
+    { views: [{ ...todo, config: { stockPreparation: { todoView: { logicalId: 'prep-fill' } } } }] },
+  ])('refuses a hidden, ambiguous or substituted view %j', async patch => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok({ ...context, ...patch }))
+    expect(await read()).toBeNull()
+  })
+
+  it('refuses invalid input and stale ownership before sending any request', async () => {
+    const api = createStockPreparationProjectTargetApi(SCOPE)
+    expect(await api.readVerifiedTodo!('..', SHEET, () => true)).toBeNull()
+    expect(await api.readVerifiedTodo!(PROJECT, '', () => true)).toBeNull()
+    expect(await read(() => false)).toBeNull()
+    expect(h.apiFetch).not.toHaveBeenCalled()
+  })
+
+  it.each([1, 2])('abandons a stale body while parsing private read %i', async step => {
+    let live = true
+    let calls = 0
+    h.apiFetch.mockImplementation(async () => {
+      const data = ++calls === 1 ? target : context
+      const response = ok(data)
+      response.json = async () => {
+        if (calls === step) live = false
+        return { ok: true, data }
+      }
+      return response
+    })
+    expect(await read(() => live)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(step)
+  })
+
+  it('drops an in-flight context on principal change even if the caller still reports current', async () => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockImplementationOnce(async () => {
+      notifyAuthPrincipalChange()
+      return ok(context)
+    })
+    expect(await read()).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops when a project client outlives its original tenant', async () => {
+    const scope = { ...SCOPE }
+    const api = createStockPreparationProjectTargetApi(scope)
+    h.apiFetch.mockImplementationOnce(async () => {
+      scope.tenantId = 'another-tenant'
+      return ok(target)
+    })
+    expect(await api.readVerifiedTodo!(PROJECT, SHEET, () => true)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not fall back to the default view or another permission tier on refusal or transport failure', async () => {
+    h.apiFetch.mockResolvedValueOnce(refused(403, 'FORBIDDEN'))
+      .mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(refused(403, 'FORBIDDEN'))
+      .mockResolvedValueOnce(ok(target)).mockRejectedValueOnce(new Error('offline'))
+    expect(await read()).toBeNull()
+    expect(await read()).toBeNull()
+    expect(await read()).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(5)
+  })
+})
+
 describe('PT-CLIENT — the three project-sheet routes', () => {
   it('get / create / list: paths, verbs, an EMPTY create body and no query on the write', async () => {
     h.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
@@ -292,6 +437,18 @@ describe('PT-CLIENT — the three project-sheet routes', () => {
     expect(isStockPrepProjectSheetsDisabled(malformed)).toBe(false)
     expect(clampStockPrepProjectTargetState({ status: 'deleted', may: { create: true, archive: true, restore: true } })).toBeNull()
     expect(clampStockPrepProjectTargetState({ status: 'active', may: { create: 'yes', archive: true, restore: true } })).toBeNull()
+  })
+
+  it('checks the project echo before accepting a private project target', async () => {
+    h.apiFetch.mockResolvedValueOnce(ok({ ...targetState(), projectNo: 'other-project' }))
+      .mockResolvedValueOnce(ok(targetState()))
+      .mockResolvedValueOnce(ok({ ...targetState(), projectNo: PROJECT }))
+    const api = createStockPreparationProjectTargetApi(SCOPE)
+
+    await expect(api.get(PROJECT, () => true)).rejects.toMatchObject({ malformed: true })
+    await expect(api.get(PROJECT, () => true)).rejects.toMatchObject({ malformed: true })
+    await expect(api.get(PROJECT, () => true)).resolves.toMatchObject({ sheetId: SHEET, todoViewId: TODO_VIEW })
+    expect(h.apiFetch).toHaveBeenCalledTimes(3)
   })
 
   it('G1 field defect (R67): the last-pull outcome clamp admits `failed` (an apply whose target refused rows) and still drops an unknown word', () => {
@@ -652,6 +809,102 @@ describe('PT-PANEL — the pull panel', () => {
     expect(testid(root, 'stock-prep-project-sync-target-rows')).toBeNull()
     expect(log).toEqual(['target.get', 'dryRun', 'apply', 'archive'])
     expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
+  })
+
+  describe('shared project recreation', () => {
+    const deletionId = 'e6b82fd3-f0be-4132-9049-cb86d384f21c'
+    const state = { tenantId: SCOPE.tenantId, projectNo: PROJECT, status: 'deleted', deletionId }
+    const url = `/api/integration/stock-preparation/projects/${PROJECT}/shared-recreation?tenantId=${SCOPE.tenantId}`
+
+    function setup(get: () => Response, post: () => Response, committedOnDisconnect = false) {
+      let deleted = true
+      const sync = syncDouble([])
+      const preview = syncDouble([]).dryRun
+      vi.mocked(sync.dryRun).mockImplementation(async (projectNo, options) => {
+        if (deleted) throw new StockPreparationProjectSyncCallError(409, 'dry-run', { code: 'STOCK_PREPARATION_PROJECT_ABSENT' })
+        return preview(projectNo, options)
+      })
+      h.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+        if (path.includes('/target?')) return refused(404, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED')
+        expect(path).toBe(url)
+        if (init?.method !== 'POST') return get()
+        expect(JSON.parse(String(init.body))).toEqual({ deletionId })
+        if (committedOnDisconnect) deleted = false
+        const result = post()
+        deleted = !result.ok
+        return result
+      })
+      const onTarget = vi.fn()
+      const root = mount(StockPreparationProjectSyncPanel as Component, {
+        scope: SCOPE, api: sync, targetApi: createStockPreparationProjectTargetApi(SCOPE), onProjectTargetChanged: onTarget,
+      })
+      return { root, sync, onTarget }
+    }
+
+    it.each([true, false])('requires both the recreation and fresh row preview decisions (write=%s)', async write => {
+      const post = vi.fn(() => ok({ ...state, status: 'ready' }))
+      const { root, sync, onTarget } = setup(() => ok(state), post)
+      await typeAndRun(root)
+      expect(testid(root, 'stock-prep-project-sync-target-prompt')?.textContent).toContain('现有定时策略')
+      await press(root, 'stock-prep-project-sync-target-prompt-cancel')
+      expect(post).not.toHaveBeenCalled()
+      expect(sync.dryRun).toHaveBeenCalledTimes(1)
+      await typeAndRun(root)
+      await press(root, 'stock-prep-shared-recreate')
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(testid(root, 'stock-prep-project-sync-target-prompt-preview')?.textContent).toContain('5')
+      expect(sync.apply).not.toHaveBeenCalled()
+      await press(root, write ? 'stock-prep-project-sync-target-prompt-confirm' : 'stock-prep-project-sync-target-prompt-cancel')
+      expect(sync.dryRun).toHaveBeenCalledTimes(3)
+      expect(sync.apply).toHaveBeenCalledTimes(write ? 1 : 0)
+      expect(testid(root, 'stock-prep-project-recreated')).not.toBeNull()
+      expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe(write ? 'imported' : 'not_written')
+      expect(root.textContent).not.toContain('不会再建第二张表')
+      expect(onTarget).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      () => ok({ ...state, status: 'ready', deletionId: null }),
+      () => ok({ ...state, projectNo: 'other' }),
+      () => ok({ ...state, tenantId: 'other' }),
+      () => ok({ ...state, deletionId: null }),
+      () => refused(403, 'FORBIDDEN'),
+    ])('requires a current deletion in the same tenant and project', async get => {
+      const post = vi.fn()
+      const { root, sync } = setup(get, post)
+      await typeAndRun(root)
+      expect(testid(root, 'stock-prep-shared-recreate')).toBeNull()
+      expect(testid(root, 'stock-prep-project-sync-target-notice')?.dataset.notice).toBe('shared_recreation_unavailable')
+      expect(post).not.toHaveBeenCalled()
+      expect(sync.dryRun).toHaveBeenCalledTimes(1)
+      expect(sync.apply).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      () => refused(409, 'STOCK_PREPARATION_PROJECT_RECREATE_STALE'),
+      () => ok({ ...state, status: 'ready', deletionId: 'f4ca545f-f29e-44ba-b7eb-81f092c4c8ac' }),
+    ])('stops before pulling when the acknowledgement does not confirm this deletion', async post => {
+      const { root, sync } = setup(() => ok(state), post)
+      await typeAndRun(root)
+      await press(root, 'stock-prep-shared-recreate')
+      expect(testid(root, 'stock-prep-project-sync-target-notice')?.dataset.notice).toBe('shared_recreation_unavailable')
+      expect(sync.dryRun).toHaveBeenCalledTimes(1)
+      expect(sync.apply).not.toHaveBeenCalled()
+    })
+
+    it('recovers a lost acknowledgement by rereading the same deletion before a manual write', async () => {
+      const get = vi.fn().mockImplementationOnce(() => ok(state)).mockImplementation(() => ok({ ...state, status: 'ready' }))
+      const post = vi.fn(() => { throw new TypeError('connection lost after commit') })
+      const { root, sync } = setup(get, post, true)
+      await typeAndRun(root)
+      await press(root, 'stock-prep-shared-recreate')
+      expect(get).toHaveBeenCalledTimes(2)
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(sync.apply).not.toHaveBeenCalled()
+      expect(testid(root, 'stock-prep-project-sync-target-prompt')?.dataset.prompt).toBe('write')
+      await press(root, 'stock-prep-project-sync-target-prompt-confirm')
+      expect(sync.apply).toHaveBeenCalledWith(PROJECT, 'tok_syn')
+    })
   })
 
   it('UNREADABLE state (fix round 1): the panel stops with a plain line and 重试; the retry reads again', async () => {

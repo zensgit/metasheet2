@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { encodeTaskCursor } from '../../src/tasks/task-pagination'
 import { query } from '../../src/db/pg'
 import { patchTask } from '../../src/services/task-patch'
 import {
@@ -16,7 +17,8 @@ import {
   setTaskListArchived,
   transferTaskListOwner,
 } from '../../src/services/task-list-records'
-import { completeTask, countPending, createTask, parseTaskPage, reopenTask, toTaskPendingItem } from '../../src/services/task-records'
+import { completeTask, countPending, createTask, listTasksPage, parseTaskPage, reopenTask, toTaskPendingItem } from '../../src/services/task-records'
+import { fingerprintTaskCreate } from '../../src/services/task-create'
 import { addAssignee, addComment, addFollower, deleteTaskById, leaveTask, removeAssignee, removeFollower, switchCompletionMode } from '../../src/services/task-structure'
 import { resetTaskCountsBroadcasterForTests, setTaskCountsBroadcaster } from '../../src/services/task-counts-realtime'
 import { sendError } from '../../src/routes/tasks-http'
@@ -208,14 +210,30 @@ describe('createTask dates (M4 PR-3a)', () => {
     // No settings row in this mock: the default policy, thirty minutes before due_at.
     expect(params.slice(5)).toEqual([
       '2026-09-30', '10:00:00', null, null, 'Asia/Shanghai', '2026-09-30T02:00:00.000Z', '2026-09-30T01:30:00.000Z',
+      null, null,
     ])
   })
 
-  it('a create without dates never reads the settings table and binds seven nulls', async () => {
+  it('a create without dates never reads the settings table and binds nine nulls', async () => {
     await createTask({ ...base })
     expect(state.calls.some((call) => call.sql.includes('task_user_settings'))).toBe(false)
     const insert = state.calls.find((call) => call.sql.includes('INSERT INTO tasks'))
-    expect(insert?.params?.slice(5)).toEqual([null, null, null, null, null, null, null])
+    expect(insert?.params?.slice(5)).toEqual([null, null, null, null, null, null, null, null, null])
+  })
+
+  it('binds an ordinary create key and its stable fingerprint', async () => {
+    const createKey = 'create-key-0001'
+    await createTask({ ...base, createKey })
+    const insert = state.calls.find((call) => call.sql.includes('INSERT INTO tasks'))
+    const fingerprint = fingerprintTaskCreate({
+      title: '备料复核',
+      assignees: ['usr-1'],
+      completionMode: 'all',
+      dates: { dueDate: null, dueTime: null, startDate: null, startTime: null, timeZone: null },
+      dueAt: null,
+      remindAt: undefined,
+    })
+    expect(insert?.params?.slice(12)).toEqual([createKey, fingerprint])
   })
 
   it('an explicit remindAt (null or an instant) skips the settings read', async () => {
@@ -314,6 +332,23 @@ describe('pending items', () => {
       time_zone: 'Asia/Shanghai',
     })
     expect(item.dueAt).toBe('2026-09-28T15:59:59.999Z')
+    expect(item.dueDate).toBe('2026-09-28')
+    expect(item.dueTime).toBeNull()
+  })
+
+  it('normalizes stored date and time while preserving the stored due instant', () => {
+    const item = toTaskPendingItem({
+      id: 'tsk_timed',
+      title: 'Timed task',
+      updated_at: '2026-09-27T00:00:00.000Z',
+      due_at: '2026-09-28T01:02:03.000Z',
+      due_date: '2026-09-28',
+      due_time: '09:02:03.123',
+      time_zone: 'Asia/Shanghai',
+    })
+    expect(item.dueDate).toBe('2026-09-28')
+    expect(item.dueTime).toBe('09:02:03')
+    expect(item.dueAt).toBe('2026-09-28T01:02:03.000Z')
   })
 })
 
@@ -349,6 +384,15 @@ describe('countPending badge scope (M4 PR-3a)', () => {
 })
 
 describe('parseTaskPage (M4 PR-3a)', () => {
+  it('maps malformed and conflicting cursors to INVALID_CURSOR and accepts a cursor alone', () => {
+    const cursor = { updatedAt: '2026-12-11T00:00:00.000001Z', id: 'task' }
+    const encoded = encodeTaskCursor(cursor)
+    expect(parseTaskPage({ cursor: encoded })).toEqual({ limit: 100, offset: 0, cursor })
+    for (const input of [{ cursor: 'bad' }, { cursor: encoded, offset: '0' }]) {
+      expect(() => parseTaskPage(input)).toThrow(expect.objectContaining({ status: 422, code: 'INVALID_CURSOR' }))
+    }
+  })
+
   it('defaults to limit 100, offset 0', () => {
     expect(parseTaskPage({})).toEqual({ limit: 100, offset: 0 })
   })
@@ -826,20 +870,42 @@ describe('task list items (M4 PR-3a S7)', () => {
   })
 
   it('listTaskListItems: a non-member is 404 before the page; a member with a bad page is 422; the read is the in-list condition in the task page order', async () => {
-    const answer = (myRole: string | null) => vi.mocked(query).mockImplementation(
-      (async (sql: string) => ({ rows: sql.includes('FROM task_lists WHERE') ? [listRow(myRole)] : [] })) as never,
-    )
-    answer(null)
+    respondWith({ myRole: null })
     await expect(listTaskListItems({ ...base, query: { limit: '0' } })).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
-    answer('read')
+    expect(state.calls).toHaveLength(2)
+    state.calls.length = 0
+    respondWith({ myRole: 'read' })
     await expect(listTaskListItems({ ...base, query: { limit: '0' } })).rejects.toMatchObject({ status: 422, code: 'INVALID_LIMIT' })
-    vi.mocked(query).mockClear()
-    await expect(listTaskListItems({ ...base, query: { limit: '2', offset: '1' } })).resolves.toEqual({ items: [], total: 0 })
-    const statements = vi.mocked(query).mock.calls.map((call) => ({ sql: String(call[0]).replace(/\s+/g, ' ').trim(), params: call[1] }))
-    const read = statements.find((call) => call.sql.startsWith('SELECT id, title, status, completion_mode, created_by, due_at FROM tasks'))
-    expect(read?.sql).toContain('EXISTS (SELECT 1 FROM task_list_items tli WHERE tli.task_id = tasks.id AND tli.list_id = $1)')
-    expect(read?.sql).toContain('ORDER BY tasks.updated_at DESC, tasks.id DESC LIMIT $3 OFFSET $4')
-    expect(read?.params).toEqual(['tlst_1', 'org-1', 2, 1])
+    expect(state.calls).toHaveLength(2)
+    state.calls.length = 0
+    state.transactions = 0
+    state.respond = (sql) => {
+      if (sql.includes('FROM task_lists WHERE')) return { rows: [listRow('read')] }
+      if (sql.startsWith('SELECT count(*)')) return { rows: [{ n: '1' }] }
+    }
+    await expect(listTaskListItems({ ...base, query: { limit: '2', offset: '1' } })).resolves.toEqual({ items: [], total: 1, nextCursor: null })
+    expect(query).not.toHaveBeenCalled()
+    expect(state.transactions).toBe(1)
+    const statements = sqls()
+    expect(statements).toHaveLength(4)
+    expect(statements[0]).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    expect(statements[1]).toContain('FROM task_lists WHERE')
+    expect(state.calls[1].params).toEqual(['tlst_1', 'org-1', 'usr-1'])
+    const columns = statements[2].split(', (SELECT json_build_object(')[0]
+    expect(columns).toBe('SELECT id, title, status, completion_mode, created_by, due_at, due_date::text AS due_date, due_time::text AS due_time, time_zone')
+    expect(statements[2]).toContain(`AS subtask_progress, to_char(tasks.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_updated_at`)
+    expect(statements[2]).toContain('child.created_by = $3')
+    expect(statements[3]).toBe(`SELECT count(*)::text AS n FROM tasks WHERE ${statements[2].split(' FROM tasks WHERE ')[1].split(' ORDER BY ')[0]}`)
+    expect(state.calls[3].params).toEqual(['tlst_1', 'org-1'])
+    const read = { sql: statements[2], params: state.calls[2].params }
+    expect(read.sql).toContain('EXISTS (SELECT 1 FROM task_list_items tli WHERE tli.task_id = tasks.id AND tli.list_id = $1)')
+    expect(read.sql).toContain('ORDER BY tasks.updated_at DESC, tasks.id DESC LIMIT $4 OFFSET $5')
+    expect(read.params).toEqual(['tlst_1', 'org-1', 'usr-1', 3, 1])
+
+    state.calls.length = 0
+    await listTasksPage({ orgId: base.orgId, actorId: base.actorId, view: 'created' })
+    expect(sqls()[1].split(', (SELECT json_build_object(')[0]).toBe(columns)
+    expect(sqls()[1]).toContain('child.created_by = $1')
   })
 })
 
@@ -1095,26 +1161,43 @@ describe('task groups (M4 PR-3a S8)', () => {
     await expect(deleteUserTaskGroup({ orgId: 'org-1', actorId: 'usr-1', groupId: 'tgrp_a' })).rejects.toThrow('without a default group')
   })
 
-  it('reads: the list-scope groups and placements resolve the member before the page; the placement read numbers each group before LIMIT; the personal read pages the synthetic list', async () => {
-    const answer = (myRole: string | null, groups: Array<Record<string, unknown>> = []) => vi.mocked(query).mockImplementation(
-      (async (sql: string) => ({
-        rows: sql.includes('FROM task_lists WHERE') ? [listRow(myRole)] : sql.includes('FROM task_groups WHERE') ? groups : [],
-      })) as never,
-    )
-    answer(null)
-    await expect(listTaskListGroups({ ...base, query: { limit: '0' } })).rejects.toMatchObject({ status: 404 })
-    await expect(listTaskListGroupItems({ ...base, query: { limit: '0' } })).rejects.toMatchObject({ status: 404 })
-    answer('read')
-    await expect(listTaskListGroups({ ...base, query: { limit: '0' } })).rejects.toMatchObject({ status: 422, code: 'INVALID_LIMIT' })
-    vi.mocked(query).mockClear()
-    await expect(listTaskListGroupItems({ ...base, query: { limit: '2', offset: '1' } })).resolves.toEqual({ items: [], total: 0 })
-    const statements = vi.mocked(query).mock.calls.map((call) => ({ sql: String(call[0]).replace(/\s+/g, ' ').trim(), params: call[1] }))
-    const read = statements.find((call) => call.sql.startsWith('SELECT placement.group_id'))
-    expect(read?.sql).toContain('row_number() OVER (PARTITION BY task_group_items.group_id ORDER BY task_group_items.position, task_group_items.task_id COLLATE "C")')
-    expect(read?.sql).toContain(') AS placement ORDER BY placement.group_id COLLATE "C", placement.position LIMIT $3 OFFSET $4')
-    expect(read?.params).toEqual(['tlst_1', 'org-1', 2, 1])
+  it.each([
+    ['groups', listTaskListGroups, 'SELECT task_groups.id'],
+    ['placements', listTaskListGroupItems, 'SELECT placement.group_id'],
+  ] as const)('list %s reads membership, rows and count on the same snapshot', async (kind, list, projection) => {
+    const input = { ...base, query: { limit: '0' } }
+    respondWith({ myRole: null })
+    await expect(list(input)).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+    expect(state.calls).toHaveLength(2)
+    state.calls.length = 0
+    respondWith({ myRole: 'read' })
+    await expect(list(input)).rejects.toMatchObject({ status: 422, code: 'INVALID_LIMIT' })
+    expect(state.calls).toHaveLength(2)
+    state.calls.length = 0
+    state.transactions = 0
+    state.respond = (sql) => {
+      if (sql.includes('FROM task_lists WHERE')) return { rows: [listRow('read')] }
+      if (sql.startsWith('SELECT count(*)')) return { rows: [{ n: '1' }] }
+    }
+    await expect(list({ ...base, query: { limit: '2', offset: '1' } })).resolves.toEqual({ items: [], total: 1 })
+    expect(query).not.toHaveBeenCalled()
+    expect(state.transactions).toBe(1)
+    const [isolation, membership, read, count] = sqls()
+    expect(state.calls).toHaveLength(4)
+    expect(isolation).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    expect(membership).toContain('FROM task_lists WHERE')
+    expect(read.startsWith(projection)).toBe(true)
+    expect(count.startsWith('SELECT count(*)')).toBe(true)
+    expect(state.calls.map((call) => call.params)).toEqual([
+      undefined, ['tlst_1', 'org-1', 'usr-1'], ['tlst_1', 'org-1', 2, 1], ['tlst_1', 'org-1'],
+    ])
+    if (kind === 'placements') {
+      expect(read).toContain('row_number() OVER (PARTITION BY task_group_items.group_id ORDER BY task_group_items.position, task_group_items.task_id COLLATE "C")')
+      expect(read).toContain(') AS placement ORDER BY placement.group_id COLLATE "C", placement.position LIMIT $3 OFFSET $4')
+    }
+  })
 
-    answer(null, [])
+  it('pages personal groups including their synthetic default and reads personal placements', async () => {
     await expect(listUserTaskGroups({ orgId: 'org-1', actorId: 'usr-1', query: { offset: '1' } })).resolves.toEqual({ items: [], total: 1 })
     await expect(listUserTaskGroups({ orgId: 'org-1', actorId: 'usr-1', query: {} })).resolves.toEqual({
       items: [{ id: null, scope: 'user', name: '默认分组', position: 0, isDefault: true }], total: 1,
@@ -1883,5 +1966,39 @@ describe('createTask with a source and a dispatch key', () => {
     await expect(createTask({ ...base, assignees: undefined, source: { ...SOURCE, sheetId: 'sht/1' } }))
       .rejects.toMatchObject({ status: 422, code: 'INVALID_SOURCE' })
     expect(state.transactions).toBe(0)
+  })
+})
+
+describe('cursor page service reads', () => {
+  beforeEach(() => {
+    state.calls.length = 0
+    state.transactions = 0
+    state.respond = undefined
+  })
+
+  it.each(['personal', 'named'] as const)('keeps the total unpaged and reads one extra row for %s tasks', async (kind) => {
+    const at = '2026-12-11T00:00:00.123456Z'
+    const cursor = encodeTaskCursor({ updatedAt: at, id: 'z' })
+    state.respond = (sql) => {
+      if (sql.includes('FROM task_lists WHERE')) return { rows: [{ id: 'list', org_id: 'org', my_role: 'owner', owner_id: 'actor', archived_at: null }] }
+      if (sql.startsWith('SELECT count(*)')) return { rows: [{ n: '20' }] }
+      if (sql.includes(' FROM tasks WHERE ')) return { rows: [{ id: 'b', cursor_updated_at: at }, { id: 'a', cursor_updated_at: at }] }
+    }
+    const result = kind === 'personal'
+      ? await listTasksPage({ orgId: 'org', actorId: 'actor', view: 'created', status: 'open', q: 'title', page: parseTaskPage({ limit: 1, cursor }) })
+      : await listTaskListItems({ orgId: 'org', actorId: 'actor', listId: 'list', query: { limit: 1, cursor } })
+    expect(result).toEqual({ items: [{ id: 'b' }], total: 20, nextCursor: encodeTaskCursor({ updatedAt: at, id: 'b' }) })
+    const read = state.calls.find((call) => call.sql.includes(' FROM tasks WHERE '))!
+    expect(read.sql).toContain('(tasks.updated_at, tasks.id) < ($4::timestamptz, $5::text)')
+    expect(read.sql).toContain("to_char(tasks.updated_at AT TIME ZONE 'UTC'")
+    expect(read.params?.slice(-3)).toEqual([at, 'z', 2])
+    const counts = state.calls.filter((call) => call.sql.startsWith('SELECT count(*)'))
+    expect(counts).toHaveLength(1)
+    expect(counts[0].sql).not.toContain('tasks.updated_at')
+    if (kind === 'personal') {
+      expect(read.sql).toContain("tasks.status = 'open'")
+      expect(read.sql).toContain('tasks.title ILIKE $3')
+      expect(counts[0].params).toEqual(['actor', 'org', '%title%'])
+    } else expect(counts[0].params).toEqual(['list', 'org'])
   })
 })

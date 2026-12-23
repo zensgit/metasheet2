@@ -28,14 +28,16 @@ import {
   FieldSchemaChangedError,
   isFieldSchemaFenceRecheckEnabled,
 } from '../multitable/field-schema-fence-recheck'
-import type { YjsBridgeRefusalHandler } from './yjs-record-bridge'
+import { FieldWritePermissionDeniedError } from '../multitable/permission-derivation'
+import { YjsContributionRefusedError, type YjsBridgeRefusalHandler } from './yjs-record-bridge'
+import type { YjsRecordIncarnation } from './yjs-record-incarnation'
 
-export type YjsInvalidate = (recordIds: string[]) => Promise<void>
+export type YjsInvalidate = (recordIds: string[], committedOwners?: YjsRecordIncarnation[]) => Promise<void>
 
 export interface YjsInvalidatorParts {
-  bridge: { cancelPending(recordIds: string[]): void }
-  syncService: { invalidateDocs(recordIds: string[]): Promise<void> }
-  adapter: { notifyInvalidated(recordIds: string[]): void }
+  bridge: { cancelPending(recordIds: string[], owners?: YjsRecordIncarnation[]): void }
+  syncService: { invalidateDocs: YjsInvalidate }
+  adapter: { notifyInvalidated(recordIds: string[], owners?: YjsRecordIncarnation[]): void }
 }
 
 /**
@@ -44,21 +46,74 @@ export interface YjsInvalidatorParts {
  * persisted state failed: their in-memory documents are gone either way.
  */
 export function createYjsInvalidator(parts: YjsInvalidatorParts): YjsInvalidate {
-  return async (recordIds: string[]) => {
+  return async (recordIds, committedOwners) => {
     if (recordIds.length === 0) return
-    parts.bridge.cancelPending(recordIds)
+    if (committedOwners?.some(target => target.epoch === undefined && target.committedVersion === undefined && target.retired !== true)) {
+      console.warn('[yjs] invalidation target lacks a generation, committed version or retirement marker')
+    }
+    parts.bridge.cancelPending(recordIds, committedOwners)
     try {
-      await parts.syncService.invalidateDocs(recordIds)
+      await parts.syncService.invalidateDocs(recordIds, committedOwners)
     } finally {
-      parts.adapter.notifyInvalidated(recordIds)
+      parts.adapter.notifyInvalidated(recordIds, committedOwners)
     }
   }
 }
 
 export function createFieldSchemaRefusalHandler(invalidate: YjsInvalidate): YjsBridgeRefusalHandler {
-  return async (recordId: string, error: unknown) => {
+  return async (recordId, error, owner) => {
     if (!isFieldSchemaFenceRecheckEnabled()) return
     if (!(error instanceof FieldSchemaChangedError)) return
-    await invalidate([recordId])
+    await invalidate([recordId], owner && [owner])
+  }
+}
+
+/**
+ * A realtime write that was refused for an authorization reason leaves its change in the shared
+ * document and in the persisted document state although it never reached the record. The handler
+ * invalidates that generation of the document through the invalidator above: pending writes are
+ * cancelled, the in-memory document and its persisted state are dropped, the editors are told with
+ * the message they already handle, and a reopened document is built from the committed record.
+ *
+ * Authorization reasons are: a contribution that is no longer authorized or cannot be attributed,
+ * and a field the writer may not write. Always active while realtime editing is served; it does not
+ * depend on any switch.
+ */
+export function createAuthorizationRefusalHandler(invalidate: YjsInvalidate): YjsBridgeRefusalHandler {
+  return async (recordId, error, owner) => {
+    if (!(error instanceof YjsContributionRefusedError) && !(error instanceof FieldWritePermissionDeniedError)) return
+    await invalidate([recordId], owner && [owner])
+  }
+}
+
+/**
+ * Every record write of the bridge that did not end in a written record ends the document it came
+ * from: the write threw (validation, record lock, a recovery in progress, a sheet that is not live, a
+ * changed column, an authorization reason), its input could not be built, the record is gone, or the
+ * write service returned without the record. The content of such a write is in the shared document
+ * and in its stored state, and not in the record; left in place it would be confirmed with the next
+ * write that succeeds. The document is invalidated through the invalidator above, so the editors
+ * are told and a reopened document is built from the committed record.
+ *
+ * A write whose builder answered that there is nothing to write is not unsuccessful and does not
+ * come here.
+ */
+export function createUnsuccessfulWriteHandler(invalidate: YjsInvalidate): YjsBridgeRefusalHandler {
+  return async (recordId, _error, owner) => {
+    if (owner) await invalidate([recordId], [owner])
+    else await invalidate([recordId])
+  }
+}
+
+/** Runs each handler in turn; one that fails does not stop the others. */
+export function composeRefusalHandlers(...handlers: YjsBridgeRefusalHandler[]): YjsBridgeRefusalHandler {
+  return async (recordId, error, owner) => {
+    for (const handler of handlers) {
+      try {
+        await handler(recordId, error, owner)
+      } catch (handlerError) {
+        console.error(`[yjs] refusal handler failed for record ${recordId}:`, handlerError)
+      }
+    }
   }
 }

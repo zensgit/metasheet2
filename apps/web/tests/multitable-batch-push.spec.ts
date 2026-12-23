@@ -1,0 +1,437 @@
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { __resetResolvedDirectoryNamesForTests, resolvedUserNames } from '../src/approvals/directoryResolve'
+import { useLocale } from '../src/composables/useLocale'
+import type { MultitableApiClient } from '../src/multitable/api/client'
+import type { BatchPushPage, BatchPushPlan, BatchPushSummary } from '../src/multitable/api/batch-push'
+
+const dialogState = vi.hoisted(() => ({ props: null as Record<string, Function> | null }))
+vi.mock('../src/multitable/components/MetaRecordApprovalSubmitDialog.vue', () => ({ default: defineComponent({
+  props: ['visible', 'submitBatch', 'previewBatch', 'loadTemplate'], emits: ['batch-submitted', 'close'],
+  setup(props, { emit }) { dialogState.props = props; return () => props.visible ? h('button', { 'data-test-send-form': '', onClick: async () => { await props.loadTemplate('template'); await props.submitBatch({ templateId: 'template', formData: { note: 'Shared' } }); emit('batch-submitted') } }, 'Send form') : null },
+}) }))
+import MetaBatchPush from '../src/multitable/components/MetaBatchPush.vue'
+
+const field = { id: 'project', name: 'Project', type: 'string' as const }
+function plan(): BatchPushPlan { return { id: 'plan', sheetId: 'sheet', groupFieldIds: ['project'], fields: [field], groups: ['A', 'B'].map((value, position) => ({ id: value, position, values: [value], records: [{ id: 'row-' + value, label: value, data: { project: value }, changed: false }], instanceId: null, status: 'draft', errorCode: null, hasRequest: false })) } }
+let app: ReturnType<typeof createApp> | undefined
+const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setTimeout(resolve, 0)) }
+function button(label: string) { const result = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label); if (!result) throw new Error('Missing button ' + label); return result }
+async function click(label: string) { button(label).click(); await flush() }
+function summary(id: string): BatchPushSummary { return { id, createdAt: '2026-12-13T00:00:00Z', groupCount: 2, sentCount: 0 } }
+function historyIds() { return [...document.querySelectorAll<HTMLElement>('.batch-push-history-item')].map(row => row.dataset.batchId) }
+function deferredPage() {
+  let resolve!: (page: BatchPushPage) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<BatchPushPage>((finish, fail) => { resolve = finish; reject = fail })
+  return { promise, resolve, reject }
+}
+function setup() {
+  let saved = plan()
+  const client = {
+    getBatchWorkflowSettings: vi.fn(async () => ({})),
+    getBatchWorkflowForm: vi.fn(async () => ({ definitionId: 'published-definition', template: { id: 'template', activeVersionId: 'published', latestVersionId: 'draft', servedVersionId: 'published', formFields: [] } })),
+    previewBatchRoute: vi.fn(async () => []),
+    previewBatchPush: vi.fn(async () => saved), getBatchPush: vi.fn(async () => saved),
+    listBatchPushes: vi.fn(async () => [{ id: 'plan', createdAt: '2026-12-13T00:00:00Z', groupCount: 2, sentCount: 0 }]),
+    listBatchPushPage: vi.fn(async (_sheetId: string, _cursor?: string): Promise<BatchPushPage> => ({ items: [summary('plan')], nextCursor: null })),
+    sendBatchPushGroup: vi.fn(async (_planId: string, groupId: string) => { saved = { ...saved, groups: saved.groups.map(group => group.id === groupId ? { ...group, hasRequest: true, instanceId: 'instance-' + groupId, status: 'pending' } : group) }; return saved }),
+    refreshBatchPushGroup: vi.fn(async () => saved),
+  }
+  const props = reactive({ sheetId: 'sheet', fields: [field], selectedIds: ['row-A', 'row-B'], client: client as unknown as MultitableApiClient })
+  app = createApp({ render: () => h(MetaBatchPush, { ...props, key: props.sheetId }) }); const host = document.createElement('div'); document.body.append(host); app.mount(host)
+  return { client, props, setSaved: (value: BatchPushPlan) => { saved = value } }
+}
+describe('batch push selection and recovery', () => {
+  beforeEach(() => useLocale().setLocale('en'))
+  afterEach(() => { app?.unmount(); document.body.innerHTML = ''; vi.restoreAllMocks() })
+  it('loads saved grouping defaults and blocks preview when settings cannot be read', async () => {
+    const { client } = setup()
+    client.getBatchWorkflowSettings.mockResolvedValueOnce({ groupFieldIds: ['project'] })
+    await click('Push selected records (2)')
+    expect((document.querySelector('input[value="grouped"]') as HTMLInputElement).checked).toBe(true)
+    expect((document.querySelector('.batch-push-fields input') as HTMLInputElement).checked).toBe(true)
+    await click('Preview batches')
+    expect(client.previewBatchPush).toHaveBeenCalledWith('sheet', expect.objectContaining({ groupFieldIds: ['project'] }))
+  })
+  it('does not silently use default routing after a settings read failure', async () => {
+    const { client } = setup(); client.getBatchWorkflowSettings.mockRejectedValueOnce(new Error('Settings unavailable'))
+    await click('Push selected records (2)')
+    expect(button('Preview batches').disabled).toBe(true)
+    expect(client.previewBatchPush).not.toHaveBeenCalled()
+    await click('Reload push settings')
+    expect(button('Preview batches').disabled).toBe(false)
+  })
+  it('uses the active form and pins its published definition through preview and submission', async () => {
+    const { client } = setup()
+    await click('Push selected records (2)'); await click('Preview batches'); await click('Choose workflow and push (2 groups)')
+    const dialog = dialogState.props!
+    const form = await dialog.loadTemplate('template')
+    expect(form.servedVersionId).toBe('published')
+    expect(form.latestVersionId).toBe('draft')
+    const body = { templateId: 'template', formData: { note: 'Shared' } }
+    await dialog.previewBatch(body)
+    expect(client.previewBatchRoute).toHaveBeenCalledWith('plan', ['A', 'B'], { ...body, definitionId: 'published-definition' })
+    await dialog.submitBatch(body)
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'A', { ...body, definitionId: 'published-definition' })
+  })
+  it('rejects an unloaded form and discards late form loads instead of changing the submitted definition', async () => {
+    const { client } = setup()
+    await click('Push selected records (2)'); await click('Preview batches'); await click('Choose workflow and push (2 groups)')
+    const dialog = dialogState.props!
+    await expect(dialog.submitBatch({ templateId: 'template', formData: {} })).rejects.toThrow('Select the workflow again')
+    let finish!: (value: Awaited<ReturnType<typeof client.getBatchWorkflowForm>>) => void
+    client.getBatchWorkflowForm.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const late = dialog.loadTemplate('old-template')
+    await dialog.loadTemplate('template')
+    finish({ definitionId: 'obsolete', template: { id: 'old-template', activeVersionId: 'old', latestVersionId: 'old', servedVersionId: 'old', formFields: [] } })
+    await late
+    await dialog.previewBatch({ templateId: 'template', formData: {} })
+    expect(client.previewBatchRoute).toHaveBeenCalledWith('plan', ['A', 'B'], expect.objectContaining({ definitionId: 'published-definition' }))
+    expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
+  })
+  it('labels independent handling in the preview for the selected publication only', async () => {
+    const { client } = setup()
+    const form = { definitionId: 'published-definition', independentNodeKeys: ['review'], template: { id: 'template', activeVersionId: 'published', latestVersionId: 'draft', servedVersionId: 'published', formFields: [] } }
+    client.getBatchWorkflowForm.mockResolvedValueOnce(form)
+    const previewBatchRoute = client.previewBatchRoute as unknown as ReturnType<typeof vi.fn>
+    previewBatchRoute.mockResolvedValue([{ groupId: 'A', position: 0, preview: { truncated: false, route: [{ nodeKey: 'review', nodeLabel: 'Review' }] } }])
+    await click('Push selected records (2)'); await click('Preview batches'); await click('Choose workflow and push (2 groups)')
+    const dialog = dialogState.props!
+    const body = { templateId: 'template', formData: {} }
+    await dialog.loadTemplate('template')
+    expect((await dialog.previewBatch(body)).route[0].nodeLabel).toBe('Group 1 · Review · Independent parallel')
+    await dialog.loadTemplate('template')
+    expect((await dialog.previewBatch(body)).route[0].nodeLabel).toBe('Group 1 · Review')
+  })
+  it('defaults to a single batch and snapshots the selection before a grid refresh', async () => {
+    const { client, props } = setup()
+    await click('Push selected records (2)')
+    props.selectedIds = ['different']; await nextTick()
+    await click('Preview batches')
+    expect(client.previewBatchPush).toHaveBeenCalledWith('sheet', { operationId: expect.any(String), recordIds: ['row-A', 'row-B'], groupFieldIds: [] })
+    await click('Choose workflow and push (2 groups)')
+    await click('Send form')
+    expect(client.sendBatchPushGroup.mock.calls.map(call => call[1])).toEqual(['A', 'B'])
+    expect(document.querySelector('[data-testid="batch-push-summary"]')?.textContent).toContain('2 sent')
+  })
+  it('supports grouping fields and sends only checked groups', async () => {
+    const { client } = setup()
+    await click('Push selected records (2)')
+    const radio = document.querySelector<HTMLInputElement>('input[value="grouped"]')!; radio.click(); await nextTick()
+    document.querySelector<HTMLInputElement>('.batch-push-fields input')!.click(); await nextTick()
+    await click('Preview batches')
+    expect(client.previewBatchPush.mock.calls[0]).toEqual(['sheet', expect.objectContaining({ groupFieldIds: ['project'] })])
+    document.querySelector<HTMLInputElement>('[data-group-id="B"] input')!.click(); await nextTick()
+    await click('Refresh status')
+    expect((document.querySelector('[data-group-id="B"] input') as HTMLInputElement).checked).toBe(false)
+    await click('Choose workflow and push (1 groups)'); await click('Send form')
+    expect(client.sendBatchPushGroup.mock.calls.map(call => call[1])).toEqual(['A'])
+  })
+  it('recovers prepared failures from history and never resends completed groups', async () => {
+    const { client, setSaved } = setup()
+    const saved = plan(); saved.groups[0].instanceId = 'already-created'; saved.groups[0].status = 'approved'; saved.groups[1].hasRequest = true; saved.groups[1].errorCode = 'BATCH_SUBMIT_FAILED'
+    setSaved(saved)
+    await click('Batch history')
+    document.querySelector<HTMLButtonElement>('.batch-push-history-item')!.click(); await flush()
+    expect((document.querySelector('[data-group-id="A"] input') as HTMLInputElement).disabled).toBe(true)
+    expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
+    await click('Retry prepared groups (1)')
+    expect(client.sendBatchPushGroup).toHaveBeenCalledTimes(1)
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'B', undefined)
+    await click('Back to batch history')
+    expect(document.querySelector('.batch-push-history-item')?.textContent).toContain('2/2 groups sent')
+    expect(client.listBatchPushPage).toHaveBeenCalledTimes(1)
+    expect(client.sendBatchPushGroup).toHaveBeenCalledTimes(1)
+  })
+  it('keeps the same operation id after a lost preview response', async () => {
+    const { client } = setup()
+    client.previewBatchPush.mockRejectedValueOnce(new Error('Network'))
+    await click('Push selected records (2)'); await click('Preview batches'); await click('Preview batches')
+    expect(client.previewBatchPush.mock.calls[0]).toEqual(client.previewBatchPush.mock.calls[1])
+  })
+  it('does not send changed groups until explicit refresh', async () => {
+    const { client, setSaved } = setup(); const saved = plan(); saved.groups[0].records[0].changed = true; setSaved(saved)
+    await click('Push selected records (2)'); await click('Preview batches')
+    await click('Choose workflow and push (1 groups)'); await click('Send form')
+    expect(client.sendBatchPushGroup.mock.calls.map(call => call[1])).toEqual(['B'])
+    expect(document.querySelector('[data-group-id="A"]')?.textContent).toContain('Reload this group')
+  })
+})
+
+describe('batch history pagination', () => {
+  beforeEach(() => useLocale().setLocale('en'))
+  afterEach(() => { app?.unmount(); document.body.innerHTML = ''; vi.restoreAllMocks() })
+
+  it('loads older batches beyond the first 20 and returns from plan inspection with the page and cursor intact', async () => {
+    const { client } = setup()
+    const recent = Array.from({ length: 20 }, (_, index) => summary(`recent-${index}`))
+    const older = [...Array.from({ length: 19 }, (_, index) => summary(`older-${index}`)), summary('plan')]
+    const oldest = [summary('oldest')]
+    client.listBatchPushPage
+      .mockResolvedValueOnce({ items: recent, nextCursor: 'page-2' })
+      .mockResolvedValueOnce({ items: older, nextCursor: 'page-3' })
+      .mockResolvedValueOnce({ items: oldest, nextCursor: null })
+
+    await click('Batch history')
+    expect(historyIds()).toEqual(recent.map(item => item.id))
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('20 batches loaded, newest first')
+    await click('Load older batches')
+    expect(historyIds()).toEqual([...recent, ...older].map(item => item.id))
+    document.querySelector<HTMLButtonElement>('[data-batch-id="plan"]')!.click(); await flush()
+    expect(client.getBatchPush).toHaveBeenCalledWith('plan')
+    expect(document.activeElement).toBe(document.querySelector('[role="dialog"]'))
+    expect(document.querySelector('[data-testid="batch-push-summary"]')?.textContent).toContain('2 groups; 0 sent')
+    expect(client.previewBatchPush).not.toHaveBeenCalled()
+    expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
+
+    await click('Back to batch history')
+    expect(client.listBatchPushPage).toHaveBeenCalledTimes(2)
+    expect(document.activeElement).toBe(document.querySelector('[data-batch-id="plan"]'))
+    expect(historyIds()).toHaveLength(40)
+    await click('Load older batches')
+    expect(historyIds()).toEqual([...recent, ...older, ...oldest].map(item => item.id))
+    expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain('Load older batches')
+    expect(client.listBatchPushPage.mock.calls).toEqual([['sheet', undefined], ['sheet', 'page-2'], ['sheet', 'page-3']])
+    expect(client.listBatchPushes).not.toHaveBeenCalled()
+  })
+
+  it('keeps visible batches on a failed older page and retries the same cursor', async () => {
+    const { client } = setup()
+    const pending = deferredPage()
+    client.listBatchPushPage
+      .mockResolvedValueOnce({ items: [summary('recent')], nextCursor: 'older' })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ items: [summary('older')], nextCursor: null })
+    await click('Batch history')
+    const loadOlder = button('Load older batches')
+    loadOlder.click(); loadOlder.click(); await flush()
+    expect(loadOlder.disabled).toBe(true)
+    expect(client.listBatchPushPage).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Loading older batches')
+    expect(historyIds()).toEqual(['recent'])
+
+    pending.reject(new Error('Connection lost')); await flush()
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not load older batches')
+    expect(historyIds()).toEqual(['recent'])
+    await click('Retry loading batches')
+    expect(client.listBatchPushPage.mock.calls).toEqual([['sheet', undefined], ['sheet', 'older'], ['sheet', 'older']])
+    expect(historyIds()).toEqual(['recent', 'older'])
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('distinguishes a first-page error from an empty history', async () => {
+    const { client } = setup()
+    client.listBatchPushPage.mockRejectedValueOnce(new Error('Network')).mockResolvedValueOnce({ items: [], nextCursor: null })
+    await click('Batch history')
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not load batch history')
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).not.toContain('No batches yet')
+    await click('Retry loading batches')
+    expect(client.listBatchPushPage.mock.calls).toEqual([['sheet', undefined], ['sheet', undefined]])
+    expect(dialog.textContent).toContain('No batches yet')
+    expect(dialog.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('deduplicates batch IDs within and across pages while retaining their order', async () => {
+    const { client } = setup()
+    client.listBatchPushPage
+      .mockResolvedValueOnce({ items: [summary('first'), summary('first'), summary('second')], nextCursor: 'older' })
+      .mockResolvedValueOnce({ items: [summary('second'), summary('third'), summary('third')], nextCursor: null })
+    await click('Batch history')
+    expect(historyIds()).toEqual(['first', 'second'])
+    await click('Load older batches')
+    expect(historyIds()).toEqual(['first', 'second', 'third'])
+  })
+
+  it('reopens at the recent page and ignores an older page that arrives during the new load', async () => {
+    const { client } = setup()
+    const late = deferredPage()
+    const reopened = deferredPage()
+    client.listBatchPushPage
+      .mockResolvedValueOnce({ items: [summary('first-open')], nextCursor: 'older' })
+      .mockReturnValueOnce(late.promise)
+      .mockReturnValueOnce(reopened.promise)
+    await click('Batch history'); await click('Load older batches')
+    await click('Close'); await click('Batch history')
+    expect(historyIds()).toEqual([])
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('Loading recent batches')
+    late.resolve({ items: [summary('stale')], nextCursor: 'stale-cursor' }); await flush()
+    expect(historyIds()).toEqual([])
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('Loading recent batches')
+    reopened.resolve({ items: [summary('second-open')], nextCursor: null }); await flush()
+    expect(historyIds()).toEqual(['second-open'])
+    expect(client.listBatchPushPage.mock.calls).toEqual([['sheet', undefined], ['sheet', 'older'], ['sheet', undefined]])
+  })
+
+  it('starts fresh when the sheet unmounts and ignores the old sheet’s late failure', async () => {
+    const { client, props } = setup()
+    const late = deferredPage()
+    client.listBatchPushPage.mockReturnValueOnce(late.promise).mockResolvedValueOnce({ items: [summary('other-batch')], nextCursor: null })
+    await click('Batch history')
+    props.sheetId = 'other-sheet'; await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    await click('Batch history')
+    late.reject(new Error('Old sheet request failed')); await flush()
+    expect(historyIds()).toEqual(['other-batch'])
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(client.listBatchPushPage.mock.calls).toEqual([['sheet', undefined], ['other-sheet', undefined]])
+  })
+})
+
+function personPlan(): BatchPushPlan {
+  const field = (id: string, name: string, type: string) => ({ id, name, type })
+  const record = (id: string, owner: string, city: string) => ({ id, label: id, data: { owner, city }, changed: false })
+  return {
+    id: 'plan', sheetId: 'sheet', groupFieldIds: [],
+    fields: [field('owner', 'Owner', 'person'), field('city', 'City', 'string')],
+    groups: [
+      { id: 'A', position: 0, values: [], records: [record('r1', 'user-wang', 'North'), record('r2', 'user-li', 'South')], instanceId: null, status: 'draft', errorCode: null, hasRequest: false },
+      { id: 'B', position: 1, values: [], records: [record('r3', 'user-wang', 'North')], instanceId: null, status: 'draft', errorCode: null, hasRequest: false },
+    ],
+  }
+}
+function maximizeButton() {
+  const button = document.querySelector<HTMLButtonElement>('[data-testid="batch-push-maximize"]')
+  if (!button) throw new Error('Missing maximize button')
+  return button
+}
+async function openDetails(groupId = 'A') {
+  document.querySelector(`[data-group-id="${groupId}"] summary`)!.click()
+  await flush()
+}
+function setValue(input: HTMLInputElement, value: string) {
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+function deferredPlan() {
+  let resolve!: (value: BatchPushPlan) => void
+  const promise = new Promise<BatchPushPlan>(finish => { resolve = finish })
+  return { promise, resolve }
+}
+describe('batch push record review', () => {
+  beforeEach(() => { useLocale().setLocale('en'); __resetResolvedDirectoryNamesForTests() })
+  afterEach(() => { app?.unmount(); document.body.innerHTML = ''; __resetResolvedDirectoryNamesForTests(); vi.restoreAllMocks() })
+
+  it('toggles maximize while busy and returns to the normal size the next time the dialog opens', async () => {
+    const { client } = setup()
+    const pending = deferredPlan()
+    client.previewBatchPush.mockReturnValueOnce(pending.promise)
+    await click('Push selected records (2)')
+    const maximize = maximizeButton()
+    expect(maximize.getAttribute('aria-pressed')).toBe('false')
+    expect(maximize.getAttribute('aria-label')).toBe('Maximize')
+    expect(maximize.disabled).toBe(false)
+    button('Preview batches').click()
+    await nextTick()
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('Processing')
+    expect(maximize.disabled).toBe(false)
+    expect(button('Close').disabled).toBe(true)
+    maximize.click(); await nextTick()
+    expect(maximize.getAttribute('aria-pressed')).toBe('true')
+    expect(maximize.getAttribute('aria-label')).toBe('Restore')
+    expect(document.querySelector('.batch-push')?.classList.contains('is-maximized')).toBe(true)
+    expect(document.querySelector('.batch-push-overlay')?.classList.contains('is-maximized')).toBe(true)
+    pending.resolve(plan()); await flush()
+    await openDetails()
+    const scroll = document.querySelector('.batch-push-scroll')
+    expect(scroll?.classList.contains('is-fill')).toBe(true)
+    maximize.click(); await nextTick()
+    expect(maximize.getAttribute('aria-pressed')).toBe('false')
+    expect(scroll?.classList.contains('is-fill')).toBe(false)
+    await click('Close')
+    await click('Push selected records (2)')
+    expect(maximizeButton().getAttribute('aria-pressed')).toBe('false')
+    expect(maximizeButton().getAttribute('aria-label')).toBe('Maximize')
+    expect(document.querySelector('.batch-push')?.classList.contains('is-maximized')).toBe(false)
+  })
+
+  it('keeps the column select in the tab cycle', async () => {
+    setup()
+    const rect = { width: 8, height: 8, top: 0, left: 0, bottom: 8, right: 8, x: 0, y: 0, toJSON() { return {} } }
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) {
+      const visible = this.tagName === 'SELECT' || this.getAttribute('data-testid') === 'batch-push-maximize'
+      if (!visible) return { length: 0, item: () => null } as unknown as DOMRectList
+      return { length: 1, 0: rect, item: () => rect } as unknown as DOMRectList
+    })
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const select = document.querySelector('select')!
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    select.focus()
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(maximizeButton())
+  })
+
+  it('clears the record search on Escape before it closes the dialog', async () => {
+    const { setSaved } = setup()
+    setSaved(personPlan())
+    resolvedUserNames['user-wang'] = '王芳'
+    resolvedUserNames['user-li'] = '李娜'
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, 'North'); await nextTick()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(input.value).toBe('')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('ignores Escape while an input method is composing', async () => {
+    const { setSaved } = setup()
+    setSaved(personPlan())
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, '王'); await nextTick()
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(input.value).toBe('王')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true }))
+    await nextTick()
+    expect(input.value).toBe('王')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(input.value).toBe('王')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+  })
+
+  it('searches the formatted person name and still submits the same groups and request', async () => {
+    const { client, setSaved } = setup()
+    setSaved(personPlan())
+    resolvedUserNames['user-wang'] = '王芳'
+    resolvedUserNames['user-li'] = '李娜'
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const group = document.querySelector('[data-group-id="A"]')!
+    expect(group.textContent).toContain('王芳')
+    expect(group.textContent).not.toContain('user-wang')
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, '王芳'); await nextTick()
+    expect(document.querySelector('[data-testid="batch-push-match-count"]')?.textContent).toContain('Matched 1 / 2')
+    expect(document.querySelector('[data-testid="batch-push-review-note"]')?.textContent).toContain('does not change what gets pushed')
+    expect(group.textContent).toContain('2 records')
+    expect((document.querySelector('[data-group-id="A"] input[type="checkbox"]') as HTMLInputElement).checked).toBe(true)
+    expect((document.querySelector('[data-group-id="B"] input[type="checkbox"]') as HTMLInputElement).checked).toBe(true)
+    expect(client.previewBatchPush).toHaveBeenCalledTimes(1)
+    expect(client.previewBatchPush).toHaveBeenCalledWith('sheet', expect.objectContaining({ recordIds: ['row-A', 'row-B'], groupFieldIds: [] }))
+    expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
+    await click('Choose workflow and push (2 groups)'); await click('Send form')
+    const request = { templateId: 'template', formData: { note: 'Shared' }, definitionId: 'published-definition' }
+    expect(client.sendBatchPushGroup.mock.calls.map(call => [call[1], call[2]])).toEqual([['A', request], ['B', request]])
+  })
+
+  it('uses the Chinese maximize label', async () => {
+    useLocale().setLocale('zh')
+    setup()
+    await click('下推选中记录 (2)')
+    expect(maximizeButton().getAttribute('aria-label')).toBe('最大化')
+    maximizeButton().click(); await nextTick()
+    expect(maximizeButton().getAttribute('aria-label')).toBe('还原')
+    expect(maximizeButton().getAttribute('aria-pressed')).toBe('true')
+  })
+})

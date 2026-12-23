@@ -55,6 +55,17 @@ describe('DingTalk directory adapter', () => {
     expect(typeof dingtalkDirectoryAdapter.probeConnection).toBe('function')
   })
 
+  it('refuses a changed member identity between its authorized department page and its detail', async () => {
+    const departments = await dingtalkDirectoryAdapter.fetchDepartments(config,'fixture')
+    clientMocks.listDingTalkDepartmentUsers.mockResolvedValue({
+      users:[{userId:'first',unionId:'listed',departmentIds:['1']}],hasMore:false,nextCursor:null,
+    })
+    for (const [userId,unionId] of [['other','listed'],['first','different']]) {
+      clientMocks.getDingTalkUserDetail.mockResolvedValue({userId,unionId,departmentIds:['1']})
+      await expect(dingtalkDirectoryAdapter.fetchMembers(config,departments)).rejects.toThrow('identity changed')
+    }
+  })
+
   it('observes retries with the transport observer itself', () => {
     expect(dingtalkDirectoryAdapter.observeRetries).toBe(observeDingTalkTransportRetries)
   })

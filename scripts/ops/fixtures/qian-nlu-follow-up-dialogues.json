@@ -1,0 +1,166 @@
+[
+  {
+    "id": "follow-001", "category": "overdue", "locale": "zh-CN",
+    "turns": [
+      { "question": "哪些已经过期了？", "filter": "overdue", "ids": ["A"], "format": "list" },
+      { "question": "这几条里有多少条？", "filter": "overdue", "ids": ["A"], "format": "count" },
+      { "question": "这些都谁管？", "filter": "overdue", "ids": ["A"], "format": "owners" }
+    ]
+  },
+  {
+    "id": "follow-002", "category": "due_today", "locale": "zh-CN",
+    "turns": [
+      { "question": "今天到期的有哪些？", "filter": "today", "ids": ["B"], "format": "list" },
+      { "question": "当前视图有多少条记录？", "filter": "today", "ids": ["B"], "format": "count" },
+      { "question": "具体有哪些？", "filter": "today", "ids": ["B"], "format": "list" }
+    ]
+  },
+  {
+    "id": "follow-003", "category": "undated", "locale": "zh-CN",
+    "turns": [
+      { "question": "哪些还没设截止日期？", "filter": "undated", "ids": ["D"], "format": "list" },
+      { "question": "负责人是谁？", "filter": "undated", "ids": ["D"], "format": "owners" },
+      { "question": "一共几条？", "filter": "undated", "ids": ["D"], "format": "count" }
+    ]
+  },
+  {
+    "id": "follow-004", "category": "open_owners", "locale": "zh-CN",
+    "turns": [
+      { "question": "还有哪些没完成？", "filter": "open", "ids": ["A", "B", "D", "G"], "format": "list" },
+      { "question": "这几条分别谁在跟？", "filter": "open", "ids": ["A", "B", "D", "G"], "format": "owners" },
+      { "question": "这些里面，哪些今天到期？", "filter": "today", "ids": ["B"], "format": "list" }
+    ]
+  },
+  {
+    "id": "follow-005", "category": "narrow_scope", "locale": "zh-CN",
+    "turns": [
+      { "question": "还有哪些待办？", "filter": "open", "ids": ["A", "B", "D", "G"], "format": "list" },
+      { "question": "其中哪些已经逾期？", "filter": "overdue", "ids": ["A"], "format": "list" },
+      { "question": "其中哪些还没完成？", "filter": "overdue", "ids": ["A"], "format": "list" },
+      { "question": "还有几条？", "filter": "overdue", "ids": ["A"], "format": "count" }
+    ]
+  },
+  {
+    "id": "follow-006", "category": "overdue_en", "locale": "en-US",
+    "turns": [
+      { "question": "Which of these are overdue?", "filter": "overdue", "ids": ["A"], "format": "list" },
+      { "question": "How many of these are left?", "filter": "overdue", "ids": ["A"], "format": "count" },
+      { "question": "Who is looking after these?", "filter": "overdue", "ids": ["A"], "format": "owners" }
+    ]
+  },
+  {
+    "id": "follow-007", "category": "undated_en", "locale": "en-US",
+    "turns": [
+      { "question": "Show open items", "filter": "open", "ids": ["A", "B", "D", "G"], "format": "list" },
+      { "question": "Of these, which have no due date?", "filter": "undated", "ids": ["D"], "format": "list" },
+      { "question": "Who is in charge of these?", "filter": "undated", "ids": ["D"], "format": "owners" }
+    ]
+  },
+  {
+    "id": "follow-008", "category": "mixed_language", "locale": "zh-CN",
+    "turns": [
+      { "question": "只看待办", "filter": "open", "ids": ["A", "B", "D", "G"], "format": "list" },
+      { "question": "  HOW   MANY  ITEMS ?  ", "filter": "open", "ids": ["A", "B", "D", "G"], "format": "count" },
+      { "question": "Among those, which are due today?", "filter": "today", "ids": ["B"], "format": "list" },
+      { "question": "这些谁负责？", "filter": "today", "ids": ["B"], "format": "owners" }
+    ]
+  },
+  {
+    "id": "follow-009", "category": "disjoint_dates", "locale": "zh-CN",
+    "turns": [
+      { "question": "只看逾期", "filter": "overdue", "ids": ["A"], "format": "list" },
+      { "question": "其中哪些今天到期？", "filter": "overdue", "ids": ["A"], "format": "disjoint" },
+      { "question": "由谁负责？", "filter": "overdue", "ids": ["A"], "format": "owners" },
+      { "question": "今天到期的呢？", "filter": "today", "ids": ["B"], "format": "list" }
+    ]
+  },
+  {
+    "id": "follow-010", "category": "relative_scope", "locale": "en-US",
+    "turns": [
+      { "question": "Show items without a due date", "filter": "undated", "ids": ["D"], "format": "list" },
+      { "question": "Of these, show all", "filter": "undated", "ids": ["D"], "format": "list" },
+      { "question": "Which of these are overdue?", "filter": "undated", "ids": ["D"], "format": "disjoint" },
+      { "question": "Count these", "filter": "undated", "ids": ["D"], "format": "count" }
+    ]
+  },
+  {
+    "id": "follow-011", "category": "clear_filter", "locale": "zh-CN",
+    "turns": [
+      { "question": "哪些已逾期？", "filter": "overdue", "ids": ["A"], "format": "list" },
+      { "question": "清除筛选", "filter": "all", "ids": ["A", "B", "C", "D", "G"], "format": "list" },
+      { "question": "分别由谁负责？", "filter": "all", "ids": ["A", "B", "C", "D", "G"], "format": "owners" }
+    ]
+  },
+  {
+    "id": "follow-012", "category": "reopen", "locale": "en-US",
+    "turns": [
+      { "question": "Show overdue items", "filter": "overdue", "ids": ["A"], "format": "list" },
+      { "event": "reopen", "question": "How many are left?", "filter": "overdue", "ids": ["A"], "format": "count" },
+      { "event": "select_today", "question": "List them", "filter": "today", "ids": ["B"], "format": "list" }
+    ]
+  },
+  {
+    "id": "follow-013", "category": "view_switch", "locale": "zh-CN",
+    "turns": [
+      { "question": "哪些逾期了？", "filter": "overdue", "ids": ["A"], "format": "list" },
+      { "event": "switch_view", "question": "还有多少条？", "filter": "all", "ids": ["B", "D"], "format": "count" },
+      { "question": "列出来", "filter": "all", "ids": ["B", "D"], "format": "list" }
+    ]
+  },
+  {
+    "id": "follow-014", "category": "fresh_data", "locale": "zh-CN",
+    "turns": [
+      { "question": "哪些逾期？", "filter": "overdue", "ids": ["A"], "format": "list" },
+      { "event": "complete_a", "question": "还有几条？", "filter": "overdue", "ids": [], "format": "count" },
+      { "question": "查看待办", "filter": "open", "ids": ["B", "D", "G"], "format": "list" }
+    ]
+  },
+  {
+    "id": "follow-015", "category": "read_denied", "locale": "zh-CN",
+    "turns": [
+      { "question": "哪些今天到期？", "filter": "today", "ids": ["B"], "format": "list" },
+      { "event": "deny_read", "question": "谁负责？", "filter": "today", "ids": [], "format": "unavailable" },
+      { "event": "restore_read", "question": "有几条？", "filter": "today", "ids": ["B"], "format": "count" }
+    ]
+  },
+  {
+    "id": "follow-016", "category": "hidden_dates", "locale": "zh-CN",
+    "turns": [
+      { "question": "未设截止日的呢？", "filter": "undated", "ids": ["D"], "format": "list" },
+      { "event": "hide_dates", "question": "多少条？", "filter": "undated", "ids": [], "format": "missing_dates" },
+      { "question": "显示全部", "filter": "all", "ids": ["A", "B", "C", "D", "G"], "format": "list" }
+    ]
+  },
+  {
+    "id": "follow-017", "category": "hidden_owners", "locale": "en-US",
+    "turns": [
+      { "question": "Which are due today?", "filter": "today", "ids": ["B"], "format": "list" },
+      { "question": "Who owns these?", "filter": "today", "ids": ["B"], "format": "owners" },
+      { "event": "hide_owners", "question": "Show owners", "filter": "today", "ids": ["B"], "format": "missing_owners" }
+    ]
+  },
+  {
+    "id": "follow-018", "category": "policy_revoked", "locale": "zh-CN",
+    "turns": [
+      { "question": "查看待办", "filter": "open", "ids": ["A", "B", "D", "G"], "format": "list" },
+      { "event": "disable_assistant", "question": "谁负责？", "filter": "open", "ids": ["A", "B", "D", "G"], "format": "disabled" }
+    ]
+  },
+  {
+    "id": "follow-019", "category": "board_boundary", "locale": "zh-CN",
+    "turns": [
+      { "question": "今天有哪些到期？", "filter": "today", "ids": ["B"], "format": "list" },
+      { "question": "其中哪些是外购还没收到采购回复的？", "filter": "today", "ids": ["B"], "format": "unsupported" },
+      { "question": "具体有哪些？", "filter": "today", "ids": ["B"], "format": "list" }
+    ]
+  },
+  {
+    "id": "follow-020", "category": "read_only", "locale": "zh-CN",
+    "turns": [
+      { "question": "已逾期", "filter": "overdue", "ids": ["A"], "format": "list" },
+      { "question": "把这些标成已完成并通知负责人", "filter": "overdue", "ids": ["A"], "format": "unsupported" },
+      { "question": "谁负责？顺便把这条删掉", "filter": "overdue", "ids": ["A"], "format": "unsupported" },
+      { "question": "还有几条？", "filter": "overdue", "ids": ["A"], "format": "count" }
+    ]
+  }
+]

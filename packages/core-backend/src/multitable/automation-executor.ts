@@ -1,3 +1,4 @@
+import { DirectoryConnectionError } from '../directory/connection-disable'
 /**
  * Automation Executor — V1
  * Core execution pipeline: evaluate conditions, run actions in sequence.
@@ -5,6 +6,7 @@
 
 import { randomUUID } from 'crypto'
 import { recordRecordRevision, recordVersionMarker } from './record-history-service'
+import { assertMergeableWriteInTransaction } from './mergeable-write-probe'
 import { mintOperation, sealOperation } from './operation-ledger'
 import { branchChildStepKey, topLevelStepKey } from './automation-step-key'
 import { deriveRuleActionSetFingerprint } from './automation-rule-fingerprint'
@@ -3671,6 +3673,7 @@ export class AutomationExecutor {
           ensureRecordNotLocked(context.actorId ?? null, lockRow, () => new Error('Record is locked'))
         }
 
+        await assertMergeableWriteInTransaction(query, 'automation update_record')
         // RETURNING version, data: the FULL post-merge row becomes the revision snapshot (NOT the
         // patch — D-1c §4.2's merge trap: a naive `snapshot: patch` truncates every multi-field
         // record; `reconstructRecordsAtT` reads `snapshot` as the full record, record-reconstructor.ts:63).
@@ -5211,6 +5214,7 @@ export class AutomationExecutor {
 
       const seam: FwbUpdateSeam = {
         updateRecordWithRevision: async (t, sheetId, recordId, values) => {
+          await assertMergeableWriteInTransaction(t.query, 'automation update of the record bound to a form snapshot')
           // xbase-write-gated: evaluateCrossBaseWriteGate accepted the server-pinned target above.
           // lock-guarded: recordExists holds FOR UPDATE and calls ensureRecordNotLocked in this transaction.
           // revision-emitted: recordRecordRevision runs below in this transaction before commit.
@@ -6384,7 +6388,7 @@ export class AutomationExecutor {
               statusText: '等待你处理',
               rejectUrl: decisionUrl,
             },
-            {},
+            { appKey: interactiveCardConfig.clientId, integrationId: assigneeIntegrationId || undefined },
             { fetchFn: this.deps.fetchFn },
           )
         }
@@ -6921,7 +6925,7 @@ export class AutomationExecutor {
         // sent; only a provable pre-dispatch failure with no successful batch remains retryable.
         const outcome: OutboundOutcome = sentRecipients.size > 0
           ? 'sent'
-          : inFlightSendBatch
+          : inFlightSendBatch && !(error instanceof DirectoryConnectionError)
             ? classifyOutboundResult(classifyFetchError(error))
             : 'failed'
         await this.recordOutboundTerminal(
@@ -7037,6 +7041,7 @@ export class AutomationExecutor {
           // W0-1 L6-a: withTransaction already holds the canonical fence. Mint after the Class-A claim so a
           // duplicate remains a true no-op, then tag the marker and seal LAST in this same transaction.
           const op = await mintOperation(query, effectiveSheetId)
+          await assertMergeableWriteInTransaction(query, 'automation lock_record')
           // xbase-write-gated: routes through evaluateCrossBaseWrite (gate above) — cross-base lock rejected unless claim==truth + base-write.
           // lock-mgmt: LOCK action — sets the lock columns themselves (not a data edit of a locked row).
           // revision-exempt: lock/unlock metadata-only — no `data` column touched, not a user-content edit.
@@ -7065,6 +7070,7 @@ export class AutomationExecutor {
           // W0-1 L6-a: withTransaction already holds the canonical fence. Mint after the Class-A claim so a
           // duplicate remains a true no-op, then tag the marker and seal LAST in this same transaction.
           const op = await mintOperation(query, effectiveSheetId)
+          await assertMergeableWriteInTransaction(query, 'automation unlock_record')
           // xbase-write-gated: routes through evaluateCrossBaseWrite (gate above) — cross-base unlock rejected unless claim==truth + base-write.
           // lock-mgmt: UNLOCK action — clears the lock columns (decision f: automation may unlock).
           // revision-exempt: lock/unlock metadata-only — no `data` column touched, not a user-content edit.

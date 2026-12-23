@@ -53,6 +53,17 @@ describe('attendance admin guide', () => {
     container.remove()
   })
 
+  it('opens the assignments guide with preview and save instructions for comprehensive hours', async () => {
+    const { container, app } = await mount({ activeSectionId: 'attendance-admin-comprehensive-hours-preview' })
+    const steps = container.querySelector('[data-attendance-guide-article="assignments"] [data-attendance-guide-section="steps"]')
+    expect(steps?.textContent).toContain('核对生效排班选「计划工时」，核对考勤记录选「实际工时」')
+    expect(steps?.textContent).toContain('恰好等于该分钟上限时为正常')
+    expect(steps?.textContent).toContain('结果为违规时拦截本次保存')
+    expect(steps?.textContent).toContain('组织的「排班合规」上限仍会独立检查')
+    app.unmount()
+    container.remove()
+  })
+
   it('filters topics as the search text changes', async () => {
     const { container, app } = await mount()
     const search = container.querySelector<HTMLInputElement>('[data-attendance-guide-search]')
@@ -132,6 +143,8 @@ describe('attendance admin guide', () => {
     const permissions = container.querySelector('[data-attendance-guide-article="permissions"]')
     expect(permissions?.textContent).toContain(exportScopeWording)
     expect(permissions?.textContent).toContain('attendance:import')
+    expect(permissions?.textContent).toContain('导入员是读加导入')
+    expect(permissions?.textContent).toContain('导入员：读 + 导入')
     expect(permissions?.textContent).toContain('管理员：读 + 写 + 审批 + 导入 + 管理')
     expect(permissions?.textContent).not.toContain('管理员：读 + 写 + 审批 + 管理')
     app.unmount()
@@ -192,6 +205,30 @@ describe('attendance admin guide', () => {
     expect(errors?.textContent).toContain('漏打上班卡')
     expect(errors?.textContent).toContain('时间更正')
     expect(errors?.textContent).not.toContain('处理：先点「上班打卡」，再点「下班打卡」')
+    app.unmount()
+    container.remove()
+  })
+
+  // #7072: the guide states the runtime truth: the effective attendance timezone (system default
+  // when multi-timezone is off; trip > employee > group > default when on) replaces the shift's zone.
+  it('explains that the attendance timezone, not the shift timezone, governs punch times', async () => {
+    const { container, app } = await mount()
+    const article = async (id: string) => {
+      container.querySelector<HTMLButtonElement>(`[data-attendance-guide-topic="${id}"]`)!.click()
+      await nextTick()
+      return container.querySelector(`[data-attendance-guide-article="${id}"]`)?.textContent ?? ''
+    }
+    const precedence = '启用后依次用已批准出差、员工时区配置、考勤组时区（已设置时）、系统默认时区'
+    for (const id of ['rules', 'quickstart', 'shifts']) {
+      const text = await article(id)
+      expect(text, id).not.toContain('跟随班次时区')
+      expect(text, id).not.toContain('之后的计算使用班次时区')
+      expect(text, id).not.toContain('考勤组时区只作为组策略保存')
+    }
+    expect(await article('rules')).toContain('未启用多时区时用系统默认时区，考勤组时区不起作用')
+    expect(await article('rules')).toContain(precedence)
+    expect(await article('quickstart')).toContain('班次钟点按考勤时区读取，不按班次自身时区')
+    expect(await article('shifts')).toContain('生效的考勤时区会替换班次自身的时区')
     app.unmount()
     container.remove()
   })

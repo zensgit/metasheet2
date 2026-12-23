@@ -249,10 +249,11 @@ async function requestJson(
   path: string,
   expectedStatus: number,
   init: RequestInit,
+  send: typeof apiFetch = apiFetch,
 ): Promise<unknown> {
   let response: Response
   try {
-    response = await apiFetch(path, init)
+    response = await send(path, init)
   } catch {
     fail('network_error', 0)
   }
@@ -384,6 +385,7 @@ function parseSubmitResult(value: unknown, status: number): ElearningManualGrade
 export async function listElearningManualGradingQueue(
   page: number = ELEARNING_MANUAL_GRADING_PAGE_DEFAULT,
   pageSize: number = ELEARNING_MANUAL_GRADING_PAGE_SIZE_DEFAULT,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningManualGradingQueueResult> {
   const query = new URLSearchParams({
     page: String(requirePageBound(page, ELEARNING_MANUAL_GRADING_PAGE_MAX)),
@@ -393,18 +395,21 @@ export async function listElearningManualGradingQueue(
     `/api/elearning/assessment/manual-grading/attempts?${query.toString()}`,
     200,
     { method: 'GET' },
+    send,
   )
   return parseQueueResult(payload, 200)
 }
 
 export async function getElearningManualGradingDetail(
   attemptId: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningManualGradingDetail> {
   const id = encodeURIComponent(requireInputUuid(attemptId))
   const payload = await requestJson(
     `/api/elearning/assessment/manual-grading/attempts/${id}`,
     200,
     { method: 'GET' },
+    send,
   )
   return parseDetail(payload, 200)
 }
@@ -412,6 +417,7 @@ export async function getElearningManualGradingDetail(
 export async function submitElearningManualGrade(
   attemptId: string,
   input: ElearningManualGradeSubmitRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningManualGradeSubmitResult> {
   const id = encodeURIComponent(requireInputUuid(attemptId))
   const requestId = requireInputUuid(input.requestId)
@@ -430,6 +436,7 @@ export async function submitElearningManualGrade(
         comment,
       }),
     },
+    send,
   )
   return parseSubmitResult(payload, 200)
 }

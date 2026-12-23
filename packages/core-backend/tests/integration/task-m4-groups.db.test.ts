@@ -17,6 +17,7 @@ import {
   type SeededTaskActor,
 } from '../helpers/task-m4-fixtures'
 import { rawRequest, startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * M4 PR-3a S8 (design task-m4-pr3a-backend-design-20260930.md §3.5, §4.3, §4.4, §10.4 groups). The
@@ -273,6 +274,7 @@ async function groupStamps(groupId: string, type: string, after = '-infinity'): 
 async function readPlacements(listId: string, bearer: string, query = ''): Promise<{ rows: Array<[string, string, number]>; total: number }> {
   const response = await app().get(`/api/task-lists/${listId}/group-items${query}`).set(auth(bearer))
   expect(response.status).toBe(200)
+  assertTaskResponse('GET', '/api/task-lists/{id}/group-items', response.status, response.body)
   expect(Object.keys(response.body).sort()).toEqual(['items', 'total'])
   return {
     rows: response.body.items.map((item: { groupId: string; taskId: string; position: number }) => {
@@ -299,6 +301,14 @@ function place(listId: string, taskId: string, bearer: string, body: unknown) {
 
 function placeMine(taskId: string, bearer: string, body: unknown) {
   return app().put(`/api/task-groups/items/${taskId}`).set(auth(bearer)).send(body as object)
+}
+
+function order(listId: string, bearer: string, body: unknown) {
+  return app().put(`/api/task-lists/${listId}/groups/order`).set(auth(bearer)).send(body as object)
+}
+
+function orderMine(bearer: string, body: unknown) {
+  return app().put('/api/task-groups/order').set(auth(bearer)).send(body as object)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -367,6 +377,7 @@ describe('list groups', () => {
     const expected = [`tgrp_y${stamp}`, z, m, B, a]
     const all = await app().get(`/api/task-lists/${listId}/groups`).set(auth(reader.bearer))
     expect(all.status).toBe(200)
+    assertTaskResponse('GET', '/api/task-lists/{id}/groups', all.status, all.body)
     expect(all.body.total).toBe(5)
     expect(all.body.items.map((group: { id: string }) => group.id)).toEqual(expected)
     expect(all.body.items[0]).toEqual({ id: `tgrp_y${stamp}`, scope: 'list', name: TASK_DEFAULT_GROUP_NAME, position: 0, isDefault: true })
@@ -563,6 +574,7 @@ describe('list groups', () => {
     const calls: Array<[Method, string, unknown]> = [
       ['post', `/api/task-lists/${listId}/groups`, { name: '新组' }],
       ['post', `/api/task-lists/${listId}/groups`, {}],
+      ['put', `/api/task-lists/${listId}/groups/order`, {}],
       ['patch', `/api/task-lists/${listId}/groups/${group.id}`, { name: '改名' }],
       ['patch', `/api/task-lists/${listId}/groups/${group.id}`, { name: '' }],
       ['delete', `/api/task-lists/${listId}/groups/${group.id}`, undefined],
@@ -583,7 +595,7 @@ describe('list groups', () => {
     expect((await app().get(`/api/task-lists/${listId}/group-items`).set(auth(reader.bearer))).status).toBe(200)
   })
 
-  it('m4list|second tenant: a member of an org B list holding an org A token gets the 404 of a missing list on the six list group routes; org B is untouched; the org B token reads the groups', async () => {
+  it('m4list|second tenant: a member of an org B list holding an org A token gets the 404 of a missing list on every list group route; org B is untouched; the org B token reads the groups', async () => {
     const stamp = stampOf()
     const orgA = orgOf('stA', stamp)
     const orgB = orgOf('stB', stamp)
@@ -597,6 +609,7 @@ describe('list groups', () => {
     for (const [method, path, body] of [
       ['get', `/api/task-lists/${listB}/groups`, undefined],
       ['post', `/api/task-lists/${listB}/groups`, { name: '新组' }],
+      ['put', `/api/task-lists/${listB}/groups/order`, { expectedOrder: [groupB], order: [groupB] }],
       ['patch', `/api/task-lists/${listB}/groups/${groupB}`, { name: '改名' }],
       ['delete', `/api/task-lists/${listB}/groups/${groupB}`, undefined],
       ['get', `/api/task-lists/${listB}/group-items`, undefined],
@@ -849,6 +862,152 @@ describe('list placements', () => {
 })
 
 // ---------------------------------------------------------------------------------------------
+// Persistent group column order (C8)
+// ---------------------------------------------------------------------------------------------
+
+describe('persistent group order', () => {
+  it('groups|order list: an edit member persists an exact permutation including the default group; placements, row-less tasks, timestamps and every event stay unchanged', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('lord', stamp)
+    const owner = await actor('lordowner', stamp, orgId)
+    const editor = await actor('lordedit', stamp, orgId)
+    const listId = await listVia(owner, [[editor.userId, 'edit']])
+    const defaultId = await defaultGroupOf(listId)
+    const a = (await app().post(`/api/task-lists/${listId}/groups`).set(auth(owner.bearer)).send({ name: 'A' })).body.id as string
+    const b = (await app().post(`/api/task-lists/${listId}/groups`).set(auth(owner.bearer)).send({ name: 'B' })).body.id as string
+    const placed = await itemTask(orgId, owner, listId, '已排序')
+    await itemTask(orgId, owner, listId, '未排序尾段')
+    expect((await place(listId, placed, owner.bearer, { groupId: a, position: 0 })).status).toBe(200)
+    const placementsBefore = await db().query(`SELECT group_id, task_id, org_id, position, created_at FROM task_group_items WHERE org_id = $1 ORDER BY group_id, task_id`, [orgId])
+    const groupsBefore = (await db().query(`SELECT id, updated_at FROM task_groups WHERE list_id = $1 ORDER BY id`, [listId])).rows
+    const listBefore = (await db().query(`SELECT updated_at FROM task_lists WHERE id = $1`, [listId])).rows
+    const eventsBefore = await groupEvents(listId)
+    const taskEventsBefore = await changedEvents(placed)
+
+    const response = await order(listId, editor.bearer, { expectedOrder: [defaultId, a, b], order: [b, defaultId, a] })
+    expect(response.status).toBe(200)
+    assertTaskResponse('PUT', '/api/task-lists/{id}/groups/order', response.status, response.body)
+    expect(Object.keys(response.body).sort()).toEqual(['items', 'total'])
+    expect(response.body.total).toBe(3)
+    expect(response.body.items.map((group: { id: string; position: number }) => [group.id, group.position])).toEqual([[b, 0], [defaultId, 1], [a, 2]])
+    expect(response.body.items.find((group: { id: string }) => group.id === defaultId).isDefault).toBe(true)
+    expect((await listGroupRows(listId)).map((row) => [row.id, row.position])).toEqual([[b, 0], [defaultId, 1], [a, 2]])
+    expect((await db().query(`SELECT group_id, task_id, org_id, position, created_at FROM task_group_items WHERE org_id = $1 ORDER BY group_id, task_id`, [orgId])).rows).toEqual(placementsBefore.rows)
+    expect((await db().query(`SELECT id, updated_at FROM task_groups WHERE list_id = $1 ORDER BY id`, [listId])).rows).toEqual(groupsBefore)
+    expect((await db().query(`SELECT updated_at FROM task_lists WHERE id = $1`, [listId])).rows).toEqual(listBefore)
+    expect(await groupEvents(listId)).toEqual(eventsBefore)
+    expect(await changedEvents(placed)).toEqual(taskEventsBefore)
+    expect(await stored(a)).toEqual([[placed, 0]])
+  })
+
+  it('groups|order personal: the synthetic-only no-op writes nothing; a later order includes the persisted default and leaves placements and events alone; malformed, duplicate, foreign and stale inputs are refused', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('pord', stamp)
+    const me = await actor('pord', stamp, orgId)
+    const synthetic = await orderMine(me.bearer, { expectedOrder: [], order: [] })
+    expect(synthetic.status).toBe(200)
+    expect(synthetic.body).toEqual({ items: [], total: 0 })
+    expect(await userGroupRows(orgId, me.userId)).toEqual([])
+
+    const a = (await app().post('/api/task-groups').set(auth(me.bearer)).send({ name: 'A' })).body.id as string
+    const b = (await app().post('/api/task-groups').set(auth(me.bearer)).send({ name: 'B' })).body.id as string
+    const defaultId = (await userGroupRows(orgId, me.userId))[0].id as string
+    const taskId = await newTask(orgId, me.userId, [me.userId])
+    expect((await placeMine(taskId, me.bearer, { groupId: a, position: 0 })).status).toBe(200)
+    const placementsBefore = await stored(a)
+    const reordered = await orderMine(me.bearer, { expectedOrder: [defaultId, a, b], order: [a, defaultId, b] })
+    expect(reordered.status).toBe(200)
+    assertTaskResponse('PUT', '/api/task-groups/order', reordered.status, reordered.body)
+    expect(reordered.body.items.map((group: { id: string; position: number }) => [group.id, group.position])).toEqual([[a, 0], [defaultId, 1], [b, 2]])
+    expect(reordered.body.total).toBe(3)
+    expect(new Set(reordered.body.items.map((group: { id: string }) => group.id)).size).toBe(3)
+    expect(reordered.body.items.filter((group: { isDefault: boolean }) => group.isDefault)).toHaveLength(1)
+    expect(await stored(a)).toEqual(placementsBefore)
+    expect(await changedEvents(taskId)).toEqual([])
+
+    const before = await orgState(orgId)
+    const expectedOrder = [a, defaultId, b]
+    const invalid: unknown[] = [
+      {}, { expectedOrder, order: expectedOrder, extra: true },
+      { expectedOrder: [a, a, defaultId, b], order: [a, defaultId, b] },
+      { expectedOrder, order: [a, defaultId] },
+      { expectedOrder, order: [a, defaultId, `tgrp_foreign${stamp}`] },
+      { expectedOrder: Array.from({ length: 51 }, (_, index) => `tgrp_${index}`), order: [] },
+    ]
+    for (const body of invalid) {
+      const response = await orderMine(me.bearer, body)
+      expect(response.status, JSON.stringify(body)).toBe(422)
+      expect(response.body).toEqual({ error: { code: 'INVALID_GROUP_ORDER' } })
+    }
+    const stale = await orderMine(me.bearer, { expectedOrder: [defaultId, a, b], order: [b, defaultId, a] })
+    expect(stale.status).toBe(409)
+    expect(stale.body).toEqual({ error: { code: 'GROUP_ORDER_CONFLICT' } })
+    expect(await orgState(orgId)).toBe(before)
+  })
+
+  it('groups|order strict list and no-op: 50 ids parse but 51 are 422 before planning; missing, duplicate and foreign targets are 422; stale and reordered baselines are 409; refusals write nothing', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('sord', stamp)
+    const owner = await actor('sord', stamp, orgId)
+    const listId = await listVia(owner)
+    const defaultId = await defaultGroupOf(listId)
+    const a = (await app().post(`/api/task-lists/${listId}/groups`).set(auth(owner.bearer)).send({ name: 'A' })).body.id as string
+    const b = (await app().post(`/api/task-lists/${listId}/groups`).set(auth(owner.bearer)).send({ name: 'B' })).body.id as string
+    const baseline = [defaultId, a, b]
+    const before = await orgState(orgId)
+    const invalid: unknown[] = [
+      null, [], { expectedOrder: baseline }, { order: baseline },
+      { expectedOrder: baseline, order: baseline, extra: false },
+      { expectedOrder: [defaultId, defaultId, a, b], order: baseline },
+      { expectedOrder: baseline, order: [defaultId, a] },
+      { expectedOrder: baseline, order: [defaultId, a, `tgrp_missing${stamp}`] },
+      { expectedOrder: Array.from({ length: 51 }, (_, index) => `tgrp_${index}`), order: baseline },
+    ]
+    for (const body of invalid) {
+      const response = await order(listId, owner.bearer, body)
+      expect(response.status, JSON.stringify(body)).toBe(422)
+      expect(response.body).toEqual({ error: { code: 'INVALID_GROUP_ORDER' } })
+    }
+    for (const expectedOrder of [[a, defaultId, b], [defaultId, b], [defaultId, a, b, `tgrp_new${stamp}`]]) {
+      const stale = await order(listId, owner.bearer, { expectedOrder, order: expectedOrder })
+      expect(stale.status).toBe(409)
+      expect(stale.body).toEqual({ error: { code: 'GROUP_ORDER_CONFLICT' } })
+    }
+    expect(await orgState(orgId)).toBe(before)
+    const noop = await order(listId, owner.bearer, { expectedOrder: baseline, order: baseline })
+    expect(noop.status).toBe(200)
+    expect(noop.body.items.map((group: { id: string }) => group.id)).toEqual(baseline)
+    expect(await orgState(orgId)).toBe(before)
+  })
+
+  it('groups|order concurrent baselines: requests serialized by the structure lock produce one 200 and one stale 409, and the loser never overwrites the winner', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('cord', stamp)
+    const owner = await actor('cord', stamp, orgId)
+    const listId = await listVia(owner)
+    const defaultId = await defaultGroupOf(listId)
+    const a = (await app().post(`/api/task-lists/${listId}/groups`).set(auth(owner.bearer)).send({ name: 'A' })).body.id as string
+    const b = (await app().post(`/api/task-lists/${listId}/groups`).set(auth(owner.bearer)).send({ name: 'B' })).body.id as string
+    const expectedOrder = [defaultId, a, b]
+    const before = await orgState(orgId)
+    const { result } = await whileStructureLockHeld(orgId, () => Promise.all([
+      order(listId, owner.bearer, { expectedOrder, order: [a, defaultId, b] }),
+      order(listId, owner.bearer, { expectedOrder, order: [b, defaultId, a] }),
+    ]), undefined, 2)
+    expect(result.map((response) => response.status).sort()).toEqual([200, 409])
+    const winner = result.find((response) => response.status === 200)
+    const loser = result.find((response) => response.status === 409)
+    expect(loser?.body).toEqual({ error: { code: 'GROUP_ORDER_CONFLICT' } })
+    expect((await listGroupRows(listId)).map((row) => row.id)).toEqual(winner?.body.items.map((group: { id: string }) => group.id))
+    const after = JSON.parse(await orgState(orgId)) as { items: unknown[]; listEvents: unknown[]; taskEvents: unknown[] }
+    const initial = JSON.parse(before) as { items: unknown[]; listEvents: unknown[]; taskEvents: unknown[] }
+    expect(after.items).toEqual(initial.items)
+    expect(after.listEvents).toEqual(initial.listEvents)
+    expect(after.taskEvents).toEqual(initial.taskEvents)
+  }, 60000)
+})
+
+// ---------------------------------------------------------------------------------------------
 // Personal scope
 // ---------------------------------------------------------------------------------------------
 
@@ -963,6 +1122,7 @@ describe('personal groups', () => {
     }
     const all = await app().get('/api/task-groups').set(auth(me.bearer))
     expect(all.status).toBe(200)
+    assertTaskResponse('GET', '/api/task-groups', all.status, all.body)
     expect(all.body.total).toBe(3)
     const items = all.body.items as Array<{ id: string; name: string }>
     expect(items.map((group) => group.name)).toEqual([TASK_DEFAULT_GROUP_NAME, '本周', '下周'])
@@ -1223,6 +1383,9 @@ describe('personal groups', () => {
     const target = await placeMine(taskA, me.bearer, { groupId: groupB.id, position: 0 })
     expect(target.status).toBe(422)
     expect(target.body).toEqual({ error: { code: 'INVALID_GROUP' } })
+    const orderCrossTenant = await orderMine(me.bearer, { expectedOrder: [groupB.id], order: [groupB.id] })
+    expect(orderCrossTenant.status).toBe(409)
+    expect(orderCrossTenant.body).toEqual({ error: { code: 'GROUP_ORDER_CONFLICT' } })
     expect(await orgState(orgB)).toBe(before)
     const listB = await app().get('/api/task-groups').set(auth(bearerB))
     expect(listB.body.items.map((group: { id: string }) => group.id)).toEqual([defaultB, groupB.id])
@@ -1268,8 +1431,10 @@ describe('permission codes and missing org', () => {
     orgId: string
     listId: string
     group: string
+    defaultGroup: string
     taskId: string
     mineGroup: Record<string, string>
+    mineDefault: Record<string, string>
   }
   type CodeRoute = {
     label: string
@@ -1279,12 +1444,23 @@ describe('permission codes and missing org', () => {
   const CODE_ROUTES: CodeRoute[] = [
     { label: 'GET /api/task-lists/:id/groups', code: 'read', call: (ctx) => ({ method: 'get', path: `/api/task-lists/${ctx.listId}/groups` }) },
     { label: 'POST /api/task-lists/:id/groups', code: 'write', call: (ctx) => ({ method: 'post', path: `/api/task-lists/${ctx.listId}/groups`, body: { name: '新组' } }) },
+    { label: 'PUT /api/task-lists/:id/groups/order', code: 'write', call: (ctx) => ({
+      method: 'put', path: `/api/task-lists/${ctx.listId}/groups/order`,
+      body: { expectedOrder: [ctx.defaultGroup, ctx.group], order: [ctx.group, ctx.defaultGroup] },
+    }) },
     { label: 'PATCH /api/task-lists/:id/groups/:groupId', code: 'write', call: (ctx) => ({ method: 'patch', path: `/api/task-lists/${ctx.listId}/groups/${ctx.group}`, body: { name: '改名' } }) },
     { label: 'DELETE /api/task-lists/:id/groups/:groupId', code: 'write', call: (ctx) => ({ method: 'delete', path: `/api/task-lists/${ctx.listId}/groups/${ctx.group}` }) },
     { label: 'GET /api/task-lists/:id/group-items', code: 'read', call: (ctx) => ({ method: 'get', path: `/api/task-lists/${ctx.listId}/group-items` }) },
     { label: 'PUT /api/task-lists/:id/group-items/:taskId', code: 'write', call: (ctx) => ({ method: 'put', path: `/api/task-lists/${ctx.listId}/group-items/${ctx.taskId}`, body: { groupId: ctx.group, position: 0 } }) },
     { label: 'GET /api/task-groups', code: 'read', call: () => ({ method: 'get', path: '/api/task-groups' }) },
     { label: 'POST /api/task-groups', code: 'write', call: () => ({ method: 'post', path: '/api/task-groups', body: { name: '新组' } }) },
+    { label: 'PUT /api/task-groups/order', code: 'write', call: (ctx, who) => ({
+      method: 'put', path: '/api/task-groups/order',
+      body: {
+        expectedOrder: [ctx.mineDefault[who.userId], ctx.mineGroup[who.userId]],
+        order: [ctx.mineDefault[who.userId], ctx.mineGroup[who.userId]],
+      },
+    }) },
     { label: 'GET /api/task-groups/items', code: 'read', call: () => ({ method: 'get', path: '/api/task-groups/items' }) },
     { label: 'PUT /api/task-groups/items/:taskId', code: 'write', call: (ctx) => ({ method: 'put', path: `/api/task-groups/items/${ctx.taskId}`, body: { groupId: null, position: 0 } }) },
     { label: 'PATCH /api/task-groups/:groupId', code: 'write', call: (ctx, who) => ({ method: 'patch', path: `/api/task-groups/${ctx.mineGroup[who.userId]}`, body: { name: '改名' } }) },
@@ -1309,11 +1485,12 @@ describe('permission codes and missing org', () => {
     )
     await seedItem(listId, taskId, orgId)
     const mineGroup: Record<string, string> = {}
+    const mineDefault: Record<string, string> = {}
     for (const who of [wrong, right]) {
-      await seedUserGroup(orgId, who.userId, TASK_DEFAULT_GROUP_NAME, 0, true)
+      mineDefault[who.userId] = await seedUserGroup(orgId, who.userId, TASK_DEFAULT_GROUP_NAME, 0, true)
       mineGroup[who.userId] = await seedUserGroup(orgId, who.userId, '我的', 1, false)
     }
-    const ctx: Ctx = { orgId, listId, group, taskId, mineGroup }
+    const ctx: Ctx = { orgId, listId, group, defaultGroup: await defaultGroupOf(listId), taskId, mineGroup, mineDefault }
     const before = await orgState(orgId)
     const denied = route.call(ctx, wrong)
     const refused = await send(denied.method, denied.path, wrong.bearer, denied.body)
@@ -1325,7 +1502,7 @@ describe('permission codes and missing org', () => {
     expect(response.status).toBe(200)
   })
 
-  it('groups|no org: the eight writes are 422 ORG_MISSING, the two list-scope reads 404 and the two personal reads the degraded body without total; nothing written', async () => {
+  it('groups|no org: every group write is 422 ORG_MISSING, the two list-scope reads 404 and the two personal reads the degraded body without total; nothing written', async () => {
     const stamp = stampOf()
     const orgId = orgOf('noorg', stamp)
     const owner = await actor('noorg', stamp, orgId)
@@ -1338,6 +1515,8 @@ describe('permission codes and missing org', () => {
     for (const [method, path, body] of [
       ['post', `/api/task-lists/${listId}/groups`, { name: '新组' }],
       ['post', `/api/task-lists/${listId}/groups`, {}],
+      ['put', `/api/task-lists/${listId}/groups/order`, {}],
+      ['put', '/api/task-groups/order', {}],
       ['patch', `/api/task-lists/${listId}/groups/${group}`, { name: '改名' }],
       ['delete', `/api/task-lists/${listId}/groups/${group}`, undefined],
       ['put', `/api/task-lists/${listId}/group-items/${taskId}`, { groupId: null, position: 0 }],

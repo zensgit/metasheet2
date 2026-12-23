@@ -133,6 +133,19 @@ describe('copyText() / canCopyText() / readClipboardText()', () => {
     expect(document.querySelectorAll('textarea')).toHaveLength(0)
   })
 
+  it('does not replay an older denied copy over a newer successful write', async () => {
+    let deny!: (error: Error) => void
+    const writeText = vi.fn().mockReturnValueOnce(new Promise<void>((_, reject) => { deny = reject }))
+      .mockResolvedValueOnce(undefined)
+    stubClipboard({ writeText })
+    const fallback = stubExecCommand(() => true)
+    const first = copyText('first')
+    await expect(copyText('second')).resolves.toBe(true)
+    deny(new Error('NotAllowedError'))
+    await expect(first).resolves.toBe(false)
+    expect(fallback).not.toHaveBeenCalled()
+  })
+
   it('② writeText throws synchronously: same fallback', async () => {
     stubClipboard({ writeText: () => { throw new TypeError('boom') } })
     const execCommand = stubExecCommand(() => true)

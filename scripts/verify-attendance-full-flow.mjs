@@ -3,6 +3,7 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { selectAttendanceAdminWorkspaceSection } from './ops/attendance-admin-navigation.mjs'
+import { detectAttendanceShellChrome, hasAttendanceShellSection, openAttendanceShellSection } from './ops/attendance-shell-sections.mjs'
 import { AcceptanceTenantError, verifyAcceptanceTokenTenant } from './ops/attendance-acceptance-preflight.mjs'
 
 const webUrl = process.env.WEB_URL || 'http://localhost:8899/'
@@ -336,8 +337,11 @@ async function assertNavForAttendanceMode(page) {
   if (await gridLink.count()) {
     throw new Error('Expected attendance-focused nav (no Grid link), but Grid link is visible')
   }
+  // An attendance-focused bar has an Attendance link (earlier builds drew one; the brand is still named so), or,
+  // on builds from 2026-12 on, the attendance sections themselves as its entries. Either is accepted, so this does
+  // not come to depend on what the brand happens to be called.
   const attendanceLink = page.getByRole('link', { name: labels.attendance })
-  if (!(await attendanceLink.count())) {
+  if (!(await attendanceLink.count()) && (await detectAttendanceShellChrome(page)) !== 'top-bar') {
     throw new Error('Expected Attendance link in nav, but not found')
   }
 }
@@ -357,10 +361,11 @@ async function getVisibleRecordsSection(page) {
   })
   if (await recordsSection.count() && await recordsSection.first().isVisible().catch(() => false)) return recordsSection
 
-  const reportsTab = page.getByRole('button', { name: labels.reports }).first()
-  if (await reportsTab.count()) {
+  // The Reports section is an entry of the application top bar on builds from 2026-12 on, and a button of the
+  // page's own row before that (scripts/ops/attendance-shell-sections.mjs).
+  if (await hasAttendanceShellSection(page, 'reports', labels.reports)) {
     logInfo('Records section not visible on overview; switching to Reports tab')
-    await reportsTab.click()
+    await openAttendanceShellSection(page, 'reports', labels.reports, timeoutMs)
     await recordsSection.first().waitFor({ timeout: timeoutMs })
     return recordsSection
   }
@@ -378,9 +383,8 @@ async function refreshRecords(page) {
 }
 
 async function switchToOverview(page) {
-  const overviewTab = page.getByRole('button', { name: labels.overview }).first()
-  if (await overviewTab.count()) {
-    await overviewTab.click()
+  if (await hasAttendanceShellSection(page, 'overview', labels.overview)) {
+    await openAttendanceShellSection(page, 'overview', labels.overview, timeoutMs)
     await page.getByRole('heading', { name: labels.attendance }).first().waitFor({ timeout: timeoutMs })
   }
 }
@@ -1122,7 +1126,7 @@ async function run() {
 
   // Admin Center (if enabled)
   if (features.attendanceAdmin) {
-    await page.getByRole('button', { name: labels.adminCenter }).click()
+    await openAttendanceShellSection(page, 'admin', labels.adminCenter, timeoutMs)
     if (mobile) {
       const desktopRecommendedHeading = page.getByRole('heading', { name: labels.desktopRecommended }).first()
       const adminConsoleHeading = page.getByRole('heading', { name: labels.adminConsole }).first()
@@ -1200,7 +1204,7 @@ async function run() {
 
   // Workflow Designer (if enabled)
   if (features.workflow) {
-    await page.getByRole('button', { name: labels.workflowDesigner }).click()
+    await openAttendanceShellSection(page, 'workflow', labels.workflowDesigner, timeoutMs)
     if (mobile) {
       await page.getByRole('heading', { name: labels.desktopRecommended }).waitFor({ timeout: timeoutMs })
       await page.getByRole('button', { name: labels.backToOverview }).click()

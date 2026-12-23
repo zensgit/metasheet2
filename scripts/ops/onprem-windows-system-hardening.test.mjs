@@ -537,6 +537,139 @@ if (Test-Path -LiteralPath (Join-Path $liveRoot 'apps/web/node_modules/new.txt')
   }
 })
 
+for (const scenario of ['migration_failed', 'migration_committed']) {
+  test(`InstallDeps=1 recovers ${scenario} from the observed migration ledger`, () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ms2-apply-ledger-'))
+    const stage = path.join(root, 'stage')
+    const packageName = 'metasheet-multitable-onprem-ledger-fixture'
+    const pkg = path.join(stage, packageName)
+    const live = path.join(root, 'live')
+    const archive = path.join(root, 'upgrade.tgz')
+    const ledger = path.join(root, 'ledger.txt')
+    const plan = path.join(root, 'approved-plan.json')
+    const preview = path.join(root, 'preview-plan.json')
+    const restartLog = path.join(root, 'restart.txt')
+    const staging = path.join(root, 'runtime-stage')
+    const apply = path.join(root, 'apply-under-test.ps1')
+    const envFile = path.join(live, 'app.env')
+    const backendDist = 'packages/core-backend/dist/src'
+    const selectedDatabase = 'postgresql://synthetic@127.0.0.1/selected'
+    try {
+      writeFixtureFile(path.join(live, 'package.json'), '{"name":"live-fixture"}')
+      writeFixtureFile(path.join(live, 'node_modules/old.txt'), 'old deps')
+      writeFixtureFile(path.join(live, backendDist, 'index.js'), '// old runtime\n')
+      writeFixtureFile(path.join(live, 'version.txt'), 'r88-v12')
+      writeFixtureFile(envFile, `DATABASE_URL=${selectedDatabase}\n`)
+      writeFixtureFile(path.join(live, 'docker/app.env'), 'DATABASE_URL=postgresql://synthetic@127.0.0.1/other\n')
+      writeFixtureFile(path.join(pkg, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
+      writeFixtureFile(path.join(pkg, 'PACKAGE-METADATA.json'), '{"pnpmVersion":"9.15.9"}')
+      writeFixtureFile(path.join(pkg, 'package.json'), '{"name":"new-fixture","packageManager":"pnpm@9.15.9"}')
+      writeFixtureFile(path.join(pkg, 'scripts/ops/multitable-onprem-apply-package.ps1'), '# overlay marker')
+      writeFixtureFile(path.join(pkg, 'version.txt'), 'approval-package')
+      writeFixtureFile(path.join(pkg, backendDist, 'index.js'), '// upgraded runtime\n')
+      writeFixtureFile(ledger, 'a'.repeat(64))
+      writeFixtureFile(path.join(pkg, backendDist, 'db/migrate.js'), `
+const fs = require('node:fs')
+const target = process.env.DATABASE_URL
+if (target !== ${JSON.stringify(selectedDatabase)}) process.exit(7)
+if (process.argv[2] === '--ledger') {
+  console.log('MIGRATION_LEDGER_SHA256=' + fs.readFileSync(process.env.FIXTURE_LEDGER, 'utf8'))
+} else if (process.argv[2] === '--plan-upgrade') {
+  console.log('PACKAGE_MIGRATION_PLAN=' + JSON.stringify({ fixture: true, migrations: ['approved'] }))
+} else if (process.argv[2] !== '--apply-package-plan' || process.argv[3] !== process.env.FIXTURE_PLAN || process.argv[4] !== 'up' || process.argv[5] !== '123') {
+  process.exit(9)
+} else if (process.env.FIXTURE_SCENARIO === 'migration_failed') {
+  process.exit(8)
+} else {
+  fs.writeFileSync(process.env.FIXTURE_LEDGER, 'b'.repeat(64))
+}
+`)
+      writeFixtureFile(path.join(pkg, 'scripts/ops/attendance-onprem-start-pm2.ps1'), String.raw`
+param([string]$RootDir, [string]$EnvFile, [switch]$VerifyUpgradeConfig, [switch]$VerifyStartedConfig, [switch]$ReadUpgradeBackendPid)
+if ($EnvFile -cne (Join-Path $RootDir 'app.env')) { throw 'wrong fixture env path' }
+if ($VerifyUpgradeConfig) {
+  if ($ReadUpgradeBackendPid) { return 123 }
+  return
+}
+if (!$VerifyStartedConfig) { throw 'fixture expected post-start verification' }
+$version = Get-Content (Join-Path $RootDir 'version.txt') -Raw
+Add-Content -LiteralPath $env:FIXTURE_RESTART -Value $version
+if ($version -eq 'approval-package' -and $env:FIXTURE_SCENARIO -eq 'migration_committed') { throw 'fixture PM2 failed' }
+$global:LASTEXITCODE = 0
+`)
+      createTarArchive(stage, packageName, archive)
+      const instrument = String.raw`
+$ErrorActionPreference = 'Stop'
+$tokens = $null; $errors = $null
+$parsed = [System.Management.Automation.Language.Parser]::ParseFile($env:APPLY_SCRIPT, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw 'invalid apply script' }
+$stubs = @{
+  'Initialize-PinnedPnpm' = "function Initialize-PinnedPnpm { return 'fixture-pnpm' }"
+  'Invoke-PnpmSingleLine' = "function Invoke-PnpmSingleLine { return '9.15.9' }"
+  'Invoke-DependencyInstall' = @'
+function Invoke-DependencyInstall {
+  param([string]$RootDir)
+  $modules = Join-Path $RootDir 'node_modules'
+  New-Item -ItemType Directory -Path $modules -Force | Out-Null
+  Set-Content -LiteralPath (Join-Path $modules 'new.txt') -Value 'new deps'
+}
+'@
+}
+$source = $parsed.Extent.Text
+foreach ($function in ($parsed.FindAll({ param($ast) $ast -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) |
+  Where-Object { $stubs.ContainsKey($_.Name) } | Sort-Object { $_.Extent.StartOffset } -Descending)) {
+  $start = $function.Extent.StartOffset
+  $source = $source.Remove($start, $function.Extent.EndOffset - $start).Insert($start, $stubs[$function.Name])
+}
+Set-Content -LiteralPath $env:INSTRUMENTED_APPLY -Value $source
+`
+      const instrumented = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', instrument], {
+        encoding: 'utf8', env: { ...process.env, APPLY_SCRIPT: path.join(repoRoot, 'scripts/ops/multitable-onprem-apply-package.ps1'), INSTRUMENTED_APPLY: apply },
+      })
+      assert.equal(instrumented.status, 0, `${instrumented.stdout}\n${instrumented.stderr}`)
+      const runArgs = ['-NoProfile', '-NonInteractive', '-File', apply,
+        '-PackageArchive', archive, '-RootDir', live, '-StagingRoot', staging, '-RunHealthcheck', '0',
+      ]
+      const options = { encoding: 'utf8', env: { ...process.env, FIXTURE_SCENARIO: scenario, FIXTURE_LEDGER: ledger,
+        FIXTURE_RESTART: restartLog, FIXTURE_PLAN: plan } }
+      if (scenario === 'migration_failed') {
+        const noPlan = spawnSync('pwsh', runArgs, options)
+        assert.notEqual(noPlan.status, 0)
+        assert.match(noPlan.stdout + noPlan.stderr, /PACKAGE_MIGRATION_PLAN_REQUIRED/)
+        const planOnly = spawnSync('pwsh', [...runArgs, '-PlanMigrations', '-MigrationPlan', preview], options)
+        assert.equal(planOnly.status, 0, planOnly.stdout + planOnly.stderr)
+        assert.deepEqual(JSON.parse(fs.readFileSync(preview, 'utf8')), { fixture: true, migrations: ['approved'] })
+        assert.equal(fs.readFileSync(path.join(live, 'version.txt'), 'utf8'), 'r88-v12')
+        assert.equal(fs.existsSync(restartLog), false)
+      }
+      writeFixtureFile(plan, '{"fixture":true,"migrations":["approved"]}')
+      const result = spawnSync('pwsh', [...runArgs, '-MigrationPlan', plan], options)
+      const output = `${result.stdout}\n${result.stderr}`
+      assert.notEqual(result.status, 0, output)
+      assert.match(output, /Before upgrade: MIGRATION_LEDGER_SHA256=a{64}/)
+      if (scenario === 'migration_failed') {
+        assert.match(output, /Migration ledger unchanged; restored previous package files and workspace node_modules/)
+        assert.equal(fs.readFileSync(path.join(live, 'version.txt'), 'utf8'), 'r88-v12')
+        assert.equal(fs.readFileSync(path.join(live, 'node_modules/old.txt'), 'utf8'), 'old deps')
+        assert.equal(fs.readFileSync(restartLog, 'utf8').trim(), 'r88-v12')
+      } else {
+        assert.match(output, /PACKAGE_MIGRATION_RECOVERY_REQUIRED/)
+        assert.match(output, /Rollback backup preserved/)
+        assert.equal(fs.readFileSync(path.join(live, 'version.txt'), 'utf8'), 'approval-package')
+        assert.equal(fs.readFileSync(ledger, 'utf8'), 'b'.repeat(64))
+        assert.ok(fs.readdirSync(live).some((name) => name.startsWith('node_modules.mspa-backup-') && fs.existsSync(path.join(live, name, 'old.txt'))))
+        const recovered = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path.join(live, 'scripts/ops/attendance-onprem-start-pm2.ps1'),
+          '-RootDir', live, '-EnvFile', envFile, '-VerifyStartedConfig',
+        ], { encoding: 'utf8', env: { ...process.env, FIXTURE_RESTART: restartLog } })
+        assert.equal(recovered.status, 0, `${recovered.stdout}\n${recovered.stderr}`)
+        assert.equal(fs.readFileSync(restartLog, 'utf8').trim().split(/\r?\n/).length, 2)
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
+
 test('on-prem archive contract includes migration 066 and the documented postdeploy smokes', () => {
   const buildScript = readScript('scripts/ops/multitable-onprem-package-build.sh')
   const verifyScript = readScript('scripts/ops/multitable-onprem-package-verify.sh')

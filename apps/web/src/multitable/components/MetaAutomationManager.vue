@@ -4,7 +4,7 @@
     :model-value="visible"
     class="meta-automation"
     direction="rtl"
-    size="640px"
+    size="min(640px, 100vw)"
     @update:model-value="(value) => { if (!value) $emit('close') }"
   >
     <template #header>
@@ -12,6 +12,7 @@
     </template>
 
     <div class="meta-automation__body">
+        <MetaBatchResultConfig :key="sheetId" :sheet-id="sheetId" :fields="fields" :client="client" :selected-ids="selectedRecordIds" />
         <div v-if="error" class="meta-automation__error" role="alert">{{ error }}</div>
 
         <!-- Create / Edit form -->
@@ -941,6 +942,7 @@
 </template>
 
 <script setup lang="ts">
+import MetaBatchResultConfig from './MetaBatchResultConfig.vue'
 import { copyText } from '../../utils/clipboard'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { ElButton, ElCheckbox, ElDrawer, ElInput, ElMessage, ElMessageBox, ElOption, ElSelect } from 'element-plus'
@@ -1042,6 +1044,7 @@ import { storedRuleHasDeletedTriggerSelfMutation } from '../automationSaveBlockR
 const props = defineProps<{
   visible: boolean
   sheetId: string
+  selectedRecordIds?: string[]
   // `options` mirrors MetaField.options (types.ts): the backend-populated convenience shape for select
   // fields. Pass-through here, but the rule editor READS it (#5742 resultWriteback outcome picker + its
   // missing-option blocker), so leaving it off this declaration types the data away on the way through.

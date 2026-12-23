@@ -145,14 +145,38 @@ test('RS-1 every occurrence of the reader is reviewed; every CALL passes the ser
     // the acknowledgement's re-proof go through readStockPreparationCensusRows) — the sixth call, with the band.
     // Batch-refresh step 6d-2a (S6-6, R-91): the doubled-sheet repair's rows reader (ONE call: the restore's read, the
     // continuation's verification and the fills report share it; the retire's read is computeDryRun's) — the seventh.
-    'lib/http-routes.cjs': sorted(['call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'ref:deps', 'ref:deps', 'ref:deps', 'ref:deps']),
+    // The registered whole-plan target check also reads physical rows on its locked checkout.
+    'lib/http-routes.cjs': sorted(['call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'ref:deps', 'ref:deps', 'ref:deps', 'ref:deps']),
     // readiness's ONE project read (R3), shared since v5 by O-6 and the remnant check (projectRowsOnce).
     'lib/stock-preparation-pilot-readiness.cjs': sorted(['call:band', 'ref:typeof']),
     // the status / board / readiness v3 rows read (R6).
     'lib/stock-preparation-pull-batch-status.cjs': sorted(['call:band', 'ref:status-param', 'ref:typeof']),
-    // the definition, computeDryRun's read (R1) and the __internals export.
-    'lib/stock-preparation-table-actions.cjs': sorted(['call:band', 'definition', 'export']),
+    // Both the dry run and selected archive reader strip the server-held batch band.
+    'lib/stock-preparation-table-actions.cjs': sorted(['call:band', 'call:band', 'definition', 'export']),
   })
+})
+
+test('RS-1b the selected archive and live comparisons strip only the registered tenant’s two physical batch columns', async () => {
+  const { __internals: { readSelectedProjectRows } } = require('../lib/stock-preparation-table-actions.cjs')
+  const { EXISTING_ROW_PULL_BATCH } = require('../lib/stock-preparation-pull-batch.cjs')
+  const calls = []
+  const provisioning = { getFieldId(project, object, key) {
+    calls.push([project, object, key])
+    return 'physical_' + key
+  } }
+  const scope = { tenantId: 'tenant', projectNo: 'SYN-1' }
+  const target = { objectId: 'project-object', sheetId: 'project-sheet', fieldIdMap: { projectNo: 'project' } }
+  const data = { project: scope.projectNo, physical_pullBatch: 'current', physical_firstPullBatch: 'first', notes: 'retained' }
+  const reader = { async queryRecords(request) {
+    assert.equal(request.sheetId, target.sheetId)
+    return [{ id: 'r', version: 1, data }]
+  } }
+  const [row] = await readSelectedProjectRows(reader, provisioning, scope, target)
+  assert.deepEqual(calls, ['pullBatch', 'firstPullBatch'].map(key => ['tenant:integration-core', target.objectId, key]))
+  assert.deepEqual(JSON.parse(JSON.stringify(row)), { projectNo: scope.projectNo, notes: 'retained' })
+  assert.equal(row[EXISTING_ROW_PULL_BATCH].pullBatch, 'current')
+  assert.equal(row[EXISTING_ROW_PULL_BATCH].firstPullBatch, 'first')
+  assert.equal(data.physical_pullBatch, 'current')
 })
 
 test('RS-2 every computeDryRun( call in table-actions passes the lane (the strip, and the probe fold while the switch is on)', () => {

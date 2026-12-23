@@ -11,6 +11,7 @@ import type { AuthorizationInputPlan, AuthorizationInputTx } from '../rbac/autho
 import { deriveDelegatedAdminNamespace } from '../rbac/namespace-admission'
 import { assertConfiguredActiveDelegation, initializeDelegationActivation } from './delegated-scope-activation'
 import { PlatformActorAuthorityLost } from './platform-actor-authority'
+import { delegatedScopeTemplateVersion } from './delegated-scope-template-version'
 import {
   isDelegatedScopeExactDepartmentEnabled,
   resolveDelegatedIncludeChildrenWrite,
@@ -56,6 +57,7 @@ export type ApplyDelegatedScopeTemplateCommandInput = {
   namespace: string
   templateId: string
   mode: DelegatedScopeTemplateMode
+  expectedScopeVersion?: string
 }
 
 export type DelegatedScopeTemplateDepartment = {
@@ -70,6 +72,7 @@ export type DelegatedScopeTemplateMemberGroup = {
 export type ApplyDelegatedScopeTemplateCommandResult =
   | { refused: 'namespace'; adminNamespaces: readonly string[] }
   | { refused: 'missing-template'; adminNamespaces: readonly string[] }
+  | { refused: 'template-changed'; adminNamespaces: readonly string[] }
   | { refused: 'empty'; adminNamespaces: readonly string[] }
   | { refused: 'exact'; adminNamespaces: readonly string[] }
   | {
@@ -102,6 +105,7 @@ type TemplateRequest = Readonly<{
   namespace: string
   templateId: string
   mode: DelegatedScopeTemplateMode
+  expectedScopeVersion?: string
 }>
 
 type DelegatedScopeContext = Readonly<{
@@ -186,6 +190,7 @@ function snapshotTemplate(input: ApplyDelegatedScopeTemplateCommandInput): Templ
     namespace: input.namespace,
     templateId: input.templateId,
     mode: input.mode,
+    expectedScopeVersion: input.expectedScopeVersion,
   })
 }
 
@@ -225,11 +230,14 @@ function ownedContext<T extends { actorId: string; userId: string }>(
 ): T & DelegatedScopeContext {
   const roleIds = canonicalParentRoleIds(rawRoleIds)
   const subjects = Object.freeze([...new Set([request.actorId, request.userId])].sort(compareCodeUnits))
+  // Targets are the users whose authorization facts this transaction writes. The operator is named
+  // only as a witness: it is read as the basis of the decision. An operator acting on itself is a target.
+  const targets = Object.freeze([request.userId])
   const plan = Object.freeze({
     intent: 'SET_DELEGATED_SCOPE' as const,
     roleIds,
-    userIds: subjects,
-    admissionUserIds: subjects,
+    userIds: targets,
+    admissionUserIds: targets,
     witness: Object.freeze({
       userIds: subjects,
       admissionUserIds: subjects,
@@ -270,8 +278,8 @@ function assertStructural(
     || !exactKeys(plan, PLAN_KEYS)
     || !exactKeys(plan.witness, WITNESS_KEYS)
     || !sameIds(plan.roleIds, context.roleIds)
-    || !sameIds(plan.userIds, context.subjects)
-    || !sameIds(plan.admissionUserIds, context.subjects)
+    || !sameIds(plan.userIds, [context.userId])
+    || !sameIds(plan.admissionUserIds, [context.userId])
     || !sameIds(plan.witness.userIds, context.subjects)
     || !sameIds(plan.witness.admissionUserIds, context.subjects)
     || nested.some((value) => !Object.isFrozen(value))
@@ -303,6 +311,8 @@ function assertBeforeDml(
 ): void {
   assertStructural(tx, context, nested)
   assertActual(tx, context)
+  // A written user must be a target of the plan: a user named only as a witness is never written.
+  tx.requireWriteTargets([context.userId])
 }
 
 function requireWritableTarget(tx: AuthorizationInputTx, targetId: string): void {
@@ -449,7 +459,7 @@ async function writeDelegatedAdminScopeOnTx(
     const exactDepartmentEnabled = isDelegatedScopeExactDepartmentEnabled()
     const decision = resolveDelegatedIncludeChildrenWrite({
       intent: context.includeChildrenIntent,
-      existingIncludeChildren: exactDepartmentEnabled ? null : stored,
+      existingIncludeChildren: stored,
       exactDepartmentEnabled,
     })
     if (decision.outcome === 'refuse') return { refused: 'exact', adminNamespaces }
@@ -536,6 +546,10 @@ async function applyDelegatedScopeTemplateOnTx(
   if (!templateHeld) return { refused: 'missing-template', adminNamespaces }
   const departments = await readTemplateDepartments(tx, context.templateId)
   const memberGroups = await readTemplateMemberGroups(tx, context.templateId)
+  if (context.expectedScopeVersion !== undefined
+    && context.expectedScopeVersion !== delegatedScopeTemplateVersion(context.templateId, departments, memberGroups)) {
+    return { refused: 'template-changed', adminNamespaces }
+  }
   if (departments.length === 0 && memberGroups.length === 0) return { refused: 'empty', adminNamespaces }
   if (
     !isDelegatedScopeExactDepartmentEnabled()

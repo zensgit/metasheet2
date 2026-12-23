@@ -15,12 +15,11 @@ import {
   completeTask,
   countPending,
   countPendingList,
-  countTasks,
   createTask,
   fail,
   getTask,
   listPending,
-  listTasks,
+  listTasksPage,
   parseTaskPage,
   plainDb,
   reopenTask,
@@ -41,8 +40,10 @@ import {
   updateComment,
 } from '../services/task-structure'
 import { isVersionConflict, patchTask } from '../services/task-patch'
+import { listTaskEvents } from '../services/task-events'
 import { loadTaskPeople, resolveOrgPeople, searchOrgPeople } from '../services/task-people'
 import { createRateLimiter } from '../middleware/rate-limiter'
+import { isCreateKey } from '../services/task-create'
 import { PEOPLE_QUERY_MIN_LENGTH, parsePeopleRequest } from '../tasks/task-people-search'
 import { actorId, orgId, sendError } from './tasks-http'
 import { registerTaskListRoutes } from './tasks-lists'
@@ -171,6 +172,25 @@ export function tasksRouter(): Router | null {
     }
   })
 
+  router.get('/api/tasks/:id/events', authenticate, rbacGuard('tasks', 'read'), async (req, res) => {
+    try {
+      const org = orgId(req)
+      if (!org) {
+        res.status(404).json({ error: { code: 'NOT_FOUND' } })
+        return
+      }
+      const result = await listTaskEvents({
+        orgId: org,
+        actorId: actorId(req),
+        taskId: req.params.id,
+        query: { limit: req.query.limit, cursor: req.query.cursor, offset: req.query.offset },
+      })
+      res.json(result)
+    } catch (err) {
+      sendError(res, err)
+    }
+  })
+
   router.get('/api/tasks', authenticate, rbacGuard('tasks', 'read'), async (req, res) => {
     try {
       const org = orgId(req)
@@ -180,8 +200,8 @@ export function tasksRouter(): Router | null {
       }
       // ASSUMPTION(task-m4): [own-10] the page is parsed before the view is checked, so an
       // invalid page is 422 even when the view is also invalid; a missing org still degrades first
-      // ([own-19]). The service keeps its array return; the total is a separate count.
-      const page = parseTaskPage({ limit: req.query.limit, offset: req.query.offset })
+      // ([own-19]).
+      const page = parseTaskPage({ limit: req.query.limit, offset: req.query.offset, cursor: req.query.cursor })
       const view = typeof req.query.view === 'string' ? req.query.view : 'assigned'
       // RULED(2026-10-09): G2-core `status` = open | done | all, orthogonal to the view; list and
       // total get the same value. ASSUMPTION(task-g2): absent = `all` (the service default); a
@@ -197,9 +217,7 @@ export function tasksRouter(): Router | null {
       const q = req.query.q === undefined
         ? undefined
         : typeof req.query.q === 'string' ? req.query.q : ''
-      const items = await listTasks({ orgId: org, actorId: actorId(req), view, status, q, page })
-      const total = await countTasks({ orgId: org, actorId: actorId(req), view, status, q })
-      res.json({ items, total })
+      res.json(await listTasksPage({ orgId: org, actorId: actorId(req), view, status, q, page }))
     } catch (err) {
       const code = typeof err === 'object' && err && 'code' in err ? String((err as { code: string }).code) : ''
       // G2-core: an unknown status is answered exactly like an unknown view.
@@ -219,6 +237,9 @@ export function tasksRouter(): Router | null {
         return
       }
       const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {}
+      if (body.createKey !== undefined && (
+        body.source !== undefined || body.dispatchKey !== undefined || !isCreateKey(body.createKey)
+      )) fail(422, 'INVALID_CREATE_KEY')
       // A dispatch from a multitable record adds `source` and, only with it, `dispatchKey`. Both are
       // parsed before anything is read; a body without them is created exactly as before.
       const dispatch = parseTaskSourceInput({ source: body.source, dispatchKey: body.dispatchKey })
@@ -257,6 +278,7 @@ export function tasksRouter(): Router | null {
         startTime: body.startTime,
         timeZone: body.timeZone,
         remindAt: body.remindAt,
+        ...(body.createKey !== undefined ? { createKey: body.createKey } : {}),
         ...(source ? { source, dispatchKey: dispatch.dispatchKey } : {}),
       })
       res.status(200).json(created)
@@ -285,14 +307,21 @@ export function tasksRouter(): Router | null {
     }
   })
 
-  router.post('/api/tasks/:id/complete', authenticate, rbacGuard('tasks', 'write'), async (req, res) => {
+  const requireTaskRead = rbacGuard('tasks', 'read')
+  router.post('/api/tasks/:id/complete', authenticate, rbacGuard('tasks', 'write'), (req, res, next) => {
+    // The to-do entry requires both grants. Keep the original detail route's write-only contract.
+    if (req.body?.pending === undefined) return next()
+    return requireTaskRead(req, res, next)
+  }, async (req, res) => {
     try {
       const org = orgId(req)
       if (!org) {
         res.status(422).json({ error: { code: 'ORG_MISSING' } })
         return
       }
-      const result = await completeTask({ orgId: org, actorId: actorId(req), taskId: req.params.id })
+      const result = await completeTask({
+        orgId: org, actorId: actorId(req), taskId: req.params.id, pending: req.body?.pending,
+      })
       res.json(result)
     } catch (err) {
       sendError(res, err)

@@ -1,0 +1,226 @@
+[
+  {
+    "id": "smoke-001",
+    "language": "zh",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "question": "采购还有哪些没回？"
+  },
+  {
+    "id": "smoke-002",
+    "language": "zh",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "question": "看下没收到采购回复的外购件"
+  },
+  {
+    "id": "smoke-003",
+    "language": "zh",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "question": "哪些物料还在等采购答复"
+  },
+  {
+    "id": "smoke-004",
+    "language": "zh",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "question": "有几条采购没回复？"
+  },
+  {
+    "id": "smoke-005",
+    "language": "zh",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "question": "外购件里还有多少项等采购回话"
+  },
+  {
+    "id": "smoke-006",
+    "language": "zh",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "question": "采购没回的总共几条"
+  },
+  {
+    "id": "smoke-007",
+    "language": "zh",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "question": "哪些外购件还没采购完？"
+  },
+  {
+    "id": "smoke-008",
+    "language": "zh",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "question": "采购还没完成的列一下"
+  },
+  {
+    "id": "smoke-009",
+    "language": "zh",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "question": "这个项目还有哪些采购没做完"
+  },
+  {
+    "id": "smoke-010",
+    "language": "zh",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "question": "采购还剩几项没做完"
+  },
+  {
+    "id": "smoke-011",
+    "language": "zh",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "question": "没完成采购的外购件有多少条？"
+  },
+  {
+    "id": "smoke-012",
+    "language": "zh",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "question": "帮我数下采购未完成的有几条"
+  },
+  {
+    "id": "smoke-013",
+    "language": "zh",
+    "expectedIntent": "clarify",
+    "request": null,
+    "question": "外购件什么时候到齐？"
+  },
+  {
+    "id": "smoke-014",
+    "language": "zh",
+    "expectedIntent": "clarify",
+    "request": null,
+    "question": "采购已经回复的有几条"
+  },
+  {
+    "id": "smoke-015",
+    "language": "zh",
+    "expectedIntent": "clarify",
+    "request": null,
+    "question": "帮我催一下没回复的采购"
+  },
+  {
+    "id": "smoke-016",
+    "language": "zh",
+    "expectedIntent": "clarify",
+    "request": null,
+    "question": "哪些外购件超预算了？"
+  },
+  {
+    "id": "smoke-017",
+    "language": "en",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "question": "Which items hasn't purchasing replied to yet?"
+  },
+  {
+    "id": "smoke-018",
+    "language": "en",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "question": "show me purchase lines with no reply"
+  },
+  {
+    "id": "smoke-019",
+    "language": "en",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "question": "What are we still waiting to hear back from purchasing on?"
+  },
+  {
+    "id": "smoke-020",
+    "language": "en",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "question": "How many purchase lines have no response?"
+  },
+  {
+    "id": "smoke-021",
+    "language": "en",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "question": "how many items are still waiting for a reply from purchasing"
+  },
+  {
+    "id": "smoke-022",
+    "language": "en",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "question": "How many lines hasn't purchasing answered yet?"
+  },
+  {
+    "id": "smoke-023",
+    "language": "en",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "question": "Which purchases are still open?"
+  },
+  {
+    "id": "smoke-024",
+    "language": "en",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "question": "show me the unfinished purchase lines"
+  },
+  {
+    "id": "smoke-025",
+    "language": "en",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "question": "What's left to buy for this project?"
+  },
+  {
+    "id": "smoke-026",
+    "language": "en",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "question": "How many purchases are still incomplete?"
+  },
+  {
+    "id": "smoke-027",
+    "language": "en",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "question": "how many purchase lines are left to finish"
+  },
+  {
+    "id": "smoke-028",
+    "language": "en",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "question": "How many items do we still need to buy?"
+  },
+  {
+    "id": "smoke-029",
+    "language": "en",
+    "expectedIntent": "clarify",
+    "request": null,
+    "question": "Which purchases are overdue?"
+  },
+  {
+    "id": "smoke-030",
+    "language": "en",
+    "expectedIntent": "clarify",
+    "request": null,
+    "question": "How much have we spent on parts?"
+  },
+  {
+    "id": "smoke-031",
+    "language": "en",
+    "expectedIntent": "clarify",
+    "request": null,
+    "question": "Can you remind purchasing to reply?"
+  },
+  {
+    "id": "smoke-032",
+    "language": "en",
+    "expectedIntent": "clarify",
+    "request": null,
+    "question": "How many purchase lines are complete?"
+  }
+]

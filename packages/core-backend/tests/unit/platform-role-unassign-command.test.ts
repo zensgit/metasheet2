@@ -136,7 +136,7 @@ describe('unassign command: real default entry and unchanged shared writers', ()
   it('freezes the exact revoke plan and orders R0, parent, all sorted R3, all sorted R5, child', async () => {
     expect(await unassignPlatformUserRoleCommand(input)).toEqual({ blocked: false, membership: { affectedUserIds: ['target'], rowCount: 1, delegatedAdminScopeCleanup: [{ userId: 'target', namespace: 'crm', scopeRows: 0, groupScopeRows: 0 }] }, disabledNamespaces: ['crm'] })
     const plan = mocks.entry.mock.calls[0][0] as AuthorizationInputPlan
-    expect(plan).toEqual({ intent: 'REVOKE_ROLE', roleIds: ['crm_admin'], userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'], witness: { userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'] } })
+    expect(plan).toEqual({ intent: 'REVOKE_ROLE', roleIds: ['crm_admin'], userIds: ['target'], admissionUserIds: ['target'], witness: { userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'] } })
     for (const value of [plan, plan.roleIds, plan.userIds, plan.admissionUserIds, plan.witness, plan.witness?.userIds, plan.witness?.admissionUserIds]) expect(Object.isFrozen(value)).toBe(true)
     const calls = mocks.query.mock.calls
     const world = calls.findIndex(([sql]) => sql.includes('pg_advisory_xact_lock_shared(20261106, 1)'))

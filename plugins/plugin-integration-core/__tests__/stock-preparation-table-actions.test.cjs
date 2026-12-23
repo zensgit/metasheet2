@@ -6,6 +6,7 @@
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { buildStockPreparationFillViewDescriptor } = require('../lib/stock-preparation-target-provisioning.cjs')
 const { withoutReadPhaseClock } = require('./support/dry-run-read-phase-clock.cjs')
 
 const {
@@ -221,9 +222,23 @@ function createRecordsApi({ existing = [], failCreateWith = null } = {}) {
         calls.push(['patchRecord', clone(input)])
         const record = rows.find((row) => row.sheetId === input.sheetId && row.id === input.recordId)
         if (!record) throw new Error(`record not found: ${input.recordId}`)
+        if (input.expectedVersion !== undefined && record.version !== input.expectedVersion) {
+          throw Object.assign(new Error('record version moved'), { code: 'VERSION_CONFLICT' })
+        }
         record.version += 1
         record.data = { ...record.data, ...(input.changes || {}) }
         return clone(record)
+      },
+      async replaceStockPreparationRecord({ sheetId, predecessorId, expectedVersion, predecessorChanges, data }) {
+        const predecessor = rows.find((row) => row.sheetId === sheetId && row.id === predecessorId)
+        const before = clone(predecessor)
+        await this.patchRecord({ sheetId, recordId: predecessorId, changes: predecessorChanges, expectedVersion })
+        try {
+          return await this.createRecord({ sheetId, data })
+        } catch (error) {
+          Object.assign(predecessor, before)
+          throw error
+        }
       },
     },
   }
@@ -1335,7 +1350,477 @@ async function testTargetScopedApiForwardsTheHostFilterValueListDeclaration() {
   assert.equal('supportsFilterValueLists' in denying, false, 'an explicit false is not forwarded as true')
 }
 
+function createReparentedPullFixture(configureUpperBom) {
+  const data = childBomPlmData()
+  data.DN_PDM_PartLibraryInfo.push(
+    { OBJ_ID: 'PART-C', IdentityNo: 'C-001', IdentityName: 'Nut', Material: 'Iron', SysVer: 'V1' },
+    { OBJ_ID: 'PART-D', IdentityNo: 'D-001', IdentityName: 'Washer', Material: 'Iron', SysVer: 'V1' },
+    { OBJ_ID: 'PART-UP', IdentityNo: 'UP-001', IdentityName: 'Upper assembly', Material: 'Steel', SysVer: 'V1' },
+  )
+  data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-A', part_id: 'PART-C', Bom_ExAttr1: '1' })
+  const records = createRecordsApi()
+  const options = {
+    action: baseAction(),
+    parameters: { projectNo: 'P-001' },
+    sourceAdapter: createSourceAdapter(data).adapter,
+    recordsApi: records.recordsApi,
+    tokenStore: createMemoryStorage(),
+  }
+  return {
+    records,
+    preview: () => dryRunStockPreparationAction(options),
+    apply: (dryRun, extra = {}) => applyStockPreparationAction({
+      ...options,
+      sandboxPolicy: SANDBOX_POLICY,
+      permission: 'write',
+      dryRunToken: dryRun.dryRunToken,
+      ...extra,
+    }),
+    pullFromUpperAssembly() {
+      data.DN_PDM_OrderDetailInfo[0].part_id = 'PART-UP'
+      data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-UP', bom_id: 'BOM-UP', SysVer: 'V1', bom_able: true })
+      data.DN_PDM_BomDetailsInfo.push(
+        { bom_pid: 'BOM-UP', part_id: 'PART-A', Bom_ExAttr1: '1' },
+        { bom_pid: 'BOM-UP', part_id: 'PART-D', Bom_ExAttr1: '1' },
+      )
+      if (configureUpperBom) configureUpperBom(data)
+    },
+  }
+}
+
+async function fillChildAssembly(fixture) {
+  assert.equal((await fixture.apply(await fixture.preview())).apply.counts.created, 3)
+  const byPart = (componentSourceId) => fixture.records.rows.find((row) => row.data.componentSourceId === componentSourceId)
+  const bolts = byPart('PART-B')
+  const nuts = byPart('PART-C')
+  await fixture.records.recordsApi.patchRecord({
+    sheetId: bolts.sheetId,
+    recordId: bolts.id,
+    changes: {
+      materialType: 'synthetic-metal', blankType: 'synthetic-bar', stockPreparationStatus: 'synthetic-ready',
+      demandDate: '2028-02-29', leadTimeDays: 4, notes: 'synthetic note',
+    },
+  })
+  await fixture.records.recordsApi.patchRecord({
+    sheetId: nuts.sheetId,
+    recordId: nuts.id,
+    changes: {
+      materialType: 'synthetic-metal', blankType: 'synthetic-sheet', stockPreparationStatus: null,
+      leadTimeDays: 0, demandDate: null,
+    },
+  })
+  return { bolts, nuts }
+}
+
+function reparentedPullFillViewRows(fixture) {
+  const view = buildStockPreparationFillViewDescriptor({
+    provisioning: { getFieldId: (_projectId, _objectId, fieldId) => fieldId },
+    projectId: 'synthetic-project',
+    objectId: 'stockPreparationMain',
+  })
+  const filters = Object.fromEntries(view.filterInfo.conditions.map(({ fieldId, value }) => [fieldId, value]))
+  return fixture.records.recordsApi.queryRecords({ sheetId: 'sheet_stock', filters })
+}
+
+async function testReparentedPullPreservesPrepValuesInFillView() {
+  const fixture = createReparentedPullFixture()
+  const { bolts, nuts } = await fillChildAssembly(fixture)
+  fixture.pullFromUpperAssembly()
+  const dryRun = await fixture.preview()
+  assert.equal(dryRun.status, 'ready')
+  assert.equal(JSON.stringify(dryRun.evidence).includes('synthetic-metal'), false)
+  assert.equal(JSON.stringify(dryRun.evidence).includes('2028-02-29'), false)
+  assert.equal(bolts.data.active, true)
+  assert.equal(fixture.records.rows.length, 3)
+  const result = await fixture.apply(dryRun)
+  assert.equal(result.apply.counts.created, 5)
+  assert.equal(result.apply.counts.inactive, 3)
+  assert.equal(bolts.data.active, false)
+  assert.equal(bolts.data.stockPreparationStatus, 'synthetic-ready')
+  assert.equal(nuts.data.active, false)
+  assert.equal(nuts.data.stockPreparationStatus, null)
+
+  const visible = () => reparentedPullFillViewRows(fixture)
+  const activeRows = await visible()
+  const newBolts = activeRows.find((row) => row.data.componentSourceId === 'PART-B')
+  assert.notEqual(newBolts.id, bolts.id)
+  assert.deepEqual(JSON.parse(newBolts.data.path), ['PART-UP', 'PART-A', 'PART-B'])
+  assert.equal(newBolts.data.materialType, 'synthetic-metal')
+  assert.equal(newBolts.data.blankType, 'synthetic-bar')
+  assert.equal(newBolts.data.stockPreparationStatus, 'synthetic-ready')
+  assert.equal(newBolts.data.demandDate, '2028-02-29')
+  assert.equal(newBolts.data.leadTimeDays, 4)
+  assert.equal(newBolts.data.notes, undefined)
+  const newNuts = activeRows.find((row) => row.data.componentSourceId === 'PART-C')
+  assert.notEqual(newNuts.id, nuts.id)
+  assert.equal(newNuts.data.materialType, 'synthetic-metal')
+  assert.equal(newNuts.data.blankType, 'synthetic-sheet')
+  assert.equal(newNuts.data.stockPreparationStatus ?? null, null)
+  assert.equal(newNuts.data.demandDate, undefined)
+  assert.equal(newNuts.data.leadTimeDays, 0)
+  const newPart = activeRows.find((row) => row.data.componentSourceId === 'PART-D')
+  assert.equal(newPart.data.materialType, undefined)
+
+  await fixture.records.recordsApi.patchRecord({
+    sheetId: newBolts.sheetId,
+    recordId: newBolts.id,
+    changes: { materialType: 'synthetic-edited-after-pull', leadTimeDays: 2, demandDate: '2028-03-06' },
+  })
+  const replay = await fixture.apply(await fixture.preview())
+  assert.equal(replay.apply.counts.created, 0)
+  assert.equal(replay.apply.counts.inactive, 0)
+  const afterReplay = (await visible()).find((row) => row.id === newBolts.id)
+  assert.equal(afterReplay.data.materialType, 'synthetic-edited-after-pull')
+  assert.equal(afterReplay.data.leadTimeDays, 2)
+  assert.equal(afterReplay.data.demandDate, '2028-03-06')
+}
+
+async function testReparentedPullHoldsMultipleNewPositions() {
+  const fixture = createReparentedPullFixture((data) => {
+    data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-UP', part_id: 'PART-B', Bom_ExAttr1: '1' })
+  })
+  const { bolts } = await fillChildAssembly(fixture)
+  fixture.pullFromUpperAssembly()
+  const dryRun = await fixture.preview()
+  assert.equal(dryRun.status, 'manual_confirm_required')
+  assert.ok(dryRun.evidence.plan.conflictTypes.includes('carry_ambiguous_component_source'))
+  const result = await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+  assert.equal(result.apply.counts.held, 2)
+  assert.equal(bolts.data.active, true)
+  assert.equal(fixture.records.rows.filter((row) => row.data.componentSourceId === 'PART-B').length, 1)
+}
+
+async function testReparentedPullChecksStoredDatesAndLeads() {
+  for (const demandDate of ['2028-02-29T16:00:00.000Z', '2028-02-29 16:00:00+00', '2028/2/29', '２０２８年２月２９日']) {
+    const fixture = createReparentedPullFixture()
+    const { bolts } = await fillChildAssembly(fixture)
+    await fixture.records.recordsApi.patchRecord({ sheetId: bolts.sheetId, recordId: bolts.id, changes: { demandDate } })
+    fixture.pullFromUpperAssembly()
+    await fixture.apply(await fixture.preview())
+    const successor = fixture.records.rows.find((row) => row.id !== bolts.id && row.data.componentSourceId === 'PART-B')
+    assert.equal(successor.data.demandDate, demandDate)
+  }
+
+  for (const invalid of [
+    { demandDate: '2027-02-29' }, { demandDate: '2028-02-29Z' }, { demandDate: '2028-02-29T25:00:00Z' },
+    { demandDate: 123 }, { demandDate: '²⁰²⁸-02-29' }, { leadTimeDays: -1 }, { leadTimeDays: 0.5 }, { leadTimeDays: '4' },
+  ]) {
+    const fixture = createReparentedPullFixture()
+    const { bolts } = await fillChildAssembly(fixture)
+    await fixture.records.recordsApi.patchRecord({ sheetId: bolts.sheetId, recordId: bolts.id, changes: invalid })
+    fixture.pullFromUpperAssembly()
+    const dryRun = await fixture.preview()
+    assert.equal(dryRun.status, 'manual_confirm_required')
+    assert.ok(dryRun.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'))
+    await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+    assert.equal(bolts.data.active, true)
+    assert.deepEqual(fixture.records.rows.filter((r) => r.data.componentSourceId === 'PART-B').map((r) => r.id), [bolts.id])
+  }
+}
+
+async function testDirectParentChangeDoesNotGuessDateInputsByPartId() {
+  const fixture = createReparentedPullFixture((data) => {
+    data.DN_PDM_BomDetailsInfo.find((row) => row.part_id === 'PART-B').bom_pid = 'BOM-D'
+    data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-D', bom_id: 'BOM-D', SysVer: 'V1', bom_able: true })
+  })
+  const { bolts } = await fillChildAssembly(fixture)
+  fixture.pullFromUpperAssembly()
+  const dryRun = await fixture.preview()
+  await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+  const successor = fixture.records.rows.find((row) => row.id !== bolts.id && row.data.componentSourceId === 'PART-B')
+  assert.deepEqual(JSON.parse(successor.data.path), ['PART-UP', 'PART-D', 'PART-B'])
+  assert.equal(successor.data.leadTimeDays, undefined)
+  assert.equal(successor.data.demandDate, undefined)
+  assert.equal(bolts.data.demandDate, '2028-02-29')
+}
+
+async function testReparentedPullHoldsChangedDrawing() {
+  const fixture = createReparentedPullFixture((data) => {
+    data.DN_PDM_PartLibraryInfo.find((row) => row.OBJ_ID === 'PART-B').IdentityNo = 'B-REPLACEMENT'
+  })
+  const { bolts } = await fillChildAssembly(fixture)
+  fixture.pullFromUpperAssembly()
+  const dryRun = await fixture.preview()
+  assert.equal(dryRun.status, 'manual_confirm_required')
+  assert.ok(dryRun.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'))
+  await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+  assert.equal(bolts.data.active, true)
+  assert.equal(fixture.records.rows.filter((row) => row.data.componentSourceId === 'PART-B').length, 1)
+}
+
+async function testReparentedPullHoldsChangedBom() {
+  for (const change of [
+    (data) => { data.DN_PDM_BomDetailsInfo.find((row) => row.part_id === 'PART-B').Bom_ExAttr1 = '99' },
+    (data) => {
+      data.DN_PDM_PartLibraryInfo.find((row) => row.OBJ_ID === 'PART-A').SysVer = 'V2'
+      data.DN_PDM_BomHeadInfo.find((row) => row.part_id === 'PART-A').SysVer = 'V2'
+    },
+    (data) => { data.DN_PDM_BomDetailsInfo.find((row) => row.part_id === 'PART-A').Bom_ExAttr1 = '2' },
+  ]) {
+    const fixture = createReparentedPullFixture(change)
+    const { bolts } = await fillChildAssembly(fixture)
+    fixture.pullFromUpperAssembly()
+    const dryRun = await fixture.preview()
+    assert.equal(dryRun.status, 'manual_confirm_required')
+    assert.ok(dryRun.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'))
+    await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+    const positions = fixture.records.rows.filter((row) => row.data.componentSourceId === 'PART-B')
+    assert.deepEqual(positions.map((row) => [row.id, row.data.active]), [[bolts.id, true]])
+  }
+}
+
+async function testReparentedPullHoldsAssemblyWhenChildContentChanges() {
+  for (const [label, change] of [
+    ['child quantity', (data) => {
+      data.DN_PDM_BomDetailsInfo.find((row) => row.part_id === 'PART-B').Bom_ExAttr1 = '99'
+    }],
+    ['child material', (data) => {
+      data.DN_PDM_PartLibraryInfo.find((row) => row.OBJ_ID === 'PART-B').Material = 'Synthetic aluminum'
+    }],
+  ]) {
+    const fixture = createReparentedPullFixture(change)
+    const { bolts, nuts } = await fillChildAssembly(fixture)
+    const assembly = fixture.records.rows.find((row) => row.data.componentSourceId === 'PART-A')
+    await fixture.records.recordsApi.patchRecord({
+      sheetId: assembly.sheetId,
+      recordId: assembly.id,
+      changes: { stockPreparationStatus: 'synthetic-assembly-ready' },
+    })
+
+    fixture.pullFromUpperAssembly()
+    const dryRun = await fixture.preview()
+    assert.equal(dryRun.status, 'manual_confirm_required', label)
+    assert.equal(dryRun.counts.manual_confirm, 2, label)
+    assert.ok(dryRun.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'), label)
+    await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+
+    for (const original of [assembly, bolts]) {
+      const positions = fixture.records.rows.filter((row) => row.data.componentSourceId === original.data.componentSourceId)
+      assert.deepEqual(positions.map((row) => [row.id, row.data.active]), [[original.id, true]], label)
+    }
+    assert.equal(assembly.data.stockPreparationStatus, 'synthetic-assembly-ready', label)
+    assert.equal(bolts.data.stockPreparationStatus, 'synthetic-ready', label)
+    const successor = fixture.records.rows.find((row) => row.id !== nuts.id && row.data.componentSourceId === 'PART-C')
+    assert.equal(nuts.data.active, false, label)
+    assert.equal(successor.data.blankType, 'synthetic-sheet', label)
+    assert.equal(successor.data.active, true, label)
+
+    const retry = await fixture.preview()
+    assert.equal(retry.counts.manual_confirm, 2, label)
+    assert.equal(retry.counts.add, 0, label)
+  }
+}
+
+async function testReparentedPullHoldsAssemblyWhenChildrenAreAddedOrRemoved() {
+  for (const addChild of [true, false]) {
+    const fixture = createReparentedPullFixture((data) => {
+      if (addChild) {
+        data.DN_PDM_PartLibraryInfo.push({
+          OBJ_ID: 'PART-E', IdentityNo: 'E-001', IdentityName: 'Synthetic spacer', Material: 'Iron', SysVer: 'V1',
+        })
+        data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-A', part_id: 'PART-E', Bom_ExAttr1: '1' })
+      } else {
+        data.DN_PDM_BomDetailsInfo = data.DN_PDM_BomDetailsInfo.filter((row) => row.part_id !== 'PART-B')
+      }
+    })
+    const { bolts } = await fillChildAssembly(fixture)
+    const assembly = fixture.records.rows.find((row) => row.data.componentSourceId === 'PART-A')
+    await fixture.records.recordsApi.patchRecord({
+      sheetId: assembly.sheetId,
+      recordId: assembly.id,
+      changes: { stockPreparationStatus: 'synthetic-assembly-ready' },
+    })
+    fixture.pullFromUpperAssembly()
+    const dryRun = await fixture.preview()
+    assert.equal(dryRun.status, 'manual_confirm_required')
+    assert.equal(dryRun.counts.manual_confirm, 1)
+    await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+    assert.equal(assembly.data.active, true)
+    assert.equal(fixture.records.rows.filter((row) => row.data.componentSourceId === 'PART-A').length, 1)
+    if (!addChild) assert.equal(bolts.data.active, true)
+    assert.equal((await fixture.preview()).counts.manual_confirm, 1, 're-preview still sees the structural change')
+  }
+}
+
+async function testReparentedPullKeepsRemovedPreparedChildWhenAssemblyVersionChanges() {
+  const fixture = createReparentedPullFixture((data) => {
+    data.DN_PDM_PartLibraryInfo.find((row) => row.OBJ_ID === 'PART-A').SysVer = 'V2'
+    data.DN_PDM_BomHeadInfo.find((row) => row.part_id === 'PART-A').SysVer = 'V2'
+    data.DN_PDM_BomDetailsInfo = data.DN_PDM_BomDetailsInfo.filter((row) => row.part_id !== 'PART-B')
+  })
+  const { bolts } = await fillChildAssembly(fixture)
+  const assembly = fixture.records.rows.find((row) => row.data.componentSourceId === 'PART-A')
+  await fixture.records.recordsApi.patchRecord({
+    sheetId: assembly.sheetId,
+    recordId: assembly.id,
+    changes: { stockPreparationStatus: 'synthetic-assembly-ready' },
+  })
+  fixture.pullFromUpperAssembly()
+
+  for (const pull of ['first', 'retry']) {
+    const dryRun = await fixture.preview()
+    assert.equal(dryRun.status, 'manual_confirm_required', pull)
+    assert.ok(dryRun.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'), pull)
+    const outcome = await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+    const visible = await reparentedPullFillViewRows(fixture)
+    const visibleAssembly = visible.filter((row) => row.data.componentSourceId === 'PART-A')
+    assert.deepEqual(visibleAssembly.map((row) => [row.id, row.data.stockPreparationStatus]), [[assembly.id, 'synthetic-assembly-ready']], pull)
+    const visibleChild = visible.filter((row) => row.data.componentSourceId === 'PART-B')
+    assert.deepEqual(visibleChild.map((row) => [row.id, row.data.materialType, row.data.blankType, row.data.stockPreparationStatus]),
+      [[bolts.id, 'synthetic-metal', 'synthetic-bar', 'synthetic-ready']], pull)
+    assert.equal(outcome.apply.counts.inactive, 0, pull)
+  }
+}
+
+async function testReparentedPullPreservesFirstConcurrentEntry() {
+  const fixture = createReparentedPullFixture()
+  assert.equal((await fixture.apply(await fixture.preview())).apply.counts.created, 3)
+  const bolts = fixture.records.rows.find((row) => row.data.componentSourceId === 'PART-B')
+  fixture.pullFromUpperAssembly()
+  const patch = fixture.records.recordsApi.patchRecord
+  fixture.records.recordsApi.patchRecord = async (input) => {
+    if (input.recordId === bolts.id && input.changes.active === false) {
+      await patch({ sheetId: bolts.sheetId, recordId: bolts.id, changes: { materialType: 'synthetic-first-entry' } })
+    }
+    return patch(input)
+  }
+  await assert.rejects(
+    async () => fixture.apply(await fixture.preview()),
+    (error) => error.code === 'STOCK_PREP_CHANGE_PLAN_STALE' && error.details.reason === 'prep_predecessor_changed',
+  )
+  assert.equal(bolts.data.materialType, 'synthetic-first-entry')
+  assert.equal(bolts.data.active, true)
+  assert.equal(fixture.records.rows.filter((row) => row.data.componentSourceId === 'PART-B').length, 1)
+}
+
+async function testReparentedPullRollsBackWhenRetirementFails() {
+  const fixture = createReparentedPullFixture()
+  const { bolts } = await fillChildAssembly(fixture)
+  fixture.pullFromUpperAssembly()
+  const patch = fixture.records.recordsApi.patchRecord
+  fixture.records.recordsApi.patchRecord = async (input) => {
+    if (input.recordId === bolts.id && input.changes.active === false) throw new Error('synthetic retirement failure')
+    return patch(input)
+  }
+  const result = await fixture.apply(await fixture.preview())
+  assert.equal(result.status, 'partial')
+  const visible = fixture.records.rows.filter((row) => row.data.componentSourceId === 'PART-B' && row.data.active)
+  assert.deepEqual(visible.map((row) => row.id), [bolts.id])
+}
+
+async function testReparentedPullRetryAfterFailedCreate() {
+  const fixture = createReparentedPullFixture()
+  const { bolts, nuts } = await fillChildAssembly(fixture)
+  fixture.pullFromUpperAssembly()
+  const createRecord = fixture.records.recordsApi.createRecord
+  fixture.records.recordsApi.createRecord = async (input) => {
+    if (input.data.componentSourceId === 'PART-B') throw new Error('synthetic create failure')
+    return createRecord(input)
+  }
+  const failed = await fixture.apply(await fixture.preview())
+  assert.equal(failed.status, 'partial')
+  assert.equal(bolts.data.active, true)
+  assert.equal(fixture.records.rows.filter((row) => row.data.componentSourceId === 'PART-B').length, 1)
+  const newNuts = fixture.records.rows.find((row) => row.id !== nuts.id && row.data.componentSourceId === 'PART-C')
+  assert.equal(newNuts.data.blankType, 'synthetic-sheet')
+
+  fixture.records.recordsApi.createRecord = createRecord
+  const retry = await fixture.preview()
+  assert.equal(retry.status, 'ready')
+  const finish = await fixture.apply(retry)
+  assert.equal(finish.apply.counts.created, 1)
+  assert.equal(bolts.data.active, false)
+  assert.equal(nuts.data.active, false)
+  const newBolts = fixture.records.rows.find((row) => row.id !== bolts.id && row.data.componentSourceId === 'PART-B')
+  assert.equal(newBolts.data.stockPreparationStatus, 'synthetic-ready')
+}
+
+async function testReparentedPullHoldsConcurrentPrepEdit() {
+  const fixture = createReparentedPullFixture()
+  const { bolts } = await fillChildAssembly(fixture)
+  fixture.pullFromUpperAssembly()
+  const patchRecord = fixture.records.recordsApi.patchRecord
+  fixture.records.recordsApi.patchRecord = async (input) => {
+    if (input.recordId === bolts.id && input.changes.active === false) {
+      await patchRecord({ sheetId: bolts.sheetId, recordId: bolts.id, changes: { materialType: 'synthetic-edited-during-pull', demandDate: '2028-03-01', leadTimeDays: 6 } })
+    }
+    return patchRecord(input)
+  }
+  await assert.rejects(
+    async () => fixture.apply(await fixture.preview()),
+    (error) => error.code === 'STOCK_PREP_CHANGE_PLAN_STALE' && error.details.reason === 'prep_predecessor_changed',
+  )
+  fixture.records.recordsApi.patchRecord = patchRecord
+  assert.equal(bolts.data.active, true)
+  assert.equal(fixture.records.rows.filter((row) => row.data.componentSourceId === 'PART-B').length, 1)
+  assert.equal(bolts.data.materialType, 'synthetic-edited-during-pull')
+  const retry = await fixture.preview()
+  assert.equal(retry.status, 'ready')
+  await fixture.apply(retry)
+  assert.equal(bolts.data.active, false)
+  const newBolts = fixture.records.rows.find((row) => row.id !== bolts.id && row.data.componentSourceId === 'PART-B')
+  assert.equal(newBolts.data.materialType, 'synthetic-edited-during-pull')
+  assert.equal(newBolts.data.demandDate, '2028-03-01')
+  assert.equal(newBolts.data.leadTimeDays, 6)
+}
+
+async function testReparentedPullRechecksDateInputsBeforeReplacement() {
+  for (const change of [{ demandDate: '2028-03-01' }, { leadTimeDays: 5 }]) {
+    const fixture = createReparentedPullFixture()
+    const { bolts } = await fillChildAssembly(fixture)
+    fixture.pullFromUpperAssembly()
+    const dryRun = await fixture.preview()
+    const queryRecords = fixture.records.recordsApi.queryRecords
+    fixture.records.recordsApi.queryRecords = async (input) => {
+      const result = await queryRecords(input)
+      // A host reporting a changed cell with the same version must still be refused.
+      if (input.filters?.idempotencyKey === bolts.data.idempotencyKey) Object.assign(result[0].data, change)
+      return result
+    }
+    await assert.rejects(() => fixture.apply(dryRun),
+      (e) => e.code === 'STOCK_PREP_CHANGE_PLAN_STALE' && e.details.reason === 'prep_predecessor_changed')
+    assert.equal(bolts.data.active, true)
+    assert.deepEqual(fixture.records.rows.filter((r) => r.data.componentSourceId === 'PART-B').map((r) => r.id), [bolts.id])
+  }
+}
+
+async function testExistingInactiveRowsRequireSeparateRepair() {
+  const fixture = createReparentedPullFixture()
+  const { bolts } = await fillChildAssembly(fixture)
+  fixture.pullFromUpperAssembly()
+  await fixture.apply(await fixture.preview())
+  const live = fixture.records.rows.find((row) => row.id !== bolts.id && row.data.componentSourceId === 'PART-B')
+  // Model a successor written by a build from before carry-forward was implemented.
+  await fixture.records.recordsApi.patchRecord({
+    sheetId: live.sheetId,
+    recordId: live.id,
+    changes: { materialType: 'synthetic-filled-later', blankType: null, stockPreparationStatus: null },
+  })
+  const applied = await fixture.apply(await fixture.preview())
+  assert.equal(applied.apply.counts.created, 0)
+  assert.equal(bolts.data.active, false)
+  assert.equal(bolts.data.blankType, 'synthetic-bar')
+  assert.equal(live.data.materialType, 'synthetic-filled-later')
+  assert.equal(live.data.blankType, null)
+  assert.equal(live.data.stockPreparationStatus, null)
+}
+
 async function main() {
+  await testExistingInactiveRowsRequireSeparateRepair()
+  await testReparentedPullHoldsAssemblyWhenChildContentChanges()
+  await testReparentedPullHoldsAssemblyWhenChildrenAreAddedOrRemoved()
+  await testReparentedPullKeepsRemovedPreparedChildWhenAssemblyVersionChanges()
+  await testReparentedPullHoldsChangedBom()
+  await testReparentedPullPreservesFirstConcurrentEntry()
+  await testReparentedPullRollsBackWhenRetirementFails()
+  await testReparentedPullHoldsMultipleNewPositions()
+  await testReparentedPullHoldsChangedDrawing()
+  await testReparentedPullChecksStoredDatesAndLeads()
+  await testDirectParentChangeDoesNotGuessDateInputsByPartId()
+  await testReparentedPullRetryAfterFailedCreate()
+  await testReparentedPullHoldsConcurrentPrepEdit()
+  await testReparentedPullRechecksDateInputsBeforeReplacement()
+  await testReparentedPullPreservesPrepValuesInFillView()
   await testRegistryListsConfiguredMetadataWithoutTargetSecrets()
   await testDryRunRequiresAllowlistedParametersAndStoresToken()
   await testDryRunUsesPhysicalTargetFieldMapForExistingRowFilter()
@@ -1384,6 +1869,7 @@ async function main() {
   await testX6ProductionCleanRowBoundCountsOnlyRowsTheIntakeReallyChanged()
   // #5860 option A — one sheet = one project: foreign ACTIVE rows refuse dry-run and apply before any write.
   await testForeignActiveRowsRefuseDryRunAndApplyBeforeAnyWrite()
+  await testSelectedAppendRefusesLegacyDryRunAndApply()
   await testForeignRowsThatAreAllInactiveDoNotBlockThePull()
   await testSameProjectAndEmptySheetStayAllowed()
   await testForeignScanMirrorsTheExistingRowsTruncationPolicy()
@@ -3242,6 +3728,52 @@ async function testForeignActiveRowsRefuseDryRunAndApplyBeforeAnyWrite() {
     sandboxPolicy: SANDBOX_POLICY,
   })
   assert.equal(applied.status, 'succeeded', 'the token the refusal spared still applies the proven plan')
+}
+
+async function testSelectedAppendRefusesLegacyDryRunAndApply() {
+  const records = createRecordsApi()
+  const storage = createMemoryStorage()
+  const request = {
+    action: baseAction(),
+    parameters: { projectNo: 'P-001' },
+    sourceAdapter: createSourceAdapter().adapter,
+    recordsApi: records.recordsApi,
+    tokenStore: storage,
+  }
+  const preview = await dryRunStockPreparationAction(request)
+  assert.equal(preview.status, 'ready')
+  const splitKey = `split:v1:${'a'.repeat(64)}`
+  records.rows.push({
+    id: 'rec_dispatched_split', sheetId: 'sheet_stock', version: 1,
+    data: { idempotencyKey: splitKey, projectNo: 'P-001', active: true, quantity: 3 },
+  })
+  const before = JSON.stringify(records.rows)
+  const refuse = (error) => {
+    assert.equal(error.status, 409)
+    assert.equal(error.code, 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED')
+    assert.deepEqual(error.details, { reason: 'selected_append_review_required', partial: false })
+    assert.ok(!error.message.includes(splitKey))
+    return true
+  }
+  const apply = () => applyStockPreparationAction({
+    ...request, dryRunToken: preview.dryRunToken, permission: 'write', sandboxPolicy: SANDBOX_POLICY,
+  })
+  await assert.rejects(() => dryRunStockPreparationAction(request), refuse)
+  await assert.rejects(apply, refuse)
+  await assert.rejects(apply, refuse)
+  assertNoWrites(records, 'a legacy refresh cannot rewrite a dispatched split')
+  assert.equal(JSON.stringify(records.rows), before)
+
+  records.rows.pop()
+  assert.equal((await apply()).status, 'succeeded', 'the refused apply did not consume the token')
+
+  const fieldIdMap = { idempotencyKey: 'fld_stock_key' }
+  const mixedAliases = createRecordsApi({ existing: [
+    { projectNo: 'P-001', active: false, fld_stock_key: splitKey, idempotencyKey: 'old-alias' },
+  ] })
+  await assert.rejects(() => tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+    mixedAliases.recordsApi, { ...request.action.target, fieldIdMap }, 'P-001', { protectSelectedAppends: true },
+  ), refuse, 'a conflicting logical alias or an inactive flag cannot mask the physical marker')
 }
 
 async function testForeignActiveReadsLikeTheFillViewAndProjectNoIsRawEquality() {

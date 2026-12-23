@@ -20,8 +20,9 @@
  * lane). The field stays optional and forward-looking rather than invented-and-asserted: nothing
  * here claims the backend sends it, only that a caller that DOES see it must not treat it as `0`.
  */
+import { todoSessionGuard } from './session'
 import { resolveViewerTimeZone } from '../tasks/tasksApi'
-import { apiGet, type ApiFetchOptions } from '../utils/api'
+import { apiFetch, apiGet, type ApiFetchOptions } from '../utils/api'
 
 export type PendingSourceStatus = 'ok' | 'unavailable'
 
@@ -30,6 +31,10 @@ export interface PendingItem {
   id: string
   title: string
   dueAt?: string | null
+  /** Stored calendar due date (YYYY-MM-DD), supplied only by the task source. */
+  dueDate?: string | null
+  /** Stored local due time (HH:mm:ss), supplied only by the task source; empty means all-day. */
+  dueTime?: string | null
   href: string
   updatedAt: string
   /** Domain-specific: true when the viewer's own action would be accepted right now. Absent for a
@@ -66,15 +71,33 @@ function todoPath(path: string, options?: TodoReadOptions): string {
 
 function todoRequestOptions(): ApiFetchOptions {
   const timeZone = resolveViewerTimeZone()
-  return timeZone ? { headers: { 'x-viewer-time-zone': timeZone } } : {}
+  return {
+    ...(timeZone ? { headers: { 'x-viewer-time-zone': timeZone } } : {}),
+    assertSession: todoSessionGuard(),
+  }
 }
 
 export async function getTodoItems(options?: TodoReadOptions): Promise<TodoItemsResponse> {
   return apiGet(todoPath('/api/todo/items', options), todoRequestOptions())
 }
 
+export class TaskPageAccessDenied extends Error {}
+
+// The aggregate returns the first task page. Continue the same all-open list,
+// never the personal overdue reminder endpoint.
+export async function getTodoTaskPage(offset: number): Promise<{ items: PendingItem[], total: number }> {
+  const response = await apiFetch(`/api/tasks/pending?limit=100&offset=${offset}`, todoRequestOptions())
+  if (response.status === 403) throw new TaskPageAccessDenied()
+  if (!response.ok) throw new Error('TODO_TASK_PAGE_UNAVAILABLE')
+  return response.json()
+}
+
 export async function getTodoCount(options?: TodoReadOptions): Promise<TodoCountResponse> {
-  return apiGet(todoPath('/api/todo/count', options), todoRequestOptions())
+  // A background badge refresh must not navigate away from an unsaved edit.
+  return apiGet(todoPath('/api/todo/count', options), {
+    ...todoRequestOptions(),
+    suppressUnauthorizedRedirect: true,
+  })
 }
 
 /**
@@ -82,20 +105,7 @@ export async function getTodoCount(options?: TodoReadOptions): Promise<TodoCount
  * rather than trust the numeric count at face value — either the legacy `degraded` flag or any
  * registered source reporting `unavailable`.
  *
- * CORRECTED (fix round 2, gate `impl-gate-B2-round1-20260918.md` P3-4): only `ApprovalTodoBadge.vue`
- * calls this. This docblock previously claimed "Centralized here so the badge and the center page
- * apply the identical rule" — false; `TodoCenterView.vue` imports neither this function nor
- * `TodoCountResponse`, and `TodoItemsResponse` (above) has no `degraded` field for it to read:
- *   grep -n "isTodoResponseDegraded\|from '\.\./api'" apps/web/src/todo/views/TodoCenterView.vue
- *   → no hits for either
- * That is not a second, diverged judgment though: the center page renders each source's
- * `PendingSourceStatus` DIRECTLY from `response.sources` (verbatim, per-source, in
- * `TodoCenterView.vue`'s `applyResult()`) — the SAME "unavailable" half of this predicate applied
- * per-source instead of collapsed into one boolean for the whole response. The badge needs one
- * boolean because it renders one number; the center page needs per-source because it renders
- * per-source groups. Lock §3's "no second judgment" constraint is about not inventing a DIFFERENT
- * rule for what counts as unavailable, not about every call site sharing one function — the center
- * page's per-source status IS `response.sources[source]` untouched, same as this function reads it.
+ * Both header count surfaces use this test. The list shows each source's own status.
  */
 export function isTodoResponseDegraded(response: { degraded?: boolean; sources: Record<string, PendingSourceStatus> }): boolean {
   if (response.degraded === true) return true

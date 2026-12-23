@@ -24,7 +24,7 @@ import type { Request } from 'express'
 import * as Y from 'yjs'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { YjsSyncService } from '../../src/collab/yjs-sync-service'
+import { createPostgresDocumentFixture } from '../helpers/yjs-postgres-document'
 import { YjsRecordBridge } from '../../src/collab/yjs-record-bridge'
 import { RecordWriteService, type RecordPatchInput } from '../../src/multitable/record-write-service'
 import { createRecordWriteHelpers } from '../../src/routes/univer-meta'
@@ -133,12 +133,7 @@ describeIfDatabase('Yjs string-stored atomic MIGRATION (real DB) — select/date
   })
 
   test('seed stores select/date/dateTime as Y.Text (the old-doc shape the dual-reader must tolerate)', async () => {
-    const persistence = { loadDoc: async () => null, storeUpdate: async () => {}, storeSnapshot: async () => {}, destroy: async () => {} }
-    const recordSeed = async (recordId: string): Promise<Record<string, unknown> | null> => {
-      const res = await q('SELECT data FROM meta_records WHERE id = $1', [recordId])
-      return (res.rows[0]?.data as Record<string, unknown>) ?? null
-    }
-    const svc = new YjsSyncService(persistence as never, recordSeed)
+    const { service: svc, close: closeDocument } = await createPostgresDocumentFixture(REC_ID)
     try {
       const doc = await svc.getOrCreateDoc(REC_ID)
       const fields = doc.getMap('fields')
@@ -151,7 +146,7 @@ describeIfDatabase('Yjs string-stored atomic MIGRATION (real DB) — select/date
       expect((fields.get(F_DATE) as Y.Text).toString()).toBe('2026-01-01')
       expect((fields.get(F_DATETIME) as Y.Text).toString()).toBe('2026-01-01T10:00:00.000Z')
     } finally {
-      await svc.destroy()
+      await closeDocument()
     }
   })
 
@@ -164,12 +159,7 @@ describeIfDatabase('Yjs string-stored atomic MIGRATION (real DB) — select/date
     const helpers = createRecordWriteHelpers(fakeReq, pool as any)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const recordWriteService = new RecordWriteService(pool as any, eventBus, helpers)
-    const persistence = { loadDoc: async () => null, storeUpdate: async () => {}, storeSnapshot: async () => {}, destroy: async () => {} }
-    const recordSeed = async (recordId: string): Promise<Record<string, unknown> | null> => {
-      const res = await q('SELECT data FROM meta_records WHERE id = $1', [recordId])
-      return (res.rows[0]?.data as Record<string, unknown>) ?? null
-    }
-    const svc = new YjsSyncService(persistence as never, recordSeed)
+    const { service: svc, close: closeDocument } = await createPostgresDocumentFixture(REC_ID)
     const bridge = new YjsRecordBridge(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       svc as any,
@@ -194,7 +184,7 @@ describeIfDatabase('Yjs string-stored atomic MIGRATION (real DB) — select/date
       // After the write the values are plain strings, not Y.Text.
       expect(fields.get(F_SELECT) instanceof Y.Text).toBe(false)
 
-      await new Promise((r) => setTimeout(r, 500))
+      await bridge.drain()
 
       const data = await readData()
       // WIRED string-stored atomics (select + date): exact round-trip, no corruption. These have no
@@ -214,7 +204,7 @@ describeIfDatabase('Yjs string-stored atomic MIGRATION (real DB) — select/date
       expect(new Date(data[F_DATETIME] as string).getTime()).toBe(new Date(EDIT_DATETIME).getTime()) // same instant — no tz drift (format-independent round-trip)
     } finally {
       bridge.unobserve(REC_ID)
-      await svc.destroy()
+      await closeDocument()
     }
   })
 })

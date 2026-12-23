@@ -10,8 +10,8 @@
         <div class="meta-manual-parent__body">
           <div class="meta-manual-parent__current" data-testid="manual-parent-dialog-current">
             <span class="meta-manual-parent__label">{{ l('parent.edit.current') }}</span>
-            <span v-if="current.code !== null">
-              <span class="meta-manual-parent__code">{{ current.code }}</span> · {{ current.name ?? l('parent.noName') }}
+            <span v-if="current.code || current.name">
+              <span class="meta-manual-parent__code">{{ current.code || (isZh ? '待补图号' : 'Drawing number pending') }}</span> · {{ current.name ?? l('parent.noName') }}
             </span>
             <span v-else class="meta-manual-parent__muted">{{ l('parent.edit.currentNone') }}</span>
           </div>
@@ -34,20 +34,21 @@
             v-if="mode === 'pick'"
             v-model="picked"
             :search="search"
+            :number-parent="numberParent"
             :own-code="ownCode"
             :disabled="submitting"
             :debounce-ms="debounceMs"
           />
           <template v-else-if="mode === 'new'">
             <label class="meta-manual-parent__row">
-              <span class="meta-manual-parent__label">{{ l('parent.code') }}<span class="meta-manual-parent__required" aria-hidden="true"> *</span></span>
-              <input v-model="newCode" class="meta-manual-parent__input" type="text" aria-required="true" data-testid="manual-parent-new-code" :disabled="submitting" />
+              <span class="meta-manual-parent__label">{{ l('parent.code') }}<span v-if="!allowUnnumberedParents" class="meta-manual-parent__required" aria-hidden="true"> *</span></span>
+              <input v-model="newCode" class="meta-manual-parent__input" type="text" :aria-required="!allowUnnumberedParents" data-testid="manual-parent-new-code" :disabled="submitting" />
             </label>
             <label class="meta-manual-parent__row">
               <span class="meta-manual-parent__label">{{ l('parent.name') }}<span class="meta-manual-parent__required" aria-hidden="true"> *</span></span>
               <input v-model="newName" class="meta-manual-parent__input" type="text" aria-required="true" data-testid="manual-parent-new-name" :disabled="submitting" />
             </label>
-            <p class="meta-manual-parent__hint">{{ l('parent.newHint') }}</p>
+            <p class="meta-manual-parent__hint">{{ allowUnnumberedParents ? (isZh ? '图号可留空，之后可补录。' : 'You can add the drawing number later.') : l('parent.newHint') }}</p>
           </template>
           <p v-else class="meta-manual-parent__hint">{{ l('parent.edit.removeHint') }}</p>
 
@@ -73,12 +74,15 @@
 // row's version and refreshes the row. A name without a code and the row as its own parent are refused here; the
 // server re-checks both (P4 / P5) and its message is shown as is (`error`). Not in the grid's undo history (§12.7 ④).
 import { computed, ref, watch } from 'vue'
+import type { MetaManualParentRef } from '../types'
 import { useLocale } from '../../composables/useLocale'
 import { MtButton, MtIconButton } from '../ui'
 import { manualRowLabel, type ManualRowLabelKey } from '../utils/manual-row-labels'
 import {
+  manualParentRefForChoice,
   manualRowParentProblem,
   manualRowParentValues,
+  type ManualRowDestination,
   type ManualRowParentChoice,
   type ManualRowParentProblem,
 } from '../utils/manual-rows'
@@ -87,6 +91,8 @@ import MetaManualRowParentPicker from './MetaManualRowParentPicker.vue'
 type Mode = 'pick' | 'new' | 'remove'
 
 const props = withDefaults(defineProps<{
+  allowUnnumberedParents?: boolean
+  numberParent?: (parent: ManualRowDestination, code: string) => Promise<void>
   visible: boolean
   /** The row's parent as stored (display text; null = none). */
   current: { code: string | null; name: string | null }
@@ -103,7 +109,7 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
-  (e: 'submit', values: { code: string | null; name: string | null }): void
+  (e: 'submit', values: { code: string | null; name: string | null }, parentRef?: MetaManualParentRef): void
   (e: 'cancel'): void
 }>()
 
@@ -117,7 +123,7 @@ const modes: ReadonlyArray<{ value: Mode; label: ManualRowLabelKey }> = [
 ]
 const radioName = `manual-parent-edit-${Math.random().toString(36).slice(2)}`
 const mode = ref<Mode>('pick')
-const picked = ref<{ code: string; name: string | null } | null>(null)
+const picked = ref<ManualRowDestination | null>(null)
 const newCode = ref('')
 const newName = ref('')
 const problem = ref<string | null>(null)
@@ -151,10 +157,12 @@ function choice(): ManualRowParentChoice {
 function onSubmit(): void {
   if (props.submitting) return
   const next = choice()
-  const found = manualRowParentProblem(next, props.ownCode)
+  const found = manualRowParentProblem(next, props.ownCode, props.allowUnnumberedParents)
   problem.value = found ? l(PROBLEM_KEYS[found]) : null
   if (problem.value) return
-  emit('submit', manualRowParentValues(next))
+  const parentRef = manualParentRefForChoice(next)
+  if (parentRef) emit('submit', manualRowParentValues(next), parentRef)
+  else emit('submit', manualRowParentValues(next))
 }
 
 function onCancel(): void {

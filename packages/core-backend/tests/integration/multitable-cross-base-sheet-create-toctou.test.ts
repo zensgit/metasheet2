@@ -136,6 +136,7 @@ describeIfDatabase('②a wall — sheet-create TOCTOU close (§2a.4-c, real DB)'
   })
 
   afterAll(async () => {
+    await q('DELETE FROM formula_dependencies WHERE sheet_id = $1', [FUTURE_SEED_SAME])
     const allSheets = [
       SHEET_A,
       FUTURE_CROSS,
@@ -235,6 +236,17 @@ describeIfDatabase('②a wall — sheet-create TOCTOU close (§2a.4-c, real DB)'
     const rows = r.rows as Array<{ base_id: string | null }>
     expect(rows).toHaveLength(1)
     expect(rows[0].base_id).toBe(BASE_A)
+    const dependencies = await q(
+      `SELECT f.name AS formula, input.name AS source, d.depends_on_sheet_id
+         FROM formula_dependencies d
+         LEFT JOIN meta_fields f ON f.sheet_id = d.sheet_id AND f.id = d.field_id
+         LEFT JOIN meta_fields input ON input.sheet_id = d.sheet_id AND input.id = d.depends_on_field_id
+        WHERE d.sheet_id = $1 ORDER BY input."order"`, [FUTURE_SEED_SAME],
+    )
+    expect(dependencies.rows).toEqual([
+      { formula: '总价', source: '数量', depends_on_sheet_id: null },
+      { formula: '总价', source: '单价', depends_on_sheet_id: null },
+    ])
   })
 
   // §2a.4-d (concurrency): POST /sheets must take the same per-target advisory lock used by link field

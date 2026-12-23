@@ -104,6 +104,10 @@ const ALLOWLIST: Record<string, Record<string, { disposition: 'CHOKEPOINT' | 'SA
       disposition: 'CHOKEPOINT',
       reason: 'formula dry-run sample: allowedIds came from maskStoredRecordFieldIds',
     },
+    'row.data|outputIds': {
+      disposition: 'CHOKEPOINT',
+      reason: 'GET /view assistant rows are already masked by allowedFieldIds. Procurement and BOM bindings further restrict those same masked IDs before projection.',
+    },
     'row.data|allowedFieldIds': {
       disposition: 'CHOKEPOINT',
       reason: 'GET /view rows: allowedFieldIds reassigned via maskStoredRecordFieldIds before the row loop',
@@ -135,6 +139,10 @@ const ALLOWLIST: Record<string, Record<string, { disposition: 'CHOKEPOINT' | 'SA
     'projected|readableFieldIds': {
       disposition: 'CHOKEPOINT',
       reason: '人工补充行 parent picker (GET /sheets/:sheetId/manual-rows/parent-options, ADR adr-stock-prep-manual-rows-20261030 §12.6): readableFieldIds comes from loadManualRowParentReadScope = computeAllowedFieldIds → maskStoredRecordFieldIds; the SQL projection already received NULL for every column id outside that set, and each returned entry is masked with it again',
+    },
+    'data|new Set(dialogFieldIds)': {
+      disposition: 'CHOKEPOINT',
+      reason: 'Manual row copy preview uses data from buildManualRowCopyData via prepareManualRowCopy. That data contains only copy-whitelisted values admitted by maskStoredRecordFieldIds and the create-write permission check. The dialog IDs narrow the already masked data.',
     },
   },
   'multitable/webhook-delivery-authority.ts': {

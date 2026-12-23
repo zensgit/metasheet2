@@ -27,6 +27,7 @@
   "include": [
     "src/**/*.d.ts",
     "verification/stock-prep-workbench-harness.ts",
+    "verification/stock-prep-qian-harness.ts",
     "verification/stock-prep-fixtures.ts",
     "verification/stock-prep-*.spec.ts"
   ]

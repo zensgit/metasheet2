@@ -48,6 +48,16 @@ const flag = vi.hoisted(() => {
 
 vi.mock('../../src/db/pg', () => ({
   query: dbMocks.query,
+  transaction: (run: (client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }) => Promise<unknown>) => run({
+    async query(sql, params) {
+      if (sql.includes('OR id = $2::uuid') || sql.includes("config->>'appKey' = $1 FOR SHARE")) {
+        expect(params).toEqual([ROW_KEY, INTEGRATION_ID])
+        return { rows: [{ id: INTEGRATION_ID }] }
+      }
+      if (sql.includes('AS disabled')) return { rows: [{ disabled: false }] }
+      return { rows: [] }
+    },
+  }),
 }))
 
 vi.mock('../../src/integrations/dingtalk/integration-scoped-credentials-flag', async (importOriginal) => {
@@ -832,5 +842,30 @@ describe('a token failure whose text carries the gettoken URL (stored baseUrl wi
     expect(result.passed).toBe(true)
     expect(result.resolution!.baseUrl).toEqual({ configured: true, parseable: false })
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('O-1 internal tuple observation', () => {
+  it('observes the one actual tuple without changing the old report or exposing provenance', async () => {
+    const row = { ...storedRow(), corp_id: 'SyntheticCorp', org_id: 'default' }
+    dbMocks.query.mockResolvedValue({ rows: [row] })
+    const previous = await verify('token')
+    dbMocks.query.mockClear()
+    scopedSpy.mockClear()
+    const client = { query: vi.fn().mockResolvedValue({ rows: [row] }) }
+    const observe = vi.fn()
+    const result = await verifyDingTalkWorkNotificationIntegration({ integrationId: INTEGRATION_ID, level: 'token' }, {
+      client, onResolvedTuple: observe,
+    })
+    expect(result).toEqual(previous)
+    expect(scopedSpy).toHaveBeenCalledOnce()
+    expect(observe).toHaveBeenCalledOnce()
+    expect(observe.mock.calls[0][0]).toBe(await scopedSpy.mock.results[0].value)
+    expect(observe.mock.calls[0][0].sourceScope).toEqual({ orgId: 'default', corpId: 'SyntheticCorp', appKey: ROW_KEY })
+    expect(dbMocks.query).not.toHaveBeenCalled()
+    expect(JSON.stringify(result)).not.toContain('sourceScope')
+    expect(JSON.stringify(result)).not.toContain('SyntheticCorp')
+    expectValuesFree(result)
   })
 })

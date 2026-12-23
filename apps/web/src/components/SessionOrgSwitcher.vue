@@ -29,7 +29,7 @@
           {{ tr(...resolvedCopy.placeholder) }}
         </option>
         <option v-for="org in orgs" :key="org" :value="org">
-          {{ org }}
+          {{ orgOptionLabel(org) }}
         </option>
       </select>
     </label>
@@ -45,6 +45,7 @@
 
 <script setup lang="ts">
 import { computed, useId } from 'vue'
+import { useOrgOptionLabel } from '../composables/useOrgOptionLabel'
 
 /** Every bilingual string this component can show, as `[en, zh]` tuples for `tr(en, zh)`. */
 export interface SessionOrgSwitcherCopy {
@@ -98,6 +99,8 @@ const resolvedCopy = computed<SessionOrgSwitcherCopy>(() => ({ ...DEFAULT_COPY, 
 // `useId()` (Vue 3.5) gives every instance its own id, so the pairing is per-instance by
 // construction rather than by "there happens to be only one host".
 const selectId = useId()
+// Display text only. The option value and the change payload stay the membership id.
+const orgOptionLabel = useOrgOptionLabel()
 
 const hintText = computed(() => {
   if (props.loading) return props.tr(...resolvedCopy.value.loadingHint)

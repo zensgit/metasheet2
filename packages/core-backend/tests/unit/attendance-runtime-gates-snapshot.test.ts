@@ -120,14 +120,14 @@ describe('buildAttendanceRuntimeGateSnapshot', () => {
       expect(snapshot.annualLeaveAccrualScheduled.closedGates, JSON.stringify(value)).toContain('scheduler')
       // production readers (side-effect free on the closed side): AttendanceScheduler.ts:311 and :400
       expect(startAttendanceScheduler({ jobs: [] }), JSON.stringify(value)).toBeNull()
-      expect(resolveAttendanceNotificationDeliveryJob(), JSON.stringify(value)).toBeNull()
+      expect(resolveAttendanceNotificationDeliveryJob(false), JSON.stringify(value)).toBeNull()
     }
     process.env.ATTENDANCE_SCHEDULER_ENABLED = 'true'
     process.env.ATTENDANCE_NOTIFICATION_DELIVERY_WORKER_ENABLED = 'true'
     const snapshot = helpers.buildAttendanceRuntimeGateSnapshot()
     expect(snapshot.reportDigest.closedGates).toEqual(['digestProducer'])
     expect(snapshot.annualLeaveAccrualScheduled.closedGates).toEqual(['accrualTrigger'])
-    expect(resolveAttendanceNotificationDeliveryJob()?.name).toBe('attendance-notification-delivery')
+    expect(resolveAttendanceNotificationDeliveryJob(false)?.name).toBe('attendance-notification-delivery')
   })
 
   it('is values-free: symbolic ids and booleans only - no env variable name, no value, nothing org- or channel-specific', () => {

@@ -14,7 +14,7 @@
  * Collected by the required web gate through the existing `multitable-record-inspector` token. Synthetic values only.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App } from 'vue'
+import { createApp, h, nextTick, reactive, type App } from 'vue'
 import MetaManualRowDialog from '../src/multitable/components/MetaManualRowDialog.vue'
 import MetaManualRowParentDialog from '../src/multitable/components/MetaManualRowParentDialog.vue'
 import MetaRecordInspector from '../src/multitable/components/MetaRecordInspector.vue'
@@ -222,6 +222,34 @@ describe('MP-D MetaManualRowDialog 「父组件」', () => {
     })
   })
 
+  it('distinguishes same-name parents, numbers the picked identity and submits the same stable reference', async () => {
+    useLocale().setLocale('zh-CN')
+    const parent = (id: string, child: string) => ({
+      kind: 'parent', name: '同名父件', code: '', childCount: 1, parentId: id, childRecordId: child,
+    })
+    const a = parent('00000000-0000-4000-8000-000000000001', 'visible-a')
+    const b = parent('00000000-0000-4000-8000-000000000002', 'visible-b')
+    const numberParent = vi.fn().mockResolvedValue(undefined)
+    const { onSubmit } = mountDialog({ allowUnnumberedParents: true, numberParent,
+      searchParentOptions: vi.fn().mockResolvedValue({ items: [a,b], truncated: false }) })
+    await fillRow()
+    await choose('pick')
+    expect(optionTexts()).toEqual([
+      expect.stringContaining('00000001'), expect.stringContaining('00000002'),
+    ])
+    document.body.querySelectorAll<HTMLButtonElement>('[data-manual-parent-option]')[1].click()
+    await flushUi()
+    type(q<HTMLInputElement>('[data-testid="manual-parent-drawing-number"]'), 'SYN-LATE')
+    await flushUi()
+    q<HTMLButtonElement>('[data-action="manual-parent-number-save"]')!.click()
+    await flushUi()
+    expect(numberParent).toHaveBeenCalledWith({ code: '', name: b.name, parentId: b.parentId, childRecordId: b.childRecordId }, 'SYN-LATE')
+    await submit()
+    expect(onSubmit).toHaveBeenCalledWith({
+      [F.name]: 'Synthetic row', [F.code]: 'SYN-OWN', [F.pcode]: 'SYN-LATE', [F.pname]: b.name,
+    }, { kind: 'parent', id: b.parentId })
+  })
+
   it('选已有的: a pick that becomes the own 图号 after typing is refused (self-parent)', async () => {
     useLocale().setLocale('zh-CN')
     const { onSubmit } = mountDialog()
@@ -265,6 +293,166 @@ describe('MP-D MetaManualRowDialog 「父组件」', () => {
     mountDialog({ error: '父组件图号不能和这一行自己的图号相同。' })
     await flushUi()
     expect(q('[data-testid="manual-row-dialog-error"]')?.textContent?.trim()).toBe('父组件图号不能和这一行自己的图号相同。')
+  })
+})
+
+describe('MetaManualRowDialog prefill keyboard navigation', () => {
+  const dialog = () => q('[data-testid="manual-row-dialog"]')!
+  const action = (name: 'close' | 'cancel' | 'submit') => q<HTMLButtonElement>(`[data-action="manual-row-dialog-${name}"]`)!
+
+  function key(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+    document.activeElement!.dispatchEvent(event)
+    return event
+  }
+
+  async function openPrefill(status: 'loading' | 'ready' = 'loading', props: Record<string, unknown> = {}) {
+    const trigger = document.createElement('div')
+    trigger.tabIndex = 0
+    document.body.appendChild(trigger)
+    trigger.focus()
+    const state = reactive({ visible: false, prefillStatus: status, submitting: false })
+    const onCancel = vi.fn(() => { state.visible = false })
+    const onSubmit = vi.fn(() => { state.submitting = true })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    mounted = createApp({ render: () => h(MetaManualRowDialog, { plan: PLAN, ...state, onCancel, onSubmit, ...props }) })
+    mounted.mount(container)
+    state.visible = true
+    await flushUi()
+    expect(document.activeElement).toBe(dialog())
+    expect(container.contains(dialog())).toBe(false)
+    return { onCancel, state, trigger }
+  }
+
+  it('moves in both directions from the panel and wraps between enabled buttons while loading', async () => {
+    await openPrefill()
+    expect(fieldInput(F.name)?.disabled).toBe(true)
+    expect(action('submit').disabled).toBe(true)
+
+    expect(key('Tab').defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(action('close'))
+    expect(key('Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(action('cancel'))
+    expect(key('Tab').defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(action('close'))
+    key('Tab')
+    expect(document.activeElement).toBe(action('cancel'))
+
+    dialog().focus()
+    expect(key('Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(action('cancel'))
+  })
+
+  it('includes the form fields and wraps at the submit button when prefill finishes', async () => {
+    const { state } = await openPrefill()
+    state.prefillStatus = 'ready'
+    await flushUi()
+
+    key('Tab', { shiftKey: true })
+    expect(document.activeElement).toBe(action('submit'))
+    key('Tab')
+    expect(document.activeElement).toBe(action('close'))
+    key('Tab')
+    expect(document.activeElement).toBe(fieldInput(F.name))
+  })
+
+  it('moves focus to the panel before disabling the focused submit button and traps Tab while saving', async () => {
+    await openPrefill('ready')
+    type(fieldInput(F.name), 'Synthetic row')
+    const panel = dialog()
+    const submit = action('submit')
+    const disabledAtFocus: boolean[] = []
+    const focus = panel.focus.bind(panel)
+    vi.spyOn(panel, 'focus').mockImplementation((options) => {
+      disabledAtFocus.push(submit.disabled)
+      focus(options)
+    })
+
+    submit.focus()
+    submit.click()
+    await flushUi()
+
+    expect(disabledAtFocus).toEqual([false])
+    expect(submit.disabled).toBe(true)
+    expect(action('cancel').disabled).toBe(true)
+    expect(document.activeElement).toBe(panel)
+    expect(key('Tab').defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(action('close'))
+    expect(key('Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(action('close'))
+  })
+
+  it('keeps focus outside the dialog if another control has it when saving starts', async () => {
+    const { state, trigger } = await openPrefill('ready')
+    trigger.focus()
+    state.submitting = true
+    await flushUi()
+
+    expect(action('submit').disabled).toBe(true)
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it.each(['Escape', 'Cancel'] as const)('restores the grid trigger after %s closes the dialog', async (dismissal) => {
+    const { onCancel, trigger } = await openPrefill()
+    if (dismissal === 'Escape') key('Escape')
+    else {
+      action('cancel').focus()
+      action('cancel').click()
+    }
+    await flushUi()
+
+    expect(onCancel).toHaveBeenCalledOnce()
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('leaves keystrokes handled by the input method in the field', async () => {
+    const { onCancel } = await openPrefill('ready')
+    fieldInput(F.name)!.focus()
+
+    expect(key('Escape', { isComposing: true }).defaultPrevented).toBe(false)
+    expect(key('Escape', { keyCode: 229 }).defaultPrevented).toBe(false)
+    expect(key('Tab', { keyCode: 229 }).defaultPrevented).toBe(false)
+    await flushUi()
+
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(fieldInput(F.name))
+  })
+
+  it('preserves focus already placed on another control during dismissal', async () => {
+    const { onCancel, state } = await openPrefill()
+    const nextControl = document.createElement('button')
+    document.body.appendChild(nextControl)
+    onCancel.mockImplementationOnce(() => {
+      state.visible = false
+      nextControl.focus()
+    })
+    key('Escape')
+    await flushUi()
+
+    expect(document.activeElement).toBe(nextControl)
+  })
+
+  it('leaves focus alone if the prefill context is stale by the time dismissal finishes', async () => {
+    let current = true
+    const { trigger } = await openPrefill('loading', { canRestorePrefillFocus: () => current })
+    key('Escape')
+    current = false
+    await flushUi()
+
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).not.toBe(trigger)
+  })
+
+  it('leaves focus alone if the dialog unmounts during dismissal', async () => {
+    const { trigger } = await openPrefill()
+    key('Escape')
+    mounted!.unmount()
+    mounted = null
+    await flushUi()
+
+    expect(document.activeElement).not.toBe(trigger)
   })
 })
 

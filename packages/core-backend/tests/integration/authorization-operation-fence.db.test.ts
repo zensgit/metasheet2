@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { CompiledQuery, Kysely, PostgresDialect } from 'kysely'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { AUTHORIZATION_INPUT_STATEMENTS, withAuthorizationInputTransaction } from '../../src/rbac/authorization-input-lock'
 import type { AuthorizationInputTransactionRunner } from '../../src/rbac/authorization-input-lock'
-import { AUTHORIZATION_OPERATION_FENCE_TABLES, assertAuthorizationOperationReadReady } from '../../src/admin/authorization-operation-fence'
+import { AUTHORIZATION_OPERATION_FENCE_TABLES, assertAuthorizationOperationReadReady, assertAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
+import { installStockPrepHandoffRecordGuard } from '../../src/db/migrations/zzzz20261211123500_create_stock_prep_row_handoffs'
 
 const url = process.env.PERMISSION_COMMAND_FENCE_DATABASE_URL
 if (url) {
@@ -158,6 +160,175 @@ suite('authorization operation table fence on a migrated synthetic database', ()
       try { await expect(assertAuthorizationOperationReadReady((sql,params) => other.query(sql,params), AUTHORIZATION_INPUT_STATEMENTS.worldSharedTry)).rejects.toMatchObject({code:'AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE'}) }
       finally { await other.query('ROLLBACK') }
     } finally { await other.query('ALTER TABLE public.user_roles DROP CONSTRAINT permission_command_extra_fk'); await other.query('DROP TABLE public.permission_command_extra_dependency') }
+  })
+
+  it('accepts the registered N78 inbound foreign key with the integrated B2 profile', async () => {
+    await other.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      const foreignKeys = await other.query(`SELECT conname FROM pg_catalog.pg_constraint
+        WHERE conrelid='public.notification_connection_verifications'::regclass
+          AND confrelid='public.directory_integrations'::regclass AND contype='f'`)
+      expect(foreignKeys.rows).toEqual([{ conname: 'ncv_conn_fk' }])
+      await assertAuthorizationOperationSchema((sql, params) => other.query(sql, params))
+    } finally { await other.query('ROLLBACK') }
+  })
+
+  it('accepts the migrated handoff guard, the original guard and the preceding schema', async () => {
+    const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: url }) }) })
+    const rollback = new Error('rollback fixture')
+    try {
+      await expect(db.transaction().execute(async tx => {
+        const query = (statement: string, values?: unknown[]) => tx.executeQuery<Record<string, unknown>>(CompiledQuery.raw(statement, values))
+        await query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+        await assertAuthorizationOperationSchema(query)
+        await query('SET LOCAL search_path TO public')
+        await installStockPrepHandoffRecordGuard(tx, false)
+        await query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+        await assertAuthorizationOperationSchema(query)
+        await query('DROP FUNCTION public.guard_stock_prep_handoff_record() CASCADE')
+        await assertAuthorizationOperationSchema(query)
+        throw rollback
+      })).rejects.toBe(rollback)
+    } finally { await db.destroy() }
+  })
+
+  it('accepts the exact handoff recipient functions and the preceding schema without either function', async () => {
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      const installed = await other.query(`SELECT proname FROM pg_proc WHERE pronamespace='public'::regnamespace
+        AND proname IN ('check_stock_prep_handoff_approval_recipient','stock_prep_handoff_recipient_in_org') ORDER BY proname`)
+      expect(installed.rows.map(row => row.proname)).toEqual([
+        'check_stock_prep_handoff_approval_recipient', 'stock_prep_handoff_recipient_in_org',
+      ])
+      await assertAuthorizationOperationSchema(query)
+      await other.query('DROP FUNCTION public.check_stock_prep_handoff_approval_recipient() CASCADE')
+      await other.query('DROP FUNCTION public.stock_prep_handoff_recipient_in_org(text,text,text)')
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
+  })
+
+  // MO-A1a (zzzz20261211120100_org_directory_sources): the directory-sources addition is accepted when present in
+  // full and when absent (an image that runs before the migration); a missing, changed or extra row refuses.
+  it('accepts the registered MO-A1a directory-sources addition, present or absent', async () => {
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      const triggers = await other.query(`SELECT tgname FROM pg_catalog.pg_trigger
+        WHERE tgrelid IN ('public.directory_integrations'::regclass, 'public.directory_sync_runs'::regclass)
+          AND NOT tgisinternal AND tgname = ANY($1::text[]) ORDER BY tgname`,
+      [['00_di_source_autocreate', '00_di_triple_change', 'di_source_reclaim', 'di_sync_enable', 'dsr_first_sync', 'dsr_pin_source', 'dsr_source_fixed']])
+      expect(triggers.rows).toHaveLength(7)
+      await assertAuthorizationOperationSchema(query)
+      await other.query(`DROP TRIGGER "00_di_source_autocreate" ON public.directory_integrations;
+        DROP TRIGGER "00_di_triple_change" ON public.directory_integrations;
+        DROP TRIGGER di_sync_enable ON public.directory_integrations;
+        DROP TRIGGER di_source_reclaim ON public.directory_integrations;
+        DROP TRIGGER dsr_pin_source ON public.directory_sync_runs;
+        DROP TRIGGER dsr_source_fixed ON public.directory_sync_runs;
+        DROP TRIGGER dsr_first_sync ON public.directory_sync_runs;
+        ALTER TABLE public.directory_sync_runs DROP CONSTRAINT dsr_source_live_fk;
+        ALTER TABLE public.directory_integrations DROP CONSTRAINT di_source_live_fk, DROP CONSTRAINT di_source_fk, DROP COLUMN source_live;
+        ALTER TABLE public.directory_sync_runs DROP COLUMN source_run_live, DROP COLUMN source_tenant_key,
+          DROP COLUMN source_provider, DROP COLUMN source_org_id;
+        DROP FUNCTION public.mo_di_source_autocreate(), public.mo_di_triple_change(), public.mo_di_sync_enable(),
+          public.mo_di_source_reclaim_on_delete(), public.mo_dsr_pin_source(), public.mo_dsr_source_fixed(),
+          public.mo_dsr_first_sync()`)
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
+  })
+
+  // MO-A2a (zzzz20261217100000_org_registry): the organization-registry addition on directory_integrations (di_org_fk,
+  // di_org_register, public.mo_org_autoregister) is accepted when present in full and when absent; a missing, changed
+  // or extra row refuses (cases below). It is held apart from the MO-A1a addition.
+  it('accepts the registered MO-A2a organization-registry addition, present or absent', async () => {
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      const present = await other.query(`SELECT
+          (SELECT count(*)::int FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.directory_integrations'::regclass AND tgname = 'di_org_register') AS triggers,
+          (SELECT count(*)::int FROM pg_catalog.pg_constraint WHERE conrelid = 'public.directory_integrations'::regclass AND conname = 'di_org_fk') AS fks,
+          (SELECT count(*)::int FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public' AND p.proname = 'mo_org_autoregister') AS functions`)
+      expect(present.rows[0]).toEqual({ triggers: 1, fks: 1, functions: 1 })
+      await assertAuthorizationOperationSchema(query)
+      await other.query(`DROP TRIGGER di_org_register ON public.directory_integrations;
+        DROP TRIGGER uo_10_org_register ON public.user_orgs;
+        ALTER TABLE public.directory_integrations DROP CONSTRAINT di_org_fk;
+        DROP FUNCTION public.mo_org_autoregister()`)
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
+  })
+
+  for (const { name, ddl } of [
+    { name: 'missing handoff recipient predicate', ddl: 'DROP FUNCTION public.stock_prep_handoff_recipient_in_org(text,text,text)' },
+    { name: 'missing handoff recipient trigger function', ddl: 'DROP FUNCTION public.check_stock_prep_handoff_approval_recipient() CASCADE' },
+    { name: 'changed handoff recipient function body', ddl: `CREATE OR REPLACE FUNCTION public.check_stock_prep_handoff_approval_recipient()
+        RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$` },
+    { name: 'changed handoff recipient function execution settings', ddl: 'ALTER FUNCTION public.stock_prep_handoff_recipient_in_org(text,text,text) SET search_path TO public' },
+    { name: 'extra handoff recipient function overload', ddl: "CREATE FUNCTION public.stock_prep_handoff_recipient_in_org(integer) RETURNS boolean LANGUAGE sql AS 'SELECT true'" },
+    { name: 'changed handoff guard body', ddl: `CREATE OR REPLACE FUNCTION public.guard_stock_prep_handoff_record()
+        RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic drift'; END $$` },
+    { name: 'changed handoff guard execution settings', ddl: 'ALTER FUNCTION public.guard_stock_prep_handoff_record() SET search_path TO public' },
+    { name: 'extra handoff guard overload', ddl: "CREATE FUNCTION public.guard_stock_prep_handoff_record(integer) RETURNS integer LANGUAGE sql AS 'SELECT 0'" },
+    { name: 'partial directory ownership review foreign keys', ddl: `ALTER TABLE public.directory_account_owner_reviews
+        DROP CONSTRAINT directory_account_owner_reviews_source_integration_id_fkey` },
+    { name: 'changed directory ownership review deletion behavior', ddl: `ALTER TABLE public.directory_account_owner_reviews
+        DROP CONSTRAINT directory_account_owner_reviews_last_run_id_fkey,
+        ADD CONSTRAINT directory_account_owner_reviews_last_run_id_fkey FOREIGN KEY (last_run_id) REFERENCES public.directory_sync_runs(id) ON DELETE CASCADE` },
+    { name: 'additional directory ownership review foreign key', ddl: `ALTER TABLE public.directory_account_owner_reviews
+        ADD CONSTRAINT extra_owner_review_fk FOREIGN KEY (account_id) REFERENCES public.directory_accounts(id)` },
+    { name: 'deferrable directory web login integration foreign key', ddl: `ALTER TABLE public.directory_web_login
+        ALTER CONSTRAINT directory_web_login_integration_id_fkey DEFERRABLE INITIALLY DEFERRED` },
+    { name: 'additional directory web login integration foreign key', ddl: `ALTER TABLE public.directory_web_login
+        ADD CONSTRAINT extra_web_login_fk FOREIGN KEY (integration_id) REFERENCES public.directory_integrations(id)` },
+    { name: 'additional project cleanup function', ddl: "CREATE FUNCTION public.sp_delete_business_unregistered() RETURNS integer LANGUAGE sql AS 'SELECT 1'" },
+    { name: 'changed project cleanup helper body', ddl: `CREATE OR REPLACE FUNCTION public.stock_prep_project_delete_fence(keys text[], shared boolean) RETURNS void
+        LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN; END $$` },
+    { name: 'changed project cleanup function security', ddl: 'ALTER FUNCTION public.stock_prep_project_delete_runtime_write() SECURITY INVOKER' },
+    { name: 'unregistered inbound foreign key', ddl: 'CREATE TABLE public.permission_command_inbound_dependency(id text REFERENCES public.roles(id))' },
+    { name: 'renamed N78 foreign key', ddl: 'ALTER TABLE public.notification_connection_verifications RENAME CONSTRAINT ncv_conn_fk TO ncv_drift_fk' },
+    { name: 'deferrable N78 foreign key', ddl: 'ALTER TABLE public.notification_connection_verifications ALTER CONSTRAINT ncv_conn_fk DEFERRABLE INITIALLY DEFERRED' },
+    { name: 'unvalidated N78 foreign key', ddl: `ALTER TABLE public.notification_connection_verifications DROP CONSTRAINT ncv_conn_fk,
+        ADD CONSTRAINT ncv_conn_fk FOREIGN KEY (connection_id, provider) REFERENCES public.directory_integrations(id, provider) ON UPDATE RESTRICT ON DELETE RESTRICT NOT VALID` },
+    { name: 'changed N78 delete action', ddl: `ALTER TABLE public.notification_connection_verifications DROP CONSTRAINT ncv_conn_fk,
+        ADD CONSTRAINT ncv_conn_fk FOREIGN KEY (connection_id, provider) REFERENCES public.directory_integrations(id, provider) ON UPDATE RESTRICT ON DELETE CASCADE` },
+    { name: 'additional foreign key from the registered N78 source', ddl: `ALTER TABLE public.notification_connection_verifications
+        ADD CONSTRAINT ncv_extra_fk FOREIGN KEY (connection_id) REFERENCES public.directory_integrations(id)` },
+    { name: 'missing MO-A1a directory-sources trigger', ddl: 'DROP TRIGGER dsr_first_sync ON public.directory_sync_runs' },
+    { name: 'changed MO-A1a directory-sources trigger function', ddl: `CREATE OR REPLACE FUNCTION public.mo_dsr_source_fixed()
+        RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$` },
+    { name: 'additional trigger under an MO-A1a directory-sources name', ddl: `CREATE TRIGGER dsr_pin_source BEFORE INSERT
+        ON public.directory_accounts FOR EACH ROW EXECUTE FUNCTION public.mo_dsr_pin_source()` },
+    { name: 'deferrable MO-A1a directory-source foreign key', ddl: `ALTER TABLE public.directory_integrations
+        ALTER CONSTRAINT di_source_fk DEFERRABLE INITIALLY DEFERRED` },
+    { name: 'missing MO-A2a registration trigger', ddl: 'DROP TRIGGER di_org_register ON public.directory_integrations' },
+    { name: 'missing MO-A2a organization foreign key', ddl: 'ALTER TABLE public.directory_integrations DROP CONSTRAINT di_org_fk' },
+    { name: 'changed MO-A2a registration function', ddl: `CREATE OR REPLACE FUNCTION public.mo_org_autoregister()
+        RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$` },
+    { name: 'extra MO-A2a registration function overload', ddl: "CREATE FUNCTION public.mo_org_autoregister(integer) RETURNS integer LANGUAGE sql AS 'SELECT 1'" },
+    { name: 'additional trigger under the MO-A2a registration name', ddl: `CREATE TRIGGER di_org_register BEFORE INSERT
+        ON public.directory_accounts FOR EACH ROW EXECUTE FUNCTION public.mo_org_autoregister()` },
+    { name: 'deferrable MO-A2a organization foreign key', ddl: `ALTER TABLE public.directory_integrations
+        ALTER CONSTRAINT di_org_fk DEFERRABLE INITIALLY DEFERRED` },
+    { name: 'changed MO-A2a organization foreign key action', ddl: `ALTER TABLE public.directory_integrations DROP CONSTRAINT di_org_fk,
+        ADD CONSTRAINT di_org_fk FOREIGN KEY (org_id) REFERENCES public.orgs (org_id) ON DELETE CASCADE` },
+  ]) it(`refuses ${name} without weakening the original profile`, async () => {
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      await assertAuthorizationOperationSchema(query)
+      await other.query('SAVEPOINT original_profile')
+      await other.query(ddl)
+      await expect(assertAuthorizationOperationSchema(query)).rejects.toMatchObject({ code: 'AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE' })
+      await other.query('ROLLBACK TO SAVEPOINT original_profile')
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
   })
 
   it('does not let a session temporary table shadow the fenced public users table', async () => {

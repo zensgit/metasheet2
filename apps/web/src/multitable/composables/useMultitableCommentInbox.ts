@@ -4,6 +4,8 @@ import type { MultitableCommentInboxItem, MultitableCommentInboxPage } from '../
 import { MultitableApiClient, multitableClient } from '../api/client'
 import { commentLabel } from '../utils/meta-comment-labels'
 
+type InboxParams = { limit?: number; offset?: number }
+
 export function useMultitableCommentInbox(client?: MultitableApiClient) {
   const api = client ?? multitableClient
   const { isZh } = useLocale()
@@ -14,41 +16,55 @@ export function useMultitableCommentInbox(client?: MultitableApiClient) {
   const loading = ref(false)
   const error = ref<string | null>(null)
   const busyIds = ref<string[]>([])
+  // Activity can refresh the page before the initial read finishes. The badge can also refresh alone.
+  let pageVersion = 0
+  let unreadVersion = 0
 
   const hasUnread = computed(() => unreadCount.value > 0)
 
-  async function loadInbox(params?: { limit?: number; offset?: number }): Promise<MultitableCommentInboxPage> {
+  function loadInbox(params?: InboxParams) {
+    return readPage(++pageVersion, params)
+  }
+
+  async function readPage(version: number, params?: InboxParams): Promise<MultitableCommentInboxPage> {
     loading.value = true
     error.value = null
     try {
       const page = await api.listCommentInbox(params)
-      inbox.value = page.items
-      total.value = page.total
+      if (version === pageVersion) {
+        inbox.value = page.items
+        total.value = page.total
+      }
       return page
     } catch (e: any) {
-      error.value = e.message ?? fallback('comment.errorLoadInbox')
+      if (version === pageVersion) error.value = e.message ?? fallback('comment.errorLoadInbox')
       throw e
     } finally {
-      loading.value = false
+      if (version === pageVersion) loading.value = false
     }
   }
 
   async function refreshUnreadCount(): Promise<number> {
+    const version = ++unreadVersion
     try {
-      unreadCount.value = await api.getCommentUnreadCount()
-      return unreadCount.value
+      const count = await api.getCommentUnreadCount()
+      if (version === unreadVersion) unreadCount.value = count
+      return count
     } catch (e: any) {
-      error.value = e.message ?? fallback('comment.errorLoadUnreadCount')
+      if (version === unreadVersion) error.value = e.message ?? fallback('comment.errorLoadUnreadCount')
       throw e
     }
   }
 
-  async function refreshInbox(params?: { limit?: number; offset?: number }): Promise<void> {
-    const page = await loadInbox(params)
-    unreadCount.value = await api.getCommentUnreadCount()
-    if (page.items.length > 0 && unreadCount.value === 0) {
-      unreadCount.value = page.items.filter((item) => item.unread).length
-    }
+  async function refreshInbox(params?: InboxParams): Promise<void> {
+    const pageId = ++pageVersion
+    const countId = ++unreadVersion
+    const current = () => pageId === pageVersion && countId === unreadVersion
+    const page = await readPage(pageId, params)
+    if (!current()) return
+    const count = await api.getCommentUnreadCount()
+    if (!current()) return
+    unreadCount.value = count === 0 ? page.items.filter((item) => item.unread).length : count
   }
 
   async function markCommentRead(commentId: string): Promise<void> {
@@ -72,6 +88,9 @@ export function useMultitableCommentInbox(client?: MultitableApiClient) {
   }
 
   function clearInbox() {
+    pageVersion++
+    unreadVersion++
+    loading.value = false
     inbox.value = []
     total.value = 0
     unreadCount.value = 0

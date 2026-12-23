@@ -24,6 +24,8 @@
 
 const ALLOWED_PREFIX = 'integration_'
 const IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/
+const MAX_KEPT_HOLD_IDS = 50 // One page of refresh holds. Pinned to HOLD_PAGE_LIMIT_MAX by the audit-store suite.
+const MAX_OPEN_HOLD_IDS = 5000 // One project's governance read. Pinned to READ_CEILINGS.hold by the same suite.
 
 // Transaction isolation levels a caller may PIN on a transaction handle
 // (`setTransactionIsolationLevel`), each mapped to the ONE fixed statement it renders. The level
@@ -88,6 +90,16 @@ function quoteIdent(name) {
   // so Postgres treats it as a plain identifier (also defends against any
   // future reserved-word collision).
   return `"${name}"`
+}
+
+// selectUnmatched keyset: the fixed UTC microsecond text its to_char renders (and the only `after.at` it accepts).
+const KEYSET_KEYS = Object.freeze(['at', 'id', 'after'])
+const KEYSET_AT_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{6}Z$/
+function isKeysetAt(value) {
+  if (typeof value !== 'string' || !KEYSET_AT_RE.test(value)) return false
+  const instant = new Date(`${value.slice(0, 23)}Z`)
+  // A real calendar instant (no 02-30): the millisecond prefix must survive a round trip unchanged.
+  return Number.isFinite(instant.getTime()) && instant.toISOString().slice(0, 23) === value.slice(0, 23)
 }
 
 function isPlainObject(value) {
@@ -217,6 +229,366 @@ function createDb({ database, logger } = {}) {
     const off = Number.isInteger(offset) && offset >= 0 ? offset : 0
     const sql = `SELECT * FROM ${tableIdent}${filterSql}${orderSql} LIMIT ${lim} OFFSET ${off}`
     return database.query(sql, whereClause.params.concat(rangeClause.params))
+  }
+
+  /**
+   * `select` whose filter also carries IS NOT NULL columns and ONE anti-join, evaluated BEFORE ORDER BY / LIMIT /
+   * OFFSET, so rows the caller would only discard never take a slot of a bounded page:
+   *
+   *   SELECT * FROM "<table>" WHERE <where> AND "<c>" IS NOT NULL …
+   *     AND NOT EXISTS (SELECT 1 FROM "<other>" WHERE "<other>"."<innerCol>" = "<table>"."<outerCol>" AND …)
+   *     ORDER BY "<col>" ASC|DESC LIMIT n OFFSET m
+   *
+   * `unmatched` = { table: <other integration_* table, not `table` itself>, on: { <innerCol>: <outerCol>, … } }
+   * (1..4 column pairs). First caller: the YiDa issue-confirm recovery scan (yida-issue-confirm-writeback-ports.mjs),
+   * which must not count already-traced or unbound ledger rows against its batch.
+   *
+   * Added under the module header's extension clause ("added here as a new validated method"): both tables pass
+   * assertTable, every column (where, notNull, both sides of every pair, orderBy) passes assertColumn, every value is
+   * a parameter (the anti-join and IS NOT NULL carry none). Both sides of a pair are table-qualified, so a column
+   * name present in both tables can never bind to the wrong one. Root surface only (not on the transaction handle).
+   *
+   * `keyset` (optional) = { at: <timestamptz column>, id: <tie-break column>, after?: { at, id } } turns the page into a
+   * keyset page: ORDER BY "<at>" ASC, "<id>" ASC (orderBy and a non-zero offset are refused with it), every row carries
+   * `keyset_at` -- the EXACT database value of "<at>" as fixed UTC text with microseconds,
+   * to_char("<at>" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), never a JS Date (which keeps milliseconds
+   * only) -- and, with `after`, the filter also holds ("<at>", "<id>") > ($n::timestamptz, $m): a row comparison, so
+   * rows of an equal timestamp are ordered and resumed by the id, neither repeated nor skipped. after.at must be that
+   * same fixed text (ISO 8601 with "Z", read the same under every DateStyle / TimeZone); both values are parameters.
+   */
+  async function selectUnmatched(table, { where, notNull, unmatched, orderBy, limit = 1000, offset = 0, keyset } = {}) {
+    const tableIdent = quoteIdent(assertTable(table))
+    if (!isPlainObject(unmatched)) {
+      throw new ScopeViolationError('plugin-integration-core: selectUnmatched needs an unmatched { table, on } clause', { table })
+    }
+    const otherIdent = quoteIdent(assertTable(unmatched.table))
+    if (unmatched.table === table) {
+      throw new ScopeViolationError('plugin-integration-core: selectUnmatched cannot anti-join a table with itself', { table })
+    }
+    const pairs = isPlainObject(unmatched.on) ? Object.keys(unmatched.on) : []
+    if (pairs.length < 1 || pairs.length > 4) {
+      throw new ScopeViolationError('plugin-integration-core: selectUnmatched needs 1..4 join column pairs', { table })
+    }
+    const joinSql = pairs.map((innerCol) => {
+      const outerCol = unmatched.on[innerCol]
+      return `${otherIdent}.${quoteIdent(assertColumn(innerCol))} = ${tableIdent}.${quoteIdent(assertColumn(outerCol))}`
+    }).join(' AND ')
+    if (notNull !== undefined && !Array.isArray(notNull)) {
+      throw new ScopeViolationError('plugin-integration-core: selectUnmatched notNull must be an array of columns', { table })
+    }
+    const notNullSql = (notNull || []).map((col) => `${quoteIdent(assertColumn(col))} IS NOT NULL`)
+    const whereClause = buildWhereClause(where, 1)
+    const filters = []
+    if (whereClause.sql) filters.push(whereClause.sql.slice(' WHERE '.length))
+    filters.push(...notNullSql)
+    filters.push(`NOT EXISTS (SELECT 1 FROM ${otherIdent} WHERE ${joinSql})`)
+    const params = [...whereClause.params]
+    let selectSql = '*'
+    let orderSql = ''
+    if (keyset !== undefined) {
+      if (!isPlainObject(keyset) || Object.keys(keyset).some((key) => !KEYSET_KEYS.includes(key))) {
+        throw new ScopeViolationError('plugin-integration-core: selectUnmatched keyset must be { at, id, after? }', { table })
+      }
+      if (orderBy !== undefined || offset !== 0) {
+        throw new ScopeViolationError('plugin-integration-core: selectUnmatched keyset orders by itself (no orderBy, no offset)', { table })
+      }
+      const atIdent = `${tableIdent}.${quoteIdent(assertColumn(keyset.at))}`
+      const idIdent = `${tableIdent}.${quoteIdent(assertColumn(keyset.id))}`
+      if (keyset.at === keyset.id) {
+        throw new ScopeViolationError('plugin-integration-core: selectUnmatched keyset needs two distinct columns', { table })
+      }
+      if (keyset.after !== undefined) {
+        const after = keyset.after
+        if (!isPlainObject(after) || Object.keys(after).length !== 2 || !isKeysetAt(after.at)
+          || typeof after.id !== 'string' || after.id.length < 1 || after.id.length > 512 || after.id.includes('\u0000')) {
+          throw new ScopeViolationError('plugin-integration-core: selectUnmatched keyset.after must be { at, id } of the fixed shape', { table })
+        }
+        params.push(after.at, after.id)
+        filters.push(`(${atIdent}, ${idIdent}) > ($${params.length - 1}::timestamptz, $${params.length})`)
+      }
+      selectSql = `*, to_char(${atIdent} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "keyset_at"`
+      orderSql = ` ORDER BY ${atIdent} ASC, ${idIdent} ASC`
+    } else if (orderBy) {
+      const [col, dir] = Array.isArray(orderBy) ? orderBy : [orderBy, 'ASC']
+      orderSql = ` ORDER BY ${quoteIdent(assertColumn(col))} ${dir === 'DESC' ? 'DESC' : 'ASC'}`
+    }
+    const lim = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 10000) : 1000
+    const off = Number.isInteger(offset) && offset >= 0 ? offset : 0
+    const sql = `SELECT ${selectSql} FROM ${tableIdent} WHERE ${filters.join(' AND ')}${orderSql} LIMIT ${lim} OFFSET ${off}`
+    return database.query(sql, params)
+  }
+
+  // Root-only projection over the existing audit columns (066). Keep the two fixed predicates
+  // literal so PostgreSQL can use the partial index even with a generic plan. The only variable
+  // SQL is the number of placeholders. DISTINCT bounds the result even after repeated keeps.
+  async function selectKeptHoldSubjects({ tenantId, holdIds } = {}) {
+    if (typeof tenantId !== 'string' || !tenantId.trim() || !Array.isArray(holdIds)
+      || holdIds.length < 1 || holdIds.length > MAX_KEPT_HOLD_IDS) {
+      throw new ScopeViolationError('plugin-integration-core: a tenant and one non-empty page of hold ids are required')
+    }
+    const params = [tenantId]
+    const placeholders = []
+    for (const id of holdIds) {
+      if (typeof id !== 'string' || !id.trim() || id.length > 80) {
+        throw new ScopeViolationError('plugin-integration-core: invalid hold id')
+      }
+      params.push(id)
+      placeholders.push(`$${params.length}`)
+    }
+    return database.query(
+      `SELECT DISTINCT "subject_id" FROM "integration_stock_prep_audit"
+       WHERE "tenant_id" = $1 AND "action" = 'exception_resolve' AND "mode" = 'continuation_hold_kept'
+       AND "subject_id" IN (${placeholders.join(', ')})`,
+      params,
+    )
+  }
+
+  // Both root-only projections verify the entire authorized set in their own statement
+  // snapshot. The two HAVING conditions also reject a same-size substitution. EXISTS
+  // marks each hold only once even if several people kept it.
+  function keptOpenHoldScope(input) {
+    const { tenantId, sheetId, projectNo, holdIds } = input || {}
+    if (![tenantId, sheetId, projectNo].every(value => typeof value === 'string' && value.trim())
+      || !Array.isArray(holdIds) || holdIds.length > MAX_OPEN_HOLD_IDS) {
+      throw new ScopeViolationError('plugin-integration-core: project scope and a bounded hold set are required')
+    }
+    const params = [tenantId, sheetId, projectNo, holdIds.length]
+    const ids = new Set()
+    const placeholders = []
+    for (const id of holdIds) {
+      if (typeof id !== 'string' || !id.trim() || id.length > 80 || ids.has(id)) {
+        throw new ScopeViolationError('plugin-integration-core: invalid open hold set')
+      }
+      ids.add(id)
+      params.push(id)
+      placeholders.push(`$${params.length}`)
+    }
+    const inSet = placeholders.length ? `h."id" IN (${placeholders.join(', ')})` : 'FALSE'
+    const kept = `EXISTS (
+        SELECT 1 FROM "integration_stock_prep_audit" a
+        WHERE a."tenant_id" = $1 AND a."subject_id" = h."id"
+          AND a."action" = 'exception_resolve' AND a."mode" = 'continuation_hold_kept'
+      )`
+    const from = `FROM "integration_stock_prep_refresh_hold" h
+      WHERE h."tenant_id" = $1 AND h."sheet_id" = $2 AND h."project_no" = $3 AND h."status" = 'open'`
+    const having = `HAVING COUNT(*) = $4 AND COUNT(DISTINCT h."id") FILTER (WHERE ${inSet}) = $4`
+    return { params, ids, kept, from, having }
+  }
+
+  // One authorized page only. A reconciliation opens and supersedes at one clock
+  // instant. Establish a unique predecessor before checking archive membership
+  // under the current registration and the old item's keep audit.
+  // A protected reopening has no dispatch membership. For this hint only, trace
+  // its exact invalidation back to the confirmed holds and their archived intake.
+  // The two single-item digests mirror holdSetFingerprintOf and selected-runtime-source.
+  // The pair proof covers consecutive intakes only. An intervening batch would
+  // need its own verification before we could trace the retained sibling through it.
+  async function listReviewAfterDeferralIds(input) {
+    const { registrationId, holdIds } = input || {}
+    if (typeof registrationId !== 'string' || !registrationId.trim() || registrationId.length > 80 || !Array.isArray(holdIds)
+      || !holdIds.length || holdIds.length > MAX_KEPT_HOLD_IDS) throw new ScopeViolationError('expected a registered hold page')
+    const { params, ids } = keptOpenHoldScope(input)
+    params[3] = registrationId
+    const placeholders = holdIds.map((_, i) => `$${i + 5}`).join(', ')
+    const sql = `WITH predecessors AS (
+      SELECT h.id AS current_id, s.id AS state_id, h.opened_at AS transition_at, min(p.id) AS prior_id,
+        min(p.opened_at) AS prior_opened_at, min(GREATEST(t.created_at, t.restored_at)) AS registered_at,
+        s.last_computation_source_content_digest AS current_digest, s.write_scope_key
+      FROM integration_stock_prep_refresh_hold h
+      JOIN integration_stock_prep_project_target t ON t.id = $4 AND t.status = 'active'
+        AND t.tenant_id = h.tenant_id AND t.sheet_id = h.sheet_id AND t.project_no = h.project_no
+      JOIN integration_stock_prep_refresh_state s
+        ON s.tenant_id = h.tenant_id AND s.sheet_id = h.sheet_id AND s.project_no = h.project_no
+        AND s.write_scope_key = h.write_scope_key
+      JOIN integration_stock_prep_refresh_hold p ON p.tenant_id = h.tenant_id
+        AND p.sheet_id = h.sheet_id AND p.project_no = h.project_no AND p.write_scope_key = h.write_scope_key
+        AND p.kind = h.kind AND p.status = 'superseded' AND p.resolution = 'superseded_by_computation'
+        AND p.resolved_at = h.opened_at AND p.detail->'recordId' = h.detail->'recordId'
+        AND p.detail->'key' = h.detail->'key'
+      WHERE h.tenant_id = $1 AND h.sheet_id = $2 AND h.project_no = $3 AND h.id IN (${placeholders})
+        AND h.kind = 'content_change' AND h.status = 'open'
+        AND jsonb_typeof(h.detail->'recordId') = 'string' AND btrim(h.detail->>'recordId') <> ''
+        AND jsonb_typeof(h.detail->'key') = 'string' AND btrim(h.detail->>'key') <> ''
+        AND h.subject->'recordId' = h.detail->'recordId'
+      GROUP BY h.id, s.id
+      HAVING count(*) = 1 AND bool_and(p.opened_at >= GREATEST(t.created_at, t.restored_at) AND p.opened_at < h.opened_at
+        AND p.subject->'recordId' = p.detail->'recordId' AND p.fingerprint <> h.fingerprint
+        AND jsonb_typeof(p.detail->'fields') = 'object' AND jsonb_typeof(h.detail->'fields') = 'object'
+        AND p.detail->'fields' <> h.detail->'fields')
+    ), linked AS (
+      SELECT x.*, ARRAY(
+        SELECT c.id FROM integration_stock_prep_change_plan c
+        WHERE c.tenant_id = $1 AND c.sheet_id = $2 AND c.project_no = $3
+          AND c.write_scope_key = x.write_scope_key AND c.status = 'invalidated'
+          AND c.invalidated_reason = 'protected_spec_change' AND c.invalidated_at = x.prior_opened_at
+          AND c.record_count = 2 LIMIT 2
+      ) AS pair_ids FROM predecessors x WHERE EXISTS (
+      SELECT 1 FROM integration_stock_prep_selected_source_member m
+      WHERE m.registration_id = $4 AND m.state_id = x.state_id AND m.hold_id = x.current_id
+      ) AND EXISTS (
+        SELECT 1 FROM integration_stock_prep_audit a WHERE a.tenant_id = $1 AND a.subject_id = x.prior_id
+          AND a.action = 'exception_resolve' AND a.mode = 'continuation_hold_kept'
+          AND a.created_at BETWEEN x.prior_opened_at AND x.transition_at
+      )
+    ) SELECT current_id, NULL::jsonb AS pair FROM linked x WHERE cardinality(x.pair_ids) = 0 AND (EXISTS (
+      SELECT 1 FROM integration_stock_prep_selected_source_member m
+      WHERE m.registration_id = $4 AND m.state_id = x.state_id AND m.hold_id = x.prior_id
+    ) OR EXISTS (
+      SELECT 1 FROM integration_stock_prep_refresh_hold p
+      JOIN integration_stock_prep_change_plan c ON c.tenant_id = p.tenant_id AND c.sheet_id = p.sheet_id
+        AND c.project_no = p.project_no AND c.write_scope_key = p.write_scope_key
+        AND c.status = 'invalidated' AND c.invalidated_reason = 'protected_spec_change' AND c.invalidated_at = p.opened_at
+        AND c.execution_id IS NULL AND c.written_at IS NULL AND c.continuation_ids = '[]'::jsonb
+        AND c.record_count = 1 AND c.write_record_count = 1
+        AND c.hold_set_fingerprint = encode(sha256(convert_to('stock-preparation/hold-set/v1', 'UTF8')
+          || decode('00', 'hex') || convert_to(jsonb_build_array(p.fingerprint)::text, 'UTF8')), 'hex')
+      JOIN integration_stock_prep_refresh_hold o ON o.id = c.hold_ids->>0 AND c.hold_ids = jsonb_build_array(o.id)
+        AND o.tenant_id = p.tenant_id AND o.sheet_id = p.sheet_id AND o.project_no = p.project_no
+        AND o.write_scope_key = p.write_scope_key AND o.kind = p.kind AND o.fingerprint = p.fingerprint
+        AND o.status = 'resolved' AND o.resolution = 'change_plan_confirmed'
+        AND o.opened_at >= x.registered_at AND o.resolved_at = c.confirmed_at AND o.resolved_by = c.confirmed_by
+        AND o.subject->'recordId' = p.detail->'recordId' AND o.detail->'recordId' = p.detail->'recordId'
+        AND o.detail->'key' = p.detail->'key' AND o.detail->'fields' = p.detail->'fields'
+      JOIN integration_stock_prep_selected_source_member m ON m.registration_id = $4 AND m.state_id = x.state_id
+        AND m.hold_id = o.id AND m.source_content_digest = c.source_content_digest
+        AND m.occurrence_digest = encode(sha256(convert_to(c.hold_ids::text, 'UTF8')), 'hex')
+      JOIN integration_stock_prep_selected_source src ON src.registration_id = m.registration_id AND src.state_id = m.state_id
+        AND src.occurrence_digest = m.occurrence_digest AND src.source_content_digest = m.source_content_digest
+        AND src.tenant_id = $1 AND src.sheet_id = $2 AND src.project_no = $3
+      JOIN integration_stock_prep_selected_source_member n ON n.registration_id = $4 AND n.state_id = x.state_id
+        AND n.hold_id = x.current_id AND n.source_content_digest = x.current_digest
+      JOIN integration_stock_prep_selected_source cur ON cur.registration_id = n.registration_id AND cur.state_id = n.state_id
+        AND cur.occurrence_digest = n.occurrence_digest AND cur.source_content_digest = n.source_content_digest
+        AND cur.tenant_id = $1 AND cur.sheet_id = $2 AND cur.project_no = $3
+        AND cur.source_binding = src.source_binding AND cur.source_version > src.source_version
+      WHERE p.id = x.prior_id
+        AND jsonb_typeof(p.detail->'fields'->'componentSpec') = 'object'
+        AND ((p.detail->>'reason' = 'plm_system_refresh'
+          AND p.detail->'fields' = jsonb_build_object('componentSpec', p.detail->'fields'->'componentSpec'))
+         OR (p.detail->>'reason' = 'component_identity_conflict'
+          AND jsonb_typeof(p.detail->'fields'->'componentName') = 'object'
+          AND p.detail->'fields' = jsonb_build_object('componentName', p.detail->'fields'->'componentName',
+            'componentSpec', p.detail->'fields'->'componentSpec')))
+      HAVING count(*) = 1
+    ))
+    UNION ALL
+    SELECT x.current_id, jsonb_build_object('priorId', x.prior_id, 'plan', to_jsonb(c), 'state', to_jsonb(s),
+      'registry', to_jsonb(t), 'original', to_jsonb(src), 'current', to_jsonb(cur), 'holds', held.rows,
+      'pointers', ARRAY(
+        SELECT to_jsonb(m) FROM integration_stock_prep_selected_source_member m
+        WHERE m.registration_id = $4 AND m.state_id = x.state_id
+          AND (m.occurrence_digest IN (src.occurrence_digest, cur.occurrence_digest) OR m.hold_id = ANY(held.ids))
+        LIMIT 5
+      )) AS pair
+    FROM linked x
+    JOIN integration_stock_prep_refresh_state s ON s.id = x.state_id
+    JOIN integration_stock_prep_project_target t ON t.id = $4
+    JOIN integration_stock_prep_change_plan c ON cardinality(x.pair_ids) = 1 AND c.id = x.pair_ids[1]
+      AND c.write_scope_key = s.write_scope_key AND c.write_record_count = 2
+      AND c.status = 'invalidated' AND c.invalidated_reason = 'protected_spec_change'
+      AND c.source_content_digest <> x.current_digest
+    JOIN integration_stock_prep_selected_source_member m ON m.registration_id = $4 AND m.state_id = x.state_id
+      AND m.hold_id = c.hold_ids->>0 AND m.source_content_digest = c.source_content_digest
+    JOIN integration_stock_prep_selected_source src ON src.registration_id = $4 AND src.state_id = x.state_id
+      AND src.source_content_digest = m.source_content_digest AND src.occurrence_digest = m.occurrence_digest
+    JOIN integration_stock_prep_selected_source_member n ON n.registration_id = $4 AND n.state_id = x.state_id
+      AND n.hold_id = x.current_id AND n.source_content_digest = x.current_digest
+    JOIN integration_stock_prep_selected_source cur ON cur.registration_id = $4 AND cur.state_id = x.state_id
+      AND cur.source_content_digest = n.source_content_digest AND cur.occurrence_digest = n.occurrence_digest
+      AND cur.source_binding = src.source_binding AND cur.source_version = src.source_version + 1
+    JOIN LATERAL (
+      SELECT array_agg(o.id) AS ids, jsonb_agg(to_jsonb(o)) AS rows FROM (
+        SELECT h.* FROM integration_stock_prep_refresh_hold h
+        WHERE h.tenant_id = $1 AND h.sheet_id = $2 AND h.project_no = $3 AND h.write_scope_key = s.write_scope_key
+          AND (c.hold_ids ? h.id::text OR h.opened_at = c.invalidated_at OR h.status = 'open')
+        LIMIT 6
+      ) o HAVING count(*) = 5
+    ) held ON true
+    WHERE NOT EXISTS (SELECT 1 FROM integration_stock_prep_refresh_execution e
+      WHERE e.sheet_id = $2 AND e.project_no = $3 AND e.refresh_binding->>'changePlanId' = c.id)
+      AND (SELECT count(*) FROM integration_stock_prep_audit a WHERE a.tenant_id = $1 AND a.subject_id = c.id
+        AND a.action = 'exception_resolve' AND a.mode = 'change_plan_confirmed' AND a.actor = c.confirmed_by
+        AND a.detail @> '{"operation":"change_plan_confirmed","holdCount":2,"recordCount":2,"continuationCount":0}'::jsonb) = 1
+      AND (SELECT count(*) FROM integration_stock_prep_audit a WHERE a.tenant_id = $1 AND a.subject_id = c.id
+        AND a.action = 'exception_resolve' AND a.mode = 'change_plan_invalidated' AND a.actor IS NULL
+        AND a.detail @> '{"operation":"change_plan_invalidated","recordCount":2,"reason":"protected_spec_change"}'::jsonb
+        AND a.detail->>'lane' = (SELECT p.opened_lane FROM integration_stock_prep_refresh_hold p WHERE p.id = x.prior_id)) = 1
+      AND EXISTS (SELECT 1 FROM integration_stock_prep_audit a WHERE a.tenant_id = $1 AND a.subject_id = x.prior_id
+        AND a.action = 'exception_resolve' AND a.mode = 'continuation_hold_kept' AND btrim(a.actor) <> ''
+        AND a.detail @> '{"operation":"continuation_hold_kept","kind":"content_change"}'::jsonb
+        AND a.created_at BETWEEN x.prior_opened_at AND x.transition_at)`
+    try {
+      const result = await database.query(sql, params)
+      const rows = Array.isArray(result) ? result : result?.rows
+      if (!Array.isArray(rows)) throw new Error()
+      const matches = []
+      for (const row of rows) {
+        if (!isPlainObject(row) || Object.keys(row).length !== (Object.hasOwn(row, 'pair') ? 2 : 1)
+          || !ids.delete(row.current_id)) throw new Error()
+        // Only the verified current ID leaves this projection. The two immutable
+        // receipts and every old/new hold came from the same statement snapshot.
+        if (row.pair !== null && Object.hasOwn(row, 'pair')
+          && !require('./stock-preparation-selected-runtime-source.cjs').verifiedDualSpecDeferral(input, row.current_id, row.pair)) continue
+        matches.push(row.current_id)
+      }
+      return matches
+    } catch {
+      throw new Error('plugin-integration-core: invalid prior deferral projection')
+    }
+  }
+
+  // The project summary stays aggregate-only. No id or private detail leaves SQL.
+  async function countKeptOpenHolds(input) {
+    const { params, ids, kept, from, having } = keptOpenHoldScope(input)
+    const sql = `SELECT CAST(COUNT(*) FILTER (WHERE ${kept}) AS INTEGER) AS "kept_count"
+      ${from}
+      ${having}`
+    let result
+    try {
+      result = await database.query(sql, params)
+    } catch {
+      throw new Error('plugin-integration-core: could not count kept open holds')
+    }
+    const rows = Array.isArray(result) ? result : result?.rows
+    const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : null
+    const keys = isPlainObject(row) ? Object.keys(row) : []
+    const count = keys.length === 1 && keys[0] === 'kept_count' ? row.kept_count : null
+    if (!Number.isSafeInteger(count) || count < 0 || count > ids.size) {
+      throw new Error('plugin-integration-core: stale or invalid kept hold count')
+    }
+    return count
+  }
+
+  // The left join yields (0, NULL) for a verified set with no keeps, including [].
+  // A changed set yields no rows. Check the count to reject truncated projections.
+  async function listKeptOpenHoldIds(input) {
+    const { params, ids, kept, from, having } = keptOpenHoldScope(input)
+    const sql = `WITH open_holds AS (
+        SELECT h."id", ${kept} AS "kept" ${from}
+      ), verified AS (
+        SELECT CAST(COUNT(*) FILTER (WHERE h."kept") AS INTEGER) AS "kept_count"
+        FROM open_holds h ${having}
+      )
+      SELECT v."kept_count", h."id" AS "kept_id"
+      FROM verified v LEFT JOIN open_holds h ON h."kept"`
+    const invalid = new Error('plugin-integration-core: stale or invalid kept hold list')
+    try {
+      const result = await database.query(sql, params)
+      const rows = Array.isArray(result) ? result : result?.rows
+      if (!Array.isArray(rows) || !rows.length || rows.length > Math.max(1, ids.size)) throw invalid
+      const matches = []
+      for (const row of rows) {
+        const keys = isPlainObject(row) ? Object.keys(row) : []
+        if (keys.length !== 2 || !keys.includes('kept_count') || !keys.includes('kept_id')) throw invalid
+        const { kept_count: count, kept_id: id } = row
+        if (rows.length === 1 && count === 0 && id === null) return []
+        if (count !== rows.length || !ids.delete(id)) throw invalid
+        matches.push(id)
+      }
+      return matches
+    } catch {
+      throw invalid
+    }
   }
 
   async function selectOne(table, where) {
@@ -565,6 +937,15 @@ function createDb({ database, logger } = {}) {
         selectOne: scoped.selectOne,
         selectOneForUpdate: scoped.selectOneForUpdate,
         selectOneForKeyShare: scoped.selectOneForKeyShare,
+        // Fixed, read-only proof on this checkout. No raw query handle leaves the wrapper.
+        readProtectedSnapshotSpecEvidence: scope =>
+          require('./stock-preparation-protected-snapshot-spec-reviews.cjs').selectProtectedSnapshotSpecEvidence(trx, scope),
+        readAppliedSnapshotSpecEvidence: scope =>
+          require('./stock-preparation-protected-snapshot-spec-reviews.cjs').selectAppliedSnapshotSpecEvidence(trx, scope),
+        readSelectedDeferralEvidence: scope =>
+          require('./stock-preparation-snapshot-deferrals.cjs').selectSelectedDeferralEvidence(trx, scope),
+        readStandaloneDeferralEvidence: scope =>
+          require('./stock-preparation-snapshot-deferrals.cjs').selectStandaloneDeferralEvidence(trx, scope),
         insertOne: scoped.insertOne,
         upsertOne: scoped.upsertOne,
         insertMany: scoped.insertMany,
@@ -580,9 +961,14 @@ function createDb({ database, logger } = {}) {
   return {
     ALLOWED_PREFIX,
     select,
+    selectKeptHoldSubjects,
+    countKeptOpenHolds,
+    listReviewAfterDeferralIds,
+    listKeptOpenHoldIds,
     selectOne,
     selectOneForUpdate,
     selectOneForKeyShare,
+    selectUnmatched,
     insertOne,
     insertOneIfAbsent,
     upsertOne,
@@ -598,6 +984,8 @@ module.exports = {
   createDb,
   ScopeViolationError,
   ALLOWED_PREFIX,
+  MAX_KEPT_HOLD_IDS,
+  MAX_OPEN_HOLD_IDS,
   // Exposed for tests only.
   __internals: {
     isAllowedTable,

@@ -32,7 +32,11 @@
          direction and the grouping, not the navigation contract. The FILTERED list is still computed
          here (`visibleViews`), because permission decisions belong beside the predicates and not
          inside a presentational component. -->
-    <div class="stock-prep__layout">
+    <p v-if="expired" role="alert" data-testid="stock-prep-session-expired">
+      {{ bi('登录状态已变化，已关闭原项目。', 'Your session changed. The previous project was closed.') }}
+      <button type="button" @click="restartWorkspace">{{ bi('重新进入备料工作台', 'Reopen workbench') }}</button>
+    </p>
+    <div v-else class="stock-prep__layout" @click.capture="guardInteraction" @submit.capture="guardInteraction">
       <StockPreparationRail
         :groups="railGroups"
         :active-key="effectiveKey"
@@ -99,13 +103,20 @@
            than two means switching between them changes a PROP, not a component — the view is not
            torn down and rebuilt, its directory read is not paid twice, and `?tab=project-board` with
            no number still renders the home page exactly as every existing link and spec expects. -->
+      <StockPreparationOccurrenceReview
+        v-if="stockReviewKey && (effectiveKey === 'home' || effectiveKey === 'project-board')"
+        :review-key="stockReviewKey" :scope="scope" @open-project="handleProjectNoSelect"
+      />
       <StockPreparationProjectBoardView
-        v-if="effectiveKey === 'home' || effectiveKey === 'project-board'"
+        v-else-if="effectiveKey === 'home' || effectiveKey === 'project-board'"
         :scope="scope"
         :project-no="effectiveKey === 'home' ? '' : selectedProjectNo"
+        :open-batch-history="effectiveKey === 'project-board' && batchHistoryProjectNo === selectedProjectNo"
+        @batch-history-opened="batchHistoryProjectNo = null"
         @navigate-stage="handleNavigateStage"
         @open-multitable="handleOpenFillTarget"
         @select-project-no="handleProjectNoSelect"
+        @project-deleted="onProjectDeleted"
         @refresh-changed="onRefreshChanged"
       />
       <!-- 项目查询 (P2-1) — 「怎么查询」。A SIBLING BRANCH of 今天要处理 / 项目备料, not a passenger
@@ -135,8 +146,11 @@
            chain (see the chain-split warning at its end). PULL tier only (`visibleViews`). -->
       <StockPreparationRefreshQueueView
         v-else-if="effectiveKey === 'refresh-queue'"
+        ref="refreshQueue"
         :scope="scope"
         :project-no="selectedProjectNo"
+        :open-dispatched-todo="openDispatchedTodo"
+        :open-dispatched-history="openDispatchedHistory"
         @navigate-stage="handleNavigateStage"
         @refresh-changed="onRefreshChanged"
       />
@@ -261,9 +275,10 @@
 // Boundary (mutation-tested gates): READONLY-FIRST — this shell has no write path, calls no service,
 // and only renders values-free copy. NAMING — the snapshot surface uses 快照批次 / "snapshot batch"
 // to avoid colliding with PLM view-state "snapshot" and k3WiseSetup "mapping" vocabularies.
-import { computed, ref, watch } from 'vue'
-import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
+import { matchedRouteKey, onBeforeRouteLeave, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useLocale } from '../../../composables/useLocale'
+import { AppRouteNames } from '../../../router/types'
 import { getDefaultIntegrationScope } from '../../../services/integration/workbench'
 import PageShell from '../../layout/PageShell.vue'
 import PageHeader from '../../layout/PageHeader.vue'
@@ -272,6 +287,7 @@ import StockPreparationSnapshotDiffView from './StockPreparationSnapshotDiffView
 import StockPreparationMappingConfirmView from './StockPreparationMappingConfirmView.vue'
 import StockPreparationUnitConfirmView from './StockPreparationUnitConfirmView.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
+import StockPreparationOccurrenceReview from './StockPreparationOccurrenceReview.vue'
 import StockPreparationProjectBoardView from './StockPreparationProjectBoardView.vue'
 import StockPreparationProjectQueryView from './StockPreparationProjectQueryView.vue'
 import StockPreparationRefreshQueueView from './StockPreparationRefreshQueueView.vue'
@@ -283,6 +299,7 @@ import StockPreparationHelpCard from './StockPreparationHelpCard.vue'
 import StockPreparationRail from './StockPreparationRail.vue'
 import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import { useAuth } from '../../../composables/useAuth'
+import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
 import {
   STOCK_PREP_RAIL_GROUPS,
   canOpenStockPrepHelp,
@@ -301,6 +318,7 @@ import { readStockPrepMembers, type StockPrepMembersReadOutcome } from '../../..
 import { createStockPreparationInstallApi } from '../../../services/integration/stockPreparation/installRun'
 import { createStockPreparationProjectSyncApi } from '../../../services/integration/stockPreparation/projectSync'
 import { readStockPreparationOperatorHomeDirectory } from '../../../services/integration/stockPreparation/operatorHomeDirectory'
+import { onStockPrepProjectDeleteCommitted } from '../../../services/integration/stockPreparation/projectDelete'
 import type { StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
 import {
   stockPrepAdminActionPlain,
@@ -311,6 +329,11 @@ import {
 const { locale } = useLocale()
 const auth = useAuth()
 const scope = getDefaultIntegrationScope()
+const { expired, current: sessionCurrent, guardInteraction } = useStockPrepSessionGuard()
+const refreshQueue = ref<InstanceType<typeof StockPreparationRefreshQueueView>>()
+function mayLeaveQueue(): boolean {
+  return !sessionCurrent() || (refreshQueue.value?.confirmRuleLeave() ?? true)
+}
 
 // Same synchronous locale pattern as the rest of the integration surface (IntegrationHelpView /
 // errorCodeLabels): read `locale.value` directly in the template.
@@ -550,8 +573,8 @@ const views: StockPreparationViewTab[] = [
     legacyMvp: true,
     zh: '项目工作台',
     en: 'Project Workspace',
-    zhDesc: '按项目看备料进度:同步过几批、有几件事待处理、有多少行可以用、多少行卡着。',
-    enDesc: 'Progress per project: how many syncs have run, how many things are waiting to be handled, how many lines are usable and how many are stuck.',
+    zhDesc: '按项目查看归档快照数、待办事项、可用行数和受阻行数。',
+    enDesc: 'See archived snapshots, pending tasks, usable rows and blocked rows for each project.',
     endpoint: '/api/integration/stock-preparation/projects',
   },
   {
@@ -559,8 +582,8 @@ const views: StockPreparationViewTab[] = [
     legacyMvp: true,
     zh: 'BOM 快照批次与差异',
     en: 'BOM Snapshot Batch & Diff',
-    zhDesc: '每次从 PLM 同步都会存下当时的样子,旧的一份都不会被覆盖。这里可以拿最新一份和上一份比,看这次到底改了什么。',
-    enDesc: 'Every sync from PLM keeps a copy of what it saw, and older copies are never overwritten. Compare the latest with the one before it to see exactly what changed.',
+    zhDesc: '选择一份 BOM 快照，与上一版对照。拉取成功也可能没有新快照。',
+    enDesc: 'Compare a BOM snapshot with the previous version. A successful pull may leave the archive unchanged.',
     endpoint: '/api/integration/stock-preparation/snapshot-batches',
   },
   {
@@ -661,6 +684,7 @@ const visibleViews = computed(() => {
 const currentRefresh = ref<StockPrepRefreshStanza | null>(null)
 
 function onRefreshChanged(stanza: StockPrepRefreshStanza | null): void {
+  if (!sessionCurrent()) return
   currentRefresh.value = stanza
 }
 
@@ -907,7 +931,9 @@ const effectiveKey = computed<StockPreparationViewKey | null>(() => activeView.v
 // route query seeds/mirrors it so a reload or shared link keeps the same project scope. The
 // projectId is an internal MetaSheet handle — kept in state/URL, never rendered (values-free).
 const route = useRoute()
+if (route.matched?.length && inject(matchedRouteKey, null)?.value) onBeforeRouteLeave(mayLeaveQueue)
 const router = useRouter()
+const stockReviewKey = computed(() => typeof route.query?.bomReview === 'string' ? route.query.bomReview : '')
 
 /**
  * 项目查询's OWN four URL state bits (P2-1) — the shell's half of that contract.
@@ -959,6 +985,7 @@ function hasStaleProjectQueryState(): boolean {
  */
 function shellQueryBase(): LocationQueryRaw {
   const query: LocationQueryRaw = { ...route.query }
+  delete query.bomReview
   if (effectiveKey.value === 'project-query') return query
   for (const key of PROJECT_QUERY_STATE_KEYS) delete query[key]
   if (query.tab === 'project-query') delete query.tab
@@ -1035,9 +1062,9 @@ activeKey.value = tabFromQuery()
 
 // D2's one read, fired during setup for the same reason: the landing hold is shortest when the
 // request starts before the first paint rather than in `onMounted` after it.
-void readDeploymentPosture()
+if (sessionCurrent()) void readDeploymentPosture()
 // S5b: the members page's existence read, fired alongside it (workbench-admin tier only).
-void readMembersPosture()
+if (sessionCurrent()) void readMembersPosture()
 
 /**
  * P0-8's handle onto the mounted queue instance — the shell's only way to tell it "reload now" after
@@ -1049,6 +1076,8 @@ const confirmationQueueEl = ref<InstanceType<typeof StockPreparationConfirmation
 
 /** A rail click. The rail decides nothing — it names a key and this is what acts on it. */
 function handleRailSelect(key: string): void {
+  if (!sessionCurrent() || (key !== 'refresh-queue' && !mayLeaveQueue())) return
+  if (stockReviewKey.value) void router.replace({ query: { ...shellQueryBase(), tab: key } })
   activeKey.value = key as StockPreparationViewKey
   // 今天要处理 MEANS 「没有项目打开」, so picking it clears the state bit that says otherwise.
   // Without this the URL keeps `?projectNo=` while the panel shows the task list, and the next
@@ -1065,6 +1094,11 @@ function handleRailSelect(key: string): void {
 }
 
 function handleProjectNoSelect(projectNo: string): void {
+  if (!sessionCurrent()) return
+  // The board and snapshot picker do not supply a verified number-to-handle mapping.
+  // On a new selection, drop the other context from both the shell and its reload URL.
+  const changed = selectedProjectNo.value.trim() !== projectNo.trim()
+  if (changed) selectedProjectId.value = undefined
   selectedProjectNo.value = projectNo
   // 今天要处理 ⇄ 项目备料 FOLLOW THE NUMBER. The two rail items are one component switched by a prop
   // (see the panel branch), so opening a project from the home page has to move the RAIL as well —
@@ -1090,17 +1124,24 @@ function handleProjectNoSelect(projectNo: string): void {
   // empty value is not the same URL as one that carries none — reloading or sharing it would land
   // on a page whose own reading of "is a project open" disagreed with the shell's.
   const query = shellQueryBase()
+  if (changed) delete query.projectId
   if (projectNo) query.projectNo = projectNo
   else delete query.projectNo
   void router.replace({ query })
 }
 
 function handleProjectSelect(projectId: string): void {
+  if (!sessionCurrent()) return
+  const changed = selectedProjectId.value !== projectId
+  if (changed) selectedProjectNo.value = ''
   selectedProjectId.value = projectId
   // Jump straight into view 2 already scoped — no re-select there.
   activeKey.value = 'bom-snapshot-diff'
   // Mirror the handle into the query (replace: selecting is not a history step).
-  void router.replace({ query: { ...shellQueryBase(), projectId } })
+  const query = shellQueryBase()
+  if (changed) delete query.projectNo
+  query.projectId = projectId
+  void router.replace({ query })
 }
 
 // H2: the stepper / recommend-action navigates by reusing this SAME activeKey ref — a satellite of
@@ -1108,21 +1149,29 @@ function handleProjectSelect(projectId: string): void {
 // boundary (STOCK_PREPARATION_STAGE_VIEW_KEY) to avoid a circular type import; every value it can
 // hold is one of this file's own StockPreparationViewKey literals.
 //
-// P0-9: `projectNo` is a NEW, OPTIONAL third argument — every existing caller (the board's own
-// stepper, the install wizard, the dashboard, the getting-started completion card) still calls this
-// with one argument and is unaffected. Only the confirmation queue's `nothing_pending` closure button
-// passes a number, so the destination tab reopens the SAME project rather than whatever the shell last
-// had selected (§2.3's `?projectNo=` state bit) — routed through the same `handleProjectNoSelect` the
-// board's own row-open path uses, so the query mirroring stays the one implementation.
-function handleNavigateStage(viewKey: string, projectNo?: string): void {
+// Home queue shortcuts, project lookup and confirmation completion can name a project.
+// Apply the tab and number together so the destination never reads the previous project.
+function handleNavigateStage(viewKey: string, projectNo?: string): boolean {
+  if (!sessionCurrent()) return false
+  if ((viewKey !== 'refresh-queue' || (projectNo?.trim() && projectNo.trim() !== selectedProjectNo.value)) && !mayLeaveQueue()) return false
   activeKey.value = viewKey as StockPreparationViewKey
   if (typeof projectNo === 'string' && projectNo.trim().length > 0) {
     // One replace, made by `handleProjectNoSelect` — whose query already comes from `shellQueryBase()`,
     // so 项目查询's bits are dropped in the SAME navigation rather than in a second one racing it.
     handleProjectNoSelect(projectNo.trim())
-    return
-  }
-  dropStaleProjectQueryState()
+  } else dropStaleProjectQueryState()
+  return true
+}
+
+const batchHistoryProjectNo = ref<string | null>(null)
+watch([effectiveKey, selectedProjectNo, expired], ([tab, projectNo, sessionExpired]) => {
+  if (tab !== 'project-board' || projectNo !== batchHistoryProjectNo.value || sessionExpired) batchHistoryProjectNo.value = null
+}, { flush: 'sync' })
+
+function openDispatchedHistory(projectNo: string): void {
+  if (!projectNo || effectiveKey.value !== 'refresh-queue' || selectedProjectNo.value !== projectNo
+    || !canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())) return
+  if (handleNavigateStage('project-board', projectNo)) batchHistoryProjectNo.value = projectNo
 }
 
 /**
@@ -1144,12 +1193,53 @@ function handleNavigateStage(viewKey: string, projectNo?: string): void {
  */
 const workspaceFillTarget = ref<StockPreparationFillTarget | null>(null)
 let workspaceFillTargetRequested = false
+let workspaceFillTargetGeneration = 0
+
+// Do not carry project identifiers or a selection into the next session, even on a reload.
+watch(expired, closed => {
+  if (!closed) return
+  workspaceFillTargetGeneration++
+  workspaceFillTarget.value = null
+  selectedProjectNo.value = ''
+  selectedProjectId.value = undefined
+  currentRefresh.value = null
+  const query: LocationQueryRaw = { ...route.query }
+  for (const key of [...PROJECT_QUERY_STATE_KEYS, 'tab', 'bomReview', 'projectNo', 'projectId']) delete query[key]
+  void router.replace({ query })
+}, { immediate: true, flush: 'sync' })
+
+function restartWorkspace(): void {
+  window.location.replace(router.resolve({ path: route.path }).href)
+}
+
+function onProjectDeleted(): void {
+  activeKey.value = 'home'
+}
+
+const stopProjectDelete = onStockPrepProjectDeleteCommitted((commit) => {
+  if (commit.scope.tenantId !== scope.tenantId) return
+  workspaceFillTargetGeneration += 1
+  workspaceFillTargetRequested = false
+  workspaceFillTarget.value = null
+  if (selectedProjectNo.value !== commit.projectNo) {
+    if (effectiveKey.value === 'project-workspace') void loadWorkspaceFillTarget()
+    return
+  }
+  currentRefresh.value = null
+  if (effectiveKey.value !== 'project-board') {
+    onProjectDeleted()
+    handleProjectNoSelect('')
+  }
+})
+onBeforeUnmount(stopProjectDelete)
 
 async function loadWorkspaceFillTarget(): Promise<void> {
-  if (workspaceFillTargetRequested) return
+  if (!sessionCurrent() || workspaceFillTargetRequested) return
   workspaceFillTargetRequested = true
+  const mine = ++workspaceFillTargetGeneration
   try {
     const directory = await readStockPreparationOperatorHomeDirectory(scope)
+    if (mine !== workspaceFillTargetGeneration || !sessionCurrent() || directory.tenantId !== scope.tenantId) return
     const target = directory.fillTarget
     workspaceFillTarget.value = target
       && typeof target.sheetId === 'string' && target.sheetId.length > 0
@@ -1157,7 +1247,7 @@ async function loadWorkspaceFillTarget(): Promise<void> {
       ? target
       : null
   } catch {
-    workspaceFillTarget.value = null
+    if (mine === workspaceFillTargetGeneration) workspaceFillTarget.value = null
   }
 }
 
@@ -1187,6 +1277,7 @@ watch(effectiveKey, (key) => {
  * about deep-link handles, so without this fallback that button was a silent no-op on this tab.
  */
 function handleOpenFillTarget(target: { sheetId: string; viewId: string } | null): void {
+  if (!sessionCurrent()) return
   if (!target || !target.sheetId || !target.viewId) {
     void router.push({ path: '/multitable' })
     return
@@ -1194,6 +1285,21 @@ function handleOpenFillTarget(target: { sheetId: string; viewId: string } | null
   void router.push({
     path: `/multitable/${encodeURIComponent(target.sheetId)}/${encodeURIComponent(target.viewId)}`,
   })
+}
+
+// This receipt belongs to the puller's current project. Never fall back to the shared table.
+function openDispatchedTodo(projectNo: string, target: StockPreparationFillTarget, recordId?: string): void {
+  if (!sessionCurrent() || effectiveKey.value !== 'refresh-queue' || selectedProjectNo.value !== projectNo
+    || !canOpenStockPrepRefreshQueue(auth.getAccessSnapshot()) || !target.sheetId || !target.viewId) return
+  if (recordId) {
+    void router.push({
+      name: AppRouteNames.MULTITABLE,
+      params: { sheetId: target.sheetId, viewId: target.viewId },
+      query: { recordId },
+    })
+    return
+  }
+  handleOpenFillTarget(target)
 }
 
 // ---------------------------------------------------------------------------

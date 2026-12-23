@@ -12,6 +12,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
 
+const CREATE_KEY = /^[0-9a-f-]{36}$/
+
 const h = vi.hoisted(() => ({
   loadTasksContext: vi.fn(),
   listTasks: vi.fn(),
@@ -67,6 +69,7 @@ vi.mock('../src/tasks/tasksApi', () => ({
   // Package 1b: the detail page reads the names on the task; a bare stub answers undefined,
   // which the page reads as "no names" and leaves the ids as they are.
   getTaskPeople: vi.fn(),
+  getParentCandidates: vi.fn(),
   listComments: h.listComments,
   createTask: h.createTask,
   completeTask: h.completeTask,
@@ -658,6 +661,7 @@ describe('G2-core status switch — with the all-mode row link and the create du
       dueDate: '2031-03-04',
       dueTime: '09:30',
       timeZone: 'UTC',
+      createKey: expect.stringMatching(CREATE_KEY),
     })
     expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'done')
@@ -1231,7 +1235,9 @@ describe('title search on the list page', () => {
       expect(shown(el, 'tasks-create-hidden-show-open')).toBeNull()
       await type(el, '')
       expect(h.listTasks.mock.calls.at(-1)).toEqual(['delegated', undefined, status])
-      expect(shown(el, 'tasks-create-hidden-text')?.textContent?.trim()).toBe('任务已创建。当前视图和筛选下，列表中不显示它。')
+      expect(shown(el, 'tasks-create-hidden-text')?.textContent?.trim()).toBe(status === 'open'
+        ? '任务已创建。当前视图下，列表中不显示它。'
+        : '任务已创建。当前视图和筛选下，列表中不显示它。')
       expect(shown(el, 'tasks-create-hidden-show-open')).toBeNull()
       expect(shown(el, 'tasks-create-hidden-open-task')?.getAttribute('to')).toBe('/tasks/n1')
     })

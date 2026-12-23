@@ -11,13 +11,48 @@
       </p>
 
       <form class="force-password-form" @submit.prevent="void submit()">
+        <div class="force-password-generator">
+          <button
+            type="button"
+            class="force-password-secondary"
+            data-testid="generate-password"
+            :disabled="copying || submitting || loggingOut"
+            @click="generateAndCopy"
+          >
+            {{ isZh ? '生成并复制随机密码' : 'Generate and copy a random password' }}
+          </button>
+          <div role="status" class="force-password-feedback">
+            <template v-if="copyResult === 'copied'">
+              {{ isZh ? '密码已复制。请粘贴到密码管理器保存，再点「保存并继续」。' : 'Password copied. Paste it into your password manager, then choose Save and continue.' }}
+            </template>
+            <template v-else-if="copyResult === 'manual'">
+              {{ isZh ? '浏览器未能自动复制。请显示并选中密码，手动复制后保存。' : 'Automatic copy failed. Select the password to copy and save it manually.' }}
+            </template>
+            <template v-else-if="copyResult === 'unavailable'">
+              {{ isZh ? '此浏览器无法安全生成密码，请按下方要求手动填写。' : 'This browser cannot generate a secure password. Enter one using the requirements below.' }}
+            </template>
+          </div>
+          <button
+            v-if="copyResult === 'manual'"
+            type="button"
+            class="force-password-secondary"
+            data-testid="select-password"
+            @click="togglePasswordSelection"
+          >
+            {{ revealed ? (isZh ? '隐藏密码' : 'Hide password') : (isZh ? '显示并选中密码' : 'Show and select password') }}
+          </button>
+        </div>
         <label class="force-password-field">
           <span>{{ isZh ? '新密码' : 'New password' }}</span>
           <input
             id="force-password-new"
+            ref="passwordInput"
             v-model="password"
-            type="password"
+            :type="revealed ? 'text' : 'password'"
+            autocapitalize="none"
+            :spellcheck="false"
             autocomplete="new-password"
+            @input="clearCopyFeedback"
             aria-describedby="force-password-requirements"
             :placeholder="isZh ? '至少 8 位，包含大小写字母和数字' : 'At least 8 characters with upper/lowercase letters and numbers'"
             required
@@ -35,6 +70,7 @@
           <span>{{ isZh ? '确认密码' : 'Confirm password' }}</span>
           <input
             v-model="confirmPassword"
+            @input="clearCopyFeedback"
             type="password"
             autocomplete="new-password"
             :placeholder="isZh ? '再次输入密码' : 'Enter the password again'"
@@ -47,7 +83,7 @@
         </button>
       </form>
 
-      <button class="force-password-logout" type="button" :disabled="submitting || loggingOut" @click="void logout()">
+      <button class="force-password-logout force-password-secondary" type="button" :disabled="submitting || loggingOut" @click="void logout()">
         {{ loggingOut ? (isZh ? '退出中...' : 'Signing out...') : (isZh ? '退出登录' : 'Sign out') }}
       </button>
 
@@ -57,14 +93,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 import { useLocale } from '../composables/useLocale'
 import { useFeatureFlags } from '../stores/featureFlags'
 import { ROUTE_PATHS } from '../router/types'
 import { apiFetch, clearStoredAuthState } from '../utils/api'
-import { getPasswordRequirementCopy } from '../utils/passwordRequirements'
+import { copyText } from '../utils/clipboard'
+import { generatePassword, getPasswordRequirementCopy } from '../utils/passwordRequirements'
 
 type AuthUserRecord = {
   email?: unknown
@@ -79,11 +116,50 @@ const { loadProductFeatures, resolveHomePath } = useFeatureFlags()
 
 const password = ref('')
 const confirmPassword = ref('')
+const passwordInput = ref<HTMLInputElement | null>(null)
+const copying = ref(false)
+const revealed = ref(false)
+const copyResult = ref<'copied' | 'manual' | 'unavailable' | null>(null)
 const submitting = ref(false)
 const loggingOut = ref(false)
 const error = ref('')
 const accountEmail = ref('')
 const passwordRequirementCopy = computed(() => getPasswordRequirementCopy(isZh.value ? 'zh' : 'en'))
+
+function clearCopyFeedback() {
+  copyResult.value = null
+  revealed.value = false
+}
+
+async function generateAndCopy() {
+  if (copying.value || submitting.value || loggingOut.value) return
+  clearCopyFeedback()
+  let generated: string
+  try {
+    generated = generatePassword()
+  } catch {
+    copyResult.value = 'unavailable'
+    return
+  }
+  password.value = generated
+  confirmPassword.value = generated
+  error.value = ''
+  copying.value = true
+  const copied = await copyText(generated)
+  copying.value = false
+  if (password.value === generated && confirmPassword.value === generated) {
+    copyResult.value = copied ? 'copied' : 'manual'
+  }
+}
+
+async function togglePasswordSelection() {
+  revealed.value = !revealed.value
+  if (revealed.value) {
+    await nextTick()
+    passwordInput.value?.focus()
+    passwordInput.value?.select()
+  }
+}
 
 function requiresPasswordChange(user: unknown): boolean {
   if (!user || typeof user !== 'object') return false
@@ -291,7 +367,20 @@ onMounted(() => {
   cursor: wait;
 }
 
-.force-password-logout {
+.force-password-feedback {
+  font-size: 14px;
+  color: #334155;
+}
+
+.force-password-generator button {
+  width: 100%;
+}
+
+.force-password-feedback:not(:empty) {
+  margin: 8px 0;
+}
+
+.force-password-secondary {
   border: 1px solid #cbd5e1;
   border-radius: 10px;
   padding: 10px 14px;
@@ -302,12 +391,12 @@ onMounted(() => {
   cursor: pointer;
 }
 
-.force-password-logout:hover:not(:disabled) {
+.force-password-secondary:hover:not(:disabled) {
   border-color: #94a3b8;
   background: #f8fafc;
 }
 
-.force-password-logout:disabled {
+.force-password-secondary:disabled {
   opacity: 0.7;
   cursor: wait;
 }

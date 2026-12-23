@@ -7,19 +7,19 @@ describe('explicit attendance wall-time conversion', () => {
   it.each(['Asia/Tokyo', 'America/Los_Angeles', 'UTC'])('ignores viewer timezone %s', viewer => {
     vi.stubEnv('TZ', viewer)
     expect(resolve('2026-10-12T09:00', 'Asia/Singapore')).toEqual({
-      kind: 'unique', choices: [{ instant: '2026-10-12T01:00:00.000Z', offsetLabel: 'UTC+08:00' }],
+      kind: 'unique', choices: [{ instant: '2026-10-12T01:00:00.000Z', offsetLabel: '+08:00' }],
     })
   })
   it('resolves Tokyo independently from Singapore', () => {
     expect(resolve('2026-10-12T09:00', 'Asia/Tokyo')).toEqual({
-      kind: 'unique', choices: [{ instant: '2026-10-12T00:00:00.000Z', offsetLabel: 'UTC+09:00' }],
+      kind: 'unique', choices: [{ instant: '2026-10-12T00:00:00.000Z', offsetLabel: '+09:00' }],
     })
   })
   it('returns both fold choices rather than selecting one', () => {
     expect(resolve('2026-11-01T01:30', 'America/New_York')).toEqual({
       kind: 'fold', choices: [
-        { instant: '2026-11-01T05:30:00.000Z', offsetLabel: 'UTC-04:00' },
-        { instant: '2026-11-01T06:30:00.000Z', offsetLabel: 'UTC-05:00' },
+        { instant: '2026-11-01T05:30:00.000Z', offsetLabel: '-04:00' },
+        { instant: '2026-11-01T06:30:00.000Z', offsetLabel: '-05:00' },
       ],
     })
   })
@@ -29,8 +29,8 @@ describe('explicit attendance wall-time conversion', () => {
   it('handles a thirty-minute fold', () => {
     expect(resolve('2026-04-05T01:45', 'Australia/Lord_Howe')).toEqual({
       kind: 'fold', choices: [
-        { instant: '2026-04-04T14:45:00.000Z', offsetLabel: 'UTC+11:00' },
-        { instant: '2026-04-04T15:15:00.000Z', offsetLabel: 'UTC+10:30' },
+        { instant: '2026-04-04T14:45:00.000Z', offsetLabel: '+11:00' },
+        { instant: '2026-04-04T15:15:00.000Z', offsetLabel: '+10:30' },
       ],
     })
   })
@@ -39,7 +39,7 @@ describe('explicit attendance wall-time conversion', () => {
   })
   it('preserves a forty-five-minute offset', () => {
     expect(resolve('2026-10-12T09:00', 'Asia/Kathmandu')).toEqual({
-      kind: 'unique', choices: [{ instant: '2026-10-12T03:15:00.000Z', offsetLabel: 'UTC+05:45' }],
+      kind: 'unique', choices: [{ instant: '2026-10-12T03:15:00.000Z', offsetLabel: '+05:45' }],
     })
   })
   it.each([
@@ -55,17 +55,17 @@ describe('explicit attendance wall-time conversion', () => {
 describe('attendance wall time historical precision', () => {
   it('preserves seconds and milliseconds through the explicit target zone', () => {
     expect(resolve('2026-01-07T09:00:30.123', 'Asia/Singapore')).toEqual({
-      kind: 'unique', choices: [{ instant: '2026-01-07T01:00:30.123Z', offsetLabel: 'UTC+08:00' }],
+      kind: 'unique', choices: [{ instant: '2026-01-07T01:00:30.123Z', offsetLabel: '+08:00' }],
     })
     expect(resolve('2026-01-07T09:00:30.1', 'Asia/Tokyo')).toEqual({
-      kind: 'unique', choices: [{ instant: '2026-01-07T00:00:30.100Z', offsetLabel: 'UTC+09:00' }],
+      kind: 'unique', choices: [{ instant: '2026-01-07T00:00:30.100Z', offsetLabel: '+09:00' }],
     })
   })
   it('retains both repeated instants with the exact historical precision', () => {
     expect(resolve('2026-11-01T01:30:20.456', 'America/New_York')).toEqual({
       kind: 'fold', choices: [
-        { instant: '2026-11-01T05:30:20.456Z', offsetLabel: 'UTC-04:00' },
-        { instant: '2026-11-01T06:30:20.456Z', offsetLabel: 'UTC-05:00' },
+        { instant: '2026-11-01T05:30:20.456Z', offsetLabel: '-04:00' },
+        { instant: '2026-11-01T06:30:20.456Z', offsetLabel: '-05:00' },
       ],
     })
   })

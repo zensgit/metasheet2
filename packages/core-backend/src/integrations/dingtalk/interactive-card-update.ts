@@ -30,6 +30,7 @@ import type {
   ApprovalCardActionOutcome,
   ApprovalCardDeliverySummary,
 } from '../../services/ApprovalCardDeliveryAction'
+import { CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE } from '../../approvals/approval-cancel-round-central-decision-gate'
 
 const logger = new Logger('DingTalkInteractiveCardUpdate')
 
@@ -42,19 +43,27 @@ export const DINGTALK_APPROVAL_CARD_NEUTRAL_UNPROCESSABLE_TEXT = '请先在网�
 export const DINGTALK_APPROVAL_CARD_NO_PERMISSION_TEXT = '当前账号无权处理该审批'
 /** Server-side inconsistency (missing link secret, wrapper row vanished): generic, values-free. */
 export const DINGTALK_APPROVAL_CARD_SYSTEM_UNAVAILABLE_TEXT = '暂时无法处理，请在网页端处理该审批'
+/**
+ * AOI-12: the engine refuses every decision on this approval that does not come from the owning
+ * application's own screens, so this card can never decide it. Values-free, and keyed on the one
+ * engine code that refusal carries.
+ */
+export const DINGTALK_APPROVAL_CARD_HANDLE_IN_APP_TEXT = '请在应用内处理'
 
 export type DingTalkApprovalCardTerminalUpdate = {
   /** The ledger delivery id — identical to the card's outTrackId (B-2 anchor). */
   outTrackId: string
   /** Terminal or retryable status copy. */
   statusText: string
-  /** False only when the approval/card state is genuinely terminal. */
+  /** False when the approval/card state is genuinely terminal, and when this card can never decide the approval. */
   actionsVisible?: false
 }
 
 export type DingTalkApprovalCardUpdateSender = (update: DingTalkApprovalCardTerminalUpdate) => Promise<void>
 
 export type DingTalkApprovalCardTerminalUpdateContext = {
+  /** Source from the authoritative delivery ledger, never callback payload. */
+  integrationId?: string
   /**
    * Operator display name resolved by the callback adapter from LOCAL user data (users.name).
    * Never sourced from callback payload display text (lock §B-4).
@@ -66,7 +75,7 @@ export type DingTalkApprovalCardTerminalUpdateContext = {
 
 export type DingTalkApprovalCardTerminalUpdateOutcome =
   | { status: 'updated'; outTrackId: string }
-  | { status: 'skipped'; reason: 'no_update_for_outcome' | 'stream_config_disabled' }
+  | { status: 'skipped'; reason: 'no_update_for_outcome' | 'stream_config_disabled' | 'source_integration_unresolved' }
   /** `reason` is the error class name only — values-free by construction. */
   | { status: 'failed'; outTrackId: string; reason: string }
 
@@ -154,6 +163,15 @@ export function buildDingTalkApprovalCardTerminalUpdate(
         actionsVisible: false,
       }
     case 'engine_rejected': {
+      if (result.code === CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE) {
+        // Not a retry and not this operator's permissions: no click on this card can ever decide the
+        // approval, so the buttons are hidden and the copy says where it is handled.
+        return {
+          outTrackId: result.deliveryId,
+          statusText: DINGTALK_APPROVAL_CARD_HANDLE_IN_APP_TEXT,
+          actionsVisible: false,
+        }
+      }
       const permissionDenied = result.httpStatus === 403 || result.code === 'APPROVAL_ASSIGNMENT_REQUIRED'
       return {
         outTrackId: result.deliveryId,
@@ -205,6 +223,7 @@ export function buildDingTalkApprovalCardWebTerminalUpdate(
  */
 export function createDingTalkApprovalCardStreamUpdateSender(
   env: NodeJS.ProcessEnv = process.env,
+  integrationId?: string,
 ): DingTalkApprovalCardUpdateSender | null {
   const config = resolveDingTalkInteractiveCardStreamConfig(env)
   if (config.enabled === false) return null
@@ -213,7 +232,7 @@ export function createDingTalkApprovalCardStreamUpdateSender(
       appKey: config.clientId,
       appSecret: config.clientSecret,
     })
-    await updateDingTalkInteractiveApprovalCard(accessToken, update)
+    await updateDingTalkInteractiveApprovalCard(accessToken, update, { appKey: config.clientId, integrationId })
   }
 }
 
@@ -221,12 +240,14 @@ async function applyBuiltDingTalkApprovalCardTerminalUpdate(
   build: () => DingTalkApprovalCardTerminalUpdate | null,
   fallbackOutTrackId: string,
   sender?: DingTalkApprovalCardUpdateSender,
+  integrationId?: string,
 ): Promise<DingTalkApprovalCardTerminalUpdateOutcome> {
   try {
     const update = build()
     if (!update) return { status: 'skipped', reason: 'no_update_for_outcome' }
 
-    const send = sender ?? createDingTalkApprovalCardStreamUpdateSender()
+    if (!sender && !integrationId) return { status: 'skipped', reason: 'source_integration_unresolved' }
+    const send = sender ?? createDingTalkApprovalCardStreamUpdateSender(process.env, integrationId)
     if (!send) return { status: 'skipped', reason: 'stream_config_disabled' }
 
     await send(update)
@@ -257,6 +278,7 @@ export async function applyDingTalkApprovalCardWebTerminalUpdate(
     () => buildDingTalkApprovalCardWebTerminalUpdate(outcome),
     outTrackId,
     sender,
+    'summary' in outcome ? outcome.summary.integrationId : undefined,
   )
 }
 
@@ -276,5 +298,6 @@ export async function applyDingTalkApprovalCardTerminalUpdate(
     () => buildDingTalkApprovalCardTerminalUpdate(result, context),
     outTrackId,
     sender,
+    context.integrationId,
   )
 }

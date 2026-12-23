@@ -8,8 +8,11 @@ import express, { type Express } from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 
+import { PostgresYjsDocumentStore } from '../../src/collab/yjs-document-store'
+import { db } from '../../src/db/db'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { fieldsOf, seedOf } from '../helpers/yjs-document-store-contract'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -79,6 +82,132 @@ describeIfDatabase('multitable recycle bin — delete/trash/restore (real DB)', 
     expect(back.body?.data?.record?.data?.[FLD]).toBe('hello')
     // and no longer in the trash
     expect(trashIds(await request(writerApp()).get(`/api/multitable/sheets/${SHEET}/trash`))).not.toContain(REC)
+  })
+
+  /** A record of its own for one case: what the other cases recorded for REC does not mix in. */
+  async function ownRecord(tag: string) {
+    const id = `rec_rb_${tag}_${TS}`
+    await q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1,$2,$3::jsonb,1)', [id, SHEET, JSON.stringify({ [FLD]: 'first' })])
+    return {
+      id,
+      liveVersion: async () => Number((await q('SELECT version FROM meta_records WHERE id = $1', [id])).rows[0]?.version),
+      write: (value: string, expectedVersion?: number) =>
+        request(writerApp()).patch(`/api/multitable/records/${id}`).send({ data: { [FLD]: value }, ...(expectedVersion === undefined ? {} : { expectedVersion }) }),
+      remove: () => request(writerApp()).delete(`/api/multitable/records/${id}`),
+      restore: () => request(writerApp()).post(`/api/multitable/records/${id}/restore`),
+    }
+  }
+
+  test('a restored record continues its version line: one above the version it was deleted at, again after a second delete', async () => {
+    const { id, liveVersion, write, remove, restore } = await ownRecord('line')
+    for (const value of ['second', 'third']) expect((await write(value)).status).toBe(200)
+    expect(await liveVersion()).toBe(3)
+
+    expect((await remove()).status).toBe(200)
+    expect(Number((await q('SELECT original_version FROM meta_records_trash WHERE record_id = $1', [id])).rows[0]?.original_version)).toBe(3)
+    expect((await restore()).status).toBe(200)
+    expect(await liveVersion()).toBe(4)
+
+    expect((await write('fifth')).status).toBe(200)
+    expect(await liveVersion()).toBe(5)
+    expect((await remove()).status).toBe(200)
+    expect((await restore()).status).toBe(200)
+    expect(await liveVersion()).toBe(6)
+
+    // No two states of the record share a version: every create or update that was recorded for
+    // it carries its own.
+    const recorded = (await q(
+      "SELECT version FROM meta_record_revisions WHERE record_id = $1 AND action <> 'delete' ORDER BY version",
+      [id],
+    )).rows.map((row: { version: unknown }) => Number(row.version))
+    expect(new Set(recorded).size).toBe(recorded.length)
+  })
+
+  test('a writer that still holds a version from before the delete is refused after the restore, however often the record is written since', async () => {
+    const { id, liveVersion, write, remove, restore } = await ownRecord('held')
+    for (const value of ['second', 'third']) expect((await write(value)).status).toBe(200)
+    const heldBeforeDelete = await liveVersion()
+    expect(heldBeforeDelete).toBe(3)
+
+    expect((await remove()).status).toBe(200)
+    expect((await restore()).status).toBe(200)
+    // Had the numbering restarted at 1, these two writes would have brought the record back to
+    // the version held from before the delete.
+    for (const value of ['after restore', 'after restore, again']) expect((await write(value)).status).toBe(200)
+    expect(await liveVersion()).toBeGreaterThan(heldBeforeDelete)
+
+    const stale = await write('from before the delete', heldBeforeDelete)
+    expect(stale.status).toBe(409)
+    expect(stale.body?.error?.code).toBe('VERSION_CONFLICT')
+    const back = await request(writerApp()).get(`/api/multitable/records/${id}`)
+    expect(back.body?.data?.record?.data?.[FLD]).toBe('after restore, again')
+
+    // Right after a restore, before anything else is written, the same holds.
+    expect((await remove()).status).toBe(200)
+    expect((await restore()).status).toBe(200)
+    const atOnce = await write('from before the delete', heldBeforeDelete)
+    expect(atOnce.status).toBe(409)
+    // The version the record has now is accepted.
+    expect((await write('current', await liveVersion())).status).toBe(200)
+  })
+
+  test('a trash row that does not say which version the record was deleted at is not restored', async () => {
+    const { id, liveVersion, write, remove, restore } = await ownRecord('noversion')
+    for (const value of ['second', 'third']) expect((await write(value)).status).toBe(200)
+    expect((await remove()).status).toBe(200)
+    const revisionsBefore = Number((await q('SELECT count(*)::int AS n FROM meta_record_revisions WHERE record_id = $1', [id])).rows[0]?.n)
+
+    for (const unusable of [0, -2]) {
+      await q('UPDATE meta_records_trash SET original_version = $2 WHERE record_id = $1', [id, unusable])
+      const refused = await restore()
+      expect(refused.status).toBe(409)
+      // Nothing of the restore stays: no live row, no revision, and the trash row is still there.
+      expect((await q('SELECT 1 FROM meta_records WHERE id = $1', [id])).rows).toHaveLength(0)
+      expect(Number((await q('SELECT count(*)::int AS n FROM meta_record_revisions WHERE record_id = $1', [id])).rows[0]?.n)).toBe(revisionsBefore)
+      expect((await q('SELECT 1 FROM meta_records_trash WHERE record_id = $1', [id])).rows).toHaveLength(1)
+    }
+
+    // With the version it was deleted at, the same row restores and continues the line.
+    await q('UPDATE meta_records_trash SET original_version = 3 WHERE record_id = $1', [id])
+    expect((await restore()).status).toBe(200)
+    expect(await liveVersion()).toBe(4)
+  })
+
+  test('a realtime document given up before the delete is not loaded after the restore, however often the record is written since', async () => {
+    const { id, liveVersion, write, remove, restore } = await ownRecord('doc')
+    for (const value of ['second', 'third']) expect((await write(value)).status).toBe(200)
+    // A long limit: the heartbeats written below stay fresh for the whole case on a loaded machine.
+    const store = new PostgresYjsDocumentStore(db, { holderExpirySeconds: 600 })
+    const options = { encodeSeed: seedOf, mustRebuild: false }
+    try {
+      // An instance claims a document only after its own heartbeat is stored.
+      await store.beat('instance-a')
+      await store.beat('instance-b')
+      // A document is built on version 3 and given up clean: a later opener would load it as it is.
+      const first = await store.open(id, 'instance-a', options)
+      if (first.kind !== 'opened') throw new Error(`expected the document to open, got ${first.kind}`)
+      expect(first.baseVersion).toBe(3)
+      expect(await store.release(first.lease, { ...seedOf({ [FLD]: 'third' }), quietSeq: 1 })).toBe('released')
+
+      expect((await remove()).status).toBe(200)
+      expect((await restore()).status).toBe(200)
+      // Had the numbering restarted at 1, these two writes would have brought the record back to
+      // the version the stored document stands on.
+      for (const value of ['after restore', 'after restore, again']) expect((await write(value)).status).toBe(200)
+      expect(await liveVersion()).toBeGreaterThan(first.baseVersion)
+
+      const second = await store.open(id, 'instance-b', options)
+      if (second.kind !== 'opened') throw new Error(`expected the document to open, got ${second.kind}`)
+      expect(second.rebuilt).toBe(true)
+      expect(second.lease.epoch).not.toBe(first.lease.epoch)
+      expect(second.baseVersion).toBe(await liveVersion())
+      expect(fieldsOf(second.state)).toEqual({ [FLD]: 'after restore, again' })
+    } finally {
+      await q('DELETE FROM meta_record_yjs_updates WHERE record_id = $1', [id]).catch(() => {})
+      await q('DELETE FROM meta_record_yjs_states WHERE record_id = $1', [id]).catch(() => {})
+      await q('DELETE FROM meta_record_yjs_control WHERE record_id = $1', [id]).catch(() => {})
+      await q("DELETE FROM yjs_instance_heartbeats WHERE instance_id IN ('instance-a', 'instance-b')").catch(() => {})
+    }
   })
 
   test('restore into an OCCUPIED id → 409 conflict, live record untouched', async () => {

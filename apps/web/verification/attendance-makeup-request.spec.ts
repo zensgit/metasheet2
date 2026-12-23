@@ -251,8 +251,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
 // Synthetic browser acceptance: server fixtures are independent from device wall time.
 for (const scenario of [
-  { name: 'available-shanghai', width: 1440, serverAt: '2026-04-15T02:00:00.000Z', timezone: 'Asia/Shanghai', expectedTime: /^10:00:/ },
-  { name: 'available-singapore-correction', width: 390, serverAt: '2026-04-14T16:30:00.000Z', timezone: 'Asia/Singapore', expectedTime: /^00:30:/ },
+  { name: 'available-shanghai', width: 1440, serverAt: '2026-04-15T02:00:00.000Z', timezone: 'Asia/Shanghai', expectedTime: /^10:00:/, expectedTimezone: '考勤时区：+08:00 · 北京 · 系统默认' },
+  { name: 'available-singapore-correction', width: 390, serverAt: '2026-04-14T16:30:00.000Z', timezone: 'Asia/Singapore', expectedTime: /^00:30:/, expectedTimezone: '考勤时区：+08:00 · 新加坡 · 系统默认' },
   { name: 'unavailable-sample', width: 1440, serverAt: '2026-04-15T02:00:00.000Z', timezone: 'Asia/Shanghai', unavailable: true },
   { name: 'unavailable-bfcache-recovery', width: 390, serverAt: '2026-04-15T02:00:00.000Z', timezone: 'Asia/Shanghai', recovery: true },
 ]) {
@@ -280,7 +280,7 @@ for (const scenario of [
       await expect(page.locator('[data-attendance-overview-greeting]')).toContainText('服务器日期不可用')
     } else {
       await expect(time).toHaveText(scenario.expectedTime!)
-      await expect(page.locator('[data-attendance-hero-timezone]')).toHaveText(`考勤时区：${scenario.timezone} · 系统默认`)
+      await expect(page.locator('[data-attendance-hero-timezone]')).toHaveText(scenario.expectedTimezone!)
       await expect(page.locator('[data-attendance-overview-greeting]')).toContainText('2026-04-15')
       expect(fixture.rulesRequests).toEqual(scenario.timezone === 'Asia/Singapore' ? ['', '?asOf=2026-04-15'] : [''])
     }

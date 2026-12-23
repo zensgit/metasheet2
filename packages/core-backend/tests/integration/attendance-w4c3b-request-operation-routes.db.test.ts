@@ -337,6 +337,234 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     }
   })
 
+  it('scopes approval inbox to the current actor, organization and active trip member', async () => {
+    const first = await seedOrg('shadow')
+    const second = await seedOrg('shadow')
+    const actor = await seedOrgActor(first.orgId, 'attendance:approve')
+    const other = await seedOrgActor(first.orgId, 'attendance:approve')
+    await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'attendance_approver'), ($2, 'attendance_approver')", [actor.userId, other.userId])
+    await pool.query("INSERT INTO user_namespace_admissions (user_id, namespace, enabled) VALUES ($1, 'attendance', true), ($2, 'attendance', true)", [actor.userId, other.userId])
+    const ownId = await createRequest(first, '2049-07-01')
+    const otherId = await createRequest(first, '2049-07-02')
+    const remoteId = await createRequest(second, '2049-07-03')
+    const mineId = await createRequest({ ...actor, orgId: first.orgId }, '2049-07-05')
+    const flow = await requestJson(`${baseUrl}/api/attendance/approval-flows`, {
+      method: 'POST', headers: { Authorization: `Bearer ${first.token}` },
+      body: { orgId: first.orgId, name: 'Synthetic trip inbox', requestType: 'business_trip', steps: [{ approverUserIds: [actor.userId] }] },
+    })
+    expect(flow.status, flow.raw).toBe(201)
+    const start = new Date(Date.now() + 7 * 86400000)
+    start.setUTCHours(0, 0, 0, 0)
+    const trip = await requestJson(`${baseUrl}/api/attendance/business-trip-requests`, {
+      method: 'POST', headers: { Authorization: `Bearer ${first.token}` },
+      body: { operationId: randomUUID(), destinationTimezone: 'Asia/Tokyo', startAt: start.toISOString(), endAt: new Date(start.getTime() + 86400000).toISOString(), approvalFlowId: flow.body?.data.id },
+    })
+    expect(trip.status, trip.raw).toBe(201)
+    const tripId = trip.body?.data.request.id as string
+    const ownApproval = await loadApprovalCursor(ownId)
+    const otherApproval = await loadApprovalCursor(otherId)
+    const remoteApproval = await loadApprovalCursor(remoteId)
+    const mineApproval = await loadApprovalCursor(mineId)
+    await pool.query('DELETE FROM approval_assignments WHERE instance_id = ANY($1::text[])', [
+      [ownApproval.approvalId, otherApproval.approvalId, remoteApproval.approvalId, mineApproval.approvalId],
+    ])
+    await assignApprovalUser(ownApproval, actor.userId)
+    await assignApprovalUser(otherApproval, other.userId)
+    await assignApprovalUser(remoteApproval, actor.userId)
+    const getInbox = (tab: string) => requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=${tab}`, {
+      headers: { Authorization: `Bearer ${actor.token}` },
+    })
+    const pending = await getInbox('pending')
+    expect(pending.status, pending.raw).toBe(200)
+    expect(pending.body?.data.total).toBe(2)
+    expect(pending.body?.data.items.map((row: { id: string }) => row.id).sort()).toEqual([ownId, tripId].sort())
+    expect(pending.body?.data.items.map((row: { user_id: string; user_name: string | null }) => ({ user_id: row.user_id, user_name: row.user_name })))
+      .toEqual([{ user_id: first.userId, user_name: 'W4C-3b request fixture' }, { user_id: first.userId, user_name: 'W4C-3b request fixture' }])
+    const otherInbox = await requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=pending`, {
+      headers: { Authorization: `Bearer ${other.token}` },
+    })
+    expect(otherInbox.status, otherInbox.raw).toBe(200)
+    expect(otherInbox.body?.data.total).toBe(1)
+    expect(otherInbox.body?.data.items.map((row: { id: string }) => row.id)).toEqual([otherId])
+
+    await pool.query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [actor.userId, first.orgId])
+    const inactive = await getInbox('pending')
+    expect(inactive.status, inactive.raw).toBe(200)
+    expect(inactive.body?.data.total).toBe(1)
+    expect(inactive.body?.data.items.map((row: { id: string }) => row.id)).toEqual([ownId])
+    await pool.query('UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2', [actor.userId, first.orgId])
+    await pool.query("INSERT INTO approval_records (instance_id, action, actor_id, to_status) VALUES ($1, 'approve', $2, 'approved'), ($3, 'approve', $4, 'approved'), ($5, 'reject', $2, 'rejected')", [ownApproval.approvalId, actor.userId, otherApproval.approvalId, other.userId, remoteApproval.approvalId])
+    const processed = await getInbox('processed')
+    expect(processed.status, processed.raw).toBe(200)
+    expect(processed.body?.data.total).toBe(1)
+    expect(processed.body?.data.items.map((row: { id: string }) => row.id)).toEqual([ownId])
+    const mine = await getInbox('mine')
+    expect(mine.status, mine.raw).toBe(200)
+    expect(mine.body?.data.total).toBe(1)
+    expect(mine.body?.data.items.map((row: { id: string }) => row.id)).toEqual([mineId])
+    expect(mine.body?.data.items[0]).toEqual({ id: mineId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-05', user_id: actor.userId, user_name: 'W4C-3b org actor' })
+    const invalid = await getInbox('bogus')
+    expect(invalid.status).toBe(400)
+    expect(invalid.body).toEqual({ ok: false, error: { code: 'INVALID_APPROVAL_INBOX_TAB' } })
+    await pool.query("UPDATE user_namespace_admissions SET enabled = false WHERE user_id = $1 AND namespace = 'attendance'", [actor.userId])
+    const denied = await getInbox('pending')
+    expect(denied.status).toBe(403)
+  })
+
+  it('returns actual same-day employees and the creation actor on a delegated business trip', async () => {
+    const admin = await seedOrg('shadow')
+    const employee = await seedOrgActor(admin.orgId, 'attendance:write')
+    const other = await seedOrgActor(admin.orgId, 'attendance:write')
+    // #7134 leaves a request out of the pending queue of the administrator who filed it, so a second
+    // administrator of the organization reads the queue for both trips.
+    const reviewer = await seedOrgActor(admin.orgId, 'attendance:admin')
+    const headers = (token: string) => ({ Authorization: 'Bearer ' + token })
+    await pool.query("UPDATE users SET name=CASE WHEN id=$1 THEN 'Scheduler' ELSE 'Employee' END WHERE id=ANY($2::text[])", [admin.userId, [admin.userId, employee.userId, other.userId]])
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_admin'),($2,'attendance_admin')", [admin.userId, reviewer.userId])
+    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true),($2,'attendance',true)", [admin.userId, reviewer.userId])
+    // The flow route files a flow under the organization the request names (none named: the default
+    // organization); the trip route looks the flow up in the signed organization, so name it.
+    const flow = await requestJson(baseUrl + '/api/attendance/approval-flows', {
+      method: 'POST', headers: headers(admin.token), body: { orgId: admin.orgId, name: 'Trip identity', requestType: 'business_trip', steps: [{ approverUserIds: [admin.userId] }] },
+    })
+    expect(flow.status, flow.raw).toBe(201)
+    const start = new Date(Date.now() + 864000000)
+    const trips = []
+    for (const [actor, subject] of [[admin, employee], [other, other]] as const) {
+      const trip = await requestJson(baseUrl + '/api/attendance/business-trip-requests', {
+        method: 'POST', headers: headers(actor.token), body: { operationId: randomUUID(), userId: subject.userId,
+          startAt: start.toISOString(), endAt: new Date(start.getTime() + 86400000).toISOString(),
+          destinationTimezone: 'Asia/Tokyo', approvalFlowId: flow.body?.data.id },
+      })
+      expect(trip.status, trip.raw).toBe(201)
+      trips.push(trip.body?.data.request.id)
+    }
+    const filerInbox = await requestJson(baseUrl + '/api/attendance/approval-inbox?tab=pending', { headers: headers(admin.token) })
+    expect(filerInbox.status, filerInbox.raw).toBe(200)
+    const filerIds = filerInbox.body?.data.items.map((r: { id: string }) => r.id)
+    expect(filerIds).not.toContain(trips[0])
+    expect(filerIds).toContain(trips[1])
+    const inbox = await requestJson(baseUrl + '/api/attendance/approval-inbox?tab=pending', { headers: headers(reviewer.token) })
+    expect(inbox.status, inbox.raw).toBe(200)
+    for (const [index, subject] of [employee, other].entries()) {
+      const identity = { user_id: subject.userId, user_name: 'Employee', delegate_id: index === 0 ? admin.userId : null,
+        delegate_name: index === 0 ? 'Scheduler' : null }
+      expect(inbox.body?.data.items.find((r: { id: string }) => r.id === trips[index])).toMatchObject(identity)
+      const detail = await requestJson(baseUrl + '/api/attendance/requests/' + trips[index], { headers: headers(admin.token) })
+      expect(detail.status, detail.raw).toBe(200)
+      expect(detail.body?.data.request).toMatchObject(identity)
+    }
+  })
+
+  it('keeps the filer id but not the filer name once the filer is no longer an organization member', async () => {
+    const admin = await seedOrg('shadow')
+    const employee = await seedOrgActor(admin.orgId, 'attendance:write')
+    const approver = await seedOrgActor(admin.orgId, 'attendance:admin')
+    const headers = (token: string) => ({ Authorization: 'Bearer ' + token })
+    await pool.query("UPDATE users SET name=CASE WHEN id=$1 THEN 'Filing Admin' ELSE 'Employee' END WHERE id=ANY($2::text[])", [admin.userId, [admin.userId, employee.userId]])
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_admin'),($2,'attendance_admin')", [admin.userId, approver.userId])
+    // The approval inbox reads the approver's attendance permissions through the namespace admission.
+    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true),($2,'attendance',true)", [admin.userId, approver.userId])
+    await pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'approvals:read')", [approver.userId])
+    const flow = await requestJson(baseUrl + '/api/attendance/approval-flows', {
+      method: 'POST', headers: headers(admin.token),
+      body: { orgId: admin.orgId, name: 'Departed filer', requestType: 'business_trip', steps: [{ approverUserIds: [approver.userId] }] },
+    })
+    expect(flow.status, flow.raw).toBe(201)
+    const start = new Date(Date.now() + 2592000000)
+    const trip = await requestJson(baseUrl + '/api/attendance/business-trip-requests', {
+      method: 'POST', headers: headers(admin.token), body: { operationId: randomUUID(), userId: employee.userId,
+        startAt: start.toISOString(), endAt: new Date(start.getTime() + 86400000).toISOString(),
+        destinationTimezone: 'Asia/Tokyo', approvalFlowId: flow.body?.data.id },
+    })
+    expect(trip.status, trip.raw).toBe(201)
+    const tripId = trip.body?.data.request.id as string
+    const approvalId = trip.body?.data.request.approval_instance_id as string
+    await pool.query('DELETE FROM user_orgs WHERE user_id=$1 AND org_id=$2', [admin.userId, admin.orgId])
+
+    const identity = { user_id: employee.userId, user_name: 'Employee', delegate_id: admin.userId, delegate_name: null }
+    const inbox = await requestJson(baseUrl + '/api/attendance/approval-inbox?tab=pending&pageSize=100', { headers: headers(approver.token) })
+    expect(inbox.status, inbox.raw).toBe(200)
+    expect(inbox.body?.data.items.find((row: { id: string }) => row.id === tripId)).toMatchObject(identity)
+    const detail = await requestJson(baseUrl + '/api/attendance/requests/' + tripId, { headers: headers(approver.token) })
+    expect(detail.status, detail.raw).toBe(200)
+    expect(detail.body?.data.request).toMatchObject(identity)
+    const platform = await requestJson(baseUrl + '/api/approvals?workflowKey=attendance.request&tab=pending&pageSize=100', { headers: headers(approver.token) })
+    expect(platform.status, platform.raw).toBe(200)
+    const row = (platform.body?.data as Array<{ id: string, subject?: Record<string, unknown> }>).find(item => item.id === approvalId)
+    expect(row?.subject).toMatchObject({ userId: employee.userId, delegateId: admin.userId, delegateName: null })
+    for (const body of [inbox.body, detail.body, platform.body]) expect(JSON.stringify(body)).not.toContain('Filing Admin')
+  })
+
+  it('returns organization-bound requester identity for inbox and detail without dropping legacy rows', async () => {
+    const org = await seedOrg('shadow')
+    const remote = await seedOrg('shadow')
+    const reviewer = await seedOrgActor(org.orgId, 'attendance:approve')
+    const employee = await seedOrgActor(org.orgId, 'attendance:write')
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_approver'),($2,'attendance_employee')", [reviewer.userId, employee.userId])
+    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true),($2,'attendance',true)", [reviewer.userId, employee.userId])
+    await pool.query("UPDATE users SET name=CASE id WHEN $1 THEN '  Synthetic Requester One  ' WHEN $2 THEN 'Synthetic Requester Two' ELSE 'Remote Profile Secret' END WHERE id=ANY($3::text[])", [org.userId, employee.userId, [org.userId, employee.userId, remote.userId]])
+    const firstId = await createRequest(org, '2049-07-11')
+    const secondId = await createRequest({ ...employee, orgId: org.orgId }, '2049-07-11')
+    const legacyId = await createRequest(org, '2049-07-12')
+    const unboundId = await createRequest(org, '2049-07-13')
+    const remoteId = await createRequest(remote, '2049-07-14')
+    const missingUserId = 'legacy-requester-' + randomUUID()
+    await pool.query('UPDATE attendance_requests SET user_id=$2 WHERE id=$1', [legacyId, missingUserId])
+    await pool.query('UPDATE attendance_requests SET user_id=$2 WHERE id=$1', [unboundId, remote.userId])
+    for (const requestId of [firstId, secondId, legacyId, unboundId, remoteId]) {
+      const cursor = await loadApprovalCursor(requestId)
+      await pool.query('DELETE FROM approval_assignments WHERE instance_id=$1', [cursor.approvalId])
+      await assignApprovalUser(cursor, reviewer.userId)
+    }
+    const header = { Authorization: `Bearer ${reviewer.token}` }
+    const priorBypass = process.env.RBAC_BYPASS
+    process.env.RBAC_BYPASS = 'false'
+    try {
+      const inbox = await requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=pending&pageSize=100`, { headers: header })
+      expect(inbox.status, inbox.raw).toBe(200)
+      expect(inbox.body?.data.total).toBe(4)
+      expect(inbox.body?.data.items.slice().sort((a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id))).toEqual([
+        { id: firstId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: org.userId, user_name: 'Synthetic Requester One' },
+        { id: secondId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: employee.userId, user_name: 'Synthetic Requester Two' },
+        { id: legacyId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-12', user_id: missingUserId, user_name: null },
+        { id: unboundId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-13', user_id: remote.userId, user_name: null },
+      ].sort((a, b) => a.id.localeCompare(b.id)))
+      for (const [requestId, userId, name] of [[firstId, org.userId, 'Synthetic Requester One'], [secondId, employee.userId, 'Synthetic Requester Two'], [legacyId, missingUserId, null], [unboundId, remote.userId, null]] as const) {
+        const detail = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}`, { headers: header })
+        expect(detail.status, detail.raw).toBe(200)
+        expect({ user_id: detail.body?.data.request.user_id, user_name: detail.body?.data.request.user_name }).toEqual({ user_id: userId, user_name: name })
+      }
+      await pool.query("UPDATE users SET name='   ' WHERE id=$1", [employee.userId])
+      const unnamedInbox = await requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=pending&pageSize=100`, { headers: header })
+      expect(unnamedInbox.status).toBe(200)
+      expect(unnamedInbox.body?.data.total).toBe(4)
+      expect(unnamedInbox.body?.data.items.find((row: { id: string }) => row.id === secondId)).toEqual({
+        id: secondId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: employee.userId, user_name: null,
+      })
+      const unnamedDetail = await requestJson(`${baseUrl}/api/attendance/requests/${secondId}`, { headers: header })
+      expect(unnamedDetail.status).toBe(200)
+      expect({ user_id: unnamedDetail.body?.data.request.user_id, user_name: unnamedDetail.body?.data.request.user_name })
+        .toEqual({ user_id: employee.userId, user_name: null })
+      const forbidden = await requestJson(`${baseUrl}/api/attendance/requests/${firstId}`, { headers: { Authorization: `Bearer ${employee.token}` } })
+      expect(forbidden.status).toBe(403)
+      expect(forbidden.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'No access to view request' } })
+      const outside = await requestJson(`${baseUrl}/api/attendance/requests/${remoteId}`, { headers: header })
+      expect(outside.status).toBe(404)
+      expect(outside.body).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'Request not found' } })
+      const mismatchedQuery = await requestJson(`${baseUrl}/api/attendance/requests/${remoteId}?orgId=${remote.orgId}`, { headers: header })
+      expect(mismatchedQuery.status).toBe(404)
+      expect(mismatchedQuery.body).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'Group not found' } })
+      const mismatchedHeader = await requestJson(`${baseUrl}/api/attendance/requests/${remoteId}`, { headers: { ...header, 'x-org-id': remote.orgId } })
+      expect(mismatchedHeader.status).toBe(404)
+      expect(mismatchedHeader.body).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'Group not found' } })
+      expect(JSON.stringify(inbox.body)).not.toContain('Remote Profile Secret')
+    } finally {
+      if (priorBypass === undefined) delete process.env.RBAC_BYPASS
+      else process.env.RBAC_BYPASS = priorBypass
+    }
+  })
+
   it('replays shadow create and edit without duplicate source, snapshot, operation, or outbox rows', async () => {
     const fixture = await seedOrg('shadow')
     const createOperationId = randomUUID()
@@ -556,19 +784,126 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     expect(persisted.rows).toEqual([{ status: 'approved', resolved_by: null, resolved_at: null }])
   })
 
+  it.each(['legacy', 'shadow'] as const)('requires another approver to decide a pending leave request in %s', async posture => {
+    const applicant = await seedOrg(posture, 'attendance:approve')
+    const handler = await seedOrgActor(applicant.orgId, 'attendance:approve')
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_approver'),($2,'attendance_approver')", [applicant.userId, handler.userId])
+    const leaveTypeId = randomUUID()
+    await pool.query("INSERT INTO attendance_leave_types(id,org_id,code,name) VALUES($1,$2,'personal_leave','Personal leave')",
+      [leaveTypeId, applicant.orgId])
+    for (const [index, action] of (['approve', 'reject'] as const).entries()) {
+      const created = await requestJson(baseUrl + '/api/attendance/requests', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + applicant.token },
+        body: { orgId: applicant.orgId, operationId: randomUUID(), workDate: '2049-08-' + (21 + index),
+          requestType: 'leave', leaveTypeId, minutes: 60, reason: 'Personal leave' },
+      })
+      expect(created.status, created.raw).toBe(201)
+      const requestId = created.body?.data.request.id as string
+      const path = baseUrl + '/api/attendance/requests/' + requestId + '/' + action
+      const cursor = await loadApprovalCursor(requestId)
+      const operationId = randomUUID()
+      const command = { operationId, expectedApprovalVersion: cursor.version, expectedApprovalNode: cursor.node, comment: 'Decision' }
+      for (const body of [{ comment: 'Decision' }, command]) {
+        const refused = await requestJson(path, { method: 'POST', headers: { Authorization: 'Bearer ' + applicant.token }, body })
+        expect(refused.status, refused.raw).toBe(403)
+        expect(refused.body?.error).toEqual({ code: 'FORBIDDEN', message: 'Not authorized for this approval step' })
+        expect(await requestDecisionResidue(applicant.orgId, requestId, operationId)).toEqual({ operations: 0, outbox: 0, approval_records: 0 })
+        expect(await loadApprovalCursor(requestId)).toEqual(cursor)
+        expect((await pool.query('SELECT status, resolved_at, resolved_by FROM attendance_requests WHERE id=$1', [requestId])).rows)
+          .toEqual([{ status: 'pending', resolved_at: null, resolved_by: null }])
+      }
+      const handled = await requestJson(path, { method: 'POST', headers: { Authorization: 'Bearer ' + handler.token },
+        body: posture === 'shadow' ? command : { comment: 'Decision' } })
+      expect(handled.status, handled.raw).toBe(200)
+      expect(handled.body?.data.status).toBe(action === 'approve' ? 'approved' : 'rejected')
+    }
+  })
+
+  it.each(['legacy', 'shadow'] as const)('requires another approver to decide a business trip the administrator filed for an employee in %s', async posture => {
+    const admin = await seedOrg(posture)
+    const employee = await seedOrgActor(admin.orgId, 'attendance:write')
+    const other = await seedOrgActor(admin.orgId, 'attendance:write')
+    const handler = await seedOrgActor(admin.orgId, 'attendance:approve')
+    const headers = (token: string) => ({ Authorization: 'Bearer ' + token })
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_admin')", [admin.userId])
+    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true)", [admin.userId])
+    const flow = await requestJson(baseUrl + '/api/attendance/approval-flows', {
+      method: 'POST', headers: headers(admin.token),
+      body: { orgId: admin.orgId, name: 'Trip filer', requestType: 'business_trip', steps: [{ approverUserIds: [handler.userId] }] },
+    })
+    expect(flow.status, flow.raw).toBe(201)
+    // Final approval publishes a trip only if no shift straddles its start or end (ATTENDANCE_TRIP_PARTIAL_SHIFT).
+    // The seeded rule works 09:00-18:00 at home in UTC and at the Tokyo destination (00:00-09:00 UTC), so each
+    // trip runs from one UTC midnight to the next.
+    const start = new Date(Date.now() + 1728000000)
+    start.setUTCHours(0, 0, 0, 0)
+    const fileTrip = async (actor: { token: string }, subjectId: string, offsetDays: number) => {
+      const begin = new Date(start.getTime() + offsetDays * 86400000)
+      const trip = await requestJson(baseUrl + '/api/attendance/business-trip-requests', {
+        method: 'POST', headers: headers(actor.token), body: { operationId: randomUUID(), userId: subjectId,
+          startAt: begin.toISOString(), endAt: new Date(begin.getTime() + 86400000).toISOString(),
+          destinationTimezone: 'Asia/Tokyo', approvalFlowId: flow.body?.data.id },
+      })
+      expect(trip.status, trip.raw).toBe(201)
+      return trip.body?.data.request.id as string
+    }
+    const commandFor = async (requestId: string, operationId: string) => {
+      const cursor = await loadApprovalCursor(requestId)
+      return { operationId, expectedApprovalVersion: cursor.version, expectedApprovalNode: cursor.node, comment: 'Decision' }
+    }
+    for (const [index, action] of (['approve', 'reject'] as const).entries()) {
+      const filedByAdmin = await fileTrip(admin, employee.userId, index * 3)
+      const path = baseUrl + '/api/attendance/requests/' + filedByAdmin + '/' + action
+      const cursor = await loadApprovalCursor(filedByAdmin)
+      const operationId = randomUUID()
+      const command = await commandFor(filedByAdmin, operationId)
+      for (const body of [{ comment: 'Decision' }, command]) {
+        const refused = await requestJson(path, { method: 'POST', headers: headers(admin.token), body })
+        expect(refused.status, refused.raw).toBe(403)
+        expect(refused.body?.error).toEqual({ code: 'FORBIDDEN', message: 'Not authorized for this approval step' })
+        expect(await requestDecisionResidue(admin.orgId, filedByAdmin, operationId)).toEqual({ operations: 0, outbox: 0, approval_records: 0 })
+        expect(await loadApprovalCursor(filedByAdmin)).toEqual(cursor)
+      }
+      const handled = await requestJson(path, { method: 'POST', headers: headers(handler.token),
+        body: posture === 'shadow' ? command : { comment: 'Decision' } })
+      expect(handled.status, handled.raw).toBe(200)
+      expect(handled.body?.data.status).toBe(action === 'approve' ? 'approved' : 'rejected')
+    }
+    // The same administrator still decides a trip that the employee filed.
+    const filedByOther = await fileTrip(other, other.userId, 9)
+    const adminDecision = await requestJson(baseUrl + '/api/attendance/requests/' + filedByOther + '/approve', {
+      method: 'POST', headers: headers(admin.token),
+      body: posture === 'shadow' ? await commandFor(filedByOther, randomUUID()) : { comment: 'Decision' },
+    })
+    expect(adminDecision.status, adminDecision.raw).toBe(200)
+    expect(adminDecision.body?.data.status).toBe('approved')
+  })
+
   it('replays a shadow reject with exact approval OCC and no duplicate decision residue', async () => {
     const fixture = await seedOrg('shadow', 'attendance:approve')
-    const requestId = await createRequest(fixture, '2049-08-06')
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_approver')", [fixture.userId])
+    const employee = await seedOrgActor(fixture.orgId, 'attendance:write')
+    const requestId = await createRequest({ ...employee, orgId: fixture.orgId }, '2049-08-06')
     const approval = await loadApprovalCursor(requestId)
     await assignApprovalUser(approval, fixture.userId)
+    const detail = await requestJson(baseUrl + '/api/attendance/requests/' + requestId, {
+      headers: { Authorization: 'Bearer ' + fixture.token },
+    })
+    expect(detail.status, detail.raw).toBe(200)
+    const cursor = detail.body?.data.approvalCursor
+    expect(cursor).toEqual({ version: approval.version, node: approval.node })
     const operationId = randomUUID()
     const body = {
       operationId,
-      expectedApprovalVersion: approval.version,
-      expectedApprovalNode: approval.node,
+      expectedApprovalVersion: cursor.version,
+      expectedApprovalNode: cursor.node,
       comment: 'reject exactly once',
     }
     const headers = { Authorization: `Bearer ${fixture.token}` }
+    const stale = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/reject`, {
+      method: 'POST', headers, body: { ...body, operationId: randomUUID(), expectedApprovalVersion: cursor.version + 1 },
+    })
+    expect(stale.status, stale.raw).toBe(409)
     const first = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/reject`, {
       method: 'POST', headers, body,
     })
@@ -588,7 +923,8 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
 
   it('fails closed on missing OCC, incongruent replay, and a new operation after resolution', async () => {
     const fixture = await seedOrg('shadow')
-    const requestId = await createRequest(fixture, '2049-08-07')
+    const employee = await seedOrgActor(fixture.orgId, 'attendance:write')
+    const requestId = await createRequest({ ...employee, orgId: fixture.orgId }, '2049-08-07')
     const approval = await loadApprovalCursor(requestId)
     const headers = { Authorization: `Bearer ${fixture.token}` }
 
@@ -777,7 +1113,8 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
 
   it('fails closed when frozen flow metadata disagrees with the locked approval step', async () => {
     const fixture = await seedOrg('shadow', 'attendance:approve')
-    const requestId = await createRequest(fixture, '2049-08-12')
+    const employee = await seedOrgActor(fixture.orgId, 'attendance:write')
+    const requestId = await createRequest({ ...employee, orgId: fixture.orgId }, '2049-08-12')
     const approval = await loadApprovalCursor(requestId)
     await pool.query(
       `UPDATE attendance_requests
@@ -934,8 +1271,9 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     for (const action of ['approve', 'reject'] as const) {
       for (const order of ['central-first', 'plugin-first'] as const) {
       const fixture = await seedOrg('shadow', 'attendance:approve')
+      const employee = await seedOrgActor(fixture.orgId, 'attendance:write')
       const requestId = await createRequest(
-        fixture,
+        { ...employee, orgId: fixture.orgId },
         `2049-08-${dateOffset++}`,
       )
       const approval = await loadApprovalCursor(requestId)
@@ -1711,6 +2049,8 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
       const fixture = await seedOrg('legacy')
       const targets = await seedScheduleDispatchTargets(fixture.orgId, fixture.userId)
       const token = await mintToken(fixture.userId, fixture.orgId)
+      // A null-ID create is the caller's own dispatch: filing for another employee needs an
+      // operation id even in a legacy org.
       const create = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
         method: 'POST',
         headers: {
@@ -1719,7 +2059,7 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
           'x-org-id': fixture.orgId,
         },
         body: {
-          userId: targets.subjectUserId,
+          userId: fixture.userId,
           targetScheduleGroupId: targets.scheduleGroupId,
           targetShiftId: targets.shiftId,
           startDate: '2049-09-15',
@@ -1851,5 +2191,330 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     expect(source).toMatch(
       /UPDATE approval_instances[\s\S]*?WHERE id = \$1 AND version = \$3 AND status = \$4[\s\S]*?RETURNING id/,
     )
+  })
+
+  describe.each([false, true])('AOI-5 session-org enforcement=%s', (enforce) => {
+    const session = pluginRequire('../../../../plugins/plugin-attendance/lib/attendance-session-org.cjs') as {
+      ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE: boolean
+    }
+    const sessionOrg = randomUUID()
+    let admin: Awaited<ReturnType<typeof seedOrgActor>>
+    let approver: Awaited<ReturnType<typeof seedOrgActor>>
+    let previousEnforce: string | undefined
+    let previousBypass: string | undefined
+    let previousTokenTrust: string | undefined
+    let dateOffset = 0
+
+    async function reactivate() {
+      const response = await requestJson(`${baseUrl}/api/admin/plugins/plugin-attendance/enable`, {
+        method: 'POST', headers: { Authorization: `Bearer ${admin.token}` },
+      })
+      expect(response.body?.runtime?.status, response.raw).toBe('active')
+    }
+
+    beforeAll(async () => {
+      previousEnforce = process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1
+      previousBypass = process.env.RBAC_BYPASS
+      previousTokenTrust = process.env.RBAC_TOKEN_TRUST
+      admin = await seedOrgActor(sessionOrg, 'attendance:admin')
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')", [admin.userId])
+      approver = await seedOrgActor(sessionOrg, 'attendance:approve')
+      await pool.query("INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'attendance:approve')", [approver.userId])
+      const token = await requestJson(`${baseUrl}/api/auth/dev-token?userId=${approver.userId}&tenantId=${sessionOrg}&roles=viewer&perms=attendance:approve`)
+      expect(token.body?.payload?.tenantId).toBe(sessionOrg)
+      approver.token = token.body!.token
+      process.env.RBAC_BYPASS = 'false'
+      process.env.RBAC_TOKEN_TRUST = 'false'
+      process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1 = String(enforce)
+      expect(session.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE).toBe(false)
+      session.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+      await reactivate()
+    }, 60_000)
+
+    afterAll(async () => {
+      if (previousEnforce === undefined) delete process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1
+      else process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1 = previousEnforce
+      if (previousBypass === undefined) delete process.env.RBAC_BYPASS
+      else process.env.RBAC_BYPASS = previousBypass
+      if (previousTokenTrust === undefined) delete process.env.RBAC_TOKEN_TRUST
+      else process.env.RBAC_TOKEN_TRUST = previousTokenTrust
+      session.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = false
+      if (admin) {
+        try {
+          await reactivate()
+        } finally {
+          await pool.query("DELETE FROM user_roles WHERE user_id = $1 AND role_id = 'admin'", [admin.userId])
+        }
+      }
+      if (approver) await pool.query("DELETE FROM user_permissions WHERE user_id = $1 AND permission_code = 'attendance:approve'", [approver.userId])
+    }, 60_000)
+
+    const routes = ['edit', 'approve', 'reject', 'cancel', 'delete'] as const
+    type Action = typeof routes[number]
+    describe.each(['legacy', 'shadow'] as const)('W4 row posture %s', (posture) => {
+      let owner: Awaited<ReturnType<typeof seedOrg>>
+      beforeAll(async () => {
+        owner = await seedOrg(posture)
+        await pool.query(
+          "INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'attendance:write')",
+          [owner.userId],
+        )
+      })
+      afterAll(async () => {
+        if (owner) await pool.query("DELETE FROM user_permissions WHERE user_id = $1 AND permission_code = 'attendance:write'", [owner.userId])
+      })
+
+      async function prepare(action: Action, options: { requestId?: string; editAlias?: boolean } = {}) {
+        const requestId = options.requestId ?? await createRequest(
+          owner, new Date(Date.UTC(2049, 6, ++dateOffset)).toISOString().slice(0, 10),
+        )
+        const operationId = randomUUID()
+        const approval = await loadApprovalCursor(requestId)
+        let suffix = ''
+        let method = 'POST'
+        let patch: Record<string, unknown> = {}
+        if (action === 'approve' || action === 'reject') {
+          suffix = `/${action}`
+          patch = { comment: 'AOI-5 decision' }
+          if (posture === 'shadow') Object.assign(patch, {
+            expectedApprovalVersion: approval.version, expectedApprovalNode: approval.node,
+          })
+        } else if (action === 'edit') {
+          method = options.editAlias ? 'POST' : 'PUT'
+          if (options.editAlias) suffix = '/update'
+          patch = { reason: 'AOI-5 edited' }
+        } else if (action === 'delete') {
+          method = 'DELETE'
+        } else {
+          suffix = '/cancel'
+        }
+        if (posture === 'shadow') {
+          patch.operationId = operationId
+          if (action !== 'approve' && action !== 'reject') {
+            const snapshot = await pool.query<{ version: number; payload_fingerprint: string }>(
+              'SELECT version, payload_fingerprint FROM attendance_request_calculation_snapshots WHERE request_id = $1 ORDER BY version DESC LIMIT 1',
+              [requestId],
+            )
+            expect(snapshot.rows).toHaveLength(1)
+            patch.expectedSnapshotVersion = Number(snapshot.rows[0].version)
+            patch.expectedSnapshotFingerprint = snapshot.rows[0].payload_fingerprint
+          }
+        }
+        const send = (token: string, selector?: string) => requestJson(`${baseUrl}/api/attendance/requests/${requestId}${suffix}`, {
+          method,
+          headers: { Authorization: `Bearer ${token}`, ...(selector ? { 'x-org-id': selector } : {}) },
+          body: patch,
+        })
+        async function state() {
+          const projection = await pool.query(
+            `SELECT to_jsonb(r) AS request, to_jsonb(a) AS approval,
+                    (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM approval_assignments s WHERE s.instance_id = a.id) AS assignments,
+                    (SELECT count(*)::int FROM approval_records p WHERE p.instance_id = a.id) AS approval_records
+               FROM attendance_requests r JOIN approval_instances a ON a.id = r.approval_instance_id WHERE r.id = $1`,
+            [requestId],
+          )
+          return { ...projection.rows[0], ...await counts(owner.orgId) }
+        }
+        return { send, state, approval }
+      }
+
+      async function expectEffect(action: Action, request: Awaited<ReturnType<typeof prepare>>, token: string,
+        status: number, error?: string, selector?: string) {
+        const before = await request.state()
+        expect(before.request.status).toBe('pending')
+        const result = await request.send(token, selector)
+        expect(result.status, result.raw).toBe(status)
+        const after = await request.state()
+        if (error) {
+          expect(result.body?.error?.code).toBe(error)
+          if (status === 404) expect(result.body).toEqual({
+            ok: false, error: { code: 'NOT_FOUND', message: 'Request not found' },
+          })
+          expect(after).toEqual(before)
+        } else {
+          expect(result.body?.ok).toBe(true)
+          const wanted = { edit: 'pending', approve: 'approved', reject: 'rejected', cancel: 'cancelled', delete: 'cancelled' }
+          expect(after.request.status).toBe(wanted[action])
+          if (action === 'edit') expect(after.request.reason).toBe('AOI-5 edited')
+        }
+      }
+
+      it.each(routes)('%s succeeds for an authorized caller in the row org', async (action) => {
+        const request = await prepare(action)
+        // #7134: the request's own employee cannot decide it, so another admin of the row org does.
+        const decision = action === 'approve' || action === 'reject'
+        const caller = decision ? await seedOrgActor(owner.orgId, 'attendance:admin') : owner
+        if (decision) {
+          // A legacy-posture decision reads the admin grant from user_permissions (seedOrg grants the
+          // employee the same row); the users.permissions column alone satisfies only the shadow path.
+          await pool.query("INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'attendance:admin')", [caller.userId])
+          seededAdminPermissionUserIds.push(caller.userId)
+          await assignApprovalUser(request.approval, caller.userId)
+        }
+        await expectEffect(action, request, caller.token, 200)
+      })
+
+      it.each(routes)('%s on another org row by a non-member platform admin', async (action) => {
+        const request = await prepare(action)
+        // The canonical edit identity uses attendance_admin and requires active row-org membership.
+        if (enforce) await expectEffect(action, request, admin.token, 404, 'NOT_FOUND')
+        else if (posture === 'shadow' && action === 'edit') {
+          await expectEffect(action, request, admin.token, 403, 'ATTENDANCE_WRITE_NOT_AUTHORIZED')
+        } else await expectEffect(action, request, admin.token, 200)
+      })
+
+      it.each(['cancel', 'delete', 'edit'] as const)('%s by the applicant from another active member org', async (action) => {
+        const request = await prepare(action)
+        await pool.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [owner.userId, sessionOrg])
+        try {
+          const token = await mintToken(owner.userId, sessionOrg)
+          // A matching selector also admits the historical edit of a multi-org applicant (Lock-11).
+          await expectEffect(action, request, token, enforce ? 404 : 200, enforce ? 'NOT_FOUND' : undefined, sessionOrg)
+        } finally {
+          await pool.query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [owner.userId, sessionOrg])
+        }
+      })
+
+      it('edit of an in-org row rechecks the original subject after their membership ended', async () => {
+        const request = await prepare('edit')
+        await pool.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [admin.userId, owner.orgId])
+        await pool.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [owner.userId, sessionOrg])
+        await pool.query('UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1 AND org_id = $2', [owner.userId, owner.orgId])
+        try {
+          const token = await mintToken(admin.userId, owner.orgId)
+          if (enforce) await expectEffect('edit', request, token, 422, 'APPROVAL_ORG_SELECTOR_NOT_PERMITTED')
+          else if (posture === 'shadow') await expectEffect('edit', request, token, 403, 'ATTENDANCE_WRITE_NOT_AUTHORIZED')
+          else await expectEffect('edit', request, token, 200)
+        } finally {
+          await pool.query('UPDATE user_orgs SET is_active = TRUE WHERE user_id = $1 AND org_id = $2', [owner.userId, owner.orgId])
+          await pool.query('DELETE FROM user_orgs WHERE (user_id = $1 AND org_id = $2) OR (user_id = $3 AND org_id = $4)',
+            [owner.userId, sessionOrg, admin.userId, owner.orgId])
+        }
+      })
+
+      it('refuses a foreign-row decision by a non-member with attendance:approve and a current assignment', async () => {
+        const request = await prepare('reject')
+        await assignApprovalUser(request.approval, approver.userId)
+        // The current identity lookup checks non-platform actors' row-org membership even on legacy.
+        await expectEffect('reject', request, approver.token, enforce ? 404 : 403, enforce ? 'NOT_FOUND' : 'FORBIDDEN')
+      })
+
+      if (enforce) {
+        it.each(routes)('%s refuses a missing session claim and a conflicting selector without writing', async (action) => {
+          const request = await prepare(action)
+          if (action === 'approve' || action === 'reject') await assignApprovalUser(request.approval, owner.userId)
+          const before = await request.state()
+
+          const claimless = await request.send(await mintToken(owner.userId))
+          expect(claimless.status, claimless.raw).toBe(403)
+          expect(claimless.body?.error?.code).toBe('SESSION_ORG_REQUIRED')
+          expect(await request.state()).toEqual(before)
+
+          const conflict = await request.send(owner.token, sessionOrg)
+          expect(conflict.status, conflict.raw).toBe(404)
+          expect(conflict.body).toEqual({
+            ok: false, error: { code: 'NOT_FOUND', message: 'Organization not found' },
+          })
+          expect(await request.state()).toEqual(before)
+        })
+
+        it('POST edit alias refuses a foreign row and edits a same-org row', async () => {
+          const request = await prepare('edit', { editAlias: true })
+          await expectEffect('edit', request, admin.token, 404, 'NOT_FOUND')
+          await expectEffect('edit', request, owner.token, 200)
+        })
+
+        it('refuses an in-org edit of a stale subject by an actor with only attendance:write', async () => {
+          const request = await prepare('edit')
+          const writer = await seedOrgActor(owner.orgId, 'attendance:write')
+          await pool.query(
+            "INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'attendance:write')",
+            [writer.userId],
+          )
+          try {
+            await pool.query(
+              'UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1 AND org_id = $2',
+              [owner.userId, owner.orgId],
+            )
+            const code = posture === 'shadow' ? 'ATTENDANCE_WRITE_NOT_AUTHORIZED' : 'FORBIDDEN'
+            await expectEffect('edit', request, writer.token, 403, code)
+          } finally {
+            await pool.query(
+              'UPDATE user_orgs SET is_active = TRUE WHERE user_id = $1 AND org_id = $2',
+              [owner.userId, owner.orgId],
+            )
+            await pool.query(
+              "DELETE FROM user_permissions WHERE user_id = $1 AND permission_code = 'attendance:write'",
+              [writer.userId],
+            )
+          }
+        })
+
+        if (posture === 'shadow') {
+          it('reports the W4 authorization error when the edit actor loses their own membership', async () => {
+            const request = await prepare('edit')
+            const priorTrust = process.env.RBAC_TOKEN_TRUST
+            // Let the signed dev token retain its claim so the real W4 SQL sees the revoked
+            // membership. The fixture actor has attendance:admin, so a wrong reason maps to 422.
+            process.env.RBAC_TOKEN_TRUST = 'true'
+            try {
+              await pool.query(
+                'UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1 AND org_id = $2',
+                [owner.userId, owner.orgId],
+              )
+              await expectEffect('edit', request, owner.token, 403, 'ATTENDANCE_WRITE_NOT_AUTHORIZED')
+            } finally {
+              if (priorTrust === undefined) delete process.env.RBAC_TOKEN_TRUST
+              else process.env.RBAC_TOKEN_TRUST = priorTrust
+              await pool.query(
+                'UPDATE user_orgs SET is_active = TRUE WHERE user_id = $1 AND org_id = $2',
+                [owner.userId, owner.orgId],
+              )
+            }
+          })
+        }
+
+        if (posture === 'legacy') {
+          it('refuses a pending trip from the other session org and cancels it in the row org', async () => {
+            const authorization = { Authorization: `Bearer ${owner.token}` }
+            const flow = await requestJson(`${baseUrl}/api/attendance/approval-flows`, {
+              method: 'POST',
+              headers: authorization,
+              body: {
+                orgId: owner.orgId,
+                name: 'AOI-5 synthetic trip flow',
+                requestType: 'business_trip',
+                steps: [{ approverUserIds: [owner.userId] }],
+              },
+            })
+            expect(flow.status, flow.raw).toBe(201)
+            const trip = await requestJson(`${baseUrl}/api/attendance/business-trip-requests`, {
+              method: 'POST',
+              headers: authorization,
+              body: {
+                approvalFlowId: flow.body?.data?.id,
+                destinationTimezone: 'UTC',
+                startAt: '2049-10-01T09:00:00.000Z',
+                endAt: '2049-10-02T18:00:00.000Z',
+              },
+            })
+            expect(trip.status, trip.raw).toBe(201)
+            const requestId = trip.body?.data?.request?.id
+            expect(typeof requestId).toBe('string')
+            const request = await prepare('cancel', { requestId })
+            await pool.query(
+              'INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)',
+              [owner.userId, sessionOrg],
+            )
+            try {
+              await expectEffect('cancel', request, await mintToken(owner.userId, sessionOrg), 404, 'NOT_FOUND')
+              await expectEffect('cancel', request, owner.token, 200)
+            } finally {
+              await pool.query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [owner.userId, sessionOrg])
+            }
+          })
+        }
+      }
+    })
   })
 })

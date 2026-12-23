@@ -19,13 +19,15 @@
  */
 
 import * as bcrypt from 'bcryptjs'
-import { transaction } from '../db/pg'
+import { transaction } from './user-access-transaction'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
 import { getBcryptSaltRounds } from '../security/auth-runtime-config'
 import {
+  declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
 } from '../directory/access-graph-mutex'
+import { USER_ACCESS_WRITE_DEADLINE_MS } from './user-access-lock'
 import { claimLoginAlias } from './login-alias-service'
 import { buildUnusablePasswordHash } from './user-activation'
 import {
@@ -40,6 +42,13 @@ import {
   type ClosedExternalOrigin,
   type QueryClient,
 } from './strict-credential-chain'
+
+import {
+  checkOrdinaryDingTalkSource,
+  checkEmptyDingTalkScope,
+  refuseDingTalkSource,
+  type DingTalkLoginSource,
+} from './dingtalk-login-source'
 
 export type ActivateMode = 'temp_password' | 'sso' | 'admin_no_password'
 
@@ -64,6 +73,7 @@ export type ActivateUserInput = {
   /** SSO: directory account that must be active + linked to this user. */
   directoryAccountId?: string | null
   /** OAuth SSO: provider identity that the locked directory source must still match. */
+  loginSource?: DingTalkLoginSource
   expectedDingTalkIdentity?: {
     corpId: string
     openId?: string | null
@@ -71,7 +81,10 @@ export type ActivateUserInput = {
   } | null
 }
 
+export type RegisteredActivationSession = { sid: string; issuedAt: number; tenantId?: string }
+
 export type ActivateUserResult = {
+  session?: RegisteredActivationSession
   userId: string
   activationStatus: 'activated'
   isActive: true
@@ -136,9 +149,16 @@ function throwCoded(message: string, code: ActivateErrorCode): never {
 /**
  * Activate a pending user. All durable writes in one transaction.
  */
-export async function activatePendingUser(input: ActivateUserInput): Promise<ActivateUserResult> {
+export async function activatePendingUser(
+  input: ActivateUserInput,
+  registerSession?: (client: Parameters<Parameters<typeof transaction>[0]>[0]) => Promise<RegisteredActivationSession>,
+  options: { /** Epoch milliseconds by which the activation should have committed; from now when absent. */ deadlineAt?: number } = {},
+): Promise<ActivateUserResult> {
   const userId = String(input.userId || '').trim()
   if (!userId) throwCoded('userId is required', 'ACTIVATE_USER_REQUIRED')
+  // One budget for the activation: it covers the password hash and the transaction. A caller that
+  // activates one account for one request passes the budget of that request; otherwise it starts here.
+  const deadlineAt = options.deadlineAt ?? Date.now() + USER_ACCESS_WRITE_DEADLINE_MS
 
   let temporaryPassword: string | undefined
   let passwordHash: string | null = null
@@ -168,7 +188,9 @@ export async function activatePendingUser(input: ActivateUserInput): Promise<Act
   // fails with the marker 40001. Re-raise it as the named retryable RecoveryConflictError
   // (mapActivateError in routes/admin-users.ts maps it to a retryable 409); every other
   // error — every ACTIVATE_* reason included — rethrows unchanged.
-  await translateRecoveryConflict(() => transaction(async (client) => {
+  const session = await translateRecoveryConflict(() => transaction(async (client) => {
+    if (input.loginSource) await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [userId])
     const user = lockedUsers.get(userId)
     if (!user) {
@@ -208,6 +230,9 @@ export async function activatePendingUser(input: ActivateUserInput): Promise<Act
       connectionIds: source.connectionIds,
     })
     externalOrigin = activationScope.origin
+    if (input.loginSource?.connectionId && !source.connectionIds.includes(input.loginSource.connectionId)) {
+      refuseDingTalkSource()
+    }
     const skipLegacyDingTalkGrant = activationScope.skipLegacyGrant
 
     // DT-HARDEN-02 on the activation path. The directory page's bind/admit refuses a DingTalk grant
@@ -350,9 +375,17 @@ export async function activatePendingUser(input: ActivateUserInput): Promise<Act
       actorId: input.adminUserId ?? userId,
       reason: 'superseded by pending-user activation',
     })
+    // The source fence, including the empty-scope table lock, comes after all prior writers.
+    const registered = registerSession ? await registerSession(client) : undefined
+    if (input.loginSource) {
+      await checkOrdinaryDingTalkSource(client, input.loginSource)
+      if (!externalOrigin && input.loginSource.connectionId) await checkEmptyDingTalkScope(client)
+    }
+    return registered
   }))
 
   return {
+    ...(session && { session }),
     userId,
     activationStatus: 'activated',
     isActive: true,

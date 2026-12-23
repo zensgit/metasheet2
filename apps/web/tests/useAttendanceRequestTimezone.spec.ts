@@ -176,6 +176,11 @@ describe('related document trusted target timezone state', () => {
   ])('explains the persistent upgrade blocker %s without suggesting a refresh repair', (code, message) => {
     expect(attendanceTimezoneErrorMessage(code, (_en, zh) => zh)).toBe(message)
   })
+  it('explains a refused timezone change while scheduled shifts are underway', () => {
+    const code = 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT'
+    expect(attendanceTimezoneErrorMessage(code, (_en, zh) => zh)).toBe('有员工的班次已经开始（按当前或修改后的设置计算），这项改动会影响这些班次，系统已拒绝保存，没有做任何修改。请在这些班次结束后再保存。')
+    expect(attendanceTimezoneErrorMessage(code, en => en)).toBe('Some employees have shifts that have already started (under the current or the changed settings), and this change would affect them. Nothing was saved. Save again after those shifts have ended.')
+  })
   it('does not guess a target after HTTP or network failure', async () => {
     const f = fixture(vi.fn(async () => response({ ok: false, error: { code: 'private-value' } }, 409)))
     await settle();expect(f.state.failed.value).toBe(true);expect(f.state.times()).toBeNull()

@@ -1,0 +1,7 @@
+{
+  "msgtype": "action_card",
+  "action_card": {
+    "single_title": "查看并处理",
+    "single_url": "https://b.example.test/m/approval-decision?d=00000000-0000-4000-8000-000000000052&t=2c7d67250b5aa32d1badeeacfa6ef4ea"
+  }
+}
