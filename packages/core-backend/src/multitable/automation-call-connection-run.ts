@@ -83,8 +83,9 @@ class Stop extends Error {
 
 /** The handles of what this execution's steps published. Keyed by the store, so they go when it goes. */
 const handles = new WeakMap<RuleRunValueStore, Map<string, RunValueRef>>()
-/** Per running execution: the tenant it reads for (a transform has no binding to take it from) and the picked row. */
-const running = new Map<string, Readonly<{ tenantId: string; row?: PickedRow }>>()
+/** Per running execution: the tenant it reads for (a transform has no binding to take it from), each step's columns, and the picked row. */
+const running = new Map<string, Readonly<{ tenantId: string; columns: ReadonlyMap<string, readonly string[]>; row?: PickedRow }>>()
+export const runningConnectionRunCount = (): number => running.size
 
 /**
  * Run a rule's actions with a store for its named outputs. A rule without one, or whose stored configs no longer
@@ -110,7 +111,7 @@ export async function withCallConnectionOutputs<T>(
   }
   return runWithStepOutputs({ runId: executionId, tenantId }, plan, async (store) => {
     handles.set(store, new Map())
-    running.set(executionId, { tenantId, ...(row ? { row } : {}) })
+    running.set(executionId, { tenantId, columns: new Map(plan.producers.map(({ stepKey, columns }) => [stepKey, columns])), ...(row ? { row } : {}) })
     try {
       return await run()
     } finally {
@@ -299,11 +300,21 @@ export async function runTransformRecordsStep(
   })
   if (!isCallConnectionActionEnabled() || !isAutomationStepOutputsEnabled()) return { output: settle('action_disabled') }
   const config = parsePersistedTransformRecordsConfig(input.config)
-  const { tenantId = '', row } = running.get(input.executionId) ?? {}
-  const scope = { runId: input.executionId, tenantId }
+  const own = running.get(input.executionId)
+  const scope = { runId: input.executionId, tenantId: own?.tenantId ?? '' }
   const store = scope.tenantId ? stepOutputsForExecution(scope) : undefined
   const published = store && handles.get(store)
-  if (!config || !store || !published || input.stepPath === undefined || !/^\d+$/.test(input.stepPath)) return { output: settle('config_invalid') }
+  if (!config || !own || !store || !published || input.stepPath === undefined || !/^\d+$/.test(input.stepPath)) return { output: settle('config_invalid') }
+  // The save gate checked this too; a rule stored another way must not read a hole as "empty". Judged by the declared
+  // columns, not by a row: a read that found nothing has none.
+  const sourceColumns = own.columns.get(config.source.fromStep) ?? []
+  const row = config.source.withRow ? own.row : undefined
+  if (config.source.withRow && !row) return { output: settle('input_unresolved') }
+  const rowColumns = Object.keys(row ?? {})
+  if (
+    rowColumns.some((column) => sourceColumns.includes(column))
+    || transformSourceColumns(config).some(({ column }) => !sourceColumns.includes(column) && !rowColumns.includes(column))
+  ) return { output: settle('config_invalid') }
   let rows
   try {
     rows = store.resolveRows(published.get(config.source.fromStep), { fromStep: config.source.fromStep }, Number(input.stepPath), scope)
@@ -311,13 +322,7 @@ export async function runTransformRecordsStep(
     if (isRunValueStoreError(error)) return { output: settle('input_unresolved') }
     throw error
   }
-  if (config.source.withRow) {
-    if (!row) return { output: settle('input_unresolved') }
-    rows = rows.map((source) => ({ ...row, ...source }))
-  }
-  const [first] = rows
-  // The save gate checked this against the source step; a rule stored another way must not read a hole as "empty".
-  if (first && transformSourceColumns(config).some(({ column }) => !Object.prototype.hasOwnProperty.call(first, column))) return { output: settle('config_invalid') }
+  if (row) rows = rows.map((source) => ({ ...row, ...source }))
   try {
     const result = transformRows(rows, config, await loadTransformRecord())
     if (result.ok === false) return { output: settle('transform_failed'), failed: { rows: result.failedRows, fields: result.failedFields } }

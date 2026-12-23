@@ -1,4 +1,5 @@
 /** iPaaS S4-d — the HTTP side of the steps preview: who gets in, what is handed on, and no-store on every answer. */
+import { request as httpRequest } from 'node:http'
 import express from 'express'
 import request from 'supertest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -56,6 +57,26 @@ describe('POST steps-preview', () => {
     const res = await post()
     expect([res.status, res.headers['cache-control']]).toEqual([status, 'no-store'])
     expect(JSON.stringify(res.body)).not.toContain('SENTINEL')
+    expect(previewSteps).not.toHaveBeenCalled()
+  })
+
+  it('a page closed while the rights are being read never reaches the service', async () => {
+    let release = () => {}
+    let entered = () => {}
+    const inside = new Promise<void>((resolve) => { entered = resolve })
+    resolveSheetCapabilities.mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve({ capabilities: { canManageAutomation: true }, sheetLiveness: 'live' })
+      entered()
+    }))
+    const client = httpRequest(`${pinned.url()}${PATH}`, { method: 'POST' })
+    const gone = new Promise((resolve) => { client.on('error', resolve) })
+    client.end()
+    await inside
+    client.destroy(new Error('closed'))
+    await gone
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 50))
     expect(previewSteps).not.toHaveBeenCalled()
   })
 

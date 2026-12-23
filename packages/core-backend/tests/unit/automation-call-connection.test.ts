@@ -116,7 +116,7 @@ function makeService(options: { memberships?: string[]; registeredTenant?: strin
   const queryFn = vi.fn(async (sql: string, params: unknown[] = []) => {
     if (/FROM user_orgs/i.test(sql)) return { rows: memberships.map((org_id) => ({ org_id })), rowCount: memberships.length }
     if (/FROM meta_fields WHERE sheet_id = \$1 AND id = ANY/.test(sql) && params[0] === SHEET) {
-      const known: Record<string, string> = { fld_item: 'string', fld_files: 'attachment' }
+      const known: Record<string, string> = { fld_item: 'string', fld_done: 'boolean', fld_files: 'attachment' }
       return { rows: (params[1] as string[]).flatMap((id) => (known[id] ? [{ id, type: known[id] }] : [])), rowCount: 0 }
     }
     if (/FROM integration_stock_prep_project_target WHERE sheet_id = \$1/.test(sql) && params[0] === SHEET && registeredTenant) {
@@ -373,6 +373,7 @@ describe('a rule that reads from a picked row', () => {
     ['a declaration on a later read', [call('cfg_list'), byRow()], 'belongs on the first call_connection'],
     ['a field of another sheet', [byRow({ rowInput: { columns: { item: 'fld_other' } } })], 'field of this sheet'],
     ['a field of the wrong kind', [byRow({ rowInput: { columns: { item: 'fld_files' } } })], 'field of this sheet'],
+    ['a checkbox as the key', [byRow({ rowInput: { columns: { item: 'fld_done' } } })], 'cannot use a checkbox field'],
     ['17 columns', [byRow({ rowInput: { columns: Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`c${i}`, 'fld_item'])) } })], '1 to 16'],
     ['a column name with a dot', [byRow({ rowInput: { columns: { 'a.b': 'fld_item' } } })], 'must map names'],
     ['more than columns', [byRow({ rowInput: { ...rowInput, recordId: 'rec_1' } })], '.rowInput must be'],
