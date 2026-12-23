@@ -223,17 +223,15 @@ function onKeyModeChange(mode: 'literal' | 'reference' | 'row'): void {
   if (rowReferenceColumn(cfg.ccKey) === null) cfg.ccKey = rowKeyChoices.value[0]?.value ?? ''
 }
 
-function onStepKeyInput(value: string): void {
-  cfg.ccStepKey = value
-  // While the name typed so far is another step's, a reference to it is that step's: nothing follows yet.
+/** Runs when the author has finished the name (left the box or pressed Enter), never on what is typed on the way. */
+function onStepKeyDone(): void {
+  const value = cfg.ccStepKey
   if (!isCallConnectionStepKey(value) || props.takenNames.includes(value)) return
   const from = cfg.ccStepKeyApplied
-  if (!isCallConnectionStepKey(from) || from === value) {
-    cfg.ccStepKeyApplied = value
-    return
-  }
-  emit('rename-step', { from, to: value })
   cfg.ccStepKeyApplied = value
+  // The earlier name may have gone to another step meanwhile: a reference to it is that step's now.
+  if (!isCallConnectionStepKey(from) || from === value || props.takenNames.includes(from)) return
+  emit('rename-step', { from, to: value })
 }
 
 const referenceSentence = computed(() => {
@@ -371,7 +369,8 @@ onMounted(() => {
         class="ms-cc__control"
         :disabled="controlsDisabled || !stepOutputsOn"
         data-field="callConnectionStepKey"
-        @update:model-value="onStepKeyInput(String($event ?? ''))"
+        @update:model-value="cfg.ccStepKey = String($event ?? '')"
+        @change="onStepKeyDone"
       />
       <div v-if="stepOutputsOn && !readOnly" class="ms-cc__hint" data-field="callConnectionStepNameHint">
         {{ automationLabel('callConnection.stepNameHint', isZh) }}

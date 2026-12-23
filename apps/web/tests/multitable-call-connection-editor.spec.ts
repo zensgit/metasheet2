@@ -202,11 +202,13 @@ function blockKeys(container: ParentNode): string[] {
   return [...container.querySelectorAll('[data-action="save-block-reason"]')].map((el) => el.getAttribute('data-reason-key') ?? '')
 }
 
-function setInput(root: ParentNode, selector: string, value: string) {
+/** `done: false` is a name still being typed; a browser says `change` when the box is left. */
+function setInput(root: ParentNode, selector: string, value: string, done = true) {
   const el = root.querySelector(`${selector} input, input${selector}`) as HTMLInputElement | null
   if (!el) throw new Error(`input ${selector} missing`)
   el.value = value
   el.dispatchEvent(new Event('input', { bubbles: true }))
+  if (done) el.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
 function panel(container: ParentNode, index = 0): HTMLElement {
@@ -223,6 +225,9 @@ async function save(container: ParentNode, saved: ReturnType<typeof vi.fn>) {
   expect(saved).toHaveBeenCalledTimes(1)
   return saved.mock.calls[0][0] as Record<string, unknown>
 }
+
+// Several cases mount the whole editor more than once.
+vi.setConfig({ testTimeout: 20000 })
 
 describe('call_connection rule editor', () => {
   beforeEach(() => {
@@ -709,13 +714,39 @@ describe('call_connection rule editor', () => {
     listReads.mockResolvedValue([ORDERS])
     listSystems.mockResolvedValue(SYSTEMS)
     const step = (stepKey: string, key: string) => ({ type: 'call_connection' as const, config: storedCall({ stepKey, inputs: { key } }) })
-    const { container } = mountEditor({ rule: rule({ actions: [step('a', 'SO-1'), step('ab', 'SO-2'), step('c', '{{steps.a.output.count}}')] }) })
+    const { container } = mountEditor({ rule: rule({ actions: [step('a', 'SO-1'), step('ab', 'SO-2'), step('c', '{{steps.a.output.count}}'), step('d', '{{steps.ab.output.count}}')] }) })
     await flush()
     for (const typed of ['a', 'ac']) {
       setInput(panel(container, 1), '[data-field="callConnectionStepKey"]', typed)
       await flush()
     }
     expect(epSelectValue(panel(container, 2).querySelector('[data-field="callConnectionKeyRef"]'))).toBe('{{steps.a.output.count}}')
+    expect(epSelectValue(panel(container, 3).querySelector('[data-field="callConnectionKeyRef"]'))).toBe('{{steps.ac.output.count}}')
+  })
+
+  it('references follow a finished name only, and stay with a step that has taken the earlier name', async () => {
+    flagState.integrationAutomationCallConnection = true
+    flagState.automationStepOutputs = true
+    listReads.mockResolvedValue([ORDERS])
+    listSystems.mockResolvedValue(SYSTEMS)
+    const step = (stepKey: string, key: string) => ({ type: 'call_connection' as const, config: storedCall({ stepKey, inputs: { key } }) })
+    const { container } = mountEditor({ rule: rule({ actions: [step('orders', 'SO-1'), step('lines', 'SO-2'), step('last', '{{steps.orders.output.count}}')] }) })
+    await flush()
+    const NAME = '[data-field="callConnectionStepKey"]'
+    const used = () => epSelectValue(panel(container, 2).querySelector('[data-field="callConnectionKeyRef"]'))
+    setInput(panel(container, 0), NAME, 'order', false)
+    await flush()
+    expect(used()).toBe('{{steps.orders.output.count}}')
+    setInput(panel(container, 0), NAME, 'order')
+    await flush()
+    expect(used()).toBe('{{steps.order.output.count}}')
+    setInput(panel(container, 1), NAME, '')
+    await flush()
+    setInput(panel(container, 0), NAME, 'lines')
+    await flush()
+    setInput(panel(container, 1), NAME, 'other')
+    await flush()
+    expect(used()).toBe('{{steps.lines.output.count}}')
   })
 
   it('a list chosen away from for a single record drops the page number', async () => {
