@@ -5,6 +5,7 @@
 export function baseIconText(icon: string | null | undefined, name: string): string {
   const value = icon?.trim() ?? ''
   if (value === 'table') return '▦'
-  if (value && !/^[a-z][a-z0-9_-]+$/i.test(value)) return value
+  // Three or more plain ASCII characters are a name (`mdi:table`); one or two still fit the tile.
+  if (value && !/^[\x20-\x7e]{3,}$/.test(value)) return value
   return [...name.trim()][0]?.toUpperCase() ?? '▦'
 }

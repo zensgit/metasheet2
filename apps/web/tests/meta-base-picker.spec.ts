@@ -109,14 +109,14 @@ describe('MetaBasePicker', () => {
   it('draws a glyph for a stored icon name, never the name itself', async () => {
     const base = (id: string, name: string, icon?: string) => ({ id, name, icon, isFavorite: false, lastOpenedAt: null })
     mountPicker({
-      bases: [base('b1', 'Migrated Base', 'table'), base('b2', '合同台账', 'contract'), base('b3', 'Rockets', '🚀'), base('b4', 'Plain')],
+      bases: [base('b1', 'Migrated Base', 'table'), base('b2', '合同台账', 'contract'), base('b3', 'Rockets', '🚀'), base('b4', 'Plain'), base('b5', 'orders', 'mdi:table'), base('b6', 'People', 'HR')],
       activeBaseId: 'b1',
     })
     await flushUi()
     expect(container!.querySelector('.meta-base-picker__icon')?.textContent?.trim()).toBe('▦')
     ;(container!.querySelector('.meta-base-picker__current') as HTMLElement).click()
     await flushUi()
-    expect(Array.from(container!.querySelectorAll('.meta-base-picker__item-icon')).map((el) => el.textContent?.trim())).toEqual(['▦', '合', '🚀', '📋'])
+    expect(Array.from(container!.querySelectorAll('.meta-base-picker__item-icon')).map((el) => el.textContent?.trim())).toEqual(['▦', '合', '🚀', '📋', 'O', 'HR'])
   })
 
   it('localizes the empty and no-active-base states', async () => {
