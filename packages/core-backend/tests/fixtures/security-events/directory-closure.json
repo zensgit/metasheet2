@@ -5234,7 +5234,7 @@
       "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "e7bdfc8b97a6ef3e0fbcae600fd5b019f08cf3941db93dc21a56c9ceef6ac65b",
+      "sha256": "d927a8997279e0acba871b18627b20e226782f6bb35e9763d8bb2b726ea87b6f",
       "coverage": "pending_other_source"
     },
     {
@@ -5410,7 +5410,15 @@
       "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
       "category": "authorization-writer",
       "ordinal": 20,
-      "sha256": "65cebcdb6cf5fb7d19850473aba5bd1fc262391405c383a871f815a2ff6e6532",
+      "sha256": "ce7557651506d4bb099c0e43670108a14821974ab7a3c4ff24d1a29b76bcf634",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/rbac/authorization-input-writers.ts",
+      "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
+      "category": "authorization-writer",
+      "ordinal": 21,
+      "sha256": "8757836135427949391a9fe7ad76ff820f464db3cb37cd87e174799210d92df8",
       "coverage": "pending_other_source"
     },
     {

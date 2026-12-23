@@ -1,5 +1,6 @@
 /**
- * Readiness report (ADR v5 C.1), the directory-sources section of MO-A1a.
+ * Readiness report (ADR v5 C.1): the directory-sources section of MO-A1a, the registry and isolation sections of
+ * MO-A2a.
  *
  * Read-only and counts only: what turning `directory_sources` from `shadow` to `enforcing` would refuse today.
  * The four blockers are the same queries the switch guard runs (`mo.mo_oir_sources_guard`, B.2), so a report with
@@ -7,7 +8,7 @@
  * enterprise, an actor or a timestamp: the response type below is the whole allowed shape (the switch's mode, booleans
  * and counts), and the route tests assert its exact keys. Later slices add their own sections next to this one.
  */
-import { readIsolationRule, type IsolationRulesQuery } from './isolation-rules'
+import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
 
 export interface DirectorySourcesBlockers {
   /** Source rows whose enterprise (case-folded) another organization claimed earlier. A second spelling inside one
@@ -137,9 +138,125 @@ async function inReadOnlySnapshot<T>(transaction: ReadTransaction, read: (query:
   })
 }
 
-/** The readiness section in one read-only snapshot (route entry point). */
+/** The readiness section in one read-only snapshot. */
 export function readDirectorySourcesReadinessSnapshot(transaction: ReadTransaction): Promise<DirectorySourcesReadiness> {
   return inReadOnlySnapshot(transaction, readDirectorySourcesReadiness)
+}
+
+/**
+ * MO-A2a: the registry section (ADR v5 B.1, C.1 MO-A2a). Counts only, no organization id: what closing the registry
+ * would refuse (the same two queries as `mo.mo_oir_registry_guard`), how many organizations the registry holds and
+ * where they came from, the ids known only from business tables, and whether turning isolation on here latches.
+ */
+export interface RegistryReadiness {
+  /** The persisted `registry` switch mode (`open` / `closed`). */
+  mode: string | null
+  /** True when both blockers are zero: the registry guard would accept `open -> closed`. */
+  closeReady: boolean
+  blockers: {
+    /** Ids that are empty, carry white space around them, hold a control character or are longer than 512 characters
+     *  (`NOT shape_ok`). */
+    malformedIds: number
+    /** Ids that differ from an earlier one only by letter case (`ci_rank > 0`). */
+    caseConflicts: number
+  }
+  /** Registered organizations, by where they came from and by status. */
+  organizations: { total: number; backfill: number; auto: number; api: number; active: number; suspended: number; closed: number }
+  /** Organizations other than `default` with no membership, no directory connection and no profile: ids that only
+   *  business tables carry. Each needs an owner decision before a second organization goes live (O-2). */
+  onlyInBusinessTables: number
+  /** Two or more organizations are registered: turning isolation on here latches multi-organization data, one way. */
+  enablingIsolationLatches: boolean
+}
+
+/** MO-A2a: the isolation switch and the evidence ledger (E5), counts only; same function as the switch guard. */
+export interface IsolationReadiness {
+  /** The persisted `isolation` switch mode (`shadow` / `enforcing`). */
+  mode: string | null
+  /** The persisted `multi_org_data` latch (`absent` / `latched`). */
+  multiOrgData: string | null
+  /** Tables registered in `org_scoped_tables`. */
+  scopedTables: number
+  blockers: {
+    /** Scoped tables the switch guard does not check yet (registered outside the tables MO-A2a's guard reads). */
+    uncheckedTables: number
+    /** Rows without a valid organization: an empty anchor where it is forbidden, an organization id that is empty or
+     *  not registered, and attributed rows whose attribution is legacy or disagrees with the anchor. */
+    unattributedRows: number
+    /** Rows whose ownership evidence is a conflict, mixed or unassignable. */
+    unresolvedEvidenceRows: number
+    /** Rows whose organization differs from their latest settled verdict. */
+    evidenceDriftRows: number
+  }
+}
+
+export interface OrganizationReadiness { registry: RegistryReadiness; isolation: IsolationReadiness }
+
+const REGISTRY_SQL = `SELECT
+  count(*) FILTER (WHERE NOT shape_ok) AS malformed,
+  count(*) FILTER (WHERE ci_rank > 0) AS case_conflicts,
+  count(*) AS total,
+  count(*) FILTER (WHERE origin = 'backfill') AS backfill,
+  count(*) FILTER (WHERE origin = 'auto') AS auto,
+  count(*) FILTER (WHERE origin = 'api') AS api,
+  count(*) FILTER (WHERE status = 'active') AS active,
+  count(*) FILTER (WHERE status = 'suspended') AS suspended,
+  count(*) FILTER (WHERE status = 'closed') AS closed,
+  count(*) FILTER (WHERE org_id <> 'default'
+    AND NOT EXISTS (SELECT 1 FROM user_orgs m WHERE m.org_id = o.org_id)
+    AND NOT EXISTS (SELECT 1 FROM directory_integrations i WHERE i.org_id = o.org_id)
+    AND NOT EXISTS (SELECT 1 FROM org_profiles p WHERE p.org_id = o.org_id)) AS only_business
+  FROM orgs o`
+
+const ISOLATION_SQL = `SELECT count(*) AS scoped, count(*) FILTER (WHERE NOT checked) AS unchecked, COALESCE(sum(unattributed), 0) AS unattributed,
+  COALESCE(sum(unresolved), 0) AS unresolved, COALESCE(sum(drift), 0) AS drift
+  FROM mo.mo_scoped_table_blockers()`
+
+/** Null on a database the MO-A2a migration has not reached yet (an image that runs before it). */
+export async function readOrganizationReadiness(query: IsolationRulesQuery): Promise<OrganizationReadiness | null> {
+  const present = (await query(`SELECT to_regclass('public.orgs') IS NOT NULL AS present`)).rows[0]
+  if (present?.present !== true) return null
+  const rules = await readIsolationRules(query)
+  const mode = (rule: string): string | null => rules.find(state => state.rule === rule)?.mode ?? null
+  const r = (await query(REGISTRY_SQL)).rows[0] ?? {}
+  const i = (await query(ISOLATION_SQL)).rows[0] ?? {}
+  const blockers = { malformedIds: n(r.malformed), caseConflicts: n(r.case_conflicts) }
+  return {
+    registry: {
+      mode: mode('registry'),
+      closeReady: blockers.malformedIds === 0 && blockers.caseConflicts === 0,
+      blockers,
+      organizations: {
+        total: n(r.total), backfill: n(r.backfill), auto: n(r.auto), api: n(r.api),
+        active: n(r.active), suspended: n(r.suspended), closed: n(r.closed),
+      },
+      onlyInBusinessTables: n(r.only_business),
+      enablingIsolationLatches: n(r.total) >= 2,
+    },
+    isolation: {
+      mode: mode('isolation'),
+      multiOrgData: mode('multi_org_data'),
+      scopedTables: n(i.scoped),
+      blockers: {
+        uncheckedTables: n(i.unchecked),
+        unattributedRows: n(i.unattributed), unresolvedEvidenceRows: n(i.unresolved), evidenceDriftRows: n(i.drift),
+      },
+    },
+  }
+}
+
+/** The whole report: the directory-sources section with the registry and isolation sections (null before MO-A2a). */
+export type ReadinessReport = DirectorySourcesReadiness & { registry: RegistryReadiness | null; isolation: IsolationReadiness | null }
+
+export async function readReadiness(query: IsolationRulesQuery): Promise<ReadinessReport> {
+  const sources = await readDirectorySourcesReadiness(query)
+  const organization = await readOrganizationReadiness(query)
+  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null }
+}
+
+/** The whole report in one read-only snapshot, so the sections agree with each other (route entry point). */
+export function readReadinessSnapshot(transaction: ReadTransaction): Promise<ReadinessReport> {
+  return inReadOnlySnapshot(transaction, readReadiness)
 }
 
 /** The source rows and the switch in one read-only snapshot (route entry point). */
