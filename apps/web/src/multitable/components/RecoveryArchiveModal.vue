@@ -137,7 +137,7 @@
                   type="button"
                   class="archive-recovery__execute"
                   data-test="archive-recovery-execute"
-                  :disabled="!confirmed || executing"
+                  :disabled="!confirmed || executing || accepting"
                   @click="runPreview"
                 >{{ actionLabel }}</button>
               </template>
@@ -164,7 +164,7 @@
             ><span :style="{ width: `${jobProgressPercent}%` }"></span></div>
             <p v-if="jobActive" class="archive-recovery__state">{{ deadlineLabel }}</p>
             <p v-if="jobOutcomeLabel" class="archive-recovery__state" :class="jobOutcomeClass" data-test="archive-recovery-job-outcome">{{ jobOutcomeLabel }}</p>
-            <p v-if="jobError" class="archive-recovery__state archive-recovery__state--error" data-test="archive-recovery-job-error">{{ jobError }}</p>
+            <p v-if="jobNotice" class="archive-recovery__state archive-recovery__state--error" data-test="archive-recovery-job-error">{{ jobNotice }}</p>
             <div class="archive-recovery__job-actions">
               <button type="button" :disabled="jobBusy" data-test="archive-recovery-job-refresh" @click="refreshCurrentJob(false)">{{ l('refresh') }}</button>
               <button v-if="job.state === 'paused_retryable'" type="button" :disabled="jobBusy" data-test="archive-recovery-job-resume" @click="resumeCurrentJob">{{ l('resume') }}</button>
@@ -179,7 +179,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RefreshRight } from '@element-plus/icons-vue'
 import ManualArchiveCapture from './ManualArchiveCapture.vue'
 import { formatBusinessTimestamp } from '../utils/business-timezone'
@@ -245,10 +245,16 @@ const result = ref<RecoveryArchiveExecuteResult | null>(null)
 const job = ref<RecoveryArchiveJobSnapshot | null>(null)
 const jobBusy = ref(false)
 const jobError = ref<string | null>(null)
+const cancelBusy = ref(false)
 const jobDiscoveryLoading = ref(false)
 const jobDiscoveryError = ref<string | null>(null)
 const jobDiscoveryResolved = ref(false)
 const jobsBySheet = new Map<string, RecoveryArchiveJobSnapshot>()
+// Keep a pending write bound to its sheet while allowing read-only rediscovery on return.
+const pendingAccepts = reactive(new Set<string>())
+const accepting = computed(() => pendingAccepts.has(props.sheetId))
+const rediscoverAfterTerminal = new Set<string>()
+const lastReportedTerminal = new Map<string, string>()
 let catalogRequest = 0
 let previewRequest = 0
 let executeRequest = 0
@@ -278,6 +284,7 @@ const canAcceptAsync = computed(() =>
 const canRunPreview = computed(() => canExecuteSync.value || canAcceptAsync.value)
 const busy = computed(() => previewLoading.value || executing.value || jobBusy.value)
 const jobActive = computed(() => Boolean(job.value && !TERMINAL_JOB_STATES.has(job.value.state)))
+const jobNotice = computed(() => jobError.value ?? (cancelBusy.value && jobActive.value ? l('cancelBusy') : null))
 const jobTerminal = computed(() => Boolean(job.value && TERMINAL_JOB_STATES.has(job.value.state)))
 const selectedRecordsLabel = computed(() => props.isZh
   ? `选中的 ${props.selectedRecordIds.length} 条记录`
@@ -286,7 +293,8 @@ const confirmLabel = computed(() => props.isZh
   ? `我确认执行${mode.value === 'reset' ? '重置' : '回退'}。`
   : `I confirm this ${mode.value === 'reset' ? 'reset' : 'revert'}.`)
 const actionLabel = computed(() => {
-  if (executing.value) return canAcceptAsync.value ? l('startingJob') : l('executing')
+  if (accepting.value) return l('startingJob')
+  if (executing.value) return l('executing')
   return canAcceptAsync.value ? l('startJob') : l('execute')
 })
 const resultLabel = computed(() => {
@@ -326,6 +334,7 @@ function l(key: string): string {
     dataUnavailable: '归档恢复数据暂时不可用。', unauthenticated: '请重新登录后访问归档恢复。', recheck: '重新检查归档恢复',
     conflict: '恢复状态已变化，请刷新后重试。', requestFailed: '归档恢复请求失败。', timeUnavailable: '时间不可用', jobTitle: '恢复作业', progress: '进度',
     resumeDeadline: '最晚继续时间', refresh: '刷新', resume: '继续作业', cancelJob: '取消作业', newRecovery: '开始新的恢复',
+    cancelBusy: '这张表正忙，未能取消恢复作业。请稍后重试。',
     job_planned: '等待执行', job_applying: '正在执行', job_paused_retryable: '已暂停，可继续', job_done: '已完成', job_abandoned_partial: '部分执行后终止', job_cancelled_zero_write: '未写入并已取消',
     jobDone: '作业已完整完成。', jobCancelled: '作业在写入前取消。', jobPartial: '作业仅完成部分写入，未发布完整恢复结果。',
   }
@@ -342,6 +351,7 @@ function l(key: string): string {
     dataUnavailable: 'Archive recovery data is currently unavailable.', unauthenticated: 'Sign in again to access archive recovery.', recheck: 'Check archive recovery again',
     conflict: 'Recovery state changed. Refresh and try again.', requestFailed: 'Archive recovery request failed.', timeUnavailable: 'Time unavailable', jobTitle: 'Recovery job', progress: 'Progress',
     resumeDeadline: 'Resume deadline', refresh: 'Refresh', resume: 'Resume job', cancelJob: 'Cancel job', newRecovery: 'Start another recovery',
+    cancelBusy: 'The sheet is busy. Try cancelling the recovery job again shortly.',
     job_planned: 'Queued', job_applying: 'Applying', job_paused_retryable: 'Paused and resumable', job_done: 'Completed', job_abandoned_partial: 'Stopped after partial application', job_cancelled_zero_write: 'Cancelled before writes',
     jobDone: 'The recovery job completed in full.', jobCancelled: 'The job was cancelled before any write.', jobPartial: 'Only part of the job was applied; no complete recovery result was published.',
   }
@@ -537,7 +547,7 @@ async function executePreview(): Promise<void> {
   const current = preview.value
   const scope = previewScope.value
   const sheetId = props.sheetId
-  if (!current || !scope || !canExecuteSync.value || !confirmed.value || !sheetId || executing.value) return
+  if (!current || !scope || !canExecuteSync.value || !confirmed.value || !sheetId || executing.value || accepting.value) return
   const previewIdentity = current.previewIdentity
   if (!previewIdentity) return
   const request = ++executeRequest
@@ -560,19 +570,42 @@ async function executePreview(): Promise<void> {
 async function acceptPreviewJob(): Promise<void> {
   const current = preview.value
   const sheetId = props.sheetId
-  if (!current || !canAcceptAsync.value || !confirmed.value || !sheetId || executing.value) return
+  if (!current || !canAcceptAsync.value || !confirmed.value || !sheetId || executing.value || accepting.value) return
   const previewIdentity = current.previewIdentity
   if (!previewIdentity) return
+  const request = ++executeRequest
+  pendingAccepts.add(sheetId)
   executing.value = true
   previewError.value = null
   try {
-    applyJobSnapshot(sheetId, await props.acceptJob(sheetId, previewIdentity))
-    if (sheetId === props.sheetId) confirmed.value = false
+    const next = await props.acceptJob(sheetId, previewIdentity)
+    if (unmounted) return
+    if (request !== executeRequest) {
+      const known = jobsBySheet.get(sheetId)
+      if (known?.jobId === next.jobId) return
+      // Don't replace a live job or redirect its cancellation to a different job.
+      // Once it settles, only the server list can tell which job is latest.
+      if (known && !TERMINAL_JOB_STATES.has(known.state)) {
+        rediscoverAfterTerminal.add(sheetId)
+        return
+      }
+      if (known || sheetId === props.sheetId) return rediscoverAfterAcceptance(sheetId)
+    }
+    applyJobSnapshot(sheetId, next)
+    if (request === executeRequest && sheetId === props.sheetId) confirmed.value = false
   } catch (error) {
-    if (sheetId === props.sheetId) previewError.value = messageFor(error)
+    if (request === executeRequest && sheetId === props.sheetId) previewError.value = messageFor(error)
   } finally {
-    if (sheetId === props.sheetId) executing.value = false
+    pendingAccepts.delete(sheetId)
+    if (request === executeRequest && sheetId === props.sheetId) executing.value = false
   }
+}
+
+function rediscoverAfterAcceptance(sheetId: string): void {
+  jobsBySheet.delete(sheetId)
+  if (sheetId !== props.sheetId) return
+  resetForSheet()
+  if (props.visible) void discoverCurrentSheetJob()
 }
 
 async function refreshCurrentJob(background: boolean): Promise<void> {
@@ -580,7 +613,10 @@ async function refreshCurrentJob(background: boolean): Promise<void> {
   const sheetId = props.sheetId
   if (!current || !sheetId || jobBusy.value) return
   const request = ++jobRequest
-  if (!background) jobBusy.value = true
+  if (!background) {
+    jobBusy.value = true
+    cancelBusy.value = false
+  }
   jobError.value = null
   clearJobPoll()
   try {
@@ -603,6 +639,7 @@ async function resumeCurrentJob(): Promise<void> {
   if (!current || current.state !== 'paused_retryable' || !sheetId || jobBusy.value) return
   const request = ++jobRequest
   jobBusy.value = true
+  cancelBusy.value = false
   jobError.value = null
   clearJobPoll()
   try {
@@ -625,6 +662,7 @@ async function cancelCurrentJob(): Promise<void> {
   if (!current || TERMINAL_JOB_STATES.has(current.state) || !sheetId || jobBusy.value) return
   const request = ++jobRequest
   jobBusy.value = true
+  cancelBusy.value = false
   jobError.value = null
   clearJobPoll()
   try {
@@ -632,8 +670,12 @@ async function cancelCurrentJob(): Promise<void> {
     if (request !== jobRequest || sheetId !== props.sheetId || current.jobId !== job.value?.jobId) return
     applyJobSnapshot(sheetId, next)
   } catch (error) {
-    if (request === jobRequest && sheetId === props.sheetId) {
-      jobError.value = messageFor(error)
+    if (request === jobRequest && sheetId === props.sheetId && current.jobId === job.value?.jobId) {
+      // A status poll can update progress, but it never retries the user's cancellation.
+      cancelBusy.value = typeof error === 'object' && error !== null
+        && 'status' in error && error.status === 409
+        && 'code' in error && error.code === 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY'
+      if (!cancelBusy.value) jobError.value = messageFor(error)
       scheduleJobPoll()
     }
   } finally {
@@ -647,12 +689,17 @@ function applyJobSnapshot(sheetId: string, next: RecoveryArchiveJobSnapshot): vo
   jobsBySheet.set(sheetId, next)
   if (sheetId !== props.sheetId) return
   job.value = next
+  if (previous?.jobId !== next.jobId || !jobActive.value) cancelBusy.value = false
   jobError.value = null
-  if (next.state === 'done' && previous?.state !== 'done') emit('executed')
-  if (
-    next.state === 'abandoned_partial' && previous?.state !== 'abandoned_partial' &&
-    decimalCount(next.completedCount) > 0n
-  ) emit('refresh')
+  if (jobTerminal.value) {
+    // Dismissing a completed job clears the cache, not its completion notification.
+    if (lastReportedTerminal.get(sheetId) !== next.jobId) {
+      lastReportedTerminal.set(sheetId, next.jobId)
+      if (next.state === 'done') emit('executed')
+      if (next.state === 'abandoned_partial' && decimalCount(next.completedCount) > 0n) emit('refresh')
+    }
+    if (rediscoverAfterTerminal.delete(sheetId)) return rediscoverAfterAcceptance(sheetId)
+  }
   scheduleJobPoll()
 }
 
@@ -695,6 +742,7 @@ function resetForSheet(): void {
   clearPreview()
   executing.value = false
   job.value = jobsBySheet.get(props.sheetId) ?? null
+  cancelBusy.value = false
   jobBusy.value = false
   jobError.value = null
   jobDiscoveryLoading.value = false
