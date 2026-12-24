@@ -63,13 +63,18 @@
 
 const crypto = require('node:crypto')
 
-const { REFRESH_STORE_ERROR_CODES, StockPreparationRefreshStoreError, END_OUTCOMES, EVIDENCE_HISTORY_STATUSES } = require('./stock-preparation-continuation-store.cjs')
+const {
+  REFRESH_STORE_ERROR_CODES, StockPreparationRefreshStoreError, END_OUTCOMES, EVIDENCE_HISTORY_STATUSES,
+  CHANGE_PLAN_PENDING_STATUSES, CHANGE_PLAN_RECORD_CEILING, __internals: { writeRecordIdsOf },
+} = require('./stock-preparation-continuation-store.cjs')
 const { REFRESH_LANE_ERROR_CODES, previewRecoveryOf, refreshSourceIdentity } = require('./stock-preparation-refresh-lanes.cjs')
 const { readProjectRefreshState } = require('./stock-preparation-refresh-state.cjs')
 const { PROJECT_WRITE_ERROR_CODES, sheetWriteScopeKey } = require('./stock-preparation-project-write-lock.cjs')
 const pairing = require('./stock-preparation-continuation-pairing.cjs')
+const { __internals: { makeIdempotencyKey } } = require('./stock-preparation-bom-expansion.cjs')
 const { derivePackAwarePlmWritableFields, __internals: plannerInternals } = require('./stock-preparation-conflict-planner.cjs')
-const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE, normalizeStockPreparationTemplate } = require('./stock-preparation-templates.cjs')
+const { parseStrictVersion } = require('./stock-preparation-sync-run-plan.cjs')
+const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE, MACHINE_WRITEBACK_FIELD_IDS, normalizeStockPreparationTemplate } = require('./stock-preparation-templates.cjs')
 
 const REFRESH_DECISION_ERROR_CODES = Object.freeze({
   REQUEST_INVALID: 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID',
@@ -78,6 +83,7 @@ const REFRESH_DECISION_ERROR_CODES = Object.freeze({
   HOLD_NOT_FOUND: 'STOCK_PREP_REFRESH_HOLD_NOT_FOUND',
   CONTINUATION_NOT_FOUND: 'STOCK_PREP_CONTINUATION_NOT_FOUND',
   RECEIPT_STORE_UNAVAILABLE: 'STOCK_PREP_REFRESH_READ_RECEIPT_STORE_UNAVAILABLE',
+  REGISTRATION_STALE: 'STOCK_PREP_REFRESH_DECISION_STALE',
   // Step 5 PR-8: a change plan of this project by id (404, never an existence oracle across scopes) and the review's
   // own receipt refusal (the review needs every page of the CURRENT diff it binds).
   CHANGE_PLAN_NOT_FOUND: 'STOCK_PREP_CHANGE_PLAN_NOT_FOUND',
@@ -107,6 +113,7 @@ const REFRESH_DECISION_AUDIT = Object.freeze({
   decisionMigration: '066',
   modes: Object.freeze({
     holdRead: 'refresh_hold_read',
+    deferredSummaryRead: 'refresh_deferred_summary_read',
     evidenceRead: 'refresh_evidence_read',
     continuationRead: 'continuation_read',
     confirmed: 'continuation_confirmed',
@@ -117,6 +124,8 @@ const REFRESH_DECISION_AUDIT = Object.freeze({
     // computation's reconciliation appends on its own transaction (C08 「每一步的…审计可见」, refutation m2).
     changePlanRead: 'change_plan_read',
     changePlanConfirmed: 'change_plan_confirmed',
+    selectedChangePlanApplied: 'selected_change_plan_applied',
+    selectedReductionApplied: 'selected_reduction_applied',
     changeReviewCompleted: 'change_review_completed',
     changePlanInvalidated: 'change_plan_invalidated',
     // Step 6a-1 (design §3.3, D9 — no vocabulary migration): the SYSTEM row a self-verifying execution finish appends on
@@ -128,6 +137,7 @@ const REFRESH_DECISION_AUDIT = Object.freeze({
     executionClosedUnverified: 'execution_closed_unverified',
     executionVerifyRead: 'execution_verify_read',
     executionListRead: 'execution_list_read',
+    executionConfirmationRead: 'execution_confirmation_read',
   }),
 })
 
@@ -170,6 +180,8 @@ const PAIR_PAGE_LIMIT_MAX = 200
 const READ_RECEIPT_KEY_PREFIX = 'integration:stock-prep:refresh-read-receipt:'
 const READ_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000
 const READ_RECEIPT_VERSION = 1
+// v1 remains valid for shared tables. Registration-bound pages must not be extended by a v1 reader.
+const REGISTERED_RECEIPT_VERSION = 2
 
 const DEMAND_BASES = Object.freeze(['puller_confirmed_same_demand'])
 const CANDIDATE_KIND_PREFIX = 'candidate_'
@@ -307,8 +319,16 @@ function createReadReceiptStore({ storage, now, idGenerator } = {}) {
   }
 
   function sameScope(record, scope) {
-    return isPlainObject(record) && record.v === READ_RECEIPT_VERSION
+    return isPlainObject(record) && [READ_RECEIPT_VERSION, REGISTERED_RECEIPT_VERSION].includes(record.v)
       && record.tenantId === scope.tenantId && record.sheetId === scope.sheetId && record.projectNo === scope.projectNo
+  }
+
+  function sameRegistration(record, scope) {
+    if (!Object.hasOwn(scope, 'registrationId')) {
+      return record.v === READ_RECEIPT_VERSION && !Object.hasOwn(record, 'registrationId')
+    }
+    return record.v === REGISTERED_RECEIPT_VERSION && record.registrationId === scope.registrationId
+      && (scope.registrationId === null || nonBlankString(scope.registrationId))
   }
 
   function expired(record) {
@@ -324,7 +344,17 @@ function createReadReceiptStore({ storage, now, idGenerator } = {}) {
     const key = validId(id)
     if (!key) return null
     const record = await requireStorage().get(receiptKey(key))
-    return isPlainObject(record) ? JSON.parse(JSON.stringify(record)) : null
+    if (!isPlainObject(record) || !isPlainObject(record.holds)) return null
+    const copy = JSON.parse(JSON.stringify(record))
+    // Old single-page evidence is unambiguous. A legacy multi-page entry did not
+    // bind the slice size and can have gaps even when all page numbers are present.
+    for (const [holdId, entry] of Object.entries(copy.holds)) {
+      if (!Number.isSafeInteger(entry?.pairPageCount) || entry.pairPageCount < 1 ||
+        (entry.pairPageCount > 1 && (!Number.isSafeInteger(entry.pairPageSize) || entry.pairPageSize < 1))) {
+        delete copy.holds[holdId]
+      }
+    }
+    return copy
   }
 
   function publicView(record) {
@@ -344,13 +374,18 @@ function createReadReceiptStore({ storage, now, idGenerator } = {}) {
    * scope's starts a FRESH receipt (a read is harmless; the confirm is where the receipt is strict). A hold whose
    * fingerprints moved since the receipt last saw it starts that hold's page set over.
    */
-  async function record({ receiptId, scope, actorId, pages }) {
+  async function recordWithAccessCheck({ receiptId, scope, actorId, pages }, recheckAccess) {
     const store = requireStorage()
     const at = clock()
     let current = receiptId ? await load(receiptId) : null
-    if (!current || !sameScope(current, scope) || current.actorId !== actorId || expired(current)) {
+    // The audit and the old receipt lookup can both wait. Do the route's last access check
+    // after both, with no intervening asynchronous work before persisting the page.
+    if (recheckAccess !== null) await recheckAccess()
+    if (!current || !sameScope(current, scope) || current.actorId !== actorId || !sameRegistration(current, scope) || expired(current)) {
       current = {
-        v: READ_RECEIPT_VERSION,
+        ...(Object.hasOwn(scope, 'registrationId')
+          ? { v: REGISTERED_RECEIPT_VERSION, registrationId: scope.registrationId }
+          : { v: READ_RECEIPT_VERSION }),
         id: newId(),
         tenantId: scope.tenantId,
         sheetId: scope.sheetId,
@@ -364,9 +399,15 @@ function createReadReceiptStore({ storage, now, idGenerator } = {}) {
     for (const page of pages) {
       // A page index outside the hold's page count is never recorded (step 5 PR-8: the change-plan page pages on past a
       // written plan's last page while the proposal is longer): only an in-range page can count toward completeness.
-      if (!Number.isInteger(page.pairPageIndex) || page.pairPageIndex < 0 || page.pairPageIndex >= page.pairPageCount) continue
+      if (!Number.isSafeInteger(page.pairPageCount) || page.pairPageCount < 1
+        || !Number.isInteger(page.pairPageIndex) || page.pairPageIndex < 0 || page.pairPageIndex >= page.pairPageCount) continue
+      const size = page.pairPageCount > 1 ? page.pairPageSize : null
+      if (page.pairPageCount > 1 && (!Number.isSafeInteger(size) || size < 1)) continue
       const existing = current.holds[page.holdId]
-      const sameHold = existing && existing.fingerprint === page.fingerprint && existing.comparisonFingerprint === page.comparisonFingerprint && existing.evidenceFingerprint === page.evidenceFingerprint && existing.pairPageCount === page.pairPageCount
+      // Two different slice sizes can produce the same page count and skip rows.
+      const sameHold = existing && existing.fingerprint === page.fingerprint
+        && existing.comparisonFingerprint === page.comparisonFingerprint && existing.evidenceFingerprint === page.evidenceFingerprint
+        && existing.pairPageCount === page.pairPageCount && (existing.pairPageSize ?? null) === size
       const served = sameHold ? new Set(existing.pairPagesServed) : new Set()
       served.add(page.pairPageIndex)
       current.holds[page.holdId] = {
@@ -374,6 +415,7 @@ function createReadReceiptStore({ storage, now, idGenerator } = {}) {
         comparisonFingerprint: page.comparisonFingerprint,
         evidenceFingerprint: page.evidenceFingerprint,
         pairPageCount: page.pairPageCount,
+        ...(size !== null ? { pairPageSize: size } : {}),
         pairPagesServed: Array.from(served).sort((a, b) => a - b),
       }
     }
@@ -387,6 +429,9 @@ function createReadReceiptStore({ storage, now, idGenerator } = {}) {
     if (!current) return { ok: false, reason: 'receipt_absent', pagesServed: 0, pageCount: null }
     if (!sameScope(current, scope)) return { ok: false, reason: 'receipt_scope', pagesServed: 0, pageCount: null }
     if (current.actorId !== actorId) return { ok: false, reason: 'receipt_actor', pagesServed: 0, pageCount: null }
+    if (!sameRegistration(current, scope) || scope.registrationId === null) {
+      return { ok: false, reason: 'registration_moved', pagesServed: 0, pageCount: null }
+    }
     if (expired(current)) return { ok: false, reason: 'receipt_expired', pagesServed: 0, pageCount: null }
     const entry = current.holds[hold.id]
     if (!entry) return { ok: false, reason: 'hold_not_in_receipt', pagesServed: 0, pageCount: null }
@@ -400,7 +445,32 @@ function createReadReceiptStore({ storage, now, idGenerator } = {}) {
     return { ok: true, pagesServed: served.size, pageCount: entry.pairPageCount }
   }
 
-  return Object.freeze({ record, verify, load })
+  return Object.freeze({ record: input => recordWithAccessCheck(input, null), recordWithAccessCheck, verify, load })
+}
+
+// The registration is internal to the receipt. Do not add it to the audit, business scope or response.
+// A null binding permits browsing archived pages but can never authorize a decision, even after restore.
+function receiptScope(ctx) {
+  return ctx.action?.projectTarget ? { ...ctx.scope, registrationId: ctx.registrationId ?? null } : ctx.scope
+}
+
+async function verifyDecisionReceipt(ctx, receiptId, hold) {
+  const receipt = await ctx.receipts.verify({ receiptId, scope: receiptScope(ctx), actorId: ctx.actorId, hold })
+  if (!receipt.ok && receipt.reason === 'registration_moved') {
+    throw new StockPreparationRefreshDecisionError(409, REFRESH_DECISION_ERROR_CODES.REGISTRATION_STALE, 'the active registration changed')
+  }
+  return receipt
+}
+
+async function issueReadReceipt(receipts, input, recheckAccess) {
+  if (recheckAccess !== null) {
+    if (input && typeof receipts.recordWithAccessCheck === 'function') {
+      return receipts.recordWithAccessCheck(input, recheckAccess)
+    }
+    // Receipt-free pages and adapters exposing only record() must also pass the guard.
+    await recheckAccess()
+  }
+  return input ? receipts.record(input) : null
 }
 
 // ── the hold payload (private) ────────────────────────────────────────────────────────────────────
@@ -489,6 +559,7 @@ function holdPayload(hold, { pairPageIndex, pairLimit }) {
     }
     return base
   }
+  if (pairPageIndex !== 0) throw requestInvalid('pairCursor', 'this hold has only one page')
   if (hold.kind === 'content_change') {
     base.pairPage = Object.freeze({ index: 0, count: 1, size: pairLimit, next: null })
     base.contentChanges = [{
@@ -532,15 +603,102 @@ function auditReadRow(ctx, mode, detail) {
   }
 }
 
+// Both deferral projections verify the entire current set, even for an empty result.
+function openHoldScope(ctx) {
+  const { tenantId, projectNo, sheetId } = ctx.scope
+  const { holds } = ctx.consult
+  const failed = () => new StockPreparationRefreshDecisionError(503, REFRESH_DECISION_ERROR_CODES.STORE_FAILED, 'the open holds could not be verified')
+  if (!Array.isArray(holds) || holds.some(hold => hold?.status !== 'open' || hold.tenantId !== tenantId
+    || hold.projectNo !== projectNo || hold.sheetId !== sheetId || !nonBlankString(hold.id))) throw failed()
+  const holdIds = holds.map(hold => hold.id)
+  if (new Set(holdIds).size !== holdIds.length) throw failed()
+  return { tenantId, sheetId, projectNo, holdIds }
+}
+
+// A count never renders a private hold or grants page coverage.
+async function readDeferredSummary(ctx) {
+  assertContext(ctx)
+  if (typeof ctx.audit.countKeptOpenHolds !== 'function') {
+    throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the deferred summary is not available')
+  }
+  const failed = () => new StockPreparationRefreshDecisionError(503, REFRESH_DECISION_ERROR_CODES.STORE_FAILED, 'the deferred summary could not be verified')
+  const scope = openHoldScope(ctx)
+  const openCount = scope.holdIds.length
+  try {
+    const deferredCount = await ctx.audit.countKeptOpenHolds(scope)
+    if (!Number.isSafeInteger(deferredCount) || deferredCount < 0 || deferredCount > openCount) throw failed()
+    const mode = REFRESH_DECISION_AUDIT.modes.deferredSummaryRead
+    await ctx.audit.append(auditReadRow(ctx, mode, { operation: mode }))
+    return { openCount, deferredCount }
+  } catch {
+    // Never pass through SQL details or fallback to a misleading zero.
+    throw failed()
+  }
+}
+
 // ── GET holds ─────────────────────────────────────────────────────────────────────────────────────
 
+// The private evidence, hold fingerprints and decision state stay untouched.
+// A keep is an audit fact about the lifetime of this open hold id. Reconciliation reuses
+// that id only while the same hold is open. A fresh hold must never inherit it by material.
+async function markPreviouslyKept(ctx, entries) {
+  if (!entries.length) return
+  let kept = null
+  if (typeof ctx.audit.listKeptHoldIds === 'function') {
+    try {
+      const holdIds = entries.map(entry => entry.id)
+      const ids = await ctx.audit.listKeptHoldIds({ tenantId: ctx.scope.tenantId, holdIds })
+      if (Array.isArray(ids) && ids.every(id => holdIds.includes(id))) kept = new Set(ids)
+    } catch {
+      // History is advisory. Never suppress an open hold or label it "not kept" on
+      // read failure. The mandatory audited page read below still fails closed.
+    }
+  }
+  for (const entry of entries) entry.previouslyKept = kept === null ? null : kept.has(entry.id)
+  if (!kept || !nonBlankString(ctx.registrationId) || typeof ctx.audit.listReviewAfterDeferralIds !== 'function') return
+  const candidates = entries.filter(entry => entry.kind === 'content_change' && entry.status === 'open' && entry.previouslyKept === false)
+  if (!candidates.length) return
+  const holdIds = candidates.map(entry => entry.id)
+  const { tenantId, sheetId, projectNo } = ctx.scope
+  try {
+    const ids = await ctx.audit.listReviewAfterDeferralIds({ tenantId, sheetId, projectNo, registrationId: ctx.registrationId,
+      holdIds, action: ctx.action })
+    if (!Array.isArray(ids) || new Set(ids).size !== ids.length || !ids.every(id => holdIds.includes(id))) return
+    for (const entry of candidates) if (ids.includes(entry.id)) entry.reviewAfterDeferral = true
+  } catch {
+    // A missing hint changes neither the current keep nor the audited page read.
+  }
+}
+
+// Unlike optional badges on ordinary pages, a filter cannot work from a partial
+// history. Never scan by serving ordinary pages or return an unfiltered fallback.
+async function deferredHolds(ctx) {
+  if (typeof ctx.audit.listKeptOpenHoldIds !== 'function') {
+    throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the deferred filter is not available')
+  }
+  const scope = openHoldScope(ctx)
+  const openIds = new Set(scope.holdIds)
+  const failed = () => new StockPreparationRefreshDecisionError(503, REFRESH_DECISION_ERROR_CODES.STORE_FAILED, 'the deferred items could not be verified')
+  try {
+    const ids = await ctx.audit.listKeptOpenHoldIds(scope)
+    if (!Array.isArray(ids) || ids.length > openIds.size) throw failed()
+    const kept = new Set(ids)
+    if (kept.size !== ids.length) throw failed()
+    for (const id of kept) if (!openIds.has(id)) throw failed()
+    return ctx.consult.holds.filter(hold => kept.has(hold.id))
+  } catch {
+    throw failed()
+  }
+}
+
 /**
- * The hold page. `query`: `{ cursor?, limit?, holdId?, pairCursor?, pairLimit?, receipt? }` — already allow-listed
+ * The hold page. `query`: `{ cursor?, limit?, holdId?, pairCursor?, pairLimit?, receipt?, deferredOnly? }` — already allow-listed
  * by the route. `holdId` + `pairCursor` serve ONE hold's pair page; otherwise holds are paged (`cursor` = the id of
  * the last hold served, `limit` ≤ 50). The audit row (project_board_read / refresh_hold_read, page index and counts)
- * is appended BEFORE the body is returned: an audit failure means no values are served.
+ * is appended BEFORE the body is returned. The route's recheckAccess must throw on denial. It runs
+ * after audit and any prior receipt lookup, including on a page that will issue no receipt.
  */
-async function listHolds(ctx, query = {}) {
+async function listHolds(ctx, query = {}, recheckAccess = null) {
   assertContext(ctx)
   if (!ctx.receipts || typeof ctx.receipts.record !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.RECEIPT_STORE_UNAVAILABLE, 'read receipts are not wired; the hold page is not served without them', { reason: 'receipts' })
   const limit = boundedInteger(query.limit, { field: 'limit', fallback: HOLD_PAGE_LIMIT_DEFAULT, min: 1, max: HOLD_PAGE_LIMIT_MAX })
@@ -552,7 +710,28 @@ async function listHolds(ctx, query = {}) {
   if (pairCursor > 0 && !holdId) throw requestInvalid('pairCursor', 'pairCursor needs holdId')
   if (query.receipt !== undefined && query.receipt !== null && query.receipt !== '' && !/^[0-9a-f]{32}$/.test(String(query.receipt))) throw requestInvalid('receipt')
 
-  const open = sortHolds(ctx.consult.holds.filter((hold) => hold.status === 'open'))
+  const filtered = query.deferredOnly !== undefined
+  if (filtered) {
+    if (query.deferredOnly !== 'true' || (query.cursor !== undefined && (!cursor || query.holdId !== undefined))
+      || (query.holdId !== undefined && !holdId) || (query.pairCursor !== undefined && !holdId)) throw requestInvalid('deferredOnly')
+    if (!nonBlankString(ctx.registrationId) || typeof recheckAccess !== 'function') {
+      throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the registered project could not be verified')
+    }
+  }
+  // The business fingerprint can return to its previous value after a clean
+  // computation and a new occurrence. Bind pagination to the open row lifetimes
+  // as well. This private digest never becomes an input to a production write.
+  const allOpen = sortHolds(ctx.consult.holds.filter(hold => hold.status === 'open'))
+  const holdPageIdentity = crypto.createHash('sha256').update(JSON.stringify([
+    ctx.scope.tenantId, ctx.scope.sheetId, ctx.scope.projectNo, allOpen.map(hold => [hold.id, hold.fingerprint]),
+  ])).digest('hex')
+  if (query.holdPageIdentity !== undefined) {
+    if (!filtered || typeof query.holdPageIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(query.holdPageIdentity)) throw requestInvalid('holdPageIdentity')
+    if (query.holdPageIdentity !== holdPageIdentity) {
+      throw new StockPreparationRefreshDecisionError(409, 'STOCK_PREP_REFRESH_HOLD_SET_MOVED', 'read the current holds again')
+    }
+  }
+  const open = filtered ? sortHolds(await deferredHolds(ctx)) : allOpen
   let pageHolds
   let pageStart = 0
   let next = null
@@ -571,24 +750,37 @@ async function listHolds(ctx, query = {}) {
     next = pageStart + limit < open.length ? pageHolds[pageHolds.length - 1].id : null
   }
   const entries = pageHolds.map((hold) => holdPayload(hold, { pairPageIndex: holdId ? pairCursor : 0, pairLimit }))
+  if (filtered) {
+    for (const entry of entries) entry.previouslyKept = true
+  } else {
+    await markPreviouslyKept(ctx, entries)
+  }
   const refresh = refreshSummary(ctx.consult)
   // Order (PR-4 review note 0): the audit row FIRST, then the receipt, then the body. A page the audit store
   // refused was never served, so the receipt must not vouch for it (a confirm trusts the receipt, not the audit).
-  await ctx.audit.append(auditReadRow(ctx, REFRESH_DECISION_AUDIT.modes.holdRead, {
+  const auditRow = auditReadRow(ctx, REFRESH_DECISION_AUDIT.modes.holdRead, {
     operation: 'refresh_hold_read',
     page: Math.floor(pageStart / limit),
     pairPage: holdId ? pairCursor : 0,
     count: entries.length,
-    openHolds: open.length,
+    openHolds: filtered ? ctx.consult.holds.length : open.length,
+    ...(filtered ? { deferredOnly: true } : {}),
     kinds: countBy(entries.map((entry) => entry.kind)),
-  }))
+  })
+  if (filtered) {
+    try { await ctx.audit.append(auditRow) } catch {
+      throw new StockPreparationRefreshDecisionError(503, REFRESH_DECISION_ERROR_CODES.STORE_FAILED, 'the deferred read could not be audited')
+    }
+  } else {
+    await ctx.audit.append(auditRow)
+  }
   // A project that is NOT governed (no step-4 row at all) has nothing to confirm: no receipt is issued for it
   // (PR-4 review N4 — a receipt is a plugin_kv row that is never swept; the page is 200 for any pull-tier caller).
-  const readReceipt = refresh.status === 'not_governed'
+  const receiptInput = refresh.status === 'not_governed' || (filtered && !entries.length)
     ? null
-    : await ctx.receipts.record({
+    : {
       receiptId,
-      scope: ctx.scope,
+      scope: receiptScope(ctx),
       actorId: ctx.actorId,
       pages: entries.map((entry) => ({
         holdId: entry.id,
@@ -596,14 +788,17 @@ async function listHolds(ctx, query = {}) {
         comparisonFingerprint: entry.comparisonFingerprint,
         evidenceFingerprint: entry.evidenceFingerprint,
         pairPageCount: entry.pairPage ? entry.pairPage.count : 1,
+        pairPageSize: pairLimit,
         pairPageIndex: entry.pairPage ? entry.pairPage.index : 0,
       })),
-    })
+    }
+  const readReceipt = await issueReadReceipt(ctx.receipts, receiptInput, recheckAccess)
   return Object.freeze({
     refresh,
     holdSetFingerprint: ctx.consult.state && ctx.consult.state.holdSetFingerprint ? ctx.consult.state.holdSetFingerprint : null,
     decisionVersion: ctx.consult.decisionVersionObserved,
-    page: { holds: entries, next, limit, pairLimit },
+    holdPageIdentity,
+    page: { holds: entries, next, limit, pairLimit, ...(filtered ? { deferredOnly: true, deferredCount: open.length } : {}) },
     readReceipt,
   })
 }
@@ -640,10 +835,37 @@ async function readContinuationById(ctx, continuationId) {
   return found
 }
 
+function matchesEvidenceScope(row, scope) {
+  return row && row.tenantId === scope.tenantId && row.sheetId === scope.sheetId && row.projectNo === scope.projectNo
+}
+
+// An ended relationship and its successor can share a root. Never let the
+// database's row order override an explicit link or decide an ambiguous case.
+function relationshipForEvidence(ctx, hold) {
+  const subject = isPlainObject(hold.subject) ? hold.subject : {}
+  const ids = [hold.continuationId, subject.continuationId].filter(value => value != null)
+  const root = subject.oldRootRecordId
+  const position = subject.newRootKeyDigest
+  const present = value => nonBlankString(value) && value === value.trim()
+  if (ids.some(id => !present(id) || id !== ids[0]) || (root != null && !present(root))) return null
+  // For a candidate without a named link, the original record by itself cannot
+  // distinguish an unrelated move to a different position.
+  if (!ids.length && (!isCandidateKind(hold.kind) || !present(root) || !present(position))) return null
+  const matches = ctx.consult.continuations.filter(entry => ids.length
+    ? entry.id === ids[0] : entry.oldRootRecordId === root)
+  if (matches.length !== 1) return null
+  const [entry] = matches
+  if (!matchesEvidenceScope(entry, ctx.scope) || !present(entry.id)) return null
+  if (root != null && entry.oldRootRecordId !== root) return null
+  if (position != null && (!present(position) || entry.newRootKeyDigest !== position)) return null
+  if (!ids.length && hold.pairingFingerprint != null
+    && (!present(hold.pairingFingerprint) || hold.pairingFingerprint !== entry.pairingFingerprint)) return null
+  return entry
+}
+
 /**
- * The evidence behind one hold: the CURRENT side from the computation that opened it (the demand facts it
- * recorded) and the HISTORY side — the relationship's own evidence snapshot when one names this component's old
- * root (or the hold names a relationship), else `history_unknown`. There is no 2c store (§3), so
+ * The evidence behind one hold: the CURRENT side from its stored computation and the HISTORY side
+ * from a verified relationship, else `history_unknown`. There is no 2c store (§3), so
  * `demand_evidence_store` never answers here. One page; `cursor` is accepted and `next` is always null.
  */
 async function readHoldEvidence(ctx, holdId, query = {}) {
@@ -652,6 +874,7 @@ async function readHoldEvidence(ctx, holdId, query = {}) {
   if (!id) throw requestInvalid('holdId')
   if (query.cursor !== undefined && query.cursor !== null && query.cursor !== '' && String(query.cursor) !== '0') throw requestInvalid('cursor', 'the evidence has one page')
   const hold = await readHoldById(ctx, id)
+  if (hold.id !== id || !matchesEvidenceScope(hold, ctx.scope)) throw holdNotFound()
   const detail = isPlainObject(hold.detail) ? hold.detail : {}
   const demand = isPlainObject(detail.demand) ? detail.demand : null
   const current = demand
@@ -671,10 +894,8 @@ async function readHoldEvidence(ctx, holdId, query = {}) {
       rules: Array.isArray(detail.rules) ? detail.rules : [],
       expandedOccurrences: Array.isArray(detail.expandedOccurrences) ? detail.expandedOccurrences : [],
     }
-  // The history side: the relationship this hold names, or the one that claims this candidate's old root.
   let history = { status: 'history_unknown' }
-  const oldRootRecordId = isPlainObject(hold.subject) && nonBlankString(hold.subject.oldRootRecordId) ? hold.subject.oldRootRecordId : null
-  const named = ctx.consult.continuations.find((entry) => (hold.continuationId && entry.id === hold.continuationId) || (oldRootRecordId && entry.oldRootRecordId === oldRootRecordId))
+  const named = relationshipForEvidence(ctx, hold)
   if (named) {
     const snapshot = isPlainObject(named.evidenceSnapshot) ? named.evidenceSnapshot : null
     history = {
@@ -805,9 +1026,11 @@ function normalizeConfirmBody(body) {
  * The confirm (§8.2 + §8.3): refusals before the transaction in the module header's order, then the store's
  * transaction with the lock's in-transaction bump and the audit row on the same handle. Answers 201's body.
  */
-async function confirm(ctx, body) {
+async function confirm(ctx, body, recheckAccess) {
   assertDecisionContext(ctx)
   if (!ctx.receipts || typeof ctx.receipts.verify !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.RECEIPT_STORE_UNAVAILABLE, 'read receipts are not wired; nothing is confirmed without them', { reason: 'receipts' })
+  if (typeof recheckAccess !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'relationship confirmation requires an access check', { reason: 'continuation_confirm_access' })
+  const registration = decisionRegistration(ctx, 'continuation_confirm_registration')
   const input = normalizeConfirmBody(body)
   const { consult } = ctx
   assertPilot(consult)
@@ -838,7 +1061,7 @@ async function confirm(ctx, body) {
   if (holdHistory(hold.detail) === 'history_unknown' && !(input.acknowledge && input.acknowledge.historyUnknown === true)) {
     throw requestInvalid('acknowledge.historyUnknown', 'the history of this demand is unknown; the confirm must acknowledge it')
   }
-  const receipt = await ctx.receipts.verify({ receiptId: input.readReceipt, scope: ctx.scope, actorId: ctx.actorId, hold })
+  const receipt = await verifyDecisionReceipt(ctx, input.readReceipt, hold)
   if (!receipt.ok) {
     throw new StockPreparationRefreshDecisionError(409, REFRESH_DECISION_ERROR_CODES.READ_RECEIPT_INCOMPLETE, 'the read receipt does not cover every page of this hold; read the whole hold, then confirm', {
       reason: receipt.reason,
@@ -869,9 +1092,16 @@ async function confirm(ctx, body) {
   // bound to this scope); `assertPilot(consult)` above stays the fast, earlier picture. Without the hook the store
   // refuses 501 `pilot_read_within` before any statement. Pre-pilot fix batch 8(a) (R-91): the RE-CONFIRM re-activates
   // a relationship, so it hands the store the same in-transaction read — NOT_PILOT is decided under the lock on both.
+  await requireChangeAccess(recheckAccess)
+  const options = {
+    bumpWithin: hooks.bumpWithin,
+    pilotWithin: ctx.readPilotWithin,
+    ...guardedChangeHooks(registration, hooks.auditWithin, recheckAccess),
+  }
+  const common = { ...ctx.scope, holdId: hold.id, confirmedBy: ctx.actorId, echo: input.echo, sourceIdentity }
   const decided = mode === 'confirm'
-    ? await ctx.store.confirmContinuation({ ...ctx.scope, holdId: hold.id, confirmedBy: ctx.actorId, echo: input.echo, basis: input.basis, sourceIdentity }, { ...hooks, pilotWithin: ctx.readPilotWithin })
-    : await ctx.store.reconfirmContinuation({ ...ctx.scope, continuationId: input.continuation.id, revision: input.continuation.revision, holdId: hold.id, confirmedBy: ctx.actorId, echo: input.echo, sourceIdentity }, { ...hooks, pilotWithin: ctx.readPilotWithin })
+    ? await ctx.store.confirmContinuation({ ...common, basis: input.basis }, options)
+    : await ctx.store.reconfirmContinuation({ ...common, continuationId: input.continuation.id, revision: input.continuation.revision }, options)
   return Object.freeze({
     continuationId: decided.continuationId,
     revision: decided.revision,
@@ -887,8 +1117,12 @@ async function confirm(ctx, body) {
 // ── POST holds/:holdId/keep ───────────────────────────────────────────────────────────────────────
 
 /** 「暂不处理」: the hold stays open, nothing changes; ONE audit row says the puller looked and kept it. */
-async function keepHold(ctx, holdId, body = {}) {
+async function keepHold(ctx, holdId, body = {}, recheckAccess) {
   assertContext(ctx)
+  if (typeof ctx.store.recordKeptHold !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the continuation store cannot keep a hold', { reason: 'decision_store' })
+  if (typeof ctx.audit.appendWithin !== 'function') throw new StockPreparationRefreshDecisionError(501, 'AUDIT_STORE_UNAVAILABLE', 'keeping a hold requires a transactional audit', { reason: 'append_within' })
+  if (typeof recheckAccess !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'keeping a hold requires an access check', { reason: 'keep_access' })
+  const registration = decisionRegistration(ctx, 'keep_registration')
   const id = trimmed(holdId)
   if (!id) throw requestInvalid('holdId')
   if (!isPlainObject(body)) throw requestInvalid('body', 'request must be an object')
@@ -897,15 +1131,37 @@ async function keepHold(ctx, holdId, body = {}) {
   const hold = await readHoldById(ctx, id)
   if (hold.status !== 'open') throw new StockPreparationRefreshDecisionError(409, REFRESH_DECISION_ERROR_CODES.CONFIRM_STALE, 'the hold is no longer open; read the page again', { reason: 'hold_not_open', status: hold.status })
   if (echo && echo !== hold.fingerprint) throw new StockPreparationRefreshDecisionError(409, REFRESH_DECISION_ERROR_CODES.CONFIRM_STALE, 'the hold is no longer what the server computes; read the page again', { reason: 'hold_fingerprint' })
-  await ctx.audit.append({
-    tenantId: ctx.scope.tenantId,
-    action: REFRESH_DECISION_AUDIT.decisionAction,
-    actor: ctx.actorId,
-    subjectId: hold.id,
+  // Older callers may keep without echoing a fingerprint. That still records a
+  // queue decision, but supplies no evidence of the intake the operator saw.
+  const bindArchive = ctx.standaloneKeepArchive === true && registration && echo && hold.kind === 'content_change'
+  const hooks = decisionHooks(ctx, {
     mode: REFRESH_DECISION_AUDIT.modes.kept,
-    detail: { operation: 'continuation_hold_kept', kind: hold.kind, confirmable: hold.confirmable === true, runbookOnly: hold.runbookOnly === true, tenantClaimVerified: ctx.tenantClaimVerified === true },
+    subjectIdOf: event => event.holdId,
+    detailOf: event => ({
+      operation: event.operation, kind: event.kind,
+      confirmable: event.confirmable === true, runbookOnly: event.runbookOnly === true,
+      ...(bindArchive && event.registrationId === ctx.registrationId && Number.isSafeInteger(event.snapshotVersion) && event.snapshotVersion > 0
+        ? { registrationId: ctx.registrationId, snapshotVersion: event.snapshotVersion } : {}),
+    }),
   })
-  return Object.freeze({ kept: true, holdId: hold.id })
+  await requireChangeAccess(recheckAccess)
+  const recorded = await ctx.store.recordKeptHold({
+    ...ctx.scope, holdId: id, holdFingerprint: hold.fingerprint,
+  }, {
+    ...guardedChangeHooks(registration, hooks.auditWithin, recheckAccess),
+    ...(bindArchive ? {
+      readKeepOriginWithin(trx, { scope, state, row }) {
+        const { readStandaloneKeepOriginWithin } = require('./stock-preparation-selected-runtime-source.cjs')
+        return readStandaloneKeepOriginWithin(trx, {
+          scope: { ...scope, registrationId: ctx.registrationId }, action: ctx.action, state, row, observed: ctx.consult.state,
+        })
+      },
+    } : {}),
+  })
+  if (recorded?.kept !== true || recorded.holdId !== id) {
+    throw new StockPreparationRefreshDecisionError(503, REFRESH_DECISION_ERROR_CODES.STORE_FAILED, 'the hold receipt could not be verified', { reason: 'keep_receipt' })
+  }
+  return Object.freeze({ kept: true, holdId: id })
 }
 
 // ── POST continuations/:id/end ────────────────────────────────────────────────────────────────────
@@ -940,8 +1196,10 @@ function normalizeEndBody(body) {
  * precondition itself (the route's allow-list refuses the key). `superseded_by_new_confirmation` is
  * confirm-only (the store refuses it before any statement).
  */
-async function end(ctx, continuationId, body) {
+async function end(ctx, continuationId, body, recheckAccess) {
   assertDecisionContext(ctx)
+  if (typeof recheckAccess !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'ending a relationship requires an access check', { reason: 'continuation_end_access' })
+  const registration = decisionRegistration(ctx, 'continuation_end_registration')
   const id = trimmed(continuationId)
   if (!id) throw requestInvalid('continuationId')
   const input = normalizeEndBody(body)
@@ -974,6 +1232,7 @@ async function end(ctx, continuationId, body) {
       holdsEscalated: Number.isInteger(event.holdsEscalated) ? event.holdsEscalated : 0,
     }),
   })
+  await requireChangeAccess(recheckAccess)
   const ended = await ctx.store.endContinuation({
     ...ctx.scope,
     continuationId: found.continuation.id,
@@ -982,7 +1241,10 @@ async function end(ctx, continuationId, body) {
     note: input.note,
     endedBy: ctx.actorId,
     ...(facts ? { facts } : {}),
-  }, hooks)
+  }, {
+    bumpWithin: hooks.bumpWithin,
+    ...guardedChangeHooks(registration, hooks.auditWithin, recheckAccess),
+  })
   return Object.freeze({
     continuationId: ended.continuationId,
     status: 'ended',
@@ -1041,6 +1303,98 @@ function isBlankCell(value) {
   return value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
 }
 
+// Read the table-action reader's non-enumerable bit without importing the table-action runtime.
+const EXISTING_ROW_AMBIGUOUS_FIELDS = Symbol.for('metasheet.stock-preparation.existingRow.ambiguousFields')
+
+// The exact held key, including its discriminator, must already match one unique live row.
+// Recompute only its position here. As in verifyPullRowIdentity, a separator inside an id
+// is not a suffix. Never strip a suffix for record lookup or the uniqueness check.
+function proposalPositionMatches(projectNo, path, key) {
+  const suffix = /::duplicate:(?:sourceDetail|pathParent|sortLine):sha16:[a-f0-9]{16}$/.exec(key)
+  const base = suffix ? key.slice(0, suffix.index) : key
+  if (pairing.__internals.expectedKeyForTokens(projectNo, path) === base) return true
+
+  // Named BOM relationships carry one configuration per edge in the held key. They use
+  // the expander's other canonical shape, not a legacy duplicate suffix.
+  if (suffix || path.length < 2) return false
+  let configs
+  try { configs = JSON.parse(key)?.relationshipConfigs } catch { return false }
+  return Array.isArray(configs) && configs.length === path.length - 1
+    && configs.every(config => nonBlankString(config) && config === config.trim())
+    && makeIdempotencyKey(projectNo, path.at(-1), path.at(-2), path, configs) === key
+}
+
+// Advice on the private proposal only. Neither the hold nor the plan fingerprint covers the volatile
+// observations (record version and human cells). Compare them to the same sheet read used by this page.
+// Never attach a pack field name, its value, the reason for a failed check or any of this to the plan.
+function proposalDispositionCheck({ ctx, refresh, proposal, template, templateFields, rows }) {
+  const manual = () => 'manual'
+  const { installedFieldProperties, action } = ctx
+  const target = action?.target
+  // Only a successful strict probe distinguishes "no pack" ([]) from an unavailable projection.
+  // An unresolved candidate can concern any descendant, even if the proposal itself has no candidates.
+  if (refresh.status !== 'pending_confirmation' || proposal.blocked || !nonBlankString(proposal.holdSetFingerprint)
+    || !nonBlankString(proposal.sourceContentDigest)
+    || !Array.isArray(installedFieldProperties) || target?.sheetId !== ctx.scope.sheetId || !isPlainObject(target.fieldIdMap)
+    || proposal.classes.open.length !== proposal.classes.content.length
+    || proposal.classes.content.some(hold => hold.kind === 'candidate_content_differs')) return manual
+
+  const ownership = derivePackAwarePlmWritableFields({ templateFields: template.fields, installedFieldProperties })
+  const { humanPreservedFieldIds: human, packPlmWritableFieldIds, packHumanPreservedFieldIds } = ownership
+  // Duplicate, unknown and unclassified installed columns cannot be proven machine-owned.
+  if (packPlmWritableFieldIds.length + packHumanPreservedFieldIds.length !== installedFieldProperties.length) return manual
+  const known = new Set([...template.fields.map(field => field.id), ...packPlmWritableFieldIds, ...packHumanPreservedFieldIds])
+  const physical = Object.values(target.fieldIdMap)
+  if (physical.length && (new Set(physical).size !== physical.length
+    || [...human, ...MACHINE_WRITEBACK_FIELD_IDS].some(id => !nonBlankString(target.fieldIdMap[id])))) return manual
+
+  const observations = new Map()
+  const keyCounts = new Map()
+  for (const hold of proposal.classes.content) {
+    if (hold.kind !== 'content_change') continue
+    const { detail } = hold
+    observations.set(detail.recordId, observations.has(detail.recordId) ? null : detail)
+    keyCounts.set(detail.key, 0)
+  }
+  // Check uniqueness across the entire sheet, not just this page. Keep the existing last-row lookup
+  // for the legacy presence flags and the written-plan digest unchanged.
+  const seenIds = new Set()
+  for (const row of rows) {
+    const id = pairing.recordRefOf(row)?.id
+    if (seenIds.has(id)) observations.delete(id)
+    if (observations.has(id)) seenIds.add(id)
+    const key = row?.idempotencyKey
+    if (keyCounts.has(key)) keyCounts.set(key, keyCounts.get(key) + 1)
+  }
+  const triggers = new Set(pairing.contentTriggerFieldIds({ template }))
+  return (record, row) => {
+    const detail = observations.get(record.recordId)
+    if (!detail || !row || row[EXISTING_ROW_AMBIGUOUS_FIELDS] || record.inContinuation || record.root || keyCounts.get(record.key) !== 1
+      || !['component_identity_conflict', 'plm_system_refresh'].includes(detail.reason)
+      || !Number.isSafeInteger(detail.recordVersion) || detail.recordVersion < 1
+      || detail.recordVersion !== pairing.recordRefOf(row)?.version
+      || row.projectNo !== ctx.scope.projectNo || row.idempotencyKey !== record.key || row.active !== true
+      || !Number.isFinite(row.totalQuantity) || row.totalQuantity <= 0) return 'manual'
+    const path = pairing.pathTokensOf(row)
+    // A path and its component can move together without changing the stored key.
+    if (!path || !proposalPositionMatches(ctx.scope.projectNo, path, record.key)
+      || path[path.length - 1] !== row.componentSourceId
+      || (path.length > 1 ? path[path.length - 2] !== row.parentSourceId : !isBlankCell(row.parentSourceId))) return 'manual'
+    const flags = detail.humanColumnsPresent
+    if (!isPlainObject(flags) || Object.keys(flags).length !== human.length
+      || human.some(id => flags[id] !== false || !isBlankCell(row[id]))
+      || MACHINE_WRITEBACK_FIELD_IDS.some(id => !isBlankCell(row[id]))
+      || Object.keys(row).some(id => !known.has(id) && !isBlankCell(row[id]))) return 'manual'
+    for (const [id, { before, after }] of Object.entries(record.fields)) {
+      if (!triggers.has(id) || row[id] !== before) return 'manual'
+      if (templateFields.get(id)?.type === 'number') {
+        if (!Number.isFinite(before) || !Number.isFinite(after) || before < 0 || after < 0 || before === after) return 'manual'
+      } else if (!nonBlankString(before) || !nonBlankString(after) || before.trim() === after.trim()) return 'manual'
+    }
+    return 'verified'
+  }
+}
+
 // The consult's OPEN holds by class (the confirm's set is EXACTLY the content-class ones).
 function holdClassesOf(consult) {
   const open = consult.holds.filter((hold) => hold.status === 'open')
@@ -1096,6 +1450,93 @@ function recordPage(records, { cursor, limit }) {
   return { slice: cursor < pageCount ? records.slice(start, start + limit) : [], page: Object.freeze({ index: cursor, count: pageCount, size: limit, next: cursor + 1 < pageCount ? cursor + 1 : null }) }
 }
 
+// Governance reads pending summaries in one snapshot. The later private by-id read accepts ANY
+// status, so a review, replacement or apply between those reads must invalidate the whole page.
+// Older projections can omit metadata. Compare the supplied scalar fields, including explicit nulls.
+const PLAN_SNAPSHOT_FIELDS = Object.freeze([
+  'planFingerprint', 'sourceContentDigest', 'plannedContentDigest', 'holdSetFingerprint',
+  'recordCount', 'writeRecordCount', 'reviewBaselineDigest', 'writtenContentDigest',
+  'confirmedAt', 'confirmedBy', 'executionId', 'writtenAt',
+])
+
+function matchesPendingPlan(summary, plan) {
+  if (plan.status !== summary.status || PLAN_SNAPSHOT_FIELDS.some(key => Object.hasOwn(summary, key) && summary[key] !== plan[key])
+    || !Array.isArray(plan.recordSet) || plan.recordSet.length !== plan.recordCount
+    || (Object.hasOwn(summary, 'absorbedCount') && summary.absorbedCount !== plan.absorbedChangePlanIds?.length)) return false
+  // A recovered plan has its own fingerprint scheme. Compare the stored fingerprint above
+  // and use the store's write-only ids here so absorbed review rows never count as writes.
+  const writeIds = writeRecordIdsOf(plan.recordSet)
+  if (plan.writeRecordCount !== undefined && (plan.writeRecordCount < 1 || plan.writeRecordCount !== writeIds.length)) return false
+  return !Object.hasOwn(summary, 'recordIds') || (Array.isArray(summary.recordIds)
+    && summary.recordIds.length === writeIds.length && writeIds.every((id, index) => id === summary.recordIds[index]))
+}
+
+async function readPendingChangePlans(ctx) {
+  const pending = ctx.consult.changePlans
+  const moved = () => changePlanDecisionError(REFRESH_DECISION_ERROR_CODES.CHANGE_PLAN_STALE, 'plan_moved')
+  const outsideScope = row => ['tenantId', 'sheetId', 'projectNo'].some(key => Object.hasOwn(row, key) && row[key] !== ctx.scope[key])
+  if (!Array.isArray(pending) || pending.length > CHANGE_PLAN_PENDING_STATUSES.length) throw moved()
+  const ids = new Set()
+  const statuses = new Set()
+  for (const summary of pending) {
+    if (!isPlainObject(summary) || !nonBlankString(summary.id) || summary.id !== summary.id.trim()
+      || !CHANGE_PLAN_PENDING_STATUSES.includes(summary.status) || ids.has(summary.id) || statuses.has(summary.status)) throw moved()
+    if (outsideScope(summary)) throw changePlanNotFound()
+    ids.add(summary.id)
+    statuses.add(summary.status)
+  }
+  const plans = []
+  for (const summary of pending.slice().sort((left, right) => compareStrings(left.status, right.status))) {
+    let plan
+    try {
+      plan = await ctx.store.readChangePlan({
+        ...ctx.scope, changePlanId: summary.id, ...(summary.status === 'written' ? { includeReviewOrigin: true } : {}),
+      })
+    } catch (error) {
+      throw translateByIdRead(error, changePlanNotFound)
+    }
+    if (!isPlainObject(plan) || plan.id !== summary.id || outsideScope(plan)) throw changePlanNotFound()
+    if (!matchesPendingPlan(summary, plan) || plan.recordSet.some(record => !nonBlankString(record?.recordId))) throw moved()
+    // Plan and content digests ignore array order. Page in the writer's canonical order so
+    // the same receipt cannot credit two pages showing the same row after a reordering.
+    const recordSet = plan.recordSet.slice().sort((left, right) => compareStrings(left.recordId, right.recordId))
+    if (recordSet.some((record, index) => index > 0 && record.recordId === recordSet[index - 1].recordId)) throw moved()
+    plans.push({ ...plan, recordSet })
+  }
+  return plans
+}
+
+// A link to an independently audited read, never an inline copy of the original confirmation.
+function reviewOriginOf(plan) {
+  if (plan.status !== 'written' || !isPlainObject(plan.reviewOrigin)) return null
+  const { kind, result, executionId, planFingerprint, confirmedRecordCount } = plan.reviewOrigin
+  const direct = kind === 'original'
+  if ((!direct && kind !== 'recovery') || !(direct ? ['succeeded', 'landed'] : ['mixed', 'unknown', 'landed']).includes(result)
+    || typeof executionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(executionId) || executionId !== plan.executionId
+    || typeof planFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(planFingerprint) || (planFingerprint === plan.planFingerprint) !== direct
+    || !Number.isSafeInteger(confirmedRecordCount) || confirmedRecordCount > CHANGE_PLAN_RECORD_CEILING
+    || !Number.isSafeInteger(plan.writeRecordCount) || plan.writeRecordCount < 1 || confirmedRecordCount < plan.writeRecordCount
+    || (result !== 'mixed' && confirmedRecordCount !== plan.writeRecordCount)) return null
+  return { kind, result, executionId, planFingerprint, confirmedRecordCount }
+}
+
+// A board revisit asks only about the latest empty computation. Audit that
+// request even when a plan intervened. Never open its records or issue a
+// written-plan receipt for a page the operator did not read.
+async function readLatestQuantityReviewState(ctx) {
+  assertContext(ctx)
+  await ctx.audit.append(auditReadRow(ctx, REFRESH_DECISION_AUDIT.modes.changePlanRead, {
+    operation: 'latest_quantity_review_read',
+  }))
+  const { consult } = ctx
+  if (!Array.isArray(consult.holds) || consult.holds.length || !Array.isArray(consult.changePlans) || consult.changePlans.length) return null
+  const refresh = refreshSummary(consult)
+  if (refresh.counts?.pendingConfirm !== 0 || refresh.counts.openExecutions !== 0 || refresh.counts.pendingReviews !== 0) return null
+  const proposal = proposalOf(ctx)
+  if (proposal.blocked !== 'no_content_hold' || proposal.holdSetFingerprint !== null || proposal.records.length) return null
+  return { refresh, sourceContentDigest: proposal.sourceContentDigest }
+}
+
 /**
  * GET …/refresh/change-plans/current (PRIVATE, pull tier). `query`: `{ recordCursor?, recordLimit?, receipt? }`, already
  * allow-listed. One audited read of the sheet (the table-action ownership wall runs first, in the context's
@@ -1103,9 +1544,11 @@ function recordPage(records, { cursor, limit }) {
  * 见」, never the value) and, for a WRITTEN plan, the value the sheet holds now and the digest the review binds. Order
  * (PR-4 note 0): the audit row, then the receipt (a written plan's current diff, recorded as a pseudo-hold page:
  * id = plan id, fingerprint = plan fingerprint, comparison = written digest, evidence = current digest), then the body.
+ * As with listHolds, the route rechecks access after audit and any prior receipt lookup.
+ * It receives only whether this page carries proposal records needing a rules-binding check.
  * No receipt for a not-governed project (N4).
  */
-async function readChangePlanCurrent(ctx, query = {}) {
+async function readChangePlanCurrent(ctx, query = {}, recheckAccess = null) {
   assertContext(ctx)
   if (!ctx.receipts || typeof ctx.receipts.record !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.RECEIPT_STORE_UNAVAILABLE, 'read receipts are not wired; the change-plan page is not served without them', { reason: 'receipts' })
   if (typeof ctx.store.readChangePlan !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the continuation store cannot read change plans', { reason: 'decision_store' })
@@ -1116,39 +1559,31 @@ async function readChangePlanCurrent(ctx, query = {}) {
   const template = templateOf(ctx)
   const templateFields = plannerInternals.fieldMapForTemplate(template)
   const humanFieldIds = humanFieldIdsOf(template)
+  const plans = await readPendingChangePlans(ctx)
   const refresh = refreshSummary(ctx.consult)
   const proposal = proposalOf(ctx)
-  const pending = Array.isArray(ctx.consult.changePlans) ? ctx.consult.changePlans : []
-  const plans = []
-  for (const summary of pending.slice().sort((left, right) => compareStrings(left.status, right.status))) {
-    let plan
-    try {
-      plan = await ctx.store.readChangePlan({ ...ctx.scope, changePlanId: summary.id })
-    } catch (error) {
-      throw translateByIdRead(error, changePlanNotFound)
-    }
-    if (plan) plans.push(plan)
-  }
   const written = plans.find((plan) => plan.status === 'written') || null
   const confirmed = plans.find((plan) => plan.status === 'confirmed') || null
   const longest = Math.max(1, Math.ceil(proposal.records.length / limit), ...plans.map((plan) => Math.ceil(plan.recordSet.length / limit)))
   if (cursor >= longest) throw requestInvalid('recordCursor', 'recordCursor is past the last page')
   // ONE sheet read for everything this page shows (the wall first, inside the context's reader).
   const needsSheet = proposal.records.length > 0 || plans.length > 0
-  let rowsById = new Map()
+  let rows = []
   if (needsSheet) {
     if (typeof ctx.readSheetRows !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the sheet reader is not wired for the change-plan page', { reason: 'sheet_reader' })
-    const rows = await ctx.readSheetRows()
-    rowsById = new Map(rows.map((row) => [pairing.recordRefOf(row) ? pairing.recordRefOf(row).id : null, row]).filter(([id]) => id))
+    rows = await ctx.readSheetRows()
   }
+  const rowsById = new Map(rows.map(row => [pairing.recordRefOf(row)?.id, row]).filter(([id]) => id))
   const presenceOf = (recordId) => {
     const row = rowsById.get(recordId)
     return row ? Object.fromEntries(humanFieldIds.map((fieldId) => [fieldId, !isBlankCell(row[fieldId])])) : null
   }
   const currentContentDigest = written ? pairing.currentContentDigestOf({ records: written.recordSet, rowsByRecordId: rowsById, templateFields }) : null
   const proposalPage = recordPage(proposal.records, { cursor, limit })
+  const dispositionCheck = proposalDispositionCheck({ ctx, refresh, proposal, template, templateFields, rows })
   const planView = (plan) => {
     const paged = recordPage(plan.recordSet, { cursor, limit })
+    const reviewOrigin = reviewOriginOf(plan)
     return {
       id: plan.id,
       status: plan.status,
@@ -1161,6 +1596,7 @@ async function readChangePlanCurrent(ctx, query = {}) {
       confirmedBySelf: plan.confirmedBy === ctx.actorId,
       writtenAt: plan.writtenAt,
       writtenContentDigest: plan.writtenContentDigest,
+      ...(reviewOrigin ? { reviewOrigin } : {}),
       ...(plan.status === 'written' ? { currentContentDigest, contentMatchesWrite: currentContentDigest === plan.writtenContentDigest } : {}),
       recordPage: paged.page,
       records: paged.slice.map((record) => {
@@ -1196,7 +1632,12 @@ async function readChangePlanCurrent(ctx, query = {}) {
       runbookHoldOpen: proposal.classes.runbook.length > 0,
       candidates: proposal.classes.content.filter((hold) => hold.kind === 'candidate_content_differs').map((hold) => ({ holdId: hold.id, candidateId: hold.pairingFingerprint || null, history: holdHistory(hold.detail) })),
       recordPage: proposalPage.page,
-      records: proposalPage.slice.map((record) => ({ ...record, present: rowsById.has(record.recordId), humanColumnsPresent: presenceOf(record.recordId) })),
+      records: proposalPage.slice.map((record) => ({
+        ...record,
+        present: rowsById.has(record.recordId),
+        humanColumnsPresent: presenceOf(record.recordId),
+        dispositionCheck: dispositionCheck(record, rowsById.get(record.recordId)),
+      })),
     },
     current: {
       confirmed: confirmed ? planView(confirmed) : null,
@@ -1212,11 +1653,11 @@ async function readChangePlanCurrent(ctx, query = {}) {
     pendingPlans: plans.length,
     writtenPlan: Boolean(written),
   }))
-  const readReceipt = refresh.status === 'not_governed' || !written
+  const receiptInput = refresh.status === 'not_governed' || !written
     ? null
-    : await ctx.receipts.record({
+    : {
       receiptId,
-      scope: ctx.scope,
+      scope: receiptScope(ctx),
       actorId: ctx.actorId,
       pages: [{
         holdId: written.id,
@@ -1224,9 +1665,12 @@ async function readChangePlanCurrent(ctx, query = {}) {
         comparisonFingerprint: written.writtenContentDigest,
         evidenceFingerprint: currentContentDigest,
         pairPageCount: Math.max(1, Math.ceil(written.recordSet.length / limit)),
+        pairPageSize: limit,
         pairPageIndex: cursor,
       }],
-    })
+    }
+  const readReceipt = await issueReadReceipt(ctx.receipts, receiptInput,
+    recheckAccess === null ? null : () => recheckAccess(Boolean(body.proposal?.records?.length)))
   return Object.freeze({ ...body, readReceipt })
 }
 
@@ -1272,10 +1716,67 @@ function normalizeChangePlanConfirmBody(body) {
  * EVERY named hold. Then the store's transaction decides it all again under the lock, with the lock's in-transaction
  * bump (`change_plan_confirm`) and the audit row on the same handle. Answers 201's body.
  */
-async function confirmChangePlan(ctx, body) {
+async function confirmChangePlan(ctx, body, recheckAccess) {
+  return decideChangePlan(ctx, body, recheckAccess, null)
+}
+
+function normalizeSelectedChangePlanBody(body, execution = false) {
+  if (!isPlainObject(body)) throw requestInvalid('body', 'request must be an object')
+  const { decisionVersion, deferredHoldIds } = body
+  if (!Number.isSafeInteger(decisionVersion) || decisionVersion < 0) throw requestInvalid('decisionVersion')
+  if (Array.isArray(body.holdIds) && body.holdIds.length > CHANGE_PLAN_RECORD_CEILING) throw requestInvalid('holdIds')
+  if (!Array.isArray(deferredHoldIds) || (!deferredHoldIds.length && (!execution || !Array.isArray(body.holdIds) || body.holdIds.length !== 1))
+    || deferredHoldIds.length > CHANGE_PLAN_RECORD_CEILING
+    || deferredHoldIds.some(id => !nonBlankString(id) || id.trim() !== id)
+    || new Set(deferredHoldIds).size !== deferredHoldIds.length) throw requestInvalid('deferredHoldIds')
+  return { decisionVersion, deferredHoldIds: deferredHoldIds.slice() }
+}
+
+async function inspectSelectedChangePlan(ctx, body, recheckAccess) {
+  return decideChangePlan(ctx, body, recheckAccess, normalizeSelectedChangePlanBody(body))
+}
+
+// Private caller supplies the proven source batch and its effect, never the request body.
+// Both execution and the existing inspection go through the same full-page read receipt.
+async function executeSelectedChangePlan(ctx, body, recheckAccess, operation) {
+  const selection = normalizeSelectedChangePlanBody(body, true)
+  if (!isPlainObject(operation) || !nonBlankString(operation.snapshotBatchId) || !parseStrictVersion(operation.snapshotVersion)
+    || typeof operation.lockWriteLeaseWithin !== 'function' || typeof operation.observeWithin !== 'function'
+    || typeof operation.effectWithin !== 'function' || typeof operation.verifyEffectWithin !== 'function') {
+    throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE,
+      'the selected change execution is not wired', { reason: 'selection_execution' })
+  }
+  return decideChangePlan(ctx, body, recheckAccess, selection, operation)
+}
+
+// A private inspection can cover one sole hold. It cannot consume the hold or
+// supply a writer, even when the inspected plan would pass the reduction planner.
+async function preflightSelectedReduction(ctx, body, recheckAccess, review) {
+  const selection = normalizeSelectedChangePlanBody(body, true)
+  if (!isPlainObject(review) || typeof review.verifyWithin !== 'function' || typeof review.observeWithin !== 'function'
+    || !nonBlankString(review.snapshotBatchId) || !parseStrictVersion(review.snapshotVersion)
+    || !Array.isArray(body.holdIds) || !body.holdIds.includes(review.holdId)
+    || selection.deferredHoldIds.includes(review.holdId) || selection.deferredHoldIds.length !== body.holdIds.length - 1) {
+    throw requestInvalid('reduction')
+  }
+  return decideChangePlan(ctx, body, recheckAccess, selection, null, review)
+}
+
+async function decideChangePlan(ctx, body, recheckAccess, selection, operation = null, review = null) {
   assertDecisionContext(ctx)
-  if (typeof ctx.store.confirmChangePlan !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the continuation store cannot confirm change plans', { reason: 'decision_store' })
+  const storeMethod = operation ? 'executeSelectedChangePlan' : selection ? 'inspectSelectedChangePlan' : 'confirmChangePlan'
+  if (typeof ctx.store[storeMethod] !== 'function') {
+    const message = operation ? 'the continuation store cannot execute the selection'
+      : selection ? 'the continuation store cannot check the selection' : 'the continuation store cannot confirm change plans'
+    throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, message, { reason: 'decision_store' })
+  }
   if (!ctx.receipts || typeof ctx.receipts.verify !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.RECEIPT_STORE_UNAVAILABLE, 'read receipts are not wired; nothing is confirmed without them', { reason: 'receipts' })
+  if (typeof recheckAccess !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'change confirmation requires an access check', { reason: 'confirmation_access' })
+  const registration = decisionRegistration(ctx, 'confirmation_registration')
+  if (selection && (!registration || typeof ctx.audit.appendWithin !== 'function')) {
+    throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE,
+      'checking a selection requires an active registration and transactional audit', { reason: 'selection_registration' })
+  }
   const input = normalizeChangePlanConfirmBody(body)
   const { consult } = ctx
   assertNoRecoveryPending(consult)
@@ -1296,6 +1797,10 @@ async function confirmChangePlan(ctx, body) {
   // consult's picture (fast, precise); the store re-reads the marker on its transaction handle under the state-row lock
   // and refuses the same NOT_PILOT (review fix N1 — a marker cleared between this consult and the lock).
   const candidateHolds = classes.content.filter((hold) => hold.kind === 'candidate_content_differs')
+  if (selection && candidateHolds.length) {
+    throw new StockPreparationRefreshDecisionError(409, REFRESH_DECISION_ERROR_CODES.CHANGE_PLAN_NOT_ALLOWED,
+      'a candidate demand must be reviewed with the full change plan', { reason: 'whole_plan_required', partial: false })
+  }
   const decisions = new Map(input.candidates.map((entry) => [entry.holdId, entry]))
   if (candidateHolds.length > 0) assertPilot(consult)
   if (decisions.size !== candidateHolds.length || candidateHolds.some((hold) => !decisions.has(hold.id))) {
@@ -1310,9 +1815,12 @@ async function confirmChangePlan(ctx, body) {
   }
   // U04: the receipt covers every page of every named hold (served by GET holds), with each hold's CURRENT fingerprints.
   for (const hold of classes.content.slice().sort((left, right) => compareStrings(left.id, right.id))) {
-    const receipt = await ctx.receipts.verify({ receiptId: input.readReceipt, scope: ctx.scope, actorId: ctx.actorId, hold })
+    const receipt = await verifyDecisionReceipt(ctx, input.readReceipt, hold)
     if (!receipt.ok) {
-      throw new StockPreparationRefreshDecisionError(409, REFRESH_DECISION_ERROR_CODES.READ_RECEIPT_INCOMPLETE, 'the read receipt does not cover every page of every hold this plan resolves; read them all, then confirm', {
+      const message = selection
+        ? 'read every page of the open items before checking the selection'
+        : 'the read receipt does not cover every page of every hold this plan resolves; read them all, then confirm'
+      throw new StockPreparationRefreshDecisionError(409, REFRESH_DECISION_ERROR_CODES.READ_RECEIPT_INCOMPLETE, message, {
         reason: receipt.reason,
         holdId: hold.id,
         pagesServed: receipt.pagesServed,
@@ -1320,6 +1828,91 @@ async function confirmChangePlan(ctx, body) {
         partial: false,
       })
     }
+  }
+  const planInput = {
+    ...ctx.scope,
+    confirmedBy: ctx.actorId,
+    holds: classes.content.map((hold) => ({ id: hold.id, fingerprint: hold.fingerprint })),
+    echo: input.echo,
+    candidates: input.candidates.map((entry) => ({ holdId: entry.holdId, candidateId: entry.candidateId, basis: entry.basis })),
+    sourceIdentity: refreshSourceIdentity({ action: ctx.action, tenantId: ctx.scope.tenantId }),
+    template: templateOf(ctx),
+  }
+  if (selection) {
+    await requireChangeAccess(recheckAccess)
+    if (operation) {
+      const { snapshotBatchId, snapshotVersion, lockWriteLeaseWithin, observeWithin, effectWithin, verifyEffectWithin } = operation
+      const reduction = operation.reduction === true
+      const mode = reduction ? REFRESH_DECISION_AUDIT.modes.selectedReductionApplied
+        : REFRESH_DECISION_AUDIT.modes.selectedChangePlanApplied
+      const auditEffect = async (trx, event) => {
+        if (!Array.isArray(event.deferredHoldIds) || event.deferredHoldIds.length !== event.deferredHoldCount) {
+          throw new StockPreparationRefreshDecisionError(503, REFRESH_DECISION_ERROR_CODES.STORE_FAILED,
+            'the deferred portion of the dispatch could not be verified', { reason: 'selection_deferred_audit' })
+        }
+        const auditBase = { tenantId: ctx.scope.tenantId, action: REFRESH_DECISION_AUDIT.decisionAction, actor: ctx.actorId }
+        const tenantClaimVerified = ctx.tenantClaimVerified === true
+        await ctx.audit.appendWithin(trx, {
+          ...auditBase,
+          mode,
+          ...(reduction ? { subjectId: input.holdIds.find(id => !selection.deferredHoldIds.includes(id)) } : {}),
+          detail: {
+            operation: mode,
+            selectedHoldCount: event.selectedHoldCount,
+            deferredHoldCount: event.deferredHoldCount,
+            tenantClaimVerified,
+          },
+        })
+        // Reuse the open-hold keep audit that the existing deferred list already reads.
+        for (const holdId of event.deferredHoldIds) {
+          await ctx.audit.appendWithin(trx, {
+            ...auditBase,
+            subjectId: holdId,
+            mode: REFRESH_DECISION_AUDIT.modes.kept,
+            // The registration and version uniquely identify the archive. A material-hour
+            // batch id can contain the customer's project number, so never put it in detail.
+            detail: { operation: 'selected_change_plan_deferred', tenantClaimVerified,
+              registrationId: ctx.registrationId, snapshotVersion: parseStrictVersion(snapshotVersion) },
+          })
+        }
+      }
+      const applied = await ctx.store.executeSelectedChangePlan({
+        ...planInput, ...selection, registrationId: ctx.registrationId, snapshotBatchId, snapshotVersion,
+        selectedHoldIds: input.holdIds.filter(id => !selection.deferredHoldIds.includes(id)),
+      }, {
+        ...guardedChangeHooks(registration, auditEffect, recheckAccess),
+        ...(reduction ? { reduction: true } : {}),
+        lockWriteLeaseWithin,
+        observeWithin,
+        verifyEffectWithin,
+        async effectWithin(trx, binding) {
+          await requireChangeAccess(recheckAccess)
+          return effectWithin(trx, binding)
+        },
+      })
+      return Object.freeze({
+        state: 'selection_applied',
+        decisionVersion: applied.decisionVersion,
+        selectedHoldIds: applied.selectedHoldIds,
+        deferredHoldIds: applied.deferredHoldIds,
+      })
+    }
+    const hooks = guardedChangeHooks(registration,
+      (trx, event) => ctx.audit.appendWithin(trx, {
+        ...auditReadRow(ctx, REFRESH_DECISION_AUDIT.modes.changePlanRead, event),
+        ...(review ? { subjectId: review.holdId } : {}),
+      }), recheckAccess)
+    if (review) hooks.reductionReview = {
+      registrationId: ctx.registrationId, snapshotBatchId: review.snapshotBatchId, snapshotVersion: review.snapshotVersion,
+      selectedHoldIds: [review.holdId], observeWithin: review.observeWithin, verifyWithin: review.verifyWithin,
+    }
+    const checked = await ctx.store.inspectSelectedChangePlan({ ...planInput, ...selection }, hooks)
+    return Object.freeze({
+      state: 'selection_checked',
+      decisionVersion: selection.decisionVersion,
+      selectedHoldIds: checked.selectedHoldIds,
+      deferredHoldIds: checked.deferredHoldIds,
+    })
   }
   const hooks = decisionHooks(ctx, {
     mode: REFRESH_DECISION_AUDIT.modes.changePlanConfirmed,
@@ -1333,16 +1926,12 @@ async function confirmChangePlan(ctx, body) {
       supersededCount: Number.isInteger(event.supersededCount) ? event.supersededCount : 0,
     }),
   })
-  const decided = await ctx.store.confirmChangePlan({
-    ...ctx.scope,
-    confirmedBy: ctx.actorId,
-    holds: classes.content.map((hold) => ({ id: hold.id, fingerprint: hold.fingerprint })),
-    echo: input.echo,
-    candidates: input.candidates.map((entry) => ({ holdId: entry.holdId, candidateId: entry.candidateId, basis: entry.basis })),
-    sourceIdentity: refreshSourceIdentity({ action: ctx.action, tenantId: ctx.scope.tenantId }),
-    template: templateOf(ctx),
-  }, {
+  await requireChangeAccess(recheckAccess)
+  const decided = await ctx.store.confirmChangePlan(planInput, {
     ...hooks,
+    ...(registration ? { registrationId: ctx.registrationId } : {}),
+    ...(ctx.protectSelectedReductions === true ? { protectSelectedReductions: true } : {}),
+    ...guardedChangeHooks(registration, hooks.auditWithin, recheckAccess, ctx.checkWholePlanTargetWithin),
     // Review fix N1: the store re-reads the pilot marker on its own transaction handle for a combined confirm (the route
     // hands the governance reader's `readPilotWithin`, bound to this scope); without it a combined confirm is 501.
     ...(typeof ctx.readPilotWithin === 'function' ? { pilotWithin: ctx.readPilotWithin } : {}),
@@ -1372,6 +1961,69 @@ function normalizeReviewBody(body) {
   return Object.freeze({ changePlanId, contentDigest, conclusion: body.conclusion, notes: typeof body.notes === 'string' ? body.notes : null, readReceipt })
 }
 
+// The host's directory may share the transaction or use a separate connection. Bound the wait
+// for its verdict, not the query or rollback time. A late approval cannot resume a refused decision.
+const CHANGE_ACCESS_TIMEOUT_MS = 2000
+async function requireChangeAccess(recheckAccess) {
+  let timer
+  try {
+    const approved = await Promise.race([
+      recheckAccess(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new StockPreparationRefreshDecisionError(
+          503, 'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE', 'tenant membership could not be verified in time',
+        )), CHANGE_ACCESS_TIMEOUT_MS)
+      }),
+    ])
+    if (approved !== true) {
+      throw new StockPreparationRefreshDecisionError(403, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED', 'could not verify membership in the original tenant')
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function decisionRegistration(ctx, reason) {
+  if (!ctx.action?.projectTarget) return null
+  if (!nonBlankString(ctx.registrationId) || typeof ctx.lockDecisionRegistrationWithin !== 'function') {
+    throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the decision requires its project registration', { reason })
+  }
+  return ctx.lockDecisionRegistrationWithin
+}
+
+// A registered target must be locked on the very transaction that appends its audit.
+// Refuse an older store that skips the registration hook. Recheck access last so any denial
+// rolls back the audit and all decision effects, including newly resolved holds or generation bumps.
+function guardedChangeHooks(registration, auditWithin, recheckAccess, checkWholePlanTargetWithin) {
+  let lockedTrx, checkedTrx
+  return {
+    requiresFreshAccess: true,
+    ...(registration ? {
+      async lockRegistrationWithin(trx) {
+        await registration(trx)
+        lockedTrx = trx
+      },
+    } : {}),
+    ...(checkWholePlanTargetWithin ? {
+      async checkWholePlanTargetWithin(trx, records) {
+        if (!lockedTrx || lockedTrx !== trx) {
+          throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the target check requires the locked registration', { reason: 'registration_lock' })
+        }
+        const refusal = await checkWholePlanTargetWithin(trx, records)
+        if (!refusal) checkedTrx = trx
+        return refusal
+      },
+    } : {}),
+    async auditWithin(trx, event) {
+      if (registration && (!lockedTrx || lockedTrx !== trx || (checkWholePlanTargetWithin && checkedTrx !== trx))) {
+        throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the decision transaction did not lock the project registration', { reason: 'registration_lock' })
+      }
+      await auditWithin(trx, event)
+      await requireChangeAccess(recheckAccess)
+    },
+  }
+}
+
 /**
  * POST …/refresh/change-reviews/complete (pull tier; C05 / C06 / C11 / C12; register R-63 ⑦). The fast path: the
  * WRITTEN plan by id (another scope's = an unknown id's 404), nothing else open (C12: any hold / a confirmed plan /
@@ -1380,7 +2032,7 @@ function normalizeReviewBody(body) {
  * pseudo-hold GET current recorded, its evidence = this digest: a sheet that moved since the page refuses here). Then
  * the store's transaction re-decides everything under the state-row lock (no bump) with the audit row on its handle.
  */
-async function completeChangeReview(ctx, body) {
+async function completeChangeReview(ctx, body, recheckAccess) {
   assertContext(ctx)
   if (typeof ctx.store.completeChangeReview !== 'function' || typeof ctx.store.readChangePlan !== 'function') {
     throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the continuation store cannot complete reviews', { reason: 'decision_store' })
@@ -1389,6 +2041,8 @@ async function completeChangeReview(ctx, body) {
   if (!ctx.receipts || typeof ctx.receipts.verify !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.RECEIPT_STORE_UNAVAILABLE, 'read receipts are not wired; nothing is reviewed without them', { reason: 'receipts' })
   if (!ctx.projectWriteLock || typeof ctx.projectWriteLock.assertNoLiveWriter !== 'function') throw new StockPreparationRefreshDecisionError(501, PROJECT_WRITE_ERROR_CODES.UNAVAILABLE, 'the sheet write lock is not wired for the review', { reason: 'assert_no_live_writer' })
   if (typeof ctx.readSheetRows !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the sheet reader is not wired for the review', { reason: 'sheet_reader' })
+  if (typeof recheckAccess !== 'function') throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the review requires an access check', { reason: 'review_access' })
+  const registration = decisionRegistration(ctx, 'review_registration')
   const input = normalizeReviewBody(body)
   const { consult } = ctx
   let plan
@@ -1410,11 +2064,8 @@ async function completeChangeReview(ctx, body) {
   const rows = await ctx.readSheetRows()
   const rowsById = new Map(rows.map((row) => [pairing.recordRefOf(row) ? pairing.recordRefOf(row).id : null, row]).filter(([id]) => id))
   const currentContentDigest = pairing.currentContentDigestOf({ records: plan.recordSet, rowsByRecordId: rowsById, templateFields: plannerInternals.fieldMapForTemplate(template) })
-  const receipt = await ctx.receipts.verify({
-    receiptId: input.readReceipt,
-    scope: ctx.scope,
-    actorId: ctx.actorId,
-    hold: { id: plan.id, fingerprint: plan.planFingerprint, comparisonFingerprint: plan.writtenContentDigest, evidenceFingerprint: currentContentDigest },
+  const receipt = await verifyDecisionReceipt(ctx, input.readReceipt, {
+    id: plan.id, fingerprint: plan.planFingerprint, comparisonFingerprint: plan.writtenContentDigest, evidenceFingerprint: currentContentDigest,
   })
   if (!receipt.ok) {
     throw new StockPreparationRefreshDecisionError(409, REFRESH_DECISION_ERROR_CODES.CHANGE_REVIEW_READ_RECEIPT_INCOMPLETE, 'the read receipt does not cover every page of the current change; read the page again, then review', {
@@ -1437,6 +2088,8 @@ async function completeChangeReview(ctx, body) {
       sameActorAsConfirm: event.sameActorAsConfirm === true,
     }),
   })
+  // Receipt verification can outlive the initial PULL decision. Refuse before taking any write locks.
+  await requireChangeAccess(recheckAccess)
   const reviewed = await ctx.store.completeChangeReview({
     ...ctx.scope,
     changePlanId: plan.id,
@@ -1445,7 +2098,7 @@ async function completeChangeReview(ctx, body) {
     currentContentDigest,
     conclusion: input.conclusion,
     notes: input.notes,
-  }, { auditWithin: hooks.auditWithin })
+  }, guardedChangeHooks(registration, hooks.auditWithin, recheckAccess))
   return Object.freeze({
     changePlanId: reviewed.changePlanId,
     status: reviewed.status,
@@ -1475,10 +2128,15 @@ module.exports = {
   // Step 5 PR-8.
   completeChangeReview,
   confirmChangePlan,
+  executeSelectedChangePlan,
+  inspectSelectedChangePlan,
+  preflightSelectedReduction,
   readChangePlanCurrent,
+  readLatestQuantityReviewState,
   createReadReceiptStore,
   end,
   keepHold,
+  readDeferredSummary,
   listHolds,
   readContinuation,
   readHoldEvidence,

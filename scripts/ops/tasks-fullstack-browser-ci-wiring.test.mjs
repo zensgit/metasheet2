@@ -90,13 +90,14 @@ test('serial first attempts only, with a separate strict Vite port and real API'
   }
 })
 
-test('workflow only triggers for this lane or dispatch, with read-only access and no notifications', () => {
+test('workflow only triggers for this lane, shared date controls or dispatch, with read-only access and no notifications', () => {
   assert.deepEqual(permissions, { contents: 'read' })
   assert.deepEqual(on, {
     workflow_dispatch: null,
     pull_request: { paths: [
       workflow, 'apps/web/' + config, 'apps/web/tsconfig.verification-tasks-fullstack.json',
-      'apps/web/fullstack-verification/**', 'scripts/ops/tasks-fullstack-seed.mjs',
+      'apps/web/fullstack-verification/**', 'apps/web/src/shared/date/**',
+      'scripts/ops/tasks-fullstack-seed.mjs',
       'scripts/ops/tasks-fullstack-browser-ci-wiring.test.mjs',
     ] },
   })

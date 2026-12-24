@@ -71,7 +71,204 @@ function result(overrides = {}) {
   })
 }
 
+function assertHeld(plan, reason) {
+  assert.equal(plan.status, 'held')
+  assert.equal(plan.outcomes[0].outcome, RULE_OUTCOMES.HELD)
+  assert.equal(plan.outcomes[0].reason, reason)
+  assert.equal(plan.outcomes[0].conversionRuleId, undefined)
+  assert.deepEqual(plan.candidateRules, [])
+}
+
+function testUnitSymbols() {
+  const input = {
+    bomSnapshotLines: [line({ designUnit: 'mg' })],
+    erpMaterials: [material({ issueUnit: 'Mg' })],
+  }
+  const exact = rule({ plmUnit: 'mg', erpIssueUnit: 'Mg', conversionFactor: 1e-9 })
+  for (const unitConversionRules of [
+    [],
+    [{ ...exact, plmUnit: 'Mg' }],
+    [{ ...exact, erpIssueUnit: 'mg' }],
+    [{ ...exact, source: 'system_candidate', conversionFactor: 1, confirmedBy: 'operator' }],
+    [{ ...exact, conversionFactor: 1 }],
+  ]) {
+    assertHeld(result({ ...input, unitConversionRules }), HELD_REASONS.RULE_MISSING)
+  }
+  // An explicit conversion is different from inferring equivalence from spelling.
+  const manual = { ...exact, source: 'manual', requiresConfirmation: true, confirmedBy: 'operator' }
+  assert.equal(result({ ...input, unitConversionRules: [manual] }).status, 'ready')
+  const trimmed = result({
+    bomSnapshotLines: [line({ designUnit: ' mg ' })],
+    erpMaterials: [material({ issueUnit: 'mg' })],
+    unitConversionRules: [],
+  })
+  assert.equal(trimmed.status, 'pending_confirmation')
+  assert.equal(trimmed.candidateRules[0].plmUnit, 'mg')
+  assert.equal(trimmed.candidateRules[0].erpIssueUnit, 'mg')
+}
+
+function testConfirmationContext() {
+  const strict = mapping({ versionPolicy: 'drawing_and_version' })
+  for (const materialMappings of [
+    [mapping({ versionPolicy: 'category_rule' })],
+    [mapping({ versionPolicy: 'unknown' })],
+    [{ ...strict, plmVersion: undefined }],
+    [mapping({ erpMaterialCode: undefined })],
+    [mapping({ erpMaterialInternalId: undefined })],
+    [mapping({ erpMaterialInternalId: false })],
+    [mapping(), mapping({ mappingId: 'duplicate' })],
+  ]) {
+    assertHeld(result({ materialMappings }), HELD_REASONS.MISSING_MAPPING)
+  }
+  assertHeld(result({
+    materialMappings: [strict],
+    bomSnapshotLines: [line({ childVersion: null })],
+  }), HELD_REASONS.MISSING_MAPPING)
+  assert.equal(result({
+    materialMappings: [mapping({ versionPolicy: 'drawing_only', plmVersion: 'old' })],
+  }).status, 'ready')
+
+  // A more specific rule pending confirmation also blocks a generic fallback at generation time.
+  const pending = rule({ scopeType: 'material', scopeKey: 'ERP-CODE-001', requiresConfirmation: true })
+  for (const unitConversionRules of [[pending, rule()], [rule(), pending]]) {
+    assertHeld(result({ unitConversionRules }), HELD_REASONS.RULE_MISSING)
+  }
+  assert.equal(result({ unitConversionRules: [rule(), { ...pending, confirmedBy: 'operator' }] }).status, 'ready')
+
+  const specific = rule({ scopeType: 'material', scopeKey: 'ERP-CODE-001' })
+  for (const conversionFactor of [undefined, null, '', '   ', 'bad', false, 0, -1, NaN, Infinity, '1e999']) {
+    const invalid = { ...specific, conversionFactor }
+    for (const unitConversionRules of [[invalid, rule()], [rule(), invalid]]) {
+      assertHeld(result({ unitConversionRules }), HELD_REASONS.RULE_MISSING)
+    }
+    // A broken same-unit rule must not trigger a fresh 1:1 proposal either.
+    assertHeld(result({
+      erpMaterials: [material({ issueUnit: 'piece' })],
+      unitConversionRules: [{ ...invalid, erpIssueUnit: 'piece' }],
+    }), HELD_REASONS.RULE_MISSING)
+  }
+  assert.equal(result({ unitConversionRules: [{ ...specific, conversionFactor: ' 2.5 ' }] }).status, 'ready')
+  for (const change of [{ plmUnit: null }, { erpIssueUnit: false }]) {
+    assertHeld(result({ unitConversionRules: [rule(change)] }), HELD_REASONS.RULE_MISSING)
+  }
+}
+
+function testStoredConversionQuantities() {
+  const specific = rule({ scopeType: 'material', scopeKey: 'ERP-CODE-001' })
+  for (const change of [
+    { lossRate: -1.5 }, { lossRate: 'bad' }, { lossRate: false }, { lossRate: Infinity },
+    { minimumIssueQty: '-1' }, { minimumIssueQty: true }, { minimumIssueQty: '1e999' },
+    { roundingRule: 'unknown' }, { roundingRule: 1 },
+  ]) {
+    const invalid = { ...specific, ...change }
+    // No fallback to a generic rule or to a fresh 1:1 proposal for a broken stored rule.
+    for (const unitConversionRules of [[invalid, rule()], [rule(), invalid]]) {
+      assertHeld(result({ unitConversionRules }), HELD_REASONS.RULE_MISSING)
+    }
+    assertHeld(result({
+      erpMaterials: [material({ issueUnit: 'piece' })],
+      unitConversionRules: [{ ...invalid, erpIssueUnit: 'piece' }],
+    }), HELD_REASONS.RULE_MISSING)
+    assert.equal(result({ unitConversionRules: [rule(change), specific] }).status, 'ready')
+  }
+  const small = line({ designQty: '1' })
+  const large = line({ snapshotLineId: 'large', designQty: 4 })
+  for (const bomSnapshotLines of [[small, large], [large, small]]) {
+    const plan = result({ bomSnapshotLines, unitConversionRules: [rule({ conversionFactor: 1e308 })] })
+    assertHeld(plan, HELD_REASONS.RULE_MISSING)
+    assert.equal(plan.outcomes.length, 1)
+  }
+  assertHeld(result({ bomSnapshotLines: [small],
+    unitConversionRules: [rule({ roundingRule: 'pack_size', minimumIssueQty: 1e-310 })],
+  }), HELD_REASONS.RULE_MISSING)
+  for (const change of [
+    { lossRate: null, minimumIssueQty: ' ', roundingRule: '' },
+    { conversionFactor: '0.25', lossRate: '0.0', minimumIssueQty: '0', roundingRule: ' floor ' },
+  ]) {
+    assert.equal(result({ bomSnapshotLines: [small], unitConversionRules: [rule(change)] }).status, 'ready')
+  }
+}
+
+function testMaterialIdentity() {
+  const target = material({ erpMaterialId: 'cache-key' })
+  const unrelated = material({
+    erpMaterialId: 'other-cache-key',
+    erpMaterialInternalId: 'OTHER-ID',
+    erpMaterialCode: 'OTHER-CODE',
+    issueUnit: 'piece',
+  })
+  const expected = result({ erpMaterials: [target, unrelated] })
+  assert.equal(expected.status, 'ready')
+  assert.deepEqual(result({ erpMaterials: [unrelated, target] }), expected)
+  assertHeld(result({ erpMaterials: [unrelated] }), HELD_REASONS.MISSING_MATERIAL)
+  for (const erpMaterials of [[target, unrelated], [unrelated, target]]) {
+    assertHeld(result({ erpMaterials, unitConversionRules: [] }), HELD_REASONS.RULE_MISSING)
+  }
+
+  const idOnly = { ...target, erpMaterialCode: 'OTHER-CODE' }
+  const codeOnly = { ...target, erpMaterialInternalId: 'OTHER-ID' }
+  const duplicate = { ...target, erpMaterialId: 'duplicate-cache-key', issueUnit: 'piece' }
+  for (const rows of [
+    [idOnly], [codeOnly], [idOnly, codeOnly], [target, idOnly], [target, codeOnly],
+    [target, duplicate], [target, { ...target }],
+    [material({ erpMaterialInternalId: null })], // cache key is not the K3 internal ID
+    [material({ erpMaterialCode: null })],
+    [material({ FNumber: 'OTHER-CODE' })],
+    [material({ FItemID: 'OTHER-ID' })],
+    [material({ erpMaterialInternalId: false, FItemID: target.erpMaterialInternalId })],
+    [material({ erpMaterialCode: [], FNumber: target.erpMaterialCode })],
+    [material({ isActive: false })],
+    [material({ isActive: 'false' })],
+    [material({ materialStatus: 'disabled' })],
+    [material({ materialStatus: 'inactive' })],
+    [material({ materialStatus: false })],
+  ]) {
+    for (const erpMaterials of [rows, [...rows].reverse()]) {
+      assertHeld(result({ erpMaterials }), HELD_REASONS.MISSING_MATERIAL)
+    }
+  }
+
+  // Use the active master, even when the retired one shares the same keys.
+  const retired = { ...duplicate, isActive: false }
+  assert.equal(result({ erpMaterials: [retired, target] }).status, 'ready')
+  const alias = { FItemID: ' ERP-INTERNAL-001 ', FNumber: 'ERP-CODE-001', FIssueUnit: ' kg ' }
+  assert.equal(result({ erpMaterials: [alias] }).status, 'ready')
+  assert.equal(result({
+    erpMaterials: [target],
+    unitConversionRules: [rule({ scopeType: 'material', scopeKey: 'cache-key' })],
+  }).status, 'ready', 'a cache key is still a supported rule scope on the resolved material')
+  assertHeld(result({ erpMaterials: [material({ FIssueUnit: 'Kg' })] }), HELD_REASONS.MISSING_ISSUE_UNIT)
+  assertHeld(result({ bomSnapshotLines: [line({ unit: 'Piece' })] }), HELD_REASONS.MISSING_DESIGN_UNIT)
+}
+
+function testMaterialScopes() {
+  const target = material({ erpMaterialId: 'cache-key' })
+  const other = { erpMaterialId: 'row-2', erpMaterialCode: 'other-code', erpMaterialInternalId: 'other-id', issueUnit: 'kg' }
+  // The persisted material scope is untyped: it may name any of these three keys.
+  for (const [scopeKey, collision] of [
+    [target.erpMaterialCode, { ...other, erpMaterialInternalId: target.erpMaterialCode }],
+    [target.erpMaterialInternalId, { ...other, erpMaterialId: target.erpMaterialInternalId }],
+    [target.erpMaterialId, { ...other, erpMaterialCode: target.erpMaterialId }],
+  ]) {
+    const scoped = rule({ scopeType: 'material', scopeKey })
+    for (const erpMaterials of [[target, collision], [collision, target]]) {
+      assertHeld(result({ erpMaterials, unitConversionRules: [rule(), scoped] }), HELD_REASONS.RULE_CONFLICT)
+      assert.equal(result({ erpMaterials }).status, 'ready', 'unrelated generic scopes still work')
+    }
+    assert.equal(result({ erpMaterials: [target, { ...collision, isActive: false }], unitConversionRules: [scoped] }).status, 'ready')
+  }
+  assertHeld(result({
+    erpMaterials: [{ ...target, issueUnit: 'piece' }, { ...other, erpMaterialCode: target.erpMaterialInternalId }],
+    unitConversionRules: [],
+  }), HELD_REASONS.RULE_CONFLICT)
+}
+
 function main() {
+  testUnitSymbols()
+  testMaterialIdentity()
+  testConfirmationContext()
+  testStoredConversionQuantities()
+  testMaterialScopes()
   const reused = result({
     unitConversionRules: [
       rule({ conversionRuleId: 'rule_generic', conversionFactor: 2, scopeType: 'generic' }),

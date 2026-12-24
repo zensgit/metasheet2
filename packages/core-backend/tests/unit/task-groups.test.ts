@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parseTaskGroupOrder, planTaskGroupOrder } from '../../src/tasks/task-group-order'
 import {
   TASK_DEFAULT_GROUP_NAME,
   TASK_GROUPS_PER_SCOPE_SOFT_LIMIT,
@@ -437,6 +438,69 @@ describe('task-groups', () => {
           ],
           taskEvents: [],
         })
+    })
+  })
+
+  describe('persistent group order', () => {
+    it('parses exactly expectedOrder and order, including an empty stored personal container', () => {
+      expect(parseTaskGroupOrder({ expectedOrder: [], order: [] })).toEqual({ ok: true, value: { expectedOrder: [], order: [] } })
+      expect(parseTaskGroupOrder({ expectedOrder: ['tgrp_d', 'tgrp_a'], order: ['tgrp_a', 'tgrp_d'] })).toEqual({
+        ok: true,
+        value: { expectedOrder: ['tgrp_d', 'tgrp_a'], order: ['tgrp_a', 'tgrp_d'] },
+      })
+    })
+
+    it('rejects malformed bodies, unknown keys, duplicate ids and invalid id shapes', () => {
+      const bodies: unknown[] = [
+        null, undefined, [], 'order', {}, { expectedOrder: [] }, { order: [] },
+        { expectedOrder: [], order: [], extra: true }, { expectedOrder: null, order: [] },
+        { expectedOrder: ['tgrp_a', 'tgrp_a'], order: ['tgrp_a'] },
+        { expectedOrder: ['tgrp_a'], order: ['tgrp_a', 'tgrp_a'] },
+        { expectedOrder: [''], order: [''] }, { expectedOrder: ['tgrp a'], order: ['tgrp a'] },
+        { expectedOrder: [7], order: [7] }, { expectedOrder: ['tgrp_\u0000'], order: ['tgrp_\u0000'] },
+      ]
+      for (const body of bodies) expect(parseTaskGroupOrder(body), JSON.stringify(body)).toEqual({ ok: false, reason: 'invalid_group_order' })
+      const inherited = Object.create({ expectedOrder: [], order: [] }) as Record<string, unknown>
+      expect(parseTaskGroupOrder(inherited)).toEqual({ ok: false, reason: 'invalid_group_order' })
+    })
+
+    it('accepts the 50-group ceiling and rejects 51 ids in either array', () => {
+      const fifty = Array.from({ length: TASK_GROUPS_PER_SCOPE_SOFT_LIMIT }, (_, index) => `tgrp_${index}`)
+      const fiftyOne = [...fifty, 'tgrp_50']
+      expect(parseTaskGroupOrder({ expectedOrder: fifty, order: fifty }).ok).toBe(true)
+      expect(parseTaskGroupOrder({ expectedOrder: fiftyOne, order: fiftyOne })).toEqual({ ok: false, reason: 'invalid_group_order' })
+      expect(parseTaskGroupOrder({ expectedOrder: fifty, order: fiftyOne })).toEqual({ ok: false, reason: 'invalid_group_order' })
+      expect(parseTaskGroupOrder({ expectedOrder: fiftyOne, order: fifty })).toEqual({ ok: false, reason: 'invalid_group_order' })
+    })
+
+    it('plans dense positions only for an exact permutation of the current baseline', () => {
+      expect(planTaskGroupOrder(['d', 'a', 'b'], { expectedOrder: ['d', 'a', 'b'], order: ['b', 'd', 'a'] })).toEqual({
+        ok: true,
+        changed: true,
+        positions: [{ id: 'b', position: 0 }, { id: 'd', position: 1 }, { id: 'a', position: 2 }],
+      })
+      expect(planTaskGroupOrder(['d', 'a'], { expectedOrder: ['d', 'a'], order: ['d', 'a'] })).toEqual({
+        ok: true,
+        changed: false,
+        positions: [{ id: 'd', position: 0 }, { id: 'a', position: 1 }],
+      })
+      expect(planTaskGroupOrder(['d', 'a', 'b'], { expectedOrder: ['d', 'a', 'b'], order: ['d', 'a'] })).toEqual({
+        ok: false,
+        reason: 'invalid_group_order',
+      })
+      expect(planTaskGroupOrder(['d', 'a', 'b'], { expectedOrder: ['d', 'a', 'b'], order: ['d', 'a', 'foreign'] })).toEqual({
+        ok: false,
+        reason: 'invalid_group_order',
+      })
+    })
+
+    it('rejects a stale baseline without producing positions, including a concurrent create or delete', () => {
+      for (const current of [['d', 'b', 'a'], ['d', 'a'], ['d', 'a', 'b', 'new']]) {
+        expect(planTaskGroupOrder(current, { expectedOrder: ['d', 'a', 'b'], order: ['b', 'd', 'a'] })).toEqual({
+          ok: false,
+          reason: 'group_order_conflict',
+        })
+      }
     })
   })
 

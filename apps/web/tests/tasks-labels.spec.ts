@@ -530,6 +530,9 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   groupsRenameNamed: ['Group A'],
   groupsDeleteNamed: ['Group A'],
   groupsDeletePrompt: ['Group A'],
+  groupsColumnMoveUpNamed: ['Group A'],
+  groupsColumnMoveDownNamed: ['Group A'],
+  groupsColumnMovedTo: ['Group A', 2],
   groupsHiddenByFilter: [2],
   groupsHiddenBySearch: [2],
   listTruncated: [100, 250],
@@ -813,8 +816,8 @@ describe('EN locale — TasksView list page renders no CJK', () => {
     h_.resolveViewerTimeZone.mockReturnValue('')
     const el = await mountViewAt('/tasks')
 
-    expect(must(el, 'tasks-create-due-date').closest('label')?.textContent?.trim()).toBe('Due date (optional)')
-    expect(must(el, 'tasks-create-due-time').closest('label')?.textContent?.trim()).toBe('Due time (optional)')
+    expect((must(el, 'tasks-create-due-date') as HTMLInputElement).labels?.[0]?.textContent?.trim()).toBe('Due date (optional)')
+    expect((must(el, 'tasks-create-due-time') as HTMLInputElement).labels?.[0]?.textContent?.trim()).toBe('Due time (optional)')
     typeInto(el, 'tasks-create-title', 'New one')
     typeInto(el, 'tasks-create-due-date', '2031-03-04')
     await flush()
@@ -2376,7 +2379,9 @@ describe('labels — the grouping board format functions', () => {
     expect(TASKS_FMT_EN.groupsItemCount(2)).toBe('2 tasks')
     expect(TASKS_FMT_ZH.groupsMovedToGroup('Alpha', 3)).toBe('已移到「Alpha」第 3 位')
     expect(TASKS_FMT_EN.groupsMovedToGroup('Alpha', 3)).toBe('Moved to place 3 in "Alpha"')
-    for (const key of ['groupsMoveUpNamed', 'groupsMoveDownNamed', 'groupsAddToOrderNamed', 'groupsMoveToNamed', 'groupsRenameNamed', 'groupsDeleteNamed', 'groupsDeletePrompt'] as const) {
+    expect(TASKS_FMT_ZH.groupsColumnMovedTo('Alpha', 2)).toBe('分组「Alpha」已移到第 2 位')
+    expect(TASKS_FMT_EN.groupsColumnMovedTo('Alpha', 2)).toBe('Group "Alpha" moved to place 2')
+    for (const key of ['groupsMoveUpNamed', 'groupsMoveDownNamed', 'groupsAddToOrderNamed', 'groupsMoveToNamed', 'groupsRenameNamed', 'groupsDeleteNamed', 'groupsDeletePrompt', 'groupsColumnMoveUpNamed', 'groupsColumnMoveDownNamed'] as const) {
       expect(TASKS_FMT_ZH[key]('X_42'), key).toContain('X_42')
       expect(TASKS_FMT_EN[key]('X_42'), key).toContain('X_42')
     }
@@ -2568,7 +2573,7 @@ describe('EN locale — the task pickers render no CJK', () => {
     setLocale('en')
   })
 
-  it('the task page: the pick button, the toggle, and the open picker with its hint, rows, the refine hint, no match and each failure', async () => {
+  it('the task page: the pick button, the toggle, and the open picker with its hint, rows, load more, no match and each failure', async () => {
     h_.getParentCandidates.mockResolvedValue({
       kind: 'ok',
       items: [...Array.from({ length: 51 }, (_, i) => ({ id: `p${i}`, title: `Parent ${i}` })), { id: 'q1', title: 'Twin' }, { id: 'q2', title: 'Twin' }],
@@ -2583,7 +2588,7 @@ describe('EN locale — the task pickers render no CJK', () => {
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
     typeInto(el, 'task-picker-search', 'Parent')
     await flush()
-    expect(must(el, 'task-picker-more').textContent).toBe('Many tasks match. Type more of the title.')
+    expect(must(el, 'task-picker-load-more').textContent).toBe('Load more')
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
     typeInto(el, 'task-picker-search', 'Twin')
     await flush()

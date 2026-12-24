@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createApp, h as render, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
@@ -70,6 +70,8 @@ vi.mock('../src/views/plm/plmClipboard', () => ({
 }))
 
 import StockPreparationRefreshQueueView from '../src/components/integration/stockPreparation/StockPreparationRefreshQueueView.vue'
+import StockPreparationRefreshRecoveryCard from '../src/components/integration/stockPreparation/StockPreparationRefreshRecoveryCard.vue'
+import { createStockPrepRefreshQueueApi } from '../src/services/integration/stockPreparation/refreshQueue'
 import StockPreparationWorkspace from '../src/components/integration/stockPreparation/StockPreparationWorkspace.vue'
 import {
   STOCK_PREP_RECOVERY_PENDING_PAGE_SIZE,
@@ -348,6 +350,21 @@ function teardown(): void {
   if (container) container.remove()
   app = null
   container = null
+}
+
+async function mountCard(state: ServerState) {
+  h.apiFetch.mockImplementation(router(state))
+  const api = createStockPrepRefreshQueueApi(SCOPE)
+  const generation = ref(0)
+  const accessLost = vi.fn()
+  app = createApp({
+    render: () => render(StockPreparationRefreshRecoveryCard, {
+      api, projectNo: PROJECT, generation: generation.value, onAccessLost: accessLost,
+    }),
+  })
+  app.mount(container!)
+  await flush()
+  return { root: container!, generation, accessLost }
 }
 
 async function mountView(state: ServerState, projectNo = PROJECT): Promise<HTMLDivElement> {
@@ -634,6 +651,94 @@ describe('「拉取待确认」 — the recovery card (RC)', () => {
     expect(control(root, 'stock-prep-refresh-preview-again').getAttribute('data-preview-again')).toBe('recovered')
   })
 
+  it.each([
+    ['stock-prep-refresh-recovery-more', 403, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED'],
+    ['stock-prep-refresh-executions', 401, 'UNAUTHORIZED'],
+    ['stock-prep-refresh-recovery-pending-next', 503, 'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE'],
+    ['stock-prep-refresh-recovery-close', 403, 'FORBIDDEN'],
+  ] as const)('RC-ACCESS %s clears reports, input and cursor on access loss, even after reloading the same execution', async (button, status, code) => {
+    const { root, accessLost } = await mountCard(serverState({ listNextCursor: 'cur_syn_2', pageSize: 1 }))
+    await verifyFirst(root)
+    expect(root.textContent).toContain(SENTINEL)
+    h.apiFetch.mockResolvedValueOnce(json(status, refusal(status, code, { reason: 'private_reason', field: 'private_field' }).body))
+    await click(control(root, button))
+    expect(root.textContent).not.toContain(SENTINEL)
+    expect(q(root, 'stock-prep-refresh-recovery-execution')).toBeNull()
+    expect(q(root, 'stock-prep-refresh-recovery-more')).toBeNull()
+    expect(q(root, 'stock-prep-refresh-recovery-unreadable')).not.toBeNull()
+    expect(accessLost.mock.calls).toEqual([[{ status, code }]])
+    await click(control(root, 'stock-prep-refresh-executions'))
+    expect(q(root, 'stock-prep-refresh-recovery-execution')).not.toBeNull()
+    expect((q(root, 'stock-prep-refresh-recovery-typed-project-no') as HTMLInputElement).value).toBe('')
+    expect(q(root, 'stock-prep-refresh-recovery-pending')).toBeNull()
+    expect(control(root, 'stock-prep-refresh-recovery-close').disabled).toBe(true)
+  })
+
+  it('RC-ACCESS the owning queue withdraws the project when the recovery list loses membership', async () => {
+    const root = await mountView(serverState({ listNextCursor: 'cur_syn_2' }))
+    await verifyFirst(root)
+    expect(root.textContent).toContain(SENTINEL)
+    h.apiFetch.mockResolvedValueOnce(json(403, refusal(403, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED').body))
+    await click(control(root, 'stock-prep-refresh-recovery-more'))
+    expect(q(root, 'stock-prep-refresh-queue')?.dataset.refreshRendering).toBe('refused')
+    expect(q(root, 'stock-prep-refresh-recovery')).toBeNull()
+    expect(root.textContent).not.toContain(SENTINEL)
+    expect(emitted.at(-1)).toEqual({ event: 'refresh-changed', args: [null] })
+  })
+
+  it.each(['FORBIDDEN', 'OPERATOR_SCOPE_TIER_REQUIRED', 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED'])(
+    'RC-ACCESS an admin refusal clears the runbook and propagates only a shared access loss (%s)', async code => {
+      h.permissions = ['stock-prep:read', 'stock-prep:admin']
+      const state = serverState()
+      const { root, accessLost } = await mountCard(state)
+      await verifyFirst(root)
+      await click(control(root, 'stock-prep-refresh-close-unverified-inspect'))
+      await typeInto(root, 'stock-prep-refresh-close-unverified-runbook-ref', 'RB-SYN-1')
+      await tick(root, '[data-testid="stock-prep-refresh-close-unverified-ack"] input')
+      state.postAnswer = refusal(403, code)
+      await click(control(root, 'stock-prep-refresh-close-unverified'))
+      expect(q(root, 'stock-prep-refresh-recovery-execution')).toBeNull()
+      expect(accessLost.mock.calls).toEqual(code === 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED' ? [[{ status: 403, code }]] : [])
+      await click(control(root, 'stock-prep-refresh-executions'))
+      expect((q(root, 'stock-prep-refresh-close-unverified-runbook-ref') as HTMLInputElement).value).toBe('')
+      expect(q(root, 'stock-prep-refresh-close-unverified-ack')?.querySelector('input')?.checked).toBe(false)
+      expect(q(root, 'stock-prep-refresh-close-unverified-report')).toBeNull()
+      expect(root.textContent).not.toContain(SENTINEL)
+    },
+  )
+
+  it('RC-ACCESS an ordinary page outage leaves the first page and retry available', async () => {
+    const { root, accessLost } = await mountCard(serverState({ listNextCursor: 'cur_syn_2' }))
+    await verifyFirst(root)
+    h.apiFetch.mockResolvedValueOnce(json(503, refusal(503, 'TEMPORARILY_UNAVAILABLE').body))
+    await click(control(root, 'stock-prep-refresh-recovery-more'))
+    expect(root.textContent).toContain(SENTINEL)
+    expect(accessLost).not.toHaveBeenCalled()
+    await click(control(root, 'stock-prep-refresh-recovery-more'))
+    expect(q(root, 'stock-prep-refresh-recovery-more')).toBeNull()
+    expect(root.textContent).toContain(SENTINEL)
+  })
+
+  it('RC-ACCESS a late verify cannot restore pending values after a newer list read lost access', async () => {
+    const state = serverState()
+    const { root, generation, accessLost } = await mountCard(state)
+    await typeInto(root, 'stock-prep-refresh-recovery-typed-project-no', PROJECT)
+    let resolve!: (response: Response) => void
+    h.apiFetch.mockReturnValueOnce(new Promise<Response>(done => { resolve = done }))
+    control(root, 'stock-prep-refresh-recover').click()
+    await flush(2)
+    h.apiFetch.mockResolvedValueOnce(json(403, refusal(403, 'PRIVATE_INTERNAL_CODE').body))
+    generation.value++
+    await flush()
+    expect(accessLost.mock.calls).toEqual([[{ status: 403, code: 'FORBIDDEN' }]])
+    expect(root.textContent).not.toContain('PRIVATE_INTERNAL_CODE')
+    await click(control(root, 'stock-prep-refresh-executions'))
+    resolve(json(200, { ok: true, data: { operation: 'verify', report: report(), pending: { entries: state.pendingEntries, nextCursor: null } } }))
+    await flush()
+    expect(root.textContent).not.toContain(SENTINEL)
+    expect(q(root, 'stock-prep-refresh-recovery-pending')).toBeNull()
+  })
+
   it('RC-W5: RECOVERY_BUSY reads 「请稍后重试」 and keeps the report; STALE drops it — a new verify, never a resend', async () => {
     const state = serverState()
     const root = await mountView(state)
@@ -706,6 +811,12 @@ describe('「拉取待确认」 — the recovery card (RC)', () => {
     state = serverState({ executions: [execution({ batch: { batchNo: 2, label: 'SYN-BATCH-LABEL-2', status: 'open' } })] })
     root = await mountView(state)
     expect(q(root, 'stock-prep-refresh-recovery-execution-batch')?.textContent).toContain('SYN-BATCH-LABEL-2')
+    // A link with insufficient evidence must not look like an unlinked execution or batch zero.
+    teardown(); setup()
+    state = serverState({ executions: [execution({ batch: { batchNo: null, label: null, status: null } })] })
+    root = await mountView(state)
+    expect(q(root, 'stock-prep-refresh-recovery-execution-batch')?.textContent?.trim())
+      .toBe('这次执行有关联记录，但暂时无法核实所属拉取批次。')
     // The helper is key presence, not truthiness.
     // ADMIN leg (the runbook fieldset renders for the admin tier only): OFF — the inspect report sends no batch key, so
     // no batch line and no 拉取批次 anywhere; ON — the inspect report's batch renders its line.
@@ -806,7 +917,6 @@ describe('RC-BODY / RC-CONTRACT / RC-WORDS', () => {
     try {
       const state = serverState()
       h.apiFetch.mockImplementation(router(state))
-      const { createStockPrepRefreshQueueApi } = await import('../src/services/integration/stockPreparation/refreshQueue')
       await createStockPrepRefreshQueueApi({ tenantId: '  ', workspaceId: 'workspace-syn' }).listExecutions(PROJECT)
       await createStockPrepRefreshQueueApi({ tenantId: 'tenant-syn', workspaceId: 'workspace-syn' }).listExecutions(PROJECT, { cursor: 'cursor_syn' })
       await createStockPrepRefreshQueueApi({ workspaceId: 'workspace-syn' }).recoverExecution(PROJECT, EXEC, { confirmProjectNo: PROJECT, mode: 'verify' })

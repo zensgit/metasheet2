@@ -1045,7 +1045,7 @@ test('PM2 startup helper retires sensitive test-only env keys absent from app.en
   assert.match(script, /pm2 delete failed while retiring env keys/)
 })
 
-test('PM2 startup helper deletes existing app when jlist cannot inspect retired-key state', () => {
+test('PM2 startup helper deletes an app that describe reports but a readable jlist omits', () => {
   const script = readScript('scripts/ops/attendance-onprem-start-pm2.ps1')
 
   assert.match(script, /function Test-RetiredSensitiveEnvKeyRetirementRequired/)

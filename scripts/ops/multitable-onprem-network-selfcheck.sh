@@ -366,9 +366,16 @@ body_is_printable_ascii() {
   ! LC_ALL=C grep -q '[^ -~]' "$1" 2>/dev/null
 }
 
-# Byte-for-byte equality with SERVER_404_BODY (cmp, so nothing is decoded or trimmed).
+# Byte-for-byte equality with SERVER_404_BODY, in bash itself: `cmp` (diffutils) is missing on minimal
+# RHEL-family installs, where it turned a healthy server into a FAIL that blamed the gateway. The C
+# locale compares bytes, the trailing x keeps final newlines, and the size catches NUL bytes, which a
+# bash string cannot hold.
 body_is_server_404() {
-  printf '%s' "$SERVER_404_BODY" | cmp -s - "$1"
+  local LC_ALL=C body size
+  size="$(wc -c < "$1" 2>/dev/null | tr -d '[:space:]')"
+  [[ "$size" == "${#SERVER_404_BODY}" ]] || return 1
+  body="$(cat "$1" 2>/dev/null; printf x)"
+  [[ "$body" == "${SERVER_404_BODY}x" ]]
 }
 
 # Prints the envelope's error.code when the whole body is the server's error envelope; else nothing.

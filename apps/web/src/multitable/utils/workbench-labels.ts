@@ -18,6 +18,8 @@ export type WorkbenchLabelKey =
   | 'viewLoad.denied' | 'viewLoad.failed' | 'viewLoad.staleRows' | 'viewLoad.retry'
   | 'access.sharedTitle'
   | 'access.sharedMessage'
+  | 'access.adminTitle' | 'access.adminMessage' | 'access.roleTitle' | 'access.roleMessage'
+  | 'access.limitedTitle'
   // §3.2 toolbar
   | 'toolbar.commentInbox' | 'toolbar.fields' | 'toolbar.access' | 'toolbar.views'
   | 'toolbar.workflow' | 'toolbar.automations' | 'toolbar.templates'
@@ -91,6 +93,7 @@ export type WorkbenchLabelKey =
   // #5813: the header Comments button ends an in-progress comment edit (see onToggleComments).
   | 'confirm.discardCommentEdit'
   // Customer feedback 2026-10-27: the drawer's 复制 asks first; /context `recordDuplicateBlocked` reason.
+  | 'toast.pasteRowsFailed'
   | 'confirm.duplicateRecord' | 'notice.recordDuplicateBlocked'
   // R-66: PLM rows of a stock-preparation template sheet cannot be deleted (rowActions.deleteBlockedReason) and a
   // deleted one cannot be restored while its key is live / unresolvable (trash restoreBlocked).
@@ -143,6 +146,17 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
     en: 'This sheet is available through a direct sheet share, not just your workspace role.',
     zh: '您可以通过直接共享访问此数据表，权限不只取决于您的工作区角色。',
   },
+  'access.adminTitle': { en: 'Admin access', zh: '管理员权限' },
+  'access.adminMessage': {
+    en: 'This sheet is available through your administrator role.',
+    zh: '您以管理员身份访问此数据表。',
+  },
+  'access.roleTitle': { en: 'Workspace role access', zh: '工作区角色权限' },
+  'access.roleMessage': {
+    en: 'This sheet follows your workspace multitable permissions.',
+    zh: '您在此数据表的权限由工作区角色决定。',
+  },
+  'access.limitedTitle': { en: 'Restricted sheet access', zh: '此数据表的权限受限' },
 
   'toolbar.commentInbox': { en: 'Comment Inbox', zh: '评论收件箱' },
   'toolbar.fields': { en: 'Fields', zh: '字段' },
@@ -209,6 +223,7 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'toast.recordDeleted': { en: 'Record deleted', zh: '记录已删除' },
   // Customer feedback 2026-10-27: 「记录已复制」 read as "copied to the clipboard"; the record is already added.
   'toast.recordDuplicated': { en: 'Added 1 duplicated record', zh: '已新增 1 条复制的记录' },
+  'toast.pasteRowsFailed': { en: 'Could not paste the row', zh: '粘贴为新行失败' },
   'confirm.duplicateRecord': {
     en: 'Add a new record to this sheet with the same content as this row? (This does not copy to the clipboard.)',
     zh: '将在本表新增一条与此行内容相同的记录（不是复制到剪贴板），确定吗？',
@@ -601,6 +616,65 @@ export function recordsFailedToImport(
 
 export function duplicateRowsSkipped(n: number, isZh: boolean): string {
   return isZh ? `${n} 条重复行已跳过` : `${n} duplicate row${n === 1 ? '' : 's'} skipped`
+}
+
+// Row clipboard (右键「复制此行」/「粘贴为新行」).
+/** `manual`: 备料 manual rows, which take over only part of the source row. */
+export function pasteRowsConfirm(n: number, manual: boolean, isZh: boolean): string {
+  const rows = `${n} new row${n === 1 ? '' : 's'}`
+  if (manual) {
+    return isZh
+      ? `将在本表新增 ${n} 行，带入可以复制的内容（进度与回复、PLM 身份列不复制），父组件能带上的一并带上。确定吗？`
+      : `Add ${rows} to this sheet with the values that can be copied (not progress, replies or PLM identity), and the parent component where it can be kept?`
+  }
+  return isZh ? `将根据复制的行在本表新增 ${n} 行，带入可以复制的内容。确定吗？` : `Add ${rows} to this sheet from the copied rows?`
+}
+export function pasteRowsLimit(limit: number, isZh: boolean): string {
+  return isZh ? `一次最多新增 ${limit} 行，请减少勾选后重试。` : `Add at most ${limit} rows at a time. Tick fewer rows and try again.`
+}
+export function rowsPasted(n: number, isZh: boolean): string {
+  return isZh ? `已新增 ${n} 行` : `Added ${n} row${n === 1 ? '' : 's'}`
+}
+/** Goes before the result of a paste that ended after the user moved to another sheet. */
+export function rowsPastedElsewhere(sheetName: string, isZh: boolean): string {
+  return isZh ? `「${sheetName}」：` : `"${sheetName}": `
+}
+export function rowsPastePartial(done: number, left: number, unknown: number, reason: string | null, isZh: boolean): string {
+  const parts = isZh
+    ? [`已新增 ${done} 行`, left ? `${left} 行未新增` : '', unknown ? `${unknown} 行结果不明，请先在表中核对，避免重复` : '']
+    : [`Added ${done}`, left ? `${left} not added` : '', unknown ? `${unknown} unconfirmed: check the sheet before adding it again` : '']
+  const text = parts.filter(Boolean).join(isZh ? '，' : '; ') + (isZh ? '。' : '.')
+  return reason ? `${text}${isZh ? '原因：' : ' Reason: '}${reason}` : text
+}
+/** What this sheet takes away from the caller's workspace permissions, in the order the notice lists it. */
+export type LimitedSheetAction = 'create' | 'edit' | 'delete' | 'fields' | 'access' | 'views'
+const LIMITED_SHEET_ACTIONS: Record<LimitedSheetAction, { en: string; zh: string }> = {
+  create: { en: 'record creation', zh: '新增记录' },
+  edit: { en: 'editing', zh: '编辑' },
+  delete: { en: 'deletion', zh: '删除' },
+  fields: { en: 'field changes', zh: '修改字段' },
+  access: { en: 'sheet access changes', zh: '修改数据表权限' },
+  views: { en: 'view configuration', zh: '配置视图' },
+}
+export function limitedSheetAccessMessage(actions: LimitedSheetAction[], isZh: boolean): string {
+  if (isZh) {
+    return actions.length
+      ? `此数据表限制了您的工作区权限，不能使用：${actions.map((action) => LIMITED_SHEET_ACTIONS[action].zh).join('、')}。`
+      : '此数据表限制了您的工作区权限，部分操作不能使用。'
+  }
+  const names = actions.map((action) => LIMITED_SHEET_ACTIONS[action].en)
+  const listed = names.length > 2 ? `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}` : names.join(' and ')
+  const scope = names.length
+    ? `${listed} ${names.length === 1 ? 'is' : 'are'} limited on this sheet.`
+    : 'Some actions are intentionally limited on this sheet.'
+  return `This sheet narrows your workspace permissions. ${scope}`
+}
+export function deleteRowsConfirm(n: number, isZh: boolean, selected = n): string {
+  if (selected > n) {
+    return isZh ? `选中的 ${selected} 行里有 ${n} 行可以删除，其余保留。确定删除这 ${n} 行吗？`
+      : `${n} of the ${selected} selected rows can be deleted; the others stay. Delete ${n === 1 ? 'it' : 'them'}?`
+  }
+  return isZh ? `确定删除 ${n} 行吗？` : `Delete ${n} row${n === 1 ? '' : 's'}?`
 }
 
 export function recordsDeleted(n: number, isZh: boolean): string {

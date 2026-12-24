@@ -132,6 +132,50 @@ export async function rawClient(): Promise<PoolClient> {
   return poolManager.get().getInternalPool().connect()
 }
 
+/**
+ * Hold ONE view row on a dedicated connection, so that saves of that view can be made to overlap on purpose.
+ * `query` runs a competing change inside the holding transaction; `waiting(n)` resolves once n backends queue for the
+ * row, behind the holder or behind each other; `release` commits (idempotent, always call it in `finally`).
+ */
+export async function holdViewRow(viewId: string) {
+  const client = await rawClient()
+  let released = false
+  await client.query('BEGIN')
+  await client.query('SELECT id FROM meta_views WHERE id = $1 FOR UPDATE', [viewId])
+  const pid = Number(((await client.query('SELECT pg_backend_pid() AS pid')).rows[0] as { pid: number }).pid)
+  return {
+    query: (sql: string, params?: unknown[]) => client.query(sql, params),
+    async waiting(count: number, timeoutMs = 10_000): Promise<void> {
+      const deadline = Date.now() + timeoutMs
+      let seen = 0
+      while (Date.now() < deadline) {
+        const res = await poolManager.get().query(
+          `WITH RECURSIVE queued(pid) AS (
+             SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+             UNION
+             SELECT a.pid FROM pg_stat_activity a JOIN queued ON queued.pid = ANY(pg_blocking_pids(a.pid))
+           )
+           SELECT count(*)::int AS c FROM queued`,
+          [pid],
+        )
+        seen = (res.rows[0] as { c: number }).c
+        if (seen >= count) return
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      throw new Error(`${seen} of ${count} saves reached the held view row within ${timeoutMs} ms`)
+    },
+    async release(): Promise<void> {
+      if (released) return
+      released = true
+      try {
+        await client.query('COMMIT')
+      } finally {
+        client.release()
+      }
+    },
+  }
+}
+
 /** Run `run()` and report whether it finished; the flag lets `raceParkedOrSettled` see a competitor that finished. */
 export function tracked<T>(run: () => PromiseLike<T>): { promise: Promise<T>; settled: () => boolean } {
   let done = false

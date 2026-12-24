@@ -1,6 +1,8 @@
 import type { Request } from 'express'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
+import { loadFieldsForSheet } from '../multitable/loaders'
 import type { QueryFn } from '../multitable/record-write-service'
-import { requireRecordReadable } from './univer-meta'
+import { requireRecordReadable, resolveAttendanceMirrorWithheldFieldIds } from './univer-meta'
 
 export interface ReadableAutomationSampleRecord {
   recordId: string
@@ -76,8 +78,30 @@ export async function loadReadableAutomationSampleRecord(
     ok: true,
     sampleRecord: {
       recordId,
-      data,
+      data: await withoutAttendanceMirrorWithheldFields(req, query, sheetId, data),
       actorId: readable.access.userId,
     },
   }
+}
+
+/**
+ * AOI-16 — under enforcement, the sample reads the mirror verdict: the fields whose values come from an attendance
+ * mirror the session's organization may not read (resolveAttendanceMirrorWithheldFieldIds) are left out of the sample,
+ * and so is every key that is not a field of the sheet. The organization is the verified claim only
+ * (`req.authenticatedTenantId`, trimmed). Switch off: the data as read, no statement.
+ */
+async function withoutAttendanceMirrorWithheldFields(
+  req: Request,
+  query: QueryFn,
+  sheetId: string,
+  data: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return data
+  const fields = await loadFieldsForSheet(query, sheetId)
+  const sessionOrgId = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined
+  const withheld = await resolveAttendanceMirrorWithheldFieldIds(query, sheetId, fields, sessionOrgId)
+  const live = new Set(fields.map((field) => field.id))
+  const kept: Record<string, unknown> = {}
+  for (const [fieldId, value] of Object.entries(data)) if (live.has(fieldId) && !withheld.has(fieldId)) kept[fieldId] = value
+  return kept
 }

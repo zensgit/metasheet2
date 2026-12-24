@@ -35,6 +35,13 @@
 // archive sets it and restore clears it in the same statement.
 
 const crypto = require('node:crypto')
+const { isDeepStrictEqual } = require('node:util')
+const {
+  readRegisteredMaterialChangeRules,
+  parseMaterialChangeRules,
+  parseMaterialChangeRulesHistory,
+  MATERIAL_CHANGE_RULES_HISTORY_LIMIT,
+} = require('./stock-preparation-material-change-rules.cjs')
 
 const PROJECT_TARGET_TABLE = 'integration_stock_prep_project_target'
 // The two unique indexes migration 087 installs. The scope index is the one the create race lands on.
@@ -49,6 +56,7 @@ const PROJECT_TARGET_STATUSES = Object.freeze(['active', 'archived'])
 // concurrent creates ended at 202. Under `pg_advisory_xact_lock` the count and the insert of one
 // tenant run one at a time, and the lock is released with the transaction.
 const PROJECT_TARGET_CREATE_LOCK_PREFIX = 'stock-prep-project-target:'
+const MATERIAL_RULES_ACCESS_TIMEOUT_MS = 2000
 
 // S4: the three typed refusals of a lifecycle transition. ABSENT is the resolver's own code (the same
 // fact, the same words); the other two are distinct so a client can say "someone already archived it"
@@ -355,6 +363,164 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
   async function get(input = {}) {
     const { tenantId, projectNo } = scope(input)
     return rowToPublicTarget(await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo }))
+  }
+
+  // A separate projection keeps names and overrides out of the registry list, audit and overview.
+  function materialChangeState(row) {
+    if (!row) {
+      throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ABSENT_CODE, 'this project has no matching registered sheet', { field: 'projectNo' })
+    }
+    const version = row.material_change_rules_version
+    if (version === undefined || row.material_change_rules === undefined) {
+      throw new StockPreparationProjectTargetStoreError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'the project settings migration is required')
+    }
+    const rules = readRegisteredMaterialChangeRules(row)
+    if (!rules || !optionalString(row.id) || !optionalString(row.sheet_id) || !PROJECT_TARGET_STATUSES.includes(row.status)) {
+      throw new StockPreparationProjectTargetStoreError(500, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT', 'the registered material change settings are invalid')
+    }
+    return { targetId: row.id, projectNo: row.project_no, sheetId: row.sheet_id, status: row.status, version, rules }
+  }
+
+  function materialChangeHistory(row) {
+    if (row.material_change_rules_history === undefined) {
+      throw new StockPreparationProjectTargetStoreError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'the project settings history migration is required')
+    }
+    const history = parseMaterialChangeRulesHistory(row.material_change_rules_history, row.material_change_rules_version)
+    if (!history) {
+      throw new StockPreparationProjectTargetStoreError(500, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT', 'the registered material change history is invalid')
+    }
+    return history
+  }
+
+  // The private change-plan page and the settings endpoint are separate reads. A project
+  // number and even a sheet handle can be reused after recreation. Pin the registration
+  // before reading any plan rows, without projecting any of its configuration or history.
+  async function registrationRow(input, selectOne = db.selectOne.bind(db)) {
+    const { tenantId, projectNo } = scope(input)
+    const sheetId = requiredString(input.sheetId, 'sheetId')
+    const row = await selectOne(PROJECT_TARGET_TABLE, {
+      tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId,
+    })
+    if (!row || row.tenant_id !== tenantId || row.project_no !== projectNo || row.sheet_id !== sheetId
+      || !optionalString(row.id) || !PROJECT_TARGET_STATUSES.includes(row.status)) return null
+    return row
+  }
+
+  function activeRegistrationId(row) {
+    return row?.status === 'active' ? row.id : null
+  }
+
+  async function getActiveRegistrationId(input = {}) {
+    return activeRegistrationId(await registrationRow(input))
+  }
+
+  // Compare with the registration pinned before reading the decision's holds or change plan.
+  // Hold the registration row through the audit commit so an archive cannot slip past it.
+  async function getActiveRegistrationIdWithin(input = {}, trx) {
+    if (!trx || trx === db || typeof trx.selectOneForUpdate !== 'function') {
+      throw new StockPreparationProjectTargetStoreError(501, 'STOCK_PREP_REFRESH_STORE_UNAVAILABLE', 'the decision requires a transaction that can lock its project registration')
+    }
+    return activeRegistrationId(await registrationRow(input, trx.selectOneForUpdate.bind(trx)))
+  }
+
+  async function getMaterialRulesBinding(input = {}) {
+    const row = await registrationRow(input)
+    if (!row || !Number.isSafeInteger(row.material_change_rules_version) || row.material_change_rules_version < 0) return null
+    return { projectNo: row.project_no, sheetId: row.sheet_id, targetId: row.id, version: row.material_change_rules_version, status: row.status }
+  }
+
+  async function getMaterialChangeRules(input = {}) {
+    const { tenantId, projectNo } = scope(input)
+    const sheetId = requiredString(input.sheetId, 'sheetId')
+    const row = await db.selectOne(PROJECT_TARGET_TABLE, {
+      tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId,
+    })
+    const state = materialChangeState(row)
+    return input.includeHistory === true ? { ...state, history: materialChangeHistory(row) } : state
+  }
+
+  // Limit the wait for a membership verdict, including on older hosts that
+  // borrow a second connection. A late approval cannot resume the write.
+  // This does not cancel a database query or bound the time needed to roll back.
+  async function requireMaterialRulesAccess(recheckAccess) {
+    let timer
+    try {
+      const approved = await Promise.race([
+        recheckAccess(),
+        new Promise(resolve => { timer = setTimeout(() => resolve(false), MATERIAL_RULES_ACCESS_TIMEOUT_MS) }),
+      ])
+      if (approved !== true) {
+        throw new StockPreparationProjectTargetStoreError(403, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED', 'could not verify membership in the original tenant')
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async function updateMaterialChangeRules(input = {}) {
+    const { tenantId, projectNo } = scope(input)
+    const { expectedTargetId, expectedVersion, recheckAccess, onUpdated } = input
+    const rules = parseMaterialChangeRules(input.rules)
+    if (!rules || !optionalString(expectedTargetId) || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
+      throw new StockPreparationProjectTargetStoreError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', 'invalid material change rules or registration version')
+    }
+    if (typeof recheckAccess !== 'function' || typeof onUpdated !== 'function') {
+      throw new StockPreparationProjectTargetStoreError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'the settings transaction requires access and audit callbacks')
+    }
+    const conflict = () => new StockPreparationProjectTargetStoreError(409, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT', 'the registration or settings changed, reload before saving')
+    return db.transaction(async (trx) => {
+      // A tenant lock can wait longer than a user's membership lasts. When the
+      // directory shares this transaction, it must see a fresh statement snapshot
+      // after both locks, never a repeatable-read snapshot taken before the wait.
+      if (typeof trx?.setTransactionIsolationLevel !== 'function') {
+        throw new StockPreparationProjectTargetStoreError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'the settings transaction cannot establish its isolation level')
+      }
+      await trx.setTransactionIsolationLevel('read committed')
+      await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)
+      const key = { tenant_id: tenantId, project_no: projectNo }
+      const row = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)
+      await requireMaterialRulesAccess(recheckAccess)
+      const current = materialChangeState(row)
+      if (current.status !== 'active') {
+        throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ARCHIVED_CODE, 'restore the archived sheet before changing its rules', { field: 'projectNo' })
+      }
+      // Even an unchanged submission must belong to this registration and this revision.
+      if (current.targetId !== expectedTargetId || current.version !== expectedVersion) throw conflict()
+      if (isDeepStrictEqual(current.rules, rules)) return { ...current, written: false }
+      // Copy-only edits still advance the revision. Retain the active plan for that revision,
+      // without the saved copies. The parser returns an independent array, safe to trim here.
+      const history = materialChangeHistory(row)
+      if (current.version > 0) {
+        history.unshift({ version: current.version, active: current.rules.active })
+        if (history.length > MATERIAL_CHANGE_RULES_HISTORY_LIMIT) history.pop()
+      }
+      const version = expectedVersion + 1
+      const updated = firstRow(await trx.updateRow(
+        PROJECT_TARGET_TABLE,
+        {
+          material_change_rules: rules,
+          material_change_rules_version: version,
+          material_change_rules_history: history,
+          updated_at: now(),
+        },
+        { ...key, id: expectedTargetId, sheet_id: current.sheetId, status: 'active', material_change_rules_version: expectedVersion },
+      ))
+      if (!updated) throw conflict()
+      const result = materialChangeState(updated)
+      // A shorter window can be valid after migration, but RETURNING must confirm the full change.
+      if (updated.tenant_id !== tenantId || result.projectNo !== projectNo || result.targetId !== expectedTargetId
+        || result.sheetId !== current.sheetId || result.status !== 'active' || result.version !== version
+        || !isDeepStrictEqual(result.rules, rules) || !isDeepStrictEqual(updated.material_change_rules_history, history)) {
+        throw new StockPreparationProjectTargetStoreError(500, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT', 'could not verify the saved material change settings')
+      }
+      await onUpdated(trx, { targetId: result.targetId, projectNo, sheetId: result.sheetId, version })
+      return { ...result, written: true }
+    }).catch(error => {
+      // The project deletion fence raises lock_not_available. Never retry a write
+      // against a registration which might disappear while we wait.
+      if (error?.code === '55P03') throw conflict()
+      throw error
+    })
   }
 
   /** Every row of this tenant (active and archived), oldest first. The 200-row cap counts both. */
@@ -820,6 +986,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
 
   return {
     get, list, count, create, archive, restore, withActiveRowLocked, updateProjectFields, getProjectFields, listProjectFields, recordPullOutcome, recordCounts, tryWithOverviewLock,
+    getActiveRegistrationId, getActiveRegistrationIdWithin, getMaterialRulesBinding, getMaterialChangeRules, updateMaterialChangeRules,
     getPilotState, getPilotStateBySheetId, listPilotStates, markPilotEnabled, probeTableReadable,
   }
 }

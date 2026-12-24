@@ -51,6 +51,7 @@ import {
   STOCK_PREP_REFRESH_OBSERVATION_ROLE_PLAIN,
   STOCK_PREP_REFRESH_RENDERING_PLAIN,
   STOCK_PREP_REFRESH_REVIEW_CONCLUSION_PLAIN,
+  STOCK_PREP_RECOVERY_PLAN_OUTCOME_PLAIN,
   STOCK_PREP_ERROR_GENERIC,
   STOCK_PREP_ERROR_PLAIN,
   STOCK_PREP_ERROR_REASON_PLAIN,
@@ -213,6 +214,15 @@ describe('RS — the board stanza on the web (refreshState.ts)', () => {
     // PR-9 (R-77 ①): a fourth distinct rendering — no hold, a written change awaiting its review.
     const review = parseStockPrepRefreshStanza({ readable: true, status: 'change_pending_review', governed: 'pilot', counts: { pendingConfirm: 0, pendingReviews: 1 } })
     expect(stockPrepRefreshRendering(review)).toBe('review_pending')
+    for (const [status, rendering] of [
+      ['confirmed_pending_execution', 'confirmed_pending_execution'],
+      ['executing', 'executing'],
+      ['failed_pending_recovery', 'recovery_pending'],
+    ]) {
+      const empty = parseStockPrepRefreshStanza({ readable: true, status, governed: 'pilot', counts: { pendingConfirm: 0 } })
+      expect(stockPrepRefreshRendering(empty)).toBe(rendering)
+      expect(stockPrepRefreshRendering(empty, { pendingHolds: 1 })).toBe('pending')
+    }
     expect(stockPrepRefreshRendering(parseStockPrepRefreshStanza({ readable: true, status: 'executed_pending_settlement', governed: 'pilot', counts: { pendingConfirm: 0, pendingReviews: 2 } }))).toBe('review_pending')
     expect(stockPrepRefreshRendering(parseStockPrepRefreshStanza({ readable: true, status: 'change_pending_review', governed: 'pilot', counts: null }))).toBe('review_pending')
     expect(new Set(['not_governed', 'unreadable', 'none_pending', 'review_pending']).size).toBe(4)
@@ -524,7 +534,7 @@ describe('RS-WORDS — every hold-page token has words (the cross-side tripwire)
 })
 
 describe('RS-ERR — the export client carries clamped tokens (W2)', () => {
-  afterEach(() => wireFetch.mockReset())
+  afterEach(() => { wireFetch.mockReset() })
 
   async function exportError(details: Record<string, unknown>): Promise<StockPreparationConfirmApiError> {
     wireFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code: 'STOCK_PREP_EXPORT_BLOCKED', message: 'blocked', details } }), { status: 409 }))
@@ -603,7 +613,7 @@ function serverDryRunStatuses(): string[] {
       if (match[2]) tokens.add(match[2])
     }
   }
-  const recovery = source.match(/\bstatus: recovery \? '([a-z_]+)'/)
+  const recovery = source.match(/\b(?:status:|const status =) recovery \? '([a-z_]+)'/)
   expect(recovery, 'the preview answer\'s recovery status').not.toBeNull()
   tokens.add(recovery![1])
   return [...tokens].sort()
@@ -629,6 +639,38 @@ describe('PS — projectSync learns the batch refresh (W4)', () => {
     // Values-free: the kinds map never reaches a step or the report.
     expect(JSON.stringify(report)).not.toContain('syn_kind_sentinel')
     expect(stockPrepSyncVerdictPlain('suspended')?.zh).toContain('挂起')
+  })
+
+  it.each(['available', 'unavailable'])('reports original intake %s on a suspended sync and settlement preview only', async receivedArchive => {
+    const api = syncApi({ dryRun: vi.fn().mockResolvedValue({ ...SUSPENDED_PLAN, receivedArchive }) })
+    const report = await runStockPreparationProjectSync(api, SYN_PROJECT)
+    const check = await runStockPreparationSettlementCheck(api, SYN_PROJECT)
+    expect(report).toMatchObject({ verdict: 'suspended', receivedArchive, imported: false })
+    expect(report.steps[3]).toMatchObject({ id: 'archive', status: 'skip', reason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' })
+    expect(check).toMatchObject({ outcome: 'suspended', receivedArchive })
+    expect(api.dryRun).toHaveBeenCalledTimes(2)
+    expect(api.reconcile).not.toHaveBeenCalled()
+    expect(api.apply).not.toHaveBeenCalled()
+    expect(api.archive).not.toHaveBeenCalled()
+  })
+
+  it('omits intake status for legacy, unrecognized, contradictory and non-suspended previews', async () => {
+    for (const override of [
+      {}, { receivedArchive: 'SYN-UNKNOWN' }, { receivedArchive: { value: 'SYN-UNKNOWN' } },
+      { receivedArchive: true }, { receivedArchive: ['available'] },
+      { receivedArchive: 'available', canApply: true }, { receivedArchive: 'available', dryRunToken: 'tok_syn' },
+      { receivedArchive: 'unavailable', dryRunToken: undefined }, { receivedArchive: 'available', status: 'review_pending' },
+      { receivedArchive: 'unavailable', status: 'ready' },
+    ]) {
+      const api = syncApi({ dryRun: vi.fn().mockResolvedValue({ ...SUSPENDED_PLAN, ...override }) })
+      const report = await runStockPreparationProjectSync(api, SYN_PROJECT)
+      const check = await runStockPreparationSettlementCheck(api, SYN_PROJECT)
+      expect(report).not.toHaveProperty('receivedArchive')
+      expect(check).not.toHaveProperty('receivedArchive')
+      expect(JSON.stringify([report, check])).not.toContain('SYN-UNKNOWN')
+      expect(api.apply).not.toHaveBeenCalled()
+      expect(api.archive).not.toHaveBeenCalled()
+    }
   })
 
   it('PS-REC-1: recovery_pending ⇒ ① FAIL PLAN_RECOVERY_PENDING with openExecutions, verdict awaiting_recovery, not the source sentence', async () => {
@@ -826,6 +868,25 @@ describe('NS — rule 3b: an unfinished batch refresh, puller vs floor', () => {
     }
     expect(operatorNextStep(nextStepInput({ refreshStatus: 'pending_confirmation', refreshPendingConfirmCount: 3, canOpenRefreshQueue: false, canPull: false })).zh).toContain('请联系拉取人员')
     expect(operatorNextStep(nextStepInput({ refreshStatus: 'complete', refreshSettled: false, canOpenRefreshQueue: true })).action).toBe('check')
+  })
+
+  it('does not imply a successful write from a pending review, including unknown outcomes P5 and P9', () => {
+    const messages = [
+      STOCK_PREP_REFRESH_RENDERING_PLAIN.review_pending,
+      STOCK_PREP_ERROR_PLAIN.STOCK_PREP_REFRESH_REVIEW_PENDING,
+      STOCK_PREP_SYNC_REASON_PLAIN.PLAN_REVIEW_PENDING,
+      STOCK_PREP_SYNC_REASON_PLAIN.RECONCILE_DEFERRED_REVIEW_PENDING,
+      STOCK_PREP_SYNC_REASON_PLAIN.WRITE_REVIEW_PENDING,
+      STOCK_PREP_RECOVERY_PLAN_OUTCOME_PLAIN.invalidated_recovered,
+      STOCK_PREP_RECOVERY_PLAN_OUTCOME_PLAIN.recovered,
+      stockPrepSyncVerdictPlain('review_pending')!,
+      operatorNextStep(nextStepInput({ refreshStatus: 'change_pending_review', refreshSettled: false, refreshPendingConfirmCount: 0, canOpenRefreshQueue: true })),
+    ]
+    for (const message of messages) {
+      expect(message.zh).toContain('复核')
+      expect(message.zh).not.toMatch(/已写入|已写进去|写入成功/)
+      expect(message.en).not.toMatch(/written (content )?change|rows that landed/i)
+    }
   })
 
   it('NS-5 (PR-9): change_pending_review — a puller is sent to review it; the floor gets the sentence and no action', () => {
