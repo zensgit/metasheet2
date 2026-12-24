@@ -2918,11 +2918,11 @@ describe('MetaAutomationManager', () => {
     expect(document.querySelector('.meta-person-delivery [data-empty="true"]')).toBeNull()
   })
 
-  async function successfulTestStatus(rule: AutomationRule, steps: Array<Record<string, unknown>> = []): Promise<string> {
+  async function successfulTestStatus(rule: AutomationRule, steps: Array<Record<string, unknown>> = [], error?: string): Promise<string> {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     const { client } = mockClient([rule], {
       testExecution: {
-        id: 'exec_1', ruleId: rule.id, status: 'success', triggeredBy: 'manual_test',
+        id: 'exec_1', ruleId: rule.id, status: error ? 'failed' : 'success', ...(error ? { error } : {}), triggeredBy: 'manual_test',
         triggeredAt: '2026-12-25T00:00:00.000Z', duration: 32, steps,
       },
     })
@@ -2942,6 +2942,20 @@ describe('MetaAutomationManager', () => {
   it('says that a top-level read was simulated', async () => {
     const text = await successfulTestStatus(fakeRule(), [{ actionType: 'call_connection', status: 'success', simulated: true, output: { dryRun: true } }])
     expect(text).toBe('Test run succeeded (32 ms). External-connection reads and conversions were simulated; no external data was read.')
+  })
+
+  it('zh: a branch that waits for a read is no failure of the rule; other codes are put in words', async () => {
+    useLocale().setLocale('zh-CN')
+    const stop = 'not_started(input_unresolved)'
+    const branch = { actionType: 'condition_branch', status: 'failed', error: stop }
+    const read = { actionType: 'call_connection', status: 'success', simulated: true }
+    expect(await successfulTestStatus(fakeRule(), [read, branch], stop)).toContain('测试运行停在条件分支')
+    document.body.innerHTML = ''
+    const plain = await successfulTestStatus(fakeRule(), [branch], stop)
+    expect(plain).toContain('测试运行失败：')
+    expect(plain).not.toContain(stop)
+    document.body.innerHTML = ''
+    expect(await successfulTestStatus(fakeRule(), [], 'something else')).toBe('测试运行失败：something else')
   })
 
   it('zh: says it for a conversion in the branch that was taken, and not for one that was not', async () => {

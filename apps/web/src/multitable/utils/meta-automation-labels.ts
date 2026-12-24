@@ -454,6 +454,7 @@ export type AutomationLabelKey =
   | 'manager.testRunning'
   | 'manager.testRunningDingTalkWarning'
   | 'manager.testRunAtLeastOneActionFailed'
+  | 'manager.testRunBranchNeedsRead'
   | 'manager.testRunDingTalkSimulatedNote'
   // #5817 follow-up: test-run button refusals, keyed by the route's error code
   // (MetaAutomationManager.vue TEST_RUN_ERROR_LABELS). The server's English message is never shown.
@@ -1054,6 +1055,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'manager.testRunning',
   'manager.testRunningDingTalkWarning',
   'manager.testRunAtLeastOneActionFailed',
+  'manager.testRunBranchNeedsRead',
   'manager.testRunDingTalkSimulatedNote',
   'manager.testRunError.forbidden',
   'manager.testRunError.unauthenticated',
@@ -1811,6 +1813,10 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'manager.cardOpenInternalView': { en: 'Open internal view', zh: '打开内部处理视图' },
   'manager.testRunning': { en: 'Running test.', zh: '正在运行测试。' },
   'manager.testRunningDingTalkWarning': { en: 'Running a simulated test. No DingTalk messages are sent.', zh: '正在模拟运行测试，不会发送钉钉消息。' },
+  'manager.testRunBranchNeedsRead': {
+    en: 'The test run stopped at the condition branch: it decides by what a read returns, and a test run reads no external data. The steps after it were not tried.',
+    zh: '测试运行停在条件分支：它按读取结果判断，而测试运行不会真正读取外部数据，所以不知道走哪一支。后面的步骤没有试到。',
+  },
   'manager.testRunAtLeastOneActionFailed': { en: 'At least one action failed.', zh: '至少一个动作失败。' },
   // 客户反馈 2026-10-21 (a): a simulated test run never resolves DingTalk recipients (the dry run reads no data).
   'manager.testRunDingTalkSimulatedNote': {

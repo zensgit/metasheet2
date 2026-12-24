@@ -1042,6 +1042,7 @@ import {
 } from '../automationRecipes'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { storedRuleHasDeletedTriggerSelfMutation } from '../automationSaveBlockReasons'
+import { callConnectionErrorText } from '../callConnectionStepView'
 import { CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'
 
 const props = defineProps<{
@@ -2165,9 +2166,14 @@ function describeTestRunExecution(execution: AutomationExecution): AutomationTes
   const durationMs = typeof execution.duration === 'number' ? execution.duration : undefined
   const duration = typeof durationMs === 'number' ? ` (${Math.round(durationMs)} ms)` : ''
   if (execution.status === 'failed' || failedStep) {
+    const raw = execution.error || failedStep?.error || ''
+    // The branch asks for the result of a read, and a test run reads nothing: that says nothing about the rule.
+    if (raw === 'not_started(input_unresolved)' && failedStep?.actionType === 'condition_branch' && simulatedReads(execution)) {
+      return { status: 'warning', message: l('manager.testRunBranchNeedsRead') }
+    }
     return {
       status: 'failed',
-      message: automationTestRunFailed(execution.error || failedStep?.error || '', isZh.value),
+      message: automationTestRunFailed(callConnectionErrorText(raw, isZh.value) ?? raw, isZh.value),
     }
   }
   // 客户反馈 2026-10-21 (a): a DingTalk person message that skipped recipients is never reported as a plain
