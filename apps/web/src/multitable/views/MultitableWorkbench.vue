@@ -5786,16 +5786,25 @@ function onSetFrozenRows(frozenTopRowCount: number) {
 // instant feedback, and a toast on every failed resize-drag would be noise (owner-deferred decision).
 // A member who has canManageViews is refused only when this view's grant was lowered while it was open: they are told,
 // the stored values come back, and both reads below fetch the grant again, so the view is locked from then on.
+const displayPrefRollbacks = new Map<string, number>()
 async function persistDisplayPref(config: Record<string, unknown>) {
   const viewId = workbench.activeViewId.value
   if (!viewId) return
   // A locked view (see isSharedViewSettingsLocked): width / density / collapse stay local, the PATCH is not sent.
   if (isSharedViewSettingsLocked(viewId)) return
+  const rollbacks = displayPrefRollbacks.get(viewId) ?? 0
   try {
     await workbench.client.updateView(viewId, { config })
     await workbench.loadSheetMeta(workbench.activeSheetId.value)
   } catch (e: any) {
     if (e?.code !== 'FORBIDDEN' || !caps.canManageViews.value || viewId !== workbench.activeViewId.value) return
+    // Sent before a refusal that has already put the stored values back: what is on screen now is newer.
+    if ((displayPrefRollbacks.get(viewId) ?? 0) !== rollbacks) return
+    displayPrefRollbacks.set(viewId, rollbacks + 1)
+    // A form or a record opened earlier left its own copy of the grant, which would win over the one read below.
+    for (const held of [standaloneFormViewPermissions, deepLinkedRecordViewPermissions]) {
+      held.value = Object.fromEntries(Object.entries(held.value).filter(([id]) => id !== viewId))
+    }
     showError(metaCoreLabel('view.settingsLocked', isZh.value))
     columnWidthOverrides.value = {}
     seededDisplayPrefs = null

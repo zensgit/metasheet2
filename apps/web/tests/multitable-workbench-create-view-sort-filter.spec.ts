@@ -910,6 +910,7 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     document.body.innerHTML = ''
     showErrorSpy.mockReset()
     canManageViews = true
+    window.history.replaceState(null, '', window.location.pathname) // an opened record stays in the address
     useLocale().setLocale('en')
     vi.restoreAllMocks()
     vi.useRealTimers()
@@ -1283,6 +1284,48 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     await resizeTitle(300)
     expect(gridStub(container!).dataset.widths).toBe('{"fld_title":300}')
     expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('the grant a record opened earlier brought along does not outlive the refusal', async () => {
+    const env = await mountThenLowerGrant()
+    workbenchMock.client.getRecord.mockResolvedValue({
+      record: { id: 'rec_far', version: 1, data: {} },
+      viewPermissions: { view_grid: { canAccess: true, canConfigure: true, canDelete: true } },
+    })
+    app!.unmount()
+    app = createApp(defineComponent({ setup: () => () => h(MultitableWorkbench as Component, { recordId: 'rec_far' }) }))
+    app.mount(container!)
+    await flushUi(20)
+    expect(workbenchMock.client.getRecord).toHaveBeenCalled()
+    expect(gridStub(container!).dataset.viewLockedHint).toBe('') // the record's copy says the settings may be saved
+    await resizeTitle(280)
+    expect(showErrorSpy.mock.calls).toEqual([[HINT_EN]])
+    expect(gridStub(container!).dataset.viewLockedHint).toBe(HINT_EN)
+    await resizeTitle(300)
+    expect(gridStub(container!).dataset.widths).toBe('{"fld_title":300}')
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refusal that arrives after an earlier one was undone leaves the choices made since alone', async () => {
+    const env = await mountThenLowerGrant()
+    const refuse: Array<() => void> = []
+    env.workbenchUpdateView.mockImplementation(() => new Promise((_resolve, reject) => {
+      refuse.push(() => reject(Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' })))
+    }))
+    toolbarEmit(container!, 'set-row-density', 'expanded')
+    await resizeTitle(280)
+    expect(refuse).toHaveLength(2)
+    refuse[1]()
+    await flushUi()
+    expect(gridStub(container!).dataset).toMatchObject({ widths: '{}', rowDensity: 'normal', viewLockedHint: HINT_EN })
+    await resizeTitle(300)
+    toolbarEmit(container!, 'set-row-density', 'compact')
+    await flushUi()
+    refuse[0]()
+    await flushUi()
+    expect(gridStub(container!).dataset).toMatchObject({ widths: '{"fld_title":300}', rowDensity: 'compact' })
     expect(showErrorSpy).toHaveBeenCalledTimes(1)
   })
 
