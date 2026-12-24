@@ -1323,3 +1323,110 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     expect(showErrorSpy.mock.calls).toEqual([['更改未能保存到视图'], ['更改未能保存到视图']])
   })
 })
+
+describe('MultitableWorkbench: a column drag that moves the shared field order', () => {
+  let app: VueApp<Element> | null = null
+  let container: HTMLDivElement | null = null
+
+  afterEach(() => {
+    app?.unmount()
+    container?.remove()
+    app = null
+    container = null
+    document.body.innerHTML = ''
+    showErrorSpy.mockReset()
+    useLocale().setLocale('en')
+    vi.restoreAllMocks()
+  })
+
+  // The sheet's fields as stored; PATCH /fields/:id waits until the test answers it.
+  async function mountDrag() {
+    const env = setup()
+    const stored = [['fld_title', 0], ['fld_key', 1], ['fld_owner', 2]] as Array<[string, number]>
+    const loadView = env.loadView.getMockImplementation()!
+    env.loadView.mockImplementation(async (params) => ({
+      ...await loadView(params),
+      fields: [...stored].sort((a, b) => a[1] - b[1]).map(([id, order]) => ({ ...FIELDS.find((f) => f.id === id)!, order })),
+    }) as never)
+    const answers: Array<(error?: Error) => void> = []
+    workbenchMock.client.updateField.mockImplementation((id: string, { order }: { order: number }) => new Promise<void>((resolve, reject) => {
+      answers.push((error) => {
+        if (error) return reject(error)
+        const current = stored.find(([field]) => field === id)![1]
+        for (const row of stored) {
+          if (row[0] === id) row[1] = order
+          else if (row[1] >= order && row[1] < current) row[1] += 1
+          else if (row[1] > current && row[1] <= order) row[1] -= 1
+        }
+        resolve()
+      })
+    }))
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(defineComponent({ setup: () => () => h(MultitableWorkbench as Component) }))
+    app.mount(container)
+    await flushUi()
+    const columns = () => (container!.querySelector('[data-stub-MetaGridTable]') as HTMLElement).dataset.columns
+    expect(columns()).toBe('fld_title fld_key fld_owner')
+    const calls = () => workbenchMock.client.updateField.mock.calls as Array<[string, { order: number }]>
+    return { env, answers, columns, calls }
+  }
+
+  it('a refused or failed write is reported and the stored order is shown again', async () => {
+    useLocale().setLocale('zh-CN')
+    const { env, answers, columns } = await mountDrag()
+    const loads = env.loadView.mock.calls.length
+    gridTableProbe.emitReorder!('fld_owner', 'fld_title')
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_title fld_key')
+    answers[0](new Error('Failed to update field'))
+    await flushUi()
+    expect(showErrorSpy.mock.calls).toEqual([['列顺序未能保存']])
+    expect(env.loadView).toHaveBeenCalledTimes(loads + 1)
+    expect(columns()).toBe('fld_title fld_key fld_owner')
+  })
+
+  it('a second drag waits for the first and starts from the order it left', async () => {
+    const { env, answers, columns, calls } = await mountDrag()
+    const loads = env.loadView.mock.calls.length
+    gridTableProbe.emitReorder!('fld_owner', 'fld_title')
+    gridTableProbe.emitReorder!('fld_key', 'fld_title')
+    await flushUi()
+    expect(calls()).toEqual([['fld_owner', { order: 0 }]])
+    answers[0]()
+    await flushUi()
+    expect(calls()).toEqual([['fld_owner', { order: 0 }], ['fld_key', { order: 1 }]])
+    answers[1]()
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_key fld_title')
+    expect(env.loadView).toHaveBeenCalledTimes(loads) // saved: nothing to read again
+    await realtimeReload()
+    expect(columns()).toBe('fld_owner fld_key fld_title')
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('a second drag after a failed first one starts from the stored order', async () => {
+    const { answers, columns, calls } = await mountDrag()
+    gridTableProbe.emitReorder!('fld_owner', 'fld_title')
+    gridTableProbe.emitReorder!('fld_key', 'fld_title')
+    await flushUi()
+    answers[0](new Error('Failed to update field'))
+    await flushUi()
+    expect(calls().slice(1)).toEqual([['fld_key', { order: 0 }]])
+    answers[1]()
+    await flushUi()
+    expect(columns()).toBe('fld_key fld_title fld_owner')
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('a reload that read the fields before the order was saved does not stay on screen', async () => {
+    const { answers, columns } = await mountDrag()
+    gridTableProbe.emitReorder!('fld_owner', 'fld_title')
+    await flushUi()
+    await realtimeReload()
+    expect(columns()).toBe('fld_title fld_key fld_owner')
+    answers[0]()
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_title fld_key')
+  })
+})

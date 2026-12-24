@@ -7152,25 +7152,49 @@ function onAutoFitColumns() {
 
 // --- Field reorder ---
 // Slice 3c: route by personal-vs-shared. Personal mode ON → write ONLY personal-config.fieldOrder (never the
-// shared field.order); OFF → the unchanged shared path. Logic + goldens live in utils/reorder-view-fields.ts.
+// shared field.order); OFF → the shared path. Logic + goldens live in utils/reorder-view-fields.ts.
+// One drag at a time: the next one starts from the order the one before it left on screen.
+let fieldReorders: Promise<void> = Promise.resolve()
 function onReorderField(fromId: string, toId: string) {
+  const sheetId = workbench.activeSheetId.value
   const viewId = workbench.activeViewId.value
+  fieldReorders = fieldReorders.then(() => saveFieldReorder(sheetId, viewId, fromId, toId))
+}
+async function saveFieldReorder(sheetId: string, viewId: string, fromId: string, toId: string): Promise<void> {
+  if (sheetId !== workbench.activeSheetId.value) return
   const isPersonal = personalViewsEnabled.value && personalView.isPersonalMode(viewId)
   // 客户反馈 2026-09-24 #5 / #6075 round 2: a personal order is the WHOLE visible-column list, derived from the grid's
   // hidden / order state. While the view's load is in flight or has failed that state is not the view's own (it
   // was reset on the switch), so writing it would replace the view's stored personal order — drop the drag.
   if (isPersonal && !grid.isViewStateLoadedFor(viewId)) return
-  void reorderViewFields({
-    fromId,
-    toId,
-    isPersonal,
-    viewId,
-    sharedFields: grid.fields.value,
-    visibleFieldIds: grid.visibleFields.value.map((f) => f.id),
-    client: workbench.client,
-    onSharedOrder: (arr) => { grid.fields.value = arr },
-    onPersonalOrder: (ids) => { grid.fieldOrder.value = ids },
-  })
+  const before = grid.fields.value
+  let shown = before
+  let saved = true
+  try {
+    await reorderViewFields({
+      fromId,
+      toId,
+      isPersonal,
+      viewId,
+      sharedFields: before,
+      visibleFieldIds: grid.visibleFields.value.map((f) => f.id),
+      client: workbench.client,
+      onSharedOrder: (arr) => {
+        grid.fields.value = arr
+        shown = grid.fields.value
+      },
+      onPersonalOrder: (ids) => { grid.fieldOrder.value = ids },
+    })
+  } catch {
+    saved = false
+    showError(wb('toast.fieldOrderSaveFailed', isZh.value))
+  }
+  if (sheetId !== workbench.activeSheetId.value) return
+  // Not saved: show what is stored. The same when a reload replaced the fields meanwhile: it may have read them half saved.
+  const replaced = grid.fields.value !== shown
+  if (saved && !replaced) return
+  if (!replaced) grid.fields.value = before
+  await grid.loadViewData(grid.page.value.offset)
 }
 
 // --- Bulk import ---

@@ -8,7 +8,7 @@ import { writePersonalConfigMerged, type PersonalConfigWriteClient } from './per
  * Two LOAD-BEARING constraints (each has a golden in reorder-view-fields.spec.ts):
  *  1. In personal mode a drag writes ONLY the actor's `personal-config.fieldOrder` — it NEVER calls
  *     `updateField({ order })` (which is the SHARED field order every user sees). The shared path (personal
- *     off) is unchanged: reorder `grid.fields` and persist each `field.order`, byte-for-byte as before.
+ *     off) reorders `grid.fields` and persists `field.order` (see planOrderWrites).
  *  2. Writing `fieldOrder` MUST preserve the actor's other personal facets (filter/sort/group/hidden). The
  *     backend PUT replaces the whole config row, so we read-merge-write: fetch the current personal config,
  *     spread it, and set only `fieldOrder`.
@@ -40,7 +40,7 @@ export interface ReorderViewFieldsParams {
   /** True iff personal views are enabled AND the active view's personal toggle is ON. */
   isPersonal: boolean
   viewId: string
-  /** grid.fields.value — the shared field list (drives shared `field.order`). */
+  /** grid.fields.value — the shared field list, with each field's stored `order`. */
   sharedFields: readonly MetaField[]
   /** grid.visibleFields ids — the user-visible order the personal drag reorders. */
   visibleFieldIds: readonly string[]
@@ -51,6 +51,45 @@ export interface ReorderViewFieldsParams {
   onPersonalOrder: (ids: string[]) => void
 }
 
+/**
+ * What PATCH /fields/:fieldId { order } does on the server: the fields between the old and the new number move one step
+ * towards the old one, then the field takes the new number.
+ */
+function applyOrderWrite(orders: Map<string, number>, fieldId: string, next: number): void {
+  const current = orders.get(fieldId)!
+  for (const [id, order] of orders) {
+    if (order >= next && order < current) orders.set(id, order + 1)
+    else if (order > current && order <= next) orders.set(id, order - 1)
+  }
+  orders.set(fieldId, next)
+}
+
+/** The writes that, sent one after another, store the fields as `ids`; and the numbers they leave behind. */
+function planOrderWrites(ids: readonly string[], stored: ReadonlyMap<string, number>, fromId: string, toId: string) {
+  let orders = new Map(stored)
+  let writes: Array<{ fieldId: string; order: number }> = []
+  const write = (fieldId: string, order: number) => {
+    applyOrderWrite(orders, fieldId, order)
+    writes.push({ fieldId, order })
+  }
+  // The leading fields whose number is below that of every field after them: these are in place.
+  const inPlace = () => {
+    const count = ids.findIndex((id, index) => ids.slice(index + 1).some((later) => orders.get(later)! <= orders.get(id)!))
+    return count < 0 ? ids.length : count
+  }
+  // The dragged field takes the number of the one it was dropped on; the server moves the others.
+  write(fromId, stored.get(toId)!)
+  if (inPlace() === ids.length) return { orders, writes }
+  // Not enough where fields share a number (older half-saved drags). Then put every field that is not in place behind
+  // all others, in turn. Each such write can take one off the numbers written before it, hence the gap of `ids.length`.
+  orders = new Map(stored)
+  writes = []
+  const behindAll = Math.max(...stored.values()) + ids.length
+  for (let index = inPlace(); index < ids.length; index += 1) write(ids[index], behindAll + index)
+  return { orders, writes }
+}
+
+/** Rejects when a write was refused or failed; the writes after it are not sent. */
 export async function reorderViewFields(params: ReorderViewFieldsParams): Promise<void> {
   if (params.isPersonal) {
     // --- Personal path (constraint 1: NEVER updateField; constraint 2: preserve other facets) ---
@@ -65,13 +104,12 @@ export async function reorderViewFields(params: ReorderViewFieldsParams): Promis
     return
   }
 
-  // --- Shared path (unchanged from pre-3c: reorder all fields, persist each field.order) ---
-  const arr = [...params.sharedFields]
-  const fromIdx = arr.findIndex((f) => f.id === params.fromId)
-  const toIdx = arr.findIndex((f) => f.id === params.toId)
-  if (fromIdx < 0 || toIdx < 0) return
-  const [moved] = arr.splice(fromIdx, 1)
-  arr.splice(toIdx, 0, moved)
-  params.onSharedOrder(arr)
-  await Promise.all(arr.map((field, index) => params.client.updateField(field.id, { order: index }))).catch(() => {})
+  // --- Shared path: one write at a time. Sent together they shift each other's rows and end in another order. ---
+  const byId = new Map(params.sharedFields.map((field) => [field.id, field]))
+  const ids = moveWithin([...byId.keys()], params.fromId, params.toId)
+  if (!ids) return
+  const stored = new Map(params.sharedFields.map((field) => [field.id, field.order ?? 0]))
+  const { orders, writes } = planOrderWrites(ids, stored, params.fromId, params.toId)
+  params.onSharedOrder(ids.map((id) => ({ ...byId.get(id)!, order: orders.get(id) })))
+  for (const { fieldId, order } of writes) await params.client.updateField(fieldId, { order })
 }
