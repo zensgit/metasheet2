@@ -1280,7 +1280,7 @@ const targetNoticeText = computed<StockPrepPlainEntry>(() => {
     const next = targetPlain(notice.mayRestore ? 'restore_pending' : 'contact_puller_restore')
     return { zh: status.zh, en: status.en, zhNext: next.zh, enNext: next.en }
   }
-  if (notice.kind === 'probe_failed') return targetPlain('probe_failed')
+  if (notice.kind === 'probe_failed' || notice.kind === 'create_unconfirmed') return targetPlain(notice.kind)
   return stockPrepErrorPlain(notice.code ?? '')
 })
 
@@ -1649,11 +1649,16 @@ async function runFromHome() {
   const outcome = await onRun()
   if (!outcome) return
   if (outcome.kind !== 'synced') {
-    return { open: false, cancelled: outcome.kind === 'cancelled', message: bi(targetNoticeText.value.zh, targetNoticeText.value.en) }
+    const { zh, en, zhNext = '', enNext = '' } = targetNoticeText.value
+    // Some next steps ask for the error code, which the home page shows nowhere else.
+    const code = zhNext.includes('代码') && 'code' in outcome && outcome.code ? ` (${outcome.code})` : ''
+    return { open: false, cancelled: outcome.kind === 'cancelled', listChanged: outcome.kind === 'create_unconfirmed',
+      message: `${bi(`${zh}${zhNext}`, `${en} ${enNext}`.trim())}${code}` }
   }
   const { report } = outcome
   // The home list is on screen when the project is not opened: say whether this run changed what it lists.
-  const listChanged = outcome.createdSheet || outcome.mode === 'shared_recreated'
+  // 'created' also covers a sheet a colleague (or a create whose answer was lost) made: the list does not have it yet.
+  const listChanged = outcome.mode === 'created' || outcome.mode === 'shared_recreated'
   const plan = report.steps.find(step => step.id === 'dry-run')
   if (report.verdict === 'not_written') {
     const message = outcome.mode === 'shared_recreated'

@@ -934,9 +934,9 @@ describe('項目接入 — the four-step import run', () => {
     expect(report).not.toHaveProperty('receivedArchive')
   })
 
-  it('a failed write blocks the archive and reports 数据没有变化', async () => {
+  it('a failed write (here an expired token, which nobody had used) blocks the archive and reports 数据没有变化', async () => {
     const api = makeApi({
-      apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/apply', { code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' })),
+      apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/apply', { code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', detailReason: 'expired' })),
     })
     const report = await runStockPreparationProjectSync(api, PROJECT_NO)
     expect(stepOf(report, 'apply')).toMatchObject({ status: 'fail', reason: 'WRITE_FAILED' })
@@ -1378,7 +1378,8 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
     const api = makeApi({ apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(status, '/apply', { code, detailPartial: false })) })
     const report = await runStockPreparationProjectSync(api, PROJECT_NO)
     expect(stepOf(report, 'apply')).toMatchObject({ status: 'fail', reason, detail: { status, code } })
-    expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip', reason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' })
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip',
+      reason: reason === 'WRITE_PROJECT_LOCKED' ? 'BATCH_ARCHIVE_WRITE_UNCONFIRMED' : 'BATCH_ARCHIVE_NOT_ATTEMPTED' })
     expect(classifyWriteLockFailure(code, { partial: false })).toBe(reason)
     const plain = STOCK_PREP_SYNC_REASON_PLAIN[reason]
     expect(plain).toBeDefined()
@@ -1388,20 +1389,27 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
     assertValuesFree(report)
   })
 
+  // The last three: the browser sent the write again after its connection dropped, and only that copy's refusal came back.
   it.each([
-    ['no answer at all', new TypeError('synthetic connection reset')],
-    ['a gateway timeout without a code', new StockPreparationProjectSyncCallError(504, '/apply', {})],
-    ['an answer that cannot be read', new StockPreparationProjectSyncCallError(200, '/apply', { malformed: true })],
-  ])('a write whose answer was lost (%s) says the rows may be there, never that nothing changed', async (_name, error) => {
+    ['no answer at all', new TypeError('synthetic connection reset'), 'WRITE_ANSWER_LOST'],
+    ['a gateway timeout without a code', new StockPreparationProjectSyncCallError(504, '/apply', {}), 'WRITE_ANSWER_LOST'],
+    ['an answer that cannot be read', new StockPreparationProjectSyncCallError(200, '/apply', { malformed: true }), 'WRITE_ANSWER_LOST'],
+    ['its token already used', new StockPreparationProjectSyncCallError(409, '/apply', { code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' }), 'WRITE_ANSWER_LOST'],
+    ['the sheet still being written', new StockPreparationProjectSyncCallError(409, '/apply', { code: 'STOCK_PREP_PROJECT_WRITE_LOCKED' }), 'WRITE_PROJECT_LOCKED'],
+    ['the write lock contended', new StockPreparationProjectSyncCallError(409, '/apply', { code: 'STOCK_PREP_PROJECT_WRITE_LOCKED', detailReason: 'contention' }), 'WRITE_LOCK_BUSY'],
+  ])('a write whose answer was lost (%s) says the rows may be there, never that nothing changed', async (_name, error, reason) => {
     const api = makeApi({ apply: vi.fn().mockRejectedValue(error) })
     const report = await runStockPreparationProjectSync(api, PROJECT_NO)
-    expect(stepOf(report, 'apply')).toMatchObject({ status: 'fail', reason: 'WRITE_ANSWER_LOST' })
+    expect(api.apply).toHaveBeenCalledTimes(1)
+    expect(stepOf(report, 'apply')).toMatchObject({ status: 'fail', reason })
     expect(applyStepMayHaveLanded(stepOf(report, 'apply'))).toBe(true)
     expect(report.verdict).toBe('write_unconfirmed')
     expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip', reason: 'BATCH_ARCHIVE_WRITE_UNCONFIRMED' })
     expect(api.archive).not.toHaveBeenCalled()
-    const plain = STOCK_PREP_SYNC_REASON_PLAIN.WRITE_ANSWER_LOST
-    expect(`${plain.zh}${plain.zhNext}`).not.toContain('没有变化')
+    const plain = STOCK_PREP_SYNC_REASON_PLAIN[reason]
+    expect(`${plain.zh}${plain.zhNext}`).not.toMatch(/没有变化|没有写/)
+    expect(`${plain.en} ${plain.enNext}`).not.toMatch(/nothing was|did not write/i)
+    expect(plain.zhNext).toContain('刷新备料表核对')
     assertValuesFree(report)
   })
 
@@ -1411,6 +1419,8 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
     ['a 200 page', 200, '<html></html>', 'WRITE_ANSWER_LOST'],
     ['a 500 that was cut off', 500, '{"ok":fal', 'WRITE_ANSWER_LOST'],
     ['a gateway page with another 5xx', 524, '<html></html>', 'WRITE_ANSWER_LOST'],
+    ['a token that is already gone', 409, '{"ok":false,"error":{"code":"TABLE_ACTION_DRY_RUN_TOKEN_INVALID","details":{}}}', 'WRITE_ANSWER_LOST'],
+    ['a token nobody used in time', 409, '{"ok":false,"error":{"code":"TABLE_ACTION_DRY_RUN_TOKEN_INVALID","details":{"reason":"expired"}}}', 'WRITE_FAILED'],
     ['a refusal page (4xx)', 403, '<html></html>', 'WRITE_FAILED'],
     ['this server\'s own failure', 500, '{"ok":false,"error":{"code":"SOME_FAILURE"}}', 'WRITE_FAILED'],
     ['this server\'s own failure without a code', 500, '{"ok":false}', 'WRITE_FAILED'],
@@ -1489,7 +1499,7 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
       expect(`${plain.zh}${plain.zhNext}`).not.toContain('另一次同步')
       expect(plain.en.toLowerCase()).not.toContain('another run')
     }
-    // a real holder still reads as "someone is writing"
+    // a real holder still reads as "a write is running"
     expect(classifyWriteLockFailure('STOCK_PREP_PROJECT_WRITE_LOCKED', { detailReason: null })).toBe('WRITE_PROJECT_LOCKED')
     expect(classifyPlanReadFailureReason(409, 'STOCK_PREP_PROJECT_WRITE_LOCKED')).toBe('PLAN_PROJECT_WRITE_LOCKED')
   })

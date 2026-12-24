@@ -2368,7 +2368,9 @@ async function consumeDryRunToken(tokenStore, token, expected) {
   }
   const expiresAt = Date.parse(stored.expiresAt)
   if (!Number.isNaN(expiresAt) && expiresAt < Date.now()) {
-    throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dryRunToken is expired')
+    // The record was still there, so nobody had used this token: the page may say that nothing was written. A missing
+    // record (above) carries no reason, because an earlier copy of the same request may have used it and written.
+    throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dryRunToken is expired', { reason: 'expired' })
   }
   if (stored.actionId !== expected.actionId || stored.parametersHash !== expected.parametersHash || (expected.revision && stored.revision !== expected.revision)) {
     throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH', 'dryRunToken does not match the current dry-run revision')

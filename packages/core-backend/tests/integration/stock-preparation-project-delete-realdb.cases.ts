@@ -5,7 +5,7 @@ import express from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { registerProjectDeleteRetentionCases } from './stock-preparation-project-delete-retention-realdb.cases'
-import { exerciseProjectDeleteDelivery } from './stock-preparation-project-delete-delivery-realdb.cases'
+import { exerciseProjectDeleteDelivery, exerciseTwoFirstCreates } from './stock-preparation-project-delete-delivery-realdb.cases'
 import { exerciseSharedRecreation } from './stock-preparation-shared-recreation-realdb.cases'
 import { exerciseSharedTrashCleanup } from './stock-preparation-project-delete-shared-trash-realdb.cases'
 import { usePinnedServer } from '../utils/pinned-server'
@@ -393,6 +393,10 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
     test('delivery rehearsal pulls through the scheduler, fills a manual row over HTTP, deletes both sources and exercises the unchanged schedule', async () => {
       await exerciseProjectDeleteDelivery(pinned, fixture, project(tenant(), 'delivery'))
     }, 120000)
+
+    test('two first creates of one project at once: one sheet, and the second answers that it already exists', async () => {
+      await exerciseTwoFirstCreates(pinned, fixture, newScope('two-first-creates'))
+    }, 60000)
 
     test('cleans a shared pull-only project with only recycle-bin records and leaves its schedule paused', async () => {
       const scope = newScope('shared-trash-only')

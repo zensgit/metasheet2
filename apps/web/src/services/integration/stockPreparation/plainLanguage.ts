@@ -4080,11 +4080,13 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     enNext: 'You can sync again — re-syncing cannot scramble your data.',
   }),
   /** Batch-refresh phase 0 step 1 — the write refused or stopped by the project write lock. */
+  // The run that is writing can be an earlier copy of this very write (the browser sends it again when the connection
+  // drops), so neither this entry nor WRITE_LOCK_BUSY may say that nothing was written.
   WRITE_PROJECT_LOCKED: Object.freeze({
-    zh: '另一次同步正在写入这张备料表,这次没有写',
-    en: 'Another run is writing this stock-prep sheet, so this one did not write',
-    zhNext: '等它写完再同步一次。',
-    enNext: 'Sync again once it finishes.',
+    zh: '这张备料表正在写入(可能就是刚才这一次),数据可能已经写进去',
+    en: 'This stock-prep sheet is being written right now, possibly by this very pull; the rows may already be in it',
+    zhNext: '请过几分钟刷新备料表核对,再同步一次;已经写进去的行不会重复写。',
+    enNext: 'Refresh the sheet in a few minutes to check, then sync again; rows that landed will not be written twice.',
   }),
   WRITE_PLAN_SUPERSEDED: Object.freeze({
     zh: '已有更新的试算,这份计划不再有效,没有写入',
@@ -4141,10 +4143,10 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   }),
   /** Review round 1: lost a race for the write lock while NO run holds it — busy, not "someone is writing". */
   WRITE_LOCK_BUSY: Object.freeze({
-    zh: '系统正忙,这次没有写入',
-    en: 'The system is busy, so nothing was written',
-    zhNext: '请稍后重试。',
-    enNext: 'Please try again shortly.',
+    zh: '系统正忙,还不知道数据是否已经写进备料表',
+    en: 'The system is busy; it is not known whether the rows reached the sheet',
+    zhNext: '请过几分钟刷新备料表核对,再同步一次;已经写进去的行不会重复写。',
+    enNext: 'Refresh the sheet in a few minutes to check, then sync again; rows that landed will not be written twice.',
   }),
   // S2 (R-36, Q4): there is no 「撤销新建」 — the new sheet stays, empty, until somebody pulls into it.
   WRITE_NOT_CONFIRMED: Object.freeze({
@@ -4860,8 +4862,16 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
   probe_failed: Object.freeze({
     zh: '没能读到这个项目的备料表状态,这次没有拉取,什么都没有改动。',
     en: 'This project’s stock-preparation sheet state could not be read, so nothing was pulled and nothing changed.',
-    zhNext: '按「重试」再读一次;一直这样就把报错代码给管理员。',
-    enNext: 'Press Try again to read it again; if it keeps happening, give an administrator the error code.',
+    // No button name: the home page shows this too and has no 「重试」.
+    zhNext: '请再试一次;一直这样就把报错代码给管理员。',
+    enNext: 'Try again; if it keeps happening, give an administrator the error code.',
+  }),
+  /** The create was sent and its answer never came, and a second look found no sheet (yet). */
+  create_unconfirmed: Object.freeze({
+    zh: '没有等到建表结果,这个项目的备料表可能已经建好;这次没有拉取数据。',
+    en: 'No answer to creating the sheet came back, so this project’s sheet may already exist; no data was pulled this time.',
+    zhNext: '请过几分钟再拉取一次;不会建出第二张表。',
+    enNext: 'Pull again in a few minutes; a second sheet is never created.',
   }),
   retry_action: Object.freeze({ zh: '重试', en: 'Try again' }),
   // S2 fix round 1 (refuter #1): the project sheet lacks the customer's extension columns. A puller

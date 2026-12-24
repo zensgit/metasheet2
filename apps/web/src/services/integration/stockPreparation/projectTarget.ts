@@ -993,6 +993,8 @@ export type StockPrepProjectPullOutcome =
   | { kind: 'archived'; mayRestore: boolean; state: StockPrepProjectTargetState }
   /** The create (or the repair's replay) was refused; nothing was pulled. */
   | { kind: 'create_refused'; status: number; code: string | null }
+  /** The create's answer was lost and no active sheet was found afterwards: it may or may not have been made. */
+  | { kind: 'create_unconfirmed' }
   /** The sheet state could not be read (not the switch-off 404): nothing was pulled. */
   | { kind: 'probe_failed'; status: number; code: string | null }
 
@@ -1011,6 +1013,13 @@ export interface StockPrepProjectPullDeps {
   isCurrent?: () => boolean
   /** A previously confirmed recreation whose manual import has not finished on this panel. */
   sharedRetry?: { deletionId: string | null; remember: (deletionId: string | null) => void }
+}
+
+/** No answer to the create, a gateway's in its place, or one that cannot be read: the server may have made the sheet. */
+function createAnswerLost(error: unknown): boolean {
+  if (projectTargetErrorCode(error) !== null) return false
+  const status = projectTargetErrorStatus(error)
+  return status === 0 || status >= 500 || (error instanceof StockPreparationProjectTargetCallError && error.malformed)
 }
 
 async function rereadCounts(
@@ -1101,7 +1110,11 @@ export async function runStockPreparationProjectPull(
     } catch (error) {
       const code = projectTargetErrorCode(error)
       if (isStockPrepProjectSheetsDisabled(error)) return legacy()
-      if (code !== STOCK_PREP_PROJECT_TARGET_EXISTS_CODE) {
+      if (createAnswerLost(error)) {
+        // Look once, never create again. A sheet that is there is this project's one sheet, as for EXISTS below.
+        const found = await rereadCounts(api, projectNo, deps.isCurrent)
+        if (found?.status !== 'active') return { kind: 'create_unconfirmed' }
+      } else if (code !== STOCK_PREP_PROJECT_TARGET_EXISTS_CODE) {
         return { kind: 'create_refused', status: projectTargetErrorStatus(error), code }
       }
       // EXISTS: a colleague's create won the race — it is this project's one sheet; carry on.

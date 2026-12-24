@@ -163,15 +163,16 @@ test('T1 the existing refusals keep their codes, and a refused token stays burne
   )
   await assert.rejects(
     () => tableActionInternals.consumeDryRunToken(storage, mismatched, { actionId: 'swl-action', parametersHash: 'swl-parameters-hash' }),
-    (error) => error.status === 409 && error.code === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID',
-    'a mismatched claim burns the token (single-use semantics unchanged)',
+    (error) => error.status === 409 && error.code === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' && error.details.reason === undefined,
+    'a mismatched claim burns the token (single-use semantics unchanged); a missing token does not claim nobody used it',
   )
   const expired = await mintToken(storage)
   const key = Array.from(storage.map.keys()).find((k) => k.endsWith(expired))
   storage.map.set(key, { ...storage.map.get(key), expiresAt: '2000-01-01T00:00:00.000Z' })
   await assert.rejects(
     () => tableActionInternals.consumeDryRunToken(storage, expired, { actionId: 'swl-action', parametersHash: 'swl-parameters-hash' }),
-    (error) => error.status === 409 && error.code === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID',
+    (error) => error.status === 409 && error.code === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' && error.details.reason === 'expired',
+    'an expired token that was still there was never used, and the page may say so',
   )
   assert.equal(storage.map.size, 0)
 })

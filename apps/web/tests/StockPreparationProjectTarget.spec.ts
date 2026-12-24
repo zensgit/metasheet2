@@ -684,6 +684,36 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     expect(offLog).not.toContain('confirm:write')
   })
 
+  const LOST_CREATES: Array<[string, Error]> = [
+    ['no answer at all', new TypeError('synthetic connection reset')],
+    ['a gateway timeout', new StockPreparationProjectTargetCallError(504, 'POST')],
+    ['an answer that cannot be read', new StockPreparationProjectTargetCallError(201, 'POST', { malformed: true })],
+  ]
+  it.each(LOST_CREATES)('a create whose answer was lost (%s): looks once and carries on with the sheet it finds, asking before the write', async (_name, error) => {
+    const log: string[] = []
+    const { deps: d } = deps(log, [ABSENT(), targetState()], { write: false }, true, async () => { throw error })
+    const outcome = await runStockPreparationProjectPull({ ...d, onSourceChecked: () => log.push('checked') }, PROJECT)
+    expect(log).toEqual(['target.get', 'target.create', 'target.get', 'checked', 'dryRun', 'confirm:write', 'target.get'])
+    expect(outcome).toMatchObject({ kind: 'synced', mode: 'created', createdSheet: false })
+  })
+
+  it.each([
+    ...LOST_CREATES.map(([name, error]) => [name, error, ABSENT()] as const),
+    ['a gateway timeout, then no answer to the look either', LOST_CREATES[1][1], new TypeError('synthetic connection reset')] as const,
+  ])('a create whose answer was lost (%s) and no sheet found: the outcome is unknown, nothing is created or planned again', async (_name, error, second) => {
+    const log: string[] = []
+    const { deps: d } = deps(log, [ABSENT(), second], {}, true, async () => { throw error })
+    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'create_unconfirmed' })
+    expect(log).toEqual(['target.get', 'target.create', 'target.get'])
+  })
+
+  it('a refusal without a code (a 4xx) is still a refusal: no second look', async () => {
+    const log: string[] = []
+    const { deps: d } = deps(log, [ABSENT()], {}, true, async () => { throw new StockPreparationProjectTargetCallError(403, 'POST') })
+    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'create_refused', status: 403, code: null })
+    expect(log).toEqual(['target.get', 'target.create'])
+  })
+
   it('ACTIVE: one 「重新拉取」 question carrying the bounded counts, then the unchanged run (no preview question)', async () => {
     const log: string[] = []
     const { deps: d, asked } = deps(log, [targetState(), targetState({ rowCount: 15, activeRowCount: 14 })])
@@ -925,6 +955,16 @@ describe('PT-PANEL — the pull panel', () => {
     expect(refusal?.textContent).toContain(STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_PROJECT_TARGET_LIMIT.zh)
     expect(refusal?.textContent).toContain('STOCK_PREPARATION_PROJECT_TARGET_LIMIT')
     expect(limitLog).not.toContain('dryRun')
+  })
+
+  it('a create whose answer was lost says the sheet may exist, never that nothing changed', async () => {
+    const { root } = mountPanel([], [ABSENT()], { create: async () => { throw new StockPreparationProjectTargetCallError(504, 'POST') } })
+    await typeAndRun(root)
+    const notice = testid(root, 'stock-prep-project-sync-target-notice')
+    expect(notice?.dataset.notice).toBe('create_unconfirmed')
+    expect(notice?.textContent).toContain('备料表可能已经建好')
+    expect(notice?.textContent).toContain('请过几分钟再拉取一次')
+    expect(notice?.textContent).not.toContain('没有变化')
   })
 
   it('switch OFF: no question, no create — the run is the pre-S2 run', async () => {
