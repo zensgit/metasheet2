@@ -1360,7 +1360,12 @@ test('YE: the source-validation refusals are their own fixed kinds, read only th
   assert.equal(compileYidaSendDraft((await generatedInput({ config: noPreset, rows: known })).bound).rowSpecs.length, 2)
   assert.equal(yidaDraftPlanErrorKind(caught((await generatedInput({ config: noPreset, rows: unknown })).bound)), 'SOURCE_OPTION_UNMAPPED')
   assert.equal(compileYidaSendDraft((await generatedInput({ config: choice, rows: known })).bound).rowSpecs.length, 2)
-  for (const rows of [unknown, cells('DEMO-P2', 'SYN-RULE-A', 'SYN-RULE-C')]) {
+  // The same for a required cell that is empty, also next to a value without an option.
+  const empty = cells('DEMO-P1', 'SYN-RULE-A', ''), both = cells('DEMO-P1', 'SYN-RULE-C', '')
+  for (const rows of [empty, both]) {
+    assert.equal(yidaDraftPlanErrorKind(caught((await generatedInput({ config: noPreset, rows })).bound)), 'SOURCE_REQUIRED_EMPTY')
+  }
+  for (const rows of [unknown, cells('DEMO-P2', 'SYN-RULE-A', 'SYN-RULE-C'), empty, both, cells('DEMO-P2', 'SYN-RULE-A', '')]) {
     assert.equal(yidaDraftPlanErrorKind(caught((await generatedInput({ config: choice, rows })).bound)), 'PLAN')
   }
   // Other compile failures keep their kinds: a duplicate generated value (PLAN), a malformed binding (INPUT), a v1 config (CONFIG).

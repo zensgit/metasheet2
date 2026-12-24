@@ -43,11 +43,18 @@ export function deliverySize(items: readonly YidaDelivery[]) {
   return `${rows} 行 · ${targets} 个目标 · ${items.length} 项`
 }
 
+// The server answers these only while drafting, after reading the row with the user's current rights.
+// The user has to correct that row, so its name stays.
+const rowDataErrors: Readonly<Record<string, string>> = {
+  YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。',
+  YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY: '有必填的宜搭字段在备料表中是空的，请填写后重新预览。',
+}
+
 function markFailure(item: YidaDelivery, error: unknown) {
   const code = error instanceof YidaOwnerClientError ? error.code : ''
   // A lost read permission can also surface as a conflict or a masked submission
   // failure. A later grant lookup only proves metadata, never source readability.
-  item.hideContent = true
+  if (!rowDataErrors[code]) item.hideContent = true
   item.selected = false
   item.excluded = 'review'
   if (code.endsWith('_DENIED')) {
@@ -58,8 +65,8 @@ function markFailure(item: YidaDelivery, error: unknown) {
     item.error = '此目标已有授权或投递，请先核对。未提交的有效授权须撤销或等它过期。'
   } else if (code.endsWith('_CONFLICT')) {
     item.error = '配置、权限或记录已变化，请重新预览。'
-  } else if (code === 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED') {
-    item.error = '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。'
+  } else if (rowDataErrors[code]) {
+    item.error = rowDataErrors[code]
   } else {
     item.error = code ? `操作未完成（${code}），请核对后重新预览。` : '操作未完成，请核对后重新预览。'
   }
@@ -88,8 +95,9 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
   const lifetime = new AbortController()
   const { signal } = lifetime
   function failure(item: YidaDelivery, error: unknown) {
-    if (!signal.aborted) hideLabel(item.recordId)
-    return markFailure(item, error)
+    const unknown = markFailure(item, error)
+    if (!signal.aborted && item.hideContent) hideLabel(item.recordId)
+    return unknown
   }
   const busy = ref(false)
   const progress = ref('')

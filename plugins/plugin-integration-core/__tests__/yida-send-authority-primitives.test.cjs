@@ -1400,15 +1400,15 @@ test('#7366: an empty, blank or absent optional choice cell is left out and stay
   }
   assert.deepEqual(optional.map(field => Object.hasOwn(payloads[0], field.id)), [false, false, false, false])
   assert.deepEqual([Object.hasOwn(payloads[1], 'pick'), payloads[1].marks, payloads[1].boxes, payloads[1].radio], [false, ['丙', '甲'], ['乙'], '乙'])
-  // The same field required: the row without its column cannot be drafted at all (the compiler's refusal, as before).
+  // The same field required: the row without its column cannot be drafted at all, and the verdict says a required value is missing.
   const drafts = f.state[OP].length
   const required = choiceSource(f.source, optional.map(field => ({ ...field, required: field.id === 'marks' })), (field, origin) => cells[field.column][origin])
   await rejected(f.port.prepareDraftInTransaction(f.trx, required))
-  assert.throws(() => f.port.validateDraftSource(required), { code: 'YIDA_SEND_AUTHORITY_UNAVAILABLE' })
+  assert.deepEqual(f.port.validateDraftSource(required), { valid: false, code: 'SOURCE_REQUIRED_EMPTY' })
   assert.equal(f.state[OP].length, drafts)
 })
 
-test('#7366: a value without a matching option has its own verdict; mixed with another issue, a repeated option, a repeated column or one column for two fields stays closed; never a draft row', async () => {
+test('#7366: a value without a matching option and an empty required cell have their own verdicts; mixed with another issue, a repeated option, a repeated column or one column for two fields stays closed; never a draft row', async () => {
   const [, , { createYidaProtocolExample }] = await modules
   const f = await fixture(), drafts = f.state[OP].length
   const single = (rule, cell) => choiceSource(f.source, [CHOICE_FIELDS.find(field => field.id === rule)], () => cell)
@@ -1429,12 +1429,20 @@ test('#7366: a value without a matching option has its own verdict; mixed with a
   const [, { compileYidaDraft, compileYidaSendDraft, yidaDraftPlanErrorKind }] = await modules
   const kind = compile => { try { compile(oneRow) } catch (error) { assert.deepEqual(Object.keys(error).sort(), ['code', 'name']); return yidaDraftPlanErrorKind(error) } }
   assert.deepEqual([kind(compileYidaSendDraft), kind(compileYidaDraft)], ['SOURCE_OPTION_UNMAPPED', 'PLAN'])
-  // Mixed with any other issue (a missing required field, a wrong type, a repeated key) the answer is the closed one it was.
-  const mixed = [0, 1, 2].map(() => single('select_map', 'C'))
-  mixed[0].config.fieldMap.at(-1).required = mixed[0].config.fieldCatalog.at(-1).required = true
-  mixed[0].rowsText = mixed[0].rowsText.replace('"col_select_map":"C"', '"col_select_map":""')
-  mixed[1].rowsText = mixed[1].rowsText.replace('"col_select_map":"C"', '"col_select_map":7')
-  mixed[2].rowsText = JSON.stringify(JSON.parse(mixed[2].rowsText).map((row, _, rows) => ({ ...rows[0], col_select_map: row === rows[0] ? 'C' : 'A' })))
+  // A required cell that is empty: its own verdict too, on every row, on one row, or next to a value without an option.
+  const needed = (...values) => choiceSource(f.source, [{ ...CHOICE_FIELDS.find(field => field.id === 'select_map'), required: true }], (_, origin) => values[origin])
+  for (const source of [needed('', ''), needed('A', null), needed(undefined, 'A'), needed('  ', 'C')]) {
+    const verdict = f.port.validateDraftSource(source)
+    assert.deepEqual(verdict, { valid: false, code: 'SOURCE_REQUIRED_EMPTY' })
+    assert.equal(Object.isFrozen(verdict), true)
+    await rejected(f.port.prepareDraftInTransaction(f.trx, source))
+    assert.throws(() => compileYidaDraft(source), { code: 'YIDA_DRAFT_PLAN' })
+  }
+  // Mixed with any other issue (a wrong type, a repeated key) the answer is the closed one it was.
+  const mixed = [single('select_map', 'C'), single('select_map', 'C'), needed('', 7), needed('', 'A')]
+  mixed[0].rowsText = mixed[0].rowsText.replace('"col_select_map":"C"', '"col_select_map":7')
+  mixed[1].rowsText = JSON.stringify(JSON.parse(mixed[1].rowsText).map((row, _, rows) => ({ ...rows[0], col_select_map: row === rows[0] ? 'C' : 'A' })))
+  mixed[3].rowsText = JSON.stringify(JSON.parse(mixed[3].rowsText).map(({ col_select_map }, _, rows) => ({ ...rows[0], col_select_map })))
   const refused = [...mixed, single('checkbox_direct', 7),
     choiceSource(f.source, [{ id: 'twice', column: 'col_twice', control: 'checkbox', selection: { mode: 'fixed', values: ['甲', '甲'] } }]),
     choiceSource(f.source, [{ id: 'none', column: 'col_none', control: 'multiSelect', selection: { mode: 'fixed', values: [] } }]),

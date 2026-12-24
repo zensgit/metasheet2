@@ -892,6 +892,7 @@ describe('StockPreparationYidaOwnerSendPanel v3 drafts (R-71 ⑦.3)', () => {
     ['YIDA_SEND_APPROVAL_SOURCE_KEY_MISMATCH', 422, 'source-key-mismatch', '编码模板读到的行标识与服务端读取的行键不一致。未保存草稿，原样再试仍会被拒绝。请检查表格的行键列与模板的行标识后重新读取。'],
     ['YIDA_SEND_APPROVAL_SOURCE_KEY_FIELD_MISMATCH', 422, 'source-key-field-mismatch', '编码模板的行标识没有指向表格的行键列（另一列即使内容相同也不行）。未保存草稿，原样再试仍会被拒绝。请把模板的行标识改为行键列对应的字段后重新预演。'],
     ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', 422, 'source-option-unmapped', '来源值没有对应的宜搭选项。未保存草稿，原样再试仍会被拒绝。请核对第 2 步的宜搭选项，或修改来源表中的值，然后重新预演。'],
+    ['YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422, 'source-required-empty', '有必填的宜搭字段在来源表中是空的。未保存草稿，原样再试仍会被拒绝。请填写后重新预演。'],
     ['YIDA_SEND_APPROVAL_GENERATED_LAYOUT_CONFLICT', 409, 'generated-layout-conflict', '该目标的编码模板布局已在首次授权时封存，本草稿的模板布局与之不同（或不含编码模板）；这次请求没有保存草稿、授权或发送任何内容。请改回已封存的模板，或由管理员另建目标。'],
   ] as const)('a draft refused with %s (%i) shows the fixed code and its copy, no draft; the same code on 503 is invalid', async (code, status, id, copy) => {
     mount(false)
@@ -902,7 +903,7 @@ describe('StockPreparationYidaOwnerSendPanel v3 drafts (R-71 ⑦.3)', () => {
     expect(q(id).textContent).toBe(copy)
     expect(absent('draft')).toBe(true)
     for (const other of ['source-unbound', 'source-project-mismatch', 'source-key-mismatch', 'source-key-field-mismatch',
-      'source-option-unmapped', 'generated-layout-conflict', 'limit'].filter(name => name !== id)) expect(absent(other)).toBe(true)
+      'source-option-unmapped', 'source-required-empty', 'generated-layout-conflict', 'limit'].filter(name => name !== id)) expect(absent(other)).toBe(true)
     fetchSpy.mockResolvedValueOnce(error(code, 503))
     q<HTMLButtonElement>('save').click(); await flush()
     expect(q('error').textContent).toBe('YIDA_OWNER_RESPONSE_INVALID')

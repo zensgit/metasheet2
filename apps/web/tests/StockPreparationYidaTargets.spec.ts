@@ -778,22 +778,49 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await send([a1])
     })
 
-    it('names a sheet value without a matching YiDa option as something to correct, not as an unfinished operation', async () => {
+    it.each([
+      ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。'],
+      ['YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', '有必填的宜搭字段在备料表中是空的，请填写后重新预览。'],
+    ])('names the row to correct after %s, not an unfinished operation; every other refusal still hides the name', async (code, text) => {
       selectedIds.value = ['record1', 'record2']
       await open()
       for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
       matched(a1)
-      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', 422))
+      fetchSpy.mockResolvedValueOnce(denied(code, 422))
       matched(b1)
       fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_UNAVAILABLE', 503))
       await click('sp-target-preview')
       expect(sent('/target-settings/draft')).toHaveLength(4)
-      expect(a2.card().textContent).toContain('来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。')
+      expect(a2.card().textContent).toContain(text)
+      expect(a2.card().textContent).toContain('底座')
       expect(a2.card().textContent).not.toContain('YIDA_')
       expect(a2.card().querySelector('dl')).toBeNull()
       // Every other refusal keeps its text.
       expect(b2.card().textContent).toContain('操作未完成（YIDA_SEND_APPROVAL_UNAVAILABLE），请核对后重新预览。')
+      expect(b2.card().textContent).not.toContain('底座')
       expect(q('sp-batch-counts').textContent).toContain('可授权 2 · 已过滤 0 · 重复 0 · 无权 0 · 待核对 2')
+    })
+
+    it('keeps the name of a row to correct in the row list and in the next preview, until a read of it is refused', async () => {
+      availableRows.value = visibleRows
+      await open([1]); await click('sp-target-pick-1')
+      const listed = () => q('sp-source-row-record1').closest('label')?.textContent
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422))
+      await click('sp-target-preview')
+      expect(a1.card().textContent).toContain('物料甲')
+      expect(listed()).toContain('物料甲')
+      matched(a1)
+      await click('sp-target-preview')
+      expect(a1.card().textContent).toContain('可授权')
+      expect(a1.card().textContent).toContain('物料甲')
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SHEET_SOURCE_DENIED', 403))
+      await click('sp-target-preview')
+      expect(a1.card().textContent).not.toContain('物料甲')
+      expect(listed()).not.toContain('物料甲')
+      // Hidden once, it stays hidden, also when the next answer is about the row's data.
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422))
+      await click('sp-target-preview')
+      expect(a1.card().textContent).not.toContain('物料甲')
     })
 
     it('continues independent grants after drift, shows only successes and never retries successful or unknown submissions', async () => {
