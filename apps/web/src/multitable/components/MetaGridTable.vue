@@ -2306,8 +2306,6 @@ async function copyContextRows(recordIds: string[]) {
     if (range.pasteTurn() === earlierRange) range.clearPendingPaste()
   }
   if (sequence !== clipboardSequence) return
-  // The system clipboard still holds an earlier text: Ctrl+V must not put it into the cell selected before.
-  if (!copied) clearCellFocus()
   if (props.canCopyAsNewRow) contextClipboardStatus.value = copied ? 'grid.contextRowsCopied' : 'grid.contextRowsCopiedInApp'
   else contextClipboardStatus.value = copied ? 'grid.contextRowsCopiedText' : 'grid.contextClipboardError'
 }
@@ -2750,15 +2748,18 @@ function onGridFocusOut(e: FocusEvent) {
 // Playwright, verification/cell-text-keyboard-paste.spec.ts). So: the focused element must be the grid
 // root (or the focused gridcell itself), exactly what onKeydown's gate accepts; a focused descendant
 // control (checkbox, button, the cell editor's input) keeps its native paste. Two more rules: never
-// while a cell editor is open, and never when the caret sits inside an editable element. A checkbox is
-// none: a right-click in the row's checkbox column leaves the caret on it, and after 「复制此行」 the paste
-// is dispatched there while the focus is on the grid (in range mode also after a click on a cell).
-const PASTE_NATIVE_EDITABLE = 'input:not([type="checkbox"]), textarea, select, [contenteditable]:not([contenteditable="false"])'
+// while a cell editor is open, and never when the caret sits inside an editable element.
+// One exception: a right-click in the row's checkbox column leaves the caret on the checkbox, so the paste
+// after 「复制此行」 is dispatched there. The copied rows' own text is taken from it, and only that: any
+// other text there names no cell the user chose.
+const PASTE_NATIVE_EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
 function isGridPasteEvent(e: ClipboardEvent): boolean {
   if (typeof document === 'undefined') return false
   if (!isGridOwnFocusElement(document.activeElement as HTMLElement | null)) return false
   const target = e.target
-  return !(target instanceof Element && target !== gridRoot.value && target.closest(PASTE_NATIVE_EDITABLE))
+  if (!(target instanceof Element) || target === gridRoot.value) return true
+  if (target.matches('input[type="checkbox"]')) return isCopiedRowsText(pasteEventText(e) ?? '')
+  return !target.closest(PASTE_NATIVE_EDITABLE)
 }
 function onGridPaste(e: ClipboardEvent) {
   if (editCell.value || !isGridPasteEvent(e)) return
