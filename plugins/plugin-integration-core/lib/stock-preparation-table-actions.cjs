@@ -45,6 +45,8 @@ const {
   PLM_STOCK_PREPARATION_BOM_READ_PLAN,
   ROW_ERROR_LIMIT_CEILING,
   STOCK_PREPARATION_BOM_SOURCE_KINDS,
+  // The expander's own error class, so the source check's bounded wait reports the SAME time-limit entry.
+  StockPreparationBomExpansionError,
   expandPlmProjectBom,
   isLargeBomBoundedExpansion,
   summarizeBomExpansionForEvidence,
@@ -199,6 +201,13 @@ const DEFAULT_DRY_RUN_TOKEN_TTL_MS = 30 * 60 * 1000
 const DEFAULT_EXISTING_ROWS_PAGE_LIMIT = 1000
 const DEFAULT_EXISTING_ROWS_MAX_PAGES = 100
 const HARD_APPLY_BLOCKING_ROW_ERROR_TYPES = new Set(['missing_child_bom'])
+// THE FIRST PULL'S SOURCE CHECK ANSWERS INSIDE ONE REQUEST, behind a proxy that gives up after 60 s. A
+// full expansion is about 1,400 PLM reads for an ordinary project and up to 20,502 at the 10,000-row
+// cap, so on a large project or a slow PLM the check used to outlast the proxy: the browser got a 504,
+// nothing was created, and every retry started again from zero. 20 s leaves the rest of the minute to
+// the sheet's provisioning, pack install and grant, with slack. Counted from the moment the route's
+// gate began, so authorization and the adapter load come out of the same 20 s.
+const PROJECT_SOURCE_CHECK_BUDGET_MS = 20 * 1000
 
 class StockPreparationTableActionError extends Error {
   constructor(status, code, message, details = {}) {
@@ -2731,6 +2740,8 @@ function mayReopenProtectedSpecification(consult) {
 async function readProjectExpansion({
   action, parameters, sourceAdapter, extFieldMapping, b2aTrialRegistration, b2aClaimStore,
   b2aSourceObjects, b2aNow, governedEntry = null, refresh = null, requireCompleteBatch = false,
+  // The first pull's source check passes its own, shorter limit; every other caller reads on the action's.
+  maxElapsedMs = action.maxElapsedMs,
 }) {
   // R-69 1b-i — CHECKPOINT 1, BEFORE THE SOURCE READ: the signal, then `await checkpoint()`, ahead of the
   // first call that can touch the source (the armed B2a schema pin just below reads its schema). No-op
@@ -2755,7 +2766,7 @@ async function readProjectExpansion({
     pageLimit: action.pageLimit,
     maxPages: action.maxPages,
     maxReadCount: action.maxReadCount,
-    maxElapsedMs: action.maxElapsedMs,
+    maxElapsedMs,
     maxDepth: action.maxDepth,
     maxRows: action.maxRows,
     // D-C. Absent on every existing config => the expander's default cap, which is the whole point:
@@ -2798,7 +2809,88 @@ async function readProjectExpansion({
   return { expansion, b2aSchemaContract }
 }
 
+// THE SOURCE CHECK'S TIME LIMIT, AND A WAIT THAT CANNOT OUTLAST IT. The expander tests `maxElapsedMs`
+// only BETWEEN reads (`assertReadBudget`, before each page), so one read that never answers would hold
+// the request open whatever the limit says. This wraps the adapter for the check alone: at the limit
+// every read still waiting is answered with the expander's own `read_time_limit_exceeded`, and a read
+// asked for after it is refused without reaching the source.
+//
+// A read already at the source cannot be withdrawn (no adapter takes a cancel). It ends on the
+// driver's own request timeout and frees its pooled connection then; its late answer or failure lands
+// on a promise that has already settled, so nothing surfaces as an unhandled rejection. At most the
+// expansion's read width (`readConcurrency`, 8 at most) can be in that state.
+//
+// The limit is the check budget's remainder, or the action's own `maxElapsedMs` when that is shorter
+// (`ownLimit` then says so, and the verdict keeps what that limit always meant).
+//
+// `limitTimer(fire, ms) => cancel` is a test seam (a suite fires the limit itself instead of sleeping);
+// the route passes none and gets a real timer.
+const realLimitTimer = (fire, ms) => {
+  const timer = setTimeout(fire, ms)
+  return () => clearTimeout(timer)
+}
+function openProjectSourceCheckLimit({ action, sourceAdapter, startedAtMs, limitTimer = realLimitTimer }) {
+  const spentMs = Number.isFinite(startedAtMs) ? Math.max(0, Date.now() - startedAtMs) : 0
+  const leftMs = Math.floor(PROJECT_SOURCE_CHECK_BUDGET_MS - spentMs)
+  // The expander takes a positive integer, hence at least 1 ms.
+  const remainingMs = Math.max(1, leftMs)
+  const ownLimit = action.maxElapsedMs !== undefined && action.maxElapsedMs < remainingMs
+  const maxElapsedMs = ownLimit ? action.maxElapsedMs : remainingMs
+  const waiting = new Set()
+  // A budget already spent before the first read (a slow authorization or adapter load) sends nothing.
+  let expired = leftMs <= 0
+  const outOfTime = (input) => new StockPreparationBomExpansionError('PLM read exceeded maxElapsedMs', {
+    code: 'read_time_limit_exceeded', object: input && input.object, maxElapsedMs,
+  })
+  const cancelTimer = limitTimer(() => {
+    expired = true
+    for (const refuse of Array.from(waiting)) refuse()
+  }, maxElapsedMs)
+  return {
+    maxElapsedMs,
+    ownLimit,
+    sourceAdapter: {
+      read(input) {
+        if (expired) return Promise.reject(outOfTime(input))
+        return new Promise((resolve, reject) => {
+          const refuse = () => reject(outOfTime(input))
+          const settled = (finish) => (value) => {
+            waiting.delete(refuse)
+            finish(value)
+          }
+          waiting.add(refuse)
+          let answer
+          try {
+            answer = Promise.resolve(sourceAdapter.read(input))
+          } catch (error) {
+            answer = Promise.reject(error)
+          }
+          answer.then(settled(resolve), settled(reject))
+        })
+      },
+    },
+    close() {
+      cancelTimer()
+      waiting.clear()
+    },
+  }
+}
+
 // Only a verdict leaves this read. Never return source rows or mint a write token for a missing target.
+//
+// THE VERDICTS, and what running out of time means. A project that is read to the end inside the limit
+// gets the full check, exactly as before. When the limit is the ONLY thing that stopped the read:
+//   * the project was matched and at least one material row was read => `ready`. The sheet is created
+//     and the trial that follows reads the whole BOM in the background lane
+//     (stock-preparation-dry-run-jobs.cjs) and reports its own findings there;
+//   * an active BOM without component rows was already seen => `incomplete`, as on a full read;
+//   * otherwise (the project not reached, or matched with no row yet) => `slow`: nothing is known that
+//     would justify a sheet. An action whose own `maxElapsedMs` is the shorter limit keeps `failed` here.
+// Any other read fault is `failed`, with or without the limit.
+//
+// AN ARMED B2a REGISTRATION IS NOT GIVEN THE LIMIT. A governed batch may not be truncated
+// (`requireCompleteBatch`, `assertB2aFullBatchComplete`) and its one-time claim is already spent when
+// the read starts, so that path reads on the action's own bounds and refuses as it always did.
 async function checkStockPreparationProjectSource(input) {
   const action = normalizeStockPreparationActionConfig(input.action)
   const parameters = normalizeActionParameters(input.parameters)
@@ -2811,12 +2903,30 @@ async function checkStockPreparationProjectSource(input) {
     tenantId: input.tenantId, action, parameters, runId: input.b2aRunId,
     purpose: B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION, now: input.now, sourceObjects: b2aSourceObjects,
   })
-  const { expansion } = await readProjectExpansion({
-    action, parameters, sourceAdapter: input.sourceAdapter, extFieldMapping: input.extFieldMapping,
-    b2aTrialRegistration, b2aSourceObjects, b2aClaimStore: input.b2aClaimStore, b2aNow: input.now,
-    requireCompleteBatch: true,
-  })
+  const limit = b2aTrialRegistration
+    ? null
+    : openProjectSourceCheckLimit({
+      action, sourceAdapter: input.sourceAdapter, startedAtMs: input.startedAtMs,
+      ...(typeof input.limitTimer === 'function' ? { limitTimer: input.limitTimer } : {}),
+    })
+  let expansion
+  try {
+    ({ expansion } = await readProjectExpansion({
+      action, parameters, sourceAdapter: limit ? limit.sourceAdapter : input.sourceAdapter, extFieldMapping: input.extFieldMapping,
+      b2aTrialRegistration, b2aSourceObjects, b2aClaimStore: input.b2aClaimStore, b2aNow: input.now,
+      requireCompleteBatch: true,
+      ...(limit ? { maxElapsedMs: limit.maxElapsedMs } : {}),
+    }))
+  } finally {
+    if (limit) limit.close()
+  }
   if (expansion.status === 'not_found' && !expansion.errors.length) return 'not_found'
+  if (limit && expansion.errors.length && expansion.errors.every(error => error.type === 'read_time_limit_exceeded')) {
+    if (expansion.summary.rootMatches > 0 && expansion.rows.length > 0) {
+      return hasHardApplyBlockingRowErrors(expansion) ? 'incomplete' : 'ready'
+    }
+    return limit.ownLimit ? 'failed' : 'slow'
+  }
   if (!(expansion.summary.rootMatches > 0)) return 'failed'
   // The regular preview can route a large BOM to background processing, or refer individual
   // rows for review. Neither is permission to write. A read fault or timeout is never a match.
@@ -4343,6 +4453,7 @@ module.exports = {
   createTargetScopedRecordsApi,
   dryRunStockPreparationAction,
   checkStockPreparationProjectSource,
+  PROJECT_SOURCE_CHECK_BUDGET_MS,
   observeSelectedDispatchFromArchive,
   largeBomBackgroundExpansionCaps,
   prepareStockPreparationConfirmationDecisions,

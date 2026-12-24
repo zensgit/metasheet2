@@ -9077,6 +9077,8 @@ function requireStockPreparationAudit() {
   // provision, without granting a target or accepting any source settings or evidence from the client.
   async function requirePullableProject(req, res, tenantId, projectNo) {
     const parameters = { projectNo }
+    // The check's time budget counts from here: authorization and the adapter load come out of it too.
+    const startedAtMs = Date.now()
     let verdict
     try {
       const action = await tableActions.getTableAction({
@@ -9091,7 +9093,7 @@ function requireStockPreparationAudit() {
       verdict = await checkStockPreparationProjectSource({
         action, parameters, tenantId, sourceAdapter, extFieldMapping: stockPreparationExtFieldMapping,
         b2aTrialRegistry, b2aClaimStore: context.storage, b2aOperationClaim,
-        b2aRunId: runId, b2aSourceObjects: sourceObjects,
+        b2aRunId: runId, b2aSourceObjects: sourceObjects, startedAtMs,
       })
     } catch (error) {
       // Preserve authorization refusals. Adapter messages may contain connection or source details.
@@ -9109,6 +9111,10 @@ function requireStockPreparationAudit() {
     }
     if (verdict === 'incomplete') {
       throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', 'PLM project has an active BOM without component rows')
+    }
+    // PLM answered too slowly to say whether the project has material; nothing else is known to be wrong.
+    if (verdict === 'slow') {
+      throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', 'PLM answered too slowly to confirm the project')
     }
     if (verdict !== 'ready' || res.destroyed) {
       throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', 'PLM project check did not complete')

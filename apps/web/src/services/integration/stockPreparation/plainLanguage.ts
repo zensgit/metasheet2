@@ -1581,6 +1581,13 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '未创建备料表。若多次失败，请联系管理员核对数据源。',
     enNext: 'No sheet was created. If this persists, ask an administrator to check the source.',
   }),
+  // The check ran out of its own time before PLM showed any material for the project; nothing else is known to be wrong.
+  STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW: Object.freeze({
+    zh: 'PLM 这次响应太慢，没能在规定时间内查到这个项目的物料。',
+    en: 'PLM answered too slowly this time, so the materials of this project could not be found in time.',
+    zhNext: '未创建备料表。请稍后再拉取一次；若多次如此，请联系管理员查看 PLM 是否繁忙。',
+    enNext: 'No sheet was created. Pull again in a moment. If it keeps happening, ask an administrator whether PLM is busy.',
+  }),
   STOCK_PREPARATION_PROJECT_TARGET_LIMIT: Object.freeze({
     zh: '这家工厂的项目备料表已经到上限(含已归档的),这次没有新建。',
     en: 'This factory has reached the limit of per-project stock-preparation sheets (archived ones included), so no new sheet was created.',
