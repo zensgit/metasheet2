@@ -12,6 +12,10 @@
  *
  * It pins presence and argument shape only. Where each call sits inside its transaction (after the record
  * row is written) is covered by the real-DB file.
+ *
+ * The same writes, and the restore of a deleted row, hold the files they list until they commit
+ * (`holdListedAttachments`): a removal from another record that lists a file cannot see a row that is not
+ * committed, and deleted the file. Those call sites are pinned the same way.
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
@@ -43,6 +47,15 @@ function bindCalls(source: string): string[] {
     calls.push(source.slice(start + CALL_START.length, end).replace(/\s+/g, ' ').trim())
     from = end
   }
+}
+
+/** `await holdListedAttachments({ query, …` and `await holdListedAttachmentsOrError({ query, …` calls per file. */
+const HOLD_CALL = /await holdListedAttachments(?:OrError)?\(\{\s*query,/g
+const HOLDS_EXPECTED: Record<string, number> = {
+  'routes/univer-meta.ts': 2,
+  // createRecord, patchRecord and restoreRecord.
+  'multitable/record-service.ts': 3,
+  'multitable/record-write-service.ts': 1,
 }
 
 const EXPECTED: Record<string, { count: number; actors: string[] }> = {
@@ -77,6 +90,12 @@ describe('draft-attachment bind call sites', () => {
       for (const actor of expected.actors) {
         expect(calls.some((call) => call.replace(/,$/, '').endsWith(actor))).toBe(true)
       }
+    })
+  }
+
+  for (const [file, count] of Object.entries(HOLDS_EXPECTED)) {
+    test(`${file}: ${count} write(s) hold the files they list, each on the transaction's own query`, () => {
+      expect(readFileSync(join(SRC, file), 'utf8').match(HOLD_CALL) ?? []).toHaveLength(count)
     })
   }
 })

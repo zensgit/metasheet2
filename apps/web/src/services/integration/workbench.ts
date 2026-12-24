@@ -22,6 +22,11 @@ export interface IntegrationAdapterMetadata {
   roles: Array<'source' | 'target' | 'bidirectional' | string>
   supports: string[]
   advanced: boolean
+  /**
+   * True only when the server says a flow may call this kind.
+   * Today's list omits it; absence means not callable.
+   */
+  automationCallable?: boolean
   guardrails?: {
     read?: Record<string, unknown>
     write?: Record<string, unknown>
@@ -181,6 +186,11 @@ export interface WorkbenchExternalSystemUpsertRequest extends IntegrationScope {
   config?: Record<string, unknown>
   capabilities?: Record<string, unknown>
   credentials?: unknown
+  /**
+   * Insert only. Never send this together with `id`.
+   * A same-scope name clash is HTTP 409 EXTERNAL_SYSTEM_NAME_CONFLICT and writes nothing.
+   */
+  createOnly?: boolean
 }
 
 export interface WorkbenchExternalSystemDeleteResult {
