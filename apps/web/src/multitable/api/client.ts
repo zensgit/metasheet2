@@ -265,7 +265,7 @@ async function parseJson<T>(res: Response, isZh = false): Promise<T> {
   const body = raw ? safeParseJson(raw) : null
   if (!res.ok) {
     const payload = normalizeApiErrorPayload(body, isZh)
-    // A code the client owns the copy for (today: FIELD_SCHEMA_CHANGED) is shown in the user's language even when
+    // A code the client owns the copy for (FIELD_SCHEMA_CHANGED, the two batch push refusals) is shown in the user's language even when
     // the server sent its own sentence; every other code keeps the server's message, as before.
     const error = new Error(firstFieldError(payload.fieldErrors) ?? apiCodeOwnedErrorMessage(payload.code, isZh) ?? payload.message ?? apiDefaultErrorMessage(payload.code, res.status, isZh)) as Error & {
       status?: number
@@ -2652,8 +2652,8 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}`))
   }
 
-  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest): Promise<import('./batch-push').BatchPushPlan> {
-    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }))
+  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest, revision?: string): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, revision }) }))
   }
 
   async refreshBatchPushGroup(pushId: string, groupId: string): Promise<import('./batch-push').BatchPushPlan> {
@@ -4339,12 +4339,14 @@ export class MultitableApiClient implements CommentsApiClient {
   // 复制为新行: a NEW manual row from the whitelisted columns of `recordId` (the server picks the columns).
   async copyAsManualRow(recordId: string, params?: {
     sheetId?: string
-    expectedParent?: { code: string; name: string | null }
+    /** The parent the user saw on the source row; null: none. The server refuses the copy when it has changed. */
+    expectedParent?: { code: string; name: string | null } | null
+    expectedVersion?: number
   }, assertSession?: () => void): Promise<{ record: MetaRecord }> {
     const init: ApiFetchOptions = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sheetId: params?.sheetId || undefined, expectedParent: params?.expectedParent }),
+      body: JSON.stringify({ sheetId: params?.sheetId || undefined, expectedParent: params?.expectedParent, expectedVersion: params?.expectedVersion }),
       ...(assertSession ? { assertSession } : {}),
     }
     const res = await this.fetch(`/api/multitable/records/${encodeURIComponent(recordId)}/manual-copy`, init)

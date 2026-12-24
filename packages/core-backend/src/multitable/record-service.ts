@@ -60,6 +60,7 @@ import {
   assertManualRowCreateInTransaction,
   assertManualRowParentPairForCreate,
   isMintedManualRowCreateExtension,
+  manualRowQuantityErrors,
   rewriteManualRowValidation,
   type ManualRowCreateExtension,
   type ManualRowsSheet,
@@ -975,8 +976,11 @@ export class RecordService {
           manualSheet ? rewriteManualRowValidation(validationFields, manualSheet) : validationFields,
           patch,
         )
-        if (!directValidationResult.valid) {
-          throw new RecordValidationFailedError(directValidationResult.errors)
+        const fieldErrors = manualSheet
+          ? [...directValidationResult.errors, ...manualRowQuantityErrors(manualSheet, validationFields, data)]
+          : directValidationResult.errors
+        if (fieldErrors.length > 0) {
+          throw new RecordValidationFailedError(fieldErrors)
         }
       }
 
