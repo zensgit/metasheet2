@@ -99,6 +99,14 @@ function overviewPayload(systems: unknown[]) {
   return { systemCount: systems.length, systems, dataSourceDirectory: { available: true } }
 }
 
+function sqlReadAdapter(overrides: Record<string, unknown> = {}) {
+  return {
+    kind: 'data-source:sql-readonly',
+    readSetup: 'sql_table',
+    ...overrides,
+  }
+}
+
 function approvedConfig(overrides: Record<string, unknown> = {}) {
   return {
     id: 'cfg_1',
@@ -133,7 +141,7 @@ function defaultFetch(options: {
     }
     if (String(url).startsWith('/api/integration/adapters')) {
       if (options.adaptersFail) return errorResponse(500, 'ADAPTER_LIST_FAILED', 'failed')
-      return jsonResponse(options.adapters ?? [])
+      return jsonResponse(options.adapters ?? [sqlReadAdapter()])
     }
     if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
       expect(init?.method).toBe('POST')
@@ -542,6 +550,93 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(root.querySelector('[data-testid="connector-card-flow-sys_1"]')?.textContent?.trim()).toBe('暂不可在流程中使用')
   })
 
+  it('offers set up a read by the description alone, before the approved reads have loaded', async () => {
+    defaultFetch({
+      systems: [hubSystem({ id: 'sys_x', kind: 'vendor:tables' })],
+      adapters: [{ kind: 'vendor:tables', readSetup: 'sql_table' }],
+    })
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation((url: string, init?: RequestInit) => (
+      String(url).includes('read-source-configs') ? new Promise<Response>(() => {}) : baseFetch?.(url, init)
+    ))
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-card-read-setup-sys_x"]')).not.toBeNull()
+  })
+
+  it('says so when it cannot tell what the connections support, and recovers on retry', async () => {
+    defaultFetch({ adaptersFail: true, configs: [] })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-catalog-adapters-failed"]')?.textContent).toContain('「设置读取」等入口可能没有显示')
+    defaultFetch({ configs: [] })
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => (
+      String(url).includes('/hub/overview') ? errorResponse(503, 'OVERVIEW_FAILED', 'failed') : baseFetch?.(url, init)
+    ))
+    ;(root.querySelector('[data-testid="connector-catalog-adapters-retry"]') as HTMLElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="connector-catalog-adapters-failed"]')).toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-read-setup-sys_1"]')).not.toBeNull()
+  })
+
+  it('hides set up a read when the description has no readSetup', async () => {
+    defaultFetch({ adaptersFail: true, configs: [] })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-card-read-setup-sys_1"]')).toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-sql-note-sys_1"]')?.textContent?.trim())
+      .toBe('更换数据库请新建连接')
+  })
+
+  it('hides set up a read when the kind name contains sql but the description has no readSetup', async () => {
+    defaultFetch({
+      systems: [
+        hubSystem({
+          id: 'sys_sql',
+          name: 'SQL 库',
+          writeCapability: {
+            reads: 'real',
+            writes: 'none',
+            fenced: true,
+            notice: bilingual('只读', 'Read-only'),
+          },
+        }),
+        hubSystem({
+          id: 'sys_named',
+          name: '名字里有 sql',
+          kind: 'vendor-sql-export',
+          kindLabel: bilingual('导出', 'Export'),
+          technical: {
+            ...hubSystem().technical,
+            systemId: 'sys_named',
+            kind: 'vendor-sql-export',
+          },
+        }),
+      ],
+      configs: [],
+      adapters: [
+        { kind: 'data-source:sql-readonly' },
+        { kind: 'vendor-sql-export' },
+      ],
+    })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-card-read-setup-sys_sql"]')).toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-read-setup-sys_named"]')).toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-sql-note-sys_sql"]')?.textContent?.trim())
+      .toBe('更换数据库请新建连接')
+    expect(root.textContent).toContain('写入已围栏')
+  })
+
+  it('hides set up a read when the description names a panel other than sql_table', async () => {
+    defaultFetch({
+      systems: [hubSystem({ id: 'sys_other', name: '别的面板' })],
+      configs: [],
+      adapters: [{ kind: 'data-source:sql-readonly', readSetup: 'http_path' }],
+    })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-card-read-setup-sys_other"]')).toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-sql-note-sys_other"]')?.textContent?.trim())
+      .toBe('更换数据库请新建连接')
+  })
+
   it('keeps an untested connection separate from approved reads', async () => {
     defaultFetch({
       systems: [hubSystem({ lastTestedAt: null, hasLastError: false, status: 'active' })],
@@ -806,7 +901,8 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(root.textContent).not.toContain('example.test')
   })
 
-  it('sets up a read from a SQL card and shows it on the card once approved', async () => {
+  it.each([false, true])('sets up a read from a SQL card and shows it on the card once approved (panel closed meanwhile: %s)', async (closedMeanwhile) => {
+    let finish = (): void => {}
     permissions.add('integration:write')
     const approved: unknown[] = []
     const saved: unknown[] = []
@@ -815,11 +911,14 @@ describe('IntegrationConnectorCatalogView', () => {
       if (url.startsWith('/api/integration/hub/overview')) {
         return jsonResponse(overviewPayload([hubSystem(), hubSystem({ id: 'sys_http', kind: 'http' })]))
       }
-      if (url.startsWith('/api/integration/adapters')) return jsonResponse([])
+      if (url.startsWith('/api/integration/adapters')) {
+        return jsonResponse([sqlReadAdapter(), { kind: 'http' }])
+      }
       if (url.includes('/sys_1/objects')) return jsonResponse([{ name: 'dbo.orders', label: 'orders', kind: 'table' }])
       if (url.includes('/sys_1/schema')) return jsonResponse({ object: 'dbo.orders', fields: [{ name: 'code', type: 'text' }] })
       if (url.includes('/sys_1/read-source-probe')) return jsonResponse({ ok: true, recordCount: 3, capReached: false })
       if (url.includes('/cfg_new/approve')) {
+        if (closedMeanwhile) await new Promise<void>((resolve) => { finish = resolve })
         approved.push(approvedConfig({ id: 'cfg_new', object: 'dbo.orders' }))
         return jsonResponse(approved[0])
       }
@@ -839,6 +938,7 @@ describe('IntegrationConnectorCatalogView', () => {
     }
     const click = async (id: string) => { get(id).click(); await flushUi() }
     expect(get('connector-card-read-setup-sys_http')).toBeNull()
+    expect(get('connector-card-read-setup-sys_1')).not.toBeNull()
     expect(get('sql-read-panel')).toBeNull()
     await click('connector-card-read-setup-sys_1')
     await choose('sql-object', 'dbo.orders')
@@ -849,6 +949,13 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(saved).toHaveLength(1)
     expect(get('connector-card-ops-state-sys_1').textContent).toContain('暂无可用操作')
     await click('sql-approve')
+    if (closedMeanwhile) {
+      await click('sql-close')
+      finish()
+      await flushUi()
+      expect(get('connector-card-ops-state-sys_1').textContent).toContain('有可用操作（1）')
+      return
+    }
     expect(get('sql-approved')).not.toBeNull()
     expect(get('connector-card-ops-state-sys_1').textContent).toContain('有可用操作（1）')
     await click('sql-close')
