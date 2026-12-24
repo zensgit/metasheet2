@@ -685,6 +685,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         const entry = list.querySelectorAll('li')[index]
         expect(entry.textContent).toContain(item.response.target.formUuid)
         expect(entry.textContent).toContain(item.response.payload.component0)
+        // The owner approves this list, so each value names its source column, not only the component id.
+        expect(entry.querySelector('dt')!.textContent).toMatch(/\S → component0$/u)
       })
       for (const item of items) fetchSpy.mockResolvedValueOnce(ok(item.grant(), 201))
       const button = q('sp-batch-confirm')
