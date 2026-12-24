@@ -839,9 +839,16 @@ describe('S-01 the query-string parser', () => {
     return parsed.value
   }
   it('defaults: no search, 20', () => {
-    expect(ok({})).toEqual({ q: '', limit: 20 })
-    expect(ok(null)).toEqual({ q: '', limit: MANUAL_ROW_PARENT_OPTIONS_DEFAULT_LIMIT })
-    expect(ok(undefined)).toEqual({ q: '', limit: 20 })
+    expect(ok({})).toEqual({ q: '', limit: 20, component: null })
+    expect(ok(null)).toEqual({ q: '', limit: MANUAL_ROW_PARENT_OPTIONS_DEFAULT_LIMIT, component: null })
+    expect(ok(undefined)).toEqual({ q: '', limit: 20, component: null })
+  })
+  it('component is one record id, trimmed; anything else is refused', () => {
+    expect(ok({ component: ' rec_1 ' }).component).toBe('rec_1')
+    expect(ok({ component: 'x'.repeat(255) }).component).toHaveLength(255)
+    for (const raw of ['', ' ', 'x'.repeat(256), ['a', 'b'], { a: 'b' }, 5, null]) {
+      expect(parseManualRowParentOptionsQuery({ component: raw }), JSON.stringify(raw)).toEqual({ kind: 'invalid', message: 'component must be a single record id' })
+    }
   })
   it('q is trimmed and otherwise kept as typed (folding is the database\'s job: the statement applies LOWER to both sides)', () => {
     expect(ok({ q: '  SYN-Parent ' }).q).toBe('SYN-Parent')

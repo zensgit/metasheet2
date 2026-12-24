@@ -291,12 +291,26 @@ describe('opening the registered project preparation table from the project list
   )
 
   it.each([
-    { projectNo: 'OTHER' }, { status: 'absent' }, { sheetId: 'other' }, { sheetId: null },
+    { projectNo: 'OTHER' }, { sheetId: 'other' }, { sheetId: null },
     { viewId: null }, { viewId: '..' }, { viewId: SHEET }, { todoViewId: FILL_VIEW },
   ])('stops before the context request for a mismatched registry entry %j', async patch => {
     h.apiFetch.mockResolvedValueOnce(ok({ ...target, ...patch }))
     expect(await read(SHEET)).toBeNull()
     expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['the project has no sheet', ok({ ...target, status: 'absent' }), { none: 'absent' }],
+    ['this site uses no project sheets', refused(404, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED'), { none: 'disabled' }],
+    ['the address is unknown', refused(404, 'NOT_FOUND'), null],
+    ['the server is busy', refused(503, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED'), null],
+  ] as const)('says from the one read why there is no sheet to open: %s', async (_label, answer, result) => {
+    h.apiFetch.mockResolvedValueOnce(answer)
+    expect(await read(SHEET)).toEqual(result)
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+    let current = true
+    h.apiFetch.mockImplementationOnce(async () => { current = false; return answer })
+    expect(await read(SHEET, () => current), 'the operator has moved on').toBeNull()
   })
 
   it.each([
@@ -604,7 +618,9 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
   it.each([
     [404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND'],
     [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY'],
+    [422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE'],
     [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+    [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW'],
     [403, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED'],
     [400, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID'],
   ] as const)('source check stops before planning, no fallback to blank creation (%s)', async (status, code) => {
@@ -773,6 +789,8 @@ describe('PT-HOOK — the optional write confirmation inside the four-step run',
 describe('PT-CODES — every project-sheet refusal says who acts next', () => {
   it('each refusal code has its own two-line sentence (never the generic one)', () => {
     expect(STOCK_PREP_PROJECT_TARGET_ERROR_CODES.length).toBeGreaterThanOrEqual(11)
+    expect(STOCK_PREP_PROJECT_TARGET_ERROR_CODES).toContain('STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE')
+    expect(STOCK_PREP_PROJECT_TARGET_ERROR_CODES).toContain('STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW')
     for (const code of STOCK_PREP_PROJECT_TARGET_ERROR_CODES) {
       const entry = STOCK_PREP_ERROR_PLAIN[code]
       expect(entry, code).toBeTruthy()

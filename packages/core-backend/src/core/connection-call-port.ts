@@ -33,9 +33,15 @@ export interface ConnectionCallInputs {
 
 export type ConnectionCallRowSource = 'raw_containers' | 'adapter_records'
 
+interface ConnectionCallShare {
+  grantId: string
+  ownerId: string
+}
+
 export interface ConnectionCallDescribeInput {
   context: IntegrationRunPrincipalContext
   operation: ConnectionCallOperation
+  acceptShared?: boolean
   /** Only what admission needs: a page number the kind cannot serve is refused at save, not at run. */
   inputs?: { pageIndex?: number }
 }
@@ -44,6 +50,7 @@ export type ConnectionCallDescription =
   | {
       ok: true
       systemId: string
+      share: ConnectionCallShare | null
       requiredKind: string
       workspaceId: string | null
       contentKey: string
@@ -57,6 +64,8 @@ export type ConnectionCallDescription =
 export interface ConnectionCallReadInput {
   context: IntegrationRunPrincipalContext
   operation: ConnectionCallOperation
+  acceptShared?: boolean
+  grantId?: string
   inputs: ConnectionCallInputs
   rowSource: ConnectionCallRowSource
   signal: AbortSignal
@@ -85,6 +94,9 @@ export interface ConnectionCallPort {
 }
 
 const PORT_METHODS = ['callRead', 'describeRead'] as const
+/** Store identifiers may contain spaces or non-ASCII letters. */
+// eslint-disable-next-line no-control-regex -- control characters are what this refuses
+export const CONNECTION_CALL_ID = /^(?!\s)[^\u0000-\u001f\u007f]{1,255}(?<!\s)$/
 const COLUMN_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const RESERVED_COLUMN_NAMES = new Set(['__proto__', 'prototype', 'constructor'])
 const ERROR_CLASS = /^[A-Z][A-Z0-9_]{0,63}$/
@@ -120,6 +132,16 @@ export function sanitizeConnectionCallDescription(raw: unknown): ConnectionCallD
     return reason && reason !== 'ok' ? { ok: false, reason } : invalid
   }
   const { systemId, requiredKind, contentKey } = raw
+  let share: ConnectionCallShare | null = null
+  if (raw.share !== undefined && raw.share !== null) {
+    const value = raw.share
+    if (!isRecord(value) || Object.keys(value).length !== 2
+      || !Object.hasOwn(value, 'grantId') || !Object.hasOwn(value, 'ownerId')) return invalid
+    const { grantId, ownerId } = value
+    if (typeof grantId !== 'string' || !CONNECTION_CALL_ID.test(grantId)
+      || typeof ownerId !== 'string' || !CONNECTION_CALL_ID.test(ownerId)) return invalid
+    share = { grantId, ownerId }
+  }
   const workspaceId = raw.workspaceId === null ? null : isId(raw.workspaceId) ? raw.workspaceId : undefined
   const columns = columnsOf(raw.columns)
   const named: unknown = raw.requiredNamedInputs
@@ -133,6 +155,7 @@ export function sanitizeConnectionCallDescription(raw: unknown): ConnectionCallD
   return {
     ok: true,
     systemId,
+    share,
     requiredKind,
     workspaceId,
     contentKey,

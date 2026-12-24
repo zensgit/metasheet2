@@ -37,6 +37,23 @@ the backend does **not** enforce. A reviewer must NOT flag any of these as a gap
 If a future change *wants* read-deny or view-access gating, that is a **product model change**
 (separate proposal), explicitly out of D3d-2.
 
+> **Note, 2026-12-24 — view configuration is now enforced (owner decision).** `canConfigure` is no longer
+> only an annotation. One helper, `canConfigureSharedViewForAccess` (`multitable/permission-service.ts`; the
+> rule itself is `canConfigureSharedView` in `permission-derivation.ts`), decides who may change a view's
+> shared configuration: a view with **no** assignment is unchanged (`canManageViews`); a view **with**
+> assignments needs `canManageViews` **and** a write or admin grant on that view. A platform administrator and
+> an actor with `canManageSheetAccess` on the sheet are not held by the per-view grant, so a view cannot be
+> locked for everyone. `canManageViews` stays the floor for all of them.
+> Routes that answer 403 through it: `PATCH /views/:viewId`, `DELETE /views/:viewId`,
+> `PUT /views/:viewId/permissions/:subjectType/:subjectId`, `PATCH /sheets/:sheetId/views/:viewId/form-share`,
+> `POST …/form-share/regenerate`, and `config-restore-preview` / `config-restore-execute` of a **view**
+> revision. Not changed: creating a view, the personal view config, record writes, exports, and every read —
+> **`canAccess` is still an annotation and `GET /view` still returns data regardless**, exactly as written
+> above. A member with a `write` grant keeps what they could do before, deleting the view and editing its
+> grants included. `deriveViewPermissions` now reports `canConfigure` / `canDelete` as true for the two
+> administrator classes so the annotation agrees with the server. Goldens:
+> `tests/integration/multitable-view-config-enforcement-realdb.test.ts`.
+
 ---
 
 ## 1. Locked scope
