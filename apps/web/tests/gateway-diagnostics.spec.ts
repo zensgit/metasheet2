@@ -5,7 +5,9 @@
 // id) instead of seeing "request failed" / "cannot reach the server" and reporting an app bug. The
 // other half matters just as much: our OWN non-JSON answers — nginx maintenance 503, restart 502,
 // timeout 504, upload 413, an HTML 404 WITH the server's stamp — must NOT be called interception.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, nextTick, type App } from 'vue'
+import MetaToast from '../src/multitable/components/MetaToast.vue'
 import {
   GATEWAY_HEALTH_PROBE_PATH,
   classifyGatewayResponse,
@@ -366,5 +368,50 @@ describe('apiFetch integration', () => {
     vi.stubGlobal('fetch', vi.fn(async () => res(404, '<html>nope</html>', { 'content-type': 'text/html' })))
     const response = await apiFetch('/health')
     expect(response.status).toBe(404)
+  })
+})
+
+describe('multitable toast', () => {
+  let app: App | undefined
+  let toast: InstanceType<typeof MetaToast>
+  const shown = () => [...document.querySelectorAll('.meta-toast__message')].map((el) => el.textContent)
+  const notice = (id: string, isZh = true) => gatewayInterferenceMessage(id, new Date(2026, 11, 24, 8, 0, 0), isZh)
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    app = createApp(MetaToast)
+    toast = app.mount(document.createElement('div')) as InstanceType<typeof MetaToast>
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    vi.useRealTimers()
+  })
+
+  it.each([true, false])('keeps the interception notice until the user closes it (zh: %s)', async (isZh) => {
+    toast.showError(notice('web-1', isZh))
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(shown()).toEqual([notice('web-1', isZh)])
+    document.querySelector<HTMLButtonElement>('.meta-toast__close')!.click()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(shown()).toEqual([])
+  })
+
+  it('keeps only the latest interception notice and leaves other toasts alone', async () => {
+    toast.showError('保存失败')
+    toast.showError(notice('web-1'))
+    toast.showError(notice('web-2'))
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(shown()).toEqual(['保存失败', notice('web-2')])
+  })
+
+  it('still closes every other error after five seconds', async () => {
+    toast.showError('保存失败')
+    await nextTick()
+    expect(shown()).toEqual(['保存失败'])
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(shown()).toEqual([])
   })
 })

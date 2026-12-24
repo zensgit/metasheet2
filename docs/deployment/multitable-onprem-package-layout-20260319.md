@@ -179,8 +179,8 @@ Neither needs Node, a browser or a login, and both are also copied into the deli
 `/api/__multitable_network_selfcheck__/<random>`, a reserved diagnostic namespace that answers the
 server's ordinary JSON 401 (no token) or 404 `NOT_FOUND` (with a token). Give `-BaseUrl` /
 `--base-url` (the front door people type in the browser); the optional
-`MULTITABLE_SELFCHECK_TOKEN` environment variable adds one authenticated `GET /api/auth/me`. The
-output never contains the address, host, port or token.
+`MULTITABLE_SELFCHECK_TOKEN` environment variable is sent with checks 1-5, which lets check 5 reach the
+JSON 404, and adds check 7 (`GET /api/auth/me`). The output never contains the address, host, port or token.
 
 Requirements, how to run both scripts, and how to read the result:
 `docs/deployment/multitable-windows-onprem-easy-start-20260319.md` sections 9a and 9b.
