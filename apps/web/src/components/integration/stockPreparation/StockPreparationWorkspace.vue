@@ -66,6 +66,9 @@
         <p :data-testid="operatorPanel ? `stock-prep-desc-${effectiveKey}` : undefined">
           {{ bi(activeView.zhDesc, activeView.enDesc) }}
         </p>
+        <ul v-if="activeView.helpNotes" class="stock-prep__help-notes" data-testid="stock-prep-help-notes">
+          <li v-for="note in activeView.helpNotes" :key="note.zh">{{ bi(note.zh, note.en) }}</li>
+        </ul>
         <div v-if="!activeView.noEndpointBadge" class="stock-prep__panel-endpoint" data-testid="stock-prep-panel-endpoint">
           <p>{{ effectLabel(activeView) }}</p>
           <StockPrepTechnicalDetails testid="stock-prep-panel-endpoint-tech">
@@ -454,6 +457,10 @@ interface StockPreparationViewTab {
   enDesc: string
   /** The readonly (GET) summary endpoint the view reads. Values-free path only. */
   endpoint: string
+  /** The panel writes its own title, so the shell adds no second one; the description stays in help. */
+  ownHeading?: boolean
+  /** Longer explanations for this page, shown in the help drawer. */
+  helpNotes?: ReadonlyArray<{ zh: string; en: string }>
   /**
    * True for the views whose actions issue MULTITABLE-INTERNAL writes: the two confirmation views
    * (W3b human confirms), the prep-line view (W4a generation run), and the exception queue (W4a
@@ -614,6 +621,25 @@ const views: StockPreparationViewTab[] = [
     enDesc: 'Setting up for the first time: seven steps, in order, and the floor can start using it. Every step opens — this is a map, not a turnstile.',
     endpoint: '/api/platform/apps/stock-preparation',
     provisioning: true,
+    ownHeading: true,
+    helpNotes: [
+      {
+        zh: '第①步是两件事，分成 ①a、①b：先在数据工厂连接客户的数据库，再让备料能用这条连接。',
+        en: 'The first step is two separate acts, so it is split into 1a and 1b: connect the customer database in Data Factory, then let stock prep use that connection.',
+      },
+      {
+        zh: '第③步只是选「读哪里」：选一个已经登记好的只读数据库连接，不会改动那个库里的任何东西。',
+        en: 'Step ③ only chooses where to read: pick a read-only database connection that is already registered. Nothing in that database is ever changed.',
+      },
+      {
+        zh: '第⑤步：装好之后，系统不会自动给任何人权限。要让一线能打开这个页面，得先把权限挂到一个角色上，再把人放进那个角色。',
+        en: 'Step ⑤: once installed, nobody gets any permission automatically. For the floor to open this page, the permissions have to be attached to a role, and people placed in that role.',
+      },
+      {
+        zh: '第⑥步是浏览器里的一次试算。正式验收由随版本发布的脚本判定，不在页面上点按钮完成。',
+        en: 'Step ⑥ is a trial run in the browser. Formal acceptance is judged by the script that ships with the release, not by a button on the page.',
+      },
+    ],
   },
   {
     // THE LABEL IS NOW 「数据来源与体检」, matching 设计稿 §2.2 exactly. It shipped as 「安装 / 体检」
@@ -1016,7 +1042,7 @@ const activeView = computed(() => {
 // mounting the admin-only dashboard beneath it.
 const effectiveKey = computed<StockPreparationViewKey | null>(() => activeView.value?.key ?? null)
 const operatorPanel = computed(() => effectiveKey.value === 'home' || effectiveKey.value === 'project-board'
-  || effectiveKey.value === 'material-rules')
+  || effectiveKey.value === 'material-rules' || Boolean(activeView.value?.ownHeading))
 
 // Shared project context (view 1 → view 2). The shell is the single owner of the selected
 // projectId: view 1 emits it (row action), view 2 receives it as a prop, and the `?projectId=`
@@ -1837,6 +1863,14 @@ function effectLabel(view: StockPreparationViewTab): string {
   display: flex;
   flex-direction: column;
   gap: var(--ms-space-4);
+}
+
+.stock-prep__help-notes {
+  display: grid;
+  gap: var(--ms-space-2);
+  margin: var(--ms-space-3) 0;
+  padding-left: 1.2em;
+  line-height: 1.65;
 }
 
 .stock-prep__help-codes {

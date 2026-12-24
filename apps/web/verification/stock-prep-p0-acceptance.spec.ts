@@ -262,7 +262,9 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     await page.locator('[data-testid="stock-prep-getting-started-run-source-preflight"]').click()
     await expect(page.locator('[data-testid="stock-prep-getting-started-step"][data-step="source-verify"]'))
       .toHaveAttribute('data-badge', 'blocked')
-    const goBoard = page.locator('[data-testid="stock-prep-getting-started-go-project-board"]')
+    const trialRow = page.locator('[data-testid="stock-prep-getting-started-step"][data-step="first-project-run"]')
+    await trialRow.locator('summary').click()
+    const goBoard = trialRow.locator('[data-testid="stock-prep-getting-started-go-project-board"]')
     await expect(goBoard).toBeVisible()
     await expect(goBoard).toBeEnabled()
 

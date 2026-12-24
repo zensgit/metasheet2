@@ -1062,6 +1062,21 @@ describe('StockPreparationWorkspace shell', () => {
     expect(boundary.querySelector('[data-testid="stock-prep-boundary-tech"]')?.textContent).toContain('K3 Save / Submit / Audit')
   })
 
+  it.each([
+    ['getting-started', '开始使用', '正式验收由随版本发布的脚本判定'],
+  ])('%s titles itself once, and its longer explanations are in the help drawer', async (tab, title, moved) => {
+    h.permissions = ['stock-prep:read', 'stock-prep:admin']
+    h.route.query = { tab }
+    const root = await mountShell()
+    const panel = root.querySelector('[data-testid="stock-prep-panel"]')!
+    expect(panel.getAttribute('data-active')).toBe(tab)
+    expect(Array.from(panel.querySelectorAll('h1, h2, h3')).filter((node) => node.textContent?.trim() === title)).toHaveLength(1)
+    expect(panel.querySelector('.stock-prep__panel-desc')).toBeNull()
+    const dialog = root.querySelector('[data-testid="stock-prep-workbench-help-dialog"]')!
+    expect(dialog.querySelector(`[data-testid="stock-prep-desc-${tab}"]`)).not.toBeNull()
+    expect(dialog.querySelector('[data-testid="stock-prep-help-notes"]')?.textContent).toContain(moved)
+  })
+
   it('carries the verified project label into its queue and clears it when returning home', async () => {
     h.route.query = { projectNo: 'SYN-OPEN' }
     h.apiFetch.mockImplementation(async (url: string) => {

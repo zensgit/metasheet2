@@ -1,17 +1,20 @@
 <template>
   <div class="stock-prep-install" data-testid="stock-prep-install" :data-mode="props.mode">
-    <!-- P0-4: the「开始使用」向导, mounted FIRST. Every deployment fact it renders comes down as a
-         prop this view already owns; since P1-3 it additionally issues ONE read of its own, the
-         platform role catalog for step⑤「谁能用」(`onboardingReadiness.ts`, a preload that degrades
-         to 「? 看不到」 and never to a banner). It re-emits its three actions onto this view's own
-         existing functions — nothing below it changes order, testid, or behaviour.
+    <!-- Every mode reports this component's own failed reads, first: the wizard is driven by the same
+         reads and would otherwise show 「? 看不到」 without saying why. -->
+    <p v-if="errorStatus !== null" class="stock-prep-install__error" data-testid="stock-prep-install-error">
+      {{ bi(readFailed.zh, readFailed.en) }}
+      <code class="stock-prep-install__token">HTTP {{ errorStatus }}</code>
+      <span v-if="readFailed.zhNext" class="stock-prep-install__hint" data-testid="stock-prep-install-error-next">
+        {{ bi(readFailed.zhNext, readFailed.enNext ?? '') }}
+      </span>
+      <button type="button" data-testid="stock-prep-install-error-copy" @click="copyReadError(errorStatus)">
+        {{ readErrorCopyLabel === 'copy' ? bi('复制这条报错', 'Copy this error') : bi('已复制', 'Copied') }}
+      </button>
+    </p>
 
-         P1-1: 向导现在在左栏里有自己的一项(「开始使用」),所以这个挂载点变成了 CONDITIONAL —
-         但条件化的是位置,不是实现。壳把 SAME COMPONENT 挂两次:`getting-started` 这一项传
-         `mode="wizard"`(只出向导),`install`(数据来源与体检)传 `mode="review"`(不出向导)。
-         两个 key 因此共用这一份数据加载与这一套 run 编排 —— 把向导单独提到壳里去挂,就得把
-         defaults / preflight / sourcePreflight / binding / report / busy 与两条 run 全部再实现一遍。
-         DEFAULT IS 'full' — 直接挂载这个组件的既有 spec 一个字节都不受影响。 -->
+    <!-- 「开始使用」 and 「数据来源与体检」 are two views of this one component and one data load:
+         `wizard` renders the steps alone, `review` everything but them. -->
     <StockPreparationGettingStarted
       v-if="props.mode !== 'review'"
       :defaults="defaults"
@@ -25,17 +28,21 @@
       :busy="busy"
       :source-check-control="wizardSourceCheckControl"
       :can-open-data-factory="canOpenDataFactory"
+      :source-pending="sourceStatus === null || sourceStatus.state === 'loading'"
+      :source-needs-attention="sourceStatus?.needsAttention"
+      :source-preflight-error="wizardSourceError"
+      :install-failure="installFailure"
       @run-preflight-check="loadPreflight"
       @run-source-preflight="loadSourcePreflight()"
       @run-install="startInstall"
       @navigate-stage="emit('navigate-stage', $event)"
-    />
+    >
+      <!-- One panel per page: step ③ holds it here, 数据来源与体检 mounts it on its own below. -->
+      <template #source>
+        <StockPreparationSourceBindingPanel embedded :scope="scope" @binding-read="onBindingRead" @status="sourceStatus = $event" />
+      </template>
+    </StockPreparationGettingStarted>
 
-    <!-- 数据来源与体检 — everything the wizard is NOT. `mode="wizard"` renders the wizard alone, so
-         the rail's 「开始使用」 and 「数据来源与体检」 are two views of ONE component and one data
-         load rather than two implementations. A `<template>` wrapper is used rather than a v-if per
-         card because the alternative is fourteen conditions that can drift apart; nothing inside
-         moves, and every testid keeps its position in document order. -->
     <template v-if="props.mode !== 'wizard'">
     <p class="stock-prep-install__intro" data-testid="stock-prep-install-intro">
       {{ bi(
@@ -50,69 +57,7 @@
       ) }}
     </p>
 
-    </template>
-    <!-- ===================================================================
-         读不到就说读不到 — IN EVERY MODE, which is why the `mode !== 'wizard'`
-         wrapper is cut in two around this paragraph as well.
-
-         `errorStatus` is the ONE report this component makes about its own
-         reads (manifest / preflight / source preflight). The wizard is driven
-         entirely by those same reads: with them refused or 500-ing it renders
-         「? 看不到」 on every step and offers nothing to press. Left inside the
-         review-only wrapper, the mode D2 lands a brand-new deployment's admin
-         on was the one mode that never said WHY — no HTTP code, no next step,
-         and no 复制这条报错 to paste to us. Same posture as
-         StockPreparationSourceBindingPanel below: an error bar is not part of
-         a mode's content, it is the page telling the truth about itself.
-         =================================================================== -->
-    <p v-if="errorStatus !== null" class="stock-prep-install__error" data-testid="stock-prep-install-error">
-      {{ bi(readFailed.zh, readFailed.en) }}
-      <code class="stock-prep-install__token">HTTP {{ errorStatus }}</code>
-      <span v-if="readFailed.zhNext" class="stock-prep-install__hint" data-testid="stock-prep-install-error-next">
-        {{ bi(readFailed.zhNext, readFailed.enNext ?? '') }}
-      </span>
-      <button type="button" data-testid="stock-prep-install-error-copy" @click="copyReadError(errorStatus)">
-        {{ readErrorCopyLabel === 'copy' ? bi('复制这条报错', 'Copy this error') : bi('已复制', 'Copied') }}
-      </button>
-    </p>
-    <template v-if="props.mode !== 'wizard'">
-
-    <!-- ===================================================================
-         数据来源 — WHICH database 备料 reads, chosen here instead of in a
-         server env file.
-
-         It leads the page deliberately. Everything below is "confirm the
-         defaults we ship"; this is the ONE decision that is genuinely the
-         customer's, it is the thing an implementer previously needed a shell
-         and a `pm2 restart` to change, and every table and column the rest of
-         this page creates is worthless pointed at the wrong database. It
-         renders its own gate (platform admin to change, read-only for a
-         `stock-prep:admin` holder) and its own reads, so it neither depends on
-         nor blocks the manifest/preflight panels beneath it.
-
-         P1-7 KEPT IT HERE ON PURPOSE. An earlier draft of this wave moved it
-         into region ③ 「装完之后回来复查」on the strength of design-ops-overview
-         P-5, which lists 源绑定 among the things you come back to. P-5 assigns
-         this panel to this PAGE; it says nothing about where on the page. The
-         wizard's step ③「告诉备料用这条源」has no button, no anchor and no
-         scroll of its own — this panel IS its only execution site — so putting
-         it below ②'s ~240 template lines would leave the wizard pointing at
-         something the reader has to go hunting for. `P1-7b` pins the ordering.
-
-         P1-1 FIX — IT RENDERS IN EVERY MODE, and that is why the `mode !== 'wizard'` wrapper is cut
-         in two around it. This panel is the ONLY thing on the page that answers 「哪条源、有几条可
-         选」, and the wizard's steps ①③ are derived from its `binding-read` envelope and from nothing
-         else (`gettingStarted.ts`: `binding === null` ⇒ 「? 看不到」). The first cut of the rail put
-         the wizard on its own item and left this panel behind on 数据来源与体检 — so a brand-new
-         deployment's admin, whom D2 lands on 开始使用, was shown 「? 看不到」 on the two steps that
-         were in fact done, with no control on screen and no link to one. That is 「看不到」 being
-         mistaken for 「没完成」, manufactured by us, which is exactly what G4 forbids.
-         =================================================================== -->
-    </template>
-    <!-- @binding-read hands the wizard above THIS panel's server answer (which source 备料 will read,
-         how many the server considers eligible) so steps ①③ project it rather than re-deriving it. -->
-    <StockPreparationSourceBindingPanel :scope="scope" @binding-read="onBindingRead" />
-    <template v-if="props.mode !== 'wizard'">
+    <StockPreparationSourceBindingPanel v-if="props.mode === 'review'" :scope="scope" @binding-read="onBindingRead" @status="sourceStatus = $event" />
 
     <!-- ===================================================================
          §14 DEFAULTS FOR CONFIRMATION — rendered FROM the served manifest.
@@ -986,6 +931,7 @@ import type { IntegrationScope } from '../../../services/integration/workbench'
 import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import StockPreparationSourceBindingPanel from './StockPreparationSourceBindingPanel.vue'
 import type { StockPrepGettingStartedBinding } from '../../../services/integration/stockPreparation/gettingStarted'
+import type { StockPrepSourcePanelStatus } from '../../../services/integration/stockPreparation/sourceBinding'
 import StockPreparationGettingStarted from './StockPreparationGettingStarted.vue'
 import SchemaMappingCopilotPanel from './SchemaMappingCopilotPanel.vue'
 import StockPreparationCodeHelpPanel from './StockPreparationCodeHelpPanel.vue'
@@ -1123,6 +1069,8 @@ const sourcePreflightButtonNote = STOCK_PREP_SOURCE_PREFLIGHT_BUTTON_NOTE
  * panel's `binding-read` note). `null` = no answer on this page — never 「没绑」.
  */
 const sourceBinding = ref<StockPrepGettingStartedBinding | null>(null)
+/** What the source panel shows right now; `null` until it is mounted. */
+const sourceStatus = ref<StockPrepSourcePanelStatus | null>(null)
 function onBindingRead(binding: StockPrepGettingStartedBinding | null): void {
   sourceBinding.value = binding
 }
@@ -1166,6 +1114,11 @@ const sourcePreflightErrorStatus = ref<number | null>(null)
 // server's code or text. `null` keeps the generic read-failure sentence (an outage, a proxy error).
 const sourcePreflightRefusal = ref<StockPrepPlainEntry | null>(null)
 const sourcePreflightErrorText = computed<StockPrepPlainEntry>(() => sourcePreflightRefusal.value ?? readFailed)
+const wizardSourceError = computed(() => (sourcePreflightErrorStatus.value === null ? null : {
+  status: sourcePreflightErrorStatus.value,
+  text: bi(sourcePreflightErrorText.value.zh, sourcePreflightErrorText.value.en),
+  next: bi(sourcePreflightErrorText.value.zhNext ?? '', sourcePreflightErrorText.value.enNext ?? ''),
+}))
 const sourcePreflightRoute = STOCK_PREPARATION_SOURCE_PREFLIGHT_ROUTE
 const canCheckSource = computed(() => canRunStockPrepSourcePreflight((permission) => auth.hasPermission(permission)))
 
@@ -1407,6 +1360,13 @@ const verdictText = computed<string>(() => {
   )
 })
 
+/** Where a run stopped and why, for the wizard: its page has no step list to read it from. */
+const installFailure = computed(() => {
+  if (!report.value || report.value.pass) return null
+  const failed = stepRows.value.find((row) => row.status === 'fail')
+  return { verdict: verdictText.value, reason: failed ? reasonText(failed) : '' }
+})
+
 function routesOf(descriptor: StockPreparationInstallStepDescriptor): string {
   return descriptor.routes.join(' · ')
 }
@@ -1523,9 +1483,29 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 }
 
 .stock-prep-install__error {
-  margin: 0 0 var(--ms-space-3);
-  color: var(--el-color-danger, #c45656);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 0 0 14px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #e36c37 9%, var(--ms-bg-card));
+  color: light-dark(#9f361a, #ffb196);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.stock-prep-install__error > button {
+  min-height: 32px;
+  padding: 3px 12px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   font-size: 13px;
+  cursor: pointer;
 }
 
 .stock-prep-install__card {

@@ -56,13 +56,13 @@ export const STOCK_PREP_GETTING_STARTED_STEP_ORDER: readonly StockPrepGettingSta
 ])
 
 export const STOCK_PREP_GETTING_STARTED_STEP_LABEL: Record<StockPrepGettingStartedStepKey, { zh: string; en: string }> = Object.freeze({
-  'source-register': Object.freeze({ zh: '①a 登记外接数据源', en: '(1a) Register the external data source' }),
-  'source-connect': Object.freeze({ zh: '①b 在数据工厂新增 SQL 绑定', en: '(1b) Add the SQL binding in Data Factory' }),
-  'source-verify': Object.freeze({ zh: '证明它只能读', en: 'Prove it can only read' }),
-  'source-bind': Object.freeze({ zh: '告诉备料用这条源', en: 'Tell stock-prep to use this source' }),
-  'install-tables': Object.freeze({ zh: '建表 + 装列', en: 'Create tables and install columns' }),
-  'grant-access': Object.freeze({ zh: '谁能用', en: 'Who can use it' }),
-  'first-project-run': Object.freeze({ zh: '拿一个项目跑一遍', en: 'Run one project through it' }),
+  'source-register': Object.freeze({ zh: '①a 连接客户的数据库', en: '(1a) Connect the customer database' }),
+  'source-connect': Object.freeze({ zh: '①b 让备料能用这条连接', en: '(1b) Let stock prep use that connection' }),
+  'source-verify': Object.freeze({ zh: '② 确认只读不写', en: '② Confirm it only reads' }),
+  'source-bind': Object.freeze({ zh: '③ 选定备料用哪条数据来源', en: '③ Choose the data source stock prep reads' }),
+  'install-tables': Object.freeze({ zh: '④ 建表', en: '④ Create the tables' }),
+  'grant-access': Object.freeze({ zh: '⑤ 给一线开权限', en: '⑤ Give the floor access' }),
+  'first-project-run': Object.freeze({ zh: '⑥ 用一个项目试一遍', en: '⑥ Try it with one project' }),
 })
 
 // ---------------------------------------------------------------------------

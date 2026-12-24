@@ -925,6 +925,20 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     expect(review.contains(binding), 'and must NOT have been swept into region ③').toBe(false)
   })
 
+  it('the source panel has exactly one instance per page, and 开始使用 holds it inside step ③', async () => {
+    h.permissions = ['stock-prep:admin', 'integration:admin']
+    const wizard = await mountView('wizard')
+    expect(wizard.querySelectorAll('[data-testid="stock-prep-source-binding"]').length).toBe(1)
+    const step = wizard.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="source-bind"]')!
+    expect(step.querySelector('[data-testid="stock-prep-source-binding"]')).not.toBeNull()
+
+    for (const mode of ['review', 'full'] as const) {
+      app!.unmount()
+      const page = await mountView(mode)
+      expect(page.querySelectorAll('[data-testid="stock-prep-source-binding"]').length, mode).toBe(1)
+    }
+  })
+
   it('P1-7c: the error-code drawer mounts at the foot of the review region, self-contained', async () => {
     const root = await mountView()
     const review = root.querySelector('[data-testid="stock-prep-install-review-section"]') as HTMLElement
