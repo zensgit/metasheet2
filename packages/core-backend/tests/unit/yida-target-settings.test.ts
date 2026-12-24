@@ -1,6 +1,10 @@
-import type { Request } from 'express'
+import { EventEmitter } from 'node:events'
+import type { Request, Response } from 'express'
 import { describe, expect, it, vi } from 'vitest'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import { YidaInitializationError } from '../../src/integration/yida-initialization-bootstrap'
+import { createIntegrationYidaOwnerRouter, type YidaConnectionTestHttpPort, type YidaInitializationHttpPort,
+  type YidaOwnerHttpPort, type YidaSavedConnectionHttpPort } from '../../src/routes/integration-yida-owner'
 import { createYidaTargetSettings } from '../../src/integration/yida-target-settings'
 import type { YidaSheetSourceDependencies } from '../../src/integration/yida-sheet-source'
 
@@ -68,7 +72,28 @@ function fixture(type = 'string') {
   } as unknown as YidaSheetSourceDependencies
   const execute = (action: Parameters<typeof settings.execute>[4]) => settings.execute({} as Request, actor, sheet,
     [{ slot: 2, targetRef: scope.targetRef, ...target }], action, new AbortController().signal, prepare)
-  return { execute, prepare, verifyTargetConnection, hasVerifiedFormRead,
+  // The production router over the same settings and storage. Only the ports around it are synthetic.
+  const post = async (path: 'save' | 'state' | 'draft', body: Row) => {
+    const req = Object.assign(new EventEmitter(), { method: 'POST', url: '/target-settings/' + path, headers: {}, query: {}, body,
+      user: { id: actor.actorId }, authenticatedTenantId: actor.tenantId, aborted: false })
+    const headers: Row = {}
+    let status = 0
+    const router = createIntegrationYidaOwnerRouter(
+      { sendEnabled: () => true, multiTargetEnabled: () => true } as unknown as YidaOwnerHttpPort,
+      { targets: async () => ({ targets: [{ slot: 1, targetRef: connectionId, appType: target.appType, formUuid: 'FORM-ONE' },
+        { slot: 2, targetRef: scope.targetRef, ...target }], registered: null, canSend: false, tokenIssued: false,
+      externalWriteAttempted: false }) } as unknown as YidaInitializationHttpPort,
+      { connectionTestEnabled: () => true, formFieldsReadEnabled: () => true, savedConnectionsEnabled: () => true } as unknown as YidaConnectionTestHttpPort, sheet, undefined,
+      { enabled: () => true } as unknown as YidaSavedConnectionHttpPort, undefined, settings)
+    const result = await new Promise<unknown>((resolve, reject) => {
+      const res = Object.assign(new EventEmitter(), { writableEnded: false, destroyed: false, headersSent: false,
+        setHeader(key: string, value: unknown) { headers[key.toLowerCase()] = value },
+        status(value: number) { status = value; return this }, json(sent: unknown) { this.writableEnded = true; resolve(sent) } })
+      router(req as unknown as Request, res as unknown as Response, reject)
+    })
+    return { status, result, reason: headers['x-yida-setting-reason'] }
+  }
+  return { execute, post, prepare, verifyTargetConnection, hasVerifiedFormRead,
     save: (input: unknown) => execute({ kind: 'save', ...scope, expectedVersion: 0, enabled: true, definition: input }) }
 }
 
@@ -106,6 +131,31 @@ describe('YiDa target settings v2 choice catalogue', () => {
     f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2 })
     await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_CONFLICT' })
     expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
+  })
+
+  it('names the actionable causes of a refused save in a header, behind the unchanged generic conflict', async () => {
+    const f = fixture()
+    const input = definition('select')
+    const body = (expectedVersion: number) => ({ ...scope, ...input, expectedVersion, enabled: true, confirmRequired: true })
+    const conflict = (reason?: string) => ({ status: 409, result: { ok: false, error: { code: 'YIDA_INITIALIZATION_CONFLICT' } }, reason })
+    f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError('CONFLICT'))
+    expect(await f.post('save', body(0))).toEqual(conflict('YIDA_SETTING_TARGET_MISMATCH'))
+    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2 })
+    expect(await f.post('save', body(0))).toEqual(conflict('YIDA_SETTING_CONNECTION_CHANGED'))
+    // Nothing stored for a version the page claims to have edited: no more precise cause to give.
+    expect(await f.post('save', body(3))).toEqual(conflict())
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
+
+    expect(await f.post('save', body(0))).toMatchObject({ status: 200, reason: undefined })
+    expect(await f.post('save', body(0))).toEqual(conflict('YIDA_SETTING_EXISTS'))
+    expect(await f.post('save', body(2))).toEqual(conflict('YIDA_SETTING_CHANGED'))
+    expect(await f.post('state', { ...scope, expectedVersion: 2, enabled: false })).toEqual(conflict('YIDA_SETTING_CHANGED'))
+    expect(await f.post('draft', { ...scope, version: 2, recordId: 'record' })).toEqual(conflict())
+    // Another failure of the same check keeps its own code and says nothing more.
+    f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError('CONNECTION_REVOKED'))
+    expect(await f.post('save', body(1))).toEqual({ status: 409, reason: undefined,
+      result: { ok: false, error: { code: 'YIDA_INITIALIZATION_CONNECTION_REVOKED' } } })
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toMatchObject({ settings: [{ version: 1 }] })
   })
 
   it('rejects unbound or untyped choices and malformed rules before verifying any target', async () => {

@@ -1670,6 +1670,13 @@ paths:
           schema: { type: boolean, default: false }
           description: Restrict the authorized view to stock preparation manual supplementary rows before pagination.
         - in: query
+          name: batchRows
+          schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,128}$' }
+          description: >-
+            Approval instance id of a pushed batch. Narrows the authorized view to that batch's records before
+            pagination; the view's own filter still applies. Session requests only. Every refusal is the same 404
+            with code `BATCH_ROWS_UNAVAILABLE`.
+        - in: query
           name: search
           schema: { type: string }
           description: Case-insensitive partial match across text/number fields

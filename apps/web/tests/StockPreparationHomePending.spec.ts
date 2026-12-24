@@ -88,16 +88,17 @@ async function render(projects: Row[], canOpenRefreshQueue = true) {
   const pull = vi.fn()
   const ledger = vi.fn()
   const open = vi.fn()
+  const settings = vi.fn()
   const options = shallowReactive({
     scope: { tenantId, workspaceId: 'synthetic-workspace' },
     directory: directory(projects), directoryLoaded: true, canOpenRefreshQueue,
   })
   app = createApp(() => h(StockPreparationOperatorHome, {
-    ...options, onOpenProjectInRefresh: pull, onOpenProjectInQueue: ledger, onOpenProject: open,
+    ...options, onOpenProjectInRefresh: pull, onOpenProjectInQueue: ledger, onOpenProject: open, onOpenProjectSettings: settings,
   }))
   app.mount(root)
   await nextTick()
-  return { pull, ledger, open, options }
+  return { pull, ledger, open, settings, options }
 }
 afterEach(() => { app?.unmount(); app = undefined })
 
@@ -300,13 +301,13 @@ describe('home project list', () => {
   })
 
   it('offers only a project check when the reported count exceeds the total', async () => {
-    const { open, ledger, pull } = await render([project('S-1', { openRefreshHoldCount: 7 })])
+    const { settings, ledger, pull } = await render([project('S-1', { openRefreshHoldCount: 7 })])
     expect(find('pull-action')).toBeNull()
     expect(find('card-badge')?.textContent).toBe('需核对项目')
     expect(find('card-action')).toBeNull()
     expect(find('card-open')?.textContent?.trim()).toBe('表设置')
     await click('card-open')
-    expect(open).toHaveBeenCalledWith('S-1')
+    expect(settings).toHaveBeenCalledWith('S-1')
     expect(ledger).not.toHaveBeenCalled()
     expect(pull).not.toHaveBeenCalled()
   })
@@ -315,12 +316,12 @@ describe('home project list', () => {
     const row = project('S-1')
     delete row.refreshBlocked
     delete row.openRefreshHoldCount
-    const { open, ledger, pull } = await render([row])
+    const { settings, ledger, pull } = await render([row])
     expect(find('work-note')?.textContent).toContain('核对')
     expect(find('card-action')).toBeNull()
     expect(find('card-open')?.textContent?.trim()).toBe('表设置')
     await click('card-open')
-    expect(open).toHaveBeenCalledWith('S-1')
+    expect(settings).toHaveBeenCalledWith('S-1')
     expect(ledger).not.toHaveBeenCalled()
     expect(pull).not.toHaveBeenCalled()
   })

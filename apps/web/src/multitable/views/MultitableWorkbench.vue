@@ -351,7 +351,7 @@
             :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
             :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :sheet-fields="workbench.fields.value" :selected-ids="handoffSelection" :client="workbench.client"
           >
-            <MetaLinkedWorkflowStart :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" />
+            <MetaLinkedWorkflowStart :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" :fields="twoLayerVisibleFields" :rows="grid.rows.value" />
           </MetaBatchPush>
         </div>
       </template>
@@ -388,6 +388,12 @@
         <MetaSheetViewRail v-show="!railCollapsed" :sheets="workbench.sheets.value" :views="visibleWorkbenchViews" :active-sheet-id="workbench.activeSheetId.value" :active-view-id="workbench.activeViewId.value" :can-create-sheet="canCreateBasesAndSheets" :can-manage-fields="caps.canManageFields.value" :can-delete-sheet="canDeleteSheet" :can-copy-sheet="canCopySheet" :personal-views-enabled="personalViewsEnabled" :is-personal-mode="personalView.isPersonalMode" @select-sheet="onSelectSheet" @select-view="onSelectView" @create-sheet="onCreateSheet" @toggle-personal="onTogglePersonalView" @rename-sheet="onRenameSheet" @delete-sheet="onDeleteSheet" @copy-sheet="onOpenCopySheet" />
       </aside>
       <div class="mt-workbench__main">
+        <MetaBatchRowsBanner
+          v-if="batchRows !== undefined && !showDashboardView && !assistantFollowUpActive"
+          :is-zh="isZh" :refused="batchRowsRefused" :total="grid.batchRowsTotal?.value ?? null"
+          :shown="grid.loading.value || viewLoadError ? null : grid.page.value.total"
+          @show-all="onShowWholeTable"
+        />
         <!-- 备料 「查看子件」 / 「查看所有使用位置」: the viewer filter the drawer set (utils/bom-relations.ts). Per-viewer and
              never stored; 清除 drops it and reloads the page the grid was on, with the view exactly as stored. -->
         <div
@@ -424,7 +430,7 @@
           />
         </template>
         <div
-          v-if="viewLoadError && !showDashboardView && activeViewType !== 'form'"
+          v-if="viewLoadError && !batchRowsRefused && !showDashboardView && activeViewType !== 'form'"
           class="mt-workbench__conflict"
           role="alert"
           data-testid="workbench-view-load-error"
@@ -603,7 +609,7 @@
           :manual-rows-only="manualRowsOnly"
           :manual-row-filter-error="manualRowsOnly && Boolean(grid.error.value)"
           :commit-range="grid.patchRange"
-          :range-context-key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, manualRowsOnly])"
+          :range-context-key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, rowScopeKey])"
           :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
           :enable-multi-select="gridAllowsAnyDelete || effectiveRowActions.canEdit || rowCopyRoute !== null"
           :group-fields="grid.groupFields.value"
@@ -1166,6 +1172,7 @@ import {
 import { useMultitableWorkbench } from '../composables/useMultitableWorkbench'
 import { useStockPrepDemandDates } from '../composables/useStockPrepDemandDates'
 import { useMultitableGrid } from '../composables/useMultitableGrid'
+import { useBatchRowsScope } from '../composables/useBatchRowsScope'
 import { CELL_WRITE_SUPERSEDED } from '../utils/cell-write'
 import { fieldAnchoredPatchMessage, resolvePatchFailureRoute } from '../utils/patch-failure-routing'
 import { metaCoreLabel, fieldTypeLabel } from '../utils/meta-core-labels'
@@ -1185,6 +1192,7 @@ import { useMultitableCommentRealtime } from '../composables/useMultitableCommen
 import { useMultitableSheetPresence } from '../composables/useMultitableSheetPresence'
 import { useMultitableSheetRealtime } from '../composables/useMultitableSheetRealtime'
 import { subscribeToMultitableCommentSheetRealtime } from '../realtime/comments-realtime'
+import MetaBatchRowsBanner from '../components/MetaBatchRowsBanner.vue'
 import MetaSheetViewRail from '../components/MetaSheetViewRail.vue'
 import MetaToolbar from '../components/MetaToolbar.vue'
 import MetaGridTable from '../components/MetaGridTable.vue'
@@ -1354,9 +1362,10 @@ const ICON = {
   archiveRecovery: IconArchiveRecovery,
 } as const
 
-const props = defineProps<{ sheetId?: string; viewId?: string; baseId?: string; recordId?: string; commentId?: string; fieldId?: string; openComments?: boolean; mode?: string; role?: MultitableRole }>()
+const props = defineProps<{ sheetId?: string; viewId?: string; baseId?: string; batchRows?: string; recordId?: string; commentId?: string; fieldId?: string; openComments?: boolean; mode?: string; role?: MultitableRole }>()
 const emit = defineEmits<{
   (e: 'ready', payload: { baseId: string; sheetId: string; viewId: string }): void
+  (e: 'batch-rows-end'): void
   (e: 'external-context-result', payload: {
     status: 'applied' | 'failed' | 'superseded'
     context: { baseId: string; sheetId: string; viewId: string }
@@ -1481,9 +1490,18 @@ async function holdingHistory<T>(write: () => Promise<T>): Promise<T> {
 }
 // Editors can hold a draft even when the new page has the same record IDs.
 const rowsOwnerGeneration = ref(0)
+// 「打开来源表」 of a pushed batch (?batchRows=): declared before the grid so that its very first read is already narrowed.
+const { batchRows, endBatchRows } = useBatchRowsScope({
+  sheetId: workbench.activeSheetId,
+  viewId: workbench.activeViewId,
+  route: () => props,
+  opening: () => !workbenchReady.value,
+  onEnd: () => emit('batch-rows-end'),
+})
 const grid = useMultitableGrid({
   sheetId: workbench.activeSheetId,
   viewId: workbench.activeViewId,
+  batchRows,
   sessionEpoch: demandDateSessionEpoch,
   isPersonalMode: personalView.isPersonalMode,
   resolvePageSize: (sheetId) => readGridPageSize(gridPageSizeUserId.value, sheetId),
@@ -2545,8 +2563,8 @@ function consumeYidaSettingsEntry(opened: boolean) {
   const { path, query, hash } = router.currentRoute.value
   void router.replace({ path, query: { ...query, stockPrepYida: undefined }, hash })
   if (!opened) showError(isZh.value
-    ? '暂时无法打开宜搭推送与配置，请在项目的「接入工具」核对首次接入和权限。'
-    : 'Yida settings unavailable. Check first-time setup and permissions in the project setup tools.')
+    ? '暂时无法打开宜搭推送与配置，请到项目页「高级」里的「接入工具」核对首次接入和权限。'
+    : 'Yida settings unavailable. Check first-time setup and permissions in “Setup tools”, under “Advanced” on the project page.')
 }
 const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && caps.canExport.value
   && workbench.capabilities.value?.canRead === true && workbench.capabilities.value.canExport === true
@@ -2604,6 +2622,13 @@ function onToggleManualRowsFilter() {
   if (!manualRowsFilterAvailable.value) return
   onGridSelectionChange([])
   void grid.setManualRowsOnly(!manualRowsOnly.value)
+}
+const batchRowsRefused = computed(() => batchRows.value !== undefined && viewLoadError.value?.batchRows === true)
+// Which rows of the view are read. Totals and cell ranges of one scope never carry over to another.
+const rowScopeKey = computed(() => JSON.stringify([manualRowsOnly.value, batchRows.value ?? null]))
+function onShowWholeTable() {
+  onGridSelectionChange([])
+  endBatchRows()
 }
 const canCreateBasesAndSheets = computed(() => {
   const access = auth.getAccessSnapshot()
@@ -5834,6 +5859,7 @@ async function loadAggregates() {
       search: searchText.value || undefined,
       viewerFilter: grid.viewerFilterParam?.value,
       manualRowsOnly: manualRowsOnly.value || undefined,
+      batchRows: batchRows.value,
     })
     if (seq !== aggregateReqSeq) return // a newer request superseded this one
     aggregateValues.value = r.aggregates ?? {}
@@ -5847,9 +5873,9 @@ async function loadAggregates() {
   }
 }
 watch(
-  [manualRowsOnly, () => workbench.activeViewId.value, () => workbench.activeSheetId.value, () => JSON.stringify(activeAggregationConfig.value), () => searchText.value, () => grid.viewerFilterParam?.value],
-  ([onlyManual], [previousOnlyManual]) => {
-    if (onlyManual !== previousOnlyManual) {
+  [rowScopeKey, () => workbench.activeViewId.value, () => workbench.activeSheetId.value, () => JSON.stringify(activeAggregationConfig.value), () => searchText.value, () => grid.viewerFilterParam?.value],
+  ([rowScope], [previousRowScope]) => {
+    if (rowScope !== previousRowScope) {
       aggregateValues.value = {}
       aggregateGroups.value = []
       aggregateTooLarge.value = false
@@ -5890,6 +5916,7 @@ async function loadScaleStats() {
       search: searchText.value || undefined,
       viewerFilter: grid.viewerFilterParam?.value,
       manualRowsOnly: manualRowsOnly.value || undefined,
+      batchRows: batchRows.value,
       statsFields,
     })
     if (seq !== scaleStatsReqSeq) return // a newer request superseded this one
@@ -5914,7 +5941,7 @@ const scaleStatsKey = () => JSON.stringify([
   grid.appliedFilter?.value?.key ?? null,
   searchText.value,
   grid.viewerFilterParam?.value ?? null,
-  manualRowsOnly.value,
+  rowScopeKey.value,
   autoScaleStatsFieldIds.value,
 ])
 let lastScaleStatsKey = ''
@@ -5922,15 +5949,15 @@ watch(
   // Triggers = idle-safe signals only. Filter APPLY is captured by the grid.loading edge (every apply goes
   // through loadViewData); draft filter mutations are deliberately absent so they cannot trigger/dedup-advance.
   [
-    manualRowsOnly,
+    rowScopeKey,
     () => grid.loading.value,
     () => workbench.activeSheetId.value,
     () => workbench.activeViewId.value,
     () => searchText.value,
     () => autoScaleStatsFieldIds.value.join(','),
   ],
-  ([onlyManual], [previousOnlyManual]) => {
-    if (onlyManual !== previousOnlyManual) {
+  ([rowScope], [previousRowScope]) => {
+    if (rowScope !== previousRowScope) {
       scaleStatsReqSeq++
       scaleServerStats.value = {}
       lastScaleStatsKey = ''
@@ -8245,7 +8272,7 @@ const selectedRecordResolved = computed<MetaRecord | null>(() => {
 // previous sheet). Pressing one sets the grid's VIEWER filter (useMultitableGrid setViewerFilter): GET /view narrows
 // this viewer's rows; nothing is written to the shared view or the personal overlay. 查看子件 closes the drawer first
 // (the open row is the parent and is not among its own children); 查看所有使用位置 keeps it open (the row is one of
-// the positions).
+// the positions). Both answer for the view, not for one pushed batch: they end the batch scope first.
 const bomRelationsBlock = computed(() => (capabilitiesStale.value ? null : readBomRelationsBlock(capabilitySource.value)))
 const inspectorBomRelations = computed<{ disabledReason: string | null } | null>(() => {
   const block = bomRelationsBlock.value
@@ -8264,6 +8291,19 @@ async function onBomRelations(kind: BomRelationKind) {
     onCloseDrawer()
     // A pending edit the user chose to keep (confirmDiscardRecordChanges declined) keeps the drawer — and the grid as it is.
     if (inspectorOpen.value) return
+  }
+  if (batchRows.value !== undefined) {
+    // Leaving the batch empties the grid at once. A drawer that stays open first takes its own copy of the record, so a
+    // running upload or a refused value in it is not lost.
+    if (inspectorOpen.value) {
+      if (await refreshSelectedCopy(record.id) !== true) {
+        if (selectedRecordId.value === record.id) {
+          showError(isZh.value ? '暂时无法读取这条记录，请重试。' : 'This record cannot be read right now. Try again.')
+        }
+        return
+      }
+    }
+    if (batchRows.value !== undefined) onShowWholeTable()
   }
   await grid.setViewerFilter(state)
 }

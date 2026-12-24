@@ -3,18 +3,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '../src/utils/api'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import {
-  createMaterialRulesApi, MaterialRulesHistoryChangedError, parseMaterialChangeRules, sameRules, type MaterialChangeRules,
+  createMaterialRulesApi, listMaterialRulesUsage, MaterialRulesHistoryChangedError, parseMaterialChangeRules, sameRules, type MaterialChangeRules,
 } from '../src/services/integration/stockPreparation/materialChangeRules'
 import {
-  allowedLevels, defaultPlan, dispositionChangeTypes, levels, presetIds,
+  allowedLevels, configuredLevel, defaultPlan, dispositionChangeTypes, levels, presetIds, type DispositionPlan,
 } from '../src/services/integration/stockPreparation/materialDisposition'
 
-import { actionChoices, manualChoices } from '../src/services/integration/stockPreparation/materialRuleOptions'
+import { actionChoices, manualChoices, suggestedActions, suggestedManual } from '../src/services/integration/stockPreparation/materialRuleOptions'
 vi.mock('../src/utils/api', () => ({ apiFetch: vi.fn() }))
 const fetch = vi.mocked(apiFetch)
 const require = createRequire(import.meta.url)
 const plugin: { parseMaterialChangeRules(input: unknown): MaterialChangeRules | null } =
   require('../../../plugins/plugin-integration-core/lib/stock-preparation-material-change-rules.cjs')
+const { __internals: { materialChangePlanAdjusted } }: { __internals: { materialChangePlanAdjusted(plan: DispositionPlan): boolean } } =
+  require('../../../plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs')
 const project = 'QA/01 #A'
 const scope = { tenantId: 'tenant & 1', workspaceId: 'space/2' }
 const api = createMaterialRulesApi(scope)
@@ -128,6 +130,58 @@ describe('project material change rules validation', () => {
     expect(parseMaterialChangeRules(full)).toEqual(plugin.parseMaterialChangeRules(full))
     expect(parseMaterialChangeRules(full).saved).toHaveLength(20)
   })
+})
+
+describe('list of sheets and their plans', () => {
+  const used = { projectNo: 'SYN-1', sheetId: 'sheet-a', status: 'active', shared: false, readable: true, version: 3,
+    plan: { name: 'Workshop', preset: 'std', adjusted: true }, copies: ['Spare copy'] }
+  const damaged = { projectNo: 'SYN-2', sheetId: 'sheet-b', status: 'archived', shared: true, readable: false,
+    version: null, plan: null, copies: [] }
+  const list = (items: unknown, count = Array.isArray(items) ? items.length : 0) => ({ count, items })
+
+  it('reads the scoped list once and keeps an unreadable row beside the others', async () => {
+    success(list([used, damaged]))
+    const { readable: _used, ...first } = used
+    const { readable: _damaged, ...second } = damaged
+    expect(await listMaterialRulesUsage(scope)).toEqual([first, second])
+    expect(fetch.mock.calls).toEqual([[
+      '/api/integration/stock-preparation/material-change-rules/usage?tenantId=tenant+%26+1&workspaceId=space%2F2', privateGet,
+    ]])
+  })
+
+  it('rejects a short or malformed list instead of showing a guessed plan', async () => {
+    for (const payload of [
+      null, list([used], 2), list(null), list([null]),
+      ...[{ projectNo: '' }, { sheetId: 5 }, { status: 'deleted' }, { shared: 'no' }, { readable: undefined }, { copies: [1] },
+        { plan: null }, { plan: { ...used.plan, preset: 'other' } }, { plan: { ...used.plan, name: ' ' } },
+        { plan: { name: 'Workshop', preset: 'std' } }, { plan: { ...used.plan, adjusted: 'no' } }, { version: null }, { version: -1 },
+      ].map(patch => list([{ ...used, ...patch }])),
+    ]) {
+      success(payload)
+      await expect(listMaterialRulesUsage(scope)).rejects.toThrow()
+    }
+    fail(403, 'FORBIDDEN')
+    await expect(listMaterialRulesUsage(scope)).rejects.toMatchObject({ status: 403 })
+  })
+})
+
+it('calls a plan adjusted exactly where a choice differs from the default the editor shows', () => {
+  for (const id of presetIds) {
+    const plan = defaultPlan(id)
+    expect(materialChangePlanAdjusted(plan)).toBe(false)
+    for (const type of dispositionChangeTypes) for (const level of allowedLevels(type)) {
+      expect(materialChangePlanAdjusted({ ...plan, overrides: { [type]: level } }), id + ' ' + type + ' ' + level)
+        .toBe(level !== configuredLevel(plan, type))
+    }
+    for (const [group, choices, defaults] of [
+      ['actions', actionChoices, suggestedActions(id)], ['manual', manualChoices, suggestedManual],
+    ] as const) {
+      for (const [key, values] of Object.entries(choices)) for (const value of values) {
+        expect(materialChangePlanAdjusted({ ...plan, [group]: { [key]: value } }), id + ' ' + key + ' ' + value)
+          .toBe(value !== (defaults as Record<string, string>)[key])
+      }
+    }
+  }
 })
 
 describe('project material change rules API', () => {

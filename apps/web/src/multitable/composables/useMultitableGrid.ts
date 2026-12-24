@@ -40,7 +40,9 @@ export type FilterOperator =
   | 'isEmpty' | 'isNotEmpty'
   | 'greater' | 'greaterEqual' | 'less' | 'lessEqual'
 
-export type GridLoadError = { kind: 'denied' | 'failed' }
+/** `batchRows`: the server would not narrow this read to the batch (or did not say it had), so no row is shown. */
+export type GridLoadError = { kind: 'denied' | 'failed'; batchRows?: true }
+const BATCH_ROWS_UNAVAILABLE = 'BATCH_ROWS_UNAVAILABLE'
 
 export type FilterConjunction = 'and' | 'or'
 
@@ -654,6 +656,8 @@ export function resolveCreateRecordContext(args: {
 export function useMultitableGrid(opts: {
   sheetId: Ref<string>
   viewId: Ref<string>
+  /** Show only this pushed batch's records (approval instance id, see useBatchRowsScope). Transient, never persisted. */
+  batchRows?: Readonly<Ref<string | undefined>>
   sessionEpoch?: Ref<number>
   client?: MultitableApiClient
   // Initial rows per server page. Taken as given (specs drive small/large pages through it); a viewer's own choice
@@ -786,6 +790,9 @@ export function useMultitableGrid(opts: {
   let loadedRangeContextId = -1
   const manualRowsOnly = ref(false)
   const manualFilterResetCount = ref(0)
+  const batchRows = computed(() => opts.batchRows?.value)
+  // The batch size of the last read. null while unknown.
+  const batchRowsTotal = ref<number | null>(null)
 
   // Pagination
   const page = ref<MetaPage>({ offset: 0, limit: initialPageSize, total: 0, hasMore: false })
@@ -799,6 +806,12 @@ export function useMultitableGrid(opts: {
       resetManualRowsScope(false)
       manualFilterResetCount.value++
     }
+  }, { flush: 'sync' })
+  // Rows of the batch and of the whole table must not stand in for each other while the next read is on its way.
+  watch(batchRows, () => {
+    loadError.value = null
+    batchRowsTotal.value = null
+    clearRowScope()
   }, { flush: 'sync' })
 
   // Field visibility
@@ -948,7 +961,7 @@ export function useMultitableGrid(opts: {
   // refresh. Consumers that send data elsewhere must only offer rows from this query.
   const rowQuery = computed(() => ({
     sheet: opts.sheetId.value, view: opts.viewId.value, session: opts.sessionEpoch?.value,
-    search: searchQuery.value, viewerFilter: viewerFilterParam.value, manual: manualRowsOnly.value,
+    search: searchQuery.value, viewerFilter: viewerFilterParam.value, manual: manualRowsOnly.value, batch: batchRows.value,
   }))
   const loadedRowQuery = shallowRef<typeof rowQuery.value | null>(null)
   const rowsMatchQuery = computed(() => !loading.value && !loadError.value && loadedRowQuery.value === rowQuery.value)
@@ -1017,8 +1030,9 @@ export function useMultitableGrid(opts: {
     const requestId = ++latestLoadRequestId
     const contextId = rangeContextId
     const onlyManual = manualRowsOnly.value
+    const batch = batchRows.value
     const isCurrentRequest = () => requestId === latestLoadRequestId && sid === opts.sheetId.value
-      && vid === opts.viewId.value && onlyManual === manualRowsOnly.value
+      && vid === opts.viewId.value && onlyManual === manualRowsOnly.value && batch === batchRows.value
     if (opts.resolvePageSize && pageSizeResolvedFor !== sid) {
       pageSizeResolvedFor = sid
       const resolved = clampGridPageSize(opts.resolvePageSize(sid) ?? DEFAULT_PAGE_SIZE)
@@ -1071,8 +1085,11 @@ export function useMultitableGrid(opts: {
         search: searchQuery.value || undefined,
         viewerFilter: viewerFilterParam.value,
         manualRowsOnly: onlyManual || undefined,
+        batchRows: batch,
       })
       if (!isCurrentRequest() || (reload && !current())) return
+      // A server that does not know the parameter answers with the whole table. Never show that as the batch.
+      if (batch !== undefined && !data.meta?.batchRows) throw Object.assign(new Error(fallback('grid.errorLoadViewData')), { code: BATCH_ROWS_UNAVAILABLE })
       if (!sameBinding(loadIdentity, readGridWriteIdentity())) {
         dropOtherAccountsEdits()
         discardPage(null)
@@ -1119,6 +1136,7 @@ export function useMultitableGrid(opts: {
       rowActions.value = data.meta?.permissions?.rowActions ?? null
       rowActionOverrides.value = data.meta?.permissions?.rowActionOverrides ?? {}
       if (serverPage) page.value = serverPage
+      batchRowsTotal.value = data.meta?.batchRows?.total ?? null
       // No view ⇒ the server applied no sort/filter/hidden columns/grouping, so the grid must not claim any
       // (客户反馈 2026-09-24 #5). It stays "not known" too (no baseline, no viewStateLoadedFor): with no view to
       // compare against, nothing may be persisted.
@@ -1137,9 +1155,10 @@ export function useMultitableGrid(opts: {
       const denied = e?.status === 403 && typeof code === 'string' && code.length > 0
         && code !== GATEWAY_INTERFERENCE && code !== 'PASSWORD_CHANGE_REQUIRED'
       const kind = denied ? 'denied' : 'failed'
-      loadError.value = { kind }
+      const batchRefused = batch !== undefined && code === BATCH_ROWS_UNAVAILABLE
+      loadError.value = { kind, ...(batchRefused ? { batchRows: true as const } : {}) }
       // Keep cached rows for a temporary failure within their original view.
-      const keepRows = loadedRangeContextId === contextId && kind === 'failed' && isWriteIdentityCurrent(loadIdentity)
+      const keepRows = loadedRangeContextId === contextId && kind === 'failed' && !batchRefused && isWriteIdentityCurrent(loadIdentity)
       if (!keepRows) {
         // The grid no longer shows these rows: drop the edit history and the conflict too, as a view switch does.
         if (denied) {
@@ -1205,6 +1224,7 @@ export function useMultitableGrid(opts: {
     const appendToken = appendGeneration
     const query = rowQuery.value
     const onlyManual = manualRowsOnly.value
+    const batch = batchRows.value
     loadingMore.value = true
     const startCount = rows.value.length
     try {
@@ -1217,13 +1237,14 @@ export function useMultitableGrid(opts: {
         search: searchQuery.value || undefined,
         viewerFilter: viewerFilterParam.value,
         manualRowsOnly: onlyManual || undefined,
+        batchRows: batch,
       })
       // A reset (filter/sort/search/view/sheet change, or a mutation reload) bumped the id while we were
       // in flight → DROP this page. Appending it would mix stale, cross-filter rows onto the fresh set,
       // breaking the "masked/filtered/sorted per fetch" contract. The reset already replaced rows.
       // A grouping change since (appendGeneration) drops it too: grouped page 1 is one page, not two.
       if (requestId !== latestLoadRequestId || appendToken !== appendGeneration || !isWriteIdentityCurrent(identity)
-        || sid !== opts.sheetId.value || vid !== opts.viewId.value || onlyManual !== manualRowsOnly.value) return
+        || sid !== opts.sheetId.value || vid !== opts.viewId.value || onlyManual !== manualRowsOnly.value || batch !== batchRows.value) return
       const serverPage = data.page
       const serverRows = data.rows ?? []
 
@@ -2862,8 +2883,11 @@ export function useMultitableGrid(opts: {
   }
 
   function resetManualRowsScope(enabled: boolean) {
-    // Reset the visible query immediately. A previous page or an append in flight belongs to the old scope.
     manualRowsOnly.value = enabled
+    clearRowScope()
+  }
+  function clearRowScope() {
+    // Reset the visible query immediately. A previous page or an append in flight belongs to the old scope.
     rows.value = []
     rowActionOverrides.value = {}
     page.value = { offset: 0, limit: pageSize.value, total: 0, hasMore: false }
@@ -2878,10 +2902,11 @@ export function useMultitableGrid(opts: {
   // --- Watch sheet/view changes ---
 
   watch(
-    [opts.sheetId, opts.viewId, manualFilterResetCount],
+    [opts.sheetId, opts.viewId, manualFilterResetCount, batchRows],
     ([sheetId, viewId], [previousSheetId, previousViewId]) => {
       if (sheetId === previousSheetId && viewId === previousViewId) {
-        // A same-tick roundtrip only needs a read when it cleared manual-only mode. Keep this view's history.
+        // A same-tick roundtrip only needs a read when it cleared manual-only mode, and so does another batch or none.
+        // Keep this view's history.
         if (sortFilterDirty.value) discardUnappliedSortFilterEdits()
         if (sheetId) void loadViewData(0)
         return
@@ -2910,7 +2935,7 @@ export function useMultitableGrid(opts: {
     // A1 infinite-scroll accumulation state
     loadingMore, accumulationCapped,
     sortRules, filterRules, filterConjunction, nestedFilterNodes, filterGroups, sortFilterDirty, appliedSortRules, appliedFilter,
-    viewerFilter, viewerFilterParam, manualRowsOnly,
+    viewerFilter, viewerFilterParam, manualRowsOnly, batchRows, batchRowsTotal,
     groupFieldId, groupFieldIds, groupField, groupFields,
     editHistory, historyIndex, canUndo, canRedo,
     searchQuery, rowsMatchQuery,

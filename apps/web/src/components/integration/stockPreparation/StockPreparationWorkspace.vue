@@ -339,7 +339,7 @@
 // and only renders values-free copy. NAMING — the snapshot surface uses 快照批次 / "snapshot batch"
 // to avoid colliding with PLM view-state "snapshot" and k3WiseSetup "mapping" vocabularies.
 import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
-import { matchedRouteKey, onBeforeRouteLeave, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import { matchedRouteKey, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useLocale } from '../../../composables/useLocale'
 import { AppRouteNames } from '../../../router/types'
 import { getDefaultIntegrationScope } from '../../../services/integration/workbench'
@@ -415,7 +415,8 @@ function closeHelp(): void {
 
 function mayLeaveRules(): boolean {
   return !sessionCurrent() || ((refreshQueue.value?.confirmRuleLeave() ?? true)
-    && (materialRules.value?.confirmRuleLeave() ?? true))
+    && (materialRules.value?.confirmRuleLeave() ?? true)
+    && (projectBoard.value?.confirmRuleLeave?.() ?? true))
 }
 
 // Same synchronous locale pattern as the rest of the integration surface (IntegrationHelpView /
@@ -1023,7 +1024,20 @@ const operatorPanel = computed(() => effectiveKey.value === 'home' || effectiveK
 // route query seeds/mirrors it so a reload or shared link keeps the same project scope. The
 // projectId is an internal MetaSheet handle — kept in state/URL, never rendered (values-free).
 const route = useRoute()
-if (route.matched?.length && inject(matchedRouteKey, null)?.value) onBeforeRouteLeave(mayLeaveRules)
+if (route.matched?.length && inject(matchedRouteKey, null)?.value) {
+  onBeforeRouteLeave(mayLeaveRules)
+  // Back, Forward or the top link can name another project on this same route. The shell's own replaces never do:
+  // they carry the number already selected.
+  onBeforeRouteUpdate((to) => {
+    if (!sessionCurrent() || (effectiveKey.value !== 'home' && effectiveKey.value !== 'project-board')) return true
+    const review = typeof to.query.bomReview === 'string' && to.query.bomReview !== ''
+    const no = typeof to.query.projectNo === 'string' ? to.query.projectNo.trim() : ''
+    if (review ? stockReviewKey.value !== '' : no === selectedProjectNo.value.trim()) return true
+    if (!mayLeaveRules()) return false
+    if (!review) applyProjectNo(no)
+    return true
+  })
+}
 const router = useRouter()
 const stockReviewKey = computed(() => typeof route.query?.bomReview === 'string' ? route.query.bomReview : '')
 
@@ -1194,9 +1208,8 @@ function handleRailSelect(key: string): void {
   if (key === 'material-rules') {
     const current = effectiveKey.value
     if (current === key) return
-    // The query view has its own selection. Never reuse an older board number when it has none.
-    const no = current === 'project-query' ? projectQuery.value?.selection ?? ''
-      : current === 'home' || stockReviewKey.value ? '' : selectedProjectNo.value
+    // Opens the list of sheets. Only a project selected in the query view goes straight to its own rules.
+    const no = current === 'project-query' ? projectQuery.value?.selection ?? '' : ''
     activeKey.value = key
     handleProjectNoSelect(no)
     return
@@ -1217,8 +1230,8 @@ function handleRailSelect(key: string): void {
   dropStaleProjectQueryState()
 }
 
-function handleProjectNoSelect(projectNo: string): void {
-  if (!sessionCurrent()) return
+/** Select a project number on screen. Returns whether it changed; the URL is the caller's. */
+function applyProjectNo(projectNo: string): boolean {
   // The board and snapshot picker do not supply a verified number-to-handle mapping.
   // On a new selection, drop the other context from both the shell and its reload URL.
   const changed = selectedProjectNo.value.trim() !== projectNo.trim()
@@ -1241,6 +1254,12 @@ function handleProjectNoSelect(projectNo: string): void {
   // screen is a trap for whoever reads it next, and a condition that cannot be true is worse.
   if (projectNo && effectiveKey.value === 'home') activeKey.value = 'project-board'
   else if (!projectNo && activeKey.value === 'project-board') activeKey.value = 'home'
+  return changed
+}
+
+function handleProjectNoSelect(projectNo: string): void {
+  if (!sessionCurrent()) return
+  const changed = applyProjectNo(projectNo)
   // Replace, not push: opening a project is not a history step.
   //
   // AN EMPTY NUMBER REMOVES THE KEY rather than writing `?projectNo=`. This is the 返回今天要处理

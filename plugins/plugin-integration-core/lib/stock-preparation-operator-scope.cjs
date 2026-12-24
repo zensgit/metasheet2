@@ -316,6 +316,9 @@
 //           PULL actor and exact original request only. Audited read, cannot apply or close a hold.
 //       60. POST …/projects/:projectNo/refresh/change-plans/recover-my-reductions  `stockPreparationRefreshChangePlanRecoverMyReductions`
 //           The current PULL actor's own committed reductions, even after a new login. Read audit only.
+//       61. GET  …/material-change-rules/usage  `stockPreparationMaterialChangeRulesUsage`
+//           PULL. Lists the proven tenant's registry rows with the plan name each sheet uses. No rule contents.
+//           recheckOperatorAccess verifies the same actor, tenant and tier after the read.
 //
 // A NEW surface of either kind must join this list, not invent another way to decide tenancy. The
 // static enumeration guard in __tests__/stock-preparation-tenant-scoped-write-guard.test.cjs pins
