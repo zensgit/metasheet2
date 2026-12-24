@@ -537,7 +537,8 @@ describe('IntegrationWorkbenchView', () => {
     app.mount(container)
     await flushUi()
 
-    expect(container.textContent).toContain('数据工厂')
+    expect(container.textContent).toContain('实施设置')
+    expect(container.textContent).toContain('返回连接器目录')
     expect(container.textContent).toContain('新增或管理连接')
     expect(container.textContent).toContain('使用 K3 WISE 预设')
     expect(container.textContent).toContain('已配置连接 4 个（可编辑 / 复制 / 停用 / 删除） · 4 个适配器 · 3 个 staging 表')
