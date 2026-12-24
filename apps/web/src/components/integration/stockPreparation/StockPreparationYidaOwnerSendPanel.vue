@@ -36,6 +36,7 @@
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_SOURCE_PROJECT_MISMATCH'" data-testid="sp-yida-owner-source-project-mismatch">表格中有行的项目号与该表格登记的项目不一致，生成的编码会对应到别的项目。未保存草稿，原样再试仍会被拒绝。请在表格中改正这些行的项目号后重新读取。</p>
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_SOURCE_KEY_MISMATCH'" data-testid="sp-yida-owner-source-key-mismatch">编码模板读到的行标识与服务端读取的行键不一致。未保存草稿，原样再试仍会被拒绝。请检查表格的行键列与模板的行标识后重新读取。</p>
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_SOURCE_KEY_FIELD_MISMATCH'" data-testid="sp-yida-owner-source-key-field-mismatch">编码模板的行标识没有指向表格的行键列（另一列即使内容相同也不行）。未保存草稿，原样再试仍会被拒绝。请把模板的行标识改为行键列对应的字段后重新预演。</p>
+    <p v-if="errorCode === 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED'" data-testid="sp-yida-owner-source-option-unmapped">来源值没有对应的宜搭选项。未保存草稿，原样再试仍会被拒绝。请核对第 2 步的宜搭选项，或修改来源表中的值，然后重新预演。</p>
     <p v-if="disabled" data-testid="sp-yida-owner-disabled">服务端发送开关关闭；未取得新的发送授权。已有授权仅可手动查看或撤销。</p>
 
     <section v-if="draft" data-testid="sp-yida-owner-draft">

@@ -34,6 +34,7 @@ export type MetaCoreLabelKey =
   | 'toolbar.addCondition' | 'toolbar.addGroup' | 'toolbar.removeGroup' | 'toolbar.groupBadge'
   | 'toolbar.applyFilterChanges' | 'toolbar.applyFilters' | 'toolbar.stagedHint'
   | 'toolbar.group' | 'toolbar.none'
+  | 'view.settingsLocked' | 'view.settingsLockedPersonal'
   // Nested / multi-level grouping picker (ordered 1-3 levels)
   | 'toolbar.groupThenBy' | 'toolbar.groupAddLevel' | 'toolbar.groupRemoveLevel'
   | 'toolbar.undo' | 'toolbar.undoTitle'          // F3: aria vs shortcut-bearing title
@@ -156,6 +157,15 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'toolbar.stagedHint': {
     en: 'Filter changes are staged until applied.',
     zh: '筛选更改将在应用后生效。',
+  },
+  // Owner decision 2026-12-24: a member with a read grant on a view does not change its shared settings.
+  'view.settingsLocked': {
+    en: 'Only people with edit rights on this view can change its settings.',
+    zh: '此视图的设置只能由对它有编辑权限的人修改。',
+  },
+  'view.settingsLockedPersonal': {
+    en: 'Only people with edit rights on this view can change its settings. To filter, sort, group or hide columns for yourself, turn on "My view".',
+    zh: '此视图的设置只能由对它有编辑权限的人修改。只想自己筛选、排序、分组或隐藏列，请开启「个人视图」。',
   },
   'toolbar.group': { en: 'Group', zh: '分组' },
   'toolbar.none': { en: 'None', zh: '无' },

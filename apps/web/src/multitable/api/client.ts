@@ -849,6 +849,16 @@ export interface AutomationIntegrationPreviewCatalog {
   budget: { maxPages: number; maxRows: number; maxBytes: number; maxInFlight: number; deadlineMs: number }
 }
 
+/** iPaaS S4-d: one manual run of a rule's read and convert steps. `rows` are the last step's, with `columns` as keys. */
+export interface AutomationStepsPreviewResult {
+  outcome: string
+  reason: string
+  steps: Array<{ index: number; type: string; output: Record<string, unknown> }>
+  columns?: string[]
+  rows?: Array<Record<string, unknown>>
+  failed?: { rows: number[]; fields: string[] }
+}
+
 export interface AutomationIntegrationPreviewRequest {
   planId: string
   fixtureId: string
@@ -4349,10 +4359,12 @@ export class MultitableApiClient implements CommentsApiClient {
 
   // 人工补充行的父组件 (ADR §12.6, host slice P1; session requests only). The picker's candidates: parents already used on
   // the sheet first, then any row's own 图号 + 名称; values exactly as stored. `q` ≤ 200 characters, `limit` ≤ 50.
-  async listManualRowParentOptions(sheetId: string, params?: { q?: string; limit?: number }): Promise<MetaManualRowParentOptionsPage> {
+  // `component` (a record id): the answer may carry `childParent`, the parent text a new child of that PLM component takes.
+  async listManualRowParentOptions(sheetId: string, params?: { q?: string; limit?: number; component?: string }): Promise<MetaManualRowParentOptionsPage> {
     const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/manual-rows/parent-options${qs({
       q: params?.q,
       limit: params?.limit,
+      component: params?.component,
     })}`)
     return this.parseJson(res)
   }
@@ -5071,6 +5083,21 @@ export class MultitableApiClient implements CommentsApiClient {
       },
     )
     return this.parseJson<AutomationIntegrationPreviewResult>(res)
+  }
+
+  /** A REAL read of the rule's connection. The answer holds read values: keep it in component memory only. */
+  async previewAutomationSteps(sheetId: string, ruleId: string, recordId: string | null, options: { signal?: AbortSignal } = {}): Promise<AutomationStepsPreviewResult> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}/steps-preview`,
+      {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(recordId === null ? {} : { recordId }),
+        ...(options.signal ? { signal: options.signal } : {}),
+      },
+    )
+    return (await this.parseJson<{ preview: AutomationStepsPreviewResult }>(res)).preview
   }
 
   async getAutomationLogs(sheetId: string, ruleId: string, limit?: number): Promise<AutomationExecution[]> {

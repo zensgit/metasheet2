@@ -93,6 +93,12 @@ export interface ReadSourceConfigRow {
   contentKey: string
   createdBy: string | null
   updatedAt: string | null
+  /** The three below are what the rule editor needs to offer an approved read (iPaaS S3-b1). */
+  workspaceId: string | null
+  /** Null: the read takes no number. */
+  keyField: string | null
+  /** Target names of the field map, in order. */
+  columns: string[]
 }
 
 export interface ReadSourceSaveResult {
@@ -527,6 +533,7 @@ export function normalizeReadSourceConfigRow(value: unknown): ReadSourceConfigRo
   const status = typeof value.status === 'string' && (READ_SOURCE_STATUSES as readonly string[]).includes(value.status)
     ? value.status as ReadSourceStatus
     : 'draft'
+  const config = isPlainObject(value.config) ? value.config : {}
   return {
     id: value.id,
     systemId: typeof value.systemId === 'string' ? value.systemId : '',
@@ -537,6 +544,10 @@ export function normalizeReadSourceConfigRow(value: unknown): ReadSourceConfigRo
     contentKey: typeof value.contentKey === 'string' ? value.contentKey : '',
     createdBy: typeof value.createdBy === 'string' ? value.createdBy : null,
     updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : null,
+    workspaceId: typeof value.workspaceId === 'string' && value.workspaceId ? value.workspaceId : null,
+    keyField: typeof config.keyField === 'string' && config.keyField.trim() ? config.keyField.trim() : null,
+    columns: (Array.isArray(config.fieldMap) ? config.fieldMap : [])
+      .flatMap((entry) => (isPlainObject(entry) && typeof entry.target === 'string' ? [entry.target] : [])),
   }
 }
 

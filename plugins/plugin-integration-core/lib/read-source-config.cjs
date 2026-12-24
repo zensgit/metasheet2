@@ -53,6 +53,7 @@ const MODE_REQUIRED_FIELDS = Object.freeze({
 
 // Keys that only make sense for resolver_lookup — must NOT ride in under any other mode.
 const RESOLVER_ONLY_KEYS = Object.freeze(['resolverRule', 'resolverSortDirection', 'resolverDiscriminatorValue'])
+const HTTP_ONLY_KEYS = Object.freeze(['nextCursorPath', 'donePath'])
 
 // Keys that would carry a write surface (fail-closed: read-only line).
 const WRITE_SHAPED_KEYS = Object.freeze(['savePath', 'submitPath', 'auditPath', 'deletePath', 'writePath'])
@@ -74,6 +75,7 @@ const ALLOWED_CONFIG_KEYS = Object.freeze(new Set([
   // enforcement point (persistence + content-key participation); both must carry the key or the field is
   // accepted and then silently dropped before storage.
   'orderingKeySpec', 'actionProfileVersion',
+  'nextCursorPath', 'donePath',
 ]))
 
 // `data-source:sql-readonly` reads a table through the host's read-only facade: there is no path, method or
@@ -296,6 +298,17 @@ function validateReadSourceConfig(config, { authoring = false } = {}) {
   checkContainers('headerContainerPaths')
   checkContainers('lineContainerPaths')
 
+  if (!(typeof config.requiredKind === 'string' && config.requiredKind.trim() === 'http')) {
+    for (const key of HTTP_ONLY_KEYS) {
+      if (config[key] !== undefined) push('READ_SOURCE_HTTP_KEY_NOT_ALLOWED', key, 'http_only_key')
+    }
+  }
+  for (const key of HTTP_ONLY_KEYS) {
+    if (config[key] !== undefined && !isValidContainerPath(config[key])) {
+      push('READ_SOURCE_CONTAINER_PATH_INVALID', key, 'invalid_container_path')
+    }
+  }
+
   // Field map — declares the data-plane fields only: { source, target } names, never values.
   if (config.fieldMap !== undefined && (!Array.isArray(config.fieldMap) || config.fieldMap.length === 0 || !config.fieldMap.every(isValidFieldMapEntry))) {
     push('READ_SOURCE_FIELD_MAP_INVALID', 'fieldMap', 'invalid_field_map')
@@ -482,6 +495,9 @@ function normalizeReadSourceConfig(config) {
     )
   }
   if (config.actionProfileVersion !== undefined) out.actionProfileVersion = config.actionProfileVersion.trim()
+  for (const key of HTTP_ONLY_KEYS) {
+    if (config[key] !== undefined) out[key] = config[key].trim()
+  }
   const trimList = (field) => {
     if (Array.isArray(config[field])) out[field] = Object.freeze(config[field].map((p) => p.trim()))
   }

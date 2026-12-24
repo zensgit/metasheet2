@@ -160,6 +160,8 @@ export async function previewDeprovisionForUser(localUserId: string, integration
 }
 
 export async function listDeprovisionEvents(options: {
+  /** MO-A2b strict mode: only events whose integration belongs to this organization. */
+  orgId?: string
   integrationId?: string
   localUserId?: string
   limit?: number
@@ -168,6 +170,10 @@ export async function listDeprovisionEvents(options: {
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 200)
   const clauses: string[] = []
   const params: unknown[] = []
+  if (options.orgId !== undefined) {
+    params.push(options.orgId)
+    clauses.push(`e.integration_id IN (SELECT i.id FROM directory_integrations i WHERE i.org_id = $${params.length})`)
+  }
   if (options.integrationId) {
     params.push(options.integrationId)
     clauses.push(`e.integration_id = $${params.length}`)
