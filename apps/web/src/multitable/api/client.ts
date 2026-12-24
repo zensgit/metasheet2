@@ -4496,8 +4496,9 @@ export class MultitableApiClient implements CommentsApiClient {
     return 'attachment' in data ? data.attachment : data
   }
 
-  async deleteAttachment(attachmentId: string): Promise<{ deleted: string }> {
-    const res = await this.fetch(`/api/multitable/attachments/${attachmentId}`, { method: 'DELETE' })
+  /** `recordId`: the record the file is taken out of. A copied row lists the original's files, which keeps them. */
+  async deleteAttachment(attachmentId: string, recordId?: string): Promise<{ deleted: string }> {
+    const res = await this.fetch(`/api/multitable/attachments/${attachmentId}${qs({ recordId })}`, { method: 'DELETE' })
     return this.parseJson(res)
   }
 
