@@ -95,7 +95,131 @@ function assertSingleException(result, type) {
   assert.match(result.exceptions[0].exceptionId, /^stockprep_exception_/)
 }
 
+function testUnitEvidence() {
+  const fixture = baseInput()
+  const line = { ...fixture.bomSnapshotLines[0], designUnit: 'mg' }
+  const material = { ...fixture.erpMaterials[0], issueUnit: 'Mg' }
+  const rule = {
+    ...fixture.unitConversionRules[0],
+    plmUnit: 'mg', erpIssueUnit: 'Mg', conversionFactor: 1e-9,
+    requiresConfirmation: true, confirmedBy: 'operator', source: 'manual',
+  }
+  const input = { bomSnapshotLines: [line], erpMaterials: [material], unitConversionRules: [rule] }
+  for (const change of [
+    { plmUnit: 'Mg' },
+    { erpIssueUnit: 'mg' },
+    { plmUnit: undefined },
+    { erpIssueUnit: null },
+    { erpIssueUnit: false },
+    { source: 'system_candidate', conversionFactor: 1 },
+    { source: undefined, confirmedBy: undefined, requiresConfirmation: false },
+  ]) {
+    assertSingleException(generate({ ...input, unitConversionRules: [{ ...rule, ...change }] }), EXCEPTION_TYPES.UNIT_MISSING)
+  }
+  const converted = generate(input)
+  assert.equal(converted.status, 'ready', 'an explicitly confirmed conversion for this exact pair still works')
+  assert.equal(converted.lines[0].conversionFactor, 1e-9)
+
+  for (const issueUnit of [null, '', '  ', false]) {
+    assertSingleException(generate({ ...input, erpMaterials: [{ ...material, issueUnit }] }), EXCEPTION_TYPES.UNIT_MISSING)
+  }
+  assertSingleException(generate({ ...input, erpMaterials: [{ ...material, FIssueUnit: 'mg' }] }), EXCEPTION_TYPES.UNIT_MISSING)
+  assertSingleException(generate({ ...input, bomSnapshotLines: [{ ...line, designUnit: null }] }), EXCEPTION_TYPES.UNIT_MISSING)
+
+  const generic = { ...rule, scopeType: 'generic', scopeKey: undefined }
+  for (const conversionFactor of [null, 'bad', false, 0, -1, NaN, Infinity, '1e999']) {
+    assertSingleException(generate({
+      ...input, unitConversionRules: [generic, { ...rule, conversionFactor }],
+    }), EXCEPTION_TYPES.INVALID_QTY)
+  }
+  assert.equal(generate({ ...input, unitConversionRules: [{ ...rule, conversionFactor: ' 2.5 ' }] }).lines[0].conversionFactor, 2.5)
+}
+
+function testStoredConversionQuantities() {
+  const [specific] = baseInput().unitConversionRules
+  const generic = { ...specific, scopeType: 'generic', scopeKey: undefined }
+  for (const change of [
+    { lossRate: -1.5 }, { lossRate: '-0.1' }, { lossRate: 'bad' }, { lossRate: false }, { lossRate: Infinity },
+    { minimumIssueQty: '-1' }, { minimumIssueQty: true }, { minimumIssueQty: NaN }, { minimumIssueQty: '1e999' },
+    { roundingRule: 'unknown' }, { roundingRule: false }, { roundingRule: ['ceil'] },
+    { conversionFactor: '1e308' }, { lossRate: 1e308 }, { roundingRule: 'pack_size', minimumIssueQty: 1e-310 },
+  ]) {
+    assertSingleException(generate({ unitConversionRules: [generic, { ...specific, ...change }] }), EXCEPTION_TYPES.INVALID_QTY)
+    assert.equal(generate({ unitConversionRules: [{ ...generic, ...change }, specific] }).status, 'ready')
+  }
+  for (const blank of [undefined, null, '', '  ']) {
+    const [line] = generate({ unitConversionRules: [{ ...specific, lossRate: blank, minimumIssueQty: blank, roundingRule: blank }] }).lines
+    assert.deepEqual([line.lossRate, line.issueQtyRaw, line.issueQtyFinal], [0, 3, 3])
+  }
+  for (const [roundingRule, minimumIssueQty, expected] of [
+    ['none', '0', 0.5], [' floor ', 0, 0], ['ceil', 0, 1], ['nearest', 0, 1], ['pack_size', '0.4', 0.8],
+    ['pack_size', 0, 0.5], ['floor', '0.1', 0.1],
+  ]) {
+    const [line] = generate({ unitConversionRules: [{ ...specific, conversionFactor: ' 0.2 ', lossRate: '0.25', minimumIssueQty, roundingRule }] }).lines
+    assert.deepEqual([line.issueQtyRaw, line.issueQtyFinal], [0.5, expected])
+  }
+}
+
+function testErpMaterialResolution() {
+  const fixture = baseInput()
+  const [mapping] = fixture.materialMappings
+  const [rule] = fixture.unitConversionRules
+  const target = { ...fixture.erpMaterials[0], erpMaterialId: 'cache-key' }
+  const other = { erpMaterialId: 'other-cache', erpMaterialCode: 'other-code', erpMaterialInternalId: 'other-id', issueUnit: 'piece' }
+  const idOnly = { ...other, erpMaterialInternalId: target.erpMaterialInternalId }
+  const codeOnly = { ...other, erpMaterialCode: target.erpMaterialCode }
+  const duplicate = { ...target, erpMaterialId: 'duplicate', issueUnit: 'piece' }
+  for (const rows of [
+    [idOnly], [codeOnly], [idOnly, codeOnly], [target, idOnly], [target, codeOnly], [target, duplicate],
+    [{ ...target, erpMaterialInternalId: null }],
+    [{ ...other, erpMaterialId: target.erpMaterialInternalId }],
+    [{ ...target, erpMaterialCode: null }],
+    [{ ...target, isActive: false }], [{ ...target, materialStatus: 'disabled' }],
+  ]) {
+    for (const erpMaterials of [rows, [...rows].reverse()]) {
+      assertSingleException(generate({ erpMaterials }), EXCEPTION_TYPES.MISSING_MATERIAL_MASTER)
+    }
+  }
+  const expected = generate({ erpMaterials: [target, other] })
+  assert.equal(expected.status, 'ready')
+  assert.deepEqual(generate({ erpMaterials: [other, target] }), expected)
+
+  // A legacy code-only mapping can still refresh its line, but a duplicated code cannot.
+  const legacy = {
+    materialMappings: [{ ...mapping, erpMaterialInternalId: null }],
+    unitConversionRules: [{ ...rule, scopeType: 'generic', scopeKey: undefined }],
+  }
+  assert.equal(generate({ ...legacy, erpMaterials: [target] }).status, 'ready')
+  assertSingleException(generate({ ...legacy, erpMaterials: [target, codeOnly] }), EXCEPTION_TYPES.MISSING_MATERIAL_MASTER)
+  for (const badKey of [false, true, {}, [], NaN, Infinity]) {
+    for (const field of ['erpMaterialCode', 'erpMaterialInternalId']) {
+      assertSingleException(generate({
+        ...legacy, materialMappings: [{ ...mapping, [field]: badKey }],
+      }), EXCEPTION_TYPES.MISSING_MATERIAL_MASTER)
+    }
+  }
+  const pendingById = { ...rule, requiresConfirmation: true }
+  assertSingleException(generate({
+    ...legacy, unitConversionRules: [...legacy.unitConversionRules, pendingById],
+  }), EXCEPTION_TYPES.UNIT_MISSING)
+  for (const [scopeKey, collision] of [
+    [target.erpMaterialCode, { ...other, erpMaterialInternalId: target.erpMaterialCode }],
+    [target.erpMaterialInternalId, { ...other, erpMaterialId: target.erpMaterialInternalId }],
+    [target.erpMaterialId, { ...other, erpMaterialCode: target.erpMaterialId }],
+  ]) {
+    const scoped = { ...rule, scopeKey }
+    for (const erpMaterials of [[target, collision], [collision, target]]) {
+      assertSingleException(generate({
+        erpMaterials, unitConversionRules: [scoped, ...legacy.unitConversionRules],
+      }), EXCEPTION_TYPES.UNIT_CONFLICT)
+    }
+  }
+}
+
 function main() {
+  testUnitEvidence()
+  testStoredConversionQuantities()
+  testErpMaterialResolution()
   const happy = generate()
   assert.equal(happy.status, 'ready')
   assert.equal(happy.lines.length, 1)

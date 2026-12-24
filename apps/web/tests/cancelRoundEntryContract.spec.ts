@@ -155,6 +155,21 @@ describe('P-5 deliveries (「Full status, no raw ids/errors」)', () => {
 })
 
 describe('error codes (P-8)', () => {
+  it('maps the central cancel-round decision refusal from #7287 to non-terminal attendance copy', () => {
+    const code = 'ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED'
+    expect(CANCEL_ROUND_ERROR_COPY[code]).toEqual({
+      cls: 'nonTerminal',
+      zh: '请到考勤页面处理这条撤销申请',
+      en: 'Please handle this cancellation on the attendance page',
+    })
+    expect(describeCancelRoundError({ code, message: 'raw server text' }, true, 'fallback')).toEqual({
+      message: '请到考勤页面处理这条撤销申请',
+      cls: 'nonTerminal',
+      code,
+      presentationKey: null,
+    })
+  })
+
   it('explains the required cancellation round without claiming a retry or leave reversal', () => {
     expect(describeCancelRoundError({ code: 'CANCEL_ROUND_REQUIRED' }, false, 'fallback')).toEqual({
       message: 'An approved business trip must be cancelled through a cancellation request',

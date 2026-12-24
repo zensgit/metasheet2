@@ -658,6 +658,7 @@ async function unknownEntryPointsDefaultRefuse() {
     B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN,
     B2A_PURPOSE_PIPELINE_RUNNER_READ,
     B2A_PURPOSE_SEALED_SNAPSHOT_SQLSERVER,
+    'automation.call-connection.read',
   ])
   const registry = build([registration()])
   for (const bad of ['some.new.read.path', undefined, '', 'STOCK-PREPARATION.TABLE-ACTION']) {

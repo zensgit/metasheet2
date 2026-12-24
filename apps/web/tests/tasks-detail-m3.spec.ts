@@ -116,12 +116,14 @@ vi.mock('../src/composables/useAuth', () => ({
 vi.mock('../src/composables/useLocale', () => ({
   useLocale: () => ({
     locale: ref('zh-CN'),
-    isZh: ref(true),
+    isZh,
     setLocale: vi.fn(),
   }),
 }))
 
 import TasksView from '../src/views/tasks/TasksView.vue'
+
+const isZh = ref(true)
 
 interface TaskChildFixture {
   id: string
@@ -240,6 +242,7 @@ function shownAll(el: HTMLElement, testid: string): HTMLElement[] {
 }
 
 beforeEach(() => {
+  isZh.value = true
   h_.loadTasksContext.mockReset().mockResolvedValue({ state: 'ready', orgId: 'org1' })
   h_.getTask.mockReset().mockResolvedValue({ kind: 'ok', task: taskDetail() })
   h_.listTasks.mockReset().mockResolvedValue({ kind: 'ok', items: [] })
@@ -290,9 +293,9 @@ afterEach(() => {
 
 describe('TasksView detail — subtasks section', () => {
   it('renders depth, the parent link, and each child as a link, and 暂无子任务 when there are none', async () => {
-    h_.getTask.mockResolvedValue({
+    h_.getTask.mockImplementation(async (id: string) => ({
       kind: 'ok',
-      task: taskDetail({
+      task: id === 'p1' ? taskDetail({ id: 'p1', title: 'Parent One' }) : taskDetail({
         parentId: 'p1',
         depth: 2,
         children: [
@@ -300,13 +303,14 @@ describe('TasksView detail — subtasks section', () => {
           { id: 'c2', title: 'Child Two', status: 'done', completionMode: 'any', depth: 3 },
         ],
       }),
-    })
+    }))
     const el = await mountAt('/tasks/t1')
 
     expect(shown(el, 'tasks-detail-depth')?.textContent).toContain('2')
     const parentLink = shown(el, 'tasks-detail-parent')?.querySelector('a')
     expect(parentLink?.getAttribute('href')).toBe('/tasks/p1')
-    expect(parentLink?.textContent).toBe('p1')
+    expect(parentLink?.textContent).toBe('Parent One')
+    expect(h_.getTask.mock.calls).toEqual([['t1'], ['p1', expect.any(Function)]])
 
     const children = shownAll(el, 'tasks-detail-child')
     expect(children).toHaveLength(2)
@@ -316,6 +320,99 @@ describe('TasksView detail — subtasks section', () => {
     expect(children[1].textContent).toContain('已完成')
     expect(shown(el, 'task-subtask-progress')?.textContent?.trim()).toBe('子任务已完成 1/2')
     expect(shown(el, 'tasks-detail-children-empty')).toBeNull()
+  })
+
+  it.each(['forbidden', 'not_found'] as const)('keeps the safe parent id when its authorized read is %s', async (kind) => {
+    h_.getTask.mockImplementation(async (id: string) => id === 'p1'
+      ? { kind }
+      : { kind: 'ok', task: taskDetail({ parentId: 'p1' }) })
+    const el = await mountAt('/tasks/t1')
+    expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('p1')
+    expect(shown(el, 'tasks-detail-parent-retry')).toBeNull()
+  })
+
+  it('retries a transient parent-title read with localized accessible copy', async () => {
+    let parentReads = 0
+    h_.getTask.mockImplementation(async (id: string) => {
+      if (id !== 'p1') return { kind: 'ok', task: taskDetail({ parentId: 'p1' }) }
+      parentReads += 1
+      return parentReads === 1
+        ? { kind: 'error', status: 500 }
+        : { kind: 'ok', task: taskDetail({ id: 'p1', title: 'Parent One' }) }
+    })
+    const el = await mountAt('/tasks/t1')
+    expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('p1')
+    expect(shown(el, 'tasks-detail-parent-retry')?.textContent).toBe('重试')
+    isZh.value = false
+    await flush()
+    expect(shown(el, 'tasks-detail-parent-retry')?.textContent).toBe('Retry')
+    clickOn(el, 'tasks-detail-parent-retry')
+    await flush()
+    expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('Parent One')
+    expect(shown(el, 'tasks-detail-parent-retry')).toBeNull()
+    expect(h_.getTask.mock.calls).toEqual([['t1'], ['p1', expect.any(Function)], ['p1', expect.any(Function)]])
+  })
+
+  it('drops late parent titles across a p1-p2-p1 ABA transition', async () => {
+    const oldP1 = deferred<unknown>()
+    const middleP2 = deferred<unknown>()
+    const freshP1 = deferred<unknown>()
+    let p1Reads = 0
+    h_.getTask.mockImplementation((id: string) => {
+      if (id === 'p1') {
+        p1Reads += 1
+        return p1Reads === 1 ? oldP1.promise : freshP1.promise
+      }
+      if (id === 'p2') return middleP2.promise
+      return Promise.resolve({ kind: 'ok', task: taskDetail({ id, title: `Title-${id}`, parentId: id === 't2' ? 'p2' : 'p1' }) })
+    })
+    const el = await mountAt('/tasks/t1')
+    await router!.push('/tasks/t2')
+    await flush()
+    await router!.push('/tasks/t1')
+    await flush()
+    oldP1.resolve({ kind: 'ok', task: taskDetail({ id: 'p1', title: 'Stale p1' }) })
+    middleP2.resolve({ kind: 'ok', task: taskDetail({ id: 'p2', title: 'Stale p2' }) })
+    await flush()
+    expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('p1')
+    freshP1.resolve({ kind: 'ok', task: taskDetail({ id: 'p1', title: 'Fresh p1' }) })
+    await flush()
+    expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('Fresh p1')
+  })
+
+  it('invalidates an in-flight parent title on an account switch and keeps only the new reader’s title', async () => {
+    const oldTitle = deferred<unknown>()
+    const newTitle = deferred<unknown>()
+    let parentReads = 0
+    h_.getTask.mockImplementation((id: string) => {
+      if (id === 'p1') {
+        parentReads += 1
+        return parentReads === 1 ? oldTitle.promise : newTitle.promise
+      }
+      return Promise.resolve({ kind: 'ok', task: taskDetail({ id, parentId: 'p1' }) })
+    })
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'parent-reader-a')
+    try {
+      const el = await mountAt('/tasks/t1')
+      expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('p1')
+      const guard = h_.getTask.mock.calls.find(([id]) => id === 'p1')?.[1]
+      expect(guard).not.toThrow()
+      localStorage.setItem('auth_token', 'parent-reader-b')
+      expect(guard).toThrow('TODO_SESSION_CHANGED')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flush()
+      oldTitle.resolve({ kind: 'ok', task: taskDetail({ id: 'p1', title: 'Old reader title' }) })
+      await flush()
+      expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('p1')
+      newTitle.resolve({ kind: 'ok', task: taskDetail({ id: 'p1', title: 'New reader title' }) })
+      await flush()
+      expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('New reader title')
+      expect(h_.getTask.mock.calls.filter(([id]) => id === 'p1')).toHaveLength(2)
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
   })
 
   it('shows 暂无子任务 and no parent link for a root task with no children', async () => {
@@ -2008,19 +2105,63 @@ describe('TasksView detail — the parent picked by title', () => {
     expect(ids).toEqual(['p1', 'p2', null])
   })
 
-  it('more than 50 matches show 50 rows and ask for more of the title; a term that matches nothing has its own copy', async () => {
+  it('pages more than 50 local matches without another read and resets the window on each query', async () => {
     h_.getParentCandidates.mockResolvedValue({ kind: 'ok', items: Array.from({ length: 51 }, (_, i) => candidate(`p${i}`, `Alpha ${i}`)) })
     const el = await mountAt('/tasks/t1')
     await openParentPicker(el)
     await search(el, 'alpha')
     expect(shownAll(el, 'task-picker-row')).toHaveLength(50)
-    expect(shown(el, 'task-picker-more')?.textContent).toBe('匹配的任务较多，请输入更完整的标题')
+    clickOn(el, 'task-picker-load-more')
+    await flush()
+    expect(shownAll(el, 'task-picker-row')).toHaveLength(51)
+    expect(h_.getParentCandidates).toHaveBeenCalledTimes(1)
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+    await search(el, 'a')
+    expect(shownAll(el, 'task-picker-row')).toHaveLength(50)
     await search(el, 'Alpha 50')
     expect(rowIds(el)).toEqual(['p50'])
-    expect(shown(el, 'task-picker-more')).toBeNull()
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
     await search(el, 'zzz')
     expect(shown(el, 'task-picker-list')).toBeNull()
     expect(shown(el, 'task-picker-empty')?.textContent).toBe('没有匹配的任务')
+  })
+
+  it('keeps focus in the picker when the last local page removes the load-more button, so Escape still closes it', async () => {
+    h_.getParentCandidates.mockResolvedValue({ kind: 'ok', items: Array.from({ length: 101 }, (_, i) => candidate(`p${i}`, `Alpha ${i}`)) })
+    const el = await mountAt('/tasks/t1')
+    await openParentPicker(el)
+    await search(el, 'alpha')
+    const loadMore = shown(el, 'task-picker-load-more') as HTMLButtonElement
+    loadMore.focus()
+    expect(document.activeElement).toBe(loadMore)
+    loadMore.click()
+    await flush()
+    expect(shownAll(el, 'task-picker-row')).toHaveLength(100)
+    expect(document.activeElement).toBe(loadMore)
+    loadMore.click()
+    await flush()
+    expect(shownAll(el, 'task-picker-row')).toHaveLength(101)
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+    expect(shown(el, 'task-picker')!.contains(document.activeElement)).toBe(true)
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(shown(el, 'task-picker')).toBeNull()
+  })
+
+  it('disambiguates duplicate titles across local pages and keeps the original selection', async () => {
+    h_.getParentCandidates.mockResolvedValue({ kind: 'ok', items: Array.from({ length: 51 }, (_, i) => candidate(`p${i}`, 'Same')) })
+    const el = await mountAt('/tasks/t1')
+    await openParentPicker(el)
+    await search(el, 'same')
+    expect(shownAll(el, 'task-picker-id')).toHaveLength(50)
+    choose(el, 'p0')
+    await flush()
+    clickOn(el, 'task-picker-load-more')
+    await flush()
+    expect(shownAll(el, 'task-picker-row')).toHaveLength(51)
+    expect(shownAll(el, 'task-picker-id')).toHaveLength(51)
+    expect((el.querySelector('[data-task-id="p0"] input[type="radio"]') as HTMLInputElement).checked).toBe(true)
+    expect((shown(el, 'task-picker-confirm') as HTMLButtonElement).disabled).toBe(false)
   })
 
   it.each([

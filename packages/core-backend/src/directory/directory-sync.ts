@@ -1,4 +1,5 @@
 import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirectoryEnterpriseRegistration } from './connection-disable'
+import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, resolveDirectorySourceRefusal } from './org-directory-sources'
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
@@ -2607,6 +2608,11 @@ export async function listDirectoryIntegrations(orgId = DEFAULT_ORG_ID): Promise
 /** Who asked for a write to an integration row. Read only for the audit row of a gated source addition. */
 export interface DirectoryIntegrationWriteOptions {
   actorId?: string
+  /**
+   * MO-A1b: the organization a new connection belongs to. Set by the create route only while
+   * MULTI_ORG_DIRECTORY_SOURCES_ENABLED is exactly 'true'; absent, the connection is created in `default` as before.
+   */
+  orgId?: string
 }
 
 /** The context of a write to an integration row that does not go through the pull-source gate. */
@@ -2646,6 +2652,12 @@ export async function createDirectoryIntegration(
   options: DirectoryIntegrationWriteOptions = {},
 ): Promise<DirectoryIntegrationSummary> {
   const normalized = normalizeIntegrationInput(input)
+  // MO-A1b: the organization must already be in the registry and not closed. The registration trigger would register an
+  // unknown id as `auto` while the registry is open; a connection create must not be a way to add an organization (only
+  // the organization API adds one, once isolation is enforcing), so an unknown id is refused here, before any write. A
+  // closed organization is refused by the database as well (`org_closed`), whoever writes.
+  const orgId = options.orgId ?? DEFAULT_ORG_ID
+  if (orgId !== DEFAULT_ORG_ID) await assertDirectoryConnectionOrgOpen(orgId)
   await assertDirectoryProjectedGovernanceConfigValid({
     memberGroupDefaultRoleIds: normalized.memberGroupDefaultRoleIds,
     memberGroupDefaultNamespaces: normalized.memberGroupDefaultNamespaces,
@@ -2653,7 +2665,7 @@ export async function createDirectoryIntegration(
   // The parameters are computed here, before the statement is handed to the gate: the function the
   // gate runs is the one statement and nothing else.
   const insertParams: unknown[] = [
-    DEFAULT_ORG_ID,
+    orgId,
     DEFAULT_PROVIDER,
     normalized.name,
     normalized.status,
@@ -2695,15 +2707,17 @@ export async function createDirectoryIntegration(
   // A row created active adds a pull source: it goes through the gate, which runs the statement on the
   // pool exactly as before while the switch is off. A row created in any other status adds none and stays
   // the one statement it was.
-  const outcome = await withDirectoryEnterpriseRegistration(DEFAULT_ORG_ID, normalized.corpId, normalized.appKey, () =>
+  const outcome = await withDirectoryEnterpriseRegistration(orgId, normalized.corpId, normalized.appKey, () =>
     normalized.status === 'active'
       ? runGatedPullSourceWrite(
-        { orgId: DEFAULT_ORG_ID, provider: DEFAULT_PROVIDER, corpId: normalized.corpId, enforce: 'flagged' },
+        { orgId, provider: DEFAULT_PROVIDER, corpId: normalized.corpId, enforce: 'flagged' },
         insert,
       )
       : insert({ query }).then((result) => ({ result, ...UNGATED_INTEGRATION_WRITE }))
-  ).catch((error: unknown) => {
-    throw uniqueViolationAsConflict(error)
+  ).catch(async (error: unknown) => {
+    // MO-A1b: a directory-source rule of the database refused the row (by constraint name, read again).
+    throw (await resolveDirectorySourceRefusal(error, { orgId, provider: DEFAULT_PROVIDER, tenantKey: normalized.corpId }))
+      ?? uniqueViolationAsConflict(error)
   })
 
   const integration = summarizeIntegration(outcome.result.rows[0] as unknown as DirectoryIntegrationRow)
@@ -3165,7 +3179,9 @@ export async function updateDirectoryIntegration(
     if (error instanceof PullSourceGateRowMovedError) {
       throw new DirectoryConflictError('Directory configuration changed; reload before saving')
     }
-    throw uniqueViolationAsConflict(error)
+    // MO-A1b: a directory-source rule of the database refused the save (an unbound source, a second sync
+    // connection), by constraint name.
+    throw directorySourceRefusalOf(error) ?? uniqueViolationAsConflict(error)
   })
 
   const row = outcome.result.rows[0] as unknown as DirectoryIntegrationRow | undefined
@@ -4124,6 +4140,10 @@ async function claimDirectorySyncRun(
       [integrationId, triggeredBy, triggerSource, requestedRunId ?? null],
     )
   } catch (error) {
+    // MO-A1b: the run row is refused by a directory-source rule (B.2: the source is unbound, or another connection
+    // of the enterprise owns its accounts or is syncing). Not a lease conflict, although one of them is a 23505.
+    const sourceRefusal = directorySourceRefusalOf(error)
+    if (sourceRefusal) throw sourceRefusal
     if (isUniqueViolation(error)) {
       if (requestedRunId) {
         const replay = await query<{ id: string }>(

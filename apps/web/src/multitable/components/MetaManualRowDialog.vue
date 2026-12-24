@@ -1,19 +1,32 @@
 <template>
   <Teleport to="body">
     <div v-if="visible" class="meta-manual-row-overlay" @click.self="onCancel">
-      <div class="meta-manual-row-modal" role="dialog" aria-modal="true" :aria-label="l('dialog.title')" data-testid="manual-row-dialog">
+      <div
+        ref="dialogElement"
+        class="meta-manual-row-modal"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="l('dialog.title')"
+        tabindex="-1"
+        data-testid="manual-row-dialog"
+        @keydown="onKeydown"
+      >
         <div class="meta-manual-row__header">
           <strong>{{ l('dialog.title') }}</strong>
           <MtIconButton class="meta-manual-row__close" :aria-label="l('dialog.cancel')" data-action="manual-row-dialog-close" @click="onCancel">&times;</MtIconButton>
         </div>
 
         <div class="meta-manual-row__body">
+          <strong v-if="destination" data-testid="manual-row-destination">{{ manualRowDestinationText(destination, isZh) }}</strong>
           <!-- 项目号 is stamped by the server from the project registration (ADR §3.2); the dialog only says so. -->
           <div class="meta-manual-row__row" data-testid="manual-row-dialog-project-no">
             <span class="meta-manual-row__label">{{ l('dialog.projectNo') }}</span>
             <span class="meta-manual-row__readonly">{{ l('dialog.projectNoAuto') }}</span>
           </div>
 
+          <p v-if="prefillStatus" class="meta-manual-row__hint" role="status" data-testid="manual-row-dialog-prefill">
+            {{ l(PREFILL_LABELS[prefillStatus]) }}
+          </p>
           <p v-if="hasRequiredField" class="meta-manual-row__hint">{{ l('dialog.requiredHint') }}</p>
           <p v-if="!plan.fields.length" class="meta-manual-row__hint meta-manual-row__hint--muted">{{ l('dialog.noFields') }}</p>
 
@@ -32,7 +45,7 @@
               class="meta-manual-row__input"
               rows="2"
               :aria-required="entry.required"
-              :disabled="submitting"
+              :disabled="fieldsDisabled"
             />
             <input
               v-else-if="isNumberType(entry.field.type)"
@@ -40,7 +53,7 @@
               class="meta-manual-row__input"
               type="number"
               :aria-required="entry.required"
-              :disabled="submitting"
+              :disabled="fieldsDisabled"
             />
             <input
               v-else-if="entry.field.type === 'date'"
@@ -48,21 +61,21 @@
               class="meta-manual-row__input"
               type="date"
               :aria-required="entry.required"
-              :disabled="submitting"
+              :disabled="fieldsDisabled"
             />
             <input
               v-else-if="entry.field.type === 'boolean'"
               v-model="checks[entry.field.id]"
               class="meta-manual-row__checkbox"
               type="checkbox"
-              :disabled="submitting"
+              :disabled="fieldsDisabled"
             />
             <select
               v-else-if="entry.field.type === 'select'"
               v-model="draft[entry.field.id]"
               class="meta-manual-row__input"
               :aria-required="entry.required"
-              :disabled="submitting"
+              :disabled="fieldsDisabled"
             >
               <option value=""></option>
               <option v-for="option in selectOptions(entry.field)" :key="option" :value="option">{{ option }}</option>
@@ -73,7 +86,7 @@
               class="meta-manual-row__input"
               type="text"
               :aria-required="entry.required"
-              :disabled="submitting"
+              :disabled="fieldsDisabled"
             />
             <span
               v-if="fieldMessage(entry.field.id)"
@@ -84,8 +97,7 @@
           </label>
 
           <!-- ADR §12.2 「新增时选父组件」: only when /context names the pair for this actor (`parentFieldIds`). -->
-          <strong v-if="destination" data-testid="manual-row-destination">{{ manualRowDestinationText(destination, isZh) }}</strong>
-          <fieldset v-else-if="parentFieldIds" class="meta-manual-row__parent" data-testid="manual-row-dialog-parent">
+          <fieldset v-if="!destination && parentFieldIds" class="meta-manual-row__parent" data-testid="manual-row-dialog-parent">
             <legend class="meta-manual-row__parent-legend">{{ l('parent.legend') }}</legend>
             <div class="meta-manual-row__parent-modes" role="radiogroup" :aria-label="l('parent.legend')">
               <label v-for="mode in parentModes" :key="mode.value" class="meta-manual-row__parent-mode">
@@ -95,7 +107,7 @@
                   :name="parentRadioName"
                   :value="mode.value"
                   :data-manual-parent-mode="mode.value"
-                  :disabled="submitting"
+                  :disabled="fieldsDisabled"
                 />
                 {{ l(mode.label) }}
               </label>
@@ -107,17 +119,17 @@
               :search="searchParentOptions"
               :number-parent="numberParent"
               :own-code="ownCode"
-              :disabled="submitting"
+              :disabled="fieldsDisabled"
               :debounce-ms="parentSearchDebounceMs"
             />
             <template v-else-if="parentMode === 'new'">
               <label class="meta-manual-row__row">
                 <span class="meta-manual-row__label">{{ l('parent.code') }}<span v-if="!allowUnnumberedParents" class="meta-manual-row__required" aria-hidden="true"> *</span></span>
-                <input v-model="parentNewCode" class="meta-manual-row__input" type="text" :aria-required="!allowUnnumberedParents" data-testid="manual-parent-new-code" :disabled="submitting" />
+                <input v-model="parentNewCode" class="meta-manual-row__input" type="text" :aria-required="!allowUnnumberedParents" data-testid="manual-parent-new-code" :disabled="fieldsDisabled" />
               </label>
               <label class="meta-manual-row__row">
                 <span class="meta-manual-row__label">{{ l('parent.name') }}<span class="meta-manual-row__required" aria-hidden="true"> *</span></span>
-                <input v-model="parentNewName" class="meta-manual-row__input" type="text" aria-required="true" data-testid="manual-parent-new-name" :disabled="submitting" />
+                <input v-model="parentNewName" class="meta-manual-row__input" type="text" aria-required="true" data-testid="manual-parent-new-name" :disabled="fieldsDisabled" />
               </label>
               <p class="meta-manual-row__hint">{{ allowUnnumberedParents ? (isZh ? '图号可留空，之后可补录。' : 'You can add the drawing number later.') : l('parent.newHint') }}</p>
             </template>
@@ -135,7 +147,7 @@
           <MtButton
             variant="primary"
             data-action="manual-row-dialog-submit"
-            :disabled="submitting || plan.blockedRequiredCount > 0 || !plan.fields.length"
+            :disabled="fieldsDisabled || plan.blockedRequiredCount > 0 || !plan.fields.length"
             @click="onSubmit"
           >
             {{ submitting ? l('dialog.submitting') : l('dialog.submit') }}
@@ -159,6 +171,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import type { MetaManualParentRef } from '../types'
 import { useLocale } from '../../composables/useLocale'
+import { isInputMethodKey, moveFocusWithin } from '../../tasks/focusTrap'
 import { MtButton, MtIconButton } from '../ui'
 import type { MetaField, MetaManualRowParentFieldIds } from '../types'
 import { manualRowDestinationText, manualRowLabel, manualRowRequiredMessage, type ManualRowLabelKey } from '../utils/manual-row-labels'
@@ -174,6 +187,13 @@ import {
 } from '../utils/manual-rows'
 import MetaManualRowParentPicker from './MetaManualRowParentPicker.vue'
 
+const PREFILL_LABELS = {
+  loading: 'dialog.prefillLoading',
+  ready: 'dialog.prefillReady',
+  empty: 'dialog.prefillEmpty',
+  failed: 'dialog.prefillFailed',
+} as const satisfies Record<string, ManualRowLabelKey>
+
 const props = withDefaults(defineProps<{
   allowUnnumberedParents?: boolean
   numberParent?: (parent: ManualRowDestination, code: string) => Promise<void>
@@ -183,6 +203,9 @@ const props = withDefaults(defineProps<{
   error?: string | null
   /** The server's per-field messages (422 fieldErrors), keyed by field id. */
   fieldErrors?: Record<string, string> | null
+  prefillStatus?: keyof typeof PREFILL_LABELS
+  prefillValues?: Record<string, unknown>
+  canRestorePrefillFocus?: () => boolean
   /** ADR §12.6: /context's pair — absent ⇒ no 「父组件」 fieldset. */
   parentFieldIds?: MetaManualRowParentFieldIds | null
   destination?: ManualRowDestination | null
@@ -215,7 +238,10 @@ const isNumberType = (type: string) => NUMBER_TYPES.has(type)
 const draft = reactive<Record<string, string | number>>({})
 const checks = reactive<Record<string, boolean>>({})
 const localErrors = reactive<Record<string, string>>({})
+const dialogElement = ref<HTMLElement | null>(null)
+let prefillFocusOrigin: { trigger: HTMLElement; isCurrent?: () => boolean; restoreOnClose: boolean } | null = null
 const hasRequiredField = computed(() => props.plan.fields.some((entry) => entry.required))
+const fieldsDisabled = computed(() => props.submitting || props.prefillStatus === 'loading')
 
 type ParentMode = 'none' | 'pick' | 'new'
 const parentMode = ref<ParentMode>('none')
@@ -264,7 +290,40 @@ function resetDraft(): void {
   }
 }
 
-watch(() => props.visible, (visible) => { if (visible) resetDraft() }, { immediate: true })
+watch([() => props.visible, () => props.prefillValues], ([visible, values], [wasVisible]) => {
+  if (!visible || !wasVisible) resetDraft()
+  if (!visible || !values) return
+  for (const { field } of props.plan.fields) {
+    if (!Object.hasOwn(values, field.id)) continue
+    const value = submittedValue(field, values[field.id])
+    if (typeof value === 'number' || typeof value === 'string') draft[field.id] = value
+  }
+}, { immediate: true })
+watch(dialogElement, (dialog) => {
+  if (!dialog) {
+    const origin = prefillFocusOrigin
+    prefillFocusOrigin = null
+    // Only an explicit dismissal can return focus, after the modal has released it.
+    if (origin?.restoreOnClose && origin.trigger.isConnected && document.activeElement === document.body
+      && (origin.isCurrent?.() ?? true)) {
+      origin.trigger.focus({ preventScroll: true })
+    }
+    return
+  }
+  if (!props.prefillStatus) return
+  const trigger = document.activeElement
+  if (trigger instanceof HTMLElement && trigger !== document.body) {
+    prefillFocusOrigin = { trigger, isCurrent: props.canRestorePrefillFocus, restoreOnClose: false }
+  }
+  dialog.focus({ preventScroll: true })
+}, { flush: 'post' })
+watch(() => props.submitting, (submitting) => {
+  if (!submitting || !props.visible || !props.prefillStatus) return
+  const dialog = dialogElement.value
+  const active = document.activeElement
+  // A browser can drop focus when the focused form control becomes disabled.
+  if (dialog?.contains(active) && active !== dialog) dialog.focus({ preventScroll: true })
+}, { flush: 'pre' })
 
 function selectOptions(field: MetaField): string[] {
   const own = Array.isArray(field.options) ? field.options : []
@@ -297,7 +356,7 @@ function submittedValue(field: MetaField, raw: unknown): unknown {
 }
 
 function onSubmit(): void {
-  if (props.submitting || props.plan.blockedRequiredCount > 0) return
+  if (fieldsDisabled.value || props.plan.blockedRequiredCount > 0) return
   for (const key of Object.keys(localErrors)) delete localErrors[key]
   const data: Record<string, unknown> = {}
   for (const entry of props.plan.fields) {
@@ -324,7 +383,23 @@ function onSubmit(): void {
 
 function onCancel(): void {
   if (props.submitting) return
+  if (prefillFocusOrigin) {
+    const active = document.activeElement
+    prefillFocusOrigin.restoreOnClose = active === document.body || !!dialogElement.value?.contains(active)
+  }
   emit('cancel')
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!props.prefillStatus || event.defaultPrevented) return
+  if (event.key === 'Tab' && dialogElement.value) {
+    moveFocusWithin(dialogElement.value, event)
+    return
+  }
+  if (event.key !== 'Escape' || isInputMethodKey(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  onCancel()
 }
 </script>
 

@@ -202,7 +202,7 @@ describe('learning results export', () => {
       assertSession: expect.any(Function),
     }))
     expect(fetchMock).toHaveBeenCalledWith(getPath, expect.objectContaining({ assertSession: expect.any(Function) }))
-    expect(root.querySelector('.meta-grid__add-row, [data-test=grid-open-record], .meta-field-header__pin')).toBeNull()
+    expect(root.querySelector('.meta-grid__footer-add-btn, [data-test=grid-open-record], .meta-field-header__pin')).toBeNull()
     click('课程版本得分')
     await settle()
     expect(gridNames()).toEqual(['张甲', '方乙', '张乙'])

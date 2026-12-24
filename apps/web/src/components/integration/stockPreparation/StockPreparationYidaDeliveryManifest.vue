@@ -18,7 +18,7 @@
           </summary>
           <dl v-if="item.preview">
             <template v-for="(value, key) in item.preview.payload" :key="key">
-              <dt>{{ key }}</dt><dd>{{ value === '' ? '（空文本）' : value }}</dd>
+              <dt>{{ key }}</dt><dd>{{ Array.isArray(value) ? value.join('、') : value === '' ? '（空文本）' : value }}</dd>
             </template>
           </dl>
         </details>

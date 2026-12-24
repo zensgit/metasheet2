@@ -5,19 +5,21 @@
     <p v-if="catalog.unresolved" class="warning">有 {{ catalog.unresolved }} 处关系失效或无法确认。相关号码将隐藏，请核对本地目录。</p>
     <p v-if="!catalog.departments.length" class="warning">未找到可用的本地部门。请先核对组织目录和主部门。</p>
     <div class="toolbar">
-      <b>分组规则 {{ groups.length }} / 20</b>
-      <button v-if="groups.length" @click="groups = []">清空规则</button>
+      <b tabindex="-1">分组规则 {{ groups.length }} / 20</b>
+      <button v-if="groups.length" @click="groups = []; focusAfterRemoval($event)">清空规则</button>
     </div>
     <p v-if="!groups.length">无分组规则时，没有个人例外的名片将恢复企业默认。保存前请核对可见范围。</p>
     <article v-for="(group, index) in groups" :key="index">
       <div class="toolbar">
         <strong>规则 {{ index + 1 }}</strong>
-        <button @click="groups.splice(index, 1)">删除规则</button>
+        <button @click="groups.splice(index, 1); focusAfterRemoval($event, index)">删除规则</button>
       </div>
       <section v-for="(scope, i) in [group.owner, ...group.viewers]" :key="i" class="scope">
         <div class="toolbar">
           <b>{{ i ? '查看范围 ' + i : '名片范围' }}</b>
-          <button v-if="i && group.viewers.length > 1" @click="group.viewers.splice(i - 1, 1)">移除此范围</button>
+          <button
+            v-if="i && group.viewers.length > 1"
+            @click="group.viewers.splice(i - 1, 1); focusAfterRemoval($event, index, i)">移除此范围</button>
         </div>
         <div class="options">
           <select :aria-label="i ? '查看范围' : '名片范围'" :value="scope.kind" @change="changeKind(group, i, $event)">
@@ -93,11 +95,28 @@ export type GroupSettings = {
 </script>
 
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
+import { computed, nextTick, reactive } from 'vue'
 
 const props = defineProps<{ catalog: GroupSettings; levels: Record<Level, string> }>()
 const groups = defineModel<Group[]>({ required: true })
 const newViewer = (): Scope => ({ kind: 'sameDepartment', level: 'hidden' })
+
+// Rows are keyed by position. A focused remove button may now belong to a different rule.
+function focusAfterRemoval(event: MouseEvent, index = 0, scope = 0) {
+  const button = event.currentTarget
+  if (!(button instanceof HTMLButtonElement) || document.activeElement !== button) return
+  const editor = button.closest('.groups')
+  void nextTick(() => {
+    if (!editor?.isConnected || (document.activeElement !== button && document.activeElement !== document.body)) return
+    const rows = editor.querySelectorAll('article')
+    if (!rows.length) {
+      editor.querySelector<HTMLElement>('.toolbar b')?.focus()
+      return
+    }
+    const scopes = rows[Math.min(index, rows.length - 1)].querySelectorAll('.scope')
+    scopes[Math.min(scope, scopes.length - 1)]?.querySelector('select')?.focus()
+  })
+}
 
 const labels = computed(() => {
   const result = new Map<Item, string>()
@@ -183,7 +202,7 @@ strong { color: #205298; }
 .toolbar, .options, label { display: flex; align-items: center; gap: 8px; }
 .toolbar { justify-content: space-between; min-height: 36px; }
 .options { flex-wrap: wrap; }
-.options > select { flex: 1 1 7rem; }
+.options > select { flex: 1 1 7rem; overflow: clip; }
 .scope { padding-block: 8px 12px; border-top: 1px solid #e2eaf3; }
 .scope-identity { overflow-wrap: anywhere; color: #205298; }
 .actions { justify-content: space-between; }

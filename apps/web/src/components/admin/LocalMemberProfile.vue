@@ -288,7 +288,7 @@ h4 { min-width: 0; margin: 0; color: #123d75; font-size: 16px; line-height: 1.5;
 .hint { margin: 0 0 14px; color: #465f7e; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .department-row { display: flex; align-items: flex-end; gap: 12px; }
 .department-field { display: grid; flex: 1; min-width: 0; gap: 7px; color: #426184; font-size: 13px; }
-select { box-sizing: border-box; min-width: 0; width: 100%; min-height: 38px; padding: 7px 32px 7px 11px; color: #18365f; background: #fff; border: 1px solid #c8dcf5; border-radius: 8px; font: inherit; }
+select { box-sizing: border-box; min-width: 0; width: 100%; overflow: clip; min-height: 38px; padding: 7px 32px 7px 11px; color: #18365f; background: #fff; border: 1px solid #c8dcf5; border-radius: 8px; font: inherit; }
 select:focus, .button:focus-visible, summary:focus-visible { outline: 2px solid #93b4ef; outline-offset: 2px; }
 select:disabled, .button:disabled { cursor: not-allowed; opacity: .6; }
 .button { min-height: 38px; padding: 8px 17px; border: 1px solid transparent; border-radius: 8px; font: inherit; white-space: nowrap; cursor: pointer; }

@@ -28,7 +28,9 @@ function isSegmented(element: Element | null): element is HTMLInputElement {
 }
 
 function focusableWithin(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((element) => !element.closest('[hidden]'))
+  // A calendar grid has one Tab stop. Other day buttons are only reachable with the arrow keys.
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+    .filter((element) => element.tabIndex >= 0 && !element.closest('[hidden]'))
 }
 
 /** The control a Tab (`backward`: Shift+Tab) from position `at` goes to; from outside the list (-1),
