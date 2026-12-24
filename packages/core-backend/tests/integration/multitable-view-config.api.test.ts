@@ -34,6 +34,10 @@ import { answerSheetLiveness, isSheetLivenessQuery } from './sheet-liveness-mock
 //          WHERE sheet_id = $1 AND id = $2                       (gantt/hierarchy dep field, gantt/hierarchy only)
 //     6. UPDATE meta_views ...
 //
+//   PATCH and DELETE /views/:viewId also read the actor's grants on the view (loadViewPermissionScopeMap,
+//   owner decision 2026-12-24). The mock pool answers that statement itself: no grants on the view unless
+//   the test passes `viewGrants` (the actor's own grants; [] = the view has grants, none for the actor).
+//
 // `matchAllowedFieldQueries` below satisfies branches (4) & (5); callers supply
 // the sheet's field rows so the redaction path genuinely runs over a real field
 // set. field_permissions returns [] (no per-field denials) → all fields allowed
@@ -83,8 +87,12 @@ const SHEET_OPS_FIELDS: FieldRow[] = [
   { id: 'fld_status', name: 'Status', type: 'singleSelect', property: {}, order: 2 },
 ]
 
-function createMockPool(queryHandler: QueryHandler) {
+function createMockPool(queryHandler: QueryHandler, viewGrants?: string[]) {
   const query = vi.fn(async (sql: string, params?: unknown[]) => {
+    if (sql.includes('FROM meta_view_permissions vp')) {
+      const viewIds = ((params ?? [])[1] ?? []) as string[]
+      return { rows: viewGrants ? viewIds.map((viewId) => ({ view_id: viewId, permissions: viewGrants })) : [] }
+    }
     // SHEET LIVENESS (soft delete) — see ./sheet-liveness-mock.ts. Translated, not enumerated, so
     // this fixture keeps its own notion of which sheets exist.
     if (isSheetLivenessQuery(sql)) return answerSheetLiveness(queryHandler, params)
@@ -100,6 +108,8 @@ async function createApp(args: {
   queryHandler?: QueryHandler
   fallbackPermissions?: string[]
   fallbackHasPermission?: boolean
+  tokenRoles?: string[]
+  viewGrants?: string[]
 }) {
   vi.resetModules()
   vi.doMock('../../src/rbac/service', () => ({
@@ -117,7 +127,7 @@ async function createApp(args: {
 
   const { poolManager } = await import('../../src/integration/db/connection-pool')
   const { univerMetaRouter } = await import('../../src/routes/univer-meta')
-  const mockPool = createMockPool(args.queryHandler ?? (() => ({ rows: [], rowCount: 0 })))
+  const mockPool = createMockPool(args.queryHandler ?? (() => ({ rows: [], rowCount: 0 })), args.viewGrants)
   vi.spyOn(poolManager, 'get').mockReturnValue(mockPool as any)
 
   const app = express()
@@ -125,7 +135,7 @@ async function createApp(args: {
   app.use((req, _res, next) => {
     req.user = {
       id: 'user_multitable_1',
-      roles: [],
+      roles: args.tokenRoles ?? [],
       perms: args.tokenPerms ?? [],
     }
     next()
@@ -635,5 +645,58 @@ describe('Multitable view config API', () => {
     expect(response.body.ok).toBe(false)
     expect(response.body.error.code).toBe('NOT_FOUND')
     expect(response.body.error.message).toBe('View not found: view_missing')
+  })
+
+  // Owner decision 2026-12-24: a view that has grants is configured only by a write/admin grantee (or a platform /
+  // sheet-access administrator). The real-DB matrix is multitable-view-config-enforcement-realdb.test.ts; these lock
+  // the same decision on the no-DB lane, with the write statements counted.
+  describe('view configuration is enforced per view', () => {
+    const viewRow = { id: 'view_kanban', sheet_id: 'sheet_ops', name: 'Kanban', type: 'kanban', filter_info: {}, sort_info: {}, group_info: {}, hidden_field_ids: [], config: {} }
+    async function appWith(args: { viewGrants?: string[]; tokenRoles?: string[] }) {
+      const writes: string[] = []
+      const { app, mockPool } = await createApp({
+        tokenPerms: ['multitable:write'],
+        ...args,
+        queryHandler: async (sql, params) => {
+          if (sql.includes('UPDATE meta_views') || sql.includes('DELETE FROM meta_views')) {
+            writes.push(sql)
+            return { rows: [], rowCount: 1 }
+          }
+          if (sql.includes('FROM meta_views WHERE id = $1')) return { rows: [viewRow], rowCount: 1 }
+          if (sql.includes('SELECT sp.sheet_id, sp.perm_code, sp.subject_type')) return { rows: [] }
+          const allowed = matchAllowedFieldQueries(sql, params, { sheet_ops: SHEET_OPS_FIELDS })
+          if (allowed) return allowed
+          if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+          throw new Error(`Unhandled SQL in test: ${sql}`)
+        },
+      })
+      const grantReads = () => mockPool.query.mock.calls.filter(([sql]) => String(sql).includes('FROM meta_view_permissions')).length
+      return { app, writes, grantReads }
+    }
+
+    test.each([
+      ['a read grant', ['read']],
+      ['no grant of its own on a view that has grants', []],
+    ])('%s: PATCH and DELETE are 403 and nothing is written', async (_label, viewGrants) => {
+      const { app, writes } = await appWith({ viewGrants })
+      const patch = await request(app).patch('/api/multitable/views/view_kanban').send({ sortInfo: { rules: [{ fieldId: 'fld_title', desc: true }] } }).expect(403)
+      expect(patch.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } })
+      await request(app).delete('/api/multitable/views/view_kanban').expect(403)
+      expect(writes).toEqual([])
+    })
+
+    test.each([
+      ['a write grant', { viewGrants: ['read', 'write'] }, 2],
+      ['an admin grant', { viewGrants: ['admin'] }, 2],
+      ['a view without grants', {}, 2],
+      // The platform administrator is admitted without reading the grants at all.
+      ['a platform administrator on a view that has grants', { viewGrants: [], tokenRoles: ['admin'] }, 0],
+    ])('%s: PATCH and DELETE are 200', async (_label, args, expectedGrantReads) => {
+      const { app, writes, grantReads } = await appWith(args)
+      await request(app).patch('/api/multitable/views/view_kanban').send({ name: 'Renamed' }).expect(200)
+      await request(app).delete('/api/multitable/views/view_kanban').expect(200)
+      expect(writes).toHaveLength(2)
+      expect(grantReads()).toBe(expectedGrantReads)
+    })
   })
 })

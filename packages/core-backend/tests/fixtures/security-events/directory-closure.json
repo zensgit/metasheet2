@@ -1059,6 +1059,20 @@
       "120ecfa2abd52659a2d1b918d8f9db7dfc7e779100cafb8c9e4749643cb2fc9f"
     ],
     [
+      "scripts/ops/data-source-upgrade-precheck.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/data-source-upgrade-precheck.mjs",
+      "createRequire",
+      "loader-reference",
+      "{ Client }",
+      "c0808edd9375fc8b7c66bd984c4df7e80bef269852451416ec6a936680ba09e6"
+    ],
+    [
       "scripts/ops/fixtures/integration-k3wise/run-mock-poc-demo.mjs",
       "createRequire",
       "loader-reference",
@@ -3199,6 +3213,14 @@
       "ordinal": 1,
       "sha256": "b539a552604e4382f269bafc95372ca7f41a3dec790e92c2eba9aa04e4d27d12",
       "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/directory/directory-sync-scheduler.ts",
+      "symbol": "scheduleHandler",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "b2fa6668d594e45225e9fdfdad1a28a9fa0d3828cb138b7007cd47455d8457ad",
+      "coverage": "adapter_ready_callsite_pending"
     },
     {
       "file": "packages/core-backend/src/directory/directory-sync-scheduler.ts",
@@ -5917,6 +5939,38 @@
       "category": "audit-call",
       "ordinal": 2,
       "sha256": "54939dba149f020dd1d4004bb2815106e20c1c1d965cc8350dcb59164c452901",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "<module>",
+      "category": "audit-reference",
+      "ordinal": 1,
+      "sha256": "c46c39f1cf9be62a7abbb6c03051558600daac5bd5753e67690f4c761faa2448",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "runStatusCommand",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "a20102fa397cd9da485c58ee3aba33843091bed08cb425dd21c14f53a351121f",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "adminOrgsRouter",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "03af7186f4435e0728f27051cf395b99e6e2e815a499e7296fec010a56c5b2fe",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "adminOrgsRouter",
+      "category": "audit-call",
+      "ordinal": 2,
+      "sha256": "021a796557e07fdeabadcf4c58809250246ca01c59329b29d775d631372ddba4",
       "coverage": "pending_other_source"
     },
     {
