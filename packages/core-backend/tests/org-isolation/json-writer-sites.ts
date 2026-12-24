@@ -157,6 +157,7 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
   }
   const sites: JsonWriterSite[] = []
   for (const source of sources) {
+    // Repository-relative with `/` on every OS, as payload-digest.ts and manifests/unbound-json-writers.ts write it.
     const file = path.relative(root, path.resolve(source.fileName)).split(path.sep).join('/')
     const add = (table: string, column: string, node: ts.Node) => sites.push({
       key: `${table}.${column}`, file, fn: enclosingName(node, source),
