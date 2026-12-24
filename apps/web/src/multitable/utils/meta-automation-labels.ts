@@ -210,6 +210,7 @@ export type AutomationLabelKey =
   | 'callConnection.rowRemove'
   | 'callConnection.rowFieldUnavailable'
   | 'callConnection.rowPreviewOnly'
+  | 'callConnection.scheduleOff'
   | 'callConnection.rowInputOff'
   | 'reshape.disabledCall'
   | 'reshape.disabledStepOutputs'
@@ -623,6 +624,7 @@ export type AutomationLabelKey =
   | 'runs.rerunError.integrationRunFinishedRetryUnauthorized'
   | 'runs.rerunError.runIntegrationJobRetryUnauthorized'
   | 'runs.rerunError.callConnectionDisabled'
+  | 'runs.rerunError.callConnectionScheduleDisabled'
   | 'runs.rerunError.callConnectionUserUnauthorized'
   // Round-2 B5: the route's requireAdminRole() 403 body carries `code` BESIDE the string `error`,
   // so the shared normalizer keys the thrown error as `AccessDenied` and the raw English server
@@ -794,6 +796,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.rowRemove',
   'callConnection.rowFieldUnavailable',
   'callConnection.rowPreviewOnly',
+  'callConnection.scheduleOff',
   'callConnection.rowInputOff',
   'reshape.disabledCall',
   'reshape.disabledStepOutputs',
@@ -1188,6 +1191,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'runs.rerunError.integrationRunFinishedRetryUnauthorized',
   'runs.rerunError.runIntegrationJobRetryUnauthorized',
   'runs.rerunError.callConnectionDisabled',
+  'runs.rerunError.callConnectionScheduleDisabled',
   'runs.rerunError.callConnectionUserUnauthorized',
   'runs.rerunError.adminRequired',
   'runs.rerunError.generic',
@@ -1395,6 +1399,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.rowAdd': { en: 'Add a column', zh: '加一列' },
   'callConnection.rowRemove': { en: 'Remove', zh: '去掉' },
   'callConnection.rowFieldUnavailable': { en: 'Unavailable field', zh: '不可用的字段' },
+  'callConnection.scheduleOff': { en: 'Scheduled reads are turned off on this deployment. The rule is saved switched off; use the preview to read.', zh: '本部署没有开启定时读取。规则会存为停用，请用预览来读取。' },
   'callConnection.rowPreviewOnly': { en: 'A rule like this can only be previewed. It cannot be switched on.', zh: '这样的规则只能预览，不能启用。' },
   'callConnection.rowInputOff': { en: 'The picked row stays as it was. Both switches have to be on before it can be edited, and the rule cannot be saved while they are off.', zh: '点选行先原样留着。两个开关都打开才能改，没打开时不能保存。' },
   'reshape.disabledCall': { en: 'This deployment has not enabled reading an external connection. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这一步会原样显示，但不能保存。' },
@@ -1958,6 +1963,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'runs.rerunError.integrationRunFinishedRetryUnauthorized': { en: "Re-running this execution needs the integration read permission in the rule's tenant.", zh: '重新执行此执行需要你在规则所属租户内具备集成读取权限。' },
   'runs.rerunError.runIntegrationJobRetryUnauthorized': { en: "Re-running this execution needs the job permission in the rule's tenant, or it could not be checked.", zh: '重新执行此执行需要你在规则所属租户内具备运行任务的权限，或权限无法校验。' },
   'runs.rerunError.callConnectionDisabled': { en: 'Calling a connection from an automation is turned off on this deployment, so this execution cannot be re-run.', zh: '本部署未开启自动化调用连接，无法重新执行此执行。' },
+  'runs.rerunError.callConnectionScheduleDisabled': { en: 'Scheduled reads are turned off on this deployment, so this execution cannot be re-run. Use the manual preview.', zh: '本部署没有开启定时读取，无法重新执行此执行。请用手动预览。' },
   'runs.rerunError.callConnectionUserUnauthorized': { en: "Re-running this execution needs your own access to the rule's connection operations, or it could not be checked.", zh: '重新执行此执行需要你本人有权使用该规则调用的连接操作，或者暂时无法核实。' },
   'runs.rerunError.adminRequired': { en: 'Re-running an execution requires admin privileges.', zh: '重新执行需要管理员权限。' },
   'runs.rerunError.generic': { en: 'Re-run failed.', zh: '重新执行失败。' },
@@ -2311,6 +2317,10 @@ export function callConnectionBlockText(code: string, index: number | null, isZh
       return zh
         ? '这样的规则只能预览，不能启用。请先停用再保存。'
         : 'A rule that uses a picked row can only be previewed. Switch it off before saving.'
+    case 'schedule_off':
+      return zh
+        ? '本部署没有开启定时读取，这条规则只能预览。请先停用再保存。'
+        : 'Scheduled reads are turned off on this deployment, so this rule can only be previewed. Switch it off before saving.'
     case 'row_duplicate':
       return step + (zh ? '点选行里的名称不能重复。' : 'a picked-row name is used twice.')
     case 'row_field':
