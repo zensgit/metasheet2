@@ -127,11 +127,11 @@ const flows: StockPrepHelpFlow[] = [
     enTitle: 'Setting it up the first time',
     zhWho: '给管理员:第一次把这套部署接起来的人。',
     enWho: 'For the administrator setting a deployment up for the first time.',
-    zhBody: '「开始使用」里是一张七步地图:登记外接数据源、在数据工厂新增 SQL 绑定、证明它只能读、告诉备料用这条源、建表装列、'
-      + '给角色授权、拿一个项目跑一遍。任何一步都能点开看 —— 它是地图,不是闸机,前一步没做完也不挡着您看后一步。'
+    zhBody: '「开始使用」里是一张七步地图:连接客户的数据库、让备料能用这条连接、确认只读不写、选定备料用哪条数据来源、建表、'
+      + '给一线开权限、用一个项目试一遍。任何一步都能点开看 —— 它是地图,不是闸机,前一步没做完也不挡着您看后一步。'
       + '装完之后再回来复查,去「数据来源与体检」。',
-    enBody: 'Getting Started lays out seven steps: register the external data source, add the SQL binding in Data Factory, prove it can only read, point stock preparation'
-      + ' at it, create the tables and columns, grant the roles, then take one project through end to end. Every step'
+    enBody: 'Getting Started lays out seven steps: connect the customer database, let stock prep use that connection, confirm it only reads, choose the data'
+      + ' source stock prep reads, create the tables, give the floor access, then try it with one project. Every step'
       + ' opens — it is a map, not a turnstile, and an unfinished step never blocks the next one. Come back to'
       + ' Sources & Health Check afterwards to re-check.',
     target: 'getting-started',

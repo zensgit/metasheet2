@@ -46,7 +46,7 @@
       aria-labelledby="stock-prep-workbench-help-title"
       @cancel.prevent="closeHelp"
       @keydown.esc.stop.prevent="closeHelp"
-      @close="helpButton?.focus({ preventScroll: true })"
+      @close="onHelpClosed"
     >
       <header class="stock-prep__drawer-header">
         <h2 id="stock-prep-workbench-help-title">{{ bi('备料帮助', 'Stock preparation help') }}</h2>
@@ -66,6 +66,12 @@
         <p :data-testid="operatorPanel ? `stock-prep-desc-${effectiveKey}` : undefined">
           {{ bi(activeView.zhDesc, activeView.enDesc) }}
         </p>
+        <ul v-if="activeView.helpNotes" class="stock-prep__help-notes" data-testid="stock-prep-help-notes">
+          <li v-for="note in activeView.helpNotes" :key="note.zh">{{ bi(note.zh, note.en) }}</li>
+        </ul>
+        <div v-if="activeView.helpCodes && helpOpened" class="stock-prep__help-codes">
+          <StockPreparationCodeHelpPanel ref="codeHelp" />
+        </div>
         <div v-if="!activeView.noEndpointBadge" class="stock-prep__panel-endpoint" data-testid="stock-prep-panel-endpoint">
           <p>{{ effectLabel(activeView) }}</p>
           <StockPrepTechnicalDetails testid="stock-prep-panel-endpoint-tech">
@@ -226,17 +232,13 @@
            the wizard needs seven derived deployment facts and two run entry points that
            StockPreparationInstallView already owns, and lifting them up here would have been a second
            implementation of the install surface living in the shell. -->
+      <!-- ONE BRANCH for both pages, so moving between them keeps a check's or an install's result. -->
       <StockPreparationInstallView
-        v-else-if="effectiveKey === 'getting-started'"
+        v-else-if="effectiveKey === 'getting-started' || effectiveKey === 'install'"
         :scope="scope"
-        mode="wizard"
+        :mode="effectiveKey === 'install' ? 'review' : 'wizard'"
         @navigate-stage="handleNavigateStage"
-      />
-      <StockPreparationInstallView
-        v-else-if="effectiveKey === 'install'"
-        :scope="scope"
-        mode="review"
-        @navigate-stage="handleNavigateStage"
+        @open-code-help="openCodeHelp"
       />
       <!-- 记录与排查 (P1-4/P1-5) — the ops panel. It shipped mounted-but-unreachable while the rail
            it belongs on was still being built; this is the wave that puts it on a rail item. Its
@@ -338,7 +340,7 @@
 // Boundary (mutation-tested gates): READONLY-FIRST — this shell has no write path, calls no service,
 // and only renders values-free copy. NAMING — the snapshot surface uses 快照批次 / "snapshot batch"
 // to avoid colliding with PLM view-state "snapshot" and k3WiseSetup "mapping" vocabularies.
-import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { matchedRouteKey, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useLocale } from '../../../composables/useLocale'
 import { AppRouteNames } from '../../../router/types'
@@ -400,13 +402,37 @@ const materialRules = ref<InstanceType<typeof StockPreparationMaterialRulesView>
 const helpButton = ref<HTMLButtonElement | null>(null)
 const helpDialog = ref<HTMLDialogElement | null>(null)
 const helpClose = ref<HTMLButtonElement | null>(null)
+/** The long error-code table joins the drawer the first time it opens, and stays. */
+const helpOpened = ref(false)
 
 function openHelp(): void {
   const dialog = helpDialog.value
   if (!dialog || dialog.open) return
+  helpOpened.value = true
   dialog.showModal()
   dialog.scrollTop = 0
   helpClose.value?.focus({ preventScroll: true })
+}
+
+const codeHelp = ref<InstanceType<typeof StockPreparationCodeHelpPanel> | null>(null)
+let helpOpener: HTMLElement | null = null
+
+/** The drawer, opened at the error-code table. The page underneath stays mounted, with its results. */
+async function openCodeHelp(): Promise<void> {
+  helpOpener = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
+  openHelp()
+  await nextTick()
+  const table = codeHelp.value?.$el as HTMLDetailsElement | undefined
+  if (!table) return
+  table.open = true
+  table.parentElement?.scrollIntoView?.({ block: 'start' })
+  table.querySelector('input')?.focus({ preventScroll: true })
+}
+
+function onHelpClosed(): void {
+  const opener = helpOpener?.isConnected ? helpOpener : helpButton.value
+  helpOpener = null
+  opener?.focus({ preventScroll: true })
 }
 
 function closeHelp(): void {
@@ -455,6 +481,12 @@ interface StockPreparationViewTab {
   enDesc: string
   /** The readonly (GET) summary endpoint the view reads. Values-free path only. */
   endpoint: string
+  /** The panel writes its own title, so the shell adds no second one; the description stays in help. */
+  ownHeading?: boolean
+  /** Longer explanations for this page, shown in the help drawer. */
+  helpNotes?: ReadonlyArray<{ zh: string; en: string }>
+  /** The help drawer also carries the error-code table while this page is open. */
+  helpCodes?: boolean
   /**
    * True for the views whose actions issue MULTITABLE-INTERNAL writes: the two confirmation views
    * (W3b human confirms), the prep-line view (W4a generation run), and the exception queue (W4a
@@ -615,6 +647,26 @@ const views: StockPreparationViewTab[] = [
     enDesc: 'Setting up for the first time: seven steps, in order, and the floor can start using it. Every step opens — this is a map, not a turnstile.',
     endpoint: '/api/platform/apps/stock-preparation',
     provisioning: true,
+    ownHeading: true,
+    helpCodes: true,
+    helpNotes: [
+      {
+        zh: '第①步是两件事，分成 ①a、①b：先在数据工厂连接客户的数据库，再让备料能用这条连接。',
+        en: 'The first step is two separate acts, so it is split into 1a and 1b: connect the customer database in Data Factory, then let stock prep use that connection.',
+      },
+      {
+        zh: '第③步只是选「读哪里」：选一个已经登记好的只读数据库连接，不会改动那个库里的任何东西。',
+        en: 'Step ③ only chooses where to read: pick a read-only database connection that is already registered. Nothing in that database is ever changed.',
+      },
+      {
+        zh: '第⑤步：装好之后，系统不会自动给任何人权限。要让一线能打开这个页面，得先把权限挂到一个角色上，再把人放进那个角色。',
+        en: 'Step ⑤: once installed, nobody gets any permission automatically. For the floor to open this page, the permissions have to be attached to a role, and people placed in that role.',
+      },
+      {
+        zh: '第⑥步是浏览器里的一次试算。正式验收由随版本发布的脚本判定，不在页面上点按钮完成。',
+        en: 'Step ⑥ is a trial run in the browser. Formal acceptance is judged by the script that ships with the release, not by a button on the page.',
+      },
+    ],
   },
   {
     // THE LABEL IS NOW 「数据来源与体检」, matching 设计稿 §2.2 exactly. It shipped as 「安装 / 体检」
@@ -633,6 +685,30 @@ const views: StockPreparationViewTab[] = [
     enDesc: 'Lays out what this deployment installs for you to confirm, then checks what is missing, creates what needs creating, and checks again. A skipped step is work still waiting for a person, not a failed install.',
     endpoint: '/api/platform/apps/stock-preparation',
     provisioning: true,
+    ownHeading: true,
+    helpCodes: true,
+    helpNotes: [
+      {
+        zh: '安装分三步：先看一遍这套部署还缺什么，再把该建的表建起来，最后回头再看一次，确认建好了。',
+        en: 'Installing takes three steps: check what this deployment is missing, create what needs creating, then check again to confirm it worked.',
+      },
+      {
+        zh: '「会装哪些东西」全是确认题，没有填空题：列的都是默认值，装之前看一眼对不对就行。',
+        en: '“What gets installed” is something to confirm, not to fill in: those are the defaults, to look over once before installing.',
+      },
+      {
+        zh: '表名和字段名是给人看的，装好之后管理员可以在多维表里改成贵司习惯的叫法。系统内部不靠名字找东西，改名不会影响任何功能，所以这一页不提供改名入口。',
+        en: 'Table and field names are for people to read: once installed, an admin renames them in the multitable to whatever your team calls things. Nothing in the system finds anything by its display name, so renaming breaks nothing — which is why this page offers no rename control.',
+      },
+      {
+        zh: '「数据来源」只是选「读哪里」：选一个已经登记好的只读数据库连接，不会改动那个库里的任何东西。',
+        en: '“Data source” only chooses where to read: pick a read-only database connection that is already registered. Nothing in that database is ever changed.',
+      },
+      {
+        zh: '装完之后、或者以后要重新体检、重装时，都回到这一页。',
+        en: 'Come back to this page right after installing, or later to run another health check or reinstall.',
+      },
+    ],
   },
   // 记录与排查 (设计稿 线框 E / §6.2 P1-4+P1-5). Six honest health cells plus the project-scoped
   // audit lookup. `noEndpointBadge` for the same reason the dashboard carries it: the panel
@@ -1017,7 +1093,7 @@ const activeView = computed(() => {
 // mounting the admin-only dashboard beneath it.
 const effectiveKey = computed<StockPreparationViewKey | null>(() => activeView.value?.key ?? null)
 const operatorPanel = computed(() => effectiveKey.value === 'home' || effectiveKey.value === 'project-board'
-  || effectiveKey.value === 'material-rules')
+  || effectiveKey.value === 'material-rules' || Boolean(activeView.value?.ownHeading))
 
 // Shared project context (view 1 → view 2). The shell is the single owner of the selected
 // projectId: view 1 emits it (row action), view 2 receives it as a prop, and the `?projectId=`
@@ -1858,9 +1934,22 @@ function effectLabel(view: StockPreparationViewTab): string {
   gap: var(--ms-space-4);
 }
 
+.stock-prep__help-notes {
+  display: grid;
+  gap: var(--ms-space-2);
+  margin: var(--ms-space-3) 0;
+  padding-left: 1.2em;
+  line-height: 1.65;
+}
+
 .stock-prep__help-codes {
   padding-top: var(--ms-space-2);
   border-top: 1px solid var(--ms-border-light);
+}
+
+.stock-prep__drawer .stock-prep__help-codes {
+  margin: var(--ms-space-4) 0;
+  scroll-margin-top: 60px;
 }
 
 .stock-prep__panel:not(.stock-prep__panel--operator) {

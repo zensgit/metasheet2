@@ -235,8 +235,19 @@ interface RouteBehaviour {
   packs?: Array<Record<string, unknown>>
   ledgerStatus?: number
   sourcePreflight?: boolean
+  sourcePreflightStatus?: number
+  /** Merged over the source preflight's answer. */
+  sourcePreflightData?: Record<string, unknown>
+  /** What is missing can only be supplied on the deployment machine. */
+  deploymentBlocker?: boolean
   /** Fail the MANIFEST read only — the one read this page issues without being asked. */
   manifestStatus?: number
+  preflightStatus?: number
+  /** What the source-binding GET answers; unset leaves an empty envelope, i.e. nothing chosen. */
+  sourceBinding?: Record<string, unknown>
+  sourceBindingStatus?: number
+  /** Merged over the served manifest. */
+  manifest?: Record<string, unknown>
 }
 
 function installRoutes(behaviour: RouteBehaviour = {}): void {
@@ -248,10 +259,28 @@ function installRoutes(behaviour: RouteBehaviour = {}): void {
     if (url.includes('/api/platform/apps/stock-preparation')) {
       const status = behaviour.manifestStatus ?? 200
       if (status >= 400) return new Response(JSON.stringify({ ok: false }), { status })
-      return new Response(JSON.stringify(manifestPayload()), { status: 200 })
+      return new Response(JSON.stringify({ ...manifestPayload(), ...behaviour.manifest }), { status: 200 })
     }
     if (url.includes('/stock-preparation/source-preflight')) {
-      return envelope(sourcePreflightPayload())
+      if (behaviour.sourcePreflightStatus) {
+        return new Response(JSON.stringify({ ok: false }), { status: behaviour.sourcePreflightStatus })
+      }
+      return envelope({ ...sourcePreflightPayload(), ...behaviour.sourcePreflightData })
+    }
+    if (behaviour.sourceBindingStatus && url.includes('/stock-preparation/source-binding')) {
+      return new Response(JSON.stringify({ ok: false }), { status: behaviour.sourceBindingStatus })
+    }
+    if (behaviour.sourceBinding && url.includes('/stock-preparation/source-binding')) {
+      return envelope(behaviour.sourceBinding)
+    }
+    if (url.includes('/stock-preparation/preflight') && (behaviour.preflightStatus ?? 200) >= 400) {
+      return new Response(JSON.stringify({ ok: false }), { status: behaviour.preflightStatus })
+    }
+    if (url.includes('/stock-preparation/preflight') && behaviour.deploymentBlocker) {
+      return envelope({
+        ...preflightPayload({ ready: false }),
+        blockers: [{ code: 'STOCK_PREP_CUSTOMER_PACK_NOT_CONFIGURED', what: 'n/a', fix: { kind: 'env', run: `${PACKS_PATH_ENV}=<path>` } }],
+      })
     }
     if (url.includes('/stock-preparation/preflight')) {
       return envelope(preflightPayload({ ready: behaviour.preflightReady, polluted: behaviour.pollutedAllowlistCount }))
@@ -306,10 +335,13 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     vi.clearAllMocks()
   })
 
-  async function mountView(mode?: 'full' | 'wizard' | 'review'): Promise<HTMLDivElement> {
+  async function mountView(
+    mode?: 'full' | 'wizard' | 'review',
+    listeners: Record<string, unknown> = {},
+  ): Promise<HTMLDivElement> {
     app = createApp(
       StockPreparationInstallView as Component,
-      mode === undefined ? { scope: SCOPE } : { scope: SCOPE, mode },
+      mode === undefined ? { scope: SCOPE, ...listeners } : { scope: SCOPE, mode, ...listeners },
     )
     app.mount(container!)
     await flush()
@@ -400,7 +432,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     expect(defaultsSection.querySelectorAll('textarea').length).toBe(0)
     // §4: "posture 四项只展示,永无「修复」按钮" — and the whole defaults panel carries no control.
     expect(defaultsSection.querySelectorAll('button').length).toBe(0)
-    expect(text(root, '[data-testid="stock-prep-install-edit-note"]')).toContain('多维表')
+    // The sentence about renaming in the multitable is in the shell's help drawer (Workspace spec).
   })
 
   // ---------------------------------------------------------------------------
@@ -837,12 +869,12 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
 
   // ---------------------------------------------------------------------------
   // P1-7 — the three-region reorg. ① (the wizard, mounted first) is unchanged and already covered by
-  // the P0-4 tests above. These three pin ② (「即将安装的内容」split into <details>, first section
-  // open) and ③ (the new 「装完之后回来复查」 wrapper, including the one card that MOVES into it —
+  // the P0-4 tests above. These three pin ② (「会装哪些东西」split into <details>, first section
+  // open) and ③ (the new 「体检与安装」 wrapper, including the one card that MOVES into it —
   // StockPreparationSourceBindingPanel — and the new error-code drawer mounted at its foot).
   // ---------------------------------------------------------------------------
 
-  it('P1-7a: 「即将安装的内容」splits into <details> — first section open, the rest collapsed', async () => {
+  it('P1-7a: 「会装哪些东西」splits into <details> — first section open, the rest collapsed', async () => {
     const root = await mountView()
     const defaultsSection = root.querySelector('[data-testid="stock-prep-install-defaults"]') as HTMLElement
     const folds = Array.from(defaultsSection.querySelectorAll('[data-testid="stock-prep-install-fold"]')) as HTMLDetailsElement[]
@@ -869,7 +901,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
 
     // A11Y: the five section titles must STILL be headings. Replacing each <h4> with a bare <summary>
     // would drop this whole region out of the screen-reader outline — heading navigation through
-    // 「即将安装的内容」would silently stop working, and no other assertion here would notice.
+    // 「会装哪些东西」would silently stop working, and no other assertion here would notice.
     for (const fold of folds) {
       const summary = fold.querySelector('summary')!
       expect(summary, `${fold.dataset.fold} needs a <summary>`).not.toBeNull()
@@ -879,7 +911,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     }
   })
 
-  it('P1-7b: 「装完之后回来复查」wraps the preflight, source-preflight and run panels', async () => {
+  it('P1-7b: 「体检与安装」wraps the preflight, source-preflight and run panels', async () => {
     h.permissions = ['stock-prep:admin', 'integration:admin']
     const root = await mountView()
     const review = root.querySelector('[data-testid="stock-prep-install-review-section"]') as HTMLElement
@@ -896,7 +928,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
       expect(review.contains(node), `${testid} must sit inside the review region`).toBe(true)
     }
 
-    // 「即将安装的内容」is region ②, not part of region ③ — the two must not nest either way.
+    // 「会装哪些东西」is region ②, not part of region ③ — the two must not nest either way.
     const defaults = root.querySelector('[data-testid="stock-prep-install-defaults"]') as HTMLElement
     expect(review.contains(defaults)).toBe(false)
     expect(defaults.contains(review)).toBe(false)
@@ -921,24 +953,238 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     const afterWizard = (wizard.compareDocumentPosition(binding) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
     const beforeDefaults = (defaults.compareDocumentPosition(binding) & Node.DOCUMENT_POSITION_PRECEDING) !== 0
     expect(afterWizard, 'source binding must follow the wizard').toBe(true)
-    expect(beforeDefaults, 'source binding must precede 「即将安装的内容」').toBe(true)
+    expect(beforeDefaults, 'source binding must precede 「会装哪些东西」').toBe(true)
     expect(review.contains(binding), 'and must NOT have been swept into region ③').toBe(false)
   })
 
-  it('P1-7c: the error-code drawer mounts at the foot of the review region, self-contained', async () => {
-    const root = await mountView()
-    const review = root.querySelector('[data-testid="stock-prep-install-review-section"]') as HTMLElement
-    const drawer = root.querySelector('[data-testid="stock-prep-code-help"]')
-    expect(drawer, 'the code-help drawer must be mounted').not.toBeNull()
-    expect(review.contains(drawer)).toBe(true)
-    // It renders real rows without any scope/props of its own (codeHelp.ts is pure) — a smoke check
-    // that this mount point actually wires the component rather than an empty stub. The panel's own
-    // exhaustive count/search/bilingual/values-free guards live in StockPreparationCodeHelp.spec.ts.
-    expect(root.querySelectorAll('[data-testid="stock-prep-code-help-row"]').length).toBeGreaterThan(0)
-    // The drawer is COLLAPSED here — it costs one line of page height on a page P1-7 just spent its
-    // budget shortening, and the rows above are still in the DOM regardless (that is the whole reason
-    // a closed <details> is safe to assert through).
-    expect((drawer as HTMLDetailsElement).open, 'the drawer must not render expanded').toBe(false)
+  it('the source panel has exactly one instance per page, and 开始使用 holds it inside step ③', async () => {
+    h.permissions = ['stock-prep:admin', 'integration:admin']
+    const wizard = await mountView('wizard')
+    expect(wizard.querySelectorAll('[data-testid="stock-prep-source-binding"]').length).toBe(1)
+    const step = wizard.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="source-bind"]')!
+    expect(step.querySelector('[data-testid="stock-prep-source-binding"]')).not.toBeNull()
+
+    for (const mode of ['review', 'full'] as const) {
+      app!.unmount()
+      const page = await mountView(mode)
+      expect(page.querySelectorAll('[data-testid="stock-prep-source-binding"]').length, mode).toBe(1)
+    }
+  })
+
+  it('P1-7c: the page points at the one error-code table instead of carrying a second copy', async () => {
+    const onNavigateStage = vi.fn()
+    const onOpenCodeHelp = vi.fn()
+    const root = await mountView('review', { onNavigateStage, onOpenCodeHelp })
+    expect(root.querySelector('[data-testid="stock-prep-code-help"]')).toBeNull()
+    const pointer = root.querySelector('[data-testid="stock-prep-install-code-pointer"]') as HTMLElement
+    expect(pointer.textContent).toContain('帮助')
+    // The table is in the shell's help drawer. Changing page instead would clear the result being looked up.
+    ;(pointer.querySelector('button') as HTMLButtonElement).click()
+    expect(onOpenCodeHelp).toHaveBeenCalledTimes(1)
+    expect(onNavigateStage).not.toHaveBeenCalled()
+  })
+
+  // ---------------------------------------------------------------------------
+  // 数据来源与体检: what a reader sees before opening anything
+  // ---------------------------------------------------------------------------
+
+  const PLATFORM = ['stock-prep:admin', 'integration:admin']
+
+  function boundSource(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    const kind = { kind: 'data-source:sql-readonly', kindLabel: { zh: '只读库', en: 'Read-only DB' } }
+    return {
+      actionId: 'plm.stock-preparation.pull-bom.v1',
+      effectiveExternalSystemId: sourcePreflightPayload().externalSystemId,
+      effectiveSourceKind: kind.kind,
+      origin: 'deploy_default',
+      persistedBinding: null,
+      effectiveSourceProblem: null,
+      takesEffectWithoutRestart: true,
+      eligibleSources: [{
+        externalSystemId: sourcePreflightPayload().externalSystemId, name: '合成只读源', ...kind,
+        projectId: null, status: 'active', workspaceScoped: false,
+      }],
+      ...overrides,
+    }
+  }
+
+  function strip(root: HTMLElement): Record<string, { text: string; tone: string | undefined }> {
+    return Object.fromEntries(Array.from(root.querySelectorAll<HTMLElement>('[data-testid="stock-prep-install-status-cell"]'))
+      .map((cell) => [cell.dataset.cell!, { text: cell.querySelector('dd')!.textContent!.trim(), tone: cell.dataset.tone }]))
+  }
+
+  async function press(root: HTMLElement, testid: string): Promise<void> {
+    ;(root.querySelector(`[data-testid="${testid}"]`) as HTMLButtonElement).click()
+    await flush(16)
+  }
+
+  function insideClosedFold(node: Element | null): boolean {
+    expect(node, 'the element must be on the page').not.toBeNull()
+    for (let parent = node!.parentElement; parent; parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement && !parent.open && !node!.closest('summary')) return true
+    }
+    return false
+  }
+
+  it('the status strip says 未检查 before anything has run, and never paints it green', async () => {
+    h.permissions = PLATFORM
+    installRoutes({ sourceBinding: boundSource() })
+    const cells = strip(await mountView('review'))
+    expect(Object.keys(cells)).toEqual(['source', 'preflight', 'install'])
+    expect(cells.source.text).toContain('合成只读源')
+    expect(cells.source.text).toContain('未检查')
+    expect(cells.preflight.text).toBe('未检查点「检查一下」就能看到')
+    expect(cells.install.text).toBe('这次还没运行')
+    expect(Object.values(cells).map((cell) => cell.tone)).toEqual(['unknown', 'unknown', 'unknown'])
+  })
+
+  it('the status strip follows the answers, and only a verdict on THIS connection counts', async () => {
+    h.permissions = PLATFORM
+    installRoutes({ sourceBinding: boundSource(), sourcePreflight: true })
+    const root = await mountView('review')
+    await press(root, 'stock-prep-install-preflight-run')
+    await press(root, 'stock-prep-source-preflight-run')
+    expect(strip(root).preflight).toEqual({ text: '都齐了', tone: 'ok' })
+    expect(strip(root).source.tone).toBe('ok')
+
+    app!.unmount()
+    installRoutes({
+      sourceBinding: boundSource({ effectiveExternalSystemId: 'another-source' }),
+      preflightReady: false,
+    })
+    const other = await mountView('review')
+    await press(other, 'stock-prep-install-preflight-run')
+    await press(other, 'stock-prep-source-preflight-run')
+    expect(strip(other).preflight).toEqual({ text: '还差 1 项', tone: 'warning' })
+    expect(strip(other).source.tone).toBe('unknown')
+    expect(strip(other).source.text).toContain('未检查')
+  })
+
+  it('the status strip names a source that cannot be read, a failed read and an account that may not look', async () => {
+    h.permissions = PLATFORM
+    installRoutes({ sourceBinding: boundSource({ effectiveSourceProblem: 'not_found' }), preflightStatus: 500 })
+    const root = await mountView('review')
+    expect(strip(root).source).toMatchObject({ tone: 'danger' })
+    expect(strip(root).source.text).toContain('现在读不了')
+    await press(root, 'stock-prep-install-preflight-run')
+    expect(strip(root).preflight).toEqual({ text: '没读到', tone: 'danger' })
+    // The error bar is above everything else and in no fold.
+    const bar = root.querySelector('[data-testid="stock-prep-install-error"]')
+    expect(insideClosedFold(bar)).toBe(false)
+    // eslint-disable-next-line no-bitwise
+    expect(Boolean(bar!.compareDocumentPosition(root.querySelector('h2')!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+
+    app!.unmount()
+    installRoutes({ sourceBindingStatus: 500 })
+    expect(strip(await mountView('review')).source).toEqual({ text: '没读到', tone: 'danger' })
+
+    app!.unmount()
+    installRoutes()
+    expect(strip(await mountView('review')).source).toEqual({ text: '还没选', tone: 'warning' })
+
+    app!.unmount()
+    h.permissions = ['stock-prep:admin']
+    const denied = strip(await mountView('review')).source
+    expect(denied.text).toContain('看不到')
+    expect(denied.tone).toBe('unknown')
+  })
+
+  it('an install shows its verdict and every step reason without opening anything; before that the steps are folded', async () => {
+    h.permissions = PLATFORM
+    installRoutes({ sourceBinding: boundSource() })
+    const root = await mountView('review')
+    const fold = root.querySelector('[data-testid="stock-prep-install-steps-fold"]') as HTMLDetailsElement
+    expect(fold.open).toBe(false)
+    await press(root, 'stock-prep-install-run')
+    expect(fold.open).toBe(true)
+    expect(insideClosedFold(root.querySelector('[data-testid="stock-prep-install-verdict"]'))).toBe(false)
+    expect(root.querySelector('.stock-prep-install__reason'), 'a held step explains itself').not.toBeNull()
+    expect(insideClosedFold(root.querySelector('.stock-prep-install__reason'))).toBe(false)
+    expect(strip(root).install.text).toContain('没有失败')
+    expect(strip(root).install.text).toContain('跳过')
+
+    app!.unmount()
+    installRoutes({ sourceBinding: boundSource(), ledgerStatus: 403 })
+    const failed = await mountView('review')
+    await press(failed, 'stock-prep-install-run')
+    expect(strip(failed).install.tone).toBe('danger')
+    expect(strip(failed).install.text).toContain('停在')
+  })
+
+  it('a second run reopens the steps the reader had closed', async () => {
+    h.permissions = PLATFORM
+    installRoutes({ sourceBinding: boundSource() })
+    const root = await mountView('review')
+    const fold = root.querySelector('[data-testid="stock-prep-install-steps-fold"]') as HTMLDetailsElement
+    await press(root, 'stock-prep-install-run')
+    fold.open = false
+    await press(root, 'stock-prep-install-run')
+    expect(fold.open).toBe(true)
+  })
+
+  it('a second source check reopens the readings the reader had closed', async () => {
+    h.permissions = PLATFORM
+    installRoutes({ sourceBinding: boundSource(), sourcePreflightData: { verdict: 'no-go' } })
+    const root = await mountView('review')
+    await press(root, 'stock-prep-source-preflight-run')
+    const fold = root.querySelector('[data-testid="stock-prep-source-preflight-measurements"]') as HTMLDetailsElement
+    expect(fold.open).toBe(true)
+    fold.open = false
+    await press(root, 'stock-prep-source-preflight-run')
+    expect(fold.open).toBe(true)
+  })
+
+  it('「更多设置」 says what is inside before it is opened, and lists only what this account will find', async () => {
+    h.permissions = PLATFORM
+    const root = await mountView('review')
+    const contents = root.querySelector('[data-testid="stock-prep-install-more-contents"]')
+    expect(insideClosedFold(contents)).toBe(false)
+    for (const name of ['表头改中文', '批次标识设置', '字段映射助手']) expect(contents!.textContent).toContain(name)
+
+    app!.unmount()
+    h.permissions = ['stock-prep:admin']
+    const admin = await mountView('review')
+    expect(text(admin, '[data-testid="stock-prep-install-more-contents"]')).toContain('批次标识设置')
+    expect(text(admin, '[data-testid="stock-prep-install-more-contents"]')).not.toContain('字段映射助手')
+    expect(admin.querySelector('[data-testid="stock-prep-install-copilot"]')).toBeNull()
+  })
+
+  it('missing items, the withheld-list count and both denials are readable with every fold closed', async () => {
+    installRoutes({ preflightReady: false, pollutedAllowlistCount: 2 })
+    const root = await mountView('review')
+    await press(root, 'stock-prep-install-preflight-run')
+    for (const id of [
+      'install-blocker', 'install-blocker-next', 'install-allowlist-polluted', 'install-preflight-relation',
+      'source-preflight-denied', 'install-run-denied', 'install-defaults-summary',
+    ]) {
+      expect(insideClosedFold(root.querySelector(`[data-testid="stock-prep-${id}"]`)), id).toBe(false)
+    }
+    // Control: the read-once list is folded, so the checks above mean something.
+    expect(insideClosedFold(root.querySelector('[data-testid="stock-prep-install-defaults"]'))).toBe(true)
+    expect(insideClosedFold(root.querySelector('[data-testid="stock-prep-relabel"]'))).toBe(true)
+  })
+
+  it('a manifest that says the installer may change the settings is called out while the list is folded', async () => {
+    const { posture } = manifestPayload() as { posture: Record<string, unknown> }
+    installRoutes({ manifest: { posture: { ...posture, installerMayModify: true } } })
+    const root = await mountView('review')
+    expect(insideClosedFold(root.querySelector('[data-testid="stock-prep-install-may-modify-warning"]'))).toBe(false)
+
+    app!.unmount()
+    installRoutes()
+    expect((await mountView('review')).querySelector('[data-testid="stock-prep-install-may-modify-warning"]')).toBeNull()
+  })
+
+  it('the page has one title and one solid button, which every reader of the page may press', async () => {
+    for (const permissions of [PLATFORM, ['stock-prep:admin']]) {
+      h.permissions = permissions
+      const root = await mountView('review')
+      expect(Array.from(root.querySelectorAll('h2')).map((node) => node.textContent?.trim())).toEqual(['数据来源与体检'])
+      const primary = Array.from(root.querySelectorAll<HTMLElement>('.stock-prep-install__primary'))
+      expect(primary.map((node) => node.dataset.testid)).toEqual(['stock-prep-install-preflight-run'])
+      app!.unmount()
+    }
+    app = null
   })
 
   // ---------------------------------------------------------------------------
@@ -1050,6 +1296,91 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
       expect(root.querySelector('[data-testid="stock-prep-install-intro"]')).toBeNull()
       expect(root.querySelector('[data-testid="stock-prep-install-review-section"]')).toBeNull()
       expect(root.querySelectorAll('[data-testid="stock-prep-install-fold"]').length).toBe(0)
+    })
+
+    // The wizard's own spec hands these answers in by hand; here they come from the real page.
+    function wizardStep(root: HTMLElement, key: string): HTMLElement {
+      return root.querySelector(`[data-testid="stock-prep-getting-started-step"][data-step="${key}"]`) as HTMLElement
+    }
+
+    it('wizard: ③ cannot be folded away while a change of source waits for its confirmation', async () => {
+      h.permissions = PLATFORM
+      const first = (boundSource().eligibleSources as Array<Record<string, unknown>>)[0]
+      installRoutes({
+        sourceBinding: boundSource({ eligibleSources: [first, { ...first, externalSystemId: 'plm-2', name: '另一个合成源' }] }),
+      })
+      const root = await mountView('wizard')
+      const step = wizardStep(root, 'source-bind')
+      const fold = step.querySelector('details') as HTMLDetailsElement
+      const toggle = async () => {
+        ;(fold.querySelector('summary') as HTMLElement).click()
+        await flush()
+      }
+      if (!fold.open) await toggle()
+      await toggle()
+      expect(fold.open, 'control: with nothing pending it folds').toBe(false)
+      await toggle()
+
+      const select = step.querySelector('select') as HTMLSelectElement
+      select.value = 'plm-2'
+      select.dispatchEvent(new Event('change'))
+      await nextTick()
+      await press(root, 'stock-prep-source-save')
+      expect(root.querySelector('[data-testid="stock-prep-source-confirm"]')).not.toBeNull()
+      await toggle()
+      expect(fold.open).toBe(true)
+    })
+
+    it('wizard: 「下一步」 waits for the source panel to answer', async () => {
+      h.permissions = PLATFORM
+      installRoutes({ sourceBinding: boundSource() })
+      const answer = h.apiFetch.getMockImplementation()!
+      let release = (): void => {}
+      const held = new Promise<void>((resolve) => { release = resolve })
+      h.apiFetch.mockImplementation(async (input: string) => {
+        if (String(input).includes('/source-binding')) await held
+        return answer(input)
+      })
+      const root = await mountView('wizard')
+      expect(root.querySelector('[data-testid="stock-prep-getting-started-next"]')).toBeNull()
+      release()
+      await flush()
+      expect(root.querySelector('[data-testid="stock-prep-getting-started-next"]')).not.toBeNull()
+    })
+
+    it('wizard: a stopped install says where and why, in words that hold on this page, and offers the way to the steps', async () => {
+      h.permissions = PLATFORM
+      const onNavigateStage = vi.fn()
+      installRoutes({ sourceBinding: boundSource(), ledgerStatus: 403 })
+      const root = await mountView('wizard', { onNavigateStage })
+      expect(root.querySelector('[data-testid="stock-prep-getting-started-install-failure"]')).toBeNull()
+      await press(root, 'stock-prep-getting-started-run-install')
+      const failure = root.querySelector('[data-testid="stock-prep-getting-started-install-failure"]') as HTMLElement
+      expect(insideClosedFold(failure)).toBe(false)
+      expect(failure.textContent).toContain('没装完:停在「')
+      expect(failure.textContent).toContain('这一步需要平台管理员权限')
+      expect(failure.textContent).not.toContain('下面那一行')
+      ;(failure.querySelector('button') as HTMLButtonElement).click()
+      expect(onNavigateStage).toHaveBeenCalledWith('install')
+
+      app!.unmount()
+      installRoutes({ sourceBinding: boundSource(), deploymentBlocker: true })
+      const missing = await mountView('wizard')
+      await press(missing, 'stock-prep-getting-started-run-install')
+      const reason = text(missing, '[data-testid="stock-prep-getting-started-install-failure"]')
+      expect(reason).toContain('部署机')
+      expect(reason, 'this page has no 技术详情 to send anyone to').not.toContain('技术详情')
+    })
+
+    it('wizard: a source check that failed says so under ②', async () => {
+      h.permissions = PLATFORM
+      installRoutes({ sourceBinding: boundSource(), sourcePreflightStatus: 500 })
+      const root = await mountView('wizard')
+      expect(root.querySelector('[data-testid="stock-prep-getting-started-source-verify-error"]')).toBeNull()
+      await press(root, 'stock-prep-getting-started-run-source-preflight')
+      const error = wizardStep(root, 'source-verify').querySelector('[data-testid="stock-prep-getting-started-source-verify-error"]')
+      expect(insideClosedFold(error)).toBe(false)
+      expect(error!.textContent).toContain('HTTP 500')
     })
 
     it('mode="review": the three main sections render; the wizard does not', async () => {
