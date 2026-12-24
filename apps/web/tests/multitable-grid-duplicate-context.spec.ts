@@ -669,6 +669,40 @@ describe('row clipboard', () => {
     expect(on.onPasteRows).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])('at the checkbox a row whose later copy was refused is not pasted, and the chosen cell stays (range mode: %s)', async (enabled) => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', String(enabled))
+    const writeText = vi.fn(async (_text: string) => undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } }) // no readText: Paste waits for Ctrl+V
+    const on = { onPasteRows: vi.fn(), onPatchCell: vi.fn(), commitRange: vi.fn(async () => undefined) }
+    const root = mountGrid({ contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, pasteRowCount: 1, ...on })
+    const grid = root.querySelector<HTMLElement>('.meta-grid')!
+    const checkbox = (row: number) => dataRows(root)[row].querySelector<HTMLInputElement>('.meta-grid__check-col input')!
+    await openRowMenu(checkbox(0))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    const first = writeText.mock.calls[0][0]
+    const cell = cellOf(dataRows(root)[1])
+    cell.click()
+    await nextTick()
+    cell.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await nextTick()
+    await choose('Paste')
+    writeText.mockRejectedValue(new Error('denied'))
+    await openRowMenu(checkbox(1))
+    await choose('Copy row')
+    await new Promise(resolve => setTimeout(resolve))
+    grid.focus()
+    const chosen = () => [...root.querySelectorAll('.meta-grid__cell--focused')].map(el => el.textContent)
+    const before = chosen()
+    expect(before).toHaveLength(1)
+    pasteText(root, first, checkbox(1))
+    await new Promise(resolve => setTimeout(resolve))
+    expect(chosen()).toEqual(before)
+    expect(on.onPatchCell).not.toHaveBeenCalled()
+    expect(on.commitRange).not.toHaveBeenCalled()
+    expect(on.onPasteRows).not.toHaveBeenCalled()
+  })
+
   // The on-prem package is built with range fill on: the same text used to overwrite the focused row and those below it.
   it.each([1, 2])('Ctrl+V of %i copied row(s) in range mode asks for new rows and writes no cell', async (count) => {
     vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
