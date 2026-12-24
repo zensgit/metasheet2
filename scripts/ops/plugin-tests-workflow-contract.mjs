@@ -2,6 +2,31 @@ import assert from 'node:assert/strict'
 import { parseYamlDocument } from './ci-realdb-step-contract.mjs'
 import { REQUIRED_SUITES } from './plugin-tests-required-gate.mjs'
 
+// The one suite whose job is a shard matrix. GitHub reports a matrix job to `needs` as one result (success
+// only when every shard succeeded), so the gate needs no per-shard entry. What it cannot see is a shard that
+// was never started: the matrix must therefore be exactly 1..N for the N of the one `--shard=<i>/N` command.
+export const SHARDED_SUITE = 'core-backend'
+const SHARD_COMMAND = /^pnpm --filter @metasheet\/core-backend run test --shard=\$\{\{ matrix\.shard \}\}\/([2-9])$/
+
+export function shardsOfCommand(run) {
+  const lines = String(run ?? '').split('\n').map(line => line.trim()).filter(Boolean)
+  const total = lines.length === 1 ? SHARD_COMMAND.exec(lines[0]) : null
+  assert.ok(total, `${SHARDED_SUITE} must run the whole suite as one unfiltered --shard=<matrix.shard>/<total> command`)
+  return Array.from({ length: Number(total[1]) }, (_, index) => index + 1)
+}
+
+function requiredMatrix(job, suite) {
+  const sharded = (job.steps ?? []).filter(step => /--shard\b/.test(step.run ?? ''))
+  if (suite !== SHARDED_SUITE) {
+    assert.equal(sharded.length, 0, `${suite} has no shard matrix, so a --shard flag would drop tests`)
+    return { 'node-version': ['20.x'] }
+  }
+  assert.equal(sharded.length, 1, `${suite} must have exactly one sharded step`)
+  assert.equal(sharded[0].if, undefined, 'Every shard must run its part unconditionally')
+  assert.equal(sharded[0]['continue-on-error'], undefined, 'Every shard must propagate failure')
+  return { 'node-version': ['20.x'], shard: shardsOfCommand(sharded[0].run) }
+}
+
 // Existing wiring guards still inspect their exact step, after proving its new job
 // is an unconditional dependency of the unchanged required test (20.x) context.
 export function requiredSuiteJob(workflow, suite) {
@@ -18,7 +43,8 @@ export function requiredSuiteJob(workflow, suite) {
   assert.ok(job, `Missing required suite ${suite}`)
   assert.equal(job.if, undefined, `${suite} must not be conditionally skipped`)
   assert.equal(job['continue-on-error'], undefined, `${suite} must propagate failure`)
-  assert.deepEqual(job.strategy, { 'fail-fast': false, matrix: { 'node-version': ['20.x'] } })
+  assert.deepEqual(job.strategy, { 'fail-fast': false, matrix: requiredMatrix(job, suite) },
+    `${suite} must run its complete matrix`)
   assert.deepEqual(job.needs, ['contracts', 'permissions'].includes(suite) ? undefined : ['contracts', 'permissions'])
   return job
 }
@@ -37,6 +63,11 @@ export function requiredSuiteJobBody(workflow, suite) {
     '    strategy:', '      fail-fast: false', '      matrix:',
     '        node-version: [20.x]',
   ]
+  const shardMatrixLine = text => {
+    const commands = text.split('\n').filter(line => !line.trimStart().startsWith('#') && line.includes('--shard'))
+    assert.equal(commands.length, 1, `${SHARDED_SUITE} must have exactly one sharded command`)
+    return `        shard: [${shardsOfCommand(commands[0]).join(', ')}]`
+  }
   const permissionBrowserService = [
     '    services:',
     '      permission-browser-postgres:',
@@ -70,6 +101,7 @@ export function requiredSuiteJobBody(workflow, suite) {
     assertHeader(id, [
       ...(preflight ? [] : ['    needs: [contracts, permissions]']),
       '    runs-on: ubuntu-22.04', `    timeout-minutes: ${preflight ? 30 : 90}`, ...matrix,
+      ...(id === SHARDED_SUITE ? [shardMatrixLine(body(id))] : []),
       ...(id === 'runtime-db' ? permissionBrowserService : []),
       '    steps:',
     ])

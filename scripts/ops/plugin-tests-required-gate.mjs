@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 
 export const REQUIRED_SUITES = Object.freeze([
-  'contracts', 'permissions', 'unit', 'checkpoint',
-  'runtime-db', 'multitable-db', 'approval-db', 'attendance-db',
+  'contracts', 'permissions', 'unit', 'core-backend', 'checkpoint',
+  'runtime-db', 'multitable-db', 'approval-db', 'attendance-db', 'attendance-plugin-db',
 ])
 
 export function requireSuccessfulSuites(results) {
@@ -17,7 +17,7 @@ export function requireSuccessfulSuites(results) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     requireSuccessfulSuites(JSON.parse(process.env.PLUGIN_TEST_RESULTS ?? 'null'))
-    console.log('All 8 Node 20 suites succeeded; test (20.x) passed')
+    console.log(`All ${REQUIRED_SUITES.length} Node 20 suites succeeded; test (20.x) passed`)
   } catch {
     // Do not echo the input environment or provider values into the check log.
     console.error('Parallel suite gate refused incomplete or unsuccessful results')
