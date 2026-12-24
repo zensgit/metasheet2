@@ -1252,3 +1252,72 @@ describe('multitable records request-scoped metadata memo', () => {
     expect(calls).toEqual({ sheets: 5, fields: 5 })
   })
 })
+
+describe('null characters in plugin-SDK record values', () => {
+  const NUL = String.fromCharCode(0)
+  const LITERAL = `a${String.fromCharCode(92)}u0000b`
+  const sheetId = 'sheet_service_ticket'
+
+  function setup() {
+    const { query: inner, records } = createQuery()
+    records.push({ id: 'rec_1', sheet_id: sheetId, data: { title: 'before' }, version: 1 })
+    const calls: { sql: string; params: unknown[] }[] = []
+    const query: MultitableRecordsQueryFn = async (sql, params = []) => {
+      calls.push({ sql: sql.replace(/\s+/g, ' ').trim(), params })
+      return inner(sql, params)
+    }
+    const run = {
+      create: (data: Record<string, unknown>) => createRecord({ query, sheetId, data }),
+      patch: (changes: Record<string, unknown>) => patchRecord({ query, sheetId, recordId: 'rec_1', changes }),
+    }
+    return { calls, records, run }
+  }
+
+  it.each([
+    ['create', 'text', 'title', `a${NUL}b`],
+    ['patch', 'text', 'title', `a${NUL}b`],
+    ['create', 'date', 'scheduledAt', `2026-01-01${NUL}`],
+    ['create', 'link array', 'customerId', ['rec_ok', `rec_${NUL}`]],
+    ['patch', 'JSON-encoded link list', 'customerId', JSON.stringify([`rec_${NUL}`])],
+    ['create', 'JSON-encoded single link id', 'customerId', JSON.stringify(`rec_${NUL}`)],
+  ] as const)('%s rejects a NUL in a %s value before any statement carries it', async (entry, _label, fieldId, value) => {
+    const { calls, records, run } = setup()
+
+    const error = await run[entry]({ [fieldId]: value }).catch((err: unknown) => err)
+
+    expect(error).toBeInstanceOf(MultitableRecordValidationError)
+    expect((error as Error).message).toBe(`Value contains a null character: ${fieldId}`)
+    expect(calls.filter(({ sql }) => /^(INSERT INTO|UPDATE) meta_records\b/.test(sql))).toEqual([])
+    // Real NULs show up as the escaped form once the parameters are serialized.
+    expect(calls.filter(({ params }) => JSON.stringify(params).includes('u0000'))).toEqual([])
+    // The link target lookup must not run either.
+    expect(calls.filter(({ sql }) => sql.includes('id = ANY($2::text[])'))).toEqual([])
+    expect(records).toEqual([{ id: 'rec_1', sheet_id: sheetId, data: { title: 'before' }, version: 1 }])
+  })
+
+  it('stores the literal text of the escape sequence unchanged', async () => {
+    const { records, run } = setup()
+    const created = await run.create({ title: LITERAL })
+    expect(records.find((record) => record.id === created.id)?.data.title).toBe(LITERAL)
+  })
+
+  it('still clears a cell with null', async () => {
+    const { records, run } = setup()
+    await run.patch({ title: null })
+    expect(records[0]).toMatchObject({ data: { title: null }, version: 2 })
+  })
+
+  it('does not add the date rule of the REST entry points', async () => {
+    const { run } = setup()
+    await expect(run.create({ scheduledAt: '2026-02-31' })).resolves.toMatchObject({
+      data: { scheduledAt: '2026-02-31' },
+    })
+  })
+
+  it('keeps the existing error for a select value', async () => {
+    const { run } = setup()
+    const error = await run.create({ priority: `low${NUL}` }).catch((err: unknown) => err)
+    expect(error).toBeInstanceOf(MultitableRecordValidationError)
+    expect((error as Error).message).not.toContain('null character')
+  })
+})
