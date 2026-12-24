@@ -3,7 +3,7 @@
  * adr-ipaas-steps-s1-s4-20261116 §6.1, §6.2). The work is done by the pipelines' own `transformRecord`, injected and
  * unchanged; this module narrows what may be asked of it. No I/O, no expression, no nested path.
  *
- * The dialect of the first release is `field_mappings_v1`. `withRow` arrives with the picked row (S4-d).
+ * The only dialect of the first release is `field_mappings_v1`.
  */
 import { isUsableColumnName } from './automation-step-outputs'
 
@@ -13,6 +13,8 @@ export const TRANSFORM_MAX_MAPPINGS = 64
 export const TRANSFORM_MAX_FUNCTIONS = 8
 export const TRANSFORM_MAX_LIST = 200
 export const TRANSFORM_MAX_TEXT = 1000
+/** Characters all functions of one step may handle together. `concat` can repeat a long cell many times over. */
+export const TRANSFORM_MAX_WORK = 16 * 1024 * 1024
 
 export type TransformLiteral = string | number | boolean | null
 export interface TransformFunction { fn: string; args?: Record<string, unknown> }
@@ -24,7 +26,8 @@ export interface TransformFieldMapping {
 }
 export interface TransformRecordsConfig {
   stepKey: string
-  source: { fromStep: string }
+  /** `withRow`: the picked row's declared columns stand beside the source step's on every row (S4-d). */
+  source: { fromStep: string; withRow?: true }
   mapping: { dialect: typeof TRANSFORM_RECORDS_DIALECT; fieldMappings: TransformFieldMapping[] }
   output: { columns: string[] }
 }
@@ -114,7 +117,7 @@ export function parseTransformRecordsConfig(config: unknown, path: string): { co
   if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, source, mapping)`)
   if (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey)) return refuse('.stepKey must start with a letter and use at most 32 letters, digits or underscores')
   const { source, mapping } = config
-  if (!isRecord(source) || onlyKeys(source, ['fromStep']) !== undefined || typeof source.fromStep !== 'string' || !STEP_KEY.test(source.fromStep)) {
+  if (!isRecord(source) || onlyKeys(source, ['fromStep', 'withRow']) !== undefined || (source.withRow !== undefined && source.withRow !== true) || typeof source.fromStep !== 'string' || !STEP_KEY.test(source.fromStep)) {
     return refuse('.source must be { fromStep: <name of an earlier step> }')
   }
   if (!isRecord(mapping) || onlyKeys(mapping, ['dialect', 'fieldMappings']) !== undefined || mapping.dialect !== TRANSFORM_RECORDS_DIALECT) {
@@ -135,7 +138,7 @@ export function parseTransformRecordsConfig(config: unknown, path: string): { co
   return {
     config: {
       stepKey: config.stepKey,
-      source: { fromStep: source.fromStep },
+      source: { fromStep: source.fromStep, ...(source.withRow === true ? { withRow: true as const } : {}) },
       mapping: { dialect: TRANSFORM_RECORDS_DIALECT, fieldMappings: mappings },
       output: { columns },
     },
@@ -166,6 +169,37 @@ export type TransformRowsResult =
   /** Row numbers from 1 and target names only: the engine's messages and details quote the values. */
   | { ok: false; failedRows: number[]; failedFields: string[] }
 
+const textLength = (value: unknown): number => (typeof value === 'string' ? value.length : 32)
+/** What `concat` leaves out, its separator included. */
+const isBlankText = (value: unknown): boolean => value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+const longest = (values: readonly unknown[]): number => values.reduce<number>((most, value) => Math.max(most, textLength(value)), 0)
+
+/** Decided from lengths alone, before the engine builds anything. */
+export function transformTooLarge(rows: ReadonlyArray<Readonly<Record<string, unknown>>>, config: TransformRecordsConfig): boolean {
+  let work = 0
+  for (const row of rows) {
+    for (const { sourceField, transform, defaultValue } of config.mapping.fieldMappings) {
+      let length = sourceField === undefined ? 0 : textLength(row[sourceField])
+      for (const { fn, args = {} } of transform ?? []) {
+        if (fn === 'concat') {
+          const parts = [...((args.fields ?? []) as string[]).map((field) => row[field]), ...((args.values ?? []) as unknown[])].filter((part) => !isBlankText(part))
+          const separators = textLength(args.separator ?? '') * parts.length
+          length = parts.reduce<number>((sum, part) => sum + textLength(part), 0) + separators + (args.includeCurrent === false ? 0 : length)
+        } else if (fn === 'defaultValue') {
+          length = Math.max(length, textLength(args.value))
+        } else if (fn === 'dictMap') {
+          length = Math.max(length, textLength(args.defaultValue), longest(Object.values(args.map as object)))
+        }
+        work += length
+        if (work > TRANSFORM_MAX_WORK) return true
+      }
+      work += Math.max(length, textLength(defaultValue))
+      if (work > TRANSFORM_MAX_WORK) return true
+    }
+  }
+  return false
+}
+
 /** All or nothing: one row that cannot be converted fails them all. */
 export function transformRows(
   rows: ReadonlyArray<Readonly<Record<string, unknown>>>,
@@ -182,7 +216,7 @@ export function transformRows(
       failedRows.push(index + 1)
       for (const { field } of errors) if (typeof field === 'string' && config.output.columns.includes(field)) failedFields.add(field)
     }
-    return Object.fromEntries(config.output.columns.map((column) => [column, value[column] ?? null]))
+    return Object.fromEntries(config.output.columns.map((column) => [column, Object.is(value[column], -0) ? 0 : value[column] ?? null]))
   })
   return failedRows.length === 0 ? { ok: true, rows: converted } : { ok: false, failedRows, failedFields: [...failedFields] }
 }
