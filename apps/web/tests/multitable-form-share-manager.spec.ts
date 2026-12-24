@@ -558,3 +558,59 @@ describe('MetaFormShareManager', () => {
     })
   })
 })
+
+// Owner decision 2026-12-24 follow-up: PATCH form-share and form-share/regenerate are refused for a member who may not
+// configure the view, so the manager offers them read-only; the link itself can still be read and copied.
+describe('MetaFormShareManager: a view this member may not configure', () => {
+  const HINT = 'Only people with edit rights on this view can change its settings.'
+  const writeControls = () => [
+    '[data-form-share-toggle]', '[data-form-share-access-mode]',
+    '[data-form-share-remove-user]', '[data-form-share-regenerate]', '[data-form-share-expiry]', '[data-form-share-clear-expiry]',
+  ].map((selector) => document.querySelector(selector) as HTMLInputElement | null)
+  const sharedConfig = () => fakeConfig({
+    accessMode: 'dingtalk_granted', expiresAt: '2027-01-01T00:00:00.000Z', allowedUserIds: ['user_1'],
+    allowedUsers: [{ subjectType: 'user', subjectId: 'user_1', label: 'Alice', subtitle: null, isActive: true }],
+  })
+  const writes = (fetchFn: ReturnType<typeof mockClient>['fetchFn']) =>
+    fetchFn.mock.calls.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')
+
+  afterEach(() => { document.body.innerHTML = ''; vi.restoreAllMocks() })
+
+  it('enabling, access, allowlist, expiry and token regeneration are disabled under the hint and send nothing', async () => {
+    const { client, fetchFn } = mockClient(sharedConfig())
+    mount({ visible: true, sheetId: 'sh_1', viewId: 'v_1', client, lockedHint: HINT })
+    await flushPromises()
+    expect(document.querySelector('[data-form-share-locked]')?.textContent).toBe(HINT)
+    const controls = writeControls()
+    expect(controls.every((control) => control?.disabled === true)).toBe(true)
+    for (const control of controls) {
+      control!.click()
+      control!.dispatchEvent(new Event('change'))
+    }
+    await flushPromises()
+    expect(writes(fetchFn)).toEqual([])
+    // Nobody can be added, so nothing asks to type a search.
+    expect(document.querySelector('[data-form-share-allowlist-search], [data-form-share-candidates-search-required], [data-form-share-add-subject]')).toBeNull()
+    expect(document.body.textContent).not.toContain('Add from eligible people and groups')
+    expect(document.body.textContent).toContain('No member groups listed.')
+    expect(document.body.textContent).not.toContain('Add a local member group')
+
+    // Inspecting and copying the link stay.
+    const copy = document.querySelector('[data-form-share-copy]') as HTMLButtonElement
+    expect((document.querySelector('[data-form-share-link]') as HTMLInputElement).value).toContain('tok_abc123')
+    expect(copy.disabled).toBe(false)
+    expect((document.querySelector('[data-form-share-preview]') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('without the hint every control is live and the same requests are sent', async () => {
+    const { client, fetchFn } = mockClient(sharedConfig())
+    mount({ visible: true, sheetId: 'sh_1', viewId: 'v_1', client })
+    await flushPromises()
+    expect(document.querySelector('[data-form-share-locked]')).toBeNull()
+    expect(writeControls().every((control) => control?.disabled === false)).toBe(true)
+    expect((document.querySelector('[data-form-share-allowlist-search]') as HTMLInputElement).disabled).toBe(false)
+    ;(document.querySelector('[data-form-share-regenerate]') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(writes(fetchFn).map(([url, init]) => [init?.method, String(url).endsWith('/form-share/regenerate')])).toEqual([['POST', true]])
+  })
+})

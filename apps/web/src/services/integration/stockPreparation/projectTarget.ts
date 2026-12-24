@@ -94,8 +94,10 @@ export const STOCK_PREP_PROJECT_TARGET_ERROR_CODES: readonly string[] = Object.f
   'STOCK_PREPARATION_PROJECT_ARCHIVED',
   'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND',
   'STOCK_PREPARATION_PLM_PROJECT_EMPTY',
+  'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE',
   'STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED',
   'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED',
+  'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW',
   'STOCK_PREPARATION_PROJECT_TARGET_LIMIT',
   STOCK_PREP_PROJECT_TARGET_EXISTS_CODE,
   'STOCK_PREPARATION_PROJECT_NO_REQUIRED',
@@ -644,12 +646,16 @@ export function isStockPrepProjectSheetsDisabled(error: unknown): boolean {
 
 type SharedRecreationState = { status: 'ready'; deletionId: string | null } | { status: 'deleted'; deletionId: string }
 
+/** The server's own word that there is no sheet to open: this project has none, or this site uses no project sheets. */
+export interface StockPrepNoProjectSheet { none: 'absent' | 'disabled' }
+
 export interface StockPreparationProjectTargetApi {
   get(projectNo: string, ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetState>
   /** Recheck the active project and the host's view access on an explicit operator click. */
   readVerifiedTodo?(projectNo: string, boundSheetId: string, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
   /** Open the registered fill grid, including an empty or archived table. Historical entries have no bound sheet. */
-  readVerifiedSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
+  readVerifiedSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean):
+    Promise<{ sheetId: string; viewId: string } | StockPrepNoProjectSheet | null>
   readVerifiedYidaSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
   create(projectNo: string, purpose?: 'pull'): Promise<StockPrepProjectTargetCreated>
   list(ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetList>
@@ -674,11 +680,15 @@ export interface StockPreparationProjectTargetApi {
   probeOverviewReadable?(handles: { sheetId: string; viewId: string }): Promise<boolean>
 }
 
-async function readEnvelope<T>(response: Response | undefined, route: string, clamp: (raw: unknown) => T | null): Promise<T> {
+async function readEnvelope<T>(
+  response: Response | undefined, route: string, clamp: (raw: unknown) => T | null, interruptible = false,
+): Promise<T> {
   let payload: unknown = null
   try {
     payload = await response?.json()
-  } catch {
+  } catch (error) {
+    // A read whose body broke off on the way is a network failure, not an answer. Malformed JSON is a SyntaxError.
+    if (interruptible && response?.ok && error instanceof TypeError) throw error
     payload = null
   }
   const status = typeof response?.status === 'number' ? response.status : 0
@@ -750,7 +760,10 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
     'Project target session changed',
     () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId,
   )
-  async function readProjectView(kind: ProjectViewKind, projectNo: string, boundSheetId: string | null, current: () => boolean) {
+  async function readProjectView(
+    kind: ProjectViewKind, projectNo: string, boundSheetId: string | null, current: () => boolean,
+    onNone?: (none: StockPrepNoProjectSheet['none']) => void,
+  ) {
     const session = readAuthSessionSignature()
     const browserScope = readStockPrepBrowserScope()
     const live = () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId
@@ -759,6 +772,7 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
       || ((kind === 'todo' || boundSheetId !== null) && !isStockPreparationDispatchLocatorHandle(boundSheetId))) return null
     try {
       const target = await readPrivateTarget(projectNo, live)
+      if (live() && target.status === 'absent') onNone?.('absent')
       const { sheetId, viewId: fill, todoViewId: todo } = target
       const openable = target.status === 'active' || (kind === 'fill' && target.status === 'archived')
       if (!live() || !openable
@@ -768,7 +782,8 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
       if (!viewId) return null
       const verified = await readVerifiedProjectContext(sheetId, viewId, live, kind)
       return verified && live() ? { sheetId, viewId } : null
-    } catch {
+    } catch (error) {
+      if (live() && isStockPrepProjectSheetsDisabled(error)) onNone?.('disabled')
       return null
     }
   }
@@ -804,8 +819,10 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
     readVerifiedYidaSheet(projectNo, boundSheetId, current) {
       return readProjectView('yida', projectNo, boundSheetId, current)
     },
-    readVerifiedSheet(projectNo, boundSheetId, current) {
-      return readProjectView('fill', projectNo, boundSheetId, current)
+    async readVerifiedSheet(projectNo, boundSheetId, current) {
+      let none: StockPrepNoProjectSheet['none'] | undefined
+      const sheet = await readProjectView('fill', projectNo, boundSheetId, current, reason => { none = reason })
+      return sheet ?? (none ? { none } : null)
     },
     async create(projectNo: string, purpose?: 'pull') {
       const route = 'POST …/projects/:projectNo/target'
@@ -833,7 +850,7 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
         const list = clampStockPrepProjectTargetList(raw)
         return list && list.count === raw.count && new Set(list.items.map(row => row.projectNo)).size === list.count
           ? list : null
-      }), 'Project registry session changed', ownerCurrent)
+      }, true), 'Project registry session changed', ownerCurrent)
       const response = await apiFetch(url)
       return readEnvelope(response, route, clampStockPrepProjectTargetList)
     },

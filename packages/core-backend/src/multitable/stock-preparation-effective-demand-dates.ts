@@ -5,6 +5,8 @@ export interface DemandDateRow {
   active?: boolean
   parentRecordId?: string | null
   parentAmbiguous?: boolean
+  /** Set by resolveDemandDateParents: more than one active row sits on the parent's PLM path. */
+  parentPathShared?: boolean
   demandDate?: unknown
   leadTimeDays?: unknown
   previousEffectiveDemandDate?: unknown
@@ -62,7 +64,7 @@ export function resolveDemandDateParents(rows: readonly DemandDateSourceRow[], b
     if (row.parentRecordId != null || !tokens) return row
     const parent = tokens.length > 1 ? byPath.get(JSON.stringify(tokens.slice(0, -1))) : undefined
     const ambiguous = byPath.get(JSON.stringify(tokens)) === null || parent === null
-    return { ...row, parentRecordId: parent ?? null, parentAmbiguous: row.parentAmbiguous || ambiguous }
+    return { ...row, parentRecordId: parent ?? null, parentAmbiguous: row.parentAmbiguous || ambiguous, ...(parent === null ? { parentPathShared: true } : {}) }
   })
 }
 

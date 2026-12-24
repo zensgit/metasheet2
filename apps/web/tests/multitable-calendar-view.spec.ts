@@ -5,6 +5,7 @@ import { resolveCalendarViewConfig } from '../src/multitable/utils/view-config'
 import MetaCalendarView from '../src/multitable/components/MetaCalendarView.vue'
 import MetaViewManager from '../src/multitable/components/MetaViewManager.vue'
 import { useLocale } from '../src/composables/useLocale'
+import { VIEW_SETTINGS_LOCKED_HINT, changeControl, isLockedWith, mountViewWithSettings } from './helpers/multitableViewSettingsHarness'
 import { businessTodayKey, resetBusinessTimezone } from '../src/multitable/utils/business-timezone'
 
 // Days relative to the day the calendar opens on — the business today (客户反馈 2026-09-24 #4c follow-up), never
@@ -776,5 +777,94 @@ describe('MetaCalendarView', () => {
 
     app.unmount()
     container.remove()
+  })
+})
+
+// Owner decision 2026-12-24 follow-up: the settings a view component edits in place are the view's SHARED settings.
+describe('MetaCalendarView: in-place settings belong to one view and to a write that was accepted', () => {
+  const fields: MetaField[] = [
+    { id: 'title', name: 'Title', type: 'string' },
+    { id: 'when', name: 'When', type: 'date' },
+    { id: 'until', name: 'Until', type: 'date' },
+  ]
+  const base = { rows: [], fields, loading: false }
+  const config = (dateFieldId: string, defaultView: string) => ({
+    dateFieldId, endDateFieldId: dateFieldId === 'when' ? 'until' : 'when', titleFieldId: 'title', defaultView, weekStartsOn: 0,
+  })
+  const modeSelect = (root: HTMLElement) => root.querySelector('.meta-calendar__mode-select') as HTMLSelectElement
+  const changeButton = (root: HTMLElement) => root.querySelector('.meta-calendar__change-btn') as HTMLButtonElement
+  const modeOf = (root: HTMLElement) => root.querySelector('.meta-calendar__grid--month') ? 'month'
+    : root.querySelector('.meta-calendar__grid--week') ? 'week' : 'day'
+  const dateFieldOf = (root: HTMLElement) => root.querySelector('.meta-calendar__field-label strong')?.textContent
+
+  afterEach(() => { document.body.innerHTML = '' })
+
+  it.each([[false, 1], [true, 0]])('a drag in progress when the settings are reset (refused: %s) writes %i change', async (refused, writes) => {
+    const onPatchCell = vi.fn()
+    const rows = [{ id: 'rec_1', version: 1, data: { title: 'Pilot', when: businessTodayKey() } }]
+    const view = mountViewWithSettings(MetaCalendarView, { ...base, rows, canEdit: true, onPatchCell }, { viewConfig: { ...config('when', 'month'), endDateFieldId: null } })
+    await nextTick()
+    const event = view.container.querySelector('.meta-calendar__event')!
+    event.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    if (refused) view.state.viewConfigRefusals += 1
+    await nextTick()
+    Array.from(view.container.querySelectorAll('.meta-calendar__cell:not(.meta-calendar__cell--outside)'))
+      .find((cell) => !cell.querySelector('.meta-calendar__event'))!.dispatchEvent(new Event('drop', { bubbles: true }))
+    expect(onPatchCell).toHaveBeenCalledTimes(writes)
+    view.unmount()
+  })
+
+  it('locked member: the date field cannot be changed (hint); month / week / day is a local choice that is never sent', async () => {
+    const view = mountViewWithSettings(MetaCalendarView, base, { viewConfig: config('when', 'month'), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
+    await nextTick()
+    expect(isLockedWith(changeButton(view.container), VIEW_SETTINGS_LOCKED_HINT)).toBe(true)
+    changeButton(view.container).click()
+    expect(modeSelect(view.container).disabled).toBe(false)
+    await changeControl(modeSelect(view.container), 'week')
+    expect(view.emitted).toEqual([])
+    expect(dateFieldOf(view.container)).toBe('When')
+    expect(modeOf(view.container)).toBe('week')
+    // A reload hands the same stored config again: the local mode stays for this view, and is gone with the view.
+    view.state.viewConfig = config('when', 'month')
+    await nextTick()
+    expect(modeOf(view.container)).toBe('week')
+    view.state.viewId = 'view_b'
+    await nextTick()
+    expect(modeOf(view.container)).toBe('month')
+    view.unmount()
+  })
+
+  it('locked member without a stored date field: the field picker is disabled under the hint', async () => {
+    const view = mountViewWithSettings(MetaCalendarView, { ...base, fields: [fields[0]] }, { viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
+    await nextTick()
+    const picker = view.container.querySelector('.meta-calendar__field-select') as HTMLSelectElement
+    expect(isLockedWith(picker, VIEW_SETTINGS_LOCKED_HINT)).toBe(true)
+    expect(view.container.querySelector('.meta-calendar__picker p')?.textContent).toBe(VIEW_SETTINGS_LOCKED_HINT)
+    await changeControl(picker, '')
+    expect(view.emitted).toEqual([])
+    view.unmount()
+  })
+
+  it('a refused write shows the stored settings again; the next view shows and saves its OWN settings', async () => {
+    const view = mountViewWithSettings(MetaCalendarView, base, { viewConfig: config('when', 'month') })
+    await nextTick()
+    expect(changeButton(view.container).disabled).toBe(false)
+    expect(changeButton(view.container).hasAttribute('title')).toBe(false)
+    await changeControl(modeSelect(view.container), 'week')
+    expect(view.emitted).toEqual([{ config: config('when', 'week') }])
+    expect(modeOf(view.container)).toBe('week')
+    view.state.viewConfigRefusals += 1
+    await nextTick()
+    expect(modeOf(view.container)).toBe('month')
+
+    await changeControl(modeSelect(view.container), 'week') // refused again, not reported yet
+    view.state.viewId = 'view_b'
+    view.state.viewConfig = config('until', 'day')
+    await nextTick()
+    expect(dateFieldOf(view.container)).toBe('Until')
+    expect(modeOf(view.container)).toBe('day')
+    await changeControl(modeSelect(view.container), 'month')
+    expect(view.emitted[2]).toEqual({ config: config('until', 'month') })
+    view.unmount()
   })
 })

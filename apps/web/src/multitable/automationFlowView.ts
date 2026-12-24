@@ -27,6 +27,7 @@ import {
   automationActionTypeLabel,
   automationCardTriggerSummary,
   automationTriggerTypeLabel,
+  callConnectionSummaryText,
 } from './utils/meta-automation-labels'
 
 export type FlowStepCategory = 'record' | 'message' | 'control' | 'integration' | 'approval' | 'other'
@@ -139,6 +140,7 @@ export function flowStepCategory(type: string): FlowStepCategory {
     case 'wait_for_callback':
       return 'control'
     case 'run_integration_job':
+    case 'call_connection':
       return 'integration'
     case 'start_approval':
     case 'write_approval_form_values':
@@ -253,6 +255,9 @@ function integrationJobSummary(config: Record<string, unknown>, isZh: boolean): 
 
 function summarize(type: string, config: Record<string, unknown>, options: Required<AutomationFlowOptions>): string {
   if (type === 'run_integration_job') return integrationJobSummary(config, options.isZh)
+  // A saved call_connection config has no display name (the id is never shown). The editor's own
+  // summary fills the name in once the approved-read list resolves.
+  if (type === 'call_connection') return callConnectionSummaryText('', options.isZh)
   return summarizeAutomationAction(savedConfigSnapshot(type as AutomationActionType, config, options.fieldLabel), options.isZh)
 }
 

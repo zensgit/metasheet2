@@ -4659,6 +4659,8 @@ const TEST_CONNECTION_RESULT_KEYS = new Set([
 // scrubber (payload-redaction.cjs `scrubSecretStringValue`). See redactSecretText below.
 const DEFAULT_ADAPTER_SUPPORTS = ['testConnection', 'listObjects', 'getSchema', 'read', 'upsert']
 const DEFAULT_ADAPTER_ROLES = ['source', 'target', 'bidirectional']
+// Only panels the catalog can open. Any other metadata value is dropped so a typo cannot advertise one.
+const READ_SETUP_VALUES = new Set(['sql_table', 'http_path'])
 const DANGEROUS_JSON_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
 
 // Route-level secret-text redaction delegates to the shared scrubber
@@ -4677,6 +4679,7 @@ function cloneJson(value) {
 
 function describeAdapterKind(kind, adapterMetadata) {
   const metadata = adapterMetadata || {}
+  const readSetup = READ_SETUP_VALUES.has(metadata.readSetup) ? metadata.readSetup : undefined
   return {
     kind,
     label: metadata.label || kind,
@@ -4685,6 +4688,7 @@ function describeAdapterKind(kind, adapterMetadata) {
     advanced: metadata.advanced === true,
     // True only where a rule can really use this kind today: the action's switch is on and the kind is admitted.
     automationCallable: isCallConnectionEnabled() && isAutomationCallableKind(kind),
+    ...(readSetup ? { readSetup } : {}),
     ...(metadata.guardrails ? { guardrails: cloneJson(metadata.guardrails) } : {}),
   }
 }
@@ -9073,6 +9077,8 @@ function requireStockPreparationAudit() {
   // provision, without granting a target or accepting any source settings or evidence from the client.
   async function requirePullableProject(req, res, tenantId, projectNo) {
     const parameters = { projectNo }
+    // The check's time budget counts from here: authorization and the adapter load come out of it too.
+    const startedAtMs = Date.now()
     let verdict
     try {
       const action = await tableActions.getTableAction({
@@ -9087,7 +9093,7 @@ function requireStockPreparationAudit() {
       verdict = await checkStockPreparationProjectSource({
         action, parameters, tenantId, sourceAdapter, extFieldMapping: stockPreparationExtFieldMapping,
         b2aTrialRegistry, b2aClaimStore: context.storage, b2aOperationClaim,
-        b2aRunId: runId, b2aSourceObjects: sourceObjects,
+        b2aRunId: runId, b2aSourceObjects: sourceObjects, startedAtMs,
       })
     } catch (error) {
       // Preserve authorization refusals. Adapter messages may contain connection or source details.
@@ -9102,6 +9108,13 @@ function requireStockPreparationAudit() {
     }
     if (verdict === 'empty') {
       throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', 'PLM project has no material rows')
+    }
+    if (verdict === 'incomplete') {
+      throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', 'PLM project has an active BOM without component rows')
+    }
+    // The check ran out of time before it found any material; nothing else is known to be wrong.
+    if (verdict === 'slow') {
+      throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', 'PLM project check ran out of time')
     }
     if (verdict !== 'ready' || res.destroyed) {
       throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', 'PLM project check did not complete')
@@ -9614,6 +9627,11 @@ function requireStockPreparationAudit() {
       requesterId: requestPrincipal(req),
       admin: isAdmin(user),
     }
+    // The web client retries a lost DELETE as a POST with an override header. If a proxy drops that header, the
+    // retry lands here without a body and must not share what its sender asked to stop sharing.
+    if (shared && requestBody(req).shared !== true) {
+      throw new HttpRouteError(400, 'CONNECTION_SHARING_NOT_CONFIRMED', 'the body must say shared: true')
+    }
     let allowed
     try {
       allowed = shared ? await connectionShares.open(input) : await connectionShares.revoke(input)
@@ -9634,8 +9652,11 @@ function requireStockPreparationAudit() {
     if (!visible.length) return systems
     try {
       const shared = await connectionShares.sharedSystemIds(tenantId, visible, admin ? null : viewerId)
-      const allowed = new Set(visible)
-      return systems.map(system => allowed.has(system) ? { ...system, shared: shared.has(system.id) } : system)
+      const offered = new Map(visible.flatMap((system) => {
+        if (shared.has(system.id)) return [[system, true]]
+        return connectionShares.canShare(system, viewerId) ? [[system, false]] : []
+      }))
+      return systems.map(system => offered.has(system) ? { ...system, shared: offered.get(system) } : system)
     } catch {
       throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
     }
@@ -9782,13 +9803,19 @@ function requireStockPreparationAudit() {
     async externalSystemsList(req, res) {
       requireAccess(req, 'read')
       const query = requestQuery(req)
+      // The catalog cards need this one boolean, not the stored config and failure text of every connection.
+      const sharingOnly = query.view === 'sharing'
+      if (sharingOnly && !connectionShares?.enabled()) return sendOk(res, [])
       const systems = await externalSystems.listExternalSystems(scopedInput(req, {
         kind: query.kind,
         status: query.status,
-        limit: asListLimit(query.limit),
+        limit: sharingOnly ? HUB_OVERVIEW_SYSTEM_LIMIT : asListLimit(query.limit),
         offset: asListOffset(query.offset),
       }))
-      return sendOk(res, await withSharingStatus(req, systems))
+      const listed = await withSharingStatus(req, systems)
+      return sendOk(res, sharingOnly
+        ? listed.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [{ id, shared }] : []))
+        : listed)
     },
 
     async externalSystemsUpsert(req, res) {
@@ -18076,6 +18103,8 @@ module.exports = {
     asPositiveInt,
     redactSecretText,
     sanitizeTestConnectionResult,
+    // Kind listing fields. Exported so readSetup filtering can be asserted without mounting every route.
+    describeAdapterKind,
     stockPreparationExportFilename,
     stockPreparationExportSheetName,
     stockPreparationExportSafeToken,

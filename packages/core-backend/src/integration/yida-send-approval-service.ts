@@ -19,17 +19,20 @@ type Row = Record<string, unknown>
 // was sealed by an earlier approval / admission and this selection's layout signature differs (another template shape on
 // the same target could give another identity the same code). Refused at approval and at admission, before any write.
 // SOURCE_* (slice YE, external review recommendation 2, coordinator ruling 2026-11-08): the deterministic source-validation
-// refusals of a draft (the plugin compiler's four row problems). The same config, rows and binding are refused again, so
+// refusals of a draft (the plugin compiler's row problems). The same config, rows and binding are refused again, so
 // each is a fixed, non-retryable validation code at draft creation (HTTP 422), never the retryable-looking UNAVAILABLE:
 //   SOURCE_UNBOUND            a generated entry on rows the server did not read from a registered project sheet;
 //   SOURCE_PROJECT_MISMATCH   a bound row whose preset project cell is not the project its binding names;
 //   SOURCE_KEY_MISMATCH       a bound row whose preset row-id cell is not the key value the server read;
-//   SOURCE_KEY_FIELD_MISMATCH a bound draft whose preset row id does not name the bound key field.
+//   SOURCE_KEY_FIELD_MISMATCH a bound draft whose preset row id does not name the bound key field;
+//   SOURCE_OPTION_UNMAPPED    a row whose only problem is a cell value without an option in its choice field.
 // Database, decryption and every other failure keep UNAVAILABLE.
 type ErrorCode = 'INPUT' | 'NOT_FOUND' | 'CONFLICT' | 'EXPIRED' | 'REVOKED' | 'CANCELLED' | 'UNAVAILABLE' | 'LIMIT' | 'IDENTITY_RESERVED'
   | 'GENERATED_LAYOUT_CONFLICT' | SourceProblem
 type SourceProblem = 'SOURCE_UNBOUND' | 'SOURCE_PROJECT_MISMATCH' | 'SOURCE_KEY_MISMATCH' | 'SOURCE_KEY_FIELD_MISMATCH'
-const SOURCE_PROBLEMS = new Set<unknown>(['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH'])
+  | 'SOURCE_OPTION_UNMAPPED'
+const SOURCE_PROBLEMS = new Set<unknown>(['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH',
+  'SOURCE_OPTION_UNMAPPED'])
 const CODES = new Set<unknown>(['INPUT', 'NOT_FOUND', 'CONFLICT', 'EXPIRED', 'REVOKED', 'CANCELLED', 'UNAVAILABLE', 'LIMIT', 'IDENTITY_RESERVED',
   'GENERATED_LAYOUT_CONFLICT', ...SOURCE_PROBLEMS])
 const ownErrors = new WeakMap<object, ErrorCode>()
@@ -586,7 +589,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
     if (descriptors.withinBudget.value !== true) fail('LIMIT')
   }
   // Slice YE: the draft source verdict, as strict as the budget verdict above. Only a frozen plain { valid: true } passes;
-  // { valid: false, code } with code exactly one of the four SOURCE_* kinds is that fixed code; anything else UNAVAILABLE.
+  // { valid: false, code } with code exactly one of the SOURCE_* kinds is that fixed code; anything else UNAVAILABLE.
   function assertSourceVerdict(verdict: unknown) {
     if (types.isPromise(verdict)) {
       try {

@@ -140,8 +140,9 @@ describe('useAuth', () => {
   it('keeps the login hint across explicit-session bootstrap and priming', async () => {
     const jwt = (org: string) => `header.${btoa(JSON.stringify({ userId: 'actor', tenantId: org, exp: Math.floor(Date.now() / 1000) + 60 }))}.signature`
     const auth = useAuth()
-    auth.setToken(jwt('org-a'))
-    expect(auth.setExplicitSessionOrg(jwt('org-b'), 'org-b', jwt('org-a'))).toBe(true)
+    const a = jwt('org-a') // made once: two tokens differ when the second changes between them
+    auth.setToken(a)
+    expect(auth.setExplicitSessionOrg(jwt('org-b'), 'org-b', a)).toBe(true)
     const payload = { data: { user: { id: 'actor', tenantId: 'org-b', permissions: [] } } }
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => payload }))
     await auth.bootstrapSession(true)
@@ -154,11 +155,12 @@ describe('useAuth', () => {
   it('preserves token aliases if the shared explicit-session barrier cannot be stored', () => {
     const jwt = (org: string) => `header.${btoa(JSON.stringify({ userId: 'actor', tenantId: org, exp: Math.floor(Date.now() / 1000) + 60 }))}.signature`
     const auth = useAuth()
-    auth.setToken(jwt('org-a'))
+    const a = jwt('org-a')
+    auth.setToken(a)
     const before = { ...store }
     const storage = ls.setItem.mockImplementationOnce(() => { throw new Error('quota') })
     try {
-      expect(auth.setExplicitSessionOrg(jwt('org-b'), 'org-b', jwt('org-a'))).toBe(false)
+      expect(auth.setExplicitSessionOrg(jwt('org-b'), 'org-b', a)).toBe(false)
       expect(store).toEqual(before)
       expect(store['metasheet.explicitSessionOrg.v1']).toBeUndefined()
     } finally { storage.mockImplementation((k: string, v: string) => (store[k] = v)) }
@@ -167,8 +169,9 @@ describe('useAuth', () => {
   it('ignores priming payloads for another tenant during an explicit session', () => {
     const jwt = (org: string) => `header.${btoa(JSON.stringify({ userId: 'actor', tenantId: org, exp: Math.floor(Date.now() / 1000) + 60 }))}.signature`
     const auth = useAuth()
-    auth.setToken(jwt('org-a'))
-    auth.setExplicitSessionOrg(jwt('org-b'), 'org-b', jwt('org-a'))
+    const a = jwt('org-a') // made once: two tokens differ when the second changes between them
+    auth.setToken(a)
+    auth.setExplicitSessionOrg(jwt('org-b'), 'org-b', a)
     auth.primeSession({ data: { user: { id: 'actor', tenantId: 'org-a', roles: ['stale'] } } })
     expect(auth.getCurrentUser()).toBeNull()
     expect(store.user_roles).toBeUndefined()

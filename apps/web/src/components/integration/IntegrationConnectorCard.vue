@@ -77,6 +77,34 @@
       :data-testid="`connector-card-write-block-${system.id}`"
     >{{ writeBlockReason }}</p>
 
+    <div
+      v-if="shared !== undefined"
+      class="connector-card__sharing"
+      :data-testid="`connector-card-sharing-${system.id}`"
+    >
+      <p
+        v-if="shared"
+        class="connector-card__sharing-status"
+        :data-testid="`connector-card-shared-${system.id}`"
+      >{{ bi('已共享给本租户内有集成读权限的成员', 'Shared with members of this tenant who have integration read permission') }}</p>
+      <button
+        v-if="shared"
+        type="button"
+        class="connector-card__button"
+        :data-testid="`connector-card-unshare-${system.id}`"
+        :disabled="busy"
+        @click="emit('unshare')"
+      >{{ bi('取消共享', 'Stop sharing') }}</button>
+      <button
+        v-else-if="canWrite"
+        type="button"
+        class="connector-card__button"
+        :data-testid="`connector-card-share-${system.id}`"
+        :disabled="busy"
+        @click="emit('share')"
+      >{{ bi('共享', 'Share') }}</button>
+    </div>
+
     <p
       v-if="actionMessage"
       class="connector-card__action-message"
@@ -92,7 +120,7 @@
         @click="emit('test')"
       >{{ testing ? bi('测试中…', 'Testing…') : bi('测试连接', 'Test connection') }}</button>
       <button
-        v-if="isSqlKind"
+        v-if="readSetup === 'sql_table'"
         type="button"
         class="connector-card__button"
         :data-testid="`connector-card-read-setup-${system.id}`"
@@ -151,22 +179,30 @@ import { computed, ref } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import type { ReadSourceConfigRow } from '../../services/integration/readSourceConfigs'
 import type {
+  IntegrationAdapterMetadata,
   IntegrationHubBilingualLabel,
   IntegrationHubConsumer,
   IntegrationHubSystem,
 } from '../../services/integration/workbench'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   system: IntegrationHubSystem
   operations: ReadSourceConfigRow[]
   flowCallable: boolean
+  /** From the adapter list for this kind. Missing means the catalog must not offer read setup. */
+  readSetup?: IntegrationAdapterMetadata['readSetup']
   operationsStatus: 'loading' | 'ready' | 'failed'
   writeBlockReason?: string
   testing?: boolean
   acting?: boolean
+  canWrite?: boolean
+  shared?: boolean
   testMessage?: string
   actionMessage?: string
-}>()
+}>(), {
+  // Vue would turn an absent boolean into false, and false offers to share.
+  shared: undefined,
+})
 
 const emit = defineEmits<{
   test: []
@@ -175,6 +211,8 @@ const emit = defineEmits<{
   delete: []
   rename: [name: string]
   configureRead: []
+  share: []
+  unshare: []
 }>()
 
 const busy = computed(() => Boolean(props.testing || props.acting))
@@ -268,6 +306,8 @@ const isPlmKind = computed(() => kindToken.value.startsWith('plm:'))
 
 const isYidaKind = computed(() => kindToken.value.includes('yida'))
 
+// SQL identity for the database-change note and the extra write-fence sentence.
+// Whether a read can be set up is `readSetup`, not this.
 const isSqlKind = computed(() => kindToken.value.includes('sql'))
 
 function operationLabel(op: ReadSourceConfigRow): string {
@@ -353,6 +393,18 @@ function operationLabel(op: ReadSourceConfigRow): string {
 .connector-card__write-block {
   margin: 0;
   color: var(--ms-color-danger);
+}
+
+.connector-card__sharing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ms-space-2);
+}
+
+.connector-card__sharing-status {
+  margin: 0;
+  color: var(--ms-text-2);
 }
 
 .connector-card__rename-form {
