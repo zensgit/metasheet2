@@ -1583,8 +1583,8 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   }),
   // The check ran out of its own time before PLM showed any material for the project; nothing else is known to be wrong.
   STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW: Object.freeze({
-    zh: 'PLM 这次响应太慢，没能在规定时间内查到这个项目的物料。',
-    en: 'PLM answered too slowly this time, so the materials of this project could not be found in time.',
+    zh: '核对这个项目的物料超时了，规定时间内还没有查到物料。',
+    en: 'Checking the materials of this project took too long; none were found in the time allowed.',
     zhNext: '未创建备料表。请稍后再拉取一次；若多次如此，请联系管理员查看 PLM 是否繁忙。',
     enNext: 'No sheet was created. Pull again in a moment. If it keeps happening, ask an administrator whether PLM is busy.',
   }),
@@ -4124,6 +4124,13 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     en: 'Writing was stopped by the write lock; it is not known whether any rows landed',
     zhNext: '请重新同步(重新试算);如果已写进一部分行,它们不会重复写。一直这样请联系平台管理员。',
     enNext: 'Sync again (preview again); any rows that already landed will not be written twice. If it keeps happening, ask the platform admin.',
+  }),
+  /** The write's answer never arrived (a dropped connection, or a gateway that gave up): the rows may be there. */
+  WRITE_ANSWER_LOST: Object.freeze({
+    zh: '没有等到写入结果,数据可能已经写进备料表',
+    en: 'No answer to the write came back; the rows may already be in the sheet',
+    zhNext: '请过几分钟刷新备料表核对,再同步一次;已经写进去的行不会重复写。',
+    enNext: 'Refresh the sheet in a few minutes to check, then sync again; rows that landed will not be written twice.',
   }),
   /** Review round 2 (F6): the preview's token was unbound — its account cannot write (or it predates the lock). */
   WRITE_TOKEN_UNBOUND: Object.freeze({

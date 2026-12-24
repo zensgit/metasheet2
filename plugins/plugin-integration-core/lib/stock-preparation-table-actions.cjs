@@ -2839,6 +2839,10 @@ function openProjectSourceCheckLimit({ action, sourceAdapter, startedAtMs, limit
   const waiting = new Set()
   // A budget already spent before the first read (a slow authorization or adapter load) sends nothing.
   let expired = leftMs <= 0
+  // The expander reads the part of EVERY order line before it makes its first row, so a project with many
+  // lines can run out of time with hundreds of parts read and no row. A part that was read is material too.
+  const partObject = action.source.readPlan.part && action.source.readPlan.part.object
+  let partRead = false
   const outOfTime = (input) => new StockPreparationBomExpansionError('PLM read exceeded maxElapsedMs', {
     code: 'read_time_limit_exceeded', object: input && input.object, maxElapsedMs,
   })
@@ -2849,6 +2853,7 @@ function openProjectSourceCheckLimit({ action, sourceAdapter, startedAtMs, limit
   return {
     maxElapsedMs,
     ownLimit,
+    partWasRead: () => partRead,
     sourceAdapter: {
       read(input) {
         if (expired) return Promise.reject(outOfTime(input))
@@ -2865,7 +2870,10 @@ function openProjectSourceCheckLimit({ action, sourceAdapter, startedAtMs, limit
           } catch (error) {
             answer = Promise.reject(error)
           }
-          answer.then(settled(resolve), settled(reject))
+          answer.then(settled((page) => {
+            if (!expired && input && input.object === partObject && Array.isArray(page && page.records) && page.records.length > 0) partRead = true
+            resolve(page)
+          }), settled(reject))
         })
       },
     },
@@ -2880,11 +2888,11 @@ function openProjectSourceCheckLimit({ action, sourceAdapter, startedAtMs, limit
 //
 // THE VERDICTS, and what running out of time means. A project that is read to the end inside the limit
 // gets the full check, exactly as before. When the limit is the ONLY thing that stopped the read:
-//   * the project was matched and at least one material row was read => `ready`. The sheet is created
+//   * the project was matched and at least one of its parts was read => `ready`. The sheet is created
 //     and the trial that follows reads the whole BOM in the background lane
 //     (stock-preparation-dry-run-jobs.cjs) and reports its own findings there;
 //   * an active BOM without component rows was already seen => `incomplete`, as on a full read;
-//   * otherwise (the project not reached, or matched with no row yet) => `slow`: nothing is known that
+//   * otherwise (the project not reached, or matched with no part yet) => `slow`: nothing is known that
 //     would justify a sheet. An action whose own `maxElapsedMs` is the shorter limit keeps `failed` here.
 // Any other read fault is `failed`, with or without the limit.
 //
@@ -2922,7 +2930,7 @@ async function checkStockPreparationProjectSource(input) {
   }
   if (expansion.status === 'not_found' && !expansion.errors.length) return 'not_found'
   if (limit && expansion.errors.length && expansion.errors.every(error => error.type === 'read_time_limit_exceeded')) {
-    if (expansion.summary.rootMatches > 0 && expansion.rows.length > 0) {
+    if (expansion.summary.rootMatches > 0 && (expansion.rows.length > 0 || limit.partWasRead())) {
       return hasHardApplyBlockingRowErrors(expansion) ? 'incomplete' : 'ready'
     }
     return limit.ownLimit ? 'failed' : 'slow'

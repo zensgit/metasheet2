@@ -1418,7 +1418,7 @@ function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPre
     largeBomChannel.value = {
       projectNo: submittedProjectNo.value,
       context: runContextKey.value,
-      confirmWrite: outcome.mode === 'shared_recreated' || props.homePull ? (planned) => askOperator({ kind: 'write', planned }, ticket) : undefined,
+      confirmWrite: outcome.mode === 'created' || outcome.mode === 'shared_recreated' || props.homePull ? (planned) => askOperator({ kind: 'write', planned }, ticket) : undefined,
     }
   }
   afterState.value = outcome.after

@@ -1686,12 +1686,27 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(double.apply).not.toHaveBeenCalled()
     })
 
+    it.each([true, false])('a first pull that turns out to be a large BOM asks before its background write (write=%s)', async (write) => {
+      const largeBomApi = largeBomJobApi()
+      const { root } = mountOnBoard({
+        api: api({ dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} }) }),
+        targetApi: absentTarget([]), largeBomApi, largeBomPollWait: async () => {},
+      })
+      await flushUi()
+      await press(root, 'stock-prep-project-sync-run')
+      await vi.waitFor(() => expect(promptOf(root)).toBe('write'))
+      expect(largeBomApi.startApply).not.toHaveBeenCalled()
+      await press(root, `stock-prep-project-sync-target-prompt-${write ? 'confirm' : 'cancel'}`)
+      await vi.waitFor(() => expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe(write ? 'done' : 'write_declined'))
+      expect(largeBomApi.startApply).toHaveBeenCalledTimes(write ? 1 : 0)
+    })
+
     it.each([
       [404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND', 'PLM 中未找到该项目'],
       [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', '没有可拉取的物料'],
       [422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', '有一份启用的物料清单还没有下级物料明细'],
       [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', '暂时无法查询 PLM'],
-      [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', 'PLM 这次响应太慢'],
+      [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', '核对这个项目的物料超时了'],
     ] as const)('explains the PLM source check result (%i) before presenting a write', async (status, code, text) => {
       const target = absentTarget([])
       vi.mocked(target.create).mockRejectedValue(new StockPreparationProjectTargetCallError(status, 'target', { code }))

@@ -10,8 +10,9 @@
 //   L-01 a read that NEVER answers cannot outlast the limit (the expander only tests its clock between
 //        reads): the project not reached => `slow`; nothing is read after the limit; the read left at
 //        the source settles later without an unhandled rejection; no timer is left behind.
-//   L-02 the project matched but no material row inside the limit => `slow`.
-//   L-03 the project matched AND a material row read, then the limit => `ready`.
+//   L-02 the project matched but no part read inside the limit => `slow`.
+//   L-03 the project matched AND a material row read, then the limit => `ready`. Also when the limit falls
+//        while the order lines' parts are still being read: no row exists yet, but a part was read.
 //   L-04 an active BOM without component rows already seen, then the limit => `incomplete`.
 //   L-05 any other read fault stays `failed`, limit or no limit.
 //   L-06 the action's own, shorter `maxElapsedMs` keeps `failed` — unless a row was read (`ready`).
@@ -243,6 +244,21 @@ test('L-03 the project matched and a material row read, then the limit: `ready`'
   head.resolve({ records: [], nextCursor: null, done: true })
   await assertNothingUnhandled('L-03')
   assert.equal(source.calls.length, reads, 'the late answer starts no further read')
+
+  // The parts of ALL order lines are read before the first row is made: PART-A answered, PART-B never does.
+  const part = hung()
+  const lines = makeSource({ intercept: (input) => (input.object === PART && input.filters.OBJ_ID === 'PART-B' ? part.promise : undefined) })
+  assert.equal((await checkUntilLimit(lines)).verdict, 'ready')
+  assert.ok(!lines.calls.some((entry) => entry.object === BOM_HEAD), 'no row was made yet')
+  // An order line whose part PLM does not have is not material.
+  const absent = hung()
+  const unknown = makeSource({
+    intercept: (input) => (input.object !== PART ? undefined : input.filters.OBJ_ID === 'PART-A' ? { records: [], nextCursor: null, done: true } : absent.promise),
+  })
+  assert.equal((await checkUntilLimit(unknown)).verdict, 'slow')
+  part.reject(new Error('synthetic-private-driver-detail'))
+  absent.resolve({ records: [], nextCursor: null, done: true })
+  await assertNothingUnhandled('L-03 order lines')
 })
 
 test('L-04 an active BOM without component rows already seen, then the limit: `incomplete`', async () => {
@@ -501,10 +517,10 @@ test('R-02 the route: a material row inside the limit creates the sheet, and the
     // The root is a row; its BOM head takes longer than the limit and names a component list the
     // check may then no longer count. Read to its end this project would be 422 INCOMPLETE (that list
     // is empty in the fixture) — so the 201 below is the limit's verdict, not a full read's.
+    // It stays that slow for the trial: a trial held to the check's limit would end in a time limit, not in a finding.
     const read = h.source.adapter.read.bind(h.source.adapter)
-    let slow = true
     h.source.adapter.read = async (input) => {
-      if (!slow || input.object !== BOM_HEAD) return read(input)
+      if (input.object !== BOM_HEAD) return read(input)
       clock.advance(PROJECT_SOURCE_CHECK_BUDGET_MS + 1000)
       return { records: [{ part_id: input.filters.part_id, bom_id: 'BOM-SYN', SysVer: 'V1', bom_able: true }], done: true }
     }
@@ -516,7 +532,6 @@ test('R-02 the route: a material row inside the limit creates the sheet, and the
     assert.ok(!h.records.calls.some(([method]) => method === 'createRecord' || method === 'patchRecord'), 'the check wrote no row')
     assert.doesNotMatch(JSON.stringify(response.body), /dryRunToken|BOM-SYN|SYN-0001|PART-SYN/, 'and no write token or source value left it')
     // What the page does next (apps/web projectSync.ts `dryRun`): enqueue the trial, then poll for it.
-    slow = false
     const readsBefore = h.source.calls.length
     const job = { user: PULLER, params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID } }
     const started = await call(h.routes, 'POST', JOBS_PATH, { ...job, body: { parameters: { projectNo: PROJECT } }, query: { tenantId: TENANT } })
@@ -526,7 +541,9 @@ test('R-02 the route: a material row inside the limit creates the sheet, and the
     const polled = await call(h.routes, 'GET', JOBS_PATH, { ...job, query: { tenantId: TENANT, projectNo: PROJECT } })
     assert.equal(polled.statusCode, 200, JSON.stringify(polled.body))
     assert.equal(polled.body.data.status, 'succeeded')
-    assert.ok(h.source.calls.slice(readsBefore).some((entry) => entry.object === BOM_HEAD), 'the trial read the BOM the check did not finish')
+    assert.ok(h.source.calls.slice(readsBefore).some((entry) => entry.object === BOM_DETAILS), 'the trial read the component list, past the check\'s limit')
+    assert.match(JSON.stringify(polled.body.data), /missing_child_bom/, 'and reports what the full read found')
+    assert.doesNotMatch(JSON.stringify(polled.body.data), /read_time_limit_exceeded/)
     await assertNothingUnhandled('R-02')
   })
 })

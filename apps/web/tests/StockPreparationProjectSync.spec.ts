@@ -36,6 +36,7 @@ import {
   STOCK_PREPARATION_DRY_RUN_POLL_STOPPED_CODE,
   STOCK_PREPARATION_PROJECT_SYNC_STEPS,
   StockPreparationProjectSyncCallError,
+  applyStepMayHaveLanded,
   classifyArchiveFailure,
   clampErrorDetailToken,
   classifyPlanReadFailureReason,
@@ -1384,6 +1385,21 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
     expect(plain.zh.length * plain.en.length * (plain.zhNext ?? '').length * (plain.enNext ?? '').length).toBeGreaterThan(0)
     expect(`${plain.zh}${plain.en}`).not.toContain(code)
     expect(plain.zh).not.toBe(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_FAILED.zh)
+    assertValuesFree(report)
+  })
+
+  it.each([
+    ['no answer at all', new TypeError('synthetic connection reset')],
+    ['a gateway timeout without a code', new StockPreparationProjectSyncCallError(504, '/apply', {})],
+    ['an answer that cannot be read', new StockPreparationProjectSyncCallError(200, '/apply', { malformed: true })],
+  ])('a write whose answer was lost (%s) says the rows may be there, never that nothing changed', async (_name, error) => {
+    const api = makeApi({ apply: vi.fn().mockRejectedValue(error) })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    expect(stepOf(report, 'apply')).toMatchObject({ status: 'fail', reason: 'WRITE_ANSWER_LOST' })
+    expect(applyStepMayHaveLanded(stepOf(report, 'apply'))).toBe(true)
+    expect(api.archive).not.toHaveBeenCalled()
+    const plain = STOCK_PREP_SYNC_REASON_PLAIN.WRITE_ANSWER_LOST
+    expect(`${plain.zh}${plain.zhNext}`).not.toContain('没有变化')
     assertValuesFree(report)
   })
 

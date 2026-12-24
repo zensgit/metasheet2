@@ -190,6 +190,8 @@ export type StockPreparationProjectSyncReason =
   // written" nor "rows landed" can be claimed (F1). And: the token was minted unbound (a preview by a
   // caller without write rights, or one from before the lock existed) — not "a newer preview exists" (F6).
   | 'WRITE_STOPPED_UNCONFIRMED'
+  // No answer to the write (the connection dropped, or a gateway gave up first): the server may well have finished it.
+  | 'WRITE_ANSWER_LOST'
   | 'WRITE_TOKEN_UNBOUND'
   // S2 (R-36, Q4): the puller looked at the preview of a freshly created sheet and chose not to write.
   // Nothing was written; the new sheet stays (empty, 「还没拉过」) — there is no 「撤销新建」.
@@ -1006,6 +1008,7 @@ const STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS: readonly StockPreparationProject
   'WRITE_LOCK_FAILED_MIDWAY',
   'WRITE_ROW_CHANGED_MIDWAY',
   'WRITE_STOPPED_UNCONFIRMED',
+  'WRITE_ANSWER_LOST',
 ])
 const STOCK_PREP_WRITE_NEUTRAL_STOP_REASONS: readonly StockPreparationProjectSyncReason[] = Object.freeze([
   'WRITE_ROW_CHANGED',
@@ -1380,6 +1383,15 @@ function statusOf(error: unknown): number {
 
 function codeOf(error: unknown): string | null {
   return error instanceof StockPreparationProjectSyncCallError ? error.code : null
+}
+
+/**
+ * The write was sent and this server's own answer never came: nothing arrived, it could not be read, or a gateway
+ * answered in its place (502 / 503 / 504 without this server's code). An apply reads the whole BOM again, so on a slow
+ * PLM the gateway can give up while the server goes on writing.
+ */
+function writeAnswerLost(error: unknown): boolean {
+  return codeOf(error) === null && (isMalformed(error) || [0, 502, 503, 504].includes(statusOf(error)))
 }
 
 function isMalformed(error: unknown): boolean {
@@ -1815,7 +1827,7 @@ export async function runStockPreparationProjectSync(
       if (pendingReviews !== null) detail.pendingReviews = pendingReviews
       record(result(3, 'apply', 'skip', 'WRITE_REVIEW_PENDING', detail))
     } else {
-      record(result(3, 'apply', 'fail', lockReason ?? refreshReason ?? 'WRITE_FAILED', detail))
+      record(result(3, 'apply', 'fail', lockReason ?? refreshReason ?? (writeAnswerLost(error) ? 'WRITE_ANSWER_LOST' : 'WRITE_FAILED'), detail))
     }
   }
 

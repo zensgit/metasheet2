@@ -9,7 +9,7 @@ const refusals = [
   [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', 'PLM 中的项目没有可拉取的物料'],
   [403, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED', '没有查询该 PLM 项目的权限'],
   [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', '暂时无法查询 PLM'],
-  [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', 'PLM 这次响应太慢'],
+  [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', '核对这个项目的物料超时了'],
 ] as const
 
 function expectNoUnmockedRoutes(log: StockPrepRouteLog) {
