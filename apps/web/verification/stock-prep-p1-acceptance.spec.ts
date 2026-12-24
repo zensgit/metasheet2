@@ -43,7 +43,8 @@ const REPO_ROOT = join(HERE, '..', '..', '..')
 
 // 旧「仪表盘」(dashboard)、旧「备料行」(prep-line) 与 旧「异常队列」(exception-queue) 已于 2026-10-27 下线(owner:「不用就去掉」);
 // 「物料映射确认」(material-mapping) 与「单位换算确认」(unit-conversion) 已于 2026-12-24 下线。
-const LEGACY_TAB_KEYS = [
+// 「项目工作台」(project-workspace) 与「BOM 快照批次与差异」(bom-snapshot-diff) 同日下线;它们的旧链接打开项目列表。
+const RETIRED_PROJECT_TAB_KEYS = [
   'project-workspace',
   'bom-snapshot-diff',
 ] as const
@@ -297,7 +298,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     }
   })
 
-  test('P1-01 rail 仍是一个 tablist、条目 testid 原名、三组齐全,深度工具默认收起(display:none 且不在 Tab 序)', async ({ page }) => {
+  test('P1-01 rail 仍是一个 tablist、条目 testid 原名、三组齐全,没有「深度工具」', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready' })
 
     await expect(page.getByTestId('stock-prep-tabs')).toBeHidden()
@@ -314,68 +315,31 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
         .not.toHaveAttribute('role', 'tab')
     }
 
-    // 条目 testid 原名 + role="tab"。平台管理员看得到全部 15 项(8 常驻 + 7 折叠)。
+    // 条目 testid 原名 + role="tab"。平台管理员看得到全部常驻项。
     // 14 -> 15 是 P2-1 的 项目查询(设计稿 §6.3 第一行),【工作】里排在 项目备料 之后。
     //
-    // COUNTED OVER THE WHOLE PAGE, NOT SCOPED TO `rail` (hardening wave, 2026-09-08): 深度工具's
-    // disclosure button moved OUT of `[data-testid="stock-prep-tabs"]` so it can never be read as one
-    // of the tablist's own accessible children (R-05 in StockPreparationRail.spec.ts has the full
-    // reasoning) — which means the seven legacy tabs it folds moved with it, into a NAV-level sibling
-    // of the tablist rather than a descendant of it. `rail.locator(...)` would now find only the 10
-    // regular items. There is exactly one rail on this page, so scoping to it bought nothing this
-    // count actually needed.
+    // COUNTED OVER THE WHOLE PAGE, NOT SCOPED TO `rail`: 深度工具 used to render outside the tablist.
     // 15 -> 16 是 备料分批拉取第一期 step 4 PR-7 的 拉取待确认(R-62 ①),【工作】的最后一项,PULL 档 —— 平台管理员经梯子满足。
     // 16 -> 13:旧「仪表盘」/「备料行」/「异常队列」 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
     // 14 -> 13:「项目备料」只在打开项目后出现,这里没有打开项目。
     // 13 -> 11:「物料映射确认」/「单位换算确认」 下线(2026-12-24),深度工具 4 -> 2。
-    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(11)
+    // 11 -> 9:「项目工作台」/「BOM 快照批次与差异」 下线(2026-12-24),深度工具 2 -> 0,整组消失。
+    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
     for (const key of ['home', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(page.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveAttribute('role', 'tab')
     }
-    // ...and the tablist witness element itself now owns ONLY the 10 non-folded items directly — the
-    // seven legacy ones are outside it until 深度工具 is opened. `aria-owns` is what keeps that
-    // ARIA-correct rather than merely convenient, and it is asserted (both states) by
-    // StockPreparationRail.spec.ts's 「aria-controls / aria-expanded ... and aria-owns follows the
-    // fold」 case.
-    // 物料变更规则与拉取待确认同属 PULL 权限；没打开项目时常驻项是 9。
+    // 物料变更规则与拉取待确认同属 PULL 权限；没打开项目时常驻项是 9,全部在 tablist 里面。
     await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
-
-    // ---- 这条只有真浏览器能答:`hidden` 的全部效力来自 UA 的 `[hidden]{display:none}`,而面板自己
-    //      的 `.sp-rail__advanced-panel{display:flex}` 是作者来源、还带 scope 属性,两项都赢它。仓库里
-    //      也没有任何全局 `[hidden]` 兜底。所以「默认收起」成不成立,只能问层叠。
-    const panel = page.locator('[data-testid="stock-prep-rail-advanced-panel"]')
-    await expect(panel).toHaveAttribute('hidden', '')
-    const collapsedDisplay = await panel.evaluate((el) => getComputedStyle(el).display)
-    expect(collapsedDisplay, '深度工具面板收起时的 computed display').toBe('none')
-
-    // ...而且折叠里的 tab 真的退出了 Tab 序:display:none 的元素 focus() 是空操作。
-    const focusable = await page.evaluate((keys) => keys.map((key) => {
-      const el = document.querySelector(`[data-testid="stock-prep-tab-${key}"]`) as HTMLElement | null
-      if (!el) return 'missing'
-      el.focus()
-      return document.activeElement === el ? 'focusable' : 'not-focusable'
-    }), [...LEGACY_TAB_KEYS])
-    expect(focusable, '折叠里的 legacy tab 都不在 Tab 序里').toEqual(
-      LEGACY_TAB_KEYS.map(() => 'not-focusable'),
-    )
-
-    // 正向对照(防止上面那条因为「元素根本不存在」而空转):展开之后它们立刻可聚焦、可见。
-    await page.locator('[data-testid="stock-prep-rail-advanced-toggle"]').click()
-    await expect(panel).not.toHaveAttribute('hidden', '')
-    expect(await panel.evaluate((el) => getComputedStyle(el).display)).toBe('flex')
-    const focusableAfter = await page.evaluate((keys) => keys.map((key) => {
-      const el = document.querySelector(`[data-testid="stock-prep-tab-${key}"]`) as HTMLElement | null
-      if (!el) return 'missing'
-      el.focus()
-      return document.activeElement === el ? 'focusable' : 'not-focusable'
-    }), [...LEGACY_TAB_KEYS])
-    expect(focusableAfter).toEqual(LEGACY_TAB_KEYS.map(() => 'focusable'))
+    // 不留空的折叠标题。
+    await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)
+    await expect(page.locator('[data-testid="stock-prep-rail-advanced-panel"]')).toHaveCount(0)
+    await expect(page.getByTestId('stock-prep-navigation')).not.toContainText('深度工具')
     expectNoUnmockedRoutes(log)
   })
 
-  test('P1-08 [hardening] rail 键盘漫游:方向键只移焦点、回车才切;折叠内 tab 不可达;tablist 里没有裸露的非 tab 内容', async ({ page }) => {
-    // 三件事合成一条,按设计裁决原话:「方向键漫游 + 折叠内 tab 不可达 + tablist 直接子节点只有 tab」。
-    // The third clause is proved here as the ACCESSIBLE-CONTENT invariant it actually is, in two
+  test('P1-08 [hardening] rail 键盘漫游:方向键只移焦点、回车才切;tablist 里没有裸露的非 tab 内容', async ({ page }) => {
+    // 两件事合成一条:「方向键漫游 + tablist 直接子节点只有 tab」。
+    // The second clause is proved here as the ACCESSIBLE-CONTENT invariant it actually is, in two
     // halves, because a role census alone provably cannot see one of the two failure modes:
     //   * no element inside `[data-testid="stock-prep-tabs"]` carries a role other than tab /
     //     presentation (that is the census), AND
@@ -384,20 +348,14 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     //     `role="presentation"` prunes the `<p>` element while re-parenting its WORDS up into the
     //     tablist; only `aria-hidden="true"` removes those. A census over `getAttribute('role')` can
     //     never see a stray text node, which is exactly how the first cut of this wave passed.
-    // What changed for 深度工具's disclosure button is different again: it is no longer a descendant of
-    // the tablist AT ALL — a native `<button>` has an implicit role that presentation-on-a-wrapper
-    // cannot suppress, so it had to move OUT rather than be re-wrapped.
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready' })
     await openStockPrepNavigation(page)
     const tablist = page.locator('[data-testid="stock-prep-tabs"]')
 
-    // ---- 折叠内 tab 不可达 first, so the roving order below is asserted against the SAME collapsed
-    //      state the reader actually lands on. ----
     const landing = String(await page.locator('[data-testid="stock-prep-panel"]').getAttribute('data-active') ?? '')
     await page.locator('[data-testid="stock-prep-tab-help"]').focus()
     await page.keyboard.press('ArrowDown')
-    // 帮助 is the last VISIBLE tab with 深度工具 collapsed — ArrowDown wraps to the FIRST visible tab,
-    // never into the seven folded ones (they are not even in the tab order while `hidden`).
+    // 帮助 is the last tab — ArrowDown wraps to the first one.
     await expect(page.locator('[data-testid="stock-prep-tab-home"]')).toBeFocused()
 
     // ---- 方向键漫游, ArrowDown across a run inside 【工作】. MANUAL ACTIVATION (F-ACT in
@@ -435,38 +393,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     await expect(toggle).toBeFocused()
     await openStockPrepNavigation(page)
 
-    // ---- 深度工具's disclosure IS NOT PART OF THE TAB WIDGET, behaviourally and not only in the ARIA
-    //      tree. It is the next stop in the tab order after the rail's single roving stop, so a reader
-    //      lands on it constantly; ArrowDown there is the most natural "open this" gesture there is.
-    //      Before the event-source gate, that keystroke pulled focus into the tablist and — under the
-    //      automatic activation this wave first shipped — switched the whole panel, which for a reader
-    //      with a project open also closed the project. ----
-    await page.keyboard.press('Tab')
-    await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toBeFocused()
-    for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End']) {
-      await page.keyboard.press(key)
-      await expect(
-        page.locator('[data-testid="stock-prep-rail-advanced-toggle"]'),
-        `${key} 在 disclosure 上不许把焦点拽进 tablist`,
-      ).toBeFocused()
-      await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'project-query')
-    }
-    // Enter on the disclosure still does what a disclosure does.
-    await page.keyboard.press('Enter')
-    await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveAttribute('aria-expanded', 'true')
-
-    // ---- 折叠内 tab 不可达, opened counter-proof: the SAME End key reaches the LAST legacy tab once
-    //      the disclosure is open — proving the earlier wrap was about visibility, not a dead key. ----
-    await page.locator('[data-testid="stock-prep-tab-help"]').focus()
-    await page.keyboard.press('End')
-    await expect(page.locator('[data-testid="stock-prep-tab-bom-snapshot-diff"]')).toBeFocused()
-
     // ---- tablist 直接子节点只有 tab (as the accessible-content invariant, see the note above) ----
-    const disclosureOutside = await tablist.evaluate((el, toggleId) => {
-      const toggle = document.querySelector(`[data-testid="${toggleId}"]`)
-      return toggle !== null && !el.contains(toggle)
-    }, 'stock-prep-rail-advanced-toggle')
-    expect(disclosureOutside, '深度工具 disclosure 必须不是 tablist 的后代').toBe(true)
     const leakedRoles = await tablist.evaluate((el) => (
       [...el.querySelectorAll('*')]
         .map((node) => node.getAttribute('role'))
@@ -866,9 +793,29 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     expectNoUnmockedRoutes(log)
   })
 
-  test('落地 · 工作台管理员(stock-prep:admin)→ 与平台管理员同判定,但 rail 里没有深度工具', async ({ page }) => {
-    // 同一条 D2 分支(`canOpenStockPrepInstallView` → deploymentReady ? ops : getting-started),
-    // 不同的 rail 组成:legacy MVP 那七项是 platform-admin 门,`stock-prep:admin` 够不着。
+  test('旧链接 ?tab=project-workspace / bom-snapshot-diff:打开项目列表或该项目;看不到项目列表的账号落到自己的落地页', async ({ page }) => {
+    const panel = page.locator('[data-testid="stock-prep-panel"]')
+    for (const tab of RETIRED_PROJECT_TAB_KEYS) {
+      for (const actor of ['platform', 'operator'] as const) {
+        const list = await openStockPrepHarness(page, { actor, scenario: 'ready', tab })
+        await expect(panel, `${actor} ${tab}`).toHaveAttribute('data-active', 'home')
+        await expect(page.locator('[data-testid="stock-prep-operator-home"]')).toBeVisible()
+        expectNoUnmockedRoutes(list)
+
+        const project = await openStockPrepHarness(page, { actor, scenario: 'ready', tab, projectNo: SYN_PROJECT_A })
+        await expect(panel, `${actor} ${tab} + projectNo`).toHaveAttribute('data-active', 'project-board')
+        await expect(page.getByTestId('stock-prep-project-context')).toContainText(SYN_PROJECT_A)
+        expectNoUnmockedRoutes(project)
+      }
+      const reader = await openStockPrepHarness(page, { actor: 'reader', scenario: 'readerOnly', tab, projectNo: SYN_PROJECT_A })
+      await expect(panel, `reader ${tab}`).toHaveAttribute('data-active', 'confirmation-queue')
+      expectNoUnmockedRoutes(reader)
+    }
+  })
+
+  test('落地 · 工作台管理员(stock-prep:admin)→ 与平台管理员同判定、同一组菜单,rail 里没有深度工具', async ({ page }) => {
+    // 同一条 D2 分支(`canOpenStockPrepInstallView` → deploymentReady ? ops : getting-started)。
+    // legacy MVP 那几项全部下线后,菜单也和平台管理员一样。
     const log = await openStockPrepHarness(page, { actor: 'stockadmin', scenario: 'ready' })
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'ops')
 
@@ -879,7 +826,7 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)
     }
     await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)
-    for (const legacy of LEGACY_TAB_KEYS) {
+    for (const legacy of RETIRED_PROJECT_TAB_KEYS) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${legacy}"]`)).toHaveCount(0)
     }
     expectNoUnmockedRoutes(log)

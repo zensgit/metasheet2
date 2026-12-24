@@ -3738,15 +3738,15 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
 
 test.describe('BOM 归档快照与实际下发', () => {
   async function openArchive(page: Page, routes?: StockPrepRouteOptions) {
-    // The existing project picker and snapshot list require a platform administrator.
-    const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'archivedReceipts', tab: 'project-workspace', routes })
-    await page.getByTestId('stock-prep-project-select').click()
-    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'bom-snapshot-diff')
-    const batches = page.getByTestId('stock-prep-snapshot-batch-row')
-    await expect(batches).toHaveCount(2)
-    await expect(batches.first().getByRole('cell').first()).toHaveText('3')
-    await expect(batches.first().getByTestId('stock-prep-snapshot-incomplete-badge')).toHaveCount(0)
-    await batches.first().getByTestId('stock-prep-snapshot-batch-select').click()
+    // A platform administrator's old link to the snapshot page retired on 2026-12-24 opens the named project.
+    const log = await openStockPrepHarness(page, {
+      actor: 'platform', scenario: 'archivedReceipts', tab: 'bom-snapshot-diff', projectNo: SYN_PROJECT_A, routes,
+    })
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
+    await page.getByTestId('stock-prep-project-batches-open').click()
+    const picker = page.getByTestId('stock-prep-project-batches-select')
+    await expect(picker.locator('option')).toHaveText(['请选择批次', '第 3 批', '第 2 批'])
+    await picker.selectOption({ label: '第 3 批' })
     await expect(page.getByTestId('stock-prep-dispatch-history-load')).toBeVisible()
     return log
   }
@@ -3773,8 +3773,8 @@ test.describe('BOM 归档快照与实际下发', () => {
     expect(reads).toHaveLength(1)
     const requested = new URL(reads[0])
     expect(requested.pathname).toBe('/api/integration/stock-preparation/snapshot-batches/syn-batch-0003/received-lines')
-    expect(requested.searchParams.get('projectId')).toBe('syn-project-' + SYN_PROJECT_A.toLowerCase())
-    expect(requested.searchParams.get('page')).toBe('0')
+    // The project handle stays on the server: 按批次查看 asks by batch alone.
+    expect(requested.search).toBe('?page=0')
     expect(log.count('GET', '/syn-batch-0003/dispatch-history')).toBe(1)
     expect(log.calls.filter(call => call.method !== 'GET')).toEqual([])
     expectNoUnmockedRoutes(log)
@@ -4162,7 +4162,7 @@ test.describe('BOM 归档快照与实际下发', () => {
       await load.click()
       await expect.poll(() => log.count('GET', '/syn-batch-0003/received-lines')).toBe(1)
       await expect(load).toBeDisabled()
-      await page.getByTestId('stock-prep-snapshot-batch-row').last().getByTestId('stock-prep-snapshot-batch-select').click()
+      await page.getByTestId('stock-prep-project-batches-select').selectOption({ label: '第 2 批' })
       await load.click()
       await expect(received.locator('tbody tr').first().getByRole('cell')).toHaveText(['SYN-PART-0001', '示例支架', 'SYN-M1', '2', '件'])
     } finally {

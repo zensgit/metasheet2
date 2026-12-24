@@ -1086,12 +1086,27 @@ describe('StockPreparationProjectSyncPanel', () => {
     // No positive claim in either direction.
     expect(archive.textContent).not.toContain('之前已经存过了')
     expect(archive.textContent).toContain('没说清')
-    expect(archive.textContent).toContain('到「BOM 快照批次与差异」')
+    // The next step names a page that exists: the snapshot page this line used to name was retired on 2026-12-24.
+    expect(archive.textContent).toContain('导入本身不受影响')
+    expect(archive.textContent).toContain('「按批次查看」')
+    expect(archive.textContent).not.toContain('BOM 快照批次与差异')
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
     // Nothing here leads to the older snapshot page: no button, under any test id or label.
     expect([...root.querySelectorAll('.sp-sync__next button')].map((button) => button.textContent?.trim()))
       .toEqual(['打开多维表首页'])
     expect(onNavigateStage).not.toHaveBeenCalled()
+  })
+
+  it('P-06: a kept archive without a 按批次查看 button says where the batches are, not the retired page', async () => {
+    const double = api({ archive: vi.fn().mockResolvedValue({ status: 'created', persisted: true }) })
+    const root = mountPanel({ api: double, canOpenProjectBatches: false })
+    await runSync(root)
+    const archive = root.querySelector('[data-step="archive"]') as HTMLElement
+    expect(archive.textContent).toContain('已经存了一份')
+    expect(archive.querySelector('[data-testid="stock-prep-project-sync-step-next"]')?.textContent?.trim())
+      .toBe('项目有自己的备料表时，可在「项目备料」点「按批次查看」逐批核对。')
+    expect(root.textContent).not.toContain('BOM 快照批次与差异')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
   })
 
   // ---- L-BOM: the audit's second dead-end ---------------------------------------------------
