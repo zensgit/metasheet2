@@ -228,6 +228,7 @@ node __tests__/reference-mapping-resolver.test.cjs
 node __tests__/reference-mapping-source.test.cjs
 node __tests__/http-adapter.test.cjs
 node __tests__/outbound-http-write-gate.test.cjs
+node __tests__/strict-read-transport.test.cjs
 node __tests__/bridge-agent-readonly-adapter.test.cjs
 node __tests__/metasheet-staging-source-adapter.test.cjs
 node __tests__/metasheet-multitable-target-adapter.test.cjs
@@ -381,6 +382,9 @@ node __tests__/yida-send-budget.test.cjs
 node __tests__/yida-static-plan.test.cjs
 node __tests__/yida-token-client.test.cjs
 node __tests__/yida-token-exchange.test.cjs
+node __tests__/app-token-cache.test.cjs
+node __tests__/app-token-exchange.test.cjs
+node __tests__/app-token-parity.test.cjs
 node __tests__/stock-preparation-manual-rows.test.cjs
 node __tests__/stock-preparation-manual-rows-pull.test.cjs
 node __tests__/stock-preparation-manual-rows-export.test.cjs

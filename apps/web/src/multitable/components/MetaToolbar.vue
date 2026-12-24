@@ -42,15 +42,15 @@
         <div class="meta-toolbar__sort-panel">
           <div v-for="(rule, idx) in sortRules" :key="idx" class="meta-toolbar__sort-rule">
             <select :value="rule.fieldId" @change="onSortFieldChange(idx, ($event.target as HTMLSelectElement).value)">
-              <option v-for="f in fields" :key="f.id" :value="f.id">{{ f.name }}</option>
+              <option v-for="f in fields" :key="f.id" :value="f.id" :disabled="f.id !== rule.fieldId && isSorted(f.id)">{{ f.name }}</option>
             </select>
             <select :value="rule.direction" @change="onSortDirChange(idx, ($event.target as HTMLSelectElement).value as 'asc'|'desc')">
               <option value="asc">{{ l('toolbar.sortAsc') }}</option>
               <option value="desc">{{ l('toolbar.sortDesc') }}</option>
             </select>
-            <button class="meta-toolbar__remove" @click="emit('remove-sort', rule.fieldId)">&times;</button>
+            <button class="meta-toolbar__remove" @click="emit('remove-sort', rule.fieldId, idx)">&times;</button>
           </div>
-          <button v-if="fields.length" class="meta-toolbar__add" @click="emit('add-sort', { fieldId: fields[0].id, direction: 'asc' })">{{ l('toolbar.addSort') }}</button>
+          <button v-if="nextSortField" class="meta-toolbar__add" @click="emit('add-sort', { fieldId: nextSortField.id, direction: 'asc' })">{{ l('toolbar.addSort') }}</button>
           <!-- `|| sortFilterDirty`: after removing the LAST sort rule the button must stay, or the removal can never be applied/saved (客户反馈 2026-09-24 #5). -->
           <button v-if="sortRules.length || sortFilterDirty" class="meta-toolbar__apply" @click="emit('apply-sort-filter')">{{ l('toolbar.apply') }}</button>
         </div>
@@ -357,7 +357,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'toggle-field', fieldId: string): void
   (e: 'add-sort', rule: SortRule): void
-  (e: 'remove-sort', fieldId: string): void
+  (e: 'remove-sort', fieldId: string, index: number): void
   (e: 'update-sort', index: number, rule: SortRule): void
   (e: 'add-filter', rule: FilterRule): void
   (e: 'update-filter', index: number, rule: FilterRule): void
@@ -461,6 +461,8 @@ const applyButtonLabel = computed(() => props.sortFilterDirty
   ? metaCoreLabel('toolbar.applyFilterChanges', isZh.value)
   : metaCoreLabel('toolbar.applyFilters', isZh.value))
 
+const isSorted = (fieldId: string) => props.sortRules.some((rule) => rule.fieldId === fieldId)
+const nextSortField = computed(() => props.fields.find((field) => !isSorted(field.id)))
 function onSortFieldChange(idx: number, fieldId: string) { emit('update-sort', idx, { ...props.sortRules[idx], fieldId }) }
 function onSortDirChange(idx: number, direction: 'asc'|'desc') { emit('update-sort', idx, { ...props.sortRules[idx], direction }) }
 function onAddFilter() {

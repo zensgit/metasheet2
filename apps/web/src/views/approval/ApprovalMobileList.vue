@@ -51,7 +51,7 @@
       <div
         class="approval-mobile-list__date"
         :class="`approval-mobile-list__date--${waitSeverity(row.createdAt)}`"
-        :title="formatDate(row.createdAt)"
+        :title="formatRowDate(row)"
       >
         {{ waitingPhrase(formatRelativeWait(row.createdAt, isZh), isZh) }}
       </div>
@@ -66,6 +66,7 @@ import { computed, watch } from 'vue'
 import type { FormSchema, UnifiedApprovalDTO } from '../../types/approval'
 import { useLocale } from '../../composables/useLocale'
 import { attendanceTypeTagText, isAttendanceApprovalRow } from './attendanceRowDisplay'
+import { isAttendanceApproval } from '../../approvals/attendanceRequestLink'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
 import { formatApprovalInstant } from '../../approvals/instantDisplay'
 import { resolveRowSummaryLine } from '../../approvals/useApprovalListFieldSummary'
@@ -95,11 +96,15 @@ const props = withDefaults(
     // only formats whatever is already cached; a templateId with no entry yet (not fetched / still
     // in flight / fetch failed) or a row with no templateId simply renders no summary line.
     templateSchemas?: Map<string, FormSchema>
+    // Company-zone display (owner ruling 2026-12-17): formats an attendance row's created time
+    // (company zone, or the labeled device zone); other rows keep the shared formatter.
+    attendanceInstant?: ((row: UnifiedApprovalDTO, value: string) => string | null) | null
   }>(),
   {
     loading: false,
     emptyText: undefined,
     templateSchemas: () => new Map(),
+    attendanceInstant: null,
   },
 )
 
@@ -142,6 +147,14 @@ const resolvedEmptyText = computed(() => props.emptyText ?? t.value.empty)
 function formatDate(dateStr: string): string {
   if (!dateStr) return '-'
   return formatApprovalInstant(dateStr, t.value.dateLocale) ?? dateStr
+}
+
+// Company-zone display (owner ruling 2026-12-17): same attendance-row rule as the desktop table.
+function formatRowDate(row: UnifiedApprovalDTO): string {
+  if (row.createdAt && props.attendanceInstant && isAttendanceApproval(row)) {
+    return props.attendanceInstant(row, row.createdAt) ?? row.createdAt
+  }
+  return formatDate(row.createdAt)
 }
 
 // B2-01: same row-summary glue the desktop table uses, resolved against the `templateSchemas`

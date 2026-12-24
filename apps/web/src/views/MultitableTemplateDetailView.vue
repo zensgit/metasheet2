@@ -21,7 +21,7 @@
           class="multitable-template-detail__icon"
           :style="{ background: template.color || '#2563eb' }"
         >
-          {{ template.icon || template.name.slice(0, 1).toUpperCase() }}
+          {{ baseIconText(template.icon, template.name) }}
         </span>
         <div class="multitable-template-detail__heading">
           <h1>{{ template.name }}</h1>
@@ -156,6 +156,7 @@ import { useRoute } from 'vue-router'
 import { multitableClient } from '../multitable/api/client'
 import { useTemplateInstall } from '../multitable/composables/useTemplateInstall'
 import { useLocale } from '../composables/useLocale'
+import { baseIconText } from '../multitable/utils/base-icon'
 import { categoryLabel } from '../multitable/utils/category-labels'
 import {
   cardFields,

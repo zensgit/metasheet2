@@ -20,10 +20,10 @@ Allow DingTalk group robot destinations to be shared through an organization cat
   - `sheetId` and `orgId` cannot be used together.
 - Extended list/read behavior:
   - Sheet views include sheet destinations, private user destinations, and active organization catalog destinations for org memberships.
-  - Explicit `orgId` list views include that organization catalog and the user's private destinations.
-  - Organization catalog delivery history is readable by active org members or admins.
+  - Explicit `orgId` list views include that organization catalog and the user's private destinations, and need an active membership of that organization.
+  - Organization catalog delivery history is readable by active members of the destination's organization; the administrator role does not replace the membership.
 - Restricted organization catalog mutations:
-  - Create, update, delete, and test-send for `orgId` destinations require admin role/permission.
+  - Create, update, delete, and test-send for `orgId` destinations require admin role/permission and an active membership of that organization, platform administrators included.
   - Admin detection accepts `role`, `roles`, `permissions`, `perms`, `isAdmin`, and `is_admin`.
 - Extended automation runtime lookup so `send_dingtalk_group_message` can use organization destinations when the rule creator has an active `user_orgs` membership.
 - Updated table integration UI:

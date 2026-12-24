@@ -24,8 +24,13 @@
         <p v-if="item.reason">{{ item.reason }}</p>
         <p v-if="item.metadata?.reason && !item.reason">{{ item.metadata.reason }}</p>
         <p v-if="item.metadata?.minutes">{{ tr('Minutes', '分钟') }} · {{ item.metadata.minutes }}</p>
-        <p v-if="item.requested_in_at || item.requested_out_at">{{ item.requested_in_at }} – {{ item.requested_out_at }}</p>
-        <AttendanceApprovalRequestDetails :request="item" @ready="detailsReady = $event" />
+        <template v-if="item.requested_in_at || item.requested_out_at">
+          <p data-attendance-request-time-hint>{{ requestTimeHint }}</p>
+          <p data-attendance-request-time>{{ requestTimeLine }}</p>
+          <p v-if="requestZoneLine" data-attendance-request-zone>{{ requestZoneLine }}</p>
+          <AttendanceOtherZonesLine :items="requestOtherZones" :is-zh="isZh" />
+        </template>
+        <AttendanceApprovalRequestDetails :request="item" :company-zone="companyZone" :company-zone-state="companyZoneState" @ready="detailsReady = $event" />
         <button v-if="confirmNextStep" type="button" @click="confirmNextStep = false">{{ tr('Review this step', '核对并办理当前步骤') }}</button>
         <p v-if="item.status === 'pending' && canDecide && isRequestParty">{{ tr('You cannot review attendance requests that involve you.', '不能办理与本人有关的考勤单') }}</p>
         <form v-if="item.status === 'pending' && canReview && !confirmNextStep" @submit.prevent>
@@ -35,7 +40,7 @@
         </form>
         <button v-if="canWithdraw" type="button" :disabled="busy || !detailsReady" @click="decide('cancel')">{{ tr('Withdraw request', '撤回申请') }}</button>
         <AttendanceCancelRoundPanel v-if="item.request_type === 'leave' || item.request_type === 'business_trip'"
-          :key="item.id" :request="item" :org-id="guard.orgId" :current-user-id="actor" />
+          :key="item.id" :request="item" :org-id="guard.orgId" :current-user-id="actor" :format-date-time="formatCompanyStamp" />
       </article>
       <template v-if="!requestId && !loading && !error">
         <p v-if="!rows.length">{{ tr('No requests in this list.', '当前列表没有申请。') }}</p>
@@ -51,7 +56,8 @@
           <button :disabled="page * size >= total" @click="page++">{{ tr('Next', '下一页') }}</button>
         </nav>
       </template>
-      <AttendanceCancelRoundApproverPanel v-if="activeTab === 'pending' && !needsOrg" :can-decide="canDecide" :org-id="guard.orgId" :focus-request-id="requestId" />
+      <AttendanceCancelRoundApproverPanel v-if="showApproverPanel" :can-decide="canDecide" :org-id="guard.orgId" :focus-request-id="requestId"
+        :format-date-time="formatCompanyStamp" />
     </template>
   </main>
 </template>
@@ -75,7 +81,14 @@ import AttendanceCancelRoundApproverPanel from '../attendance/AttendanceCancelRo
 import AttendanceCancelRoundPanel from '../attendance/AttendanceCancelRoundPanel.vue'
 import { ATTENDANCE_TYPE_EN, ATTENDANCE_TYPE_ZH } from './approvalCenterLabels'
 import AttendanceApprovalRequestDetails from './AttendanceApprovalRequestDetails.vue'
+import AttendanceOtherZonesLine from '../attendance/AttendanceOtherZonesLine.vue'
 import { withdrawalResource, parseWithdrawalSnapshot, type RequestSnapshot } from './attendanceRequestWithdrawal'
+import {
+  attendanceSnapshotInstantLabels, COMPANY_ZONE_LOADING_PLACEHOLDER, companyZoneDegradedHint, companyZonePageHint, companyZoneUnsetHint,
+  formatCompanyInstant, formatDeviceInstant, otherZoneItems, readDeviceTimezone, zoneSecondaryRangeLine,
+} from '../attendance/attendanceCompanyZoneDisplay'
+import { normalizeAttendanceTimeZone } from '../attendance/attendanceDateTimePresentation'
+import { useAttendanceCompanyTimezone } from '../attendance/useAttendanceCompanyTimezone'
 
 type Tab = 'pending' | 'mine' | 'processed' | 'dispatch'
 interface RequestDetail {
@@ -84,13 +97,15 @@ interface RequestDetail {
   user_name?: string | null
   delegate_id?: string | null
   delegate_name?: string | null
+  org_id?: string | null
   status: string
   request_type: string
   work_date: string
   reason?: string
   requested_in_at?: string
   requested_out_at?: string
-  metadata?: { resolution?: { comment?: string }, reason?: string, minutes?: number, leaveType?: { name?: string }, overtimeRule?: { name?: string } }
+  metadata?: { resolution?: { comment?: string }, reason?: string, minutes?: number, leaveType?: { name?: string }, overtimeRule?: { name?: string },
+    timezoneContextV1?: { timezone?: unknown } }
 }
 const route = useRoute()
 const auth = useAuth()
@@ -148,6 +163,73 @@ const canWithdraw = computed(() => item.value?.status === 'pending' && !!actor.v
   item.value.request_type === 'schedule_dispatch' ? dispatchWithdrawalAllowed.value : item.value.user_id === actor.value
 ))
 const detailsReady = ref(false)
+// Owner ruling 2026-12-17: request times are shown in the company zone (the org's default-rule
+// zone) with a page hint; a request saved in another zone shows that zone as a labeled secondary
+// line. While that zone is read every time is a placeholder in its final place. When the read fails
+// they fall back to the request's own zone, then to this device's zone; when the company zone is not
+// set, to this device's zone (the request then only repeats the unset rule). Always labeled, never
+// the raw server string, never GMT.
+// The cancel-round approver panel on the pending list has no request bound: its stamps use the
+// company zone read for this session's organization (the guard's, else the token's: no check).
+const needsOrg = ref(false)
+const showApproverPanel = computed(() => activeTab.value === 'pending' && !needsOrg.value)
+const { zone: companyZone, displayTimezones, state: companyZoneState, retryIfUnavailable: retryCompanyZone } = useAttendanceCompanyTimezone({
+  send,
+  enabled: () => !!item.value || showApproverPanel.value,
+  expectedOrgId: () => item.value ? (item.value.org_id ?? null) : (guard.orgId || undefined),
+  isCurrent: () => guard.isCurrent(),
+})
+const displayLocale = computed(() => isZh.value ? 'zh-CN' : 'en-US')
+const requestZone = computed(() => {
+  const zone = item.value?.metadata?.timezoneContextV1?.timezone
+  return typeof zone === 'string' ? normalizeAttendanceTimeZone(zone) : null
+})
+const requestTimeHint = computed(() => {
+  if (companyZoneState.value === 'loading') return COMPANY_ZONE_LOADING_PLACEHOLDER
+  if (companyZoneState.value === 'unset') return companyZoneUnsetHint(isZh.value)
+  const at = new Date(item.value?.requested_in_at || item.value?.requested_out_at || Date.now())
+  if (companyZone.value || requestZone.value) return companyZonePageHint(companyZone.value, at, isZh.value)
+  return companyZoneDegradedHint(isZh.value)
+})
+function requestInstant(value: string | undefined): string {
+  if (!value) return '--'
+  if (companyZoneState.value === 'loading') return COMPANY_ZONE_LOADING_PLACEHOLDER
+  const shown = companyZone.value
+    ? formatCompanyInstant(value, displayLocale.value, companyZone.value)
+    : requestZone.value && companyZoneState.value !== 'unset'
+      ? formatCompanyInstant(value, displayLocale.value, requestZone.value)
+      : formatDeviceInstant(value, displayLocale.value, readDeviceTimezone())
+  return shown ?? '--'
+}
+// Both ends: 「申请时间 · {in} – {out}」. A single-ended request names the end it has
+// (「开始／申请上班时间」 or 「结束／申请下班时间」), never a dangling 「– --」.
+const requestTimeLine = computed(() => {
+  const value = item.value
+  if (!value) return ''
+  const labels = attendanceSnapshotInstantLabels(isZh.value)
+  if (value.requested_in_at && value.requested_out_at) {
+    return `${tr('Requested time', '申请时间')} · ${requestInstant(value.requested_in_at)} – ${requestInstant(value.requested_out_at)}`
+  }
+  return value.requested_in_at
+    ? `${labels.requestedInAt} · ${requestInstant(value.requested_in_at)}`
+    : `${labels.requestedOutAt} · ${requestInstant(value.requested_out_at)}`
+})
+/** Cancel-round stamps: the company zone when read, else this device's zone, always labeled. */
+function formatCompanyStamp(value: string | null | undefined): string {
+  if (!value) return '--'
+  if (companyZoneState.value === 'loading') return COMPANY_ZONE_LOADING_PLACEHOLDER
+  const shown = companyZone.value
+    ? formatCompanyInstant(value, displayLocale.value, companyZone.value)
+    : formatDeviceInstant(value, displayLocale.value, readDeviceTimezone())
+  return shown ?? '--'
+}
+const requestZoneLine = computed(() => item.value && companyZone.value
+  ? zoneSecondaryRangeLine(item.value.requested_in_at, item.value.requested_out_at, displayLocale.value, requestZone.value, companyZone.value, isZh.value)
+  : null)
+// The requested times in the zones this organization chose to show besides the company zone.
+const requestOtherZones = computed(() => item.value
+  ? otherZoneItems([item.value.requested_in_at, item.value.requested_out_at], displayTimezones.value, companyZone.value, isZh.value, 'request')
+  : null)
 const confirmNextStep = ref(false)
 const busy = ref(false)
 const loading = ref(false)
@@ -155,7 +237,6 @@ const notice = ref('')
 const error = ref('')
 const comment = ref('')
 const sessionOrg = useSessionOrg()
-const needsOrg = ref(false)
 async function switchOrg(orgId: string) {
   if (await sessionOrg.switchSessionOrg(orgId)) window.location.reload()
 }
@@ -177,6 +258,7 @@ async function load() {
   dispatchWithdrawalAllowed.value = false
   needsOrg.value = false
   item.value = null
+  retryCompanyZone()
   rows.value = []
   error.value = ''
   loading.value = true
