@@ -9,12 +9,12 @@
 import { Router } from 'express'
 import type { Request, Response } from 'express'
 import { auditLog } from '../audit/audit'
+import { MULTI_ORG_DISABLED_CODE } from '../directory/org-directory-sources'
 import { Logger } from '../core/logger'
 import { authenticate } from '../middleware/auth'
 import {
   asHomeOrgRefusal,
   HomeOrgCommandError,
-  MULTI_ORG_DISABLED_FOR_HOME_CODE,
   MULTI_ORG_DISABLED_FOR_HOME_MESSAGE,
   readHomeOrgDetail,
   setHomeOrg,
@@ -101,7 +101,7 @@ export function adminHomeOrgRouter(): Router {
     const actorId = await ensurePlatformAdmin(req, res)
     if (!actorId) return
     if (!isMultiOrgEnabled()) {
-      jsonError(res, 409, MULTI_ORG_DISABLED_FOR_HOME_CODE, MULTI_ORG_DISABLED_FOR_HOME_MESSAGE)
+      jsonError(res, 409, MULTI_ORG_DISABLED_CODE, MULTI_ORG_DISABLED_FOR_HOME_MESSAGE)
       return
     }
     const mode = (req.body as Record<string, unknown> | undefined)?.mode

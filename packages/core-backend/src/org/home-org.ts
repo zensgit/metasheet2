@@ -197,5 +197,4 @@ export async function setSingleHomeEnforcement(change: {
   }
 }
 
-export const MULTI_ORG_DISABLED_FOR_HOME_CODE = 'MULTI_ORG_DISABLED'
 export const MULTI_ORG_DISABLED_FOR_HOME_MESSAGE = 'Multi-organization commands are not enabled.'
