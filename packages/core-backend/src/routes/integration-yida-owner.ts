@@ -800,7 +800,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
         if (!Array.isArray(body.recordIds) || !body.recordIds.length || body.recordIds.length > 20) fail()
         const recordIds = body.recordIds.map(literalId)
         if (new Set(recordIds).size !== recordIds.length) fail()
-        return perform({ kind, ...scope, recordIds })
+        // An older page parses this reply with a closed key set, so only a page that asks gets the retry locator.
+        return perform({ kind, ...scope, recordIds, locateRetry: req.headers['x-metasheet-yida-history-version'] === '2' })
       }
       if (kind === 'draft') {
         const body = record(req.body, ['sheetId', 'targetRef', 'version', 'recordId'])

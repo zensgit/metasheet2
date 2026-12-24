@@ -10,7 +10,7 @@ import {
 
 type Scope = { sheetId: string; targetRef: string; version: number }
 export type HistoryAction = Scope & (
-  | { kind: 'history'; recordIds: string[] }
+  | { kind: 'history'; recordIds: string[]; locateRetry?: boolean }
   | { kind: 'review'; recordId: string; ledgerId: string; reviewToken: string }
 )
 export type HistoryDependencies = {
@@ -32,8 +32,10 @@ type Item = {
   updatedAt: string | null; settingVersion: number
   comparison: 'none' | 'unchanged' | 'changed' | 'reviewed' | 'unavailable'
   changes: Change[]; reviewToken: string | null; reviewedAt: string | null
-  // Only on a prepared delivery: which authorization to inspect after the page was reloaded.
+  // Only on a prepared delivery, for a page that asked: which authorization to inspect after a reload,
+  // and whether the row or the target's filter has changed since, which rules its retry out.
   grantId?: string
+  sourceChanged?: true
 }
 
 function refuse(code: 'DENIED' | 'CONFLICT' | 'UNAVAILABLE' = 'CONFLICT'): never {
@@ -200,8 +202,10 @@ export async function projectYidaHistory(trx: Queryable, deps: HistoryDependenci
         updatedAt: iso(delivery.updated_at), settingVersion: delivery.version }
       // A locator, not a permission. Whether one retry is still allowed is decided by the
       // approval service when the owner inspects this grant, and again when it is submitted.
-      if (action.kind === 'history' && item.status === 'prepared' && typeof delivery.grant_id === 'string') {
+      if (action.kind === 'history' && action.locateRetry && item.status === 'prepared' && typeof delivery.grant_id === 'string') {
         item.grantId = delivery.grant_id
+        // Same digest the submission checks. Saying so here avoids offering a retry that is always refused.
+        if (delivery.source_digest !== read.sourceDigest) item.sourceChanged = true
       }
       if (item.status === 'acknowledged') {
         const changes = await changesFor(deps, actor, setting, delivery, binding, read.rowsText)

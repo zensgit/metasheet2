@@ -13,7 +13,7 @@
           </select>
         </label>
         <label>本页结果
-          <select v-model="filter" data-testid="sp-history-filter" :disabled="busy" @change="confirmed = null">
+          <select v-model="filter" data-testid="sp-history-filter" :disabled="busy" @change="confirmed = retry = null">
             <option v-for="option in filters" :key="option.value" :value="option.value">
               {{ option.label }}（{{ entries.filter(option.matches).length }}）
             </option>
@@ -76,6 +76,7 @@
           </template>
           <p v-else-if="!sendEnabled">发送开关未开启，不能重试。</p>
           <p v-else-if="!entry.setting.enabled || entry.item.settingVersion !== entry.setting.version">目标已停用或配置已变化，不能按原授权重试。</p>
+          <p v-else-if="entry.item.sourceChanged">备料行内容或目标筛选条件在授权后已变化，不能按原授权重试。</p>
           <button
             v-else type="button" data-testid="sp-history-retry-check" :disabled="busy" @click="checkRetry(entry)"
           >核对能否重试</button>
@@ -227,7 +228,10 @@ async function refresh(message = '') {
     entries.value = next
     notice.value = message
   } catch (reason) {
-    if (!signal.aborted) failed(reason, false)
+    if (signal.aborted) return
+    failed(reason, false)
+    // What just happened to a delivery must outlive a failed re-read.
+    if (message) error.value = message + error.value
   } finally { if (!signal.aborted) busy.value = false }
 }
 
@@ -268,11 +272,15 @@ async function checkRetry(entry: Entry) {
       retry.value = shallowReactive({ entry, grantId: approval.grantId, expiresAt: approval.expiresAt, checked: false })
       notice.value = '上次发送已明确失败，未创建记录。可在授权有效期内重试一次。'
     } else {
-      notice.value = delivery.status === 'prepared' ? '此项现在不能重试。原授权可能已过期、已撤销或已用过重试机会。'
+      notice.value = delivery.status === 'prepared' ? '此项现在不能重试。上次发送可能尚未结束，或原授权已过期、已撤销、已用过重试机会。'
         : '投递状态已变化，请刷新记录。'
     }
-  } catch (reason) {
-    if (!signal.aborted) failed(reason, false)
+  } catch {
+    // Nothing was sent and the list is still what the server last returned, so keep it.
+    if (!signal.aborted) {
+      notice.value = ''
+      error.value = '未能核对原授权，尚未重试。请稍后再试或刷新记录。'
+    }
   } finally { if (!signal.aborted) busy.value = false }
 }
 
@@ -282,6 +290,7 @@ async function submitRetry() {
   if (!pending || !signal || signal.aborted || busy.value || !pending.checked || !props.sendEnabled
     || !results.value.includes(pending.entry)) return
   retry.value = null
+  error.value = ''
   if (pending.expiresAt <= Date.now()) {
     notice.value = '原授权已过期，未发送。'
     return
@@ -293,10 +302,10 @@ async function submitRetry() {
   try {
     const result = await props.client.retry({ grantId: pending.grantId, submissionId: randomUuid(), acknowledgeOnce: true }, signal)
     message = result.status === 'acknowledged' ? '重试已收到宜搭应答，业务结果请在宜搭核实。'
-      : '重试未收到成功应答，请按下方状态核对，勿重新创建。'
+      : '重试未收到成功应答，请以刷新后的状态为准，勿重新创建。'
   } catch {
     // The request may have been carried out. Only the ledger can tell; never repeat it here.
-    message = '重试结果未确认，请按下方状态核对，勿重新创建。'
+    message = '重试结果未确认，请以刷新后的状态为准，勿在宜搭重新创建。'
   }
   emit('busy', false)
   if (!signal.aborted) await refresh(message)

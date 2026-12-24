@@ -738,7 +738,9 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     const { targetRef, post, save } = await managedTarget(true)
     data(await post('save', save), 200)
     const scope = { sheetId, targetRef, version: 1 }
-    const history = async () => (data(await post('history', { ...scope, recordIds: ['shown'] }), 200).items as Row[])
+    const read = async (headers: Record<string, string>) => (data(await http('POST', '/target-settings/history',
+      { ...scope, recordIds: ['shown'] }, headers), 200).items as Row[])
+    const history = () => read({ 'X-MetaSheet-Yida-History-Version': '2' })
     const { command } = await reviewedItem(targetRef, 'shown')
     const { grantId } = data(await http('POST', '/approvals', command), 201)
     // An authorization alone is not a delivery and must not be listed.
@@ -752,6 +754,14 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(item).toEqual({ recordId: 'shown', sourceKind: 'plm', ledgerId: expect.any(String), status: 'prepared',
       updatedAt: expect.any(String), settingVersion: 1, comparison: 'none', changes: [], reviewToken: null, reviewedAt: null, grantId })
     expect(await counts()).toEqual(before)
+    // A page from before this field parses with a closed key set and must keep working.
+    expect((await read({}))[0]).not.toHaveProperty('grantId')
+    // Any later edit of the row rules the retry out, and the list says so instead of offering it.
+    const stored = (await admin.query('SELECT data FROM meta_records WHERE id=$1', ['shown'])).rows[0].data
+    await admin.query("UPDATE meta_records SET data=data || '{\"unmappedNote\":\"edited\"}'::jsonb WHERE id=$1", ['shown'])
+    expect((await history())[0]).toMatchObject({ grantId, sourceChanged: true })
+    await admin.query('UPDATE meta_records SET data=$2 WHERE id=$1', ['shown', stored])
+    expect((await history())[0]).toEqual(item)
     // Nothing from the previous page is needed: the listed number alone leads to the server's decision.
     expect(data(await http('GET', '/approvals/' + String(item.grantId)), 200))
       .toMatchObject({ retryAvailable: true, delivery: { id: item.ledgerId } })
