@@ -901,7 +901,8 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(root.textContent).not.toContain('example.test')
   })
 
-  it('sets up a read from a SQL card and shows it on the card once approved', async () => {
+  it.each([false, true])('sets up a read from a SQL card and shows it on the card once approved (panel closed meanwhile: %s)', async (closedMeanwhile) => {
+    let finish = (): void => {}
     permissions.add('integration:write')
     const approved: unknown[] = []
     const saved: unknown[] = []
@@ -917,6 +918,7 @@ describe('IntegrationConnectorCatalogView', () => {
       if (url.includes('/sys_1/schema')) return jsonResponse({ object: 'dbo.orders', fields: [{ name: 'code', type: 'text' }] })
       if (url.includes('/sys_1/read-source-probe')) return jsonResponse({ ok: true, recordCount: 3, capReached: false })
       if (url.includes('/cfg_new/approve')) {
+        if (closedMeanwhile) await new Promise<void>((resolve) => { finish = resolve })
         approved.push(approvedConfig({ id: 'cfg_new', object: 'dbo.orders' }))
         return jsonResponse(approved[0])
       }
@@ -947,6 +949,13 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(saved).toHaveLength(1)
     expect(get('connector-card-ops-state-sys_1').textContent).toContain('暂无可用操作')
     await click('sql-approve')
+    if (closedMeanwhile) {
+      await click('sql-close')
+      finish()
+      await flushUi()
+      expect(get('connector-card-ops-state-sys_1').textContent).toContain('有可用操作（1）')
+      return
+    }
     expect(get('sql-approved')).not.toBeNull()
     expect(get('connector-card-ops-state-sys_1').textContent).toContain('有可用操作（1）')
     await click('sql-close')

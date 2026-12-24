@@ -73,7 +73,7 @@
         :system-name="connectorName(readSetupSystem)"
         :workspace-id="scope.workspaceId"
         :can-write="auth.hasPermission('integration:write')"
-        @approved="refresh"
+        :after-approve="refresh"
         @close="readSetupId = null"
       />
 
