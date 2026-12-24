@@ -326,11 +326,25 @@ async function lockSheetScope(trx: Queryable, sheetId: string, actorId: string, 
   return summarizeSheetPermissionCodes(direct.length > 0 ? direct : group.length > 0 ? group : role)
 }
 
+async function refuseIntegrationActor(trx: Queryable, scope: SyntheticPreviewScope): Promise<'DENIED' | 'UNAVAILABLE' | null> {
+  try {
+    await assertAutomationIntegrationActor(trx, { actorId: scope.actorId, tenantId: scope.tenantId, workspaceId: null })
+    return null
+  } catch (error) {
+    return actorDenied(error) ? 'DENIED' : 'UNAVAILABLE'
+  }
+}
+
 /**
  * One admission checkpoint. Order and locks: see the module header. Throws a fixed DENIED / NOT_FOUND /
  * UNAVAILABLE; never returns partial authority.
  */
-async function admitOnTransaction(trx: Queryable, scope: SyntheticPreviewScope): Promise<void> {
+export async function admitPreviewOnTransaction(
+  trx: Queryable,
+  scope: SyntheticPreviewScope,
+  /** L3. Null: admitted. The steps preview (iPaaS S4-d) puts the scheduled run's own authority check here. */
+  refuseActor: (trx: Queryable, scope: SyntheticPreviewScope) => Promise<'DENIED' | 'UNAVAILABLE' | null> = refuseIntegrationActor,
+): Promise<void> {
   // L1
   const rules = (await trx.query('SELECT id, sheet_id, created_by FROM automation_rules WHERE id = $1 FOR SHARE', [scope.ruleId])).rows
   if (rules.length !== 1 || rules[0]?.id !== scope.ruleId || rules[0]?.sheet_id !== scope.sheetId) fail('NOT_FOUND')
@@ -339,12 +353,8 @@ async function admitOnTransaction(trx: Queryable, scope: SyntheticPreviewScope):
   const sheets = (await trx.query('SELECT id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL FOR SHARE', [scope.sheetId])).rows
   if (sheets.length !== 1 || sheets[0]?.id !== scope.sheetId) fail('NOT_FOUND')
   // L3
-  try {
-    await assertAutomationIntegrationActor(trx, { actorId: scope.actorId, tenantId: scope.tenantId, workspaceId: null })
-  } catch (error) {
-    if (actorDenied(error)) fail('DENIED')
-    fail('UNAVAILABLE')
-  }
+  const actorRefusal = await refuseActor(trx, scope)
+  if (actorRefusal) fail(actorRefusal)
   // L4
   const capability = await lockAutomationCapability(trx, scope.actorId)
   // L5 — linearization point is the return of this read.
@@ -448,7 +458,7 @@ export function createAutomationSyntheticPreviewRuntime(dependencies: SyntheticP
               return tracked(() => raw.query(sql, params))
             },
           })
-          await admitOnTransaction(trx, scope)
+          await admitPreviewOnTransaction(trx, scope)
           checkpoint()
         }))
       } catch (error) {
