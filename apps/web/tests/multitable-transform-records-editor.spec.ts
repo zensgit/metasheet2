@@ -1,0 +1,1181 @@
+/**
+ * iPaaS S4-c — rule-editor support for transform_records (转换读到的数据) and the picked row
+ * on the first 读取外部连接.
+ *
+ * One assertion group per task-card requirement. Synthetic rows only; the only host string is
+ * example.test, and it must never be rendered. Byte parity with the server lives in
+ * packages/core-backend/tests/unit/automation-transform-records-web-parity.test.ts.
+ */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, h, nextTick, reactive } from 'vue'
+import ElementPlus from 'element-plus'
+
+import MetaAutomationRuleEditor from '../src/multitable/components/MetaAutomationRuleEditor.vue'
+import { buildAutomationFlow } from '../src/multitable/automationFlowView'
+import { checkCallConnectionDraftReferences } from '../src/multitable/callConnectionAuthoring'
+import {
+  buildTransformRecordsConfig,
+  literalToValue,
+  transformRecordsDraftFromConfig,
+  checkTransformColumns,
+  parseTransformRecordsConfig,
+} from '../src/multitable/transformRecordsAuthoring'
+import { BRANCH_AUTHORABLE_ACTION_TYPES, CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES } from '../src/multitable/utils/conditionBranchAuthoring'
+import {
+  automationActionTypeLabel,
+  automationLabel,
+  callConnectionBlockText,
+  reshapeFunctionLabel,
+  transformBlockText,
+  transformRecordsSummaryText,
+} from '../src/multitable/utils/meta-automation-labels'
+import { normalizeReadSourceConfigRow } from '../src/services/integration/readSourceConfigs'
+import { useLocale } from '../src/composables/useLocale'
+import type { AutomationRule } from '../src/multitable/types'
+import { epOptions, epSelectValue, epSetSelect } from './helpers/epControls'
+
+const listReads = vi.hoisted(() => vi.fn())
+const listSystems = vi.hoisted(() => vi.fn())
+const flagState = vi.hoisted(() => ({
+  integrationAutomationCallConnection: false as boolean,
+  automationStepOutputs: false as boolean,
+}))
+
+vi.mock('../src/stores/featureFlags', () => ({
+  useFeatureFlags: () => ({
+    hasFeature: (feature: string) => flagState[feature as keyof typeof flagState] === true,
+  }),
+}))
+
+vi.mock('../src/services/integration/readSourceConfigs', async () => {
+  const actual = await vi.importActual<typeof import('../src/services/integration/readSourceConfigs')>(
+    '../src/services/integration/readSourceConfigs',
+  )
+  return {
+    ...actual,
+    listReadSourceConfigs: async (...args: unknown[]) => (await listReads(...args) as unknown[]).flatMap((row) => actual.normalizeReadSourceConfigRow(row) ?? []),
+  }
+})
+
+vi.mock('../src/services/integration/workbench', async () => {
+  const actual = await vi.importActual<typeof import('../src/services/integration/workbench')>(
+    '../src/services/integration/workbench',
+  )
+  return { ...actual, listWorkbenchExternalSystems: listSystems }
+})
+
+const BANNED = /config|mapping|transform|fn|stepKey|payload/i
+
+const FIELDS = [
+  { id: 'fld_name', name: '名称', type: 'string' },
+  { id: 'fld_flag', name: '是否加急', type: 'boolean' },
+  { id: 'fld_user', name: '负责人', type: 'user' },
+]
+
+const ORDERS = {
+  id: 'cfg_orders',
+  systemId: 'sys_sql',
+  object: '销售订单',
+  mode: 'single_record',
+  status: 'approved',
+  workspaceId: 'ws_1',
+  host: 'https://example.test/orders',
+  config: {
+    keyField: 'orderNo',
+    fieldMap: [
+      { target: 'orderNo' },
+      { target: 'qty' },
+      { target: 'bad-name' },
+      { target: 'constructor' },
+    ],
+  },
+}
+
+const SYSTEMS = [{ id: 'sys_sql', kind: 'data-source:sql-readonly' }]
+const READS = [ORDERS]
+
+function client() {
+  return {
+    listDingTalkGroups: vi.fn(async () => []),
+    listApprovalTemplates: vi.fn(async () => ({ data: [], total: 0 })),
+    listSheets: vi.fn(async () => ({ sheets: [] })),
+    listFields: vi.fn(async () => ({ fields: FIELDS })),
+    listFormShareCandidates: vi.fn(async () => ({ items: [], total: 0, limit: 8, query: '' })),
+  }
+}
+
+function storedCall(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    operation: { kind: 'read_source_config', configId: 'cfg_orders', workspaceId: 'ws_1' },
+    inputs: { key: 'SO-100' },
+    output: { columns: ['orderNo', 'qty'] },
+    stepKey: 'orders',
+    ...over,
+  }
+}
+
+function storedTransform(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    stepKey: 'tidy',
+    source: { fromStep: 'orders' },
+    mapping: {
+      dialect: 'field_mappings_v1',
+      fieldMappings: [{ sourceField: 'qty', targetField: 'qty', transform: [{ fn: 'trim' }] }],
+    },
+    output: { columns: ['qty'] },
+    ...over,
+  }
+}
+
+const EIGHT_MAPPING = {
+  sourceField: 'qty',
+  targetField: 'qty',
+  defaultValue: 1,
+  transform: [
+    { fn: 'trim' },
+    { fn: 'upper' },
+    { fn: 'lower' },
+    { fn: 'toNumber' },
+    { fn: 'toDate', args: { format: 'datetime' } },
+    { fn: 'defaultValue', args: { value: '1' } },
+    { fn: 'concat', args: { fields: ['qty'], values: ['1', 1, true, false, null], separator: '-', includeCurrent: false } },
+    { fn: 'dictMap', args: { map: { a: '1', b: 1 }, defaultValue: null } },
+  ],
+}
+
+const EIGHT_CONFIG = {
+  stepKey: 'tidy',
+  source: { fromStep: 'orders' },
+  mapping: { dialect: 'field_mappings_v1', fieldMappings: [EIGHT_MAPPING] },
+}
+
+function rule(overrides: Partial<AutomationRule> = {}): AutomationRule {
+  const actions = overrides.actions ?? [
+    { type: 'call_connection', config: storedCall() },
+    { type: 'transform_records', config: storedTransform() },
+  ]
+  return {
+    id: 'rule_tr',
+    sheetId: 'sheet_1',
+    name: '整理订单',
+    triggerType: 'schedule.cron',
+    triggerConfig: { cron: '0 * * * *', timezone: 'Asia/Shanghai' },
+    actionType: actions[0]?.type ?? 'call_connection',
+    actionConfig: actions[0]?.config ?? {},
+    enabled: false,
+    ...overrides,
+    actions,
+  } as AutomationRule
+}
+
+const mounted: Array<{ unmount: () => void }> = []
+
+function mountEditor(props: Record<string, unknown>) {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const app = createApp({
+    render: () => h(MetaAutomationRuleEditor, reactive({ visible: true, sheetId: 'sheet_1', fields: FIELDS, client: client(), ...props })),
+  })
+  app.use(ElementPlus)
+  app.mount(container)
+  mounted.push(app)
+  return { container, app }
+}
+
+function flush() {
+  return new Promise<void>((done) => setTimeout(done, 0)).then(() => nextTick())
+}
+
+function q(root: ParentNode, selector: string): HTMLElement | null {
+  return root.querySelector(selector) as HTMLElement | null
+}
+
+function fieldInput(root: ParentNode, field: string): HTMLInputElement {
+  const found = root.querySelector(`[data-field="${field}"]`)
+  if (found instanceof HTMLInputElement) return found
+  const nested = found?.querySelector('input')
+  if (nested instanceof HTMLInputElement) return nested
+  throw new Error(`input ${field} missing`)
+}
+
+function row(container: ParentNode, index: number): HTMLElement {
+  const found = q(container, `[data-action-index="${index}"]`)
+  if (!found) throw new Error(`action row ${index} missing`)
+  return found
+}
+
+function actionTypeOptions(container: ParentNode, index = 0): string[] {
+  const select = row(container, index).querySelector('.meta-rule-editor__action-header .el-select')
+  return select ? epOptions(select).map((opt) => opt.value) : []
+}
+
+function blockText(container: ParentNode, key: string): string {
+  return q(container, `[data-action="save-block-reason"][data-reason-key="${key}"]`)?.textContent?.trim() ?? ''
+}
+
+/** `done: false` is a name still being typed; a browser says `change` when the box is left. */
+function setInput(root: ParentNode, selector: string, value: string, done = true) {
+  const el = root.querySelector(`${selector} input, input${selector}`) as HTMLInputElement | null
+  if (!el) throw new Error(`input ${selector} missing`)
+  el.value = value
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  if (done) el.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+function ccPanel(container: ParentNode, index = 0): HTMLElement {
+  const found = row(container, index).querySelector('[data-action-config="call_connection"]') as HTMLElement | null
+  if (!found) throw new Error(`call panel ${index} missing`)
+  return found
+}
+
+function trPanel(container: ParentNode, index = 0): HTMLElement {
+  const found = row(container, index).querySelector('[data-action-config="transform_records"]') as HTMLElement | null
+  if (!found) throw new Error(`reshape panel ${index} missing`)
+  return found
+}
+
+function optionTexts(select: Element | null): string[] {
+  return epOptions(select).map((opt) => opt.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+}
+
+function valuesOf(root: ParentNode, field: string): string[] {
+  return [...root.querySelectorAll(`[data-field="${field}"]`)].map((el) => {
+    const input = el instanceof HTMLInputElement ? el : el.querySelector('input')
+    return (input as HTMLInputElement | null)?.value ?? ''
+  })
+}
+
+function setControl(el: Element, value: string) {
+  const input = el instanceof HTMLInputElement ? el : el.querySelector('input')
+  if (!(input instanceof HTMLInputElement)) throw new Error('input missing')
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+function clickBox(root: ParentNode, selector: string) {
+  const input = root.querySelector(`${selector} input, input${selector}`) as HTMLInputElement | null
+  if (!input) throw new Error(`checkbox ${selector} missing`)
+  input.click()
+}
+
+async function addAction(container: ParentNode) {
+  ;(q(container, '[data-action="add-action"]') as HTMLButtonElement).click()
+  await flush()
+}
+
+async function save(container: ParentNode, saved: ReturnType<typeof vi.fn>) {
+  const btn = q(container, '[data-action="save"]') as HTMLButtonElement
+  expect(btn.disabled, q(container, '[data-field="saveBlockReasons"]')?.textContent ?? '').toBe(false)
+  btn.click()
+  await flush()
+  expect(saved).toHaveBeenCalledTimes(1)
+  return saved.mock.calls[0][0] as { actions: Array<{ type: string; config: Record<string, unknown> }> }
+}
+
+function bothOn() {
+  flagState.integrationAutomationCallConnection = true
+  flagState.automationStepOutputs = true
+  listReads.mockResolvedValue(READS)
+  listSystems.mockResolvedValue(SYSTEMS)
+}
+
+function flowMode(container: ParentNode) {
+  ;(q(container, '[data-editor-mode="flow"]') as HTMLButtonElement).click()
+}
+
+function release(editor: { app: { unmount: () => void } }) {
+  editor.app.unmount()
+  const index = mounted.indexOf(editor.app)
+  if (index >= 0) mounted.splice(index, 1)
+}
+
+function expectEightPanel(container: ParentNode, index: number) {
+  const panel = trPanel(container, index)
+  expect(fieldInput(panel, 'reshapeStepName').value).toBe('tidy')
+  expect(epSelectValue(panel.querySelector('[data-field="reshapeFrom"]'))).toBe('orders')
+  expect((panel.querySelector('[data-field="reshapeWithRow"] input') as HTMLInputElement).checked).toBe(false)
+  const mapping = panel.querySelector('[data-reshape-row="0"]') as HTMLElement
+  expect(epSelectValue(mapping.querySelector('[data-field="reshapeSource"]'))).toBe('qty')
+  expect(fieldInput(mapping, 'reshapeTarget').value).toBe('qty')
+  const fns = [...mapping.querySelectorAll('[data-reshape-fn]')]
+  expect(fns.map((fn) => epSelectValue(fn.querySelector('[data-field="reshapeFn"]')))).toEqual([
+    'trim', 'upper', 'lower', 'toNumber', 'toDate', 'defaultValue', 'concat', 'dictMap',
+  ])
+  expect(epSelectValue(fns[4].querySelector('[data-field="reshapeDateFormat"]'))).toBe('datetime')
+  expect(epSelectValue(fns[5].querySelector('[data-field="reshapeLiteralKind"]'))).toBe('text')
+  expect(fieldInput(fns[5], 'reshapeLiteralText').value).toBe('1')
+  expect((fns[6].querySelector('[data-reshape-concat-field="qty"] input') as HTMLInputElement).checked).toBe(true)
+  expect(fieldInput(fns[6], 'reshapeConcatSeparator').value).toBe('-')
+  expect((fns[6].querySelector('[data-field="reshapeConcatCurrent"] input') as HTMLInputElement).checked).toBe(false)
+  const values = [...fns[6].querySelectorAll('[data-reshape-concat-value]')]
+  expect(values.map((value) => epSelectValue(value.querySelector('[data-field="reshapeLiteralKind"]')))).toEqual(['text', 'number', 'yes', 'no', 'empty'])
+  expect(fieldInput(values[0], 'reshapeLiteralText').value).toBe('1')
+  expect(fieldInput(values[1], 'reshapeLiteralNumber').value).toBe('1')
+  const pairs = [...fns[7].querySelectorAll('[data-reshape-dict]')]
+  expect(fieldInput(pairs[0], 'reshapeDictFrom').value).toBe('a')
+  expect(epSelectValue(pairs[0].querySelector('[data-field="reshapeLiteralKind"]'))).toBe('text')
+  expect(fieldInput(pairs[0], 'reshapeLiteralText').value).toBe('1')
+  expect(fieldInput(pairs[1], 'reshapeDictFrom').value).toBe('b')
+  expect(epSelectValue(pairs[1].querySelector('[data-field="reshapeLiteralKind"]'))).toBe('number')
+  expect(fieldInput(pairs[1], 'reshapeLiteralNumber').value).toBe('1')
+  expect(epSelectValue(fns[7].querySelector('[data-field="reshapeDictFallback"]'))).toBe('empty')
+  expect(epSelectValue(mapping.querySelector('[data-field="reshapeDefaultKind"]'))).toBe('number')
+  expect(fieldInput(mapping, 'reshapeDefaultNumber').value).toBe('1')
+}
+
+// Several cases mount the whole editor more than once.
+vi.setConfig({ testTimeout: 20000 })
+
+describe('transform_records rule editor', () => {
+  beforeEach(() => {
+    flagState.integrationAutomationCallConnection = false
+    flagState.automationStepOutputs = false
+    listReads.mockReset()
+    listSystems.mockReset()
+    listReads.mockResolvedValue(READS)
+    listSystems.mockResolvedValue(SYSTEMS)
+    useLocale().setLocale('zh-CN')
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  })
+
+  afterEach(() => {
+    for (const app of mounted.splice(0)) app.unmount()
+    document.body.innerHTML = ''
+    useLocale().setLocale('en')
+  })
+
+  it('req 1: either switch off hides the action, and a loaded one stays whole, read-only, and unsavable', async () => {
+    const loadedRule = () => rule({
+      enabled: true,
+      actions: [
+        { type: 'call_connection', config: storedCall() },
+        { type: 'transform_records', config: storedTransform() },
+      ],
+    })
+
+    const callOff = mountEditor({ rule: loadedRule() })
+    await flush()
+    const callOffPanel = trPanel(callOff.container, 1)
+    expect(callOffPanel.textContent).toContain('没有开启')
+    expect(callOffPanel.textContent).toContain('去掉两端空白')
+    expect(fieldInput(callOffPanel, 'reshapeTarget').disabled).toBe(true)
+    expect(fieldInput(callOffPanel, 'reshapeTarget').value).toBe('qty')
+    expect(epSelectValue(callOffPanel.querySelector('[data-field="reshapeFrom"]'))).toBe('orders')
+    expect(blockText(callOff.container, 'reshape:disabled')).toContain('没有开启')
+    flowMode(callOff.container)
+    await flush()
+    expect(q(callOff.container, '[data-library-entry="transform_records"]'), 'off: the library is as it was').toBeNull()
+    expect(q(callOff.container, '[data-library-coming="field_transform"]')).not.toBeNull()
+    await addAction(callOff.container)
+    expect(actionTypeOptions(callOff.container, 2)).not.toContain('transform_records')
+    expect(actionTypeOptions(callOff.container, 1)).toContain('transform_records')
+    release(callOff)
+    const callOffSaved = vi.fn()
+    const callOffSave = mountEditor({ rule: loadedRule(), onSave: callOffSaved })
+    await flush()
+    expect((q(callOffSave.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+    ;(q(callOffSave.container, '[data-action="save"]') as HTMLButtonElement).click()
+    await flush()
+    expect(callOffSaved).not.toHaveBeenCalled()
+    expect(fieldInput(trPanel(callOffSave.container, 1), 'reshapeTarget').value).toBe('qty')
+    release(callOffSave)
+
+    flagState.integrationAutomationCallConnection = true
+    const stepsOff = mountEditor({ rule: loadedRule(), onSave: vi.fn() })
+    await flush()
+    await addAction(stepsOff.container)
+    expect(actionTypeOptions(stepsOff.container, 2)).not.toContain('transform_records')
+    const stepsPanel = trPanel(stepsOff.container, 1)
+    expect(stepsPanel.textContent).toContain('没有开步骤结果')
+    expect(fieldInput(stepsPanel, 'reshapeStepName').value).toBe('tidy')
+    expect(fieldInput(stepsPanel, 'reshapeStepName').disabled).toBe(true)
+    expect(epSelectValue(stepsPanel.querySelector('[data-field="reshapeFn"]'))).toBe('trim')
+    expect(blockText(stepsOff.container, 'reshape:disabled')).toContain('没有开步骤结果')
+    expect((q(stepsOff.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+    release(stepsOff)
+
+    flagState.integrationAutomationCallConnection = false
+    flagState.automationStepOutputs = true
+    const onlySteps = mountEditor({ rule: loadedRule() })
+    await flush()
+    flowMode(onlySteps.container)
+    await flush()
+    expect(q(onlySteps.container, '[data-library-entry="transform_records"]'), 'off: the library is as it was').toBeNull()
+    expect(q(onlySteps.container, '[data-library-coming="field_transform"]')).not.toBeNull()
+    release(onlySteps)
+
+    flagState.integrationAutomationCallConnection = true
+    flagState.automationStepOutputs = false
+    const onlyCall = mountEditor({ rule: loadedRule() })
+    await flush()
+    flowMode(onlyCall.container)
+    await flush()
+    expect(q(onlyCall.container, '[data-library-entry="transform_records"] [data-library-reason-text="true"]')?.textContent)
+      .toContain('automationStepOutputs')
+    expect(blockText(onlyCall.container, 'reshape:disabled')).toContain('没有开步骤结果')
+  }, 20000)
+
+  it('req 2: it can be picked only after a named read or reshape, never first, and never inside a branch', async () => {
+    bothOn()
+    const named = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall() }] }) })
+    await flush()
+    expect(actionTypeOptions(named.container, 0)).not.toContain('transform_records')
+    await addAction(named.container)
+    expect(actionTypeOptions(named.container, 1)).toContain('transform_records')
+
+    const unnamed = mountEditor({
+      rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: undefined, inputs: { key: 'SO-1' } }) }] }),
+    })
+    await flush()
+    await addAction(unnamed.container)
+    expect(actionTypeOptions(unnamed.container, 1)).not.toContain('transform_records')
+
+    const notify = mountEditor({
+      rule: rule({
+        actions: [{ type: 'send_notification', config: { userIds: ['user_1'], message: 'hi' } }],
+        actionType: 'send_notification',
+        actionConfig: { userIds: ['user_1'], message: 'hi' },
+      }),
+    })
+    await flush()
+    flowMode(notify.container)
+    await flush()
+    const reason = q(notify.container, '[data-library-entry="transform_records"] [data-library-reason-text="true"]')?.textContent ?? ''
+    expect(reason).toContain('不能是第一个')
+    expect(reason).toContain('起了名')
+    expect(reason).toContain('不能放进分支')
+    expect(BRANCH_AUTHORABLE_ACTION_TYPES as readonly string[]).not.toContain('transform_records')
+    expect(CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES as readonly string[]).not.toContain('transform_records')
+
+    const first = mountEditor({
+      rule: rule({ actions: [{ type: 'transform_records', config: storedTransform() }] }),
+    })
+    await flush()
+    expect(blockText(first.container, 'reshape:transform_first')).toContain('不能是第一个动作')
+    expect((q(first.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('req 3: the panel picks an earlier named step and edits source, target, processing and the empty value', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall({ stepKey: undefined, inputs: { key: 'SO-1' }, rowInput: { columns: { bonus: 'fld_name', flag: 'fld_flag' } } }) },
+          { type: 'call_connection', config: storedCall() },
+          { type: 'transform_records', config: storedTransform({ stepKey: '', source: { fromStep: '' }, mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ targetField: '', defaultValue: null }] }, output: undefined }) },
+        ],
+      }),
+    })
+    await flush()
+    const panel = trPanel(container, 2)
+    const from = panel.querySelector('[data-field="reshapeFrom"]')
+    expect(epOptions(from).map((opt) => opt.value)).toEqual(['orders'])
+    epSetSelect(from, 'orders')
+    await flush()
+    const source = panel.querySelector('[data-field="reshapeSource"]')
+    expect(optionTexts(source)).not.toContain('constructor')
+    expect(optionTexts(source).join(' ')).not.toContain('bad-name')
+    expect(epOptions(source).map((opt) => opt.value)).toEqual(['', 'orderNo', 'qty'])
+    clickBox(panel, '[data-field="reshapeWithRow"]')
+    await flush()
+    const withRow = epOptions(panel.querySelector('[data-field="reshapeSource"]')).map((opt) => opt.value)
+    expect(withRow).toEqual(['', 'orderNo', 'qty', 'bonus', 'flag'])
+    expect(withRow.join(' ')).not.toContain('fld_flag')
+    expect(withRow.join(' ')).not.toContain('fld_name')
+
+    ;(panel.querySelector('[data-field="reshapeFnAdd"]') as HTMLButtonElement).click()
+    ;(panel.querySelector('[data-field="reshapeFnAdd"]') as HTMLButtonElement).click()
+    await flush()
+    const second = panel.querySelector('[data-reshape-fn="1"]') as HTMLElement
+    epSetSelect(second.querySelector('[data-field="reshapeFn"]'), 'upper')
+    await flush()
+    ;(panel.querySelector('[data-reshape-fn="1"] [data-field="reshapeFnUp"]') as HTMLButtonElement).click()
+    await flush()
+    expect(epSelectValue(panel.querySelector('[data-reshape-fn="0"] [data-field="reshapeFn"]'))).toBe('upper')
+    expect(epSelectValue(panel.querySelector('[data-reshape-fn="1"] [data-field="reshapeFn"]'))).toBe('trim')
+    ;(panel.querySelector('[data-reshape-fn="0"] [data-field="reshapeFnRemove"]') as HTMLButtonElement).click()
+    await flush()
+    expect(panel.querySelectorAll('[data-reshape-fn]')).toHaveLength(1)
+    const kinds = optionTexts(panel.querySelector('[data-field="reshapeDefaultKind"]'))
+    expect(kinds).toEqual(expect.arrayContaining(['不另填', '空', '文字', '数字', '是', '否']))
+  })
+
+  it('req 4: fill adds one row per source column and skips target names already present', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall({ rowInput: { columns: { bonus: 'fld_name' } } }) },
+          {
+            type: 'transform_records',
+            config: storedTransform({
+              source: { fromStep: 'orders', withRow: true },
+              mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'orderNo', targetField: 'orderNo' }] },
+              output: { columns: ['orderNo'] },
+            }),
+          },
+        ],
+      }),
+    })
+    await flush()
+    const panel = trPanel(container, 1)
+    expect(epOptions(panel.querySelector('[data-field="reshapeSource"]')).map((opt) => opt.value)).toContain('bonus')
+    expect(panel.querySelector('[data-field="reshapeFill"]')?.textContent).toContain('按源列填好')
+    ;(panel.querySelector('[data-field="reshapeFill"]') as HTMLButtonElement).click()
+    await flush()
+    const targets = valuesOf(panel, 'reshapeTarget')
+    expect(targets).toEqual(['orderNo', 'qty'])
+    expect(targets).not.toContain('bonus')
+    ;(panel.querySelector('[data-field="reshapeFill"]') as HTMLButtonElement).click()
+    await flush()
+    expect(panel.querySelectorAll('[data-reshape-row]')).toHaveLength(2)
+  })
+
+  it('req 5: all eight processing steps can be filled, and text 1 stays distinct from the number 1', async () => {
+    bothOn()
+    const saved = vi.fn()
+    const { container } = mountEditor({
+      rule: rule({ actions: [{ type: 'call_connection', config: storedCall() }] }),
+      onSave: saved,
+    })
+    await flush()
+    await addAction(container)
+    epSetSelect(row(container, 1).querySelector('.meta-rule-editor__action-header .el-select'), 'transform_records')
+    await flush()
+    const panel = trPanel(container, 1)
+    epSetSelect(panel.querySelector('[data-field="reshapeFrom"]'), 'orders')
+    await flush()
+    setInput(panel, '[data-field="reshapeStepName"]', 'tidy')
+    const mapping = panel.querySelector('[data-reshape-row="0"]') as HTMLElement
+    expect(epOptions(mapping.querySelector('[data-field="reshapeSource"]')).map((opt) => opt.value)).toContain('qty')
+    epSetSelect(mapping.querySelector('[data-field="reshapeSource"]'), 'qty')
+    setInput(mapping, '[data-field="reshapeTarget"]', 'qty')
+    const names = ['trim', 'upper', 'lower', 'toNumber', 'toDate', 'defaultValue', 'concat', 'dictMap']
+    for (let index = 0; index < names.length; index += 1) {
+      ;(mapping.querySelector('[data-field="reshapeFnAdd"]') as HTMLButtonElement).click()
+    }
+    await flush()
+    for (let index = 0; index < names.length; index += 1) {
+      epSetSelect(mapping.querySelector(`[data-reshape-fn="${index}"] [data-field="reshapeFn"]`), names[index])
+    }
+    await flush()
+    epSetSelect(mapping.querySelector('[data-reshape-fn="4"] [data-field="reshapeDateFormat"]'), 'datetime')
+    setInput(mapping.querySelector('[data-reshape-fn="5"]') as HTMLElement, '[data-field="reshapeLiteralText"]', '1')
+    const concat = mapping.querySelector('[data-reshape-fn="6"]') as HTMLElement
+    ;(concat.querySelector('[data-reshape-concat-field="qty"] input') as HTMLInputElement).click()
+    setInput(concat, '[data-field="reshapeConcatSeparator"]', '-')
+    clickBox(concat, '[data-field="reshapeConcatCurrent"]')
+    for (let index = 0; index < 5; index += 1) {
+      ;(concat.querySelector('[data-field="reshapeConcatValueAdd"]') as HTMLButtonElement).click()
+    }
+    await flush()
+    const valueKinds = ['text', 'number', 'yes', 'no', 'empty']
+    for (let index = 0; index < valueKinds.length; index += 1) {
+      const value = concat.querySelector(`[data-reshape-concat-value="${index}"]`) as HTMLElement
+      epSetSelect(value.querySelector('[data-field="reshapeLiteralKind"]'), valueKinds[index])
+    }
+    await flush()
+    setInput(concat.querySelector('[data-reshape-concat-value="0"]') as HTMLElement, '[data-field="reshapeLiteralText"]', '1')
+    setInput(concat.querySelector('[data-reshape-concat-value="1"]') as HTMLElement, '[data-field="reshapeLiteralNumber"]', '1')
+    const dict = mapping.querySelector('[data-reshape-fn="7"]') as HTMLElement
+    ;(dict.querySelector('[data-field="reshapeDictAdd"]') as HTMLButtonElement).click()
+    ;(dict.querySelector('[data-field="reshapeDictAdd"]') as HTMLButtonElement).click()
+    await flush()
+    setInput(dict.querySelector('[data-reshape-dict="0"]') as HTMLElement, '[data-field="reshapeDictFrom"]', 'a')
+    setInput(dict.querySelector('[data-reshape-dict="0"]') as HTMLElement, '[data-field="reshapeLiteralText"]', '1')
+    setInput(dict.querySelector('[data-reshape-dict="1"]') as HTMLElement, '[data-field="reshapeDictFrom"]', 'b')
+    epSetSelect(dict.querySelector('[data-reshape-dict="1"] [data-field="reshapeLiteralKind"]'), 'number')
+    await flush()
+    setInput(dict.querySelector('[data-reshape-dict="1"]') as HTMLElement, '[data-field="reshapeLiteralNumber"]', '1')
+    epSetSelect(dict.querySelector('[data-field="reshapeDictFallback"]'), 'empty')
+    epSetSelect(mapping.querySelector('[data-field="reshapeDefaultKind"]'), 'number')
+    await flush()
+    setInput(mapping, '[data-field="reshapeDefaultNumber"]', '1')
+    await flush()
+
+    const payload = await save(container, saved)
+    expect(payload.actions[1].config).toEqual(EIGHT_CONFIG)
+    const fns = (payload.actions[1].config.mapping as { fieldMappings: Array<{ transform: Array<{ args?: { value?: unknown; values?: unknown[] } }> }> }).fieldMappings[0].transform
+    expect(fns[5].args?.value).toBe('1')
+    expect(fns[6].args?.values?.[0]).toBe('1')
+    expect(fns[6].args?.values?.[1]).toBe(1)
+    expect(payload.actions[1].config).not.toHaveProperty('output')
+  })
+
+  it('req 6: renaming a step follows later references; deleting or moving it does not, and a reshape step is a real producer', async () => {
+    bothOn()
+    expect(checkCallConnectionDraftReferences([
+      { type: 'call_connection', stepKey: 'orders', columns: ['orderNo', 'qty'] },
+      { type: 'transform_records', stepKey: 'tidy', fromStep: 'orders', columns: ['qty'] },
+      { type: 'call_connection', key: '{{steps.tidy.output.first.qty}}', columns: null },
+    ])).toBeNull()
+    expect(checkCallConnectionDraftReferences([
+      { type: 'call_connection', stepKey: 'orders', columns: ['qty'] },
+      { type: 'transform_records', stepKey: 'tidy', fromStep: 'orders', columns: ['qty'] },
+      { type: 'call_connection', key: '{{steps.tidy.output.count}}', columns: null },
+    ])).toBeNull()
+    expect(checkCallConnectionDraftReferences([{ type: 'update_record', stepKey: 'orders', columns: null }])?.code).toBe('foreign_step_key')
+
+    const following = () => rule({
+      actions: [
+        { type: 'call_connection', config: storedCall({ inputs: { key: 'SO-1' } }) },
+        { type: 'transform_records', config: storedTransform() },
+        { type: 'call_connection', config: storedCall({ stepKey: 'next', inputs: { key: '{{steps.orders.output.count}}' } }) },
+      ],
+    })
+    const renamed = mountEditor({ rule: following() })
+    await flush()
+    setInput(ccPanel(renamed.container, 0), '[data-field="callConnectionStepKey"]', 'sales')
+    await flush()
+    expect(epSelectValue(trPanel(renamed.container, 1).querySelector('[data-field="reshapeFrom"]'))).toBe('sales')
+    expect(epSelectValue(ccPanel(renamed.container, 2).querySelector('[data-field="callConnectionKeyRef"]')))
+      .toBe('{{steps.sales.output.count}}')
+    ;(row(renamed.container, 0).querySelector('button[title="移除动作"]') as HTMLButtonElement).click()
+    await flush()
+    expect(epSelectValue(trPanel(renamed.container, 0).querySelector('[data-field="reshapeFrom"]'))).toBe('sales')
+    expect(blockText(renamed.container, 'reshape:ref:ref_unknown:0')).toContain('sales')
+    expect(blockText(renamed.container, 'reshape:ref:ref_unknown:0')).toContain('不存在')
+    release(renamed)
+
+    const columnRef = () => rule({
+      actions: [
+        { type: 'call_connection', config: storedCall({ inputs: { key: 'SO-1' } }) },
+        { type: 'transform_records', config: storedTransform() },
+        { type: 'call_connection', config: storedCall({ stepKey: 'next', inputs: { key: '{{steps.tidy.output.first.qty}}' } }) },
+      ],
+    })
+    const linked = mountEditor({ rule: columnRef() })
+    await flush()
+    const choices = optionTexts(ccPanel(linked.container, 2).querySelector('[data-field="callConnectionKeyRef"]'))
+    expect(choices).toContain('tidy 的「qty」')
+    expect(choices).toContain('tidy 的行数')
+    expect(choices).toContain('orders 的「orderNo」')
+    setInput(trPanel(linked.container, 1), '[data-field="reshapeStepName"]', 'neat')
+    await flush()
+    expect(epSelectValue(ccPanel(linked.container, 2).querySelector('[data-field="callConnectionKeyRef"]')))
+      .toBe('{{steps.neat.output.first.qty}}')
+    release(linked)
+
+    const removed = mountEditor({ rule: columnRef() })
+    await flush()
+    ;(row(removed.container, 1).querySelector('button[title="移除动作"]') as HTMLButtonElement).click()
+    await flush()
+    expect(epSelectValue(ccPanel(removed.container, 1).querySelector('[data-field="callConnectionKeyRef"]')))
+      .toBe('{{steps.tidy.output.first.qty}}')
+    expect(blockText(removed.container, 'callConnection:ref_unknown:1')).toContain('tidy')
+    release(removed)
+
+    const moved = mountEditor({ rule: columnRef() })
+    await flush()
+    ;(row(moved.container, 1).querySelector('button[title="下移"]') as HTMLButtonElement).click()
+    await flush()
+    expect(epSelectValue(ccPanel(moved.container, 1).querySelector('[data-field="callConnectionKeyRef"]')))
+      .toBe('{{steps.tidy.output.first.qty}}')
+    expect(blockText(moved.container, 'callConnection:forward:1')).toContain('tidy')
+    release(moved)
+
+    const shifted = mountEditor({ rule: following() })
+    await flush()
+    ;(row(shifted.container, 0).querySelector('button[title="下移"]') as HTMLButtonElement).click()
+    await flush()
+    expect(epSelectValue(trPanel(shifted.container, 0).querySelector('[data-field="reshapeFrom"]'))).toBe('orders')
+    expect(blockText(shifted.container, 'reshape:ref:forward:0')).toContain('orders')
+    expect(blockText(shifted.container, 'reshape:ref:forward:0')).toContain('后面')
+  }, 20000)
+
+  it('req 7: the first read names a picked row by field name, the number can use it, and a rename follows', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ inputs: { key: 'SO-1' } }) }] }),
+    })
+    await flush()
+    const panel = ccPanel(container)
+    expect(panel.querySelector('[data-field="callConnectionRowInput"]')?.textContent).toContain('预览时用点选的那一行')
+    ;(panel.querySelector('[data-field="callConnectionRowAdd"]') as HTMLButtonElement).click()
+    await flush()
+    setInput(panel, '[data-field="callConnectionRowName"]', 'urgent')
+    epSetSelect(panel.querySelector('[data-field="callConnectionRowField"]'), 'fld_flag')
+    await flush()
+    const fieldTexts = optionTexts(panel.querySelector('[data-field="callConnectionRowField"]'))
+    expect(fieldTexts).toContain('名称')
+    expect(fieldTexts).toContain('是否加急')
+    expect(fieldTexts).not.toContain('负责人')
+    expect(fieldTexts.join(' ')).not.toContain('fld_')
+    expect(epOptions(panel.querySelector('[data-field="callConnectionRowField"]')).find((opt) => opt.textContent?.includes('名称'))?.value).toBe('fld_name')
+    expect(epOptions(panel.querySelector('[data-field="callConnectionKeyMode"]')).map((opt) => opt.value)).not.toContain('row')
+    ;(panel.querySelector('[data-field="callConnectionRowAdd"]') as HTMLButtonElement).click()
+    await flush()
+    const names = [...panel.querySelectorAll('[data-field="callConnectionRowName"]')]
+    setControl(names[1], 'item')
+    const fields = [...panel.querySelectorAll('[data-field="callConnectionRowField"]')]
+    epSetSelect(fields[1], 'fld_name')
+    await flush()
+    expect(epOptions(panel.querySelector('[data-field="callConnectionKeyMode"]')).map((opt) => opt.value)).toContain('row')
+    epSetSelect(panel.querySelector('[data-field="callConnectionKeyMode"]'), 'row')
+    await flush()
+    const keyValues = epOptions(panel.querySelector('[data-field="callConnectionKeyRow"]')).map((opt) => opt.value)
+    expect(keyValues).toEqual(['{{row.item}}'])
+    expect(optionTexts(panel.querySelector('[data-field="callConnectionKeyRow"]')).join(' ')).not.toContain('urgent')
+
+    const renamed = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name' } }, inputs: { key: '{{row.item}}' } }) },
+          {
+            type: 'transform_records',
+            config: storedTransform({
+              source: { fromStep: 'orders', withRow: true },
+              mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'item', targetField: 'item', transform: [{ fn: 'concat', args: { fields: ['item'] } }] }] },
+            }),
+          },
+          { type: 'transform_records', config: storedTransform({ stepKey: 'plain', source: { fromStep: 'orders' }, mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'item', targetField: 'kept' }] } }) },
+        ],
+      }),
+    })
+    await flush()
+    setInput(ccPanel(renamed.container), '[data-field="callConnectionRowName"]', 'sku')
+    await flush()
+    expect(epSelectValue(ccPanel(renamed.container).querySelector('[data-field="callConnectionKeyRow"]'))).toBe('{{row.sku}}')
+    expect(epSelectValue(trPanel(renamed.container, 1).querySelector('[data-field="reshapeSource"]'))).toBe('sku')
+    expect((trPanel(renamed.container, 1).querySelector('[data-reshape-concat-field="sku"] input') as HTMLInputElement).checked).toBe(true)
+    expect(epSelectValue(trPanel(renamed.container, 2).querySelector('[data-field="reshapeSource"]'))).toBe('item')
+
+    const unknown = mountEditor({
+      rule: rule({
+        enabled: true,
+        actions: [{ type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_gone' } }, inputs: { key: 'SO-1' } }) }],
+      }),
+    })
+    await flush()
+    const unknownText = optionTexts(ccPanel(unknown.container).querySelector('[data-field="callConnectionRowField"]')).join(' ')
+    expect(unknownText).toContain('不可用的字段')
+    expect(unknownText).not.toContain('fld_gone')
+    expect(blockText(unknown.container, 'callConnection:row_field:0')).toContain('item')
+    expect(blockText(unknown.container, 'callConnection:row_field:0')).not.toContain('fld_gone')
+
+    const checked = mountEditor({
+      rule: rule({
+        actions: [{ type: 'call_connection', config: storedCall({ rowInput: { columns: { urgent: 'fld_flag' } }, inputs: { key: '{{row.urgent}}' } }) }],
+      }),
+    })
+    await flush()
+    expect(epSelectValue(ccPanel(checked.container).querySelector('[data-field="callConnectionKeyRow"]'))).toBe('{{row.urgent}}')
+    expect(blockText(checked.container, 'callConnection:row_checkbox:0')).toContain('勾选框')
+  })
+
+  it('a later read can use a column of the picked row, and can drop a row it may not carry', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name', urgent: 'fld_flag' } }, inputs: { key: 'SO-1' } }) },
+          { type: 'call_connection', config: storedCall({ stepKey: 'lines', rowInput: { columns: { late: 'fld_name' } }, inputs: { key: 'SO-2' } }) },
+        ],
+      }),
+    })
+    await flush()
+    const second = ccPanel(container, 1)
+    epSetSelect(second.querySelector('[data-field="callConnectionKeyMode"]'), 'row')
+    await flush()
+    expect(epOptions(second.querySelector('[data-field="callConnectionKeyRow"]')).map((opt) => opt.value)).toEqual(['{{row.item}}'])
+    expect(epSelectValue(second.querySelector('[data-field="callConnectionKeyRow"]'))).toBe('{{row.item}}')
+    expect(blockText(container, 'callConnection:row_late:1')).not.toBe('')
+    ;(second.querySelector('[data-field="callConnectionRowRemove"]') as HTMLButtonElement).click()
+    await flush()
+    expect(q(container, '[data-action="save-block-reason"][data-reason-key="callConnection:row_late:1"]')).toBeNull()
+    expect(second.querySelector('[data-field="callConnectionRowName"]')).toBeNull()
+  }, 20000)
+
+  it('names typed letter by letter past another one leave the uses of that one alone', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall({ stepKey: 'a', rowInput: { columns: { x: 'fld_name', xy: 'fld_name' } }, inputs: { key: '{{row.x}}' } }) },
+          { type: 'transform_records', config: storedTransform({ stepKey: 'ab', source: { fromStep: 'a' } }) },
+          { type: 'transform_records', config: storedTransform({ stepKey: 'c', source: { fromStep: 'a' } }) },
+          { type: 'transform_records', config: storedTransform({ stepKey: 'e', source: { fromStep: 'ab' } }) },
+          { type: 'call_connection', config: storedCall({ stepKey: 'f', inputs: { key: '{{row.xy}}' } }) },
+        ],
+      }),
+    })
+    await flush()
+    const names = () => [...ccPanel(container).querySelectorAll('[data-field="callConnectionRowName"]')]
+    for (const typed of ['x', 'xz']) {
+      setControl(names()[1], typed)
+      await flush()
+    }
+    const keyOf = (index: number) => epSelectValue(ccPanel(container, index).querySelector('[data-field="callConnectionKeyRow"]'))
+    expect([keyOf(0), keyOf(4)]).toEqual(['{{row.x}}', '{{row.xz}}'])
+    // The first line gives its name up, the second takes it: a use of it is the second line's from then on.
+    for (const [line, name] of [[0, ''], [1, 'x'], [0, 'w']] as const) {
+      setControl(names()[line], name)
+      await flush()
+    }
+    expect([keyOf(0), keyOf(4)]).toEqual(['{{row.x}}', '{{row.x}}'])
+    for (const typed of ['a', 'ad']) {
+      setInput(trPanel(container, 1), '[data-field="reshapeStepName"]', typed)
+      await flush()
+    }
+    expect(epSelectValue(trPanel(container, 2).querySelector('[data-field="reshapeFrom"]'))).toBe('a')
+    expect(epSelectValue(trPanel(container, 3).querySelector('[data-field="reshapeFrom"]'))).toBe('ad')
+  }, 20000)
+
+  it('a picked-row name never takes over a column that was read, nor a step the name of another', async () => {
+    bothOn()
+    const mapping = (sourceField: string) => ({ dialect: 'field_mappings_v1', fieldMappings: [{ sourceField, targetField: 'result' }] })
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall({ rowInput: { columns: { qtyA: 'fld_name' } }, inputs: { key: 'SO-1' } }) },
+          { type: 'transform_records', config: storedTransform({ stepKey: 'tidy', source: { fromStep: 'orders', withRow: true }, mapping: mapping('qty') }) },
+          { type: 'transform_records', config: storedTransform({ stepKey: 'last', source: { fromStep: 'orders', withRow: true }, mapping: mapping('qtyA') }) },
+        ],
+      }),
+    })
+    await flush()
+    const source = (index: number) => epSelectValue(trPanel(container, index).querySelector('[data-field="reshapeSource"]'))
+    const rowName = () => ccPanel(container).querySelector('[data-field="callConnectionRowName"]') as Element
+    for (const typed of ['qty', 'qtyB']) {
+      setControl(rowName(), typed)
+      await flush()
+    }
+    expect([source(1), source(2)]).toEqual(['qty', 'qtyB'])
+
+    const from = () => epSelectValue(trPanel(container, 2).querySelector('[data-field="reshapeFrom"]'))
+    setInput(trPanel(container, 1), '[data-field="reshapeStepName"]', '')
+    await flush()
+    setInput(ccPanel(container), '[data-field="callConnectionStepKey"]', 'tidy')
+    await flush()
+    setInput(trPanel(container, 1), '[data-field="reshapeStepName"]', 'other')
+    await flush()
+    expect(from()).toBe('tidy')
+  }, 20000)
+
+  it('a stored date step without a format keeps the time, and a join says what it will include', async () => {
+    bothOn()
+    const stored = storedTransform({ mapping: { dialect: 'field_mappings_v1', fieldMappings: [
+      { sourceField: 'orderNo', targetField: 'day', transform: [{ fn: 'toDate' }] },
+      { sourceField: 'orderNo', targetField: 'joined', transform: [{ fn: 'concat', args: { fields: ['gone'], separator: '-' } }] },
+    ] } })
+    const saved = vi.fn()
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall() }, { type: 'transform_records', config: stored }] }), onSave: saved })
+    await flush()
+    const panel = trPanel(container, 1)
+    expect(epSelectValue(panel.querySelector('[data-field="reshapeDateFormat"]'))).toBe('datetime')
+    expect((panel.querySelector('[data-field="reshapeConcatCurrent"] input') as HTMLInputElement).checked).toBe(true)
+    expect(blockText(container, 'reshape:column_missing:1')).toContain('gone')
+    clickBox(panel, '[data-reshape-concat-field="gone"]')
+    await flush()
+    clickBox(panel, '[data-reshape-concat-field="qty"]')
+    await flush()
+    const payload = await save(container, saved)
+    const mappings = (payload.actions as Array<{ config: { mapping: { fieldMappings: Array<{ transform: unknown }> } } }>)[1].config.mapping.fieldMappings
+    expect(mappings[0].transform).toEqual([{ fn: 'toDate' }])
+    expect(mappings[1].transform).toEqual([{ fn: 'concat', args: { fields: ['qty'], separator: '-' } }])
+  }, 20000)
+
+  it('a second line with the same row name counts as an edit', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name' } }, inputs: { key: 'SO-1' } }) }] }),
+    })
+    await flush()
+    const testRun = () => q(container, '[data-action="test"]') as HTMLButtonElement
+    expect(testRun().disabled).toBe(false)
+    ;(ccPanel(container).querySelector('[data-field="callConnectionRowAdd"]') as HTMLButtonElement).click()
+    await flush()
+    setControl([...ccPanel(container).querySelectorAll('[data-field="callConnectionRowName"]')][1], 'item')
+    epSetSelect([...ccPanel(container).querySelectorAll('[data-field="callConnectionRowField"]')][1], 'fld_name')
+    await flush()
+    expect(testRun().disabled).toBe(true)
+  }, 20000)
+
+  it('refuses numbers it would change, keeps every table entry, and counts named steps as the server does', () => {
+    const number = (text: string) => literalToValue({ kind: 'number', text: '', number: text })
+    for (const changed of ['9007199254740993', '-9007199254740993', '1e-400', '1e999']) expect(number(changed), changed).toEqual({ ok: false })
+    for (const [text, value] of [['0', 0], ['-0.0', -0], ['0e5', 0], ['1.5', 1.5], ['9007199254740991', 9007199254740991]] as const) expect(number(text), text).toEqual({ ok: true, value })
+    const table = storedTransform({ mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'qty', targetField: 'qty', transform: [{ fn: 'dictMap', args: { map: Object.fromEntries([['__proto__', 'X']]) } }] }] } })
+    expect(JSON.stringify(buildTransformRecordsConfig(transformRecordsDraftFromConfig(table)))).toContain('{"__proto__":"X"}')
+    const named = (count: number) => Array.from({ length: count }, (_, index) => ({ type: index < 4 ? 'call_connection' : 'transform_records', stepKey: `s${index}`, columns: null }))
+    expect(checkCallConnectionDraftReferences(named(8))).toBeNull()
+    expect(checkCallConnectionDraftReferences(named(9))).toEqual({ code: 'step_key_many', index: 8 })
+  })
+
+  it('a new rule that reads a picked row is sent switched off; another new rule says nothing about it', async () => {
+    bothOn()
+    const seed = (config: Record<string, unknown>) => {
+      const { id: _id, sheetId: _sheet, enabled: _enabled, ...rest } = rule({ actions: [{ type: 'call_connection', config }] })
+      return rest
+    }
+    const picked = vi.fn()
+    const first = mountEditor({ rule: null, seedRule: seed(storedCall({ rowInput: { columns: { item: 'fld_name' } }, inputs: { key: '{{row.item}}' } })), onSave: picked })
+    await flush()
+    expect((await save(first.container, picked)).enabled).toBe(false)
+    release(first)
+    const plain = vi.fn()
+    const second = mountEditor({ rule: null, seedRule: seed(storedCall({ inputs: { key: 'SO-1' } })), onSave: plain })
+    await flush()
+    expect(await save(second.container, plain)).not.toHaveProperty('enabled')
+  }, 20000)
+
+  it('one value listed twice in a table blocks the save instead of losing a line', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall() },
+          { type: 'transform_records', config: storedTransform({ mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'qty', targetField: 'qty', transform: [{ fn: 'dictMap', args: { map: { 1: 'one', 2: 'two' } } }] }] } }) },
+        ],
+      }),
+    })
+    await flush()
+    expect(q(container, '[data-action="save-block-reason"][data-reason-key^="reshape:"]')).toBeNull()
+    setControl([...trPanel(container, 1).querySelectorAll('[data-field="reshapeDictFrom"]')][1], '1')
+    await flush()
+    expect(blockText(container, 'reshape:dict_duplicate:1')).toContain('「1」')
+  }, 20000)
+
+  it('req 8: a rule that uses a picked row says it can only be previewed, and an enabled rule cannot be saved', async () => {
+    bothOn()
+    const preview = mountEditor({
+      rule: rule({
+        enabled: true,
+        actions: [{ type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name' } }, inputs: { key: '{{row.item}}' } }) }],
+      }),
+      onSave: vi.fn(),
+    })
+    await flush()
+    expect(ccPanel(preview.container).querySelector('[data-field="callConnectionRowPreviewOnly"]')?.textContent).toContain('这样的规则只能预览，不能启用')
+    expect(blockText(preview.container, 'callConnection:preview_only')).toContain('只能预览')
+    expect(blockText(preview.container, 'callConnection:preview_only')).toContain('停用')
+    expect((q(preview.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+
+    const bare = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ inputs: { key: 'SO-1' } }) }] }) })
+    await flush()
+    expect(ccPanel(bare.container).querySelector('[data-field="callConnectionRowPreviewOnly"]')).toBeNull()
+
+    const saved = vi.fn()
+    const off = mountEditor({
+      rule: rule({
+        enabled: false,
+        actions: [{ type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name' } }, inputs: { key: '{{row.item}}' } }) }],
+      }),
+      onSave: saved,
+    })
+    await flush()
+    const payload = await save(off.container, saved)
+    expect(payload.actions[0].config).toMatchObject({ rowInput: { columns: { item: 'fld_name' } }, inputs: { key: '{{row.item}}' } })
+  })
+
+  it('req 9: column and parse refusals match the server sentence, and the screen says it in everyday words', async () => {
+    bothOn()
+    const path = 'actions[1].config'
+    const clashConfig = {
+      ...storedTransform({ source: { fromStep: 'orders', withRow: true } }),
+      output: { columns: ['qty'] },
+    }
+    const clashParsed = parseTransformRecordsConfig(clashConfig, path)
+    expect(clashParsed).not.toHaveProperty('error')
+    const clash = checkTransformColumns(path, (clashParsed as { config: never }).config, ['orderNo', 'qty'], ['orderNo'])
+    expect(clash?.message).toBe('actions[1].config.source.withRow: the picked row and the source step both have a column orderNo')
+    const badDate = parseTransformRecordsConfig({
+      stepKey: 'tidy',
+      source: { fromStep: 'orders' },
+      mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'qty', targetField: 'qty', transform: [{ fn: 'toDate', args: { format: 'time' } }] }] },
+    }, path)
+    expect(badDate).toEqual({ error: 'actions[1].config.mapping.fieldMappings[0].transform[0].args.format is not valid for toDate' })
+
+    const clashing = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall({ rowInput: { columns: { orderNo: 'fld_name' } }, inputs: { key: 'SO-1' } }) },
+          { type: 'transform_records', config: clashConfig },
+        ],
+      }),
+    })
+    await flush()
+    expect(blockText(clashing.container, 'reshape:column_clash:1')).toContain('orderNo')
+    expect(blockText(clashing.container, 'reshape:column_clash:1')).toContain('都有')
+    expect(blockText(clashing.container, 'reshape:column_clash:1')).not.toContain('withRow')
+
+    const missing = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall() },
+          { type: 'transform_records', config: storedTransform({ mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'ghost', targetField: 'qty' }] } }) },
+        ],
+      }),
+    })
+    await flush()
+    expect(blockText(missing.container, 'reshape:column_missing:1')).toContain('ghost')
+    expect(blockText(missing.container, 'reshape:column_missing:1')).not.toContain('sourceField')
+
+    const duplicate = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall() },
+          {
+            type: 'transform_records',
+            config: storedTransform({
+              mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'qty', targetField: 'qty' }, { sourceField: 'orderNo', targetField: 'qty' }] },
+            }),
+          },
+        ],
+      }),
+    })
+    await flush()
+    expect(blockText(duplicate.container, 'reshape:duplicate_target:1')).toContain('用了两次')
+    expect(blockText(duplicate.container, 'reshape:duplicate_target:1')).toContain('qty')
+    expect(trPanel(duplicate.container, 1).textContent ?? '').not.toMatch(BANNED)
+  })
+
+  it('req 10: the flow view and the library can add the action and show how many columns it writes', async () => {
+    bothOn()
+    const five = ['c1', 'c2', 'c3', 'c4', 'c5'].map((name) => ({ targetField: name, defaultValue: null }))
+    const flow = buildAutomationFlow(rule({
+      actions: [
+        { type: 'call_connection', config: storedCall() },
+        { type: 'transform_records', config: { output: { columns: ['c1', 'c2', 'c3', 'c4', 'c5'] }, mapping: { fieldMappings: [{ targetField: 'only' }] } } },
+      ],
+    }), { isZh: true, fieldLabel: (id) => id })
+    expect(flow.steps[1].summary).toBe('转换读到的数据：5 列')
+    expect(flow.steps[1].category).toBe('integration')
+    const english = buildAutomationFlow(rule({
+      actions: [{ type: 'transform_records', config: { mapping: { fieldMappings: five } } }],
+    }), { isZh: false, fieldLabel: (id) => id })
+    expect(english.steps[0].summary).toBe('Reshape the rows that were read: 5 columns')
+    expect(english.steps[0].summary).not.toMatch(/transform/i)
+
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall() },
+          { type: 'transform_records', config: storedTransform({ mapping: { dialect: 'field_mappings_v1', fieldMappings: five }, output: { columns: five.map((row) => row.targetField) } }) },
+        ],
+      }),
+    })
+    await flush()
+    expect(row(container, 1).querySelector('[data-field="actionSummary"]')?.textContent?.trim()).toBe('转换读到的数据：5 列')
+    flowMode(container)
+    await flush()
+    const summaries = [...container.querySelectorAll('[data-flow-step="true"]')].map((el) => el.querySelector('[data-flow-step-summary="true"]')?.textContent?.trim())
+    expect(summaries).toContain('转换读到的数据：5 列')
+
+    const library = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall() }] }) })
+    await flush()
+    flowMode(library.container)
+    await flush()
+    const entry = q(library.container, '[data-library-entry="transform_records"]') as HTMLButtonElement
+    expect(entry.disabled).toBe(false)
+    entry.click()
+    await flush()
+    const added = [...library.container.querySelectorAll('[data-flow-step="true"]')].map((el) => ({
+      type: el.getAttribute('data-step-type'),
+      summary: el.querySelector('[data-flow-step-summary="true"]')?.textContent?.trim(),
+    }))
+    expect(added[1]).toEqual({ type: 'transform_records', summary: '转换读到的数据：1 列' })
+  })
+
+  it('req 11: saving and reopening restores every processing step', async () => {
+    bothOn()
+    const saved = vi.fn()
+    const first = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall() },
+          { type: 'transform_records', config: { ...EIGHT_CONFIG, output: { columns: ['qty'] } } },
+        ],
+      }),
+      onSave: saved,
+    })
+    await flush()
+    expectEightPanel(first.container, 1)
+    const payload = await save(first.container, saved)
+    expect(payload.actions[1].config).toEqual(EIGHT_CONFIG)
+    expect(JSON.stringify(payload.actions[1].config)).not.toMatch(/"output"|trStepKey|trFromStep|trMappings/)
+
+    const second = mountEditor({
+      rule: rule({ actions: payload.actions as AutomationRule['actions'] }),
+      onSave: vi.fn(),
+    })
+    await flush()
+    expectEightPanel(second.container, 1)
+  })
+
+  it('req 12: everyday wording, token colors, and the host string is never shown', () => {
+    const poisoned = { ...ORDERS, host: 'https://example.test/orders' }
+    expect(JSON.stringify(normalizeReadSourceConfigRow(poisoned))).not.toContain('example.test')
+    const keys = [
+      'editor.libraryDescTransformRecords',
+      'editor.libraryLockTransformSwitchOff',
+      'editor.libraryLockTransformStepOutputsOff',
+      'editor.libraryLockTransformNeedsEarlier',
+      'callConnection.rowSection',
+      'callConnection.rowName',
+      'callConnection.rowField',
+      'callConnection.rowAdd',
+      'callConnection.rowFieldUnavailable',
+      'callConnection.rowPreviewOnly',
+      'callConnection.keyModeRow',
+      'reshape.disabledCall',
+      'reshape.disabledStepOutputs',
+      'reshape.fromLabel',
+      'reshape.stepNameLabel',
+      'reshape.withRow',
+      'reshape.fill',
+      'reshape.sourceLabel',
+      'reshape.targetLabel',
+      'reshape.fnAdd',
+      'reshape.defaultLabel',
+      'reshape.dateTime',
+      'reshape.dictFrom',
+      'reshape.dictFallback',
+      'reshape.concatCurrent',
+      'reshape.needsEarlier',
+    ] as const
+    for (const key of keys) {
+      expect(automationLabel(key, true), key).not.toMatch(BANNED)
+      expect(automationLabel(key, false), key).not.toMatch(BANNED)
+    }
+    for (const name of ['trim', 'upper', 'lower', 'toNumber', 'toDate', 'defaultValue', 'concat', 'dictMap']) {
+      expect(reshapeFunctionLabel(name, true), name).not.toMatch(BANNED)
+      expect(reshapeFunctionLabel(name, false), name).not.toMatch(BANNED)
+    }
+    expect(automationActionTypeLabel('transform_records', true)).toBe('转换读到的数据')
+    expect(automationActionTypeLabel('transform_records', false)).not.toMatch(BANNED)
+    expect(transformRecordsSummaryText(5, true)).toBe('转换读到的数据：5 列')
+    for (const code of ['switch_off', 'column_missing', 'column_clash', 'duplicate_target', 'transform_first', 'with_row']) {
+      expect(transformBlockText(code, 0, true), code).not.toMatch(BANNED)
+      expect(transformBlockText(code, 0, false), code).not.toMatch(BANNED)
+    }
+    for (const code of ['preview_only', 'row_checkbox', 'row_field', 'row_undeclared']) {
+      expect(callConnectionBlockText(code, 0, true), code).not.toMatch(BANNED)
+    }
+    const source = readFileSync(resolve(__dirname, '../src/multitable/components/MetaAutomationTransformRecordsConfig.vue'), 'utf8')
+    const style = source.slice(source.lastIndexOf('<style'))
+    expect(style).toContain('var(--ms-')
+    expect(style).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+    expect(style).not.toMatch(/rgb\(|hsl\(/)
+  })
+
+  it('req 12b: a rendered reshape step never shows the host or the internal words', async () => {
+    bothOn()
+    const { container } = mountEditor({
+      rule: rule({
+        actions: [
+          { type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name' } }, inputs: { key: 'SO-1' } }) },
+          { type: 'transform_records', config: { ...EIGHT_CONFIG, output: { columns: ['qty'] } } },
+        ],
+      }),
+    })
+    await flush()
+    const visible = `${trPanel(container, 1).textContent ?? ''}\n${ccPanel(container).textContent ?? ''}`
+    expect(visible).not.toContain('example.test')
+    expect(visible).not.toMatch(BANNED)
+    expect(container.textContent).not.toContain('example.test')
+  })
+})

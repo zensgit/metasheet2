@@ -53,20 +53,20 @@ v-model.trim="reviewRef" data-testid="sp-target-review"
           我确认登记此应用和表单，永久占用一个新目标名额。
         </label>
       </div>
+      <p v-if="error" ref="errorNote" role="alert" tabindex="-1" class="target-edit__error" data-testid="sp-target-error">{{ error }}</p>
       <div class="target-edit__actions">
-        <small>{{ saveHint || '仅保存配置，不会向宜搭发送记录。' }}</small>
+        <small>{{ error && !confirmed ? '处理后请重新勾选确认，再保存。' : saveHint || '仅保存到当前这张表，不会向宜搭发送记录。' }}</small>
         <button type="button" :disabled="saving" @click="emit('close')">取消</button>
         <button class="primary" type="button" data-testid="sp-target-save" :disabled="!maySave" @click="save">
           {{ saving ? '正在保存…' : target ? '保存配置' : '登记并保存配置' }}
         </button>
       </div>
     </template>
-    <p v-if="error" role="alert">{{ error }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { randomUuid } from '../../../utils/uuid'
 import { YidaOwnerClientError, type YidaOwnerClient, type YidaOwnerTarget } from '../../../services/integration/yidaOwner'
 import { validYidaConnectionName, type createYidaInitializationClient, type YidaInitializationState } from '../../../services/integration/yidaInitialization'
@@ -133,6 +133,17 @@ watch([name, viewId, enabled, reviewRef, catalog, rows], () => {
 const lifetime = new AbortController()
 onBeforeUnmount(() => lifetime.abort())
 let registrationUncertain = false
+const errorNote = ref<HTMLElement | null>(null)
+// The server answers with a closed code only. Each sentence names what the owner can do about that code.
+const saveFailures: Readonly<Record<string, string>> = {
+  YIDA_INITIALIZATION_CONFLICT: '没有保存。可能是所选连接的凭据、组织 ID，或项目号、物料编码等关键字段的对应与登记此目标时不一致，也可能是配置已在别处改过。请先返回列表刷新，再用登记时的连接和字段对应重试。',
+  YIDA_INITIALIZATION_FORM_READ_REQUIRED: '没有保存。表单字段的读取结果已过期，或与当前的字段对应不符。请点「查看连接」重新读取表单字段。重新读取会重建下方的字段对应，请先记下手工填写的选项。',
+  YIDA_INITIALIZATION_CONNECTION_REVOKED: '没有保存。所选的宜搭连接已停用或已被删除，请点「查看连接」换一个可用的连接。',
+  YIDA_INITIALIZATION_APP_MISMATCH: '没有保存。所选连接属于另一个宜搭应用，请点「查看连接」选择此表单所在应用的连接。',
+  YIDA_INITIALIZATION_INPUT: '没有保存。有字段对应或选项不符合要求，请核对必填项、字段类型和宜搭选项。',
+  YIDA_OWNER_HTTP_INPUT: '没有保存。有字段对应或选项不符合要求，请核对必填项、字段类型和宜搭选项。',
+  YIDA_CONNECTION_TEST_DISABLED: '没有保存。保存连接、测试连接或读取表单字段的开关未开启，请联系平台管理员。',
+}
 async function save() {
   const data = mapping.value.value, directory = catalog.value
   if (!maySave.value || !data || !directory) return
@@ -167,9 +178,13 @@ async function save() {
     const code = reason instanceof YidaOwnerClientError ? reason.code : ''
     confirmed.value = false; register.value = false
     error.value = !target.value ? '未确认登记结果。请刷新目标列表核对后再操作。'
-      : code.endsWith('_CONFLICT') ? '目标或映射已变更，请返回列表刷新后再编辑。'
+      : Object.hasOwn(saveFailures, code) ? saveFailures[code]
         : code.endsWith('_DENIED') ? '没有保存此配置的权限。'
           : '未确认配置保存结果。请刷新列表核对，必要时重新读表。已登记的目标无需再次登记。'
+    void nextTick(() => {
+      errorNote.value?.scrollIntoView?.({ block: 'center' })
+      errorNote.value?.focus({ preventScroll: true })
+    })
   } finally {
     if (!signal.aborted) { saving.value = false; emit('busy', false) }
   }
@@ -194,4 +209,5 @@ async function save() {
 .target-edit__actions { border-top: 1px solid var(--ms-border-light); padding-top: 12px; justify-content: flex-end; }
 .target-edit small { color: var(--ms-text-2); font-size: 13px; }
 .target-edit__actions small { margin-right: auto; }
+.target-edit__error { padding: 10px 12px; border: 1px solid currentColor; border-radius: 8px; line-height: 1.6; }
 </style>
