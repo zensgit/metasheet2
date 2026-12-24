@@ -78,6 +78,7 @@ node __tests__/stock-preparation-handoff-advance-tenant-wall.test.cjs
 node __tests__/stock-preparation-project-target-store.test.cjs
 node __tests__/stock-preparation-project-targets.test.cjs
 node __tests__/stock-preparation-project-target-routes.test.cjs
+node __tests__/stock-preparation-project-source-check-limit.test.cjs
 node __tests__/stock-preparation-project-delete-routes.test.cjs
 node __tests__/stock-preparation-project-target-call-site-guard.test.cjs
 node __tests__/stock-preparation-project-target-pack-reinstall.test.cjs
