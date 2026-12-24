@@ -825,6 +825,18 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     await expect(page.getByTestId('stock-prep-operator-home')).toBeVisible()
     await expect(toggle).toHaveText('项目列表')
     await expect(board).toHaveCount(0)
+
+    // 从帮助页的链接回列表,结果和点菜单一样。
+    await page.getByTestId('stock-prep-operator-home-search').fill(SYN_PROJECT_A)
+    await page.getByTestId('stock-prep-operator-home-card-open').click()
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
+    await openStockPrepNavigation(page)
+    await page.getByTestId('stock-prep-tab-help').click()
+    await page.getByTestId('stock-prep-help-link-daily').click()
+    await expect(page.getByTestId('stock-prep-operator-home')).toBeVisible()
+    await expect(toggle).toHaveText('项目列表')
+    await expect(board).toHaveCount(0)
+    await expect(page).not.toHaveURL(/projectNo=/)
     expectNoUnmockedRoutes(log)
   })
 

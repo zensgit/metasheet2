@@ -1299,6 +1299,9 @@ function handleNavigateStage(viewKey: string, projectNo?: string): boolean {
     // One replace, made by `handleProjectNoSelect` — whose query already comes from `shellQueryBase()`,
     // so 项目查询's bits are dropped in the SAME navigation rather than in a second one racing it.
     handleProjectNoSelect(projectNo.trim())
+  } else if (viewKey === 'home' && selectedProjectNo.value.length > 0) {
+    // Same as picking 项目列表 in the menu: the list means no project is open.
+    handleProjectNoSelect('')
   } else dropStaleProjectQueryState()
   return true
 }

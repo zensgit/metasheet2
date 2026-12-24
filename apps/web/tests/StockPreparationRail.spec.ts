@@ -711,6 +711,25 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(trigger.textContent?.trim()).toBe('项目列表')
   })
 
+  it('D3: 从帮助页回到项目列表,和点菜单一样关掉项目 —— 菜单项与地址栏里的项目号都不留', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    h.roles = []
+    h.route = { path: '/stock-prep', fullPath: '/stock-prep', meta: {}, query: { projectNo: 'PROJECT-A' } }
+    const root = await mountShell()
+    expect(await waitForActive(root)).toBe('project-board')
+    ;(root.querySelector('[data-testid="stock-prep-tab-help"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).not.toBeNull()
+    h.router.replace.mockClear()
+
+    ;(root.querySelector('[data-testid="stock-prep-help-link-daily"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
+    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).toBeNull()
+    expect(h.router.replace).toHaveBeenCalledTimes(1)
+    expect(h.router.replace.mock.calls[0][0].query).not.toHaveProperty('projectNo')
+  })
+
   it('导航按钮:英文跟随当前页名,折叠区里的旧页也认;落地页没定之前不报任何页名', async () => {
     h.locale = 'en'
     h.roles = ['admin']
