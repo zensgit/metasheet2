@@ -77,8 +77,8 @@ function registryPosture(project: StockPreparationOperatorProject, pending: numb
 }
 
 /**
- * The five home filter chips, matching §3 wireframe A ④ (全部 / 等您拿主意 / 卡住了 / 可以导出 /
- * 还没拉过). `all` is a real chip rather than "press nothing": with `unknown` cards in the grid the
+ * The five home filters (全部 / 待确认 / 受阻 / 可导出 / 未拉取) are shared with project queries.
+ * `all` is a real chip rather than "press nothing": with `unknown` projects in the list the
  * other four no longer sum to the card count, so a person who pressed one needs a labelled way back
  * that also tells them how many there are in total.
  */
@@ -98,10 +98,10 @@ export type StockPrepHomeFilterKey = typeof STOCK_PREP_HOME_FILTER_KEYS[number]
  */
 export const STOCK_PREP_HOME_STATUS_LABELS: Record<StockPrepHomeFilterKey, readonly [string, string]> = Object.freeze({
   all: ['全部', 'All'],
-  pending_decision: ['等您拿主意', 'Waiting on you'],
-  blocked: ['卡住了', 'Blocked'],
-  ready: ['可以导出', 'Ready to export'],
-  not_pulled: ['还没拉过', 'Not pulled yet'],
+  pending_decision: ['待确认', 'Pending'],
+  blocked: ['受阻', 'Blocked'],
+  ready: ['可导出', 'Ready to export'],
+  not_pulled: ['未拉取', 'Not pulled'],
 })
 
 /** `bi(...)`-ready accessor — spares every caller its own `STOCK_PREP_HOME_STATUS_LABELS[key]` index. */

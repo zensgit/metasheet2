@@ -9,6 +9,7 @@ export interface RuleEditorDraft {
   active: DispositionPlan
   saved: DispositionPlan[]
   trialCopies?: DispositionPlan[]
+  copyName?: string
   candidate: DispositionPlan
   selected: DispositionPlan
   open: boolean

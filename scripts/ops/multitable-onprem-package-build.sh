@@ -44,14 +44,26 @@ CHECKSUM_FILE="${OUTPUT_DIR}/SHA256SUMS"
 checksum_tmp=""
 PACKAGE_RUN_LABEL="${PACKAGE_TAG%%-*}"
 windows_yida_push=true
+r90=false
+windows_yida_policy=""
 # PREP2 candidates must never turn a local stock-preparation upgrade into
 # an opt-in to external delivery. The installer leaves existing site choices alone.
 if [[ "$PACKAGE_RUN_LABEL" =~ ^[rR]88$ || "$PACKAGE_RUN_LABEL" =~ ^[pP][rR][eE][pP]2$ ]]; then
   windows_yida_push=false
+elif [[ "$PACKAGE_RUN_LABEL" =~ ^[rR]90$ ]]; then
+  r90=true
+  windows_yida_push=false
+  windows_yida_policy='"windowsYidaPolicy": "force-off",'
 fi
 
 function windows_yida_guide() {
-  if [[ "$windows_yida_push" == false ]]; then
+  if [[ "$r90" == true ]]; then
+    cat <<'GUIDE'
+  R90 Windows apply and recovery force all seven YiDa switches off.
+  Plan is read-only. Use the matching R90 sidecar, verified migration plan
+  and recoverable backup. See R90-Windows.md in the verification kit.
+GUIDE
+  elif [[ "$windows_yida_push" == false ]]; then
     cat <<'GUIDE'
   This package does not manage YiDa switches. It preserves existing settings.
   Check they are disabled in the approved configuration before local acceptance.
@@ -418,7 +430,7 @@ EOF
 }
 
 function write_windows_first_hop_bootstrap_assets() {
-  cp "${ROOT_DIR}/scripts/ops/multitable-onprem-deploy-launcher.ps1" "$BOOTSTRAP_PS1_TMP_PATH"
+  cp "${PACKAGE_ROOT}/scripts/ops/multitable-onprem-deploy-launcher.ps1" "$BOOTSTRAP_PS1_TMP_PATH"
 
   cat > "$BOOTSTRAP_BAT_TMP_PATH" <<EOF
 @echo off
@@ -517,7 +529,7 @@ EOF
   "version": "${PACKAGE_VERSION}",
   "tag": "${PACKAGE_TAG}",
   "artifactKind": "deployable-onprem-app-package",
-  "windowsYidaPush": ${windows_yida_push},
+  "windowsYidaPush": ${windows_yida_push},${windows_yida_policy}
   "deployMode": "fresh-extract-or-existing-root-apply",
   "directReplaceSafe": false,
   "nodeModulesBundled": false,
@@ -690,6 +702,11 @@ fi
 
 trap cleanup EXIT
 
+if [[ "$r90" == true ]]; then
+  r90_kit="${OUTPUT_DIR}/${PACKAGE_NAME}-verification"
+  [[ ! -e "$r90_kit" && ! -L "$r90_kit" ]] || die "Use a new R90 verification output directory"
+fi
+
 for rel in "${REQUIRED_PATHS[@]}"; do
   [[ -e "${ROOT_DIR}/${rel}" ]] || die "Required file missing before packaging: ${rel}"
 done
@@ -714,6 +731,9 @@ stamp_packaged_package_manager
 write_windows_entrypoints
 write_deployment_guides
 write_build_provenance
+if [[ "$r90" == true ]]; then
+  run node "${ROOT_DIR}/scripts/ops/r90/installer-profile.mjs" "$PACKAGE_ROOT"
+fi
 
 cat > "${PACKAGE_ROOT}/INSTALL.txt" <<EOF
 MetaSheet Multitable On-Prem Package
@@ -873,6 +893,9 @@ write_sha_file "$ARCHIVE_TGZ_TMP_PATH"
 write_sha_file "$ARCHIVE_ZIP_TMP_PATH"
 write_sha_file "$BOOTSTRAP_PS1_TMP_PATH"
 write_sha_file "$BOOTSTRAP_BAT_TMP_PATH"
+if [[ "$r90" == true ]]; then
+  run node "${ROOT_DIR}/scripts/ops/r90/build-kit.mjs" "$PACKAGE_ROOT" "$TMP_OUTPUT_DIR"
+fi
 
 checksum_tmp="$(mktemp)"
 if [[ -f "$CHECKSUM_FILE" ]]; then
@@ -897,7 +920,7 @@ cat > "${METADATA_JSON_TMP_PATH}" <<EOF
   "version": "${PACKAGE_VERSION}",
   "tag": "${PACKAGE_TAG}",
   "artifactKind": "deployable-onprem-app-package",
-  "windowsYidaPush": ${windows_yida_push},
+  "windowsYidaPush": ${windows_yida_push},${windows_yida_policy}
   "deployMode": "fresh-extract-or-existing-root-apply",
   "directReplaceSafe": false,
   "nodeModulesBundled": false,
@@ -933,6 +956,10 @@ mv "$BOOTSTRAP_BAT_SHA_TMP_PATH" "${BOOTSTRAP_BAT_PATH}.sha256"
 mv "$checksum_tmp" "$CHECKSUM_FILE"
 checksum_tmp=""
 mv "${METADATA_JSON_TMP_PATH}" "${METADATA_JSON_PATH}"
+if [[ "$r90" == true ]]; then
+  mv "$TMP_OUTPUT_DIR/verification" "$r90_kit"
+  info "  verification_kit: $r90_kit"
+fi
 rm -rf "$TMP_OUTPUT_DIR"
 
 info "Package built:"

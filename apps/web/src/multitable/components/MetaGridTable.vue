@@ -2749,12 +2749,17 @@ function onGridFocusOut(e: FocusEvent) {
 // root (or the focused gridcell itself), exactly what onKeydown's gate accepts; a focused descendant
 // control (checkbox, button, the cell editor's input) keeps its native paste. Two more rules: never
 // while a cell editor is open, and never when the caret sits inside an editable element.
+// One exception: a right-click in the row's checkbox column leaves the caret on the checkbox, so the paste
+// after 「复制此行」 is dispatched there. While copied rows wait to be pasted, their own text is taken from
+// it, and only that: any other text there names no cell the user chose.
 const PASTE_NATIVE_EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
 function isGridPasteEvent(e: ClipboardEvent): boolean {
   if (typeof document === 'undefined') return false
   if (!isGridOwnFocusElement(document.activeElement as HTMLElement | null)) return false
   const target = e.target
-  return !(target instanceof Element && target !== gridRoot.value && target.closest(PASTE_NATIVE_EDITABLE))
+  if (!(target instanceof Element) || target === gridRoot.value) return true
+  if (target.matches('input[type="checkbox"]')) return rowsOnClipboard.waiting && isCopiedRowsText(pasteEventText(e) ?? '')
+  return !target.closest(PASTE_NATIVE_EDITABLE)
 }
 function onGridPaste(e: ClipboardEvent) {
   if (editCell.value || !isGridPasteEvent(e)) return

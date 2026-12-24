@@ -851,6 +851,24 @@ describe('MetaRecordInspector (W2 S3 shell)', () => {
       app.unmount()
     })
 
+    it('comments tab: the host closes the composer for a while without losing its text', async () => {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const app = createApp({
+        render: () => h(MetaRecordInspector, {
+          visible: true, record: RECORD, fields: FIELDS, canEdit: true, canComment: true, canDelete: false,
+          sheetId: 'sheet_1', apiClient: fakeApiClient() as any, openComments: true, comments: [],
+          commentDraft: 'half a comment', commentComposerDisabled: true,
+        }),
+      })
+      app.mount(container)
+      await flushUi()
+      const textarea = container.querySelector('textarea.meta-comment-composer__textarea') as HTMLTextAreaElement
+      expect(textarea.disabled).toBe(true)
+      expect(textarea.value).toBe('half a comment')
+      app.unmount()
+    })
+
     it('details tab: typing "@term" in a rich longText field calls the search handed to the inspector', async () => {
       const search = fakeMentionSearch()
       const container = document.createElement('div')

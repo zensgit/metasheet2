@@ -1,4 +1,5 @@
 'use strict'
+const { parseRulesAtReceipt } = require('./stock-preparation-material-change-rules.cjs')
 
 const crypto = require('node:crypto')
 
@@ -233,7 +234,7 @@ const ROUTES = [
   //   POST target  — CREATE the project's sheet from the frozen template and register it; PULL tier.
   //                  This is the named exception to R-11 「stock-prep 档不开 provisioning」 (R-35):
   //                  only from this entry, only the frozen template, objectId and sheet id derived
-  //                  server-side, an EMPTY closed request body, at most 200 rows per tenant, audited.
+  //                  server-side, only the optional pull selector, at most 200 rows per tenant, audited.
   //                  201 created / 200 already registered; the G1 role grant follows the create.
   //   GET  project-targets — the tenant's registry rows (handles and enums only); OPERATE.
   //   POST target/archive  — S4: 归档代替删除 (Q2). active → archived on the REGISTRY ROW ONLY: the
@@ -639,6 +640,7 @@ const {
   createStockPreparationTableActionRegistry,
   createTargetScopedRecordsApi,
   dryRunStockPreparationAction,
+  checkStockPreparationProjectSource,
   largeBomBackgroundExpansionCaps,
   prepareStockPreparationConfirmationDecisions,
   prepareStockPreparationMvpSnapshot,
@@ -2385,6 +2387,7 @@ const VALID_TABLE_ACTION_LARGE_BOM_START_BODY_KEYS = new Set(['parameters'])
 const VALID_TABLE_ACTION_LARGE_BOM_PLAN_BODY_KEYS = new Set(['conflictPolicyReview'])
 const VALID_TABLE_ACTION_LARGE_BOM_APPLY_START_BODY_KEYS = new Set(['confirm'])
 const VALID_EMPTY_REQUEST_KEYS = new Set()
+const PROJECT_TARGET_CREATE_KEYS = new Set(['purpose'])
 // S5b (R-39): the members routes' closed body allowlists (stock-preparation-members.cjs owns the lists).
 const VALID_STOCK_PREP_MEMBERS_CUSTOM_ROLE_CREATE_KEYS = new Set(STOCK_PREP_MEMBERS_CUSTOM_ROLE_CREATE_KEYS)
 const VALID_STOCK_PREP_MEMBERS_CUSTOM_ROLE_UPDATE_KEYS = new Set(STOCK_PREP_MEMBERS_CUSTOM_ROLE_UPDATE_KEYS)
@@ -9057,6 +9060,45 @@ function requireStockPreparationAudit() {
     })
   }
 
+  // An absent target cannot be dry-run yet. Check the tenant's bound source before the first
+  // provision, without granting a target or accepting any source settings or evidence from the client.
+  async function requirePullableProject(req, res, tenantId, projectNo) {
+    const parameters = { projectNo }
+    let verdict
+    try {
+      const action = await tableActions.getTableAction({
+        actionId: PLM_STOCK_PREPARATION_ACTION_ID, tenantId, workspaceId: resolveWorkspaceId(req, {}),
+        targetPurpose: 'source',
+      })
+      const runId = b2aRunId('project-source-check')
+      const { authorization, sourceObjects } = await assertB2aStockPreparationReadAuthorized(action, parameters, {
+        req, tenantScope: tenantId, purpose: B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION, runId,
+      })
+      const sourceAdapter = await loadTableActionSourceAdapter(req, action, { tenantId, b2aAuthorization: authorization })
+      verdict = await checkStockPreparationProjectSource({
+        action, parameters, tenantId, sourceAdapter, extFieldMapping: stockPreparationExtFieldMapping,
+        b2aTrialRegistry, b2aClaimStore: context.storage, b2aOperationClaim,
+        b2aRunId: runId, b2aSourceObjects: sourceObjects,
+      })
+    } catch (error) {
+      // Preserve authorization refusals. Adapter messages may contain connection or source details.
+      if (error instanceof B2aReadAuthorizationError) throw error
+      if (error?.status === 401 || error?.status === 403) {
+        throw new HttpRouteError(error.status, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED', 'PLM source access refused')
+      }
+      verdict = 'failed'
+    }
+    if (verdict === 'not_found') {
+      throw new HttpRouteError(404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND', 'PLM project not found')
+    }
+    if (verdict === 'empty') {
+      throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', 'PLM project has no material rows')
+    }
+    if (verdict !== 'ready' || res.destroyed) {
+      throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', 'PLM project check did not complete')
+    }
+  }
+
   async function runAuthorizedStockPrepPull(req, actionId, governedEntry, body, dryRunTenantId, includeMissingComponents) {
     // S1: the project number rides into the lookup so the registry overlay can resolve THIS
     // project's sheet (switch on) — a pure read of the same body field `normalizeActionParameters`
@@ -13477,7 +13519,7 @@ function requireStockPreparationAudit() {
     },
 
     // CREATE + REGISTER + GRANT. R-35's named exception to R-11: a PULLER provisions ONE sheet, from
-    // the frozen template, with every identifier derived server-side and an EMPTY request body.
+    // the frozen template, with every identifier derived server-side. The only option is a PLM-checked pull.
     // Ordering: switch → gate → body/number shape → scope → audit vocabulary probe (migration 088)
     // → registry read, then ONE of two legs:
     //   create — customer-pack PLAN + PRE-FLIGHT + tenant-claim door (S2, reads only; every refusal
@@ -13501,7 +13543,11 @@ function requireStockPreparationAudit() {
       const user = requireAccess(req, STOCK_PREP_PULL)
       requireProjectSheetsEnabled()
       const audit = requireStockPreparationAudit()
-      normalizeStockPreparationConfirmBody(requestBody(req), VALID_EMPTY_REQUEST_KEYS, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID')
+      const code = 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID'
+      const input = normalizeStockPreparationConfirmBody(requestBody(req), PROJECT_TARGET_CREATE_KEYS, code)
+      if ('purpose' in input && input.purpose !== 'pull') {
+        throw new HttpRouteError(400, code, 'unsupported project target operation', { field: 'purpose' })
+      }
       const projectNo = firstString(requestParams(req).projectNo)
       if (!projectNo || !isValidStockPrepProjectNo(projectNo)) {
         throw new HttpRouteError(400, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID', 'projectNo is required and must be a plain project number', { field: 'projectNo' })
@@ -13553,7 +13599,7 @@ function requireStockPreparationAudit() {
       // keys the install ledger, its declared `extensionFieldIds` is the band the packs must cover.
       // A deployment without the pull action configured has no band and no env object, so there is
       // nothing to carry over; any OTHER lookup failure propagates before anything is provisioned.
-      // Server config only — the request body is the empty allowlist above.
+      // Server config only. The pull selector cannot supply a binding, mapping or template.
       const planPacks = async () => {
         let deploymentAction = null
         try {
@@ -13634,6 +13680,9 @@ function requireStockPreparationAudit() {
         if (registeredCount >= MAX_PROJECT_TARGETS_PER_TENANT) {
           throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_TARGET_LIMIT', `this tenant already has ${MAX_PROJECT_TARGETS_PER_TENANT} registered stock-preparation project sheets (archived included)`, { limit: MAX_PROJECT_TARGETS_PER_TENANT })
         }
+        // Pull requests check PLM here, after access and capacity checks and before any host write.
+        // An explicit provision/repair request keeps the independent, source-free administrative path.
+        if (input.purpose === 'pull') await requirePullableProject(req, res, tenantId, projectNo)
         // Ensure-if-absent by the DERIVED objectId: a retry after a mid-install failure reuses this
         // one table, so a project number can never own two.
         provisioned = await provisionProjectSheet({
@@ -16948,6 +16997,19 @@ function requireStockPreparationAudit() {
         // the read. Preserve every manual review field and receipt, but withdraw stale advice.
         if (current && current.targetId === pinned.targetId && current.sheetId === pinned.sheetId
           && current.status === pinned.status && current.version === pinned.version) {
+          let materialRulesAtReceipt = null
+          if (pinned.targetId === ctx.registrationId && selectedDispatchArchiveAvailable(ctx)
+            && typeof selectedDispatch.readReceiptRules === 'function' && page.proposal.blocked === null
+            && !page.current.confirmed && !page.current.written) {
+            try {
+              materialRulesAtReceipt = parseRulesAtReceipt(await selectedDispatch.readReceiptRules(ctx, page))
+            } catch {
+              // A missing or unreadable historical receipt leaves the proposal available for manual review.
+            }
+            await recheckDeferredAccess(req, ctx)
+            assertCurrentChangeDecisionPrincipal(req, ctx)
+            if (!selectedDispatchArchiveAvailable(ctx)) materialRulesAtReceipt = null
+          }
           if (pinned.status === 'active' && ctx.registrationId && page.proposal.blocked === null
             && typeof selectedDispatch?.execute === 'function' && typeof selectedDispatch.describe === 'function') {
             let offer
@@ -16958,6 +17020,8 @@ function requireStockPreparationAudit() {
               // Missing evidence disables dispatch without taking down the manual review.
             }
             await recheckDeferredAccess(req, ctx)
+            assertCurrentChangeDecisionPrincipal(req, ctx)
+            if (!selectedDispatchArchiveAvailable(ctx)) materialRulesAtReceipt = null
             const linked = offer?.linkedHoldIds === undefined ? [] : offer.linkedHoldIds
             const reviews = page.proposal.recordPage.index === 0 && !page.current.confirmed && !page.current.written
               && !page.proposal.structureHoldOpen && !page.proposal.runbookHoldOpen
@@ -16970,11 +17034,11 @@ function requireStockPreparationAudit() {
               if (new Set(ids).size === ids.length && ids.every(id => visible.has(id) && allowed.has(id))) {
                 const selectedDispatch = { holds: offer.holds, ...(linked.length ? { linkedHoldIds: linked } : {}),
                   ...(reviews.length ? { restoredQuantityReviews: reviews } : {}) }
-                return sendOk(res, { ...page, materialRulesBinding: pinned, selectedDispatch })
+                return sendOk(res, { ...page, materialRulesBinding: pinned, materialRulesAtReceipt, selectedDispatch })
               }
             }
           }
-          return sendOk(res, { ...page, materialRulesBinding: pinned })
+          return sendOk(res, { ...page, materialRulesBinding: pinned, materialRulesAtReceipt })
         }
         const records = page.proposal.records.map(record => ({ ...record, dispositionCheck: 'manual' }))
         return sendOk(res, { ...page, proposal: { ...page.proposal, records } })
