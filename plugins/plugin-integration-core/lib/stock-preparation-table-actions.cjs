@@ -2822,7 +2822,7 @@ async function checkStockPreparationProjectSource(input) {
   // rows for review. Neither is permission to write. A read fault or timeout is never a match.
   if (expansion.errors.length && (!isLargeBomBoundedExpansion(expansion)
     || expansion.errors.some(error => error.type === 'read_time_limit_exceeded'))) return 'failed'
-  // PLM answered, and an assembly in it has no components: trying again changes nothing until PLM is completed.
+  // PLM answered, and an active BOM in it has no component rows: trying again changes nothing until PLM is completed.
   if (hasHardApplyBlockingRowErrors(expansion)) return 'incomplete'
   if (expansion.rows.length > 0) return 'ready'
   return expansion.status === 'expanded' ? 'empty' : 'failed'

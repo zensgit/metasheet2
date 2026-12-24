@@ -56,7 +56,6 @@ vi.mock('../src/utils/api', async () => {
 })
 
 import StockPreparationOperatorHome from '../src/components/integration/stockPreparation/StockPreparationOperatorHome.vue'
-import { StockPreparationProjectTargetCallError } from '../src/services/integration/stockPreparation/projectTarget'
 import StockPreparationProjectBoardView from '../src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'
 import StockPreparationProjectSyncPanel from '../src/components/integration/stockPreparation/StockPreparationProjectSyncPanel.vue'
 import { operatorNextStep } from '../src/services/integration/stockPreparation/operatorNextStep'
@@ -857,25 +856,22 @@ describe('首页项目的表格入口和设置', () => {
     } finally { unmount() }
   })
 
-  const sheetsOff = () => new StockPreparationProjectTargetCallError(404, 'target', { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' })
   it.each([
-    ['未开启按项目建表：点项目名', 'row', () => Promise.reject(sheetsOff()), 'opens'],
-    ['未开启按项目建表：输入项目号', 'typed', () => Promise.reject(sheetsOff()), 'opens'],
-    ['列表里有表，之后关闭了按项目建表：点项目名', 'listed', () => Promise.reject(sheetsOff()), 'opens'],
-    ['列表里有表但读不到：点项目名', 'listed', () => Promise.resolve({ status: 'absent' }), 'stays'],
-    ['没有单独建表：输入项目号', 'typed', () => Promise.resolve({ status: 'absent' }), 'opens'],
-    ['没有单独建表：点项目名', 'row', () => Promise.resolve({ status: 'absent' }), 'stays'],
-    ['表已登记但读不到：输入项目号', 'typed', () => Promise.resolve({ status: 'active' }), 'stays'],
-    ['其他 404：输入项目号', 'typed', () => Promise.reject(new StockPreparationProjectTargetCallError(404, 'target')), 'stays'],
-    ['网络失败：输入项目号', 'typed', () => Promise.reject(new TypeError('synthetic network failure')), 'stays'],
+    ['未开启按项目建表：点项目名', 'row', { none: 'disabled' }, 'opens'],
+    ['未开启按项目建表：输入项目号', 'typed', { none: 'disabled' }, 'opens'],
+    ['列表里有表，之后关闭了按项目建表：点项目名', 'listed', { none: 'disabled' }, 'opens'],
+    ['列表里有表，登记却不在了：点项目名', 'listed', { none: 'absent' }, 'stays'],
+    ['没有单独建表：输入项目号', 'typed', { none: 'absent' }, 'opens'],
+    ['没有单独建表：点项目名', 'row', { none: 'absent' }, 'stays'],
+    ['读不到：输入项目号', 'typed', null, 'stays'],
   ] as const)('%s', async (_label, how, answer, result) => {
-    const get = vi.fn(answer as () => Promise<never>)
+    const readVerifiedSheet = vi.fn().mockResolvedValue(answer)
     const onOpenMultitable = vi.fn()
     const onOpenProject = vi.fn()
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
       scope: SCOPE, canPull: false, directory: directoryWith({}), directoryLoaded: true,
       ...(how === 'listed' ? { projectTargets: targetList(1, 0, 'active') } : {}),
-      targetApi: { readVerifiedSheet: vi.fn().mockResolvedValue(null), get }, onOpenMultitable, onOpenProject,
+      targetApi: { readVerifiedSheet }, onOpenMultitable, onOpenProject,
     })
     try {
       const wanted = how === 'typed' ? 'SYN-TYPED-01' : PROJECT_NO
@@ -886,32 +882,13 @@ describe('首页项目的表格入口和设置', () => {
         await nextTick()
         await click(root, 'stock-prep-home-quick-open')
       } else await click(root, title)
-      await vi.waitFor(() => expect(get).toHaveBeenCalledWith(wanted, expect.any(Function)))
+      await vi.waitFor(() => expect(readVerifiedSheet).toHaveBeenCalledTimes(1))
       await new Promise(resolve => setTimeout(resolve))
       expect(onOpenProject.mock.calls).toEqual(result === 'opens' ? [[wanted]] : [])
       expect(onOpenMultitable).not.toHaveBeenCalled()
       const hint = how === 'typed' ? 'stock-prep-home-pull-error' : unavailable
       if (result === 'opens') expect(find(root, hint)).toBeNull()
       else expect(find(root, hint)?.textContent).toContain('暂时无法打开表格')
-    } finally { unmount() }
-  })
-
-  it('未开启按项目建表时，不合格的项目号不会被打开', async () => {
-    const get = vi.fn(() => Promise.reject(sheetsOff()))
-    const onOpenProject = vi.fn()
-    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
-      scope: SCOPE, canPull: false, directory: directoryWith({}), directoryLoaded: true,
-      targetApi: { readVerifiedSheet: vi.fn().mockResolvedValue(null), get }, onOpenProject,
-    })
-    try {
-      const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
-      search.value = '无效 项目号'
-      search.dispatchEvent(new Event('input', { bubbles: true }))
-      await nextTick()
-      await click(root, 'stock-prep-home-quick-open')
-      await vi.waitFor(() => expect(find(root, 'stock-prep-home-pull-error')?.textContent).toContain('暂时无法打开表格'))
-      expect(get).not.toHaveBeenCalled()
-      expect(onOpenProject).not.toHaveBeenCalled()
     } finally { unmount() }
   })
 

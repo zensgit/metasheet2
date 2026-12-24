@@ -219,6 +219,24 @@ describe('material change rules in sheet settings', () => {
     expect(writes).toEqual([expect.objectContaining({ rules: expect.objectContaining({ active: copied, saved: [copied] }) })])
   })
 
+  it('stops saying the edits are kept once saving a copy of an earlier plan is cancelled', async () => {
+    mount()
+    await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v4'))
+    await click('查看历史方案')
+    await vi.waitFor(() => expect(host.textContent).toContain('v3 ·'))
+    await click('v3 · 售后备件')
+    await click('另存为')
+    const name = host.querySelector<HTMLInputElement>('[data-testid="stock-prep-rule-copy-name"]')!
+    name.value = '单独留档'
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    request.mockImplementationOnce(async () => Response.json({ ok: false }, { status: 502 }))
+    await click('确认另存为')
+    await vi.waitFor(() => expect(host.textContent).toContain('还没有保存'))
+    name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await vi.waitFor(() => expect(host.textContent).not.toContain('还没有保存'))
+  })
+
   it('stops saying the edits are kept once they are cancelled', async () => {
     mount()
     await choosePlan()

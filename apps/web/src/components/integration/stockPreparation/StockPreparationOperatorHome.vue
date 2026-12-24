@@ -553,8 +553,6 @@ import {
 import {
   createStockPreparationProjectTargetApi,
   ensureStockPreparationProjectOverview,
-  isStockPrepProjectNo,
-  isStockPrepProjectSheetsDisabled,
   probeStockPreparationProjectOverviewReadable,
   refreshStockPreparationProjectOverview,
   stockPrepProjectOverviewOpenTarget,
@@ -1127,19 +1125,6 @@ watch([visibleCards, archivedCards, targetRows, () => props.targetApi, () => pro
 }, { flush: 'sync' })
 onBeforeUnmount(() => { sheetAttempt++ })
 
-// Where projects have no sheets of their own at all (the site does not use project sheets, whatever this page listed
-// before) the project's page is where it is worked on, as it is for an unlisted number typed in without a sheet.
-// Anything else stays unverified: a sheet that cannot be read is never replaced by another page.
-async function worksWithoutOwnSheet(no: string, unlisted: boolean, current: () => boolean): Promise<boolean> {
-  if (!isStockPrepProjectNo(no)) return false
-  try {
-    const target = await targetApiOf().get?.(no, current)
-    return unlisted && target?.status === 'absent'
-  } catch (error) {
-    return isStockPrepProjectSheetsDisabled(error)
-  }
-}
-
 async function openSheet(no: string, fromSearch = false) {
   if (!no || openingSheet.value || props.pullingProjectNo || !deferredSession.current()) return
   const attempt = ++sheetAttempt
@@ -1161,10 +1146,13 @@ async function openSheet(no: string, fromSearch = false) {
   try {
     const checked = await targetApiOf().readVerifiedSheet?.(no, sheet, current)
     if (!current()) return
-    if (checked?.sheetId && checked.viewId && (!sheet || checked.sheetId === sheet)) {
+    if (checked && 'none' in checked) {
+      // Where the site uses no project sheets (whatever this page listed before), a project is worked on in its page,
+      // as is an unlisted number typed in without a sheet. A sheet that cannot be read is never replaced by a page.
+      if (checked.none === 'disabled' || (fromSearch && !row)) emit('open-project', no)
+      else unavailable()
+    } else if (checked?.sheetId && checked.viewId && (!sheet || checked.sheetId === sheet)) {
       emit('open-multitable', checked)
-    } else if (await worksWithoutOwnSheet(no, fromSearch && !row, current)) {
-      if (current()) emit('open-project', no)
     } else unavailable()
   } catch {
     unavailable()

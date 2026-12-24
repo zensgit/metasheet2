@@ -45,6 +45,7 @@
         @save="save"
         @reload-order="discardAndReload"
         @edited="saved = false"
+        @cancel="notSent = false"
         @update:level-filter="emit('update:levelFilter', $event)"
         @preview="emit('preview', problem ? null : $event)"
       />
@@ -136,9 +137,6 @@ const problemText = computed(() => {
   if (problem.value === 'save') return bi('保存结果未确认，重新读取会放弃本地修改。', 'Save not verified. Reloading discards local edits.')
   return bi('本订单方案暂时不可用，请逐项核对原始变化。', 'Order plan unavailable. Review the original changes manually.')
 })
-
-// Discarded edits have nothing left to save.
-watch(() => Boolean(panel.value?.hasDraft || panel.value?.hasEdits), edited => { if (!edited) notSent.value = false })
 
 let generation = 0
 // Keep the highest observed revision across history, comparison, draft recovery and reload.

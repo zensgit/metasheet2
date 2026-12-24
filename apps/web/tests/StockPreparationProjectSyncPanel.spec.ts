@@ -1689,7 +1689,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     it.each([
       [404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND', 'PLM 中未找到该项目'],
       [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', '没有可拉取的物料'],
-      [422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', '有组件还没有下级物料明细'],
+      [422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', '有一份启用的物料清单还没有下级物料明细'],
       [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', '暂时无法查询 PLM'],
     ] as const)('explains the PLM source check result (%i) before presenting a write', async (status, code, text) => {
       const target = absentTarget([])

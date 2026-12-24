@@ -639,22 +639,22 @@ export function projectTargetErrorCode(error: unknown): string | null {
 }
 
 /** The switch is off: the deployment does not run per-project sheets. */
-export function isStockPrepProjectNo(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/.test(value)
-}
-
 export function isStockPrepProjectSheetsDisabled(error: unknown): boolean {
   return projectTargetErrorStatus(error) === 404 && projectTargetErrorCode(error) === STOCK_PREP_PROJECT_SHEETS_DISABLED_CODE
 }
 
 type SharedRecreationState = { status: 'ready'; deletionId: string | null } | { status: 'deleted'; deletionId: string }
 
+/** The server's own word that there is no sheet to open: this project has none, or this site uses no project sheets. */
+export interface StockPrepNoProjectSheet { none: 'absent' | 'disabled' }
+
 export interface StockPreparationProjectTargetApi {
   get(projectNo: string, ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetState>
   /** Recheck the active project and the host's view access on an explicit operator click. */
   readVerifiedTodo?(projectNo: string, boundSheetId: string, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
   /** Open the registered fill grid, including an empty or archived table. Historical entries have no bound sheet. */
-  readVerifiedSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
+  readVerifiedSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean):
+    Promise<{ sheetId: string; viewId: string } | StockPrepNoProjectSheet | null>
   readVerifiedYidaSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
   create(projectNo: string, purpose?: 'pull'): Promise<StockPrepProjectTargetCreated>
   list(ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetList>
@@ -759,15 +759,19 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
     'Project target session changed',
     () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId,
   )
-  async function readProjectView(kind: ProjectViewKind, projectNo: string, boundSheetId: string | null, current: () => boolean) {
+  async function readProjectView(
+    kind: ProjectViewKind, projectNo: string, boundSheetId: string | null, current: () => boolean,
+    onNone?: (none: StockPrepNoProjectSheet['none']) => void,
+  ) {
     const session = readAuthSessionSignature()
     const browserScope = readStockPrepBrowserScope()
     const live = () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId
       && readAuthSessionSignature() === session && readStockPrepBrowserScope() === browserScope
-    if (!live() || !isStockPrepProjectNo(projectNo)
+    if (!live() || typeof projectNo !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/.test(projectNo)
       || ((kind === 'todo' || boundSheetId !== null) && !isStockPreparationDispatchLocatorHandle(boundSheetId))) return null
     try {
       const target = await readPrivateTarget(projectNo, live)
+      if (live() && target.status === 'absent') onNone?.('absent')
       const { sheetId, viewId: fill, todoViewId: todo } = target
       const openable = target.status === 'active' || (kind === 'fill' && target.status === 'archived')
       if (!live() || !openable
@@ -777,7 +781,8 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
       if (!viewId) return null
       const verified = await readVerifiedProjectContext(sheetId, viewId, live, kind)
       return verified && live() ? { sheetId, viewId } : null
-    } catch {
+    } catch (error) {
+      if (live() && isStockPrepProjectSheetsDisabled(error)) onNone?.('disabled')
       return null
     }
   }
@@ -813,8 +818,10 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
     readVerifiedYidaSheet(projectNo, boundSheetId, current) {
       return readProjectView('yida', projectNo, boundSheetId, current)
     },
-    readVerifiedSheet(projectNo, boundSheetId, current) {
-      return readProjectView('fill', projectNo, boundSheetId, current)
+    async readVerifiedSheet(projectNo, boundSheetId, current) {
+      let none: StockPrepNoProjectSheet['none'] | undefined
+      const sheet = await readProjectView('fill', projectNo, boundSheetId, current, reason => { none = reason })
+      return sheet ?? (none ? { none } : null)
     },
     async create(projectNo: string, purpose?: 'pull') {
       const route = 'POST …/projects/:projectNo/target'
