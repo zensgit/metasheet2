@@ -270,7 +270,7 @@ async function relationshipScenario(w, { material = CHANGED_MATERIAL, statusOver
 
 // ── CP-S01 ───────────────────────────────────────────────────────────────────────────────────────
 
-test('CP-S01 migration 104: the table, enum CHECKs set-equal to the store, the two partial unique indexes, the modelled shape CHECKs, and the header', () => {
+test('CP-S01 migration 104 and protected specification migration: the table, current enum CHECKs, indexes and shape CHECKs', () => {
   const sql = kit.readMigrationText(kit.MIGRATION_FILES.changePlan)
   assert.ok(sql.includes(`CREATE TABLE IF NOT EXISTS ${T.changePlan} (`))
   const schema = kit.loadSchema()
@@ -279,6 +279,12 @@ test('CP-S01 migration 104: the table, enum CHECKs set-equal to the store, the t
   assert.equal(enumOf('status').nullable, false)
   assert.deepEqual(enumOf('invalidated_reason').values.slice().sort(), CHANGE_PLAN_INVALIDATED_REASONS.slice().sort())
   assert.equal(enumOf('invalidated_reason').nullable, true)
+  const [up, down] = kit.readMigrationText(kit.MIGRATION_FILES.protectedSpec).split('export async function down')
+  assert.doesNotMatch(sql, /protected_spec_change/)
+  assert.match(up, /DROP CONSTRAINT integration_stock_prep_change_plan_invalidated_reason_check/)
+  assert.match(down, /LOCK TABLE public.integration_stock_prep_change_plan IN ACCESS EXCLUSIVE MODE;[\s\S]*WHERE invalidated_reason = 'protected_spec_change'[\s\S]*RAISE EXCEPTION 'STOCK_PREP_PROTECTED_SPEC_INVALIDATIONS_PRESENT' USING ERRCODE = '55000'/)
+  assert.match(down, /CHECK \(invalidated_reason IS NULL OR invalidated_reason IN \('source_changed', 'execution_failed'\)\)/)
+  assert.doesNotMatch(up + down, /\b(?:UPDATE|DELETE|TRUNCATE)\b/i)
   assert.deepEqual(enumOf('review_conclusion').values.slice().sort(), REVIEW_CONCLUSIONS.slice().sort())
   for (const name of ['uniq_integration_stock_prep_change_plan_confirmed', 'uniq_integration_stock_prep_change_plan_written']) {
     const index = kit.UNIQUE_INDEXES.find((entry) => entry.name === name)
@@ -687,8 +693,10 @@ test('CP-S08 the reconcile verdict under the state lock: stale => invalidated + 
   {
     const { w, id } = await setup()
     const scenario = await contentScenario({ partCUsage: 9 })
-    const result = await reconcile(w, scenario.holds, { changePlan: { id, verdict: 'stale' } })
+    const result = await reconcile(w, scenario.holds, { changePlan: { id, verdict: 'stale', reason: 'change_set_moved' } },
+      { lockProtectedSpecRegistrationWithin: () => assert.fail('ordinary source drift must not use the protected specification hook') })
     assert.equal(result.changePlan.invalidated, true)
+    assert.equal(Object.hasOwn(result.changePlan, 'reason'), false)
     const plan = rowsOf(w, 'changePlan')[0]
     assert.equal(plan.status, 'invalidated')
     assert.equal(plan.invalidated_reason, 'source_changed')
@@ -741,6 +749,185 @@ test('CP-S08 the reconcile verdict under the state lock: stale => invalidated + 
   const { w, id } = await setup()
   await expectError(reconcile(w, [], { changePlan: { id, verdict: 'maybe' } }), { status: 500, code: CODES.INPUT_INVALID })
 })
+
+async function protectedSpecScenario(withName = false, dual = false) {
+  const w = await world()
+  const target = row => row.componentSourceId === 'PART-A' || (dual && row.componentSourceId === 'PART-B')
+  const sheet = (await F.firstPullSheet()).map(row => target(row) ? { ...row, componentSpec: 'M1' } : row)
+  const expansion = await F.expand(F.firstPullSource())
+  const rows = expansion.rows.map(row => target(row)
+    ? { ...row, componentSpec: row.componentSourceId === 'PART-A' ? 'M2' : 'B2', ...(withName ? { componentName: 'Updated part' } : {}) } : row)
+  const plan = existing => F.plan({ ...expansion, rows }, existing, {
+    continuation: F.continuationInput({ pilot: true, specSlotDeclared: true, demandEvidence: expansion.demandEvidence }),
+  })
+  const first = plan(sheet)
+  await reconcile(w, first.holds)
+  const proposal = proposalOf(w)
+  const { changePlanId: id } = await confirmPlan(w)
+  const next = plan(sheet.map(row => row.componentSourceId === 'PART-A' ? F.withRecordRef({ ...row, warehouseDone: true }, pairing.recordRefOf(row).id, 2) : row))
+  assert.equal(next.holds.length, dual ? 2 : 1)
+  assert.deepEqual(next.holds.map(h => h.fingerprint), first.holds.map(h => h.fingerprint))
+  const changePlan = { id, verdict: 'stale', reason: 'protected_spec_change' }
+  const registered = async (trx, records, origin) => {
+    assert.equal(trx, w.db.lastTransactionHandle)
+    assert.deepEqual(origin, { planId: id, sourceContentDigest: SRC_1, holdIds: proposal.holds.map(h => h.id).sort(), stateId: stateRow(w).id })
+    assert.deepEqual(records, dual ? proposal.records.map(record => ({ ...record,
+      recordVersion: next.holds.find(h => h.detail.recordId === record.recordId).detail.recordVersion })) : proposal.records)
+    return true
+  }
+  const reopen = ({ holds = next.holds, computation, options = {}, extra = {} } = {}) =>
+    reconcile(w, holds, { changePlan, computation, ...extra }, { lockProtectedSpecRegistrationWithin: registered, ...options })
+  w.audits.length = 0
+  return { w, id, reopen, holds: next.holds, changePlan }
+}
+
+async function checkUnusedSpec(withName) {
+  for (const lane of ['small_preview', 'small_apply']) {
+    const { w, id, reopen, holds } = await protectedSpecScenario(withName)
+    const [resolved] = rowsOf(w, 'hold')
+    const [before] = rowsOf(w, 'changePlan')
+    const result = await reopen({ computation: { lane } })
+    assert.deepEqual(result.changePlan, { id, status: 'invalidated', verdict: 'stale', invalidated: true, deferred: false, reason: 'protected_spec_change' })
+    assert.deepEqual(result.holds, { opened: 1, kept: 0, superseded: 0, open: 1 })
+    assert.equal(result.settled, false)
+    assert.equal(stateRow(w).last_computation_suspended, true)
+    assert.equal(stateRow(w).last_computation_source_content_digest, SRC_1)
+    assert.deepEqual(rowsOf(w, 'hold').find(row => row.id === resolved.id), resolved)
+    assert.equal(resolved.resolution, 'change_plan_confirmed')
+    assert.equal(openHolds(w)[0].detail.recordVersion, 2)
+    assert.deepEqual(openHolds(w)[0].detail.fields, resolved.detail.fields)
+    assert.deepEqual(Object.keys(openHolds(w)[0].detail.fields).sort(), withName ? ['componentName', 'componentSpec'] : ['componentSpec'])
+    assert.equal(openHolds(w)[0].fingerprint, holds[0].fingerprint)
+    const [after] = rowsOf(w, 'changePlan')
+    assert.deepEqual(after, { ...before, status: 'invalidated', invalidated_reason: 'protected_spec_change',
+      invalidated_at: after.invalidated_at, updated_at: after.updated_at })
+    assert.equal(w.audits.length, 1)
+    assert.equal(w.audits[0].trx, w.db.lastTransactionHandle)
+    assert.deepEqual(w.audits[0].event, { operation: 'change_plan_invalidated', changePlanId: id,
+      reason: 'protected_spec_change', lane, recordCount: 1, generationToken: 'g_cps' })
+    const snapshot = tablesSnapshot(w.db)
+    await expectError(reopen(), { status: 409 })
+    await expectError(beginBound(w, id), { status: 409, code: CODES.CHANGE_PLAN_STALE, reason: 'plan_invalidated' })
+    assert.equal(tablesSnapshot(w.db), snapshot)
+    assert.equal(w.audits.length, 1)
+  }
+}
+for (const withName of [false, true]) test(`CP-S08a only an unused confirmed specification can return to the same batch, with its original confirmation and audit intact (with name=${withName})`, checkUnusedSpec.bind(null, withName))
+
+test('CP-S08a dual specifications require a receipt before either hold opens and invalidate exactly one plan in the same transaction', async () => {
+  for (const lane of ['small_preview', 'small_apply']) {
+    const { w, id, reopen, holds } = await protectedSpecScenario(false, true)
+    const originals = rowsOf(w, 'hold')
+    const [before] = rowsOf(w, 'changePlan')
+    const snapshot = tablesSnapshot(w.db)
+    w.db.log.length = 0
+    await expectError(reopen({ options: { lockProtectedSpecRegistrationWithin: async (trx, records, origin) => {
+      assert.equal(trx, w.db.lastTransactionHandle)
+      assert.equal(records.length, 2)
+      assert.deepEqual(origin.holdIds, before.hold_ids)
+      assert.equal(origin.stateId, stateRow(w).id)
+      return false
+    } } }), { status: 409, code: CODES.CHANGE_PLAN_STALE, reason: 'protected_spec_unverified' })
+    assert.equal(statementsOf(w.db).some(stmt => /^(insert|update|upsert)/.test(stmt)), false)
+    assert.equal(tablesSnapshot(w.db), snapshot)
+    const result = await reopen({ computation: { lane }, holds: holds.slice().reverse() })
+    assert.deepEqual(result.holds, { opened: 2, kept: 0, superseded: 0, open: 2 })
+    assert.equal(result.changePlan.reason, 'protected_spec_change')
+    assert.equal(stateRow(w).last_computation_suspended, true)
+    assert.equal(stateRow(w).hold_set_fingerprint, before.hold_set_fingerprint)
+    assert.deepEqual(rowsOf(w, 'hold').filter(h => h.status === 'resolved'), originals)
+    const [after] = rowsOf(w, 'changePlan')
+    assert.deepEqual(after, { ...before, status: 'invalidated', invalidated_reason: 'protected_spec_change',
+      invalidated_at: after.invalidated_at, updated_at: after.updated_at })
+    for (const original of originals) {
+      const opened = openHolds(w).find(h => h.fingerprint === original.fingerprint)
+      assert.ok(!before.hold_ids.includes(opened.id))
+      assert.deepEqual(opened.detail, holds.find(h => h.fingerprint === original.fingerprint).detail)
+      assert.equal(opened.openedAt, after.invalidated_at.toISOString())
+    }
+    assert.equal(w.audits.length, 1)
+    assert.equal(w.audits[0].trx, w.db.lastTransactionHandle)
+    assert.deepEqual(w.audits[0].event, { operation: 'change_plan_invalidated', changePlanId: id, lane,
+      reason: 'protected_spec_change', recordCount: 2, generationToken: 'g_cps' })
+    await expectError(reopen(), { status: 409 })
+    await expectError(beginBound(w, id), { status: 409, code: CODES.CHANGE_PLAN_STALE, reason: 'plan_invalidated' })
+    assert.equal(rowsOf(w, 'execution').length, 0)
+    assert.equal(openHolds(w).length, 2)
+    assert.equal(w.audits.length, 1)
+  }
+})
+
+async function checkProtectedRecovery(withName, dual) {
+  const { w, id, reopen, holds, changePlan } = await protectedSpecScenario(withName, dual)
+  const refusal = async (input, status = 409, code) => {
+    const snapshot = tablesSnapshot(w.db)
+    await expectError(reopen(input), { status, code })
+    assert.equal(tablesSnapshot(w.db), snapshot)
+    assert.equal(w.audits.length, 0)
+  }
+  await refusal({ options: { lockProtectedSpecRegistrationWithin: undefined } }, 501, CODES.STORE_UNAVAILABLE)
+  for (const denied of [false, undefined]) await refusal({ options: { lockProtectedSpecRegistrationWithin: async () => denied } })
+  await refusal({ options: { auditWithin: null } }, 501, CODES.STORE_UNAVAILABLE)
+  await refusal({ options: { auditWithin: async () => { throw new Error('synthetic audit failure') } } }, 503, CODES.STORE_FAILED)
+  await refusal({ extra: { decisionVersionObserved: 0 } })
+  await refusal({ computation: { suspended: false } })
+  await refusal({ computation: { lane: 'reconcile' } })
+  await refusal({ computation: { sourceContentDigest: SRC_2 } })
+  await refusal({ holds: [] })
+  await refusal({ holds: (await contentScenario()).holds })
+  await refusal({ holds: [{ ...holds[0], detail: { ...holds[0].detail, recordId: 'another' } }] })
+  await refusal({ extra: { changePlan: { ...changePlan, verdict: 'matches' } } }, 500, CODES.INPUT_INVALID)
+  const [confirmed] = rowsOf(w, 'changePlan')
+  await w.db.updateRow(T.changePlan, { hold_ids: [...confirmed.hold_ids, 'another'] }, { id })
+  await refusal()
+  await w.db.updateRow(T.changePlan, { hold_ids: confirmed.hold_ids }, { id })
+  if (dual) {
+    await refusal({ holds: holds.slice(1) })
+    await refusal({ computation: { generationToken: null } })
+    await refusal({ extra: { verdicts: { unrelated: 'valid' } } })
+    await refusal({ holds: [holds[0], { ...holds[1], detail: { ...holds[1].detail, recordVersion: 0 } }] })
+    await w.db.updateRow(T.changePlan, { hold_ids: Array(2).fill(confirmed.hold_ids[0]) }, { id })
+    await refusal()
+    await w.db.updateRow(T.changePlan, { hold_ids: confirmed.hold_ids }, { id })
+    for (const forge of [
+      record => { record.fields.componentSpec.afterCanonical = 'wrong' },
+      record => { record.fields.componentSpec.reviewOnly = true },
+      record => { record.root = true },
+      record => { record.inContinuation = 'unrelated' },
+      record => { record.key = confirmed.record_set[0].key },
+    ]) {
+      const forged = structuredClone(confirmed.record_set)
+      forge(forged[1])
+      await w.db.updateRow(T.changePlan, { record_set: forged, planned_content_digest: pairing.plannedContentDigestOf(forged) }, { id })
+      await refusal()
+    }
+    await w.db.updateRow(T.changePlan, { record_set: confirmed.record_set, planned_content_digest: confirmed.planned_content_digest }, { id })
+  }
+  if (withName) {
+    const forged = structuredClone(confirmed.record_set)
+    forged[0].fields.componentName.afterCanonical = 'Wrong'
+    await w.db.updateRow(T.changePlan, { record_set: forged, planned_content_digest: pairing.plannedContentDigestOf(forged) }, { id })
+    await refusal()
+    await w.db.updateRow(T.changePlan, { record_set: confirmed.record_set, planned_content_digest: confirmed.planned_content_digest }, { id })
+  }
+  await w.db.updateRow(T.changePlan, { continuation_ids: ['stamped'] }, { id })
+  await refusal()
+  await w.db.updateRow(T.changePlan, { continuation_ids: [] }, { id })
+  const prior = { ...rowsOf(w, 'changePlan')[0], id: 'earlier', status: 'written', execution_id: 'previous',
+    written_at: w.clock.now(), written_content_digest: 'pending' }
+  await w.db.insertOne(T.changePlan, prior)
+  await refusal({}, 409, CODES.CHANGE_PLAN_NOT_ALLOWED)
+  w.db.tables.get(T.changePlan).delete(prior.id)
+  const run = await beginBound(w, id)
+  await refusal({}, 409, CODES.RECOVERY_PENDING)
+  const closed = await finish(w, run.id, 'failed', { written: 0, attemptedWrites: 0, counts: {} })
+  assert.equal(closed.selfVerified, true)
+  await refusal({}, 409, CODES.CHANGE_PLAN_STALE)
+  await w.db.updateRow(T.execution, { refresh_binding: { changePlanId: null, continuations: [] }, closed_mode: 'runbook',
+    verified_result: 'unknown', runbook_ref: 'synthetic' }, { id: run.id })
+  await refusal({}, 409, CODES.CHANGE_PLAN_STALE)
+}
+for (const [withName, dual] of [[false, false], [true, false], [false, true]]) test(`CP-S08b protected specification recovery rolls back on missing access, drift, audit failure, relationships, executions and pending review (with name=${withName}, dual=${dual})`, checkProtectedRecovery.bind(null, withName, dual))
 
 // ── CP-S09 ───────────────────────────────────────────────────────────────────────────────────────
 

@@ -43,6 +43,7 @@ const MIGRATION_FILES = Object.freeze({
   // Step 5 PR-8: the change-plan ledger (migration 104), modelled like 102 / 103 (enums parsed, shape CHECKs and the two
   // partial unique indexes by hand, cross-checked against the SQL by the change-plan store suite).
   changePlan: path.join(MIGRATIONS, '104_create_integration_stock_prep_change_plan.sql'),
+  protectedSpec: path.join(MIGRATIONS, '..', 'src', 'db', 'migrations', 'zzzz20261219193000_stock_prep_protected_spec_invalidation.ts'),
   // Step 6a-1 (S6-1, KIT-01): the execution columns / close shape / settlement subject, the intent journal table and the
   // change plan's recovered-from column (migration 106). ADD COLUMN lines and the enum ADD CONSTRAINT CHECKs are parsed
   // from the SQL; the shape CHECKs are hand-modelled below and cross-checked by name against the SQL by the store suite.
@@ -203,6 +204,12 @@ function loadSchema({ registryPilotColumns = true, lockTable = false, migration1
   const receiptColumn = stripComments(readMigrationText(MIGRATION_FILES.reviewReceipts)).match(/ADD COLUMN IF NOT EXISTS (bom_review_receipts) (JSONB)/)
   if (!receiptColumn) throw new Error('refresh-store kit: missing Qian receipt column')
   schema[T.execution].columns[receiptColumn[1]] = { type: receiptColumn[2], primaryKey: false, notNull: false, default: undefined }
+  // Apply the replacement CHECK from up() only. The original 104 SQL remains unchanged.
+  const up = readMigrationText(MIGRATION_FILES.protectedSpec).split('export async function down')[0]
+  const replacement = up.match(/ADD CONSTRAINT (\w+)\s+CHECK \(invalidated_reason IS NULL OR invalidated_reason IN \(([^)]*)\)\)/)
+  const reason = schema[T.changePlan].enums.find(entry => entry.column === 'invalidated_reason')
+  if (!replacement || replacement[1] !== reason?.name) throw new Error('refresh-store kit: missing invalidation reason CHECK')
+  reason.values = parseEnumList(replacement[2])
   // `migration106: false` is a database where step 6a-1's migration has not run (the consult's subject read fails 42703).
   return migration106 ? applyMigration106(schema) : schema
 }
@@ -293,6 +300,10 @@ function createFakeRefreshDb({ withoutUniqueIndexes = [], clock, registryPilotCo
   const uniques = UNIQUE_INDEXES.filter((index) => !withoutUniqueIndexes.includes(index.name))
   for (const name of withoutUniqueIndexes) {
     if (!UNIQUE_INDEXES.some((index) => index.name === name)) throw new Error(`refresh-store kit: unknown unique index ${name}`)
+  }
+  // The legacy confirmation/apply guard reads only an existence count.
+  schema.integration_stock_prep_selected_source = {
+    columns: { registration_id: {}, tenant_id: {}, project_no: {}, sheet_id: {} },
   }
   const tables = new Map(Object.keys(schema).map((table) => [table, new Map()]))
   const faults = {}

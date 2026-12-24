@@ -2525,6 +2525,7 @@ jobs:
             tests/integration/multitable-automation-outbound-intent-realdb.test.ts \
             tests/integration/multitable-automation-job-lease-realdb.test.ts \
             tests/integration/multitable-automation-run-integration-job-realdb.test.ts \
+            tests/integration/multitable-automation-call-connection-realdb.test.ts \
             tests/integration/notification-delivery-result.db.test.ts \
             tests/integration/multitable-fwb-write-action-realdb.test.ts \
             tests/integration/multitable-fwb-activation-realdb.test.ts \
@@ -2865,7 +2866,16 @@ jobs:
             tests/integration/yjs-two-processes.db.test.ts \
             tests/integration/user-access-protocol.db.test.ts \
             tests/integration/org-directory-sources.db.test.ts \
+            tests/integration/org-directory-sources-attacks.db.test.ts \
+            tests/integration/org-directory-sources-regression.db.test.ts \
+            tests/integration/org-directory-sources-attacks-round5.db.test.ts \
+            tests/integration/org-directory-sources-enforcing.db.test.ts \
             tests/integration/org-reference-manifests.db.test.ts \
+            tests/integration/org-reference-manifests-attacks.db.test.ts \
+            tests/integration/org-reference-manifests-regression.db.test.ts \
+            tests/integration/org-reference-manifests-attacks-round5.db.test.ts \
+            tests/integration/org-reference-manifests-regression-round5.db.test.ts \
+            tests/integration/org-registry.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \

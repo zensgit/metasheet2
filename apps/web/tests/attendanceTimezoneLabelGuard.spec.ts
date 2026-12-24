@@ -11,6 +11,20 @@ import {
   formatTimezoneOptionLabel,
 } from '../src/views/attendance/attendanceTimezones'
 import { resolveAttendanceWallTime } from '../src/views/attendance/attendanceWallTime'
+import {
+  companyZoneCountHint,
+  companyZonePageHint,
+  companyZoneStatusHint,
+  companyZoneUnsetHint,
+  deviceLocalLine,
+  deviceZonePageHint,
+  formatAttendanceRowInstant,
+  formatCompanyInstant,
+  formatDeviceInstant,
+  otherZoneItems,
+  zoneSecondaryLine,
+  zoneSecondaryRangeLine,
+} from '../src/views/attendance/attendanceCompanyZoneDisplay'
 
 const FORBIDDEN = /utc|gmt/i
 
@@ -87,12 +101,50 @@ describe('attendance timezone labels never show the letters UTC or GMT', () => {
         labels.push(choice.offsetLabel)
       }
     }
+    // Company-zone display (2026-12-17): every new helper, with each sample as the company zone and
+    // Tokyo / New York / Kathmandu as the other zone, in both locales.
+    for (const sample of cases) {
+      const value = sample.instant.toISOString()
+      for (const other of ['Asia/Tokyo', 'America/New_York', 'Asia/Kathmandu', sample.zone]) {
+        for (const isZh of [true, false]) {
+          const locale = isZh ? 'zh-CN' : 'en-US'
+          labels.push(...[
+            formatCompanyInstant(value, locale, sample.zone),
+            formatDeviceInstant(value, locale, other),
+            zoneSecondaryLine(value, locale, other, sample.zone, isZh, 'request'),
+            zoneSecondaryLine(value, locale, other, sample.zone, isZh, 'destination'),
+            zoneSecondaryRangeLine(value, null, locale, other, sample.zone, isZh),
+            deviceLocalLine(sample.instant, sample.zone, other, isZh),
+            companyZonePageHint(sample.zone, sample.instant, isZh),
+            companyZoneStatusHint(sample.zone, sample.instant, isZh),
+            companyZoneCountHint(sample.zone, sample.instant, isZh),
+            companyZoneUnsetHint(isZh),
+            deviceZonePageHint(other, sample.instant, isZh),
+            formatAttendanceRowInstant(value, locale, 'org-a', { zone: sample.zone, orgId: 'org-a', state: 'ready' }, other),
+            formatAttendanceRowInstant(value, locale, 'org-b', { zone: sample.zone, orgId: 'org-a', state: 'ready' }, other),
+            // From March to November, so a zone with daylight saving time shows its two offsets.
+            ...(['clock', 'request'] as const).flatMap(style =>
+              otherZoneItems([value, '2026-11-15T12:00:00.000Z'], [other, 'Europe/London'], sample.zone, isZh, style) ?? [])
+              .flatMap(item => [item.place, ...item.ends]),
+          ].filter((label): label is string => typeof label === 'string' && label.length > 0))
+        }
+      }
+    }
     const fold = resolveAttendanceWallTime('2026-11-01T01:30:00', 'America/New_York')
     expect(fold.kind).toBe('fold')
     for (const choice of fold.choices) labels.push(choice.offsetLabel)
     for (const label of labels) {
       expect(label, label).not.toMatch(FORBIDDEN)
       expect(label.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('shows no listed zone that names an offset instead of a city', () => {
+    for (const isZh of [true, false]) {
+      for (const style of ['clock', 'request'] as const) {
+        expect(otherZoneItems([at], ['UTC', 'Etc/GMT-7'], 'Asia/Shanghai', isZh, style)).toBeNull()
+        expect(otherZoneItems([at], ['UTC', 'Etc/GMT-7'], 'America/New_York', isZh, style)).toBeNull()
+      }
     }
   })
 })

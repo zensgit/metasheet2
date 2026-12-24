@@ -286,7 +286,149 @@ describe('the enterprise switcher in the application shell', () => {
 
   afterEach(() => {
     localStorage.removeItem('auth_token')
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  async function mountOrgMenu(mobile: boolean) {
+    const screen = Object.assign(new EventTarget(), { matches: mobile })
+    vi.stubGlobal('matchMedia', (query: string) =>
+      query === '(max-width: 768px)' ? screen : Object.assign(new EventTarget(), { matches: false }),
+    )
+    const fetch = mockMemberships()
+    const root = await mountShell('/apps', availabilityProbe)
+    await vi.waitFor(() => expect(root.querySelector('[data-switch-available]')?.textContent).toBe('true'))
+    const burger = root.querySelector<HTMLButtonElement>('.nav-burger')!
+    if (mobile) await click(root, '.nav-burger')
+    const trigger = root.querySelector<HTMLButtonElement>('[data-testid="org-chip-trigger"]')!
+    trigger.focus()
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await flush()
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    expect(root.querySelector('.shell-org-chip__menu')?.contains(document.activeElement)).toBe(true)
+    return { root, burger, trigger, screen, fetch }
+  }
+
+  it('closes the enterprise menu without a switch when entering mobile layout', async () => {
+    const { trigger, screen, fetch, burger } = await mountOrgMenu(false)
+    screen.matches = true
+    screen.dispatchEvent(new Event('change'))
+    await flush()
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/org-profiles/mine'])
+    expect(document.activeElement === burger).toBe(true)
+  })
+
+  it.each(['item', 'trigger'])('closes the enterprise menu before navigation on Escape from its %s', async (target) => {
+    const { burger, trigger, fetch } = await mountOrgMenu(true)
+    if (target === 'trigger') trigger.focus()
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush()
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(burger.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(trigger)
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush()
+    expect(burger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(burger)
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/org-profiles/mine'])
+  })
+
+  it('preserves the enterprise confirmation across a layout change until cancelled', async () => {
+    const { root, screen, fetch } = await mountOrgMenu(false)
+    await click(root, '[data-org-id="second"]')
+    const cancel = document.querySelector('[data-testid="org-chip-cancel"]')
+    expect(cancel).not.toBeNull()
+    screen.matches = true
+    screen.dispatchEvent(new Event('change'))
+    await flush()
+    expect(document.activeElement).toBe(cancel)
+    expect(root.closest('[inert]')).not.toBeNull()
+    await click(document, '[data-testid="org-chip-cancel"]')
+    expect(root.closest('[inert]')).toBeNull()
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/org-profiles/mine'])
+  })
+
+  it.each([
+    ['wide', 'click'], ['wide', 'Escape'],
+    ['folded', 'click'], ['folded', 'Escape'],
+    ['phone', 'click'], ['phone', 'Escape'],
+    ['back', 'click'], ['back', 'Escape'],
+  ])('restores a visible action after cancelling a switch (%s, %s)', async (layout, how) => {
+    const { root, screen, fetch, burger, trigger } = await mountOrgMenu(layout === 'phone')
+    await click(root, '[data-org-id="second"]')
+    const cancel = document.querySelector<HTMLButtonElement>('[data-testid="org-chip-cancel"]')!
+    expect(document.activeElement).toBe(cancel)
+    if (layout === 'folded' || layout === 'back') {
+      screen.matches = true
+      screen.dispatchEvent(new Event('change'))
+      await flush()
+      expect(burger.getAttribute('aria-expanded')).toBe('false')
+      if (layout === 'back') {
+        screen.matches = false
+        screen.dispatchEvent(new Event('change'))
+        await flush()
+      }
+    }
+    expect(root.closest('[inert]')).not.toBeNull()
+    expect(document.activeElement).toBe(cancel)
+    if (how === 'click') await click(document, '[data-testid="org-chip-cancel"]')
+    else {
+      cancel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flush()
+    }
+    expect(root.closest('[inert]')).toBeNull()
+    expect(document.querySelector('[data-testid="org-chip-confirm"]')).toBeNull()
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(burger.getAttribute('aria-expanded')).toBe(layout === 'phone' ? 'true' : 'false')
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/org-profiles/mine'])
+    expect(document.activeElement).toBe(layout === 'folded' ? burger : trigger)
+  })
+
+  it.each(['before', 'during', 'after', 'manual'])('keeps a refused enterprise switch visible when navigation folds (%s)', async timing => {
+    const { root, screen, fetch, burger, trigger } = await mountOrgMenu(timing === 'manual')
+    async function fold() {
+      screen.matches = true
+      screen.dispatchEvent(new Event('change'))
+      await flush()
+    }
+
+    await click(root, '[data-org-id="second"]')
+    if (timing === 'before') await fold()
+    let refuse!: () => void
+    const pending = new Promise<Response>(resolve => {
+      refuse = () => resolve(new Response(null, { status: 403 }))
+    })
+    fetch.mockImplementationOnce(() => pending)
+    await click(document, '[data-testid="org-chip-confirm-switch"]')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(document.activeElement).toBe(timing === 'before' ? burger : trigger)
+    if (timing === 'during') await fold()
+    if (timing === 'manual') await click(root, '.nav-burger')
+    const outside = root.appendChild(document.createElement('button'))
+    outside.focus()
+    refuse()
+    await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain('切换企业失败'))
+    const alert = root.querySelector('[role="alert"]')!
+    if (timing === 'after') await fold()
+    expect(document.activeElement).toBe(outside)
+    expect(burger.getAttribute('aria-expanded')).toBe('false')
+    expect(root.querySelectorAll('[role="alert"]')).toHaveLength(1)
+    const host = root.querySelector<HTMLElement>('.app-nav > .nav-org-alert')!
+    expect(host.contains(alert)).toBe(true)
+    expect(host.style.display).not.toBe('none')
+
+    await click(root, '.nav-burger')
+    expect(root.querySelector('.nav-actions [role="alert"]')).toBe(alert)
+    expect(host.style.display).toBe('none')
+    await click(root, '.nav-burger')
+    expect(host.contains(alert)).toBe(true)
+    screen.matches = false
+    screen.dispatchEvent(new Event('change'))
+    await flush()
+    expect(root.querySelector('.nav-actions [role="alert"]')).toBe(alert)
+    expect(root.querySelectorAll('[role="alert"]')).toHaveLength(1)
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/org-profiles/mine', '/api/auth/session-org'])
   })
 
   it('places the chip between Recent and Account and navigates an administrator to settings', async () => {

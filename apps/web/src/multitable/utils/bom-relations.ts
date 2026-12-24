@@ -29,19 +29,29 @@ const BLOCK_KEYS: ReadonlyArray<keyof MetaBomRelationsBlock> = Object.freeze([
   'componentCodeFieldId',
   'componentNameFieldId',
 ])
+const OPTIONAL_CAPTION_FIELDS = ['componentSpecFieldId', 'totalQuantityFieldId'] as const
 
 /** Fail closed: every id a non-blank string, the two id columns distinct — else null (no buttons). */
 export function readBomRelationsBlock(capabilities: unknown): MetaBomRelationsBlock | null {
   if (!capabilities || typeof capabilities !== 'object') return null
   const raw = (capabilities as Record<string, unknown>)[BOM_RELATIONS_CONTEXT_KEY]
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const fields = raw as Record<string, unknown>
   const out: Partial<MetaBomRelationsBlock> = {}
   for (const key of BLOCK_KEYS) {
-    const value = (raw as Record<string, unknown>)[key]
+    const value = fields[key]
     if (typeof value !== 'string' || value.trim() === '') return null
     out[key] = value
   }
   if (out.componentSourceFieldId === out.parentSourceFieldId) return null
+  if (fields.componentSpecFieldId !== fields.totalQuantityFieldId) {
+    const relationIds = new Set(Object.values(out))
+    for (const key of OPTIONAL_CAPTION_FIELDS) {
+      const value = fields[key]
+      if (typeof value === 'string' && value === value.trim() && /^[A-Za-z0-9_:.-]{1,128}$/.test(value)
+        && value !== '.' && value !== '..' && !relationIds.has(value)) out[key] = value
+    }
+  }
   return out as MetaBomRelationsBlock
 }
 

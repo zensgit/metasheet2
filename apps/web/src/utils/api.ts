@@ -334,7 +334,12 @@ function dispatch(url: string, init: RequestInit, bypassDeleteFallback: boolean)
   return rawFetch(url, init)
 }
 
-async function fetchWithTransportCopy(url: string, init: RequestInit, bypassDeleteFallback = false): Promise<Response> {
+async function fetchWithTransportCopy(
+  url: string,
+  init: RequestInit & { headers: Headers },
+  bypassDeleteFallback: boolean,
+  assertSession?: ApiFetchOptions['assertSession'],
+): Promise<Response> {
   const signal = init.signal as AbortSignal | null | undefined
   const maxRetries = isIdempotentRead(init) ? NETWORK_RETRY_DELAYS_MS.length : 0
   let attempt = 0
@@ -351,6 +356,9 @@ async function fetchWithTransportCopy(url: string, init: RequestInit, bypassDele
       // cancelled never buys another attempt (nor an outage message for their own
       // cancellation). Duplicating that check here would be untestable dead weight.
       await waitUnlessAborted(NETWORK_RETRY_DELAYS_MS[attempt], signal)
+      // Another tab may have switched sessions during backoff before its storage event arrives.
+      // Check the exact headers this GET/HEAD will replay.
+      assertSession?.(init.headers)
       attempt += 1
     }
   }
@@ -409,7 +417,7 @@ export async function apiFetch(
     response = await fetchWithTransportCopy(`${base}${path}`, {
       ...requestOptions,
       headers,
-    }, bypassDeleteFallback)
+    }, bypassDeleteFallback, assertSession)
   } catch (error) {
     if (!diagnose) throw error
     throw await explainTransportFailure(error, {

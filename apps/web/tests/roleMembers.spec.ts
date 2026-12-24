@@ -265,6 +265,38 @@ describe('RoleManagementView members and Chinese labels', () => {
     expect(labels()).toEqual(['甲', '甲', 'u3', 'u3 用户 ID u4'])
   })
 
+  it('keeps the distinguishing final character of long IDs when selecting namesakes', async () => {
+    const prefix = 'a'.repeat(50)
+    const ids = [prefix + '1', prefix + '2']
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/permissions') return jsonResponse({ ok: true, data: PERMISSIONS })
+      if (url === '/api/admin/roles') return catalogResponse()
+      if (readMembersUrl(url)) return membersResponse(ids.map(id => ({ id, displayName: '甲' })), 2, 1)
+      if (url.startsWith('/api/admin/users?')) {
+        return jsonResponse({ ok: true, data: { items: ids.map(id => ({ id, name: '甲' })), total: 2 } })
+      }
+      throw new Error(`unexpected call ${url}`)
+    })
+    await mountView()
+    await selectRole('attendance_admin')
+    const root = membersRoot()
+    root.querySelector<HTMLButtonElement>('.role-members__toggle')!.click()
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[data-role-member-search]')!.click()
+    await flushUi()
+    for (const selector of ['[data-role-member-row]', '[data-role-member-candidate]']) {
+      const buttons = [...root.querySelectorAll<HTMLButtonElement>(selector)]
+      expect(buttons.map(button => button.textContent?.trim())).toEqual(ids.map(id => `甲 用户 ID ${id}`))
+      for (const [index, button] of buttons.entries()) {
+        button.click()
+        await nextTick()
+        expect(root.querySelector('.role-members__selected')?.getAttribute('data-user-id')).toBe(ids[index])
+        expect(button.getAttribute('aria-pressed')).toBe('true')
+      }
+    }
+  })
+
+
   it('pages member names and distinguishes an empty page, an empty role, and a failed read', async () => {
     const seen: string[] = []
     apiFetchMock.mockImplementation(async (url: string) => {
@@ -315,6 +347,110 @@ describe('RoleManagementView members and Chinese labels', () => {
     expect(membersText()).toContain('成员名单暂时不可用')
     expect(membersText()).not.toContain('暂无成员')
     expect(membersText()).not.toContain('共 0 人')
+  })
+
+  it.each(['loaded', 'late', 'rejected', 'reverted'])('retires %s search results on draft edits', async (state) => {
+    const pending: DeferredMemberRead[] = []
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/permissions') return jsonResponse({ ok: true, data: PERMISSIONS })
+      if (url === '/api/admin/roles') return catalogResponse()
+      if (readMembersUrl(url)) return membersResponse([{ id: 'u1', displayName: '甲' }], 1, 1)
+      if (url.startsWith('/api/admin/users?')) return deferMemberRead(pending)
+      throw new Error('unexpected request')
+    })
+    await mountView()
+    await selectRole('role-a')
+    const root = membersRoot()
+    const toggle = root.querySelector<HTMLButtonElement>('.role-members__toggle')!
+    toggle.click()
+    const input = root.querySelector<HTMLInputElement>('[data-role-member-query]')!
+    const edit = (value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    edit('甲')
+    root.querySelector<HTMLButtonElement>('[data-role-member-search]')!.click()
+    await flushUi()
+    expect(pending).toHaveLength(1)
+    const result = jsonResponse({ ok: true, data: { items: [{ id: 'u2', name: '甲' }], total: 21 } })
+    if (state === 'loaded') {
+      pending[0].resolve(result)
+      await flushUi()
+      root.querySelector<HTMLButtonElement>('[data-role-member-candidate]')!.click()
+    }
+    edit('乙')
+    if (state === 'reverted') edit('甲')
+    if (state === 'late' || state === 'reverted') pending[0].resolve(result)
+    if (state === 'rejected') pending[0].reject(new Error('old search'))
+    await flushUi()
+    expect(root.querySelector('[data-role-member-candidate]')).toBeNull()
+    expect(root.querySelector('.role-members__search-next')).toBeNull()
+    expect(membersText()).not.toMatch(/正在搜索用户|没有匹配的用户|用户搜索暂时不可用/)
+    expect(root.querySelector('[data-role-member-row]')?.textContent?.trim()).toBe('甲')
+    toggle.click()
+    await nextTick()
+    toggle.click()
+    await nextTick()
+    expect(input.value).toBe(state === 'reverted' ? '甲' : '乙')
+    expect(root.querySelector('.role-members__selected')?.getAttribute('data-user-id')).toBe(state === 'loaded' ? 'u2' : null)
+    expect(pending).toHaveLength(1)
+  })
+
+  it.each([
+    { width: 320, before: 468, after: 694, scroll: true, change: 'none' },
+    { width: 320, before: 468, after: 694, scroll: false, change: 'focus' },
+    { width: 320, before: 468, after: 694, scroll: false, change: 'height' },
+    { width: 568, before: 524.125, after: 715.125, scroll: true, change: 'none' },
+    { width: 568, before: 525, after: 716, scroll: true, change: 'none' },
+    { width: 568, before: 525.125, after: 716.125, scroll: false, change: 'none' },
+    { width: 568, before: 500, after: 524.125, scroll: false, change: 'none' },
+    { width: 568, before: 500, after: 525.125, scroll: true, change: 'none' },
+    { width: 568, before: 524.125, after: 715.125, scroll: false, change: 'focus' },
+    { width: 768, before: 500, after: 538, scroll: true, change: 'none' },
+    { width: 769, before: 468, after: 694, scroll: false, change: 'none' },
+    { width: 320, before: 540, after: 694, scroll: false, change: 'none' },
+    { width: 320, before: 140, after: 360, scroll: false, change: 'none' },
+    { width: 320, before: -70, after: 670, scroll: false, change: 'none' },
+  ])('keeps a visible focused footer action in view on roster load at $width ($before to $after, $change)', async ({ width, before, after, scroll, change }) => {
+    const pending: DeferredMemberRead[] = []
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/permissions') return jsonResponse({ ok: true, data: PERMISSIONS })
+      if (url === '/api/admin/roles') return catalogResponse()
+      if (readMembersUrl(url)) return deferMemberRead(pending)
+      throw new Error('unexpected request')
+    })
+    await mountView()
+    await selectRole('role-a')
+    const cancel = container!.querySelector<HTMLButtonElement>('[data-role-cancel]')!
+    const scrollIntoView = vi.fn()
+    cancel.scrollIntoView = scrollIntoView
+    cancel.getBoundingClientRect = () => {
+      const loaded = membersRoot().querySelector('[data-role-member-row]')
+      return new DOMRect(12, loaded ? after : before, 140, 44)
+    }
+    vi.stubGlobal('innerWidth', width)
+    vi.stubGlobal('innerHeight', 568)
+    const other = roleButton('role-a')
+    const observer = new MutationObserver(() => {
+      if (!membersRoot().querySelector('[data-role-member-row]')) return
+      if (change === 'focus') other.focus()
+      if (change === 'height') window.innerHeight = 360
+    })
+    observer.observe(membersRoot(), { childList: true, subtree: true })
+    try {
+      cancel.focus()
+      expect(document.activeElement).toBe(cancel)
+      expect(pending).toHaveLength(1)
+      pending[0].resolve(membersResponse([{ id: 'one', displayName: 'One' }], 1, 1))
+      await flushUi()
+      expect(membersRoot().querySelectorAll('[data-role-member-row]')).toHaveLength(1)
+      expect(document.activeElement).toBe(change === 'focus' ? other : cancel)
+      expect(scrollIntoView).toHaveBeenCalledTimes(scroll ? 1 : 0)
+      if (scroll) expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+    } finally {
+      observer.disconnect()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('keeps the current roster, selection and search draft when folding mobile search', async () => {

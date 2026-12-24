@@ -3,6 +3,7 @@ import { computed, createApp, defineComponent, h, nextTick, ref, type App as Vue
 import { useLocale } from '../src/composables/useLocale'
 import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
 import { metaCoreLabel } from '../src/multitable/utils/meta-core-labels'
+import { linkPickerLabel } from '../src/multitable/utils/meta-link-picker-labels'
 import { manualRowLabel } from '../src/multitable/utils/manual-row-labels'
 import type { GridDemandDates } from '../src/multitable/composables/useStockPrepDemandDates'
 import type { ManualCellWrite } from '../src/multitable/composables/useMultitableGrid'
@@ -38,8 +39,9 @@ import { MultitableApiClient } from '../src/multitable/api/client'
 
 const showErrorSpy = vi.fn()
 const showSuccessSpy = vi.fn()
+const loadCommentsSpy = vi.fn()
 const captured: Record<string, Record<string, unknown> | null> = {}
-let capturedGridOptions: { resolveManualCellWrite?: (recordId: string, fieldId: string) => ManualCellWrite | null } | null = null
+let capturedGridOptions: { onRowsOwnerChanged?: () => void; resolveManualCellWrite?: (recordId: string, fieldId: string) => ManualCellWrite | null } | null = null
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -87,7 +89,7 @@ vi.mock('../src/multitable/composables/useMultitableComments', () => ({
     comments: ref([]), loading: ref(false), submitting: ref(false), resolvingIds: ref<string[]>([]),
     updatingIds: ref<string[]>([]), deletingIds: ref<string[]>([]), error: ref<string | null>(null),
     reactingKeys: ref<string[]>([]),
-    loadComments: vi.fn(), addComment: vi.fn(), updateComment: vi.fn(), deleteComment: vi.fn(), resolveComment: vi.fn(),
+    loadComments: loadCommentsSpy, addComment: vi.fn(), updateComment: vi.fn(), deleteComment: vi.fn(), resolveComment: vi.fn(),
     addReaction: vi.fn(), removeReaction: vi.fn(),
   }),
 }))
@@ -103,7 +105,7 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({ default: capt
 vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({ default: capturingStub('MetaRecordInspector') }))
 vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: capturingStub('MetaFormView') }))
 vi.mock('../src/multitable/components/MetaKanbanView.vue', () => ({ default: capturingStub('MetaKanbanView') }))
-vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: stubComponent('MetaSheetViewRail') }))
+vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: capturingStub('MetaSheetViewRail') }))
 vi.mock('../src/multitable/components/SheetTrashModal.vue', () => ({ default: stubComponent('SheetTrashModal') }))
 vi.mock('../src/multitable/components/HistoryCenterModal.vue', () => ({ default: stubComponent('HistoryCenterModal') }))
 vi.mock('../src/multitable/components/MetaConfigHistoryModal.vue', () => ({ default: stubComponent('MetaConfigHistoryModal') }))
@@ -119,7 +121,8 @@ vi.mock('../src/multitable/components/MetaTimelineView.vue', () => ({ default: c
 vi.mock('../src/multitable/components/MetaGanttView.vue', () => ({ default: capturingStub('MetaGanttView') }))
 vi.mock('../src/multitable/components/MetaHierarchyView.vue', () => ({ default: capturingStub('MetaHierarchyView') }))
 vi.mock('../src/multitable/components/MetaImportModal.vue', () => ({ default: stubComponent('MetaImportModal') }))
-vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({ default: stubComponent('MetaBasePicker') }))
+vi.mock('../src/multitable/components/MetaNotificationBell.vue', () => ({ default: capturingStub('MetaNotificationBell') }))
+vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({ default: capturingStub('MetaBasePicker') }))
 vi.mock('../src/multitable/components/MetaToast.vue', () => ({
   default: defineComponent({
     name: 'MetaToast',
@@ -188,7 +191,7 @@ function createWorkbenchMock(viewType: string, capabilities: Record<string, unkn
       createField: vi.fn(), preparePersonField: vi.fn(), updateField: vi.fn(), deleteField: vi.fn(),
       createView: vi.fn(), deleteView: vi.fn(), patchRecords: vi.fn(), submitForm: vi.fn(), updateView: vi.fn(),
       getConfigHistory: vi.fn().mockResolvedValue([]), deleteSheet: vi.fn(),
-      createManualRow: vi.fn(), copyAsManualRow: vi.fn(),
+      createManualRow: vi.fn(), copyAsManualRow: vi.fn(), getManualRowCopyPreview: vi.fn(),
       aggregateView: vi.fn().mockResolvedValue({ aggregates: {} }),
       countManualRowParentDependents: vi.fn().mockResolvedValue({ count: 0 }),
       patchManualRowFields: vi.fn().mockResolvedValue({ updated: [{ recordId: 'rec_wb_manual', version: 4 }] }),
@@ -213,7 +216,7 @@ function createGridMock() {
   const manualRowsOnly = ref(false)
   return {
     captureWriteIdentity: () => GRID_IDENTITY, isRowsIdentity: () => true, isWriteIdentityCurrent: () => true,
-    fields: ref(FIELDS), rows: ref(ROWS()), loading: ref(false), currentPage: ref(1), totalPages: ref(1),
+    fields: ref(FIELDS), rows: ref(ROWS()), loading: ref(false), loadingMore: ref(false), currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 2, hasMore: false }), visibleFields: ref(FIELDS), sortRules: ref([]),
     filterRules: ref([]), filterConjunction: ref('and'), filterGroups: ref([]), canLoadMore: ref(false), canUndo: ref(false), canRedo: ref(false),
     groupFieldId: ref<string | null>(null), groupFieldIds: ref([]), groupField: ref(null), groupFields: ref([]), hiddenFieldIds: ref<string[]>([]),
@@ -238,10 +241,12 @@ const withBlock = (block: Record<string, unknown> = BLOCK, caps: Record<string, 
 
 let app: VueApp<Element> | null = null
 let container: HTMLDivElement | null = null
+const workbenchRef = ref<InstanceType<typeof MultitableWorkbench> | null>(null)
+const routeProps = ref<{ baseId?: string; sheetId?: string; viewId?: string; recordId?: string }>({})
 
-async function mount(viewType: string, capabilities: Record<string, unknown>): Promise<void> {
-  workbenchMock = createWorkbenchMock(viewType, capabilities)
-  const Host = defineComponent({ setup() { return () => h(MultitableWorkbench as Component) } })
+async function mount(viewType: string, capabilities: Record<string, unknown>, prepared = createWorkbenchMock(viewType, capabilities)): Promise<void> {
+  workbenchMock = prepared
+  const Host = defineComponent({ setup() { return () => h(MultitableWorkbench as Component, { ...routeProps.value, ref: workbenchRef }) } })
   app = createApp(Host)
   app.mount(container!)
   await flushUi()
@@ -281,6 +286,7 @@ async function mountReal(name: keyof typeof REAL): Promise<HTMLElement> {
 }
 
 beforeEach(() => {
+  routeProps.value = {}
   for (const key of Object.keys(captured)) captured[key] = null
   capturedGridOptions = null
   gridMock = createGridMock()
@@ -480,9 +486,25 @@ describe('W-06 the 新增人工补充行 dialog', () => {
     expect(showSuccessSpy.mock.calls.map((call) => call[0])).toContain('已新增人工补充行')
   })
 
+  it('a row saved just before a move to another sheet is not looked up there', async () => {
+    await openDialog()
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: { id: 'rec_wb_new', version: 1, data: {} } })
+    gridMock.loadViewData.mockImplementationOnce(async () => { workbenchMock.activeSheetId.value = 'sheet_other' })
+    for (const [fieldId, value] of [[F.name, 'Synthetic manual part'], [F.total, '4']] as const) {
+      input(fieldId)!.value = value
+      input(fieldId)!.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await flushUi()
+    submit().click()
+    await flushUi(10)
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+    expect(showSuccessSpy.mock.calls.map((call) => call[0])).toContain('已新增人工补充行')
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+  })
+
   it('a server refusal stays in the dialog with its message and the per-field errors', async () => {
     await openDialog()
-    workbenchMock.client.createManualRow.mockRejectedValue(Object.assign(new Error('Record validation failed'), { fieldErrors: { [F.total]: '总用量 is required' } }))
+    workbenchMock.client.createManualRow.mockRejectedValue(Object.assign(new Error('Record validation failed'), { status: 422, fieldErrors: { [F.total]: '总用量 is required' } }))
     input(F.name)!.value = 'X'
     input(F.name)!.dispatchEvent(new Event('input', { bubbles: true }))
     input(F.total)!.value = '1'
@@ -493,6 +515,28 @@ describe('W-06 the 新增人工补充行 dialog', () => {
     expect(dialog()).not.toBeNull()
     expect(document.body.querySelector('[data-testid="manual-row-dialog-error"]')?.textContent?.trim()).toBe('Record validation failed')
     expect(document.body.querySelector(`[data-manual-row-field-error="${F.total}"]`)?.textContent).toBe('总用量 is required')
+  })
+
+  it.each([
+    [0, undefined, true], [502, undefined, true], [408, undefined, true], [403, 'GATEWAY_INTERFERENCE', true],
+    [403, 'FORBIDDEN', false], [409, undefined, false], [422, undefined, false],
+  ])('a save that fails with status %s (%s): says the row may exist and reads the grid again: %s', async (status, code, uncertain) => {
+    await openDialog()
+    workbenchMock.client.createManualRow.mockRejectedValue(Object.assign(new Error('原因'), { status, code }))
+    for (const [fieldId, value] of [[F.name, 'X'], [F.total, '1']] as const) {
+      input(fieldId)!.value = value
+      input(fieldId)!.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await flushUi()
+    gridMock.loadViewData.mockClear()
+    submit().click()
+    await flushUi(10)
+    expect(document.body.querySelector('[data-testid="manual-row-dialog-error"]')?.textContent?.trim())
+      .toBe(uncertain ? '不确定这一行是否已新增，请先在表中核对，避免重复新增。 原因' : '原因')
+    expect(gridMock.loadViewData).toHaveBeenCalledTimes(uncertain ? 1 : 0)
+    // The draft stays: the user decides after looking.
+    expect(input(F.name)!.value).toBe('X')
+    expect(submit().disabled).toBe(false)
   })
 })
 
@@ -522,24 +566,22 @@ describe('W-08 复制为新行', () => {
     await mount('grid', withBlock())
     await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_plm')
     await flushUi()
-    expect(captured.MetaGridTable!['can-copy-selected-record']).toBe(true)
+    expect(captured.MetaGridTable!['can-copy-as-new-row']).toBe(true)
     type CopyResponse = { record: { id: string; version: number; data: Record<string, unknown> } }
     let resolveCopy!: (response: CopyResponse) => void
     workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise<CopyResponse>(resolve => { resolveCopy = resolve }))
-    const copy = captured.MetaGridTable!.onCopySelectedRecord as (id: string) => Promise<void>
-    await copy('some-other-row')
-    expect(confirmSpy).not.toHaveBeenCalled()
+    const copy = captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>
     const first = copy('rec_wb_plm')
     await flushUi()
-    expect(captured.MetaGridTable!['can-copy-selected-record']).toBe(false)
+    expect(captured.MetaGridTable!['can-copy-as-new-row']).toBe(false)
     await copy('rec_wb_plm')
     expect(confirmSpy).toHaveBeenCalledTimes(1)
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
-    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb' })
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb', expectedVersion: 5 })
     resolveCopy({ record: { id: 'rec_wb_copy', version: 1, data: {} } })
     await first
     await flushUi()
-    expect(captured.MetaGridTable!['can-copy-selected-record']).toBe(true)
+    expect(captured.MetaGridTable!['can-copy-as-new-row']).toBe(true)
   })
 
   it.each(['success', 'failure'])('ignores a copy %s that arrives after switching sheets', async (outcome) => {
@@ -552,8 +594,8 @@ describe('W-08 复制为新行', () => {
       finishCopy = outcome === 'success' ? () => resolve({ record }) : () => reject(new Error('Copy failed'))
     })
     workbenchMock.client.copyAsManualRow.mockReturnValueOnce(response)
-    const copy = (captured.MetaGridTable!.onCopySelectedRecord as (id: string) => Promise<void>)('rec_wb_plm')
-    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb' })
+    const copy = (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb', expectedVersion: 5 })
 
     workbenchMock.activeSheetId.value = 'sheet_other'
     await flushUi()
@@ -577,7 +619,7 @@ describe('W-08 复制为新行', () => {
     workbenchMock.client.getRecord.mockReturnValueOnce(new Promise(resolve => {
       finishLookup = () => resolve({ record, rowActions: MANUAL_ACTIONS })
     }))
-    const copy = (captured.MetaGridTable!.onCopySelectedRecord as (id: string) => Promise<void>)('rec_wb_plm')
+    const copy = (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
     await flushUi()
     expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_wb_copy', { sheetId: 'sheet_wb', viewId: 'view_wb' })
 
@@ -601,7 +643,7 @@ describe('W-08 复制为新行', () => {
     await (captured.MetaRecordInspector!.onManualCopy as () => Promise<void>)()
     await flushUi(10)
     expect(confirmSpy).toHaveBeenCalledTimes(1)
-    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb' })
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb', expectedVersion: 5 })
     expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_wb_copy', expect.objectContaining({ sheetId: 'sheet_wb' }))
     expect((captured.MetaRecordInspector!.record as { id: string } | null)?.id).toBe('rec_wb_copy')
   })
@@ -618,6 +660,756 @@ describe('W-08 复制为新行', () => {
     await (captured.MetaRecordInspector!.onManualCopy as () => Promise<void>)()
     expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
     expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('reason.disabled', false))
+  })
+})
+
+describe('「复制为新行」 of one row on an ordinary sheet', () => {
+  const clone = { id: 'rec_clone', version: 1, data: {} }
+  const shownId = () => (captured.MetaRecordInspector!.record as { id: string } | null)?.id ?? null
+  const select = (id: string) => (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)(id)
+  beforeEach(() => {
+    useLocale().setLocale('zh-CN')
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+  })
+
+  it.each(['the row menu', 'the drawer'])('from %s: a new row that is not on the loaded page opens in the drawer', async (source) => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.client.getRecord.mockResolvedValue({ record: clone })
+    gridMock.duplicateRecord.mockResolvedValue(clone.id)
+    if (source === 'the row menu') await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    else {
+      await select('rec_wb_plm')
+      await (captured.MetaRecordInspector!.onDuplicate as () => Promise<void>)()
+    }
+    await flushUi()
+    expect(gridMock.duplicateRecord).toHaveBeenCalledWith('rec_wb_plm')
+    expect(captured.MetaRecordInspector!.visible).toBe(true)
+    expect(shownId()).toBe(clone.id)
+    expect(showSuccessSpy.mock.calls.map(([text]) => text)).toEqual(['已新增 1 条复制的记录'])
+  })
+
+  const leave: Array<[string, string, () => void]> = [
+    ['another sheet', '「Sheet」：', () => {
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      // Another base: its sheets replace the list.
+      workbenchMock.sheets.value = [{ id: 'sheet_other', name: 'Other' }]
+    }],
+    ['another view', '', () => { workbenchMock.activeViewId.value = 'view_other' }],
+    ['another sheet and back', '', () => {
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      workbenchMock.activeSheetId.value = 'sheet_wb'
+    }],
+  ]
+  it.each(leave)('an answer after moving to %s is announced; the record open there stays', async (_label, prefix, move) => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.client.getRecord.mockResolvedValue({ record: clone })
+    let finish!: (id: string | null) => void
+    gridMock.duplicateRecord.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const copy = (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    move()
+    await flushUi()
+    await select('rec_wb_manual')
+    finish(clone.id)
+    await copy
+    await flushUi()
+    expect(showSuccessSpy.mock.calls.map(([text]) => text)).toEqual([`${prefix}已新增 1 条复制的记录`])
+    expect(shownId()).toBe('rec_wb_manual')
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+  })
+
+  it.each(['a copy', 'a new record', 'a delete'])('another record opened while %s is out stays open', async (write) => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.client.getRecord.mockResolvedValue({ record: clone })
+    let finish!: (value: never) => void
+    const sent = new Promise<never>(resolve => { finish = resolve })
+    let pending: Promise<void>
+    if (write === 'a copy') {
+      gridMock.duplicateRecord.mockReturnValueOnce(sent)
+      pending = (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    } else if (write === 'a new record') {
+      gridMock.createRecord.mockReturnValueOnce(sent)
+      pending = (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
+    } else {
+      await select('rec_wb_plm')
+      gridMock.deleteRecord.mockReturnValueOnce(sent)
+      pending = (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    }
+    await flushUi()
+    await select('rec_wb_manual')
+    finish((write === 'a delete' ? true : clone.id) as never)
+    await pending
+    await flushUi()
+    expect(shownId()).toBe('rec_wb_manual')
+    expect(showSuccessSpy.mock.calls.map(([text]) => text))
+      .toEqual([{ 'a copy': '已新增 1 条复制的记录', 'a new record': '已新增 1 行', 'a delete': '记录已删除' }[write]])
+  })
+
+  it('a move to another sheet closes the record of the sheet left, also one that is not on its page', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.client.getRecord.mockResolvedValue({ record: clone })
+    gridMock.duplicateRecord.mockResolvedValue(clone.id)
+    await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    await flushUi()
+    expect(shownId()).toBe(clone.id)
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    await flushUi()
+    expect(shownId()).toBeNull()
+    await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    expect(gridMock.deleteRecord).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [503, '服务暂时不可用', '服务暂时不可用'], [0, '网络连接不可用', '网络连接不可用'], [404, 'Not found', '未找到记录：rec_clone'],
+  ])('the new row cannot be read (%s): the message says why', async (status, message, shown) => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.duplicateRecord.mockResolvedValue(clone.id)
+    workbenchMock.client.getRecord.mockRejectedValue(Object.assign(new Error(message), { status }))
+    await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    await flushUi()
+    expect(showErrorSpy.mock.calls).toEqual([[shown]])
+  })
+
+  it.each([
+    ['read', false], ['refused', false], ['read', true], ['refused', true],
+  ])('a record from the notification bell whose read is %s after a move to another sheet is not opened (come back since: %s)', async (answer, back) => {
+    await mount('grid', { ...WRITER_CAPS })
+    let settle!: () => void
+    workbenchMock.client.getRecord.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => (answer === 'read' ? resolve({ record: clone }) : reject(Object.assign(new Error('Not found'), { status: 404 })))
+    }))
+    const open = (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_wb', recordId: clone.id })
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledOnce()
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    await flushUi()
+    if (back) {
+      workbenchMock.activeSheetId.value = 'sheet_wb'
+      await flushUi()
+    }
+    settle()
+    await open
+    await flushUi()
+    expect(shownId()).toBeNull()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('a record of another sheet than the one shown is not opened', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.client.getRecord.mockResolvedValueOnce({ sheet: { id: 'sheet_other' }, record: clone })
+    await (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_wb', recordId: clone.id })
+    await flushUi()
+    expect(shownId()).toBeNull()
+  })
+
+  it('a form read answered after a move to another sheet does not put its record in the drawer there', async () => {
+    let settle!: () => void
+    const load = new Promise((resolve) => { settle = () => resolve({ record: clone }) })
+    await mount('form', { ...WRITER_CAPS })
+    workbenchMock.client.loadFormContext.mockReturnValue(load)
+    workbenchMock.activeViewId.value = 'view_wb_2'
+    workbenchMock.views.value = [{ id: 'view_wb_2', sheetId: 'sheet_wb', name: 'Form', type: 'form', hiddenFieldIds: [] }, { id: 'view_other', sheetId: 'sheet_other', name: 'Other', type: 'grid', hiddenFieldIds: [] }]
+    await flushUi()
+    expect(workbenchMock.client.loadFormContext).toHaveBeenCalled()
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    workbenchMock.activeViewId.value = 'view_other'
+    await flushUi()
+    await select('rec_wb_plm')
+    settle()
+    await flushUi()
+    expect(shownId()).toBe('rec_wb_plm')
+  })
+
+  it('a route to a record of another sheet reads it there, once the sheet is open', async () => {
+    routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb' }
+    await mount('grid', { ...WRITER_CAPS })
+    let land!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise((resolve) => {
+      land = () => {
+        workbenchMock.activeSheetId.value = 'sheet_other'
+        workbenchMock.activeViewId.value = 'view_other'
+        resolve(true)
+      }
+    }))
+    workbenchMock.client.getRecord.mockResolvedValue({ record: clone })
+    routeProps.value = { sheetId: 'sheet_other', viewId: 'view_other', recordId: clone.id }
+    await flushUi()
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    land()
+    await flushUi()
+    expect(workbenchMock.client.getRecord.mock.calls).toEqual([[clone.id, { sheetId: 'sheet_other', viewId: 'view_other' }]])
+    expect(shownId()).toBe(clone.id)
+  })
+
+  it('a record in the rows of the sheet left is not opened on the next one', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    await flushUi()
+    workbenchMock.client.getRecord.mockRejectedValueOnce(Object.assign(new Error('Not found'), { status: 404 }))
+    await (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_other', recordId: 'rec_wb_plm' })
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_wb_plm', expect.objectContaining({ sheetId: 'sheet_other' }))
+    expect(shownId()).toBeNull()
+  })
+
+  it.each(['a realtime read', 'the read after a refused delete'])('%s answered after the sheet was left and opened again changes nothing', async (what) => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.mergeRemoteRecord = vi.fn(() => true)
+    const open = async (version: number) => {
+      workbenchMock.client.getRecord.mockResolvedValueOnce({ record: { ...clone, version } })
+      await (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_wb', recordId: clone.id })
+      await flushUi()
+    }
+    await open(2)
+    let settle!: () => void
+    workbenchMock.client.getRecord.mockReturnValueOnce(new Promise((resolve) => { settle = () => resolve({ record: { ...clone, version: 2 } }) }))
+    gridMock.deleteRecord.mockResolvedValueOnce(false)
+    const read = what === 'a realtime read'
+      ? (vi.mocked(useMultitableSheetRealtime).mock.calls.at(-1)![0] as unknown as { mergeRemoteRecord: (id: string) => Promise<boolean> }).mergeRemoteRecord(clone.id)
+      : (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(2)
+    for (const sheetId of ['sheet_other', 'sheet_wb']) {
+      workbenchMock.activeSheetId.value = sheetId
+      await flushUi()
+    }
+    await open(3)
+    settle()
+    const handled = await read
+    await flushUi()
+    expect((captured.MetaRecordInspector!.record as { version: number }).version).toBe(3)
+    expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+    // Answered as handled: a realtime event would otherwise reload the whole view.
+    if (what === 'a realtime read') expect(handled).toBe(true)
+  })
+
+  it.each(['saved', 'refused'])('a form %s after a move to another sheet leaves the drawer there alone', async (answer) => {
+    await mount('form', { ...WRITER_CAPS })
+    workbenchMock.views.value = [...workbenchMock.views.value, { id: 'view_other', sheetId: 'sheet_other', name: 'Other', type: 'form', hiddenFieldIds: [] }]
+    let settle!: () => void
+    workbenchMock.client.submitForm.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => (answer === 'saved' ? resolve({ record: clone, mode: 'create' }) : reject(Object.assign(new Error('Refused'), { fieldErrors: { [F.notes]: 'Bad' } })))
+    }))
+    const submitting = (captured.MetaFormView!.onSubmit as (data: Record<string, unknown>) => Promise<void>)({ [F.notes]: 'x' })
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    workbenchMock.activeViewId.value = 'view_other'
+    await flushUi()
+    settle()
+    await submitting
+    await flushUi()
+    expect(shownId()).toBeNull()
+    expect(showSuccessSpy).toHaveBeenCalledTimes(answer === 'saved' ? 1 : 0)
+    expect(showErrorSpy.mock.calls).toEqual(answer === 'saved' ? [] : [['Refused']])
+    expect(captured.MetaFormView!['error-message']).toBeNull()
+    expect(captured.MetaFormView!['field-errors']).toEqual({})
+  })
+
+  it('the next record of the route is read on the sheet of the route, also after the sidebar opened another one', async () => {
+    routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb' }
+    await mount('grid', { ...WRITER_CAPS })
+    ;(captured.MetaSheetViewRail!.onSelectSheet as (id: string) => void)('sheet_other')
+    await flushUi()
+    expect(workbenchMock.activeSheetId.value).toBe('sheet_other')
+    workbenchMock.syncExternalContext.mockImplementationOnce(async (to: { sheetId: string }) => {
+      workbenchMock.activeSheetId.value = to.sheetId
+      return true
+    })
+    workbenchMock.client.getRecord.mockResolvedValue({ record: clone })
+    routeProps.value = { ...routeProps.value, recordId: clone.id }
+    await flushUi(10)
+    expect(workbenchMock.client.getRecord.mock.calls).toEqual([[clone.id, expect.objectContaining({ sheetId: 'sheet_wb' })]])
+    expect(shownId()).toBe(clone.id)
+  })
+
+  it('a route record answered after the route named another one does not replace it', async () => {
+    routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb' }
+    await mount('grid', { ...WRITER_CAPS })
+    let settle!: () => void
+    workbenchMock.client.getRecord.mockReturnValueOnce(new Promise((resolve) => { settle = () => resolve({ record: { id: 'rec_first', version: 1, data: {} } }) }))
+    routeProps.value = { ...routeProps.value, recordId: 'rec_first' }
+    await flushUi()
+    workbenchMock.client.getRecord.mockResolvedValueOnce({ record: clone })
+    routeProps.value = { ...routeProps.value, recordId: clone.id }
+    await flushUi()
+    expect(shownId()).toBe(clone.id)
+    settle()
+    await flushUi()
+    expect(shownId()).toBe(clone.id)
+  })
+
+  it('a route that moves on while the first record is read opens its own record, not the first', async () => {
+    routeProps.value = { baseId: 'base_wb', sheetId: 'sheet_wb', viewId: 'view_wb', recordId: 'rec_first' }
+    const prepared = createWorkbenchMock('grid', { ...WRITER_CAPS })
+    let settle!: () => void
+    prepared.client.getRecord.mockReturnValueOnce(new Promise((resolve) => { settle = () => resolve({ record: { id: 'rec_first', version: 1, data: {} } }) }))
+    prepared.client.getRecord.mockResolvedValue({ record: clone })
+    prepared.syncExternalContext.mockImplementationOnce(async (to: { sheetId: string; viewId: string }) => {
+      prepared.activeSheetId.value = to.sheetId
+      prepared.activeViewId.value = to.viewId
+      return true
+    })
+    await mount('grid', { ...WRITER_CAPS }, prepared)
+    await flushUi()
+    expect(prepared.client.getRecord).toHaveBeenCalledTimes(1)
+    routeProps.value = { baseId: 'base_wb', sheetId: 'sheet_other', viewId: 'view_other', recordId: clone.id }
+    await flushUi()
+    settle()
+    await flushUi(12)
+    expect(prepared.client.getRecord.mock.calls.at(-1)).toEqual([clone.id, { sheetId: 'sheet_other', viewId: 'view_other' }])
+    expect(prepared.client.getRecord).toHaveBeenCalledTimes(2)
+    expect(shownId()).toBe(clone.id)
+  })
+
+  it.each(['query', 'hash'])('a route that moves to another sheet while the first one loads opens its record there (%s)', async (link) => {
+    routeProps.value = { baseId: 'base_wb', sheetId: 'sheet_wb', viewId: 'view_wb', ...(link === 'query' ? { recordId: 'rec_first' } : {}) }
+    let land!: () => void
+    const prepared = createWorkbenchMock('grid', { ...WRITER_CAPS })
+    prepared.loadBaseContext.mockReturnValueOnce(new Promise((resolve) => { land = () => resolve(true) }))
+    prepared.syncExternalContext.mockImplementationOnce(async (to: { sheetId: string; viewId: string }) => {
+      prepared.activeSheetId.value = to.sheetId
+      prepared.activeViewId.value = to.viewId
+      return true
+    })
+    prepared.client.getRecord.mockResolvedValue({ record: clone })
+    await mount('grid', { ...WRITER_CAPS }, prepared)
+    if (link === 'hash') window.history.replaceState(null, '', `#recordId=${clone.id}`)
+    routeProps.value = { baseId: 'base_wb', sheetId: 'sheet_other', viewId: 'view_other', ...(link === 'query' ? { recordId: clone.id } : {}) }
+    await flushUi()
+    expect(prepared.client.getRecord).not.toHaveBeenCalled()
+    land()
+    await flushUi(12)
+    expect(prepared.client.getRecord.mock.calls).toEqual([[clone.id, { sheetId: 'sheet_other', viewId: 'view_other' }]])
+    expect(shownId()).toBe(clone.id)
+  })
+
+  describe('while a move to another sheet is under way', () => {
+    const closed = () => captured.MetaRecordInspector!['comment-composer-disabled']
+    const pickBase = (id: string) => (captured.MetaBasePicker!.onSelect as (id: string) => Promise<void>)(id)
+    const pending = (mock: ReturnType<typeof vi.fn>, value: unknown) => {
+      let settle!: () => void
+      mock.mockImplementationOnce(() => new Promise((resolve) => { settle = () => resolve(value) }))
+      return () => settle()
+    }
+
+    it('no comment can be begun, and nothing says that one is being sent', async () => {
+      routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb' }
+      await mount('grid', { ...WRITER_CAPS })
+      await select('rec_wb_plm')
+      const fail = pending(workbenchMock.syncExternalContext, false)
+      expect(closed()).toBe(false)
+      routeProps.value = { sheetId: 'sheet_other', viewId: 'view_other' }
+      await flushUi()
+      expect(closed()).toBe(true)
+      expect(captured.MetaRecordInspector!['comment-submitting']).toBe(false)
+      fail()
+      await flushUi()
+      expect(closed()).toBe(false)
+    })
+
+    it('nor while the open sheet is being deleted and the next one loads', async () => {
+      await mount('grid', { ...WRITER_CAPS, canDeleteSheet: true })
+      await select('rec_wb_plm')
+      const deleted = pending(workbenchMock.client.deleteSheet, undefined)
+      const loaded = pending(workbenchMock.loadBaseContext, true)
+      const deleting = (captured.MetaSheetViewRail!.onDeleteSheet as (id: string) => Promise<void>)('sheet_wb')
+      await flushUi()
+      expect(closed()).toBe(true)
+      deleted()
+      await flushUi()
+      expect(closed()).toBe(true)
+      loaded()
+      await deleting
+      await flushUi()
+      expect(closed()).toBe(false)
+    })
+
+    it('nor when the open base is chosen again while the open sheet is being deleted', async () => {
+      await mount('grid', { ...WRITER_CAPS, canDeleteSheet: true })
+      await select('rec_wb_plm')
+      const deleted = pending(workbenchMock.client.deleteSheet, undefined)
+      const deleting = (captured.MetaSheetViewRail!.onDeleteSheet as (id: string) => Promise<void>)('sheet_wb')
+      await flushUi()
+      await pickBase('base_wb')
+      await flushUi()
+      expect(closed()).toBe(true)
+      deleted()
+      await deleting
+      await flushUi()
+      expect(closed()).toBe(false)
+    })
+
+    it('a switch cancelled by choosing the open base again, or overtaken by another sheet, closes nothing any more', async () => {
+      await mount('grid', { ...WRITER_CAPS })
+      await select('rec_wb_plm')
+      const late = [pending(workbenchMock.switchBase, false)]
+      void pickBase('base_other')
+      await flushUi()
+      expect(closed()).toBe(true)
+      await pickBase('base_wb')
+      await flushUi()
+      expect(closed()).toBe(false)
+
+      late.push(pending(workbenchMock.switchBase, false))
+      void pickBase('base_other')
+      await flushUi()
+      expect(closed()).toBe(true)
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      await flushUi()
+      expect(closed()).toBe(false)
+
+      await select('rec_wb_plm')
+      // A newer switch that fails leaves nothing behind either.
+      late.push(pending(workbenchMock.switchBase, false))
+      void pickBase('base_other')
+      workbenchMock.switchBase.mockResolvedValueOnce(false)
+      await pickBase('base_third')
+      await flushUi()
+      expect(closed()).toBe(false)
+
+      // The unanswered requests do not open the box during the next move either.
+      const next = pending(workbenchMock.switchBase, false)
+      workbenchMock.loading.value = true
+      void pickBase('base_other')
+      late.forEach(settle => settle())
+      await flushUi()
+      expect(closed()).toBe(true)
+      workbenchMock.loading.value = false
+      next()
+      await flushUi()
+      expect(closed()).toBe(false)
+    })
+
+    it('a repeated request that needs no move does not open the box while the base is still being switched', async () => {
+      await mount('grid', { ...WRITER_CAPS })
+      await select('rec_wb_plm')
+      const switched = pending(workbenchMock.switchBase, false)
+      workbenchMock.loading.value = true
+      void pickBase('base_other')
+      await flushUi()
+      workbenchMock.syncExternalContext.mockResolvedValueOnce(true)
+      await workbenchRef.value!.requestExternalContextSync({ baseId: 'base_wb', sheetId: 'sheet_wb', viewId: 'view_gone' })
+      await flushUi()
+      expect(workbenchMock.syncExternalContext).toHaveBeenCalledOnce()
+      expect(closed()).toBe(true)
+      workbenchMock.loading.value = false
+      switched()
+      await flushUi()
+      expect(closed()).toBe(false)
+    })
+  })
+
+  it('a comment draft goes with the record that a move to another sheet closes', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    await select('rec_wb_plm')
+    ;(captured.MetaRecordInspector!['onUpdate:commentDraft'] as (text: string) => void)('draft')
+    await flushUi()
+    expect(workbenchRef.value!.getEmbedHostState().hasUnsavedDrafts).toBe(true)
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    await flushUi()
+    expect(workbenchRef.value!.getEmbedHostState().hasUnsavedDrafts).toBe(false)
+  })
+
+  it('a new record announced after a move to another sheet names the sheet it is on', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.createRecord.mockImplementationOnce(async () => {
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      return clone.id
+    })
+    await (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
+    expect(showSuccessSpy.mock.calls.map(([text]) => text)).toEqual(['「Sheet」：已新增 1 行'])
+  })
+
+  it.each(['the user moves on', 'it fails'])('a new record is announced when its read is out and %s', async (what) => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.createRecord.mockResolvedValueOnce(clone.id)
+    workbenchMock.client.getRecord.mockImplementationOnce(async () => {
+      if (what === 'it fails') throw new TypeError('terminated')
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      return { record: clone }
+    })
+    await (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
+    expect(showSuccessSpy.mock.calls.map(([text]) => text)).toEqual([what === 'it fails' ? '已新增 1 行' : '「Sheet」：已新增 1 行'])
+    expect(showErrorSpy.mock.calls.map(([text]) => text)).toEqual(what === 'it fails' ? [linkPickerLabel('linkPicker.errorLoad', true)] : [])
+  })
+
+  it('a new record that opened is not announced again when its comments answer late', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.createRecord.mockResolvedValueOnce(clone.id)
+    workbenchMock.client.getRecord.mockResolvedValueOnce({ record: clone })
+    let answer!: () => void
+    loadCommentsSpy.mockReturnValueOnce(new Promise<void>((resolve) => { answer = resolve }))
+    const adding = (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
+    await flushUi()
+    expect(shownId()).toBe(clone.id)
+    await select('rec_wb_plm')
+    answer()
+    await adding
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['drawer', 'a page'], ['drawer', 'more rows'], ['drawer', 'nothing'],
+    ['row menu', 'a page'], ['row menu', 'more rows'], ['row menu', 'nothing'],
+  ] as const)('a refused delete from the %s reads the page again, unless a page has been asked for meanwhile (%s)', async (source, asked) => {
+    await mount('grid', { ...WRITER_CAPS })
+    await select('rec_wb_plm')
+    gridMock.deleteRecord.mockImplementationOnce(async () => {
+      gridMock.loading.value = asked === 'a page'
+      gridMock.loadingMore.value = asked === 'more rows'
+      gridMock.error.value = 'Changed elsewhere'
+      return false
+    })
+    if (source === 'drawer') await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    else await (captured.MetaGridTable!.onBulkDelete as (ids: string[]) => Promise<void>)(['rec_wb_plm'])
+    expect(showErrorSpy).toHaveBeenCalledWith('Changed elsewhere')
+    expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(asked === 'a page' ? 0 : 1)
+  })
+
+  it('a failure after moving to another sheet names the sheet it is about', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.duplicateRecord.mockImplementationOnce(async () => {
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      gridMock.error.value = '原因'
+      return null
+    })
+    await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    expect(showErrorSpy.mock.calls).toEqual([['「Sheet」：原因']])
+  })
+})
+
+describe('bringing selected values into a manual supplementary row form', () => {
+  const input = (fieldId: string) => dialog()?.querySelector<HTMLInputElement>(`[data-manual-row-field="${fieldId}"] input`)
+  const submit = () => dialog()?.querySelector<HTMLButtonElement>('[data-action="manual-row-dialog-submit"]')
+  const status = () => dialog()?.querySelector('[data-testid="manual-row-dialog-prefill"]')?.textContent?.trim()
+  const prefill = (recordId: string) => (captured.MetaGridTable!.onPrefillManualRow as (id: string) => Promise<void>)(recordId)
+
+  beforeEach(async () => {
+    useLocale().setLocale('zh-CN')
+    await mount('grid', withBlock())
+    await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_plm')
+    await flushUi()
+  })
+
+  it('loads typed values without a write and creates once only after confirmation', async () => {
+    expect(captured.MetaGridTable!['can-prefill-manual-row']).toBe(true)
+    workbenchMock.client.getManualRowCopyPreview.mockResolvedValue({ data: {
+      [F.name]: 'Synthetic source', [F.total]: 4.5, [F.raw]: 0, [F.notes]: 'Not a core template field', [F.key]: 'old-source-key',
+    } })
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: null })
+    await prefill('rec_wb_plm')
+    await flushUi()
+    expect(workbenchMock.client.getManualRowCopyPreview).toHaveBeenCalledWith('sheet_wb', 'rec_wb_plm')
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+    expect(status()).toContain('已带入')
+    expect(input(F.name)?.value).toBe('Synthetic source')
+    expect(input(F.total)?.value).toBe('4.5')
+    expect(input(F.raw)?.value).toBe('0')
+    expect(input(F.notes)?.value).toBe('')
+    expect(input(F.key)).toBeNull()
+    input(F.name)!.value = 'Synthetic revised'
+    input(F.name)!.dispatchEvent(new Event('input', { bubbles: true }))
+    submit()?.click()
+    submit()?.click()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledWith('sheet_wb', { [F.name]: 'Synthetic revised', [F.total]: 4.5, [F.raw]: 0 })
+  })
+
+  it('keeps the form blank and editable if the server refuses the source', async () => {
+    workbenchMock.client.getManualRowCopyPreview.mockRejectedValue(new Error('Source unavailable'))
+    await prefill('rec_wb_plm')
+    await flushUi()
+    expect(status()).toContain('无法读取所选行的内容')
+    expect(input(F.name)?.value).toBe('')
+    expect(input(F.name)?.disabled).toBe(false)
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
+  })
+
+  async function submitPrefilledRow(result: Promise<unknown>) {
+    workbenchMock.client.getManualRowCopyPreview.mockResolvedValue({ data: { [F.name]: 'Synthetic source', [F.total]: 4 } })
+    workbenchMock.client.createManualRow.mockReturnValueOnce(result)
+    await prefill('rec_wb_plm')
+    await flushUi()
+    submit()!.click()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+  }
+
+  const nextContext = { baseId: 'base_wb', sheetId: 'other-sheet', viewId: 'other-view' }
+
+  it('keeps the saving sheet through the POST and confirms success before replaying host navigation', async () => {
+    const record = { id: 'rec_wb_new', version: 1, data: {} }
+    workbenchMock.syncExternalContext.mockImplementation(async (context: typeof nextContext) => {
+      workbenchMock.activeSheetId.value = context.sheetId
+      workbenchMock.activeViewId.value = context.viewId
+      return true
+    })
+    let finishCreate!: () => void
+    await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record }) }))
+    const host = workbenchRef.value!
+    expect(await host.requestExternalContextSync(nextContext, { confirmIfBlocked: true, requestId: 'switch' }))
+      .toMatchObject({ status: 'deferred', reason: 'busy', requestId: 'switch' })
+    expect(host.getEmbedHostState()).toMatchObject({ busy: true, pendingContext: nextContext })
+    expect(workbenchMock.syncExternalContext).not.toHaveBeenCalled()
+
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    expect(host.confirmPageLeave()).toBe(false)
+    expect(confirm).toHaveBeenCalledOnce()
+    const unload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(unload)
+    expect(unload.defaultPrevented).toBe(true)
+    const selectSheet = captured.MetaSheetViewRail!.onSelectSheet as (id: string) => void
+    const selectView = captured.MetaSheetViewRail!.onSelectView as (id: string) => void
+    selectSheet(nextContext.sheetId)
+    selectView(nextContext.viewId)
+    expect(workbenchMock.selectSheet).not.toHaveBeenCalled()
+    expect(workbenchMock.selectView).not.toHaveBeenCalled()
+
+    let finishRefresh!: () => void
+    let refreshedSheet: string | undefined
+    gridMock.loadViewData.mockImplementationOnce(() => new Promise<void>(resolve => {
+      refreshedSheet = workbenchMock.activeSheetId.value
+      finishRefresh = resolve
+    }))
+    finishCreate()
+    await flushUi()
+    expect(showSuccessSpy).toHaveBeenCalledWith(manualRowLabel('toast.created', true), undefined)
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(refreshedSheet).toBe('sheet_wb')
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledOnce()
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
+    expect(showSuccessSpy.mock.invocationCallOrder[0]).toBeLessThan(workbenchMock.syncExternalContext.mock.invocationCallOrder[0])
+    expect(host.getEmbedHostState()).toMatchObject({ busy: false, pendingContext: null, currentContext: nextContext })
+    expect(dialog()).toBeNull()
+    finishRefresh()
+    await flushUi()
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+  })
+
+  it.each(['before', 'after'] as const)('opens the created row on the source sheet when deferred navigation fails %s the refresh', async (timing) => {
+    const record = { id: 'rec_wb_new', version: 1, data: {} }
+    let finishCreate!: () => void
+    await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record }) }))
+    let failSwitch!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise(resolve => {
+      failSwitch = () => resolve(false)
+    }))
+    expect(await workbenchRef.value!.requestExternalContextSync(nextContext)).toMatchObject({ status: 'deferred' })
+    let finishRefresh!: () => void
+    gridMock.loadViewData.mockImplementationOnce(() => new Promise<void>(resolve => { finishRefresh = resolve }))
+    workbenchMock.client.getRecord.mockResolvedValueOnce({ record, rowActions: MANUAL_ACTIONS })
+    finishCreate()
+    await flushUi()
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
+    expect(workbenchRef.value!.getEmbedHostState()).toMatchObject({ busy: false, pendingContext: null })
+    expect(finishRefresh).toBeTypeOf('function')
+    if (timing === 'before') failSwitch()
+    finishRefresh()
+    await flushUi()
+    if (timing === 'after') {
+      expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+      failSwitch()
+      await flushUi()
+    }
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith(record.id, expect.objectContaining({ sheetId: 'sheet_wb', viewId: 'view_wb' }))
+    expect(captured.MetaRecordInspector!.record).toMatchObject(record)
+  })
+
+  it('keeps the rejected save editable in its original sheet until the user dismisses it', async () => {
+    let rejectCreate!: (reason: Error) => void
+    await submitPrefilledRow(new Promise((_resolve, reject) => { rejectCreate = reject }))
+    const host = workbenchRef.value!
+    expect(await host.requestExternalContextSync(nextContext)).toMatchObject({ status: 'deferred', reason: 'busy' })
+    rejectCreate(Object.assign(new Error('Record validation failed'), { status: 422, fieldErrors: { [F.total]: 'Invalid quantity' } }))
+    await flushUi()
+    expect(host.getEmbedHostState()).toMatchObject({ busy: false, hasUnsavedDrafts: true, pendingContext: nextContext })
+    expect(workbenchMock.syncExternalContext).not.toHaveBeenCalled()
+    expect(dialog()?.querySelector('[data-testid="manual-row-dialog-error"]')?.textContent).toBe('Record validation failed')
+    expect(dialog()?.querySelector(`[data-manual-row-field-error="${F.total}"]`)?.textContent).toBe('Invalid quantity')
+    expect(input(F.name)?.value).toBe('Synthetic source')
+    expect(submit()?.disabled).toBe(false)
+    dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushUi()
+    expect(dialog()).toBeNull()
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledOnce()
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+  })
+
+  it.each(['updated anchor', 'repeated request'] as const)('resolves the route record only in the deferred destination after %s', async (change) => {
+    let finishCreate!: () => void
+    await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record: null }) }))
+    let finishSwitch!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise(resolve => {
+      finishSwitch = () => {
+        workbenchMock.activeSheetId.value = nextContext.sheetId
+        workbenchMock.activeViewId.value = nextContext.viewId
+        resolve(true)
+      }
+    }))
+    workbenchMock.client.getRecord.mockImplementation(async (id: string) => ({ record: { id, version: 1, data: {} } }))
+    routeProps.value = { ...nextContext, recordId: 'rec_destination' }
+    await flushUi()
+    expect(workbenchRef.value!.getEmbedHostState().pendingContext).toMatchObject(nextContext)
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    if (change === 'repeated request') {
+      expect(await workbenchRef.value!.requestExternalContextSync(nextContext))
+        .toMatchObject({ status: 'deferred', reason: 'busy' })
+    }
+
+    finishCreate()
+    await flushUi()
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
+    let expectedRecordId = 'rec_destination'
+    if (change === 'updated anchor') {
+      expectedRecordId = 'rec_latest'
+      routeProps.value = { ...nextContext, recordId: expectedRecordId }
+      await flushUi()
+    }
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    finishSwitch()
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledOnce()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith(expectedRecordId, { sheetId: nextContext.sheetId, viewId: nextContext.viewId })
+    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: expectedRecordId })
+  })
+
+  it.each(['cancel', 'sheet change'])('discards an in-flight prefill after %s', async (change) => {
+    let resolvePreview!: () => void
+    workbenchMock.client.getManualRowCopyPreview.mockReturnValueOnce(new Promise(resolve => {
+      resolvePreview = () => resolve({ data: { [F.name]: 'Stale source' } })
+    }))
+    const load = prefill('rec_wb_plm')
+    await flushUi()
+    expect(status()).toContain('正在读取')
+    expect(document.activeElement).toBe(dialog())
+    expect(input(F.name)?.disabled).toBe(true)
+    expect(submit()?.disabled).toBe(true)
+    if (change === 'cancel') dialog()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    else workbenchMock.activeSheetId.value = 'other-sheet'
+    await flushUi()
+    expect(dialog()).toBeNull()
+
+    resolvePreview()
+    await load
+    await flushUi()
+    expect(dialog()).toBeNull()
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
+  })
+
+  it('keeps focus off the old grid trigger after the selected row changes within the same view', async () => {
+    const trigger = document.createElement('button')
+    container!.appendChild(trigger)
+    trigger.focus()
+    workbenchMock.client.getManualRowCopyPreview.mockResolvedValue({ data: {} })
+    await prefill('rec_wb_plm')
+    await flushUi()
+    expect(document.activeElement).toBe(dialog())
+    await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_manual')
+    dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushUi()
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).not.toBe(trigger)
   })
 })
 
@@ -856,7 +1648,8 @@ describe('W-10 the drawer on a manual row', () => {
       unmount()
       await newManualRowOffThePage()
       await onPatch()(F.total, 6)
-      expect(gridMock.patchCell.mock.calls).toEqual([['rec_wb_new', F.total, 6, 1, COPY_SAVE]])
+      // With the value the copy held: the grid has no row to undo the save to.
+      expect(gridMock.patchCell.mock.calls).toEqual([['rec_wb_new', F.total, 6, 1, { ...COPY_SAVE, previousValue: 5 }]])
     })
 
     it('a new row opened off the page: ADR §3.4\'s two steps (规格, then 备注) both store', async () => {
@@ -1211,6 +2004,115 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
     expect(showErrorSpy).toHaveBeenCalledWith(metaCoreLabel('grid.errorSessionChanged', false))
   })
 
+  const deletes = () => server.fetchFn.mock.calls.filter(([, init]) => init?.method === 'DELETE').map(([url]) => url)
+
+  it.each([
+    ['single', 'a page read'], ['single', 'a realtime merge'],
+    ['bulk', 'a page read'], ['bulk', 'a realtime merge'], ['bulk', 'a move to another sheet'],
+  ])('a %s delete goes with the version seen before the dependents question, also after %s', async (source, meanwhile) => {
+    await onParentRow()
+    let resolveCount!: (value: { count: number }) => void
+    workbenchMock.client.countManualRowParentDependents.mockReturnValue(new Promise((resolve) => { resolveCount = resolve }))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const deletion = source === 'single'
+      ? (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+      : (captured.MetaGridTable!.onBulkDelete as (ids: string[]) => Promise<void>)(['rec_wb_manual', 'rec_wb_plm'])
+    // Another user saves the row while the count is out.
+    server.stored.get('rec_wb_manual')!.version = 4
+    if (meanwhile === 'a page read') await realtime().reloadCurrentSheetPage()
+    else if (meanwhile === 'a realtime merge') await realtime().mergeRemoteRecord('rec_wb_manual')
+    else {
+      server.state.page = []
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      await server.tick()
+    }
+    expect(row('rec_wb_manual')?.version).toBe(meanwhile === 'a move to another sheet' ? undefined : 4)
+    resolveCount({ count: 2 })
+    await deletion
+    expect(deletes()).toEqual([
+      '/api/multitable/records/rec_wb_manual?expectedVersion=3',
+      ...(source === 'bulk' ? ['/api/multitable/records/rec_wb_plm?expectedVersion=5'] : []),
+    ])
+  })
+
+  it('a refused delete of a row on the page renews it for the next try', async () => {
+    await onParentRow()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    workbenchMock.client.countManualRowParentDependents.mockResolvedValue({ count: 0 })
+    server.stored.get('rec_wb_manual')!.version = 4
+    const answer = server.fetchFn.getMockImplementation()!
+    server.fetchFn.mockImplementation((input, init) => (init?.method === 'DELETE' && String(input).endsWith('expectedVersion=3')
+      ? Promise.resolve(new Response(JSON.stringify({ ok: false, error: { code: 'VERSION_CONFLICT', message: 'Changed elsewhere' } }), { status: 409 }))
+      : answer(input, init)))
+    const remove = () => (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    await remove()
+    expect(showErrorSpy).toHaveBeenCalledWith('Changed elsewhere')
+    await remove()
+    expect(deletes()).toEqual([
+      '/api/multitable/records/rec_wb_manual?expectedVersion=3', '/api/multitable/records/rec_wb_manual?expectedVersion=4',
+    ])
+  })
+
+  it('a row the drawer shows off the page is deleted at the version shown; a refusal renews it for the next try', async () => {
+    await newRowOffThePage()
+    server.stored.get('rec_wb_new')!.version = 2
+    const answer = server.fetchFn.getMockImplementation()!
+    server.fetchFn.mockImplementation((input, init) => (init?.method === 'DELETE' && String(input).endsWith('expectedVersion=1')
+      ? Promise.resolve(new Response(JSON.stringify({ ok: false, error: { code: 'VERSION_CONFLICT', message: 'Changed elsewhere' } }), { status: 409 }))
+      : answer(input, init)))
+    const remove = () => (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    await remove()
+    expect(showErrorSpy).toHaveBeenCalledWith('Changed elsewhere')
+    expect(shown()).toMatchObject({ id: 'rec_wb_new', version: 2 })
+    await remove()
+    expect(deletes()).toEqual([
+      '/api/multitable/records/rec_wb_new?expectedVersion=1', '/api/multitable/records/rec_wb_new?expectedVersion=2',
+    ])
+    expect(shown() == null).toBe(true)
+  })
+
+  it.each([
+    ['新增人工补充行', 'account'], ['新增人工补充行', 'organization'], ['在此组件下新增子件', 'account'], ['带入新增表单', 'account'],
+  ])('the %s form is not saved by the next user after a change of %s', async (entry, change) => {
+    await openFilledForm(entry)
+    if (change === 'account') setGridSession('account-b')
+    else localStorage.setItem('tenantId', 'org-b')
+    submitForm()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
+    expect(showErrorSpy).toHaveBeenCalledWith(metaCoreLabel('grid.errorSessionChanged', false))
+    expect(dialog()).toBeNull()
+  })
+
+  it('the same user with a renewed token saves the form', async () => {
+    await openFilledForm('在此组件下新增子件')
+    setGridSession('account-a', 2)
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: null })
+    submitForm()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  const submitForm = () => document.body.querySelector<HTMLButtonElement>('[data-action="manual-row-dialog-submit"]')!.click()
+  async function openFilledForm(entry: string): Promise<void> {
+    server.state.fields = PARENT_FIELDS
+    server.stored.get('rec_wb_plm')!.data[F.code] = 'PART-P'
+    await mountReal({ ...PARENT_BLOCK, componentNameFieldId: F.name })
+    if (entry === '在此组件下新增子件') (captured.MetaGridTable!.onAddManualChild as (id: string) => void)('rec_wb_plm')
+    else if (entry === '带入新增表单') {
+      workbenchMock.client.getManualRowCopyPreview.mockResolvedValue({ data: { [F.name]: 'PLM part' } })
+      await (captured.MetaGridTable!.onPrefillManualRow as (id: string) => Promise<void>)('rec_wb_plm')
+    } else await openFromToolbarEntry()
+    await flushUi()
+    for (const [fieldId, value] of [[F.name, 'Draft of account-a'], [F.total, '4']] as const) {
+      const input = document.body.querySelector<HTMLInputElement>(`[data-manual-row-field="${fieldId}"] input`)!
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await flushUi()
+  }
+
   it('a parent dialog submit keeps its account while a drawer save is pending', async () => {
     await onParentRow()
     const save = onPatch()(F.total, 6)
@@ -1515,6 +2417,7 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
     await server.release()
     await save
     await remove
+    expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_1', 'rec_wb_far')
     const patch = onPatch()(F.code, ['att_2'])
     await step()
     await server.answerAll()
@@ -1556,6 +2459,78 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
     expect(writes()).toEqual([[F.notes, 'a', 8, 'stored v9'], [F.code, ['att_2'], 10, 'stored v11'], [F.notes, 'b', 11, 'stored v12']])
     expect(shown()).toMatchObject({ id: 'rec_wb_far', version: 12, data: { [F.notes]: 'b', [F.code]: ['att_2'] } })
     expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  /** 备注 of a record off the page saved in the drawer as 'a', then as 'b'. */
+  async function savedTwiceOffThePage(): Promise<void> {
+    await openedOffThePage('rec_wb_far')
+    for (const value of ['a', 'b']) {
+      const save = onPatch()(F.notes, value)
+      await step()
+      await server.answerAll()
+      await save
+    }
+    expect(shown()).toMatchObject({ id: 'rec_wb_far', version: 10, data: { [F.notes]: 'b' } })
+  }
+  async function pressed(key: 'undo' | 'redo'): Promise<void> {
+    const replay = realGrid[key]()
+    await step()
+    await server.answerAll()
+    await replay
+    await step()
+  }
+
+  it('a record off the page: undo and redo show what they stored in the drawer, and the next edit is stored', async () => {
+    await savedTwiceOffThePage()
+    await pressed('undo')
+    expect(shown()).toMatchObject({ version: 11, data: { [F.notes]: 'a' } })
+    await pressed('undo')
+    expect(shown()).toMatchObject({ version: 12, data: { [F.notes]: '' } })
+    await pressed('redo')
+    expect(shown()).toMatchObject({ version: 13, data: { [F.notes]: 'a' } })
+    const later = onPatch()(F.notes, 'c')
+    await step()
+    await server.answerAll()
+    await later
+    expect(writes().at(-1)).toEqual([F.notes, 'c', 13, 'stored v14'])
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('a record off the page: an undo stored after someone else saved another field shows its value, and the next edit is refused, not written over theirs', async () => {
+    await savedTwiceOffThePage()
+    const record = server.stored.get('rec_wb_far')!
+    record.version = 11
+    record.data[F.name] = 'theirs'
+    realGridClient!.listRecordHistory = vi.fn(async () => [{ version: 11, action: 'update', changedFieldIds: [F.name] }])
+    await pressed('undo')
+    expect(record).toMatchObject({ version: 12, data: { [F.notes]: 'a', [F.name]: 'theirs' } })
+    expect(shown()).toMatchObject({ version: 10, data: { [F.notes]: 'a' } })
+    const later = onPatch()(F.name, 'mine')
+    await step()
+    await server.answerAll()
+    await later
+    expect(writes().at(-1)).toEqual([F.name, 'mine', 10, 'VERSION_CONFLICT'])
+    expect(record.data[F.name]).toBe('theirs')
+  })
+
+  it('a record off the page: a refused undo is told, and leaves the copy at its version', async () => {
+    await savedTwiceOffThePage()
+    const record = server.stored.get('rec_wb_far')!
+    record.version = 11
+    record.data[F.notes] = 'theirs'
+    await pressed('undo')
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+    expect(shown()).toMatchObject({ version: 10, data: { [F.notes]: 'b' } })
+    expect(record).toMatchObject({ version: 11, data: { [F.notes]: 'theirs' } })
+  })
+
+  it('an undo asks for no record: a read answered late could bring the copy past a save still waiting', async () => {
+    await savedTwiceOffThePage()
+    workbenchMock.client.getRecord.mockClear()
+    await pressed('undo')
+    await pressed('redo')
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(shown()).toMatchObject({ version: 12, data: { [F.notes]: 'b' } })
   })
 
   it.each([['in the grid'], ['in the drawer']])('a record on the page: a save is stored (its answer on the way), and an attachment removal is stored and answered: the page is reloaded at once, so a save of 规格 made %s meanwhile goes from the reloaded row and is stored', async (where) => {
@@ -1683,49 +2658,32 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
   })
 })
 
-// ── W-11 the three in-place entries (fix round 2; R74's footer kept) ─────────────────────────────────────────────────
-// On an ordinary sheet 「+ 新建记录」 sits in three places: the toolbar (top right), the inline row after the last row
-// (grouped: after the last group — on the last page the 「(无值)」 one) and the footer (left of the pager, R74: a long
-// sheet needs no scrolling). On a registered project sheet in state `allowed` each place holds 「+ 新增人工补充行」 and
-// opens the same dialog; in every other state none of them holds any entry.
+// ── W-11 the create entry of the grid view ──────────────────────────────────────────────────────────────────────────
+// Owner 2026-12-22: the grid's footer (R74: always on screen) holds the only entry. 「+ 新建记录」 on an ordinary sheet,
+// 「+ 新增人工补充行」 on a registered project sheet in state `allowed`, nothing in any other state. The other view types
+// have no footer, so the toolbar keeps its entry there.
 
 const TOOLBAR_ENTRY = '[data-testid="toolbar-add-manual-row"]'
-const INLINE_ENTRY = '[data-testid="grid-inline-add-manual-row"]'
 const FOOTER_ENTRY = '[data-testid="grid-footer-add-manual-row"]'
+const FOOTER_GENERIC = '[data-testid="grid-footer-add-record"]'
 const entryText = (el: Element | null | undefined) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim()
-const buttonsReading = (root: ParentNode, pattern: RegExp) =>
-  Array.from(root.querySelectorAll<HTMLButtonElement>('button')).filter((button) => pattern.test(entryText(button)))
-/** The toolbar's create place: the last item of the toolbar's action group, where 「+ 新建记录」 sits. */
-const isToolbarCreatePlace = (button: Element) => button.parentElement!.lastElementChild === button
-const isLastTbodyRow = (button: Element) => {
-  const tr = button.closest('tr')!
-  return tr.parentElement!.tagName === 'TBODY' && tr.parentElement!.lastElementChild === tr
-}
-const isFooterFirstItem = (button: Element) =>
-  button.closest('.meta-grid__pagination') !== null && button.closest('.meta-grid__table-wrap') === null
-  && button.parentElement!.firstElementChild === button
+const createButtons = (root: ParentNode) =>
+  Array.from(root.querySelectorAll<HTMLButtonElement>('button')).filter((button) => /新建记录|新增人工补充行/.test(entryText(button)))
 
-describe('W-11 the three in-place entries (the real toolbar and grid, fed the workbench\'s own props)', () => {
+describe('W-11 the create entry (the real toolbar and grid, fed the workbench\'s own props)', () => {
   beforeEach(() => useLocale().setLocale('zh-CN'))
 
-  it.each([
-    ['the toolbar (top right)', 'MetaToolbar', TOOLBAR_ENTRY],
-    ['the inline row after the last row', 'MetaGridTable', INLINE_ENTRY],
-    ['the footer (left of the pager)', 'MetaGridTable', FOOTER_ENTRY],
-  ] as const)('allowed — %s: 「+ 新增人工补充行」, a keyboard-reachable button that opens the dialog; no generic create', async (_place, name, selector) => {
+  it.each([['flat', false], ['grouped by 名称', true]])('allowed, %s: only the footer\'s 「+ 新增人工补充行」, which opens the dialog', async (_label, grouped) => {
+    if (grouped) gridMock.groupFields.value = [FIELDS.find((field) => field.id === F.name)!]
     await mount('grid', withBlock())
-    const root = await mountReal(name)
-    const entry = root.querySelector<HTMLButtonElement>(selector)
-    expect(entry, 'the in-place entry').not.toBeNull()
+    const toolbar = await mountReal('MetaToolbar')
+    const gridRoot = await mountReal('MetaGridTable')
+    const entry = gridRoot.querySelector<HTMLButtonElement>(FOOTER_ENTRY)!
+    expect(createButtons(toolbar)).toEqual([])
+    expect(createButtons(gridRoot)).toEqual([entry])
     expect(entryText(entry)).toBe('+ 新增人工补充行')
-    expect(buttonsReading(root, /新建记录/)).toHaveLength(0)
-    expect(entry!.tagName).toBe('BUTTON')
-    expect(entry!.disabled).toBe(false)
-    expect(entry!.tabIndex).toBe(0)
-    entry!.focus()
-    expect(document.activeElement).toBe(entry)
     expect(dialog()).toBeNull()
-    entry!.click()
+    entry.click()
     await flushUi()
     expect(dialog(), 'the same MetaManualRowDialog').not.toBeNull()
     const required = Array.from(document.body.querySelectorAll<HTMLElement>('[data-manual-row-field]'))
@@ -1738,51 +2696,48 @@ describe('W-11 the three in-place entries (the real toolbar and grid, fed the wo
     expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
-  it('allowed: each entry sits where the generic one sits — the toolbar\'s last action, the tbody\'s last row, the footer\'s first item outside the scroll area', async () => {
-    await mount('grid', withBlock())
+  it('an ordinary sheet: only the footer\'s 「+ 新建记录」, which sends the generic create; import stays in the toolbar', async () => {
+    await mount('grid', { ...WRITER_CAPS })
     const toolbar = await mountReal('MetaToolbar')
     const gridRoot = await mountReal('MetaGridTable')
-    expect(isToolbarCreatePlace(toolbar.querySelector(TOOLBAR_ENTRY)!)).toBe(true)
-    expect(isLastTbodyRow(gridRoot.querySelector(INLINE_ENTRY)!)).toBe(true)
-    expect(isFooterFirstItem(gridRoot.querySelector(FOOTER_ENTRY)!)).toBe(true)
-  })
-
-  it('allowed, grouped by 名称: the inline entry follows the last group (the 「(无值)」 one here) and opens the dialog', async () => {
-    gridMock.rows.value = [...ROWS(), { id: 'rec_wb_blank', version: 1, data: { [F.name]: '', [F.spec]: '', [F.notes]: 'note-of-the-blank-row' } }]
-    gridMock.groupFields.value = [FIELDS.find((field) => field.id === F.name)!]
-    await mount('grid', withBlock())
-    const gridRoot = await mountReal('MetaGridTable')
-    const headers = gridRoot.querySelectorAll('[data-test="group-header"]')
-    expect(headers).toHaveLength(3)
-    expect(entryText(headers[2])).toContain('(无值)')
-    const entry = gridRoot.querySelector<HTMLButtonElement>(INLINE_ENTRY)!
-    expect(isLastTbodyRow(entry)).toBe(true)
-    expect(entry.closest('tr')!.previousElementSibling!.textContent).toContain('note-of-the-blank-row')
+    const entry = gridRoot.querySelector<HTMLButtonElement>(FOOTER_GENERIC)!
+    expect(createButtons(toolbar)).toEqual([])
+    expect(toolbar.querySelector('[aria-label="导入记录"]')).not.toBeNull()
+    expect(createButtons(gridRoot)).toEqual([entry])
     entry.click()
     await flushUi()
-    expect(dialog()).not.toBeNull()
-    expect(gridMock.createRecord).not.toHaveBeenCalled()
+    expect(gridMock.createRecord).toHaveBeenCalledTimes(1)
+    expect(dialog()).toBeNull()
+    expect(note()).toBeNull()
   })
 
-  it('each entry has its generic counterpart\'s element and classes (the same size), place by place', async () => {
-    const shape = (button: Element | null | undefined) => (button ? { tag: button.tagName, cls: button.className } : null)
+  it('a record created while the page cannot be read again is still reported', async () => {
     await mount('grid', { ...WRITER_CAPS })
-    let toolbar = await mountReal('MetaToolbar')
-    let gridRoot = await mountReal('MetaGridTable')
-    const generic = [
-      shape(buttonsReading(toolbar, /^\+ 新建记录$/)[0]),
-      shape(gridRoot.querySelector('.meta-grid__add-row-btn')),
-      shape(gridRoot.querySelector('[data-testid="grid-footer-add-record"]')),
-    ]
-    while (realApps.length) realApps.pop()!.unmount()
-    unmount()
-    for (const key of Object.keys(captured)) captured[key] = null
-    await mount('grid', withBlock())
-    toolbar = await mountReal('MetaToolbar')
-    gridRoot = await mountReal('MetaGridTable')
-    const manual = [shape(toolbar.querySelector(TOOLBAR_ENTRY)), shape(gridRoot.querySelector(INLINE_ENTRY)), shape(gridRoot.querySelector(FOOTER_ENTRY))]
-    expect(generic.every((item) => item !== null)).toBe(true)
-    expect(manual).toEqual(generic)
+    gridMock.createRecord.mockImplementationOnce(async () => { capturedGridOptions!.onRowsOwnerChanged!(); return 'rec_new' })
+    await (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
+    expect(showSuccessSpy.mock.calls.map(call => call[0])).toEqual(['已新增 1 行'])
+  })
+
+  it('a grid that could not load has no footer: the toolbar keeps the entry', async () => {
+    const saved = { rows: gridMock.rows.value, loadError: gridMock.loadError }
+    try {
+      gridMock.rows.value = []
+      gridMock.loadError = ref({ kind: 'failed', message: 'x' })
+      await mount('grid', { ...WRITER_CAPS })
+      expect(captured.MetaToolbar!['create-in-footer']).toBe(false)
+    } finally {
+      gridMock.rows.value = saved.rows
+      gridMock.loadError = saved.loadError
+    }
+  })
+
+  it.each([
+    ['ordinary', { ...WRITER_CAPS }, '+ 新建记录'],
+    ['registered', withBlock(), '+ 新增人工补充行'],
+  ] as const)('a kanban view (no footer), %s sheet: the toolbar keeps the entry', async (_label, caps, text) => {
+    await mount('kanban', caps)
+    expect(captured.MetaToolbar!['create-in-footer']).toBe(false)
+    expect(createButtons(await mountReal('MetaToolbar')).map(entryText)).toEqual([text])
   })
 
   it.each([
@@ -1790,49 +2745,24 @@ describe('W-11 the three in-place entries (the real toolbar and grid, fed the wo
     ['disabled', { state: 'disabled' }, null, false],
     ['lock_missing, grouped by 名称', { state: 'unavailable', reason: 'lock_missing' }, '需管理员修复本表', true],
     ['disabled, grouped by 名称', { state: 'disabled' }, null, true],
-  ] as const)('%s: none of the three places holds any create entry (neither 新增人工补充行 nor 新建记录); the note gives the reason', async (_state, partial, headline, grouped) => {
+  ] as const)('%s: no create entry anywhere; the note gives the reason', async (_state, partial, headline, grouped) => {
     if (grouped) gridMock.groupFields.value = [FIELDS.find((field) => field.id === F.name)!]
     await mount('grid', withBlock({ ...BLOCK, ...partial }))
     const toolbar = await mountReal('MetaToolbar')
     const gridRoot = await mountReal('MetaGridTable')
     if (grouped) expect(gridRoot.querySelectorAll('[data-test="group-header"]').length, 'the grouped render path').toBeGreaterThan(0)
-    for (const selector of [TOOLBAR_ENTRY, INLINE_ENTRY, FOOTER_ENTRY]) expect(document.body.querySelector(selector), selector).toBeNull()
-    expect(gridRoot.querySelector('[data-testid="grid-footer-add-record"]')).toBeNull()
-    expect(gridRoot.querySelector('.meta-grid__add-row-btn')).toBeNull()
-    expect(buttonsReading(toolbar, /新建记录|新增人工补充行/)).toHaveLength(0)
-    expect(buttonsReading(gridRoot, /新建记录|新增人工补充行/)).toHaveLength(0)
+    expect(createButtons(toolbar)).toEqual([])
+    expect(createButtons(gridRoot)).toEqual([])
     expect(container!.querySelector('[data-testid="manual-rows-reason"]')).not.toBeNull()
     const headlineEl = container!.querySelector('[data-testid="manual-rows-reason-headline"]')
     if (headline) expect(headlineEl?.textContent?.trim()).toBe(headline)
     else expect(headlineEl).toBeNull()
     expect(dialog()).toBeNull()
   })
-
-  it('an ordinary sheet (no block): all three places keep 「+ 新建记录」, each sends the generic create; no manual entry, no dialog', async () => {
-    await mount('grid', { ...WRITER_CAPS })
-    const toolbar = await mountReal('MetaToolbar')
-    const gridRoot = await mountReal('MetaGridTable')
-    for (const selector of [TOOLBAR_ENTRY, INLINE_ENTRY, FOOTER_ENTRY]) expect(document.body.querySelector(selector), selector).toBeNull()
-    const toolbarAdd = buttonsReading(toolbar, /^\+ 新建记录$/)
-    expect(toolbarAdd).toHaveLength(1)
-    const inlineAdd = gridRoot.querySelector<HTMLButtonElement>('.meta-grid__add-row-btn')!
-    const footerAdd = gridRoot.querySelector<HTMLButtonElement>('[data-testid="grid-footer-add-record"]')!
-    expect(isToolbarCreatePlace(toolbarAdd[0])).toBe(true)
-    expect(isLastTbodyRow(inlineAdd)).toBe(true)
-    expect(isFooterFirstItem(footerAdd)).toBe(true)
-    for (const button of [toolbarAdd[0], inlineAdd, footerAdd]) {
-      expect(entryText(button)).toBe('+ 新建记录')
-      button.click()
-      await flushUi()
-    }
-    expect(gridMock.createRecord).toHaveBeenCalledTimes(3)
-    expect(dialog()).toBeNull()
-    expect(note()).toBeNull()
-  })
 })
 
-describe('W-11b the entries follow the ACTIVE sheet\'s own /context (proposed MF-2)', () => {
-  it('while the capabilities still belong to the previous sheet: no entry in any place; after the active sheet\'s /context lands: all three', async () => {
+describe('W-11b the entry follows the ACTIVE sheet\'s own /context (proposed MF-2)', () => {
+  it('while the capabilities still belong to the previous sheet: no entry; after the active sheet\'s /context lands: the footer\'s', async () => {
     useLocale().setLocale('zh-CN')
     const capabilitiesSheetId = ref<string | null>('sheet_wb_previous')
     workbenchMock = { ...createWorkbenchMock('grid', withBlock()), capabilitiesSheetId }
@@ -1842,39 +2772,41 @@ describe('W-11b the entries follow the ACTIVE sheet\'s own /context (proposed MF
     await flushUi()
     expect(captured.MetaToolbar!['manual-row-create']).toBe(false)
     expect(captured.MetaGridTable!['manual-row-create']).toBe(false)
-    let toolbar = await mountReal('MetaToolbar')
-    let gridRoot = await mountReal('MetaGridTable')
-    for (const selector of [TOOLBAR_ENTRY, INLINE_ENTRY, FOOTER_ENTRY]) expect(document.body.querySelector(selector), selector).toBeNull()
-    expect(buttonsReading(toolbar, /新建记录|新增人工补充行/)).toHaveLength(0)
-    expect(buttonsReading(gridRoot, /新建记录|新增人工补充行/)).toHaveLength(0)
+    expect(createButtons(await mountReal('MetaToolbar'))).toEqual([])
+    expect(createButtons(await mountReal('MetaGridTable'))).toEqual([])
     while (realApps.length) realApps.pop()!.unmount()
     capabilitiesSheetId.value = 'sheet_wb'
     await flushUi()
     expect(captured.MetaToolbar!['manual-row-create']).toBe(true)
     expect(captured.MetaGridTable!['manual-row-create']).toBe(true)
-    toolbar = await mountReal('MetaToolbar')
-    gridRoot = await mountReal('MetaGridTable')
-    expect(toolbar.querySelector(TOOLBAR_ENTRY)).not.toBeNull()
-    expect(gridRoot.querySelector(INLINE_ENTRY)).not.toBeNull()
-    expect(gridRoot.querySelector(FOOTER_ENTRY)).not.toBeNull()
+    expect((await mountReal('MetaToolbar')).querySelector(TOOLBAR_ENTRY)).toBeNull()
+    expect((await mountReal('MetaGridTable')).querySelector(FOOTER_ENTRY)).not.toBeNull()
   })
 })
 
-describe('manual sibling and child shortcuts on a selected grid row', () => {
+describe('manual sibling and child commands of the row menu', () => {
   const pair = { code: 'parent_code', name: 'parent_name' }
   const block = { ...BLOCK, parentFieldIds: pair, componentCodeFieldId: F.code, componentNameFieldId: F.name }
-  const button = (toolbar: HTMLElement, id: string) => toolbar.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+  // Nothing is ever selected here: each command names its own row.
+  const canCopySibling = () => captured.MetaGridTable!['can-copy-manual-sibling']
+  const canAddChild = () => captured.MetaGridTable!['can-add-manual-child']
+  const applicability = () => {
+    const grid = captured.MetaGridTable!
+    const fn = grid['manual-row-menu-applicability'] ?? grid.manualRowMenuApplicability
+    expect(typeof fn).toBe('function')
+    return fn as (recordId: string) => {
+      sibling: { applicable: boolean; reason?: string | null }
+      child: { applicable: boolean; reason?: string | null }
+    }
+  }
+  const copySibling = (id = 'rec_wb_plm') => (captured.MetaGridTable!.onCopyManualSibling as (id: string) => Promise<void>)(id)
+  const addChild = (id = 'rec_wb_plm') => (captured.MetaGridTable!.onAddManualChild as (id: string) => void)(id)
   async function start(caps = withBlock(block), ownCode = 'B-2', parentCode = ' A-1 ') {
     Object.assign(gridMock.rows.value[1].data, {
       [F.code]: ownCode, [F.name]: 'Assembly B', [pair.code]: parentCode, [pair.name]: 'Assembly A',
     })
     useLocale().setLocale('zh-CN')
     await mount('grid', caps)
-    expect(captured.MetaToolbar!['manual-sibling-shortcut']).toBe(false)
-    const select = captured.MetaGridTable!.onSelectRecord as (id: string) => void
-    select('rec_wb_plm')
-    await flushUi()
-    return mountReal('MetaToolbar')
   }
   function fill(fieldId: string, value: string) {
     const input = document.body.querySelector<HTMLInputElement>(`[data-manual-row-field="${fieldId}"] input`)!
@@ -1885,19 +2817,19 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
 
   it('confirms the source child’s stored parent, honors cancellation, then copies and opens the new row', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
-    const toolbar = await start()
-    const copy = button(toolbar, 'toolbar-copy-manual-sibling')!
+    await start()
+    expect(canCopySibling()).toBe(true)
     const original = { ...gridMock.rows.value[1].data }
-    copy.click()
+    void copySibling()
     expect(confirm.mock.calls[0][0]).toContain('将添加到：Assembly A ( A-1 )')
     expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
     const record = { id: 'rec_sibling', version: 1, data: {} }
     workbenchMock.client.copyAsManualRow.mockResolvedValue({ record })
     workbenchMock.client.getRecord.mockResolvedValue({ record, rowActions: MANUAL_ACTIONS })
-    copy.click()
+    void copySibling()
     await flushUi(10)
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', {
-      sheetId: 'sheet_wb', expectedParent: { code: ' A-1 ', name: 'Assembly A' },
+      sheetId: 'sheet_wb', expectedVersion: 5, expectedParent: { code: ' A-1 ', name: 'Assembly A' },
     })
     expect(gridMock.loadViewData).toHaveBeenCalled()
     expect(captured.MetaRecordInspector!.record).toMatchObject({ id: record.id })
@@ -1905,8 +2837,8 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
   })
 
   it('adds under the selected component itself, validates self-parent and submits the pair', async () => {
-    const toolbar = await start()
-    button(toolbar, 'toolbar-add-manual-child')!.click()
+    await start()
+    addChild()
     await flushUi()
     expect(document.body.querySelector('[data-testid="manual-row-destination"]')?.textContent).toBe('将添加到：Assembly B (B-2)')
     fill(F.name, 'Child C')
@@ -1931,12 +2863,28 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
     expect(document.body.querySelector('[data-manual-parent-mode="none"]:checked')).not.toBeNull()
   })
 
-  it('submits the selected drawingless manual material by record id only when its sheet opted in', async () => {
-    const toolbar = await start(withBlock({ ...block, allowUnnumberedParents: true, stableParentOptions: true }))
+  it('keeps the child under the row the menu was opened on, whatever is selected before or during the form', async () => {
+    await start()
     const select = captured.MetaGridTable!.onSelectRecord as (id: string) => void
     select('rec_wb_manual')
     await flushUi()
-    button(toolbar, 'toolbar-add-manual-child')!.click()
+    addChild('rec_wb_plm')
+    await flushUi()
+    select('rec_wb_manual')
+    fill(F.name, 'Child C')
+    fill(F.total, '1')
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: null })
+    save()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledWith('sheet_wb', {
+      [F.name]: 'Child C', [F.total]: 1, [pair.code]: 'B-2', [pair.name]: 'Assembly B',
+    })
+  })
+
+  it('submits the selected drawingless manual material by record id only when its sheet opted in', async () => {
+    await start(withBlock({ ...block, allowUnnumberedParents: true, stableParentOptions: true }))
+    expect(applicability()('rec_wb_manual').child.applicable).toBe(true)
+    addChild('rec_wb_manual')
     await flushUi()
     expect(document.body.querySelector('[data-testid="manual-row-destination"]')?.textContent).toContain('Synthetic part')
     fill(F.name, '子件')
@@ -1971,9 +2919,9 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
 
   it('asks to reselect if a source has only a parent name or a component lacks a drawing number', async () => {
     const confirm = vi.spyOn(window, 'confirm')
-    const toolbar = await start(withBlock(block), ' ', '')
-    button(toolbar, 'toolbar-copy-manual-sibling')!.click()
-    button(toolbar, 'toolbar-add-manual-child')!.click()
+    await start(withBlock(block), ' ', '')
+    void copySibling()
+    addChild()
     expect(confirm).not.toHaveBeenCalled()
     expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectChild', true))
     expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectComponent', true))
@@ -1983,36 +2931,36 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
 
   it('supports a source with a confirmed parent code and no stored parent name', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    const toolbar = await start()
+    await start()
     delete gridMock.rows.value[1].data[pair.name]
     workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
-    button(toolbar, 'toolbar-copy-manual-sibling')!.click()
+    void copySibling()
     await flushUi()
     expect(confirm.mock.calls[0][0]).toContain('将添加到： A-1 ')
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', {
-      sheetId: 'sheet_wb', expectedParent: { code: ' A-1 ', name: null },
+      sheetId: 'sheet_wb', expectedVersion: 5, expectedParent: { code: ' A-1 ', name: null },
     })
   })
 
   it('omits the child action if the readable component name column is missing or points at its parent', async () => {
-    const toolbar = await start(withBlock({ ...block, componentNameFieldId: pair.name }))
-    expect(button(toolbar, 'toolbar-add-manual-child')).toBeNull()
-    expect(button(toolbar, 'toolbar-copy-manual-sibling')).not.toBeNull()
+    await start(withBlock({ ...block, componentNameFieldId: pair.name }))
+    expect(canAddChild()).toBe(false)
+    expect(canCopySibling()).toBe(true)
   })
 
   it('shows a localized reselect prompt on server parent mismatch', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
-    const toolbar = await start()
+    await start()
     workbenchMock.client.copyAsManualRow.mockRejectedValue(Object.assign(new Error('Parent changed'), { code: 'STALE_MANUAL_ROW_PARENT' }))
-    button(toolbar, 'toolbar-copy-manual-sibling')!.click()
+    void copySibling()
     await flushUi()
-    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectChild', true))
+    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.changed', true))
     expect(showSuccessSpy).not.toHaveBeenCalled()
   })
 
   it('refuses a child save if the selected component changed while the form was open', async () => {
-    const toolbar = await start()
-    button(toolbar, 'toolbar-add-manual-child')!.click()
+    await start()
+    addChild()
     await flushUi()
     fill(F.name, 'Child C')
     fill(F.total, '1')
@@ -2028,15 +2976,437 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
     ['disabled project', withBlock({ ...block, state: 'disabled' })],
     ['parent pair permission missing', withBlock(BLOCK)],
   ] as const)('%s cannot open either shortcut', async (_label, caps) => {
-    const toolbar = await start(caps)
-    expect(button(toolbar, 'toolbar-copy-manual-sibling')).toBeNull()
-    expect(button(toolbar, 'toolbar-add-manual-child')).toBeNull()
-    const copy = captured.MetaToolbar!.onCopyManualSibling as () => Promise<void>
-    const add = captured.MetaToolbar!.onAddManualChild as () => void
-    await copy()
-    add()
+    await start(caps)
+    expect(canCopySibling()).toBe(false)
+    expect(canAddChild()).toBe(false)
+    await copySibling()
+    addChild()
     expect(dialog()).toBeNull()
     expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+  })
+
+  it('judges the named row, not the selected one, and the click uses that same decision', async () => {
+    await start()
+    const ask = applicability()
+    const select = captured.MetaGridTable!.onSelectRecord as (id: string) => void
+    select('rec_wb_plm')
+    await flushUi()
+    expect(ask('rec_wb_plm')).toMatchObject({
+      sibling: { applicable: true },
+      child: { applicable: true },
+    })
+    expect(ask('rec_wb_manual')).toEqual({
+      sibling: { applicable: false, reason: manualRowLabel('reason.menuSibling', true) },
+      child: { applicable: false, reason: manualRowLabel('reason.menuChild', true) },
+    })
+    void copySibling('rec_wb_manual')
+    addChild('rec_wb_manual')
+    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectChild', true))
+    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectComponent', true))
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+    expect(dialog()).toBeNull()
+
+    select('rec_wb_manual')
+    await flushUi()
+    expect(ask('rec_wb_plm').sibling.applicable).toBe(true)
+    useLocale().setLocale('en')
+    expect(ask('rec_wb_manual').child.reason).toBe(manualRowLabel('reason.menuChild', false))
+    expect(ask('rec_wb_manual').sibling.reason).toBe(manualRowLabel('reason.menuSibling', false))
+  })
+
+  it.each([
+    ['the view', 'grid'], ['the view', 'activeView'], ['a permission', null],
+  ] as const)('a column hidden by %s (%s): the commands stay unless it is a permission', async (_by, source) => {
+    const ids = [F.name, F.code, pair.name, pair.code]
+    gridMock.fieldPermissions.value = { ...PERMS, ...Object.fromEntries(ids.map((id) => [id, { visible: false, readOnly: true }])) }
+    await start()
+    if (source === 'grid') gridMock.hiddenFieldIds.value = ids
+    else if (source === 'activeView') workbenchMock.views.value = [{ ...workbenchMock.views.value[0], hiddenFieldIds: ids }]
+    const state = applicability()('rec_wb_plm')
+    expect([state.sibling.applicable, state.child.applicable]).toEqual(source ? [true, true] : [false, false])
+  })
+
+  it('a sibling of a row whose parent is only a name: a refusal also says that the link may be lost, and how to set it again', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await start(withBlock({ ...block, allowUnnumberedParents: true, stableParentOptions: true }))
+    Object.assign(gridMock.rows.value[0].data, { [pair.code]: null, [pair.name]: 'Assembly' })
+    workbenchMock.client.copyAsManualRow.mockRejectedValue(Object.assign(new Error('changed'), { status: 409, code: 'STALE_MANUAL_ROW_PARENT' }))
+    await copySibling('rec_wb_manual')
+    // The parent stays named here: without it the server would add the copy without a parent, which is no sibling.
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_manual', {
+      sheetId: 'sheet_wb', expectedVersion: 3, expectedParent: { code: '', name: 'Assembly' },
+    })
+    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.unlinked', true))
+    expect(manualRowLabel('parent.unlinked', true)).toContain('修改父组件')
+    expect(manualRowLabel('parent.unlinked', false)).toContain(manualRowLabel('parent.edit.entry', false))
+  })
+
+  it('a row that is its own parent can take a child, but not a sibling copy', async () => {
+    await start(withBlock(block), 'B-2', 'B-2')
+    const state = applicability()('rec_wb_plm')
+    expect(state.sibling).toEqual({ applicable: false, reason: manualRowLabel('reason.menuSibling', true) })
+    expect(state.child.applicable).toBe(true)
+    void copySibling()
+    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectChild', true))
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+    addChild()
+    await flushUi()
+    expect(document.body.querySelector('[data-testid="manual-row-destination"]')?.textContent).toContain('Assembly B')
+  })
+})
+
+describe('row clipboard: 复制此行 / 粘贴为新行', () => {
+  const pasteCount = () => captured.MetaGridTable!['paste-row-count']
+  const copyRows = async (ids: string[]) => { (captured.MetaGridTable!.onCopyRows as (ids: string[]) => void)(ids); await flushUi() }
+  const pasteRows = async (source = 'menu') => { await (captured.MetaGridTable!.onPasteRows as (source: string) => Promise<void>)(source); await flushUi() }
+  beforeEach(() => useLocale().setLocale('zh-CN'))
+  const guard = expect.any(Function)
+
+  it('one row from the menu: no question, the manual-copy route, then the new row opens', async () => {
+    const confirm = vi.spyOn(window, 'confirm')
+    await mount('grid', withBlock())
+    expect(pasteCount()).toBe(0)
+    await copyRows(['rec_wb_plm'])
+    expect(pasteCount()).toBe(1)
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+    const record = { id: 'rec_new', version: 1, data: {} }
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record })
+    workbenchMock.client.getRecord.mockResolvedValue({ record, rowActions: MANUAL_ACTIONS })
+    await pasteRows()
+    expect(confirm).not.toHaveBeenCalled()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([['rec_wb_plm', { sheetId: 'sheet_wb', expectedVersion: 5 }, guard]])
+    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_new' })
+    expect(pasteCount()).toBe(1)
+  })
+
+  it('an ordinary sheet uses the duplicate route', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.client.duplicateRecord = vi.fn().mockResolvedValue({ record: null })
+    await copyRows(['rec_wb_plm'])
+    await pasteRows()
+    expect(workbenchMock.client.duplicateRecord.mock.calls).toEqual([['rec_wb_plm', { sheetId: 'sheet_wb' }, guard]])
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+  })
+
+  it.each([['several rows', ['rec_wb_plm', 'rec_wb_manual'], 'menu'], ['the keyboard', ['rec_wb_plm'], 'keyboard']])('%s: asks first, and a refusal adds nothing', async (_label, ids, source) => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await mount('grid', withBlock())
+    await copyRows(ids)
+    await pasteRows(source)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+  })
+
+  const refusal = (status: number, message: string, code?: string) => Object.assign(new Error(message), { status, code })
+
+  it('skips a row the server refuses, adds the others, and keeps only the refused one', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a', 'gone', 'c'])
+    workbenchMock.client.copyAsManualRow
+      .mockResolvedValueOnce({ record: null })
+      .mockRejectedValueOnce(refusal(404, '源行已删除'))
+      .mockResolvedValueOnce({ record: null })
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'gone', 'c'])
+    expect(showErrorSpy).toHaveBeenCalledWith('已新增 2 行，1 行未新增。原因：源行已删除')
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(pasteCount()).toBe(1)
+  })
+
+  it.each([
+    ['a dropped connection', new Error('网络中断')],
+    ['no answer at all (status 0)', refusal(0, '无法连接', 'NETWORK_UNAVAILABLE')],
+    ['an answer a gateway rewrote', refusal(403, '网关改写', 'GATEWAY_INTERFERENCE')],
+    ['a gateway error', refusal(502, '网关错误')],
+  ])('%s: stops, never offers the unconfirmed row again, keeps the rest', async (_label, error) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a', 'b', 'c'])
+    workbenchMock.client.copyAsManualRow.mockResolvedValueOnce({ record: null }).mockRejectedValueOnce(error)
+    await pasteRows()
+    expect(showErrorSpy.mock.calls[0][0]).toContain('已新增 1 行，1 行未新增，1 行结果不明，请先在表中核对')
+    expect(gridMock.loadViewData).toHaveBeenCalled()
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('备料: sends the parent as copied, says it comes along, and reports a parent that changed since', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const pair = { code: 'parent_code', name: 'parent_name' }
+    Object.assign(gridMock.rows.value[1].data, { [pair.code]: 'A-1', [pair.name]: 'Assembly A' })
+    await mount('grid', withBlock({ ...BLOCK, parentFieldIds: pair, componentCodeFieldId: F.code, componentNameFieldId: F.name }))
+    const plm = gridMock.rows.value[1].id
+    const other = gridMock.rows.value[0].id
+    await copyRows([plm, other])
+    gridMock.rows.value[1].data[pair.code] = 'A-2'
+    workbenchMock.client.copyAsManualRow
+      .mockRejectedValueOnce(refusal(409, 'changed', 'STALE_MANUAL_ROW_PARENT')).mockResolvedValueOnce({ record: null })
+    await pasteRows()
+    expect(confirm.mock.calls[0][0]).toContain('进度与回复、PLM 身份列不复制），父组件能带上的一并带上')
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([
+      [plm, { sheetId: 'sheet_wb', expectedVersion: 5, expectedParent: { code: 'A-1', name: 'Assembly A' } }, guard],
+      // Copied while it had none: said too, so that it is not added under a parent it gets before the paste.
+      [other, { sheetId: 'sheet_wb', expectedVersion: 3, expectedParent: null }, guard],
+    ])
+    expect(showErrorSpy.mock.calls[0][0]).toContain(manualRowLabel('parent.changed', true))
+  })
+
+  it('「复制为新行（N 行）」 asks once, adds the checked rows in order, and leaves rows copied earlier waiting', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['earlier'])
+    const run = async () => { await (captured.MetaGridTable!.onCopyAsNewRows as (ids: string[]) => Promise<void>)(['a', 'b']); await flushUi() }
+    await run()
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+    expect(pasteCount()).toBe(1)
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
+    await run()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'b'])
+    expect(pasteCount()).toBe(1)
+    workbenchMock.client.copyAsManualRow.mockReset().mockRejectedValueOnce(refusal(404, '源行已删除')).mockResolvedValue({ record: null })
+    await run()
+    expect(showErrorSpy).toHaveBeenCalledWith('已新增 1 行，1 行未新增。原因：源行已删除')
+    // The refused row is not put on the clipboard: the system clipboard still holds the text of 「earlier」.
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'b', 'earlier'])
+  })
+
+  it('an empty copy (a cell was copied since) withdraws the waiting rows', async () => {
+    await mount('grid', withBlock())
+    await copyRows(['a'])
+    await copyRows([])
+    expect(pasteCount()).toBe(0)
+  })
+
+  it('leaving the sheet mid-paste stops the remaining rows; the clipboard is not offered on another sheet', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a', 'b'])
+    let finish!: (value: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const running = pasteRows()
+    await flushUi()
+    await pasteRows()
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    await flushUi()
+    finish({ record: { id: 'a2', version: 1, data: {} } })
+    await running
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
+    expect(pasteCount()).toBe(0)
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaving the view mid-paste stops the rest, also when the user is back before the answer', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a', 'b'])
+    let finish!: (value: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const running = pasteRows()
+    await flushUi()
+    const view = workbenchMock.activeViewId.value
+    workbenchMock.activeViewId.value = 'view_other'
+    workbenchMock.activeViewId.value = view
+    finish({ record: null })
+    await running
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy).toHaveBeenCalledWith('已新增 1 行，1 行未新增。')
+    expect(pasteCount()).toBe(1)
+  })
+
+  it('a last row added while the user left and came back is reported and shown', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a'])
+    let finish!: (value: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const running = pasteRows()
+    await flushUi()
+    const view = workbenchMock.activeViewId.value
+    workbenchMock.activeViewId.value = 'view_other'
+    workbenchMock.activeViewId.value = view
+    await flushUi()
+    gridMock.loadViewData.mockClear()
+    finish({ record: { id: 'a2', version: 1, data: {} } })
+    await running
+    expect(gridMock.loadViewData).toHaveBeenCalled()
+    expect(showSuccessSpy.mock.calls.map(call => call[0])).toEqual(['已新增 1 行'])
+  })
+
+  const pasteThenFinish = async (meanwhile: () => void) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a'])
+    let finish!: (value: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const running = pasteRows()
+    await flushUi()
+    meanwhile()
+    await flushUi()
+    gridMock.loadViewData.mockClear()
+    finish({ record: null })
+    await flushUi()
+    return { running }
+  }
+  const said = () => showSuccessSpy.mock.calls.map(call => call[0])
+
+  it('the rows are read again also while sort/filter edits are staged: a read does not save them', async () => {
+    try {
+      await (await pasteThenFinish(() => { gridMock.sortFilterDirty.value = true })).running
+      expect(gridMock.loadViewData).toHaveBeenCalledTimes(1)
+      expect(said()).toEqual(['已新增 1 行'])
+    } finally { gridMock.sortFilterDirty.value = false }
+  })
+
+  it('a page requested meanwhile arrives before the refresh, which then reads that page', async () => {
+    const page = gridMock.page.value
+    try {
+      const { running } = await pasteThenFinish(() => { gridMock.loading.value = true })
+      expect(gridMock.loadViewData).not.toHaveBeenCalled()
+      // The result does not wait for that page, however slow it is.
+      expect(said()).toEqual(['已新增 1 行'])
+      gridMock.page.value = { ...page, offset: 50 }
+      gridMock.loading.value = false
+      await running
+      expect(gridMock.loadViewData.mock.calls).toEqual([[50]])
+    } finally { gridMock.page.value = page; gridMock.loading.value = false }
+  })
+
+  it('a paste that ends on another sheet names the sheet that got the row', async () => {
+    let name = ''
+    await (await pasteThenFinish(() => {
+      name = workbenchMock.sheets.value.find((sheet: { id: string }) => sheet.id === 'sheet_wb').name
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      // Another base: its sheets replace the list.
+      workbenchMock.sheets.value = [{ id: 'sheet_other', name: 'Other' }]
+    })).running
+    expect(said()).toEqual([`「${name}」：已新增 1 行`])
+  })
+
+  it.each([[0, true], [502, true], [404, false]])('「复制为新行」 of one row, status %s: warns that the row may exist: %s', async (status, warns) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    workbenchMock.client.copyAsManualRow.mockRejectedValueOnce(refusal(status, '原因'))
+    await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    expect(showErrorSpy).toHaveBeenCalledWith(warns ? '不确定这一行是否已新增，请先在表中核对，避免重复。 原因' : '原因')
+  })
+
+  it('a one-step copy that ends after the account changed leaves nothing behind for the next user', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    let fail!: (error: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    const running = (captured.MetaGridTable!.onCopyAsNewRows as (ids: string[]) => Promise<void>)(['a', 'b'])
+    await flushUi()
+    const assertSession = workbenchMock.client.copyAsManualRow.mock.calls[0][2] as () => void
+    expect(assertSession).not.toThrow()
+    const before = gridMock.isWriteIdentityCurrent
+    gridMock.isWriteIdentityCurrent = () => false
+    try {
+      expect(assertSession).toThrow()
+      fail(refusal(404, '旧账号的提示'))
+      await running
+      expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      expect(pasteCount()).toBe(0)
+    } finally {
+      gridMock.isWriteIdentityCurrent = before
+    }
+  })
+
+  it('「复制为新行」 of one row names its parent and has the server check it', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const pair = { code: 'parent_code', name: 'parent_name' }
+    Object.assign(gridMock.rows.value[1].data, { [pair.code]: 'A-1', [pair.name]: 'Assembly A' })
+    await mount('grid', withBlock({ ...BLOCK, parentFieldIds: pair, componentCodeFieldId: F.code, componentNameFieldId: F.name }))
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
+    const id = gridMock.rows.value[1].id
+    await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)(id)
+    expect(confirm.mock.calls[0][0]).toContain('Assembly A')
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([[id, { sheetId: 'sheet_wb', expectedVersion: 5, expectedParent: { code: 'A-1', name: 'Assembly A' } }]])
+  })
+
+  it('备料: a parent without a 图号 is not named, only the version: a restored row keeps its name but no longer its link', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const pair = { code: 'parent_code', name: 'parent_name' }
+    Object.assign(gridMock.rows.value[0].data, { [pair.code]: null, [pair.name]: 'Assembly' })
+    await mount('grid', withBlock({ ...BLOCK, parentFieldIds: pair, componentCodeFieldId: F.code, componentNameFieldId: F.name,
+      allowUnnumberedParents: true, stableParentOptions: true }))
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
+    const id = 'rec_wb_manual'
+    await (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)(id)
+    await (captured.MetaGridTable!.onCopyAsNewRows as (ids: string[]) => Promise<void>)([id])
+    await copyRows([id])
+    await pasteRows()
+    await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)(id)
+    await (captured.MetaRecordInspector!.onManualCopy as () => Promise<void>)()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([source, sent]: [string, unknown]) => [source, sent]))
+      .toEqual(Array.from({ length: 4 }, () => [id, { sheetId: 'sheet_wb', expectedVersion: 3 }]))
+  })
+
+  it('备料: the row version is sent as copied: parents can share both texts, so the pair does not tell them apart', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const pair = { code: 'parent_code', name: 'parent_name' }
+    const row = gridMock.rows.value.find((r: { id: string }) => r.id === 'rec_wb_manual')
+    Object.assign(row.data, { [pair.code]: 'A-1', [pair.name]: 'Assembly' })
+    await mount('grid', withBlock({ ...BLOCK, parentFieldIds: pair, componentCodeFieldId: F.code, componentNameFieldId: F.name,
+      allowUnnumberedParents: true, stableParentOptions: true }))
+    await copyRows([row.id])
+    const copied = row.version
+    row.version++
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([
+      [row.id, { sheetId: 'sheet_wb', expectedParent: { code: 'A-1', name: 'Assembly' }, expectedVersion: copied }, guard],
+    ])
+  })
+
+  it('a parent changed since is said first: that row must be copied again', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a', 'b'])
+    workbenchMock.client.copyAsManualRow.mockRejectedValueOnce(refusal(404, '源行已删除'))
+      .mockRejectedValueOnce(refusal(409, 'changed', 'STALE_MANUAL_ROW_PARENT'))
+    await pasteRows()
+    expect(showErrorSpy.mock.calls.at(-1)![0]).toContain(manualRowLabel('parent.changed', true))
+  })
+
+  it('shows the checkboxes to someone who may only copy, also while a copy runs', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock(BLOCK, { canEditRecord: false, canDeleteRecord: false }))
+    expect(captured.MetaGridTable!['enable-multi-select']).toBe(true)
+    let finish!: (value: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await copyRows(['a'])
+    const running = pasteRows()
+    await flushUi()
+    expect(captured.MetaGridTable!['can-copy-as-new-row']).toBe(false)
+    expect(captured.MetaGridTable!['enable-multi-select']).toBe(true)
+    finish({ record: null })
+    await running
+  })
+
+  it('refuses when adding rows is not allowed', async () => {
+    await mount('grid', withBlock({ ...BLOCK, state: 'disabled' }))
+    await copyRows(['rec_wb_plm'])
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+  })
+
+  it('deleting from the menu asks first', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    gridMock.deleteRecord = vi.fn().mockResolvedValue(true)
+    await mount('grid', withBlock())
+    const remove = captured.MetaGridTable!.onDeleteRows as (ids: string[]) => Promise<void>
+    await remove(['rec_wb_manual'])
+    expect(confirm).toHaveBeenCalledWith('确定删除 1 行吗？')
+    await (remove as (ids: string[], selected: number) => Promise<void>)(['rec_wb_manual'], 2)
+    expect(confirm).toHaveBeenLastCalledWith('选中的 2 行里有 1 行可以删除，其余保留。确定删除这 1 行吗？')
+    expect(gridMock.deleteRecord).not.toHaveBeenCalled()
   })
 })
 

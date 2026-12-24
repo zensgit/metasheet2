@@ -37,7 +37,7 @@ import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { MultitableFormulaEngine } from '../../src/multitable/formula-engine'
+import { FormulaFencedWriteError, MultitableFormulaEngine } from '../../src/multitable/formula-engine'
 import * as realtime from '../../src/multitable/realtime-publish'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { usePinnedServer } from '../utils/pinned-server'
@@ -332,6 +332,15 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
   const relinkRecord = fixtureId('relink_record')
   const dependant = fixtureId('dependant')
   const independentTotal = 73
+  const summary = fixtureId('summary')
+  const orders = fieldId('orders')
+  const units = fieldId('sum_quantity')
+  const amount = fieldId('sum_total')
+  const doubleUnits = fieldId('double_units')
+  const doubleAmount = fieldId('double_amount')
+  const sumIf = fieldId('sum_if')
+  const mixed = fieldId('mixed')
+  const mixedExpression = `={${units}}+{${amount}}`
   let patchApp: Express
 
   const seedField = (id: string, sheetId: string, name: string, type: string, order: number, property = {}) =>
@@ -374,6 +383,22 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
     await seedRecord(sourceRecord, source, { [target]: 9, [note]: 'initial' })
     await seedRecord(otherSourceRecord, source, { [target]: 20 })
     await seedRecord(plainRecord, source, { [note]: 'initial' })
+    await q('INSERT INTO meta_sheets (id,base_id,name) VALUES ($1,$2,$3)', [summary, base, 'Summary'])
+    await seedField(orders, summary, 'Orders', 'link', 1, { foreignSheetId: derived })
+    await seedField(sumIf, summary, 'Sum if', 'formula', 6, {
+      expression: `RELSUMIF("${orders}","${total}","${total}","greater","0")`,
+    })
+    await seedField(mixed, summary, 'Mixed', 'formula', 7, { expression: mixedExpression })
+    await q(`INSERT INTO formula_dependencies (sheet_id,field_id,depends_on_field_id,depends_on_sheet_id)
+      VALUES ($1,$2,$3,$1), ($1,$2,$4,$1)`, [summary, mixed, units, amount])
+    for (const [targetId, sumId, formulaId, order] of [[quantity, units, doubleUnits, 2], [total, amount, doubleAmount, 4]] as const) {
+      await seedField(sumId, summary, sumId, 'rollup', order, {
+        linkFieldId: orders, foreignSheetId: derived, targetFieldId: targetId, aggregation: 'sum',
+      })
+      await seedField(formulaId, summary, formulaId, 'formula', order + 1, { expression: `={${sumId}}*2` })
+      await q('INSERT INTO formula_dependencies (sheet_id,field_id,depends_on_field_id,depends_on_sheet_id) VALUES ($1,$2,$3,$1)',
+        [summary, formulaId, sumId])
+    }
     await seedRecord(ownFormulaRecord, derived, { [quantity]: 2, [price]: 3, [total]: 6 })
     await seedRecord(relinkRecord, derived, { [link]: [sourceRecord], [lookupFormula]: 10 })
     // A stale independent value makes an unrelated recalculation observable.
@@ -383,11 +408,11 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
   })
 
   afterAll(async () => {
-    await q('DELETE FROM formula_dependencies WHERE sheet_id = $1', [derived])
-    await q('DELETE FROM meta_links WHERE field_id IN ($1, $2)', [link, secondLink])
-    await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [[source, derived]])
-    await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [[source, derived]])
-    await q('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [[source, derived]])
+    await q('DELETE FROM formula_dependencies WHERE sheet_id = ANY($1::text[])', [[derived, summary]])
+    await q('DELETE FROM meta_links WHERE field_id = ANY($1::text[])', [[link, secondLink, orders]])
+    await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [[source, derived, summary]])
+    await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [[source, derived, summary]])
+    await q('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [[source, derived, summary]])
     await q('DELETE FROM meta_bases WHERE id = $1', [base])
   })
 
@@ -402,6 +427,107 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
     expect(stored.rows.map((row) => ({ total: row.data[total], version: Number(row.version) }))).toEqual([
       { total: 15, version: 2 },
     ])
+  })
+
+  test.each([
+    ['quantity', 30, 6, 60],
+    ['price', 30, 71, 60],
+    ['denied', 30, 6, 40],
+    ['source-drift', 20, 6, 40],
+    ['target-drift', 30, 6, 40],
+    ['target-error', 30, 6, 40],
+    ['missing-dependency', 30, 6, 60],
+    ['source-error', 20, 6, 40],
+  ] as const)('propagates only committed formula results across rollups: %s', async (scenario, expectedTotal, expectedUnits, expectedAmount) => {
+    const order = fixtureId('order_' + scenario)
+    const report = fixtureId('report_' + scenario)
+    const priceOnly = scenario === 'price'
+    await seedRecord(order, derived, { [quantity]: 2, [price]: 10, [total]: 20 })
+    await seedRecord(report, summary, { [orders]: [order], [doubleUnits]: priceOnly ? 71 : 4, [doubleAmount]: 40, [sumIf]: 73, [mixed]: 22 })
+    await q('INSERT INTO meta_links (field_id,record_id,foreign_record_id) VALUES ($1,$2,$3)', [orders, report, order])
+    const publish = vi.spyOn(realtime, 'publishMultitableSheetRealtime')
+    const engine = MultitableFormulaEngine.prototype
+    const original = engine.evaluateField
+    const evaluate = vi.spyOn(engine, 'evaluateField')
+    const materialize = engine.recalculateRecordFromData
+    const recalc = vi.spyOn(engine, 'recalculateRecordFromData')
+    const drifted = scenario === 'source-drift' ? total : doubleAmount
+    try {
+      if (scenario === 'source-error') recalc.mockRejectedValueOnce(new Error('source unavailable'))
+      if (scenario === 'target-error') {
+        recalc.mockImplementation(async function (this: MultitableFormulaEngine, ...args) {
+          if (args[1] === summary && args[5]?.has(doubleAmount)) {
+            throw new FormulaFencedWriteError(summary, report, new Error('target unavailable'))
+          }
+          return materialize.call(this, ...args)
+        })
+      }
+      if (scenario === 'missing-dependency') {
+        await q('DELETE FROM formula_dependencies WHERE sheet_id = $1 AND field_id = $2', [summary, doubleUnits])
+      }
+      if (scenario === 'denied') {
+        await q(`INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only)
+          VALUES ($1,$2,'user',$3,false,false)`, [derived, total, fixtureId('actor')])
+      }
+      if (scenario === 'source-drift' || scenario === 'target-drift') {
+        const expression = drifted === total ? `={${quantity}}*{${price}}` : `={${amount}}*2`
+        evaluate.mockImplementation(async function (this: MultitableFormulaEngine, ...args) {
+          const result = await original.call(this, ...args)
+          if (args[0] === expression) {
+            await q('UPDATE meta_fields SET name = $1 WHERE id = $2', ['Renamed', drifted])
+          }
+          return result
+        })
+      }
+      const edit = (value: number) => request(server.url()).patch(`/api/multitable/records/${order}`)
+        .send({ sheetId: derived, expectedVersion: 1, data: { [priceOnly ? price : quantity]: value } })
+      const response = await edit(priceOnly ? 15 : 3)
+      expect(response.status).toBe(200)
+      expect(response.body.data.record.version).toBe(2)
+      expect(response.body.data).not.toHaveProperty('relatedRecords')
+      expect(await readField(order, derived, total)).toBe(expectedTotal)
+      const events = publish.mock.calls.map(([event]) => event)
+      if (scenario === 'denied') {
+        expect(response.body.data.record.data).not.toHaveProperty(total)
+        expect(events.find(event => event.spreadsheetId === derived)?.recordPatches?.[0].patch).toEqual({ [quantity]: 3 })
+      }
+      expect.soft(await readField(report, summary, doubleUnits)).toBe(expectedUnits)
+      expect.soft(await readField(report, summary, doubleAmount)).toBe(expectedAmount)
+      expect.soft(await readField(report, summary, sumIf)).toBe(73)
+      if (scenario === 'target-drift' || scenario === 'target-error' || scenario === 'quantity') {
+        expect.soft(await readField(report, summary, mixed)).toBe(33)
+        expect.soft(evaluate.mock.calls.filter(([expression]) => expression === mixedExpression)).toHaveLength(1)
+      }
+      if (scenario === 'denied') expect(await readField(report, summary, mixed)).toBe(22)
+      const invalidations = events.filter(event => event.spreadsheetId === summary)
+      expect.soft(invalidations).toHaveLength(1)
+      expect.soft(invalidations[0]?.recordIds).toEqual([report])
+      expect.soft(invalidations[0]?.recordPatches).toBeUndefined()
+      const notified = invalidations[0]?.fieldIds ?? []
+      expect.soft(notified).toContain(priceOnly ? amount : units)
+      if (!priceOnly) expect.soft(notified).toContain(doubleUnits)
+      if (scenario === 'target-error') expect.soft(notified).toContain(mixed)
+      if (expectedTotal === 20) expect.soft(notified).not.toContain(amount)
+      if (expectedAmount === 60) expect.soft(notified).toContain(doubleAmount)
+      else expect.soft(notified).not.toContain(doubleAmount)
+      const conflict = await edit(999)
+      expect(conflict.status).toBe(409)
+      expect(publish.mock.calls).toHaveLength(events.length)
+      expect(await readField(order, derived, total)).toBe(expectedTotal)
+      expect.soft(await readField(report, summary, doubleAmount)).toBe(expectedAmount)
+    } finally {
+      recalc.mockRestore()
+      evaluate.mockRestore()
+      publish.mockRestore()
+      if (scenario === 'source-drift' || scenario === 'target-drift') {
+        await q('UPDATE meta_fields SET name = $1 WHERE id = $2', [drifted === total ? 'Total' : doubleAmount, drifted])
+      }
+      if (scenario === 'missing-dependency') {
+        await q('INSERT INTO formula_dependencies (sheet_id,field_id,depends_on_field_id,depends_on_sheet_id) VALUES ($1,$2,$3,$1)',
+          [summary, doubleUnits, units])
+      }
+      if (scenario === 'denied') await q('DELETE FROM field_permissions WHERE sheet_id = $1 AND field_id = $2', [derived, total])
+    }
   })
 
   test('recalculates a formula over the newly linked lookup value', async () => {

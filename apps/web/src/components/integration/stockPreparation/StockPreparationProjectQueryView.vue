@@ -392,6 +392,8 @@ const search = ref<string>(stockPrepProjectQuerySearchFromQuery(route.query?.q))
 const status = ref<StockPrepProjectQueryStatusKey>(stockPrepProjectQueryStatusFromQuery(route.query?.status))
 const source = ref<StockPrepProjectQuerySourceKey>(stockPrepProjectQuerySourceFromQuery(route.query?.source))
 const selection = ref<string>(stockPrepProjectQuerySelectionFromQuery(route.query?.sel))
+// The shell needs the live selection even before the query string has caught up.
+defineExpose({ selection })
 
 /**
  * Mirror the four bits back — `replace`, never `push`.

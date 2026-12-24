@@ -1,6 +1,6 @@
 <template>
-  <div ref="gridRoot" class="meta-grid" :class="[rowDensity ? `meta-grid--${rowDensity}` : '']" tabindex="0" role="grid" :aria-label="l('grid.aria')" @keydown="onKeydown" @paste="onGridPaste">
-    <MetaGridRangeToolbar v-if="range.enabled.value" v-model:mode="range.mode.value" :busy="range.busy.value" :selected="!!range.selection.value && !editCell" :status="range.status.value" :zh="isZh" @copy="range.copy" @paste="range.paste" />
+  <div ref="gridRoot" class="meta-grid" :class="[rowDensity ? `meta-grid--${rowDensity}` : '']" tabindex="0" role="grid" :aria-label="l('grid.aria')" @keydown="onKeydown" @paste="onGridPaste" @focusout="onGridFocusOut">
+    <MetaGridRangeToolbar v-if="range.enabled.value" v-model:mode="range.mode.value" :busy="range.busy.value" :selected="!!range.selection.value && !editCell" :status="range.status.value" :zh="isZh" @copy="range.copy" @paste="onRangePaste" />
     <div v-if="enableMultiSelect && selectedIds.size > 0" class="meta-grid__bulk-bar">
       <span class="meta-grid__bulk-count">{{ selectedCount(selectedIds.size, isZh) }}</span>
       <button v-if="canBulkEdit" class="meta-grid__bulk-btn" :aria-label="l('grid.setFieldAria')" @click="onBulkEdit('set')">{{ l('grid.setField') }}</button>
@@ -59,17 +59,18 @@
               role="row"
               :aria-selected="item.row.id === selectedRecordId || undefined"
               class="meta-grid__row"
-              :class="{ 'meta-grid__row--selected': item.row.id === selectedRecordId, 'meta-grid__row--focused': focusRow === item.navIndex }"
+              :class="{ 'meta-grid__row--selected': item.row.id === selectedRecordId, 'meta-grid__row--menu': contextMenu?.recordId === item.row.id && contextMenu.fieldId === undefined, 'meta-grid__row--focused': focusRow === item.navIndex }"
               :style="rowStyle(item.row.id)"
               @click="emit('select-record', item.row.id)"
             >
-              <td v-if="enableMultiSelect" class="meta-grid__check-col" @click.stop>
+              <td v-if="enableMultiSelect" class="meta-grid__check-col" @click.stop @contextmenu="onRowContext($event, item.row.id)">
                 <input type="checkbox" :checked="selectedIds.has(item.row.id)" :disabled="!rowAllowsAnyBulkAction(item.row.id)" @change="toggleSelectRow(item.row.id)" />
               </td>
               <td
                 class="meta-grid__row-num"
                 :style="{ left: `${rowNumLeft}px` }"
-                @contextmenu="onRowCopyContext($event, item.row.id)"
+                @click="onRowNumberClick"
+                @contextmenu="onRowContext($event, item.row.id)"
               >
                 <span>{{ startIndex + item.navIndex + 1 }}</span>
                 <span
@@ -102,6 +103,10 @@
               <td
                 v-for="(field, ci) in visibleFields"
                 :key="field.id"
+                role="gridcell"
+                :data-ri="item.navIndex"
+                :data-ci="ci"
+                :aria-label="field.name"
                 class="meta-grid__cell"
                 :class="{ 'meta-grid__cell--range': range.selected(item.navIndex, ci), 'meta-grid__cell--range-preview': range.previewed(item.navIndex, ci), 'meta-grid__cell--editing': isEditing(item.row.id, field.id), 'meta-grid__cell--readonly': !isEditable(item.row.id, field), 'meta-grid__cell--focused': focusRow === item.navIndex && focusCol === ci, 'meta-grid__cell--scale-fill': cellHasScaleFill(item.row.id, field.id), 'meta-grid__cell--remote-cursor': hasRemoteCursor(item.row.id, field.id) }"
                 :data-range-row="range.enabled.value ? item.navIndex : undefined"
@@ -109,6 +114,7 @@
                 :aria-selected="range.enabled.value ? range.selected(item.navIndex, ci) : undefined"
                 :style="cellStyle(item.row.id, field.id, ci)"
                 @mousedown="range.pointerDown($event, item.navIndex, ci)"
+                @contextmenu="onCellContext($event, item.row.id, field.id)"
                 @mouseenter="range.pointerEnter(item.navIndex, ci)"
                 @dblclick="startEdit(item.row, field)"
                 @click.stop="onCellClick(item.navIndex, ci, item.row.id)"
@@ -195,22 +201,8 @@
               <template v-else>
                 <div class="meta-grid__empty-icon">&#x1F4CB;</div>
                 <div class="meta-grid__empty-title">{{ l('grid.noRecordsTitle') }}</div>
-                <div class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
+                <div v-if="showFooterAdd || mayAddManualRow" class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ mayAddManualRow ? `+ ${manualRowLabel('entry.create', isZh)}` : l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
               </template>
-            </td>
-          </tr>
-          <tr v-if="canCreate && filteredRows.length && !loading" class="meta-grid__add-row">
-            <td :colspan="colSpan">
-              <button type="button" class="meta-grid__add-row-btn" @click="emit('create-record')">
-                <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
-              </button>
-            </td>
-          </tr>
-          <tr v-if="showManualRowAdd && !loading" class="meta-grid__add-row" data-test="grid-add-manual-row">
-            <td :colspan="colSpan">
-              <button type="button" class="meta-grid__add-row-btn" data-testid="grid-inline-add-manual-row" @click="emit('create-manual-row')">
-                <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ manualRowLabel('entry.create', isZh) }}
-              </button>
             </td>
           </tr>
         </tbody>
@@ -232,17 +224,18 @@
               role="row"
               :aria-selected="row.id === selectedRecordId || undefined"
               class="meta-grid__row"
-              :class="{ 'meta-grid__row--selected': row.id === selectedRecordId, 'meta-grid__row--focused': focusRow === ri, 'meta-grid__row--frozen-top': isFrozenRow(ri) }"
+              :class="{ 'meta-grid__row--selected': row.id === selectedRecordId, 'meta-grid__row--menu': contextMenu?.recordId === row.id && contextMenu.fieldId === undefined, 'meta-grid__row--focused': focusRow === ri, 'meta-grid__row--frozen-top': isFrozenRow(ri) }"
               :style="rowStyle(row.id)"
               @click="emit('select-record', row.id)"
             >
-              <td v-if="enableMultiSelect" class="meta-grid__check-col" :style="isFrozenRow(ri) ? { position: 'sticky', top: `${frozenRowTop(ri)}px`, zIndex: '3' } : undefined" @click.stop>
+              <td v-if="enableMultiSelect" class="meta-grid__check-col" :style="isFrozenRow(ri) ? { position: 'sticky', top: `${frozenRowTop(ri)}px`, zIndex: '3' } : undefined" @click.stop @contextmenu="onRowContext($event, row.id)">
                 <input type="checkbox" :checked="selectedIds.has(row.id)" :disabled="!rowAllowsAnyBulkAction(row.id)" @change="toggleSelectRow(row.id)" />
               </td>
               <td
                 class="meta-grid__row-num"
                 :style="isFrozenRow(ri) ? { left: `${rowNumLeft}px`, position: 'sticky', top: `${frozenRowTop(ri)}px`, zIndex: '3' } : { left: `${rowNumLeft}px` }"
-                @contextmenu="onRowCopyContext($event, row.id)"
+                @click="onRowNumberClick"
+                @contextmenu="onRowContext($event, row.id)"
               >
                 <button class="meta-grid__expand-btn" :class="{ 'meta-grid__expand-btn--open': expandedRowIds.has(row.id) }" :aria-label="expandedRowIds.has(row.id) ? l('grid.collapseRow') : l('grid.expandRow')" @click.stop="toggleRowExpand(row.id)">&#x25B6;</button>
                 <button
@@ -315,6 +308,7 @@
                 :aria-selected="range.enabled.value ? range.selected(ri, ci) : undefined"
                 :style="cellStyle(row.id, field.id, ci, ri)"
                 @mousedown="range.pointerDown($event, ri, ci)"
+                @contextmenu="onCellContext($event, row.id, field.id)"
                 @mouseenter="range.pointerEnter(ri, ci)"
                 @dblclick="startEdit(row, field)"
                 @click.stop="onCellClick(ri, ci, row.id)"
@@ -418,22 +412,8 @@
               <template v-else>
                 <div class="meta-grid__empty-icon">&#x1F4CB;</div>
                 <div class="meta-grid__empty-title">{{ l('grid.noRecordsTitle') }}</div>
-                <div class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
+                <div v-if="showFooterAdd || mayAddManualRow" class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ mayAddManualRow ? `+ ${manualRowLabel('entry.create', isZh)}` : l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
               </template>
-            </td>
-          </tr>
-          <tr v-if="canCreate && filteredRows.length && !loading" class="meta-grid__add-row">
-            <td :colspan="colSpan">
-              <button type="button" class="meta-grid__add-row-btn" @click="emit('create-record')">
-                <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
-              </button>
-            </td>
-          </tr>
-          <tr v-if="showManualRowAdd && !loading" class="meta-grid__add-row" data-test="grid-add-manual-row">
-            <td :colspan="colSpan">
-              <button type="button" class="meta-grid__add-row-btn" data-testid="grid-inline-add-manual-row" @click="emit('create-manual-row')">
-                <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ manualRowLabel('entry.create', isZh) }}
-              </button>
             </td>
           </tr>
         </tbody>
@@ -473,8 +453,8 @@
          客户反馈 2026-10-27 (R74): the footer also carries 「跳转到第 [ ] 行」 (whenever there is more than one row, NOT
          tied to showPager, which is off on the flat page 1) and a 「+ 新建记录」 that needs no scrolling.
          人工补充行 B3: on a registered project sheet in state `allowed` that place holds 「+ 新增人工补充行」 instead. -->
-    <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || showManualRowFooterAdd || manualRowFilterAvailable" class="meta-grid__pagination">
-      <div v-if="showFooterAdd || showManualRowFooterAdd || manualRowFilterAvailable" class="meta-grid__footer-actions">
+    <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || mayAddManualRow || manualRowFilterAvailable" class="meta-grid__pagination">
+      <div v-if="showFooterAdd || mayAddManualRow || manualRowFilterAvailable" class="meta-grid__footer-actions">
         <button
           v-if="showFooterAdd"
           type="button"
@@ -485,7 +465,7 @@
           <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
         </button>
         <button
-          v-if="showManualRowFooterAdd"
+          v-if="mayAddManualRow"
           type="button"
           class="meta-grid__page-btn meta-grid__footer-add-btn"
           data-testid="grid-footer-add-manual-row"
@@ -553,21 +533,36 @@
         </div>
       </div>
     </div>
+    <p v-if="contextClipboardStatus" class="meta-grid__clipboard-status" role="status">
+      {{ l(contextClipboardStatus) }}
+    </p>
     <ContextMenu
-      :model-value="rowCopyMenu !== null"
-      :x="rowCopyMenu?.x ?? 0"
-      :y="rowCopyMenu?.y ?? 0"
-      :items="rowCopyItems"
-      @update:model-value="closeRowCopyMenu"
-      @select="copySelectedRow"
+      :key="contextMenuSequence"
+      :model-value="contextMenu !== null"
+      :x="contextMenu?.x ?? 0"
+      :y="contextMenu?.y ?? 0"
+      :items="contextItems"
+      @update:model-value="closeContextMenu"
+      @select="onContextSelect"
     />
   </div>
 </template>
 
+<script lang="ts">
+import { reactive } from 'vue'
+
+// Switching views remounts the grid, but an outstanding OS clipboard write can still finish.
+// Share only its ordering and trust state. Clipboard text and paste targets stay local.
+const gridClipboard = reactive({ sequence: 0, pending: false, uncertain: false })
+// What the last successful row copy put on the system clipboard, kept over a remount so that text is never pasted into
+// a cell. `waiting`: the rows the workbench holds are the rows of this text. Compared only, never shown.
+const rowsOnClipboard: { text: string | null; waiting: boolean } = { text: null, waiting: false }
+</script>
+
 <script setup lang="ts">
-import { copyText, pasteEventText } from '../../utils/clipboard'
-import ContextMenu from '../../components/ContextMenu.vue'
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { canReadClipboardText, copyText, isClipboardCopySource, pasteEventText, readClipboardText } from '../../utils/clipboard'
+import ContextMenu, { type MenuItem } from '../../components/ContextMenu.vue'
+import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import type {
   MetaAttachment,
   MetaAttachmentDeleteFn,
@@ -584,19 +579,16 @@ import type {
 import type { SortRule } from '../composables/useMultitableGrid'
 import { composeStyleObject, type EvaluatedFormatting, type FieldScaleMap } from '../utils/conditional-formatting'
 import { glyphForIconKey, type ScaleIconGlyph } from '../utils/scale-icons'
-
-interface ConditionalFormattingByRecord {
-  byRecordId: Map<string, EvaluatedFormatting>
-}
 import MetaCellRenderer from './cells/MetaCellRenderer.vue'
 import MetaCellEditor from './cells/MetaCellEditor.vue'
-import { dateTimeExportText } from '../utils/field-display'
+import { dateTimeExportText, formatFieldDisplay } from '../utils/field-display'
+import { isRichLongTextField, richLongTextToPlainTextFE } from '../utils/rich-longtext'
 import { parseDateTimeTextToUtcMs, resolveDateTimeTimezone } from '../utils/business-timezone'
 import MetaFieldHeader from './MetaFieldHeader.vue'
 import MetaGridRangeToolbar from './MetaGridRangeToolbar.vue'
 import { useGridRangeSelection } from '../composables/useGridRangeSelection'
 import { isGridRangeFillEnabled } from '../utils/grid-range-fill-flags'
-import { parseClipboardMatrix, type RangeChange } from '../utils/grid-range-fill'
+import { parseClipboardMatrix, serializeClipboardMatrix, type RangeChange } from '../utils/grid-range-fill'
 import MetaCommentAffordance from './MetaCommentAffordance.vue'
 import {
   handleCommentAffordanceKeydown,
@@ -618,6 +610,9 @@ import { MAX_FROZEN_TOP_ROWS } from '../utils/frozen-rows'
 import {
   metaCoreLabel,
   selectedCount,
+  copyAsNewRowsLabel, copyRowsLabel,
+  pasteRowsLabel,
+  deleteRowsLabel,
   commentForRow,
   commentForField,
   groupNoValue,
@@ -625,6 +620,10 @@ import {
   jumpToRowTotal,
   type MetaCoreLabelKey,
 } from '../utils/meta-core-labels'
+
+interface ConditionalFormattingByRecord {
+  byRecordId: Map<string, EvaluatedFormatting>
+}
 
 const EDITABLE = new Set(['string', 'number', 'boolean', 'date', 'select', 'link', 'attachment', 'person', 'multiSelect', 'dateTime'])
 
@@ -675,7 +674,19 @@ const props = defineProps<{
    *  「新增人工补充行」, emitting `create-manual-row` — never `create-record`. The workbench passes it only in state
    *  `allowed` of a registered project sheet, where `canCreate` is off; absent / false ⇒ unchanged. */
   manualRowCreate?: boolean
-  canCopySelectedRecord?: boolean
+  contextMenuEnabled?: boolean
+  /** Row menu: each command acts on the row the menu was opened on (or the checked rows that include it). */
+  canCopyAsNewRow?: boolean
+  canPrefillManualRow?: boolean
+  canCopyManualSibling?: boolean
+  canAddManualChild?: boolean
+  /** Asked only while building the open row's menu. Same decision the click handlers use. Absent ⇒ both stay enabled. */
+  manualRowMenuApplicability?: (recordId: string) => {
+    sibling: { applicable: boolean; reason?: string | null }
+    child: { applicable: boolean; reason?: string | null }
+  }
+  /** Rows waiting in the workbench's row clipboard for this sheet; 0 / absent hides 「粘贴为新行」. */
+  pasteRowCount?: number
   manualRowFilterAvailable?: boolean
   effectiveDemandDates?: GridDemandDates | null
   manualRowsOnly?: boolean
@@ -779,7 +790,14 @@ const emit = defineEmits<{
   (e: 'bulk-edit', payload: { mode: 'set' | 'clear'; recordIds: string[] }): void
   (e: 'bulk-restore', recordIds: string[]): void
   (e: 'duplicate-record', recordId: string): void
-  (e: 'copy-selected-record', recordId: string): void
+  (e: 'copy-as-new-row', recordId: string): void
+  (e: 'copy-as-new-rows', recordIds: string[]): void
+  (e: 'copy-rows', recordIds: string[]): void
+  (e: 'paste-rows', source: 'menu' | 'keyboard'): void
+  (e: 'copy-manual-sibling', recordId: string): void
+  (e: 'delete-rows', recordIds: string[], selected: number): void
+  (e: 'add-manual-child', recordId: string): void
+  (e: 'prefill-manual-row', recordId: string): void
   (e: 'reorder-field', fromFieldId: string, toFieldId: string): void
   (e: 'create-record'): void
   // 人工补充行 B3: the inline add row / footer entry in their 「新增人工补充行」 form (see `manualRowCreate`).
@@ -840,7 +858,8 @@ function toggleRowExpand(rowId: string) {
 
 function rowAllowsAnyBulkAction(recordId: string): boolean {
   const actions = resolveRowActions(recordId)
-  return actions.canEdit === true || actions.canDelete === true
+  // A row that can only be copied (e.g. a PLM row under a write-own policy) can be ticked too; each bulk action filters.
+  return actions.canEdit === true || actions.canDelete === true || props.canCopyAsNewRow === true
 }
 
 const selectableRowIds = computed(() =>
@@ -1007,15 +1026,11 @@ function onPageSizeChange(event: Event) {
 }
 
 // ── Footer 「+ 新建记录」 and 「跳转到第 [ ] 行」 (客户反馈 2026-10-27, R74) ─────────────────────────────────────────
-// 「如有1000行，我一定要拉到1000行后才可以新增」: the inline add row sits after the last row, and the flat grid only
-// appends rows as it scrolls, so on a long sheet it is out of reach. The footer is outside the scroll area. Same
-// canCreate gate as the inline row (the workbench turns it off for a PLM-locked sheet, R68). An empty sheet keeps
-// its empty state, as the inline row does.
-const showFooterAdd = computed(() => props.canCreate === true && filteredRows.value.length > 0)
+// 「如有1000行，我一定要拉到1000行后才可以新增」: the footer is outside the scroll area, always in reach. Since
+// 2026-12-22 it is the grid's ONLY create entry (the toolbar's and the last-row ones duplicated it), so it also stays
+// on an empty sheet and on a filter without matches. The workbench turns canCreate off for a PLM-locked sheet (R68).
+const showFooterAdd = computed(() => props.canCreate === true)
 const mayAddManualRow = computed(() => props.manualRowCreate === true && props.canCreate !== true)
-const showManualRowAdd = computed(() => mayAddManualRow.value && filteredRows.value.length > 0)
-// The footer keeps the write entry beside the filter, including when the selected scope has no rows.
-const showManualRowFooterAdd = computed(() => showManualRowAdd.value || (mayAddManualRow.value && props.manualRowFilterAvailable))
 
 // Row N is the number in the row-number column: startIndex + index + 1, where the index is into displayRows (the
 // server order on the flat path; the visible order on the grouped path, where row numbers are nav indices).
@@ -1178,7 +1193,7 @@ function maybeLoadMore() {
 }
 
 function onTableScroll() {
-  closeRowCopyMenu()
+  closeContextMenu()
   if (!tableWrap.value) return
   scrollTop.value = tableWrap.value.scrollTop
   maybeLoadMore()
@@ -1467,19 +1482,21 @@ function groupedDataItemIndexForNavIndex(navIndex: number): number {
 
 // Flat list for keyboard nav (data rows only, respecting collapsed groups). Built from the same tree so
 // it matches groupRenderItems' navIndex ordering exactly.
-const displayRows = computed(() => {
+const displayRows = computed(() => orderedRows(false))
+
+function orderedRows(includeCollapsed: boolean): MetaRecord[] {
   if (!groupedRows.value) return filteredRows.value
   const result: MetaRecord[] = []
   const walk = (nodes: RowGroup[]) => {
     for (const node of nodes) {
-      if (collapsedGroups.value.has(node.path)) continue
+      if (!includeCollapsed && collapsedGroups.value.has(node.path)) continue
       if (node.children.length > 0) walk(node.children)
       else result.push(...node.rows)
     }
   }
   walk(groupedRows.value)
   return result
-})
+}
 
 // Footer row jump watchers (see onRowJumpSubmit). Declared after displayRows / effectiveGroupFields, which they read.
 // The requested page landed (or the load ended): focus the row if it is there now, otherwise drop the jump so a
@@ -1555,7 +1572,13 @@ function onBulkEdit(mode: 'set' | 'clear') {
   if (editable.length > 0) emit('bulk-edit', { mode, recordIds: editable })
 }
 
-watch(() => props.rows, () => { selectedIds.value = new Set() })
+watch(() => props.rows, (rows, previous) => {
+  // Scrolling further only appends rows: what was ticked stays ticked. Any other replacement starts over.
+  const appended = rows.length > previous.length && previous.every((row, index) => row.id === rows[index].id)
+  if (!appended) selectedIds.value = new Set()
+  // The workbench drops its copy of the selection on every change of the rows.
+  else if (selectedIds.value.size) emit('selection-change', [...selectedIds.value])
+})
 
 const colSpan = computed(() => props.visibleFields.length + 1 + (props.enableMultiSelect ? 1 : 0))
 
@@ -1567,40 +1590,6 @@ function resolveRowActions(recordId: string): MetaRowActions {
     canDelete: props.canDelete !== false,
     canComment: props.canComment !== false,
   }
-}
-
-// Only the row header of the selected record offers this menu. Opening the menu never
-// emits a write action. Its item delegates to the workbench's normal confirmation and guards.
-const rowCopyMenu = ref<{ recordId: string; x: number; y: number } | null>(null)
-const rowCopyItems = computed(() => [{ label: manualRowLabel('entry.copy', isZh.value) }])
-const copyableRecordId = computed(() => {
-  const recordId = props.selectedRecordId
-  return props.canCopySelectedRecord && !props.analysisOnly && !props.loading && !editCell.value
-    && recordId && displayRows.value.some(row => row.id === recordId) ? recordId : null
-})
-
-function closeRowCopyMenu() {
-  rowCopyMenu.value = null
-}
-
-watch(copyableRecordId, closeRowCopyMenu, { flush: 'sync' })
-
-function onRowCopyContext(event: MouseEvent, recordId: string) {
-  if (recordId !== copyableRecordId.value) {
-    closeRowCopyMenu()
-    return
-  }
-  event.preventDefault()
-  event.stopPropagation()
-  rowCopyMenu.value = { recordId, x: event.clientX, y: event.clientY }
-}
-
-function copySelectedRow() {
-  const recordId = rowCopyMenu.value?.recordId
-  closeRowCopyMenu()
-  if (!recordId || recordId !== copyableRecordId.value) return
-  gridRoot.value?.focus({ preventScroll: true })
-  emit('copy-selected-record', recordId)
 }
 
 // Record-locking (design #2278 follow-up): index rows so the lock indicator + lock/unlock action +
@@ -1889,6 +1878,16 @@ const range = useGridRangeSelection({
   contextKey: () => props.rangeContextKey ?? '',
   policyKey: () => JSON.stringify([props.canEdit, props.fieldReadOnlyIds, props.rowActionOverrides]),
   // Range copies do not require an inline editor; the planner checks field types and structural locks.
+  copyValue: (row, field) => {
+    const value = cellDisplayValue(row, field.id)
+    return isEmptyCellValue(value) ? '' : value
+  },
+  copyMatrix: async matrix => {
+    const turn = rowCopyTurn
+    const copied = await copyGridText(matrix)
+    if (copied) retireCopiedRows(turn)
+    return copied
+  },
   canWrite: (recordId, field) => !isRowLocked(recordId) && resolveRowActions(recordId).canEdit
     && !props.fieldReadOnlyIds?.includes(field.id),
   commit: changes => props.commitRange!(changes),
@@ -1898,6 +1897,480 @@ const range = useGridRangeSelection({
     scrollFocusedRowIntoWindow()
   },
 })
+
+type ContextTarget = { recordId: string; fieldId?: string }
+type CellPasteTarget = {
+  recordId: string; fieldId: string; fieldDefinition: string; version: number; ri: number; ci: number
+}
+type CellPasteIntent = { target: CellPasteTarget; phase: 'reading' | 'shortcut' | 'stale' }
+const contextMenu = ref<(ContextTarget & { x: number; y: number }) | null>(null)
+const contextMenuSequence = ref(0)
+const contextClipboardStatus = ref<MetaCoreLabelKey | null>(null)
+const cellPasteIntent = shallowRef<CellPasteIntent | null>(null)
+let recopy: { copied: boolean; target?: CellPasteTarget | (() => boolean) } | null = null
+let clipboardSequence = 0
+let rowCopyTurn = 0
+const NATIVE_CONTEXT_TARGET = 'input, textarea, button, a, select, [contenteditable]:not([contenteditable="false"])'
+// The row's own controls (checkbox, lock, expand, comments) have no useful browser menu: a right-click there means the row.
+const NATIVE_ROW_CONTEXT_TARGET = 'input:not([type="checkbox"]), textarea, a, select, [contenteditable]:not([contenteditable="false"])'
+const FOCUSED_CONTEXT_EDITOR = 'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), textarea, select, [contenteditable]:not([contenteditable="false"])'
+const TEXT_PASTE_TYPES = new Set(['string', 'number', 'date', 'dateTime', 'select'])
+
+const contextAvailable = computed(() => !props.analysisOnly && !props.loading && !editCell.value)
+
+/** The rows a row command covers: every checked row when the menu row is one of them, else that row alone. */
+function contextRowIds(recordId: string): string[] {
+  if (selectedIds.value.size < 2 || !selectedIds.value.has(recordId)) return [recordId]
+  // Rows of a collapsed group stay ticked and count in the bar, so they are covered too.
+  return orderedRows(true).filter(row => selectedIds.value.has(row.id)).map(row => row.id)
+}
+
+function manualCommandItem(
+  id: string,
+  labelKey: 'entry.copySibling' | 'entry.addChild',
+  decision: { applicable: boolean; reason?: string | null } | undefined,
+): MenuItem {
+  const blocked = decision?.applicable === false
+  return {
+    id,
+    label: manualRowLabel(labelKey, isZh.value),
+    ...(blocked ? { disabled: true, hint: decision?.reason || undefined } : {}),
+  }
+}
+
+function rowContextItems(recordId: string): MenuItem[] {
+  const ids = contextRowIds(recordId)
+  // With several checked rows only the commands that cover them all are offered; the rest would act on one of them.
+  const single = ids.length === 1
+  const open: MenuItem[] = [], clipboard: MenuItem[] = [], create: MenuItem[] = [], remove: MenuItem[] = []
+  if (props.contextMenuEnabled) {
+    if (single) open.push({ id: 'open-record', label: l('grid.openRecord') })
+    if (single && resolveRowActions(recordId).canComment) open.push({ id: 'row-comments', label: l('grid.contextComments') })
+    clipboard.push({ id: 'copy-rows', label: copyRowsLabel(ids.length, isZh.value) })
+    if (props.canCopyAsNewRow && props.pasteRowCount) {
+      clipboard.push({ id: 'paste-rows', label: pasteRowsLabel(props.pasteRowCount, isZh.value) })
+    }
+    const deletable = ids.filter(id => resolveRowActions(id).canDelete)
+    if (deletable.length) remove.push({ id: 'delete-rows', label: deleteRowsLabel(deletable.length, isZh.value, ids.length) })
+  }
+  if (single) {
+    if (props.canCopyAsNewRow) create.push({ id: 'copy-as-new-row', label: manualRowLabel('entry.copy', isZh.value) })
+    const manualMenu = (props.canCopyManualSibling || props.canAddManualChild)
+      ? props.manualRowMenuApplicability?.(recordId)
+      : undefined
+    if (props.canCopyManualSibling) create.push(manualCommandItem('manual-sibling', 'entry.copySibling', manualMenu?.sibling))
+    if (props.canAddManualChild) create.push(manualCommandItem('manual-child', 'entry.addChild', manualMenu?.child))
+    if (props.canPrefillManualRow) create.push({ id: 'prefill', label: manualRowLabel('entry.prefill', isZh.value) })
+  } else if (props.canCopyAsNewRow) {
+    create.push({ id: 'copy-as-new-rows', label: copyAsNewRowsLabel(ids.length, isZh.value) })
+  }
+  return [open, clipboard, create, remove].filter(group => group.length)
+    .flatMap((group, index) => index ? [{ separator: true }, ...group] : group)
+}
+
+function locateContextCell(target: ContextTarget) {
+  const ri = displayRows.value.findIndex(row => row.id === target.recordId)
+  const ci = props.visibleFields.findIndex(field => field.id === target.fieldId)
+  if (ri < 0 || ci < 0) return null
+  return { row: displayRows.value[ri], field: props.visibleFields[ci], ri, ci }
+}
+
+function isSelectedRange(ri: number, ci: number): boolean {
+  const selected = range.selection.value
+  return !!selected && (selected.top !== selected.bottom || selected.left !== selected.right)
+    && range.selected(ri, ci)
+}
+
+function canPasteContextCell(recordId: string, field: MetaField): boolean {
+  return TEXT_PASTE_TYPES.has(field.type) && isPlainEditable(recordId, field)
+}
+
+function pasteTarget(row: MetaRecord, field: MetaField, ri: number, ci: number): CellPasteTarget {
+  return { recordId: row.id, fieldId: field.id, fieldDefinition: JSON.stringify(field), version: row.version, ri, ci }
+}
+
+function currentPasteCell({ recordId, fieldId, fieldDefinition, version, ri, ci }: CellPasteTarget) {
+  if (!contextAvailable.value || !props.contextMenuEnabled || range.enabled.value
+    || focusRow.value !== ri || focusCol.value !== ci) return null
+  const row = displayRows.value[ri]
+  const field = props.visibleFields[ci]
+  if (row?.id !== recordId || row.version !== version || field?.id !== fieldId
+    || JSON.stringify(field) !== fieldDefinition
+    || !canPasteContextCell(recordId, field)) return null
+  return { row, field }
+}
+
+function contextItemsFor(target: ContextTarget): MenuItem[] {
+  if (!contextAvailable.value) return []
+  if (target.fieldId !== undefined) {
+    const cell = props.contextMenuEnabled ? locateContextCell(target) : null
+    if (!cell) return []
+    const { row, field, ri, ci } = cell
+    const selectedRange = isSelectedRange(ri, ci)
+    const busy = range.busy.value || cellPasteIntent.value?.phase === 'reading'
+    const items: MenuItem[] = [
+      { id: 'copy-cell', label: l(selectedRange ? 'grid.contextCopyRange' : 'grid.contextCopyCell'), disabled: busy },
+    ]
+    if (canPasteContextCell(row.id, field)) {
+      items.push({ id: 'paste-cell', label: l(selectedRange ? 'grid.contextPasteRange' : 'grid.contextPaste'), disabled: busy })
+    }
+    if (isEditable(row.id, field)) items.push({ id: 'edit-cell', label: l('grid.contextEditCell'), disabled: busy })
+    // A cell offers cell commands only; the row commands are on its checkbox and number.
+    return items
+  }
+
+  if (!displayRows.value.some(row => row.id === target.recordId)) return []
+  return rowContextItems(target.recordId)
+}
+
+const contextItems = computed(() => contextMenu.value ? contextItemsFor(contextMenu.value) : [])
+
+function closeContextMenu() {
+  contextMenu.value = null
+}
+
+function cancelContextClipboard() {
+  clipboardSequence++
+  const intent = cellPasteIntent.value
+  if (!intent) {
+    contextClipboardStatus.value = null
+    return
+  }
+  // Keep the canceled intent until the next native paste, which would otherwise use the new focused cell.
+  if (intent.phase !== 'stale') cellPasteIntent.value = { ...intent, phase: 'stale' }
+  contextClipboardStatus.value = recopy?.copied && recopy.target ? null : 'grid.contextTargetChanged'
+}
+
+// Notify the mounted grid even when the late completion belongs to a destroyed instance.
+watch(() => !gridClipboard.pending && gridClipboard.uncertain, uncertain => {
+  if (!uncertain) {
+    if (contextClipboardStatus.value === 'grid.contextCopyUncertain') contextClipboardStatus.value = null
+    return
+  }
+  cancelContextClipboard()
+  range.invalidatePaste()
+  if (gridRoot.value?.contains(document.activeElement)) contextClipboardStatus.value = 'grid.contextCopyUncertain'
+}, { flush: 'sync' })
+
+// A stale shortcut can be superseded by a successful grid copy AND an explicit new destination.
+// A copy alone must never turn the old focus coordinates into a write after a sort or refresh.
+async function copyGridText(matrix: unknown[][], limit?: number) {
+  // Start before serialization: an invalid/oversized copy also supersedes an earlier success.
+  const sequence = ++gridClipboard.sequence
+  const overlapping = gridClipboard.pending
+  gridClipboard.pending = true
+  contextClipboardStatus.value = null
+  const needsTarget = recopy || gridClipboard.uncertain || cellPasteIntent.value || range.hasPendingPaste()
+  const attempt = needsTarget ? { copied: false } : null
+  recopy = attempt
+  let copied = false
+  try {
+    copied = await copyText(serializeClipboardMatrix(matrix, limit))
+  } finally {
+    if (sequence === gridClipboard.sequence) {
+      gridClipboard.uncertain = !copied && (overlapping || gridClipboard.uncertain)
+      gridClipboard.pending = false
+    } else if (copied) {
+      // Remember the overwrite even if a third copy is pending. Only its success restores trust.
+      gridClipboard.uncertain = true
+    }
+  }
+  if (sequence !== gridClipboard.sequence) return false
+  if (contextClipboardStatus.value === 'grid.contextCopyPending') contextClipboardStatus.value = null
+  if (attempt && recopy === attempt) {
+    recopy.copied = copied
+    if (copied && recopy.target) contextClipboardStatus.value = null
+  }
+  return copied
+}
+
+function canStartPaste(source: 'native' | 'menu') {
+  if (gridClipboard.pending && source === 'native') {
+    if (range.enabled.value && range.busy.value) range.status.value = 'PASTE_BUSY'
+    else contextClipboardStatus.value = 'grid.contextCopyPending'
+  } else if (gridClipboard.uncertain) contextClipboardStatus.value = 'grid.contextCopyUncertain'
+  else return true
+  return false
+}
+
+// A menu command may still establish a keyboard fallback while a copy is in flight.
+// Never use a read that raced a write, even if the write resolved before the read.
+async function readMenuClipboard() {
+  const { sequence, pending } = gridClipboard
+  const text = await readClipboardText()
+  if (pending || sequence !== gridClipboard.sequence || gridClipboard.uncertain) throw new Error('Clipboard changed during read')
+  return text
+}
+
+function selectRecopyTarget(ri: number, ci: number) {
+  if (!recopy || !contextAvailable.value) return
+  if (range.enabled.value) recopy.target = range.bindSelection(ri, ci)
+  else {
+    const row = displayRows.value[ri]
+    const field = props.visibleFields[ci]
+    recopy.target = row && field ? pasteTarget(row, field, ri, ci) : undefined
+  }
+  if (recopy.copied && recopy.target) contextClipboardStatus.value = null
+}
+
+const clipboardContext = computed(() => [props.rangeContextKey, props.currentPage, props.startIndex, props.pageSize,
+  props.searchText, props.contextMenuEnabled, props.analysisOnly, props.loading])
+watch(
+  [clipboardContext, () => !!editCell.value, () => props.selectedRecordId, focusRow, focusCol],
+  ([context, editing], [previous, wasEditing]) => {
+    if (recopy && (context !== previous || editing !== wasEditing)) {
+      // Keep the copy attempt, including a pending completion. A reload can put another
+      // record under the old focus, so it must not become the anchor of a Shift selection.
+      recopy.target = undefined
+      if (context !== previous) clearCellFocus()
+    }
+    closeContextMenu()
+    cancelContextClipboard()
+    range.invalidatePaste()
+  },
+  { flush: 'sync' },
+)
+
+watch(() => {
+  const intent = cellPasteIntent.value
+  return !intent || intent.phase === 'stale' || !!currentPasteCell(intent.target)
+}, valid => { if (!valid) cancelContextClipboard() }, { flush: 'sync' })
+
+watch(contextItems, items => {
+  if (!items.length) closeContextMenu()
+}, { flush: 'sync' })
+onBeforeUnmount(cancelContextClipboard)
+
+function openContextMenu(target: ContextTarget, x: number, y: number): boolean {
+  if (!contextItemsFor(target).some(item => !item.separator && !item.disabled)) {
+    closeContextMenu()
+    return false
+  }
+  cancelContextClipboard()
+  gridRoot.value?.focus({ preventScroll: true })
+  contextMenuSequence.value++
+  contextMenu.value = { ...target, x, y }
+  return true
+}
+
+function openPointerContext(event: MouseEvent, target: ContextTarget) {
+  const hit = event.target
+  const selection = window.getSelection()
+  const selectedTextInGrid = selection && !selection.isCollapsed
+    && gridRoot.value?.contains(selection.anchorNode) && gridRoot.value?.contains(selection.focusNode)
+  if (event.defaultPrevented || event.shiftKey || (hit instanceof Element
+    && hit.closest(target.fieldId === undefined ? NATIVE_ROW_CONTEXT_TARGET : NATIVE_CONTEXT_TARGET))
+    || document.activeElement?.matches(FOCUSED_CONTEXT_EDITOR)
+    || (target.fieldId !== undefined && selectedTextInGrid)) {
+    closeContextMenu()
+    return
+  }
+  if (!openContextMenu(target, event.clientX, event.clientY)) return
+  event.preventDefault()
+  event.stopPropagation()
+}
+
+function clearCellFocus() {
+  focusRow.value = -1
+  focusCol.value = -1
+  range.clear()
+}
+
+function onRowNumberClick() {
+  if (!props.contextMenuEnabled || editCell.value) return
+  // The click still bubbles to the row's select-record handler. Retire the old cell and paste target.
+  clearCellFocus()
+  gridRoot.value?.focus({ preventScroll: true })
+}
+
+function onRowContext(event: MouseEvent, recordId: string) {
+  openPointerContext(event, { recordId })
+}
+
+function onCellContext(event: MouseEvent, recordId: string, fieldId: string) {
+  if (props.contextMenuEnabled) openPointerContext(event, { recordId, fieldId })
+}
+
+function onRangePaste() {
+  if (!canStartPaste('menu')) return
+  recopy = null
+  cellPasteIntent.value = null
+  cancelContextClipboard()
+  gridRoot.value?.focus({ preventScroll: true })
+  void range.paste(readMenuClipboard)
+}
+
+function onContextSelect(item: MenuItem) {
+  const target = contextMenu.value
+  if (!target) return
+  const enabled = contextItems.value.some(action => action.id === item.id && !action.disabled)
+  closeContextMenu()
+  if (!enabled) return
+  gridRoot.value?.focus({ preventScroll: true })
+
+  if (item.id === 'open-record') emit('expand-record', target.recordId)
+  if (item.id === 'row-comments') emit('open-comments', target.recordId)
+  if (item.id === 'copy-rows') void copyContextRows(contextRowIds(target.recordId))
+  if (item.id === 'paste-rows') emit('paste-rows', 'menu')
+  if (item.id === 'copy-as-new-row') emit('copy-as-new-row', target.recordId)
+  if (item.id === 'copy-as-new-rows') emit('copy-as-new-rows', contextRowIds(target.recordId))
+  if (item.id === 'manual-sibling') emit('copy-manual-sibling', target.recordId)
+  if (item.id === 'manual-child') emit('add-manual-child', target.recordId)
+  if (item.id === 'delete-rows') {
+    const ids = contextRowIds(target.recordId)
+    emit('delete-rows', ids.filter(id => resolveRowActions(id).canDelete), ids.length)
+  }
+  if (item.id === 'prefill') emit('prefill-manual-row', target.recordId)
+
+  const cell = target.fieldId !== undefined ? locateContextCell(target) : null
+  if (!cell) return
+  const { row, field, ri, ci } = cell
+  const selectedRange = isSelectedRange(ri, ci)
+  if (item.id === 'copy-cell') {
+    if (selectedRange) void range.copy()
+    else void copyContextCell(row, field)
+  }
+  if (item.id === 'paste-cell') {
+    if (range.enabled.value) {
+      if (!selectedRange) {
+        focusRow.value = ri
+        focusCol.value = ci
+        range.select({ row: ri, col: ci })
+      }
+      onRangePaste()
+    } else {
+      void pasteContextCell(pasteTarget(row, field, ri, ci))
+    }
+  }
+  if (item.id === 'edit-cell') {
+    focusRow.value = ri
+    focusCol.value = ci
+    startEdit(row, field)
+  }
+}
+
+/** Keep the plain value usable for a round trip; render structured fields as their user-visible text. */
+function clipboardCellValue(row: MetaRecord, field: MetaField): unknown {
+  const value = cellDisplayValue(row, field.id)
+  // The formatter would write an empty cell, such as a link with nothing in it, as a dash.
+  if (isEmptyCellValue(value)) return ''
+  return typeof value === 'object' || field.type === 'createdBy' || field.type === 'modifiedBy' ? clipboardDisplayText(row, field, value) : value
+}
+
+function isEmptyCellValue(value: unknown): boolean {
+  const blank = (item: unknown) => item === null || item === undefined || item === ''
+  return Array.isArray(value) ? value.every(blank) : blank(value)
+}
+
+function clipboardDisplayText(row: MetaRecord, field: MetaField, value: unknown): string {
+  return formatFieldDisplay({
+    field, value, isZh: isZh.value,
+    linkSummaries: props.linkSummaries?.[row.id]?.[field.id],
+    personSummaries: props.personSummaries?.[row.id]?.[field.id],
+    attachmentSummaries: props.attachmentSummaries?.[row.id]?.[field.id],
+  })
+}
+
+/** A copied row is read in a spreadsheet: date-times, numbered codes and rich text as the grid shows them. Plain numbers stay numbers. */
+function clipboardRowText(row: MetaRecord, field: MetaField): unknown {
+  const value = cellDisplayValue(row, field.id)
+  if (isRichLongTextField(field)) return richLongTextToPlainTextFE(value)
+  return !isEmptyCellValue(value) && (field.type === 'autoNumber' || dateTimeExportText(field, value) !== null)
+    ? clipboardDisplayText(row, field, value) : clipboardCellValue(row, field)
+}
+
+/** Text of the last row copy. It only says what the clipboard holds: the rows to add are kept by id. */
+function isCopiedRowsText(text: string): boolean {
+  const plain = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\n$/, '')
+  return rowsOnClipboard.text !== null && plain(text) === plain(rowsOnClipboard.text)
+}
+
+/** The rows go to the row clipboard by id and, as the visible columns' text, to the system clipboard. */
+async function copyContextRows(recordIds: string[]) {
+  const rows = recordIds.flatMap(id => filteredRows.value.find(row => row.id === id) ?? [])
+  if (!rows.length) return
+  const matrix = rows.map(row => props.visibleFields.map(field => clipboardRowText(row, field)))
+  const [earlierCell, earlierRange] = [cellPasteIntent.value?.target, range.pasteTurn()]
+  emit('copy-rows', rows.map(row => row.id))
+  const sequence = ++clipboardSequence
+  // Whole rows are never pasted back over cells, so the range limit (1000 cells: 25 rows of 40 columns) is not theirs.
+  // With every column hidden there is no text to copy; the rows still wait.
+  rowsOnClipboard.waiting = false
+  const turn = ++rowCopyTurn
+  const copied = props.visibleFields.length > 0 && await copyGridText(matrix, Infinity)
+  // After a failed copy the system clipboard may still hold the rows of an earlier one: keep recognizing that text.
+  if (copied) {
+    Object.assign(rowsOnClipboard, { text: serializeClipboardMatrix(matrix, Infinity), waiting: turn === rowCopyTurn })
+    // A cell chosen with 「粘贴」 before this copy was meant for the earlier clipboard, not for these rows.
+    if (cellPasteIntent.value?.target === earlierCell) cellPasteIntent.value = null
+    if (range.pasteTurn() === earlierRange) range.clearPendingPaste()
+  }
+  if (sequence !== clipboardSequence) return
+  if (props.canCopyAsNewRow) contextClipboardStatus.value = copied ? 'grid.contextRowsCopied' : 'grid.contextRowsCopiedInApp'
+  else contextClipboardStatus.value = copied ? 'grid.contextRowsCopiedText' : 'grid.contextClipboardError'
+}
+
+/** A later cell or range copy is what the user means to paste next: the waiting rows go, unless they were copied after it (`turn`). */
+function retireCopiedRows(turn: number) {
+  Object.assign(rowsOnClipboard, { text: null, waiting: false })
+  if (turn !== rowCopyTurn) return
+  if (props.pasteRowCount) emit('copy-rows', [])
+}
+
+async function copyContextCell(row: MetaRecord, field: MetaField) {
+  const sequence = ++clipboardSequence
+  const turn = rowCopyTurn
+  const copied = await copyGridText([[clipboardCellValue(row, field)]])
+  if (copied) retireCopiedRows(turn)
+  if (sequence === clipboardSequence) contextClipboardStatus.value = copied ? 'grid.contextCopied' : 'grid.contextClipboardError'
+}
+
+function rejectContextPaste() {
+  clearCellFocus()
+  contextClipboardStatus.value = 'grid.contextTargetChanged'
+}
+
+function applyContextPaste(target: CellPasteTarget, text: string) {
+  const cell = currentPasteCell(target)
+  if (!cell) {
+    rejectContextPaste()
+  } else if (text === '') {
+    contextClipboardStatus.value = 'grid.contextClipboardEmpty'
+  } else if (!pasteCellText(cell.row, cell.field, text)) {
+    contextClipboardStatus.value = 'grid.contextPasteInvalid'
+  }
+}
+
+async function pasteContextCell(target: CellPasteTarget) {
+  if (!canStartPaste('menu')) return
+  recopy = null
+  focusRow.value = target.ri
+  focusCol.value = target.ci
+  range.clearPendingPaste()
+  const readable = canReadClipboardText()
+  const intent: CellPasteIntent = { target, phase: readable ? 'reading' : 'shortcut' }
+  contextClipboardStatus.value = null
+  cellPasteIntent.value = intent
+  if (!readable) {
+    contextClipboardStatus.value = 'grid.contextPasteShortcut'
+    return
+  }
+
+  let text: string
+  try {
+    text = await readMenuClipboard()
+  } catch {
+    if (cellPasteIntent.value === intent) {
+      cellPasteIntent.value = { target, phase: 'shortcut' }
+      contextClipboardStatus.value = 'grid.contextPasteShortcut'
+    }
+    return
+  }
+  if (cellPasteIntent.value === intent) {
+    cellPasteIntent.value = null
+    applyContextPaste(target, text)
+  }
+}
 
 // D2 (grid-commit-reliability): a plain click on a DIFFERENT cell while an
 // editor is open must not leave the old editor mounted holding a draft (the
@@ -1922,6 +2395,7 @@ function onCellClick(ri: number, ci: number, rid: string) {
     refocusGridRoot()
   }
   focusRow.value = ri; focusCol.value = ci; emit('select-record', rid)
+  selectRecopyTarget(ri, ci)
   if (fieldId) emit('cursor-focus', { recordId: rid, fieldId })
 }
 
@@ -2140,9 +2614,7 @@ function copyFocusedCell() {
   const row = displayRows.value[focusRow.value]
   const field = props.visibleFields[focusCol.value]
   if (!row || !field) return
-  const val = row.data[field.id]
-  const text = val == null ? '' : String(val)
-  void copyText(text)
+  void copyContextCell(row, field)
 }
 
 // The single cell's text, read with the same grammar as the range paste: a spreadsheet copies one cell as
@@ -2151,30 +2623,32 @@ function copyFocusedCell() {
 // inside the value) is kept as typed, minus one trailing line break.
 function singleCellClipboardText(text: string): string {
   try {
-    return parseClipboardMatrix(text)[0]?.[0] ?? ''
+    return parseClipboardMatrix(text, Infinity)[0]?.[0] ?? ''
   } catch {
     return text.replace(/\r?\n$/, '')
   }
 }
 
-// `text` comes from the native paste event (onGridPaste) — never from a programmatic clipboard read, which
-// does not exist on a plain-HTTP deployment.
 function pasteFocusedCell(text: string) {
-  // Empty paste (empty clipboard, or only an image / only HTML) never clears the cell; same rule as the
-  // range paste, which also reports it (CLIPBOARD_EMPTY). There is no status bar without the range toolbar.
-  if (text === '') return
-  if (focusRow.value < 0 || focusCol.value < 0) return
   const row = displayRows.value[focusRow.value]
   const field = props.visibleFields[focusCol.value]
+  if (row && field) pasteCellText(row, field, text)
+}
+
+function pasteCellText(row: MetaRecord, field: MetaField, text: string): boolean {
+  // An empty clipboard (including image-only clipboard content) never clears a cell.
+  if (text === '') return false
   // 人工补充行 B3: the PLAIN rule — a paste keeps treating a manual row's fillable cells as read-only (ADR §3.4).
-  if (!row || !field || !isPlainEditable(row.id, field)) return
+  if (!isPlainEditable(row.id, field)) return false
   // person/multiSelect store array values server-side; pasting raw clipboard
   // text would be rejected by record-write-service's field validation (400).
-  if (field.type === 'person' || field.type === 'multiSelect') return
+  if (field.type === 'person' || field.type === 'multiSelect') return false
   try {
     const cellText = singleCellClipboardText(text)
     // A number cell pasted empty (e.g. a copied empty spreadsheet cell, "\n") is cleared, never 0.
     let value: unknown = field.type === 'number' ? (cellText.trim() === '' ? null : Number(cellText)) : cellText
+    // NaN or Infinity would be serialized as null, clearing an existing number.
+    if (typeof value === 'number' && !Number.isFinite(value)) return false
     // 客户反馈 2026-09-24 #4c (S1): pasted date-time text is a BUSINESS wall clock (zone rule: explicit
     // non-UTC field zone, else the business zone), converted here to the UTC instant — never read in the
     // browser's zone. Text the parser rejects is sent as-is: the server applies the same grammar and
@@ -2184,7 +2658,10 @@ function pasteFocusedCell(text: string) {
       if (ms !== null) value = new Date(ms).toISOString()
     }
     emit('patch-cell', row.id, field.id, value, row.version)
-  } catch { /* a value the zone parser chokes on: nothing pasted, as before */ }
+    return true
+  } catch {
+    return false
+  }
 }
 
 // D4: isComposing (Chrome/Firefox) / keyCode 229 (older Safari/IME shims) /
@@ -2246,6 +2723,21 @@ function isGridOwnFocusElement(el: HTMLElement | null): boolean {
   return Number(el.dataset.ri) === focusRow.value && Number(el.dataset.ci) === focusCol.value
 }
 
+function onGridFocusOut(e: FocusEvent) {
+  // Without the async Clipboard API (plain HTTP by IP) a copy borrows the focus for a moment; nobody left the grid.
+  if (isClipboardCopySource(e.relatedTarget)) return
+  if (!(e.relatedTarget instanceof HTMLElement) || !isGridOwnFocusElement(e.relatedTarget)) {
+    // Copy may focus a temporary textarea and restore grid focus in the same turn.
+    const attempt = recopy
+    if (attempt?.copied) attempt.target = undefined
+    else if (attempt) queueMicrotask(() => {
+      if (!isGridOwnFocusElement(document.activeElement as HTMLElement | null)) attempt.target = undefined
+    })
+    cancelContextClipboard()
+    range.invalidatePaste()
+  }
+}
+
 // Grid paste (Ctrl/Cmd+V, Shift+Insert, the browser's Paste command) — the ONE read path for keyboard
 // paste. `paste` is a user gesture, so `event.clipboardData` is readable even in a non-secure context
 // (plain-HTTP deployment by IP), where the async Clipboard API does not exist.
@@ -2257,20 +2749,84 @@ function isGridOwnFocusElement(el: HTMLElement | null): boolean {
 // root (or the focused gridcell itself), exactly what onKeydown's gate accepts; a focused descendant
 // control (checkbox, button, the cell editor's input) keeps its native paste. Two more rules: never
 // while a cell editor is open, and never when the caret sits inside an editable element.
+// One exception: a right-click in the row's checkbox column leaves the caret on the checkbox, so the paste
+// after 「复制此行」 is dispatched there. While copied rows wait to be pasted, their own text is taken from
+// it, and only that: any other text there names no cell the user chose.
 const PASTE_NATIVE_EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
 function isGridPasteEvent(e: ClipboardEvent): boolean {
   if (typeof document === 'undefined') return false
   if (!isGridOwnFocusElement(document.activeElement as HTMLElement | null)) return false
   const target = e.target
-  return !(target instanceof Element && target !== gridRoot.value && target.closest(PASTE_NATIVE_EDITABLE))
+  if (!(target instanceof Element) || target === gridRoot.value) return true
+  if (target.matches('input[type="checkbox"]')) return rowsOnClipboard.waiting && isCopiedRowsText(pasteEventText(e) ?? '')
+  return !target.closest(PASTE_NATIVE_EDITABLE)
 }
 function onGridPaste(e: ClipboardEvent) {
   if (editCell.value || !isGridPasteEvent(e)) return
   const text = pasteEventText(e)
   if (text === null) return
   e.preventDefault()
+  if (!canStartPaste('native')) return
+  // Copied rows never spill their first column into the focused cell; the workbench asks before it adds them.
+  // This holds in range mode too, where the text would otherwise overwrite the rows below the focused cell.
+  // A cell or range chosen with the menu's 「粘贴」 keeps its own meaning.
+  // Also while this sheet's permissions are still loading and the row menu is off.
+  if (!cellPasteIntent.value && !range.hasPendingPaste() && isCopiedRowsText(text)) {
+    recopy = null
+    cancelContextClipboard()
+    if (props.canCopyAsNewRow && props.pasteRowCount && rowsOnClipboard.waiting) emit('paste-rows', 'keyboard')
+    else if (props.canCopyAsNewRow && !rowsOnClipboard.waiting) contextClipboardStatus.value = 'grid.contextCopyUncertain'
+    else contextClipboardStatus.value = 'grid.contextRowsNotPasted'
+    return
+  }
+  const retry = recopy
+  const target = retry?.copied && retry.target
+  recopy = null
+  if (target && (typeof target === 'function' ? target() : currentPasteCell(target))) {
+    cellPasteIntent.value = null
+    range.clearPendingPaste()
+  } else if (retry && !cellPasteIntent.value && !range.hasPendingPaste()) {
+    // A remounted grid has no old shortcut to consume. Never reuse its stale focus.
+    rejectContextPaste()
+    return
+  }
+  const pendingRange = range.pastePendingText(text)
+  if (pendingRange) {
+    if (pendingRange === 'stale') {
+      clearCellFocus()
+      if (!range.enabled.value) contextClipboardStatus.value = 'grid.contextTargetChanged'
+    }
+    return
+  }
+  const intent = cellPasteIntent.value
+  cellPasteIntent.value = null
+  cancelContextClipboard()
+  if (intent) {
+    if (intent.phase === 'stale') rejectContextPaste()
+    else applyContextPaste(intent.target, text)
+    return
+  }
   if (range.pasteText(text, { row: focusRow.value, col: focusCol.value })) return
   pasteFocusedCell(text)
+}
+
+function openKeyboardContext(e: KeyboardEvent): boolean {
+  if (e.altKey || e.ctrlKey || e.metaKey || (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10'))) return false
+  const row = displayRows.value[focusRow.value]
+  const field = props.visibleFields[focusCol.value]
+  const cell = props.contextMenuEnabled && row && field
+    ? gridRoot.value?.querySelector<HTMLElement>('.meta-grid__cell--focused') : null
+  const recordId = props.selectedRecordId
+  const anchor = cell ?? gridRoot.value?.querySelector<HTMLElement>('.meta-grid__row--selected > .meta-grid__row-num')
+  const target = cell ? { recordId: row.id, fieldId: field.id } : recordId ? { recordId } : null
+  if (!anchor || !target) return false
+  const { left, bottom } = anchor.getBoundingClientRect()
+  if (e.repeat || openContextMenu(target, left, bottom)) {
+    e.preventDefault()
+    e.stopPropagation()
+    return true
+  }
+  return false
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -2287,15 +2843,7 @@ function onKeydown(e: KeyboardEvent) {
   // ONE gate (rather than three copies that could drift) means removing it reds every one of those
   // paths at once — see isValidGridKeydownTarget's doc comment above for the allowlist itself.
   if (!isValidGridKeydownTarget(e)) return
-  if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && copyableRecordId.value) {
-    const header = gridRoot.value?.querySelector('.meta-grid__row--selected > .meta-grid__row-num')
-    if (header) {
-      const { left, bottom } = header.getBoundingClientRect()
-      e.preventDefault()
-      rowCopyMenu.value = { recordId: copyableRecordId.value, x: left, y: bottom }
-      return
-    }
-  }
+  if (openKeyboardContext(e)) return
   if (range.keydown(e, { row: focusRow.value, col: focusCol.value })) return
   const mod = e.metaKey || e.ctrlKey
   if (mod && e.key === 'c' && !editCell.value) { e.preventDefault(); copyFocusedCell(); return }
@@ -2437,6 +2985,7 @@ function onKeydown(e: KeyboardEvent) {
   // gate — see that call site's doc comment for why a second copy would
   // have made some P3-4/P3-5 mutations non-discriminating.)
   const rowBefore = focusRow.value
+  const colBefore = focusCol.value
   switch (e.key) {
     case 'ArrowDown': e.preventDefault(); if (focusRow.value < maxR) { focusRow.value++; if (focusCol.value < 0) focusCol.value = 0; emit('select-record', navRows[focusRow.value].id) } break
     case 'ArrowUp': e.preventDefault(); if (focusRow.value > 0) { focusRow.value--; emit('select-record', navRows[focusRow.value].id) } break
@@ -2466,7 +3015,10 @@ function onKeydown(e: KeyboardEvent) {
   // scrolls exactly like the footer row jump, so the row ends fully inside the band between the sticky header (or
   // frozen top rows) and the aggregation footer, windowed or not. A move within the row keeps the plain arithmetic.
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Tab') {
-    range.select({ row: focusRow.value, col: focusCol.value })
+    if (focusRow.value !== rowBefore || focusCol.value !== colBefore) {
+      range.select({ row: focusRow.value, col: focusCol.value })
+      selectRecopyTarget(focusRow.value, focusCol.value)
+    }
     if (focusRow.value !== rowBefore && focusRow.value >= 0) scrollJumpedRowIntoView()
     else scrollFocusedRowIntoWindow()
   }
@@ -2543,6 +3095,16 @@ thead .meta-grid__check-col {
 .meta-grid__cell--editing { padding: 2px 4px; background: #fff; }
 .meta-grid__cell--readonly { color: #666; }
 .meta-grid__cell--focused { outline: 2px solid #409eff; outline-offset: -2px; }
+/* The row an open menu acts on; opening it does not move the selection. */
+.meta-grid__row--menu > td { box-shadow: inset 0 1px 0 var(--ms-color-primary, #245bdb), inset 0 -1px 0 var(--ms-color-primary, #245bdb); }
+/* Floats above the footer. In the flow, its removal by the next right click grew the table's scroll area, and the
+   scroll that caused closed the menu just opened (at the last rows, right after a copy). */
+.meta-grid__clipboard-status {
+  position: absolute; left: 50%; bottom: 52px; z-index: 6; transform: translateX(-50%); pointer-events: none;
+  box-sizing: border-box; width: max-content; max-width: calc(100% - 24px); margin: 0; padding: 6px 12px; font-size: 12px;
+  color: var(--ms-text-1, #1f2329); background: var(--ms-bg-card, #fff);
+  border: 1px solid var(--ms-border, #dcdfe6); border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+}
 /* Live cell-cursor: a remote collaborator is on this cell (presentational, no interaction change). */
 .meta-grid__cell--remote-cursor { outline: 2px dashed #e6a23c; outline-offset: -2px; position: relative; }
 .meta-grid__cell-scale-icon { display: inline-block; margin-right: 4px; font-weight: 700; vertical-align: middle; }
@@ -2583,7 +3145,6 @@ thead .meta-grid__check-col {
 .meta-grid__field-comment-action--idle {
   color: #94a3b8;
 }
-.meta-grid__add-row td { padding: 0; border-top: 1px solid #eef0f2; }
 .meta-grid__foot td { position: sticky; bottom: 0; background: #f9fafb; border-top: 2px solid #e5e7eb; font-size: 12px; padding: 4px 8px; z-index: 1; }
 .meta-grid__foot-value { font-weight: 600; color: #333; margin-right: 6px; }
 .meta-grid__foot-fn { font-size: 11px; color: #999; border: none; background: transparent; cursor: pointer; opacity: 0.5; }

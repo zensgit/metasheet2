@@ -21,6 +21,12 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 
 const {
+  readSelectedDispatchSnapshotSource,
+  readDispatchHistoryBatch,
+  readSnapshotChangeBase,
+  projectSnapshotChanges,
+  projectDispatchHistory,
+  projectReceivedSnapshot,
   listSnapshotBatches,
   getSnapshotDiff,
   listSnapshotDiffRows,
@@ -43,6 +49,7 @@ const BUSINESS_PROJECT = 'PROJ-42'
 const OTHER_PROJECT = 'PROJ-OTHER'
 
 const SHEET_IDS = {
+  plm_stock_preparation_project: 'sheet_project',
   [BATCH_OBJECT_ID]: 'sheet_batch',
   [LINE_OBJECT_ID]: 'sheet_line',
   [RUN_OBJECT_ID]: 'sheet_run',
@@ -168,7 +175,261 @@ function fullFixture() {
   }
 }
 
+function archivedFixture(named = false) {
+  const { planBomSnapshotSyncRun } = require('../lib/stock-preparation-sync-run-plan.cjs')
+  const { __internals: { makeIdempotencyKey } } = require('../lib/stock-preparation-bom-expansion.cjs')
+  const scope = { tenantId: 'tenant_1', projectNo: 'SYN-1', registrationId: 'reg', sheetId: 'target' }
+  const { projectNo } = scope
+  const root = { projectNo, componentSourceId: 'r', parentSourceId: null, active: true, depth: 0,
+    componentCode: 'ROOT', path: '["r"]', rawQuantity: 1, totalQuantity: 1, designUnit: 'pc',
+    idempotencyKey: makeIdempotencyKey(projectNo, 'r', null, ['r']) }
+  const idempotencyKey = makeIdempotencyKey(projectNo, 'c', 'r', ['r', 'c'], named ? ['pos'] : undefined)
+  const part = { projectNo, active: true, componentSourceId: 'c', parentSourceId: 'r', componentCode: 'PART',
+    path: '["r","c"]', depth: 1, idempotencyKey, sourceVersion: 'v1', material: 'Test', spec: 'M1',
+    rawQuantity: 5, totalQuantity: 5, designUnit: 'pc',
+    ...(named ? { parentOccurrenceKey: root.idempotencyKey, sourceRelationship: { id: 'edge', config: 'pos' } } : {}) }
+  const expansionResult = { valid: true, status: 'expanded', rows: [root, part], summary: { rowsExpanded: 2 }, errors: [], rowErrors: [] }
+  const project = { projectId: BUSINESS_PROJECT, sourceProjectNo: projectNo, sourceSystem: 'fixture', projectStatus: 'active', lastSyncRunId: 'run' }
+  const plan = planBomSnapshotSyncRun({ ...project, permission: 'admin', snapshotBatchId: 'b', snapshotVersion: 2, syncRunId: 'run', expansionResult })
+  const tables = { sheet_project: [project], sheet_batch: [plan.snapshotBatch], sheet_run: [plan.syncRun], sheet_line: plan.snapshotLines }
+  const args = { permission: 'admin', scope, provisioning: makeProvisioning(), businessProjectId: BUSINESS_PROJECT,
+    targetProjectId: STAGING_PROJECT, snapshotBatchId: 'b', snapshotVersion: 2, snapshotLineId: plan.snapshotLines[1].snapshotLineId,
+    idempotencyKey, expansionResult }
+  return { args, tables, read: () => readSelectedDispatchSnapshotSource({ ...args, recordsApi: makeRecordsApi(tables) }) }
+}
+
 async function main() {
+  await run('private dispatch history pins a complete physical batch rather than the newest identical quantity', async () => {
+    const { args, tables } = archivedFixture()
+    tables.sheet_batch.push({ ...tables.sheet_batch[0], snapshotBatchId: 'later', snapshotVersion: 6, syncRunId: 'run-later' })
+    tables.sheet_run.push({ ...tables.sheet_run[0], runId: 'run-later' })
+    tables.sheet_line.push(...tables.sheet_line.map(line => ({ ...line, snapshotBatchId: 'later', snapshotLineId: `later-${line.snapshotLineId}` })))
+    const input = { ...args, tenantId: args.scope.tenantId, recordsApi: makeRecordsApi(tables) }
+    const original = await readDispatchHistoryBatch(input)
+    const later = await readDispatchHistoryBatch({ ...input, snapshotBatchId: 'later' })
+    assert.deepEqual([original.projectNo, original.snapshotVersion, original.lines.get(args.snapshotLineId).totalQuantity], ['SYN-1', 2, 5])
+    assert.deepEqual([later.snapshotVersion, later.lines.get(`later-${args.snapshotLineId}`).totalQuantity], [6, 5])
+    const receipt = { sourceBatchId: 'b', sourceVersion: 2, sourceLineId: args.snapshotLineId,
+      designUnit: 'pc', mode: 'supplement', quantity: 3, sourceQuantity: 5, recordId: 'rec_new',
+      actorId: 'should-not-escape', checkRefs: ['private'] }
+    assert.deepEqual(projectDispatchHistory(original, [receipt]), {
+      snapshotBatchId: 'b', snapshotVersion: 2, dispatchedCount: 1, rows: [{
+        snapshotLineId: args.snapshotLineId, componentCode: 'PART', designUnit: 'pc', mode: 'supplement',
+        recordId: 'rec_new', receivedQuantity: 5, comparisonQuantity: 2, dispatchedQuantity: 3,
+      }],
+    })
+    assert.equal(projectDispatchHistory(later, [receipt]), null)
+    assert.equal(projectDispatchHistory(original, [receipt, receipt]), null)
+    assert.equal(projectDispatchHistory(original, [{ ...receipt, sourceQuantity: 7 }]), null)
+    assert.equal(projectDispatchHistory(original, [{ ...receipt, designUnit: 'set' }]), null)
+    const newModel = original.lines.get(args.snapshotLineId).spec
+    const modelChange = { priorModel: 'older-model', receivedModel: newModel }
+    assert.deepEqual(projectDispatchHistory(original, [{ ...receipt, modelChange }])?.rows[0]?.modelChange, modelChange)
+    assert.equal(projectDispatchHistory(original, [{ ...receipt, modelChange: { ...modelChange, receivedModel: 'wrong' } }]), null)
+    assert.equal(projectDispatchHistory(original, [{ ...receipt, modelChange, comparisonBasisBatchVersion: 1 }]), null)
+    assert.equal(projectDispatchHistory(original, []).dispatchedCount, 0)
+    assert.equal(await readDispatchHistoryBatch({ ...input, tenantId: 'tenant_other' }), null)
+    assert.equal(await readDispatchHistoryBatch({ ...input, businessProjectId: OTHER_PROJECT }), null)
+    tables.sheet_line = tables.sheet_line.filter(line => line.snapshotLineId !== args.snapshotLineId)
+    assert.equal(await readDispatchHistoryBatch({ ...input, recordsApi: makeRecordsApi(tables) }), null)
+  })
+
+  await run('received snapshot exposes bounded business cells even for a material with no dispatch receipt', async () => {
+    const { args, tables } = archivedFixture()
+    const archived = tables.sheet_line[1]
+    archived.childName = 'Synthetic guide'
+    archived.childVersion = '  v1  '
+    archived.spec = '  M1  '
+    const batch = await readDispatchHistoryBatch({ ...args, tenantId: args.scope.tenantId, recordsApi: makeRecordsApi(tables) })
+    assert.equal(projectDispatchHistory(batch, []).dispatchedCount, 0)
+    const received = projectReceivedSnapshot(batch)
+    assert.deepEqual({ ...received, rows: undefined }, { snapshotBatchId: 'b', snapshotVersion: 2, receivedCount: 2,
+      page: { index: 0, count: 1, next: null }, rows: undefined })
+    assert.deepEqual(received.rows[0], { snapshotLineId: args.snapshotLineId, componentCode: 'PART',
+      componentName: 'Synthetic guide', sourceVersion: '  v1  ', specification: '  M1  ', designUnit: 'pc', receivedQuantity: 5 })
+    assert.equal(projectReceivedSnapshot(batch, 1), null)
+    assert.equal(projectReceivedSnapshot(batch, -1), null)
+  })
+
+  await run('received versions belong to the archived line even when two material codes match', async () => {
+    const { args, tables } = archivedFixture()
+    const [first, second] = tables.sheet_line
+    Object.assign(first, { childDrawingNo: second.childDrawingNo, childVersion: 'A', sourceVersion: 'unrelated' })
+    second.childVersion = 'B'
+    const read = () => readDispatchHistoryBatch({ ...args, tenantId: args.scope.tenantId, recordsApi: makeRecordsApi(tables) })
+    const versions = async () => new Map(projectReceivedSnapshot(await read()).rows.map(row => [row.snapshotLineId, row.sourceVersion]))
+    assert.deepEqual(await versions(), new Map([[first.snapshotLineId, 'A'], [second.snapshotLineId, 'B']]))
+    first.childVersion = null
+    delete second.childVersion
+    assert.deepEqual(await versions(), new Map([[first.snapshotLineId, null], [second.snapshotLineId, null]]))
+    second.snapshotLineId = first.snapshotLineId
+    assert.equal(await read(), null)
+  })
+
+  await run('received pages are stable and absent quantities stay absent', () => {
+    const rows = Array.from({ length: 101 }, (_, i) => {
+      const key = String(i).padStart(3, '0')
+      return [key, { snapshotLineId: key, childDrawingNo: 'SYN-' + key, totalQuantity: i === 100 ? null : i, rawPrivateValue: 'never-project' }]
+    }).reverse()
+    const batch = { snapshotBatchId: 'received', snapshotVersion: 5, lines: new Map(rows) }
+    const start = projectReceivedSnapshot(batch)
+    const end = projectReceivedSnapshot(batch, 1)
+    assert.deepEqual(start.page, { index: 0, count: 2, next: 1 })
+    assert.equal(start.rows.length, 100)
+    assert.equal(start.rows[0].componentCode, 'SYN-000')
+    assert.equal(start.rows[0].receivedQuantity, 0)
+    assert.deepEqual(end.page, { index: 1, count: 2, next: null })
+    assert.deepEqual(end.rows, [{ snapshotLineId: '100', componentCode: 'SYN-100', componentName: null,
+      sourceVersion: null, specification: null, designUnit: null, receivedQuantity: null }])
+    assert.equal(projectReceivedSnapshot(batch, 2), null)
+  })
+
+  await run('registered change history proves a unique first archive or the exact complete physical predecessor', async () => {
+    const { args, tables } = archivedFixture(true)
+    const read = async (id = 'b') => {
+      const archive = { ...args, snapshotBatchId: id, tenantId: args.scope.tenantId, recordsApi: makeRecordsApi(tables) }
+      const batch = await readDispatchHistoryBatch(archive)
+      const comparison = await readSnapshotChangeBase(archive, batch)
+      assert.ok(archive.recordsApi.calls.every(([method]) => method === 'queryRecords'))
+      return comparison && projectSnapshotChanges(batch, comparison.base)
+    }
+    assert.equal(await read(), null, 'v2 alone is never a baseline')
+    tables.sheet_batch.push({ ...tables.sheet_batch[0], snapshotBatchId: 'first', snapshotVersion: 1, syncRunId: 'run-first' })
+    tables.sheet_run.push({ ...tables.sheet_run[0], runId: 'run-first' })
+    tables.sheet_line.push(...tables.sheet_line.map(row => ({
+      ...row, snapshotBatchId: 'first', snapshotLineId: 'first-' + row.snapshotLineId,
+      ...(row.childDrawingNo === 'PART' ? { totalQuantity: 2, spec: 'Older' } : {}),
+    })))
+    assert.deepEqual(await read('first'), {
+      snapshotBatchId: 'first', snapshotVersion: 1, baseSnapshotVersion: null, reviewCount: 0,
+      counts: { added: 0, removed: 0, increased: 0, decreased: 0, specChanged: 0 },
+      page: { index: 0, count: 1, next: null }, rows: [],
+    })
+    const result = await read()
+    assert.deepEqual(result, {
+      snapshotBatchId: 'b', snapshotVersion: 2, baseSnapshotVersion: 1, reviewCount: 0,
+      counts: { added: 0, removed: 0, increased: 1, decreased: 0, specChanged: 1 },
+      page: { index: 0, count: 1, next: null }, rows: [{
+        snapshotLineId: args.snapshotLineId, componentCode: 'PART', componentName: null, designUnit: 'pc',
+        beforeQuantity: 2, afterQuantity: 5, beforeSpecification: 'Older', afterSpecification: 'M1',
+        changes: ['increased', 'specChanged'],
+      }],
+    })
+    for (const version of [1, 2, 'broken']) {
+      tables.sheet_batch.push({ ...tables.sheet_batch[0], snapshotBatchId: 'extra', snapshotVersion: version })
+      assert.equal(await read(), null)
+      if (version === 1) assert.equal(await read('first'), null)
+      tables.sheet_batch.pop()
+    }
+    tables.sheet_batch[0].snapshotVersion = 3
+    assert.equal(await read(), null, 'never skip a missing intermediate version')
+    tables.sheet_batch[0].snapshotVersion = 2
+    tables.sheet_batch[1].projectId = OTHER_PROJECT
+    assert.equal(await read(), null)
+    tables.sheet_batch[1].projectId = BUSINESS_PROJECT
+    tables.sheet_line.pop()
+    assert.equal(await read(), null, 'the run count must match the prior physical archive')
+  })
+
+  const changeBatch = (version, lines) => ({
+    snapshotBatchId: 'archive-' + version, snapshotVersion: version,
+    lines: new Map(lines.map(([code, quantity, extra = {}], i) => {
+      const id = version + '-' + i
+      return [id, { snapshotLineId: id, childDrawingNo: code, totalQuantity: quantity, designQty: 1, designUnit: 'pc',
+        pathKey: 'private/' + code, spec: 'model', ...extra }]
+    })),
+  })
+  await run('change counts use rollups, distinguish component replacements and hold unit changes separately', () => {
+    const before = changeBatch(1, [['A', 4], ['B', 1], ['C', 3, { designUnit: 'mg' }], ['D', 7], ['E', 20], ['F', 10]])
+    const after = changeBatch(2, [['A', 2], ['Y', 1], ['C', 8, { designUnit: 'Mg' }], ['Z', 9, { pathKey: 'private/D' }],
+      ['E', 20, { designQty: 9 }], ['F', 10, { spec: 'model2' }]])
+    const changes = projectSnapshotChanges(after, before)
+    assert.deepEqual(changes.counts, { added: 2, removed: 2, increased: 0, decreased: 1, specChanged: 1 })
+    assert.equal(changes.reviewCount, 1)
+    assert.deepEqual(changes.rows.map(row => [row.componentCode, row.beforeQuantity, row.afterQuantity, row.changes]), [
+      ['A', 4, 2, ['decreased']], ['B', 1, null, ['removed']],
+      ['D', 7, null, ['removed']], ['F', 10, 10, ['specChanged']],
+      ['Y', null, 1, ['added']], ['Z', null, 9, ['added']],
+    ])
+    assert.doesNotMatch(JSON.stringify(changes), /private|pathKey|dispatched|sourceFingerprint/)
+  })
+  await run('ambiguous positions or changed units do not hide unrelated reliable changes', () => {
+    const before = changeBatch(1, [['A', 1], ['B', 3], ['C', 3], ['D', 5], ['E', 1]])
+    const after = changeBatch(2, [['A', 3], ['B', 4, { pathKey: 'moved' }], ['C', 1, { designUnit: 'box' }],
+      ['D', 5, { childDrawingNo: null }], ['E', 1], ['E', 3]])
+    const result = projectSnapshotChanges(after, before)
+    assert.equal(result.reviewCount, 5, 'three unverified pairs, one duplicate path group and its unmatched opposite')
+    assert.deepEqual(result.rows.map(row => row.componentCode), ['A'])
+    assert.deepEqual(result.counts, { added: 0, removed: 0, increased: 1, decreased: 0, specChanged: 0 })
+  })
+  await run('a retained drawing can gain a distinct additional occurrence without pairing two ambiguous moves', () => {
+    const before = changeBatch(1, [['A', 1], ['B', 1], ['B', 2, { pathKey: 'old-2' }]])
+    const after = changeBatch(2, [['A', 1], ['A', 3, { pathKey: 'additional' }],
+      ['B', 4, { pathKey: 'new-1' }], ['B', 5, { pathKey: 'new-2' }]])
+    const result = projectSnapshotChanges(after, before)
+    assert.equal(result.reviewCount, 4)
+    assert.deepEqual(result.rows.map(row => [row.componentCode, row.afterQuantity, row.changes]), [['A', 3, ['added']]])
+  })
+  await run('unproven changes are held while incomplete archive evidence still refuses comparison', () => {
+    const before = changeBatch(1, [['A', 1]])
+    for (const after of [changeBatch(2, [['A', 2], ['A', 3]]), changeBatch(2, [['A', 2, { pathKey: null }]]),
+      changeBatch(2, [['A', 2, { pathKey: 'different' }]]), changeBatch(2, [['A', null]]),
+      changeBatch(2, [['A', 2, { designUnit: null }]]), changeBatch(2, [['A', -2]])]) {
+      const result = projectSnapshotChanges(after, before)
+      assert.ok(result.reviewCount > 0)
+      assert.deepEqual(result.rows, [])
+    }
+    for (const after of [changeBatch(2, [['A', 2, { missingChildBom: true }]]),
+      changeBatch(2, [['A', 2, { lineStatus: 'incomplete' }]])]) {
+      assert.throws(() => projectSnapshotChanges(after, before), { code: 'SNAPSHOT_DIFF_BATCH_INCOMPLETE' })
+    }
+    assert.equal(projectSnapshotChanges(changeBatch(2, [['A', 2, { designUnit: null }]]),
+      changeBatch(1, [['A', 1, { designUnit: null }]])).reviewCount, 1)
+    assert.throws(() => projectSnapshotChanges(changeBatch(2, [['A', 2]]), null), { code: 'SNAPSHOT_DIFF_BATCH_INCOMPLETE' })
+    assert.throws(() => projectSnapshotChanges(changeBatch(3, [['A', 2]]), before), { code: 'SNAPSHOT_DIFF_BATCH_INCOMPLETE' })
+  })
+  await run('change pagination is deterministic and counts the entire archive on both pages', () => {
+    const lines = Array.from({ length: 101 }, (_, i) => ['P' + String(i).padStart(3, '0'), 2])
+    const before = changeBatch(1, lines.map(([code]) => [code, 1]))
+    const after = changeBatch(2, lines.reverse())
+    const first = projectSnapshotChanges(after, before)
+    const second = projectSnapshotChanges(after, before, 1)
+    assert.deepEqual(first.page, { index: 0, count: 2, next: 1 })
+    assert.deepEqual(second.page, { index: 1, count: 2, next: null })
+    assert.deepEqual(first.counts, second.counts)
+    assert.equal(first.counts.increased, 101)
+    assert.equal(first.rows[0].componentCode, 'P000')
+    assert.deepEqual(second.rows.map(row => row.componentCode), ['P100'])
+    assert.equal(projectSnapshotChanges(after, before, 2), null)
+    assert.equal(projectSnapshotChanges(after, before, -1), null)
+  })
+
+  await run('private dispatch replay binds the full occurrence and line, independent of physical order', async () => {
+    for (const named of [false, true]) {
+      const { tables, read } = archivedFixture(named)
+      tables.sheet_line.reverse()
+      const result = await read()
+      assert.equal(result.ok, true)
+      assert.deepEqual(result.source.line, tables.sheet_line[0])
+      assert.equal(result.source.occurrence?.sourceLineId, named ? 'edge' : undefined)
+      assert.equal(result.source.declaredUnit, 'pc')
+      assert.equal(result.source.demandId, undefined)
+    }
+  })
+  await run('private dispatch denies wrong scope, ambiguous or partial reads, changed material, quantity or relationship', async () => {
+    for (const change of [
+      f => { f.args.scope.tenantId = 'other' }, f => { f.args.snapshotVersion = '02' },
+      f => { f.tables.sheet_project[0].sourceProjectNo = 'other' }, f => { f.tables.sheet_batch.push(f.tables.sheet_batch[0]) },
+      f => { f.tables.sheet_run.length = 0 }, f => { f.tables.sheet_line.shift() },
+      f => { f.tables.sheet_line[1].material = 'changed' }, f => { f.tables.sheet_line[1].totalQuantity = 6 },
+      f => { f.args.expansionResult.rows[1].sourceRelationship.id = 'different' }, f => { f.args.idempotencyKey = 'PART' },
+    ]) {
+      const fixture = archivedFixture(true)
+      change(fixture)
+      assert.equal((await fixture.read()).ok, false)
+    }
+  })
+
   // ---- LIST: contract shape + per-batch lineCount + completeness + project filter ----
   await run('list returns the contract shape with correct lineCount + incomplete per batch', async () => {
     const recordsApi = makeRecordsApi(fullFixture())
@@ -264,6 +525,18 @@ async function main() {
     assert.equal(result.batchCount, 0, 'sheets are only found under the staging project')
   })
 
+  await run('unprovisioned summaries omit unsupported counters even when all counts are zero', async () => {
+    const scope = {
+      recordsApi: makeRecordsApi(), provisioning: makeProvisioning({ present: [] }),
+      targetProjectId: STAGING_PROJECT, snapshotBatchId: 'b2', permission: 'admin',
+    }
+    const legacy = await getSnapshotDiff({ ...scope, compareSpecs: false })
+    const current = await getSnapshotDiff(scope)
+    assert.equal(Object.hasOwn(legacy.changeCounts, 'specChanged'), false)
+    assert.deepEqual(current.changeCounts, { ...legacy.changeCounts, specChanged: 0 })
+    assert.equal(scope.recordsApi.calls.length, 0)
+  })
+
   // ---- DIFF: predecessor by version + byChangeType -> changeCounts + blockingExceptionCount ----
   await run('diff picks the predecessor by snapshotVersion and maps change counts', async () => {
     const recordsApi = makeRecordsApi(fullFixture())
@@ -287,10 +560,107 @@ async function main() {
       fingerprintChanged: 0,
       componentCodeChanged: 0,
       materialChanged: 0,
+      specChanged: 0,
     })
     assert.equal(result.blockingExceptionCount, 2, 'two blocking-severity exceptions (open + resolved)')
     assert.deepEqual(Object.keys(result).sort(), ['baseSnapshotBatchId', 'blockingExceptionCount', 'changeCounts', 'snapshotBatchId'])
     assert.ok(recordsApi.calls.every((c) => c[0] === 'queryRecords'), 'no write method called')
+  })
+
+  await run('counts exceptions only under a verified batch owner, never another project or a missing batch', async () => {
+    const fixture = fullFixture()
+    const exceptions = fixture[SHEET_IDS[EXCEPTION_OBJECT_ID]]
+    exceptions.push(
+      { ...exceptions[0], exceptionId: 'other', projectId: OTHER_PROJECT, message: SECRET },
+      { ...exceptions[0], exceptionId: 'missing', projectId: null },
+      { ...exceptions[0], exceptionId: 'orphan', snapshotBatchId: 'gone' },
+    )
+    for (const businessProjectId of [undefined, BUSINESS_PROJECT]) {
+      const args = {
+        recordsApi: makeRecordsApi(fixture), provisioning: makeProvisioning(),
+        targetProjectId: STAGING_PROJECT, businessProjectId, permission: 'admin',
+      }
+      const result = await getSnapshotDiff({ ...args, snapshotBatchId: 'b2' })
+      assert.equal(result.blockingExceptionCount, 2)
+      assert.ok(!JSON.stringify(result).includes(SECRET))
+      const missing = await getSnapshotDiff({ ...args, snapshotBatchId: 'gone' })
+      assert.equal(missing.blockingExceptionCount, 0)
+    }
+  })
+
+  await run('review summary and rows agree on rollups without changing which rows are held', async () => {
+    const fixture = fullFixture()
+    const common = { designQty: 2, childVersion: 'A', sourceFingerprint: 'same' }
+    fixture[SHEET_IDS[LINE_OBJECT_ID]] = [
+      { ...common, snapshotBatchId: 'b1', pathKey: '/A', totalQuantity: 4 },
+      { ...common, snapshotBatchId: 'b2', pathKey: '/A', totalQuantity: 6, childVersion: 'B', sourceFingerprint: SECRET },
+      { ...common, snapshotBatchId: 'b1', pathKey: '/B', totalQuantity: 4 },
+      { ...common, snapshotBatchId: 'b2', pathKey: '/B', totalQuantity: 6 },
+      { ...common, snapshotBatchId: 'b1', pathKey: '/C' },
+      { ...common, snapshotBatchId: 'b2', pathKey: '/C', totalQuantity: 6, childVersion: 'B' },
+    ]
+    const scope = {
+      recordsApi: makeRecordsApi(fixture), provisioning: makeProvisioning(),
+      targetProjectId: STAGING_PROJECT, snapshotBatchId: 'b2', permission: 'admin',
+    }
+    const summary = await getSnapshotDiff(scope)
+    const detail = await listSnapshotDiffRows({ ...scope, baseSnapshotBatchId: summary.baseSnapshotBatchId })
+    assert.equal(summary.baseSnapshotBatchId, 'b1')
+    assert.equal(detail.baseSnapshotBatchId, 'b1')
+    assert.equal(summary.changeCounts.quantityChanged, 1)
+    assert.equal(summary.changeCounts.versionChanged, 2)
+    assert.equal(summary.changeCounts.fingerprintChanged, 1)
+    assert.equal(detail.rowCount, 3)
+    assert.equal(detail.heldRowCount, 2)
+    const quantities = detail.rows.filter(row => row.changeTypes.includes('quantity_changed'))
+    assert.equal(quantities.length, summary.changeCounts.quantityChanged)
+    assert.deepEqual(quantities[0].changeTypes, ['quantity_changed', 'version_changed', 'source_fingerprint_changed'])
+    assert.equal(quantities[0].reviewStatus, 'held')
+    const ready = detail.rows.filter(row => row.reviewStatus === 'ready')
+    assert.equal(ready.length, 1)
+    assert.equal(ready[0].diffType, 'unchanged')
+    assert.deepEqual(ready[0].changeTypes, [])
+    assert.equal(JSON.stringify({ summary, detail }).includes(SECRET), false)
+    assert.ok(scope.recordsApi.calls.every(([method]) => method === 'queryRecords'))
+  })
+
+  await run('stored specifications annotate only matched components and preserve ready/held filters', async () => {
+    const fixture = fullFixture()
+    const common = { designQty: 2, childVersion: 'A', sourceFingerprint: 'same' }
+    const previous = { ...common, snapshotBatchId: 'b1', spec: SECRET + '_old' }
+    const current = { ...common, snapshotBatchId: 'b2', spec: SECRET + '_new' }
+    fixture[SHEET_IDS[LINE_OBJECT_ID]] = [
+      { ...previous, pathKey: '/A', childDrawingNo: 'A' },
+      { ...current, pathKey: '/A', childDrawingNo: ' a ' },
+      { ...previous, pathKey: '/B', childDrawingNo: 'B', totalQuantity: 4 },
+      { ...current, pathKey: '/B', childDrawingNo: 'B', totalQuantity: 6, sourceFingerprint: SECRET },
+      { ...previous, pathKey: '/C', childDrawingNo: 'C' },
+      { ...current, pathKey: '/C', childDrawingNo: 'D' },
+      { ...common, snapshotBatchId: 'b1', pathKey: '/E', childDrawingNo: 'E' },
+      { ...current, pathKey: '/E', childDrawingNo: 'E' },
+    ]
+    const scope = {
+      recordsApi: makeRecordsApi(fixture), provisioning: makeProvisioning(),
+      targetProjectId: STAGING_PROJECT, snapshotBatchId: 'b2', permission: 'admin',
+    }
+    const summary = await getSnapshotDiff(scope)
+    const rows = await listSnapshotDiffRows({ ...scope, baseSnapshotBatchId: 'b1' })
+    const ready = await listSnapshotDiffRows({ ...scope, reviewStatus: 'ready', diffType: 'changed' })
+    assert.equal(summary.changeCounts.specChanged, 2)
+    assert.equal(summary.changeCounts.quantityChanged, 1)
+    assert.equal(summary.changeCounts.componentCodeChanged, 1)
+    assert.equal(summary.blockingExceptionCount, 2)
+    assert.equal(rows.rowCount, 4)
+    assert.equal(rows.heldRowCount, 2)
+    assert.equal(ready.heldRowCount, 2)
+    assert.equal(ready.rowCount, 1)
+    assert.deepEqual(ready.rows[0].changeTypes, ['spec_changed'])
+    const annotated = rows.rows.filter(row => row.changeTypes.includes('spec_changed'))
+    assert.equal(annotated.length, summary.changeCounts.specChanged)
+    assert.deepEqual(annotated.find(row => row.reviewStatus === 'held').changeTypes,
+      ['quantity_changed', 'source_fingerprint_changed', 'spec_changed'])
+    assert.equal(JSON.stringify({ summary, rows, ready }).includes(SECRET), false)
+    assert.ok(scope.recordsApi.calls.every(([method]) => method === 'queryRecords'))
   })
 
   // ---- DIFF: no predecessor => base null + counts vs empty (all current lines are added) ----
@@ -599,6 +969,192 @@ async function main() {
     return caught
   }
 
+  const diffReads = [getSnapshotDiff, listSnapshotDiffRows]
+  const diffInput = (rows, overrides = {}) => ({
+    recordsApi: makeRecordsApi(rows),
+    provisioning: makeProvisioning(),
+    targetProjectId: STAGING_PROJECT,
+    permission: 'admin',
+    snapshotBatchId: 'b2',
+    ...overrides,
+  })
+
+  await run('diff and rows refuse a different requested project, including an explicitly named pair', async () => {
+    for (const read of diffReads) {
+      for (const baseSnapshotBatchId of [undefined, 'b1']) {
+        const input = diffInput(fullFixture(), { businessProjectId: OTHER_PROJECT, baseSnapshotBatchId })
+        const error = await expectIncomplete409(read, input)
+        assert.deepEqual(error.details, { target: 'current', reason: 'incomplete' })
+        assert.ok(input.recordsApi.calls.every(([, query]) => query.sheetId === SHEET_IDS[BATCH_OBJECT_ID]))
+      }
+    }
+  })
+
+  await run('a missing stored project cannot be supplied by the request or the other side of a pair', async () => {
+    for (const read of diffReads) {
+      for (const businessProjectId of [undefined, BUSINESS_PROJECT]) {
+        for (const [index, target] of [[0, 'base'], [1, 'current']]) {
+          const rows = fullFixture()
+          delete rows[SHEET_IDS[BATCH_OBJECT_ID]][index].projectId
+          const error = await expectIncomplete409(read, diffInput(rows, { businessProjectId, baseSnapshotBatchId: 'b1' }))
+          assert.deepEqual(error.details, { target, reason: 'incomplete' })
+        }
+      }
+    }
+  })
+
+  await run('recheck the selected base project after auto-pick or explicit validation', async () => {
+    for (const read of diffReads) {
+      for (const baseSnapshotBatchId of [undefined, 'b1']) {
+        const input = diffInput(fullFixture(), { baseSnapshotBatchId })
+        const changed = fullFixture()
+        changed[SHEET_IDS[BATCH_OBJECT_ID]][0].projectId = OTHER_PROJECT
+        const changedApi = makeRecordsApi(changed)
+        const initialQuery = input.recordsApi.queryRecords
+        let batchReads = 0
+        input.recordsApi.queryRecords = query => {
+          if (query.sheetId === SHEET_IDS[BATCH_OBJECT_ID] && ++batchReads === 3) return changedApi.queryRecords(query)
+          return initialQuery(query)
+        }
+        await assert.rejects(read(input), { status: 409, code: 'SNAPSHOT_DIFF_BASE_PROJECT_MISMATCH' })
+      }
+    }
+  })
+
+  await run('a current version repeated in the auto-pick scan must agree with the initial read', async () => {
+    for (const read of diffReads) {
+      for (const repeat of [null, '2', 10, 'duplicate']) {
+        const input = diffInput(fullFixture())
+        const changed = fullFixture()
+        const batches = changed[SHEET_IDS[BATCH_OBJECT_ID]]
+        if (repeat === null) batches.splice(1, 1)
+        else if (repeat === 'duplicate') batches.push({ ...batches[1] })
+        else batches[1].snapshotVersion = repeat
+        const scan = makeRecordsApi(changed)
+        const original = input.recordsApi.queryRecords
+        input.recordsApi.queryRecords = query => query.sheetId === SHEET_IDS[BATCH_OBJECT_ID]
+          && Object.values(query.filters).includes(BUSINESS_PROJECT) ? scan.queryRecords(query) : original(query)
+        if (repeat === 10 || repeat === 'duplicate') {
+          const error = await expectIncomplete409(read, input)
+          assert.deepEqual(error.details, { target: 'current', reason: repeat === 10 ? 'incomplete' : 'ambiguous' })
+        } else {
+          assert.equal((await read(input)).baseSnapshotBatchId, 'b1')
+        }
+      }
+    }
+  })
+
+  await run('an automatic predecessor must still have the selected version when read by id', async () => {
+    for (const read of diffReads) {
+      for (const version of [undefined, 1, 3, 10, '02', '2']) {
+        const rows = fullFixture()
+        rows[SHEET_IDS[BATCH_OBJECT_ID]][0].snapshotVersion = 2
+        rows[SHEET_IDS[BATCH_OBJECT_ID]][1].snapshotVersion = 3
+        const input = diffInput(rows)
+        const replacement = fullFixture()
+        replacement[SHEET_IDS[BATCH_OBJECT_ID]][0].snapshotVersion = version
+        const afterSelection = makeRecordsApi(replacement)
+        const original = input.recordsApi.queryRecords
+        input.recordsApi.queryRecords = query => query.sheetId === SHEET_IDS[BATCH_OBJECT_ID]
+          && Object.values(query.filters).includes('b1') ? afterSelection.queryRecords(query) : original(query)
+        if (version === '2') {
+          assert.equal((await read(input)).baseSnapshotBatchId, 'b1')
+        } else {
+          const error = await expectIncomplete409(read, input)
+          assert.deepEqual(error.details, { target: 'base', reason: 'incomplete' })
+        }
+      }
+    }
+  })
+
+  await run('compute both diff views from the lines checked for completeness, one scan per side', async () => {
+    for (const read of diffReads) {
+      for (const baseSnapshotBatchId of [undefined, 'b1']) {
+        const input = diffInput(fullFixture(), { baseSnapshotBatchId })
+        const initial = input.recordsApi.queryRecords
+        const scans = { b1: 0, b2: 0 }
+        input.recordsApi.queryRecords = async query => {
+          if (query.sheetId === SHEET_IDS[LINE_OBJECT_ID]) {
+            const [id] = Object.values(query.filters)
+            if (++scans[id] > 1) return []
+          }
+          return initial(query)
+        }
+        const result = await read(input)
+        assert.deepEqual(scans, { b1: 1, b2: 1 })
+        assert.equal(result.baseSnapshotBatchId, 'b1')
+        if (read === getSnapshotDiff) {
+          assert.equal(result.changeCounts.quantityChanged, 1)
+          assert.equal(result.changeCounts.added, 1)
+          assert.equal(result.changeCounts.removed, 1)
+        } else {
+          assert.equal(result.rowCount, 3)
+          assert.equal(result.rows.filter(row => row.changeTypes.includes('quantity_changed')).length, 1)
+        }
+      }
+    }
+  })
+
+  await run('auto-pick never treats an unorderable current version as the first batch', async () => {
+    for (const read of diffReads) {
+      for (const version of [undefined, 0, -1, 1.5, '02', '2e0', Number.MAX_SAFE_INTEGER + 1]) {
+        const rows = fullFixture()
+        rows[SHEET_IDS[BATCH_OBJECT_ID]][1].snapshotVersion = version
+        const error = await expectIncomplete409(read, diffInput(rows))
+        assert.deepEqual(error.details, { target: 'current', reason: 'incomplete' })
+      }
+    }
+  })
+
+  await run('auto-pick refuses an unorderable predecessor, but never puts a damaged row before version 1', async () => {
+    for (const read of diffReads) {
+      for (const version of [undefined, 0, -1, 1.5, '01', '1e0']) {
+        const rows = fullFixture()
+        rows[SHEET_IDS[BATCH_OBJECT_ID]][0].snapshotVersion = version
+        const error = await expectIncomplete409(read, diffInput(rows))
+        assert.deepEqual(error.details, { target: 'base', reason: 'incomplete' })
+        rows[SHEET_IDS[BATCH_OBJECT_ID]][1].snapshotVersion = 1
+        assert.equal((await read(diffInput(rows))).baseSnapshotBatchId, null)
+      }
+      // An unrelated unorderable row cannot sit between two consecutive, proven versions.
+      const rows = fullFixture()
+      delete rows[SHEET_IDS[BATCH_OBJECT_ID]][3].snapshotVersion
+      assert.equal((await read(diffInput(rows))).baseSnapshotBatchId, 'b1')
+      const missingId = fullFixture()
+      delete missingId[SHEET_IDS[BATCH_OBJECT_ID]][0].snapshotBatchId
+      const error = await expectIncomplete409(read, diffInput(missingId))
+      assert.deepEqual(error.details, { target: 'base', reason: 'incomplete' })
+      // Imported history can start above version 1 or have gaps between known versions.
+      const sparse = fullFixture()
+      sparse[SHEET_IDS[BATCH_OBJECT_ID]] = sparse[SHEET_IDS[BATCH_OBJECT_ID]].slice(0, 2)
+      sparse[SHEET_IDS[BATCH_OBJECT_ID]][0].snapshotVersion = 5
+      sparse[SHEET_IDS[BATCH_OBJECT_ID]][1].snapshotVersion = 8
+      assert.equal((await read(diffInput(sparse, { snapshotBatchId: 'b1' }))).baseSnapshotBatchId, null)
+      assert.equal((await read(diffInput(sparse))).baseSnapshotBatchId, 'b1')
+      sparse[SHEET_IDS[BATCH_OBJECT_ID]].push({ snapshotBatchId: 'no-order', projectId: BUSINESS_PROJECT })
+      const gapError = await expectIncomplete409(read, diffInput(sparse))
+      assert.deepEqual(gapError.details, { target: 'base', reason: 'incomplete' })
+    }
+  })
+
+  await run('auto-pick and explicit pairs retain the first batch, canonical string versions and optional project', async () => {
+    for (const read of diffReads) {
+      for (const businessProjectId of [undefined, BUSINESS_PROJECT]) {
+        const rows = fullFixture()
+        rows[SHEET_IDS[BATCH_OBJECT_ID]][0].snapshotVersion = '1'
+        rows[SHEET_IDS[BATCH_OBJECT_ID]][1].snapshotVersion = '2'
+        const first = await read(diffInput(rows, { businessProjectId, snapshotBatchId: 'b1' }))
+        assert.equal(first.baseSnapshotBatchId, null)
+        assert.equal(first.changeCounts?.added ?? first.rowCount, 2)
+        assert.equal((await read(diffInput(rows, { businessProjectId }))).baseSnapshotBatchId, 'b1')
+        // The explicit pair names both batches and never depends on version ordering.
+        delete rows[SHEET_IDS[BATCH_OBJECT_ID]][1].snapshotVersion
+        const pair = await read(diffInput(rows, { businessProjectId, baseSnapshotBatchId: 'b1' }))
+        assert.equal(pair.baseSnapshotBatchId, 'b1')
+      }
+    }
+  })
+
   // a1 COMPLETE (v1) < a2 INCOMPLETE (v2, zero lines, run row present) < a3 COMPLETE (v3): the
   // auto-pick for a3 is a2 (highest version strictly below 3) — the incomplete one.
   const h1AutoBaseFixture = () => ({
@@ -699,6 +1255,7 @@ async function main() {
       fingerprintChanged: 0,
       componentCodeChanged: 0,
       materialChanged: 0,
+      specChanged: 0,
     })
     assert.equal(diffResult.blockingExceptionCount, 2)
     const rowsResult = await listSnapshotDiffRows({

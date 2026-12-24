@@ -631,6 +631,17 @@ async function loadSearch(query: string, nextPage: number): Promise<void> {
   }
 }
 
+watch(() => queryDraft.value.trim(), (value) => {
+  if (!searchSubmitted.value || value === submittedQuery.value) return
+  searchGeneration.value += 1
+  searchItems.value = []
+  searchTotal.value = null
+  searchPage.value = 1
+  searchLoading.value = false
+  searchFailed.value = false
+  searchSubmitted.value = false
+}, { flush: 'sync' })
+
 function submitSearch(): void {
   if (props.actionsLocked) return
   submittedQuery.value = queryDraft.value.trim()
@@ -1098,6 +1109,10 @@ watch(() => [props.roleId, props.focusUserId] as const, ([roleId, userId]) => {
     text-wrap: balance;
   }
 
+  .role-members__id {
+    word-break: break-all;
+  }
+
   .role-members__finder .role-members__pick {
     background: #f5f8ff;
   }
@@ -1129,6 +1144,7 @@ watch(() => [props.roleId, props.focusUserId] as const, ([roleId, userId]) => {
   }
 
   .role-members__query {
+    width: 0;
     font-size: 16px;
   }
 }

@@ -1,7 +1,11 @@
 <template>
-  <section class="stock-prep-context" :aria-label="text('本次物料', 'Materials in this workflow')" data-testid="stock-prep-flow-context">
+  <section v-handoff-session class="stock-prep-context" :aria-label="text('本次物料', 'Materials in this workflow')" data-testid="stock-prep-flow-context">
     <h3>{{ text('本次物料', 'Materials in this workflow') }}</h3>
     <p v-if="loading" role="status">{{ text('正在读取原始物料清单…', 'Loading original materials…') }}</p>
+    <p v-else-if="sessionChanged" role="status">
+      {{ text('登录状态已变化。', 'Your session has changed.') }}
+      <button @click="load">{{ text('重新读取物料', 'Reload materials') }}</button>
+    </p>
     <p v-else-if="failed" role="alert">
       {{ text('无法读取原始物料，请核对权限后重试。', 'Unable to read the original materials. Check access and retry.') }}
       <button @click="load">{{ text('重试', 'Retry') }}</button>
@@ -28,11 +32,13 @@ import { multitableClient } from '../../multitable/api/client'
 import type { HandoffFlowContext } from '../../multitable/api/stock-prep-row-handoffs'
 import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
+import { useStockPrepHandoffSession } from '../../multitable/useStockPrepHandoffSession'
 
 const props = defineProps<{ instanceId: string; isZh: boolean }>()
 const context = ref<HandoffFlowContext | null>(null)
 const loading = ref(false)
 const failed = ref(false)
+const sessionChanged = ref(false)
 let revision = 0
 let controller: AbortController | undefined
 const text = (zh: string, en: string) => props.isZh ? zh : en
@@ -46,28 +52,42 @@ function valueText(value: unknown, field: { type: string }): string {
   if (Array.isArray(value)) return value.filter(v => ['string', 'number'].includes(typeof v)).join(', ') || '—'
   return '—'
 }
+const { checkSession, vHandoffSession } = useStockPrepHandoffSession(() => {
+  ++revision
+  controller?.abort()
+  context.value = null
+  loading.value = false
+  failed.value = false
+  sessionChanged.value = true
+})
 async function load() {
+  if (!checkSession()) return
   controller?.abort()
   controller = new AbortController()
   const ownRevision = ++revision
+  const isCurrent = () => ownRevision === revision && checkSession()
   context.value = null
   loading.value = true
   failed.value = false
+  sessionChanged.value = false
   try {
     const result = await multitableClient.getStockPrepFlowContext(props.instanceId, controller.signal)
-    if (ownRevision === revision) {
+    if (isCurrent()) {
       context.value = result
       const personFields = result?.fields.filter(isPersonField) ?? []
       ensureUserNamesResolved(result?.rows.flatMap(row => personFields.flatMap(field => userFieldValueIds(row.values[field.id]))) ?? [])
     }
   } catch {
-    if (ownRevision === revision) failed.value = true
+    if (isCurrent()) failed.value = true
   } finally {
-    if (ownRevision === revision) loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 watch(() => props.instanceId, load, { immediate: true })
-onBeforeUnmount(() => { ++revision; controller?.abort() })
+onBeforeUnmount(() => {
+  ++revision
+  controller?.abort()
+})
 </script>
 
 <style scoped>

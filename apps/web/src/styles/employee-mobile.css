@@ -110,6 +110,11 @@
     min-height: 44px;
   }
 
+  .user-admin > .user-admin__status,
+  .user-admin .user-admin__invite-list .user-admin__role-card :is(strong, span) {
+    overflow-wrap: anywhere;
+  }
+
   .user-admin .user-admin__layout > aside.user-admin__panel {
     padding: 12px;
   }
@@ -240,6 +245,16 @@
   main.directory .filters :is(input, select, button) { min-height: 44px; }
   main.directory .filters :is(input, select) { font-size: 16px; }
   main.directory .filters select { height: max(44px, calc(1.5em + 18px)); }
+}
+
+@media (min-width: 561px) and (max-width: 768px) {
+  main.directory .filters:has(> button.secondary) > label {
+    flex-basis: min(12rem, 39%);
+  }
+
+  main.directory .filters button.secondary {
+    flex: 1 1 calc(50% - 6px);
+  }
 }
 
 @media (max-width: 560px) {

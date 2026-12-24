@@ -1,6 +1,6 @@
 <template>
   <div id="app">
-    <nav v-if="showNav" class="app-nav" :class="{ 'app-nav--open': mobileNavOpen }" @keydown.esc="closeMobileNav">
+    <nav v-if="showNav" class="app-nav" :class="{ 'app-nav--open': mobileNavOpen, 'app-nav--collapsed': mobileNavCollapsed }" @keydown.esc="closeMobileNav">
       <div class="nav-brand">
         <!-- The brand: a small mark and the wordmark, one link. The mark is decoration — hidden
              from assistive technology, and its letter is drawn by the stylesheet, so the link's
@@ -24,6 +24,7 @@
           </svg>
         </button>
       </div>
+      <div v-show="mobileNavCollapsed && orgSwitchError" ref="mobileOrgAlert" class="nav-org-alert"></div>
       <div id="nav-links" class="nav-links">
         <template v-if="attendanceFocused">
           <!-- Attendance sections (2026-12-05). The attendance page used to draw its own row of
@@ -96,7 +97,7 @@
               data-testid="nav-attendance"
               :label="navLabels.attendance"
               :active="currentAttendanceSection !== null"
-              :close-key="route.fullPath"
+              :close-key="navMenuCloseKey"
             >
               <router-link
                 v-for="section in attendanceSections"
@@ -149,7 +150,7 @@
               data-testid="nav-org-permissions"
               :label="navLabels.organizationPermissions"
               :active="organizationMenuActive"
-              :close-key="route.fullPath"
+              :close-key="navMenuCloseKey"
             >
               <template #trigger>{{ navLabels.organizationMenu }}</template>
               <router-link v-if="canManageUsers" to="/admin/users" class="nav-link" role="menuitem">{{ navLabels.membersAuthorization }}</router-link>
@@ -164,7 +165,7 @@
               data-testid="nav-more"
               :label="navLabels.more"
               :active="moreMenuActive"
-              :close-key="route.fullPath"
+              :close-key="navMenuCloseKey"
             >
               <!-- Each group carries a small heading instead of a bare divider. The heading is for
                    the eye only (`aria-hidden`); the group's accessible name is its `aria-label`,
@@ -228,13 +229,16 @@
         <ShellRecentMenu
           v-if="showRecentMenu"
           :is-zh="isZh"
-          :close-key="route.fullPath"
+          :close-key="navMenuCloseKey"
           :pages="recentPageSources"
           :is-app-visible="isRecentAppVisible"
         />
         <ShellOrgChip
           v-if="showOrgChip && orgItems.length"
           :items="orgItems"
+          :mobile-menu-revision="mobileMenuRevision"
+          :mobile-nav-focus-target="mobileNavFocusTarget"
+          :mobile-error-target="mobileNavCollapsed ? mobileOrgAlert : null"
           :current-org-id="currentOrgId"
           :is-platform-admin="canManageUsers"
           :switching="switchingOrg"
@@ -255,7 +259,7 @@
           align="end"
           :label="navLabels.account"
           :active="accountMenuActive"
-          :close-key="route.fullPath"
+          :close-key="navMenuCloseKey"
         >
           <template #trigger>
             <!-- `.nav-user` is the identity text and nothing else (the caret is the menu's own):
@@ -409,9 +413,30 @@ function resetMobileNav() {
 }
 
 watch([() => route.fullPath, showNav], resetMobileNav)
+const mobileMenuRevision = ref(0)
+const navMenuCloseKey = computed(() => route.fullPath + ':' + mobileMenuRevision.value)
 const mobileViewport = window.matchMedia?.('(max-width: 768px)')
-mobileViewport?.addEventListener('change', resetMobileNav)
-onScopeDispose(() => mobileViewport?.removeEventListener('change', resetMobileNav))
+const isMobileViewport = ref(mobileViewport?.matches ?? false)
+const mobileNavCollapsed = computed(() => isMobileViewport.value && !mobileNavOpen.value)
+const mobileOrgAlert = ref<HTMLElement | null>(null)
+function mobileNavFocusTarget(): HTMLButtonElement | null {
+  return mobileNavCollapsed.value ? mobileNavToggle.value : null
+}
+function onMobileViewportChange() {
+  isMobileViewport.value = mobileViewport?.matches ?? false
+  resetMobileNav()
+  if (isMobileViewport.value) {
+    // Let Vue hide the menus after focus moves. CSS alone can blur them before this event.
+    const toggle = mobileNavToggle.value
+    const folding = document.activeElement?.closest('.nav-links > .shell-nav-menu, .app-nav > .nav-actions')
+    if (folding && toggle?.closest('.app-nav')?.contains(folding) && !document.querySelector('dialog[open]')) {
+      toggle.focus({ preventScroll: true })
+    }
+    mobileMenuRevision.value += 1
+  }
+}
+mobileViewport?.addEventListener('change', onMobileViewportChange)
+onScopeDispose(() => mobileViewport?.removeEventListener('change', onMobileViewportChange))
 
 const isPublicRoute = computed(() => {
   return route.path === '/login'
@@ -1321,6 +1346,12 @@ html, body {
 }
 
 @media (max-width: 768px) {
+  .nav-org-alert {
+    order: 2;
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
   .app-nav {
     flex-wrap: wrap;
     flex-shrink: 0;
@@ -1387,8 +1418,8 @@ html, body {
     color: var(--ms-color-primary);
   }
 
-  .app-nav:not(.app-nav--open) > .nav-links > .shell-nav-menu,
-  .app-nav:not(.app-nav--open) > .nav-actions {
+  .app-nav--collapsed > .nav-links > .shell-nav-menu,
+  .app-nav--collapsed > .nav-actions {
     display: none;
   }
 

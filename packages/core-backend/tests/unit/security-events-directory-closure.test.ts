@@ -98,7 +98,7 @@ describe('directory event source and capability registration', () => {
       mkdirSync(path.join(temporary, helpers), { recursive: true })
       mkdirSync(path.dirname(fixturePath), { recursive: true })
       mkdirSync(path.dirname(path.join(temporary, sourcePath)), { recursive: true })
-      symlinkSync(path.join(root, 'node_modules'), dependencies, 'dir')
+      symlinkSync(path.join(root, 'node_modules'), dependencies, process.platform === 'win32' ? 'junction' : 'dir')
       for (const name of ['regenerate-security-events-directory', 'security-events-directory-closure', 'runtime-module-closure', 'import-edge-allowlist']) {
         copyFileSync(path.join(root, helpers, name + '.ts'), path.join(temporary, helpers, name + '.ts'))
       }
