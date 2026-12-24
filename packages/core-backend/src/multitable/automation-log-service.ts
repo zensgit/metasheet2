@@ -240,13 +240,15 @@ export class AutomationLogService {
   }
 
   /**
-   * Get executions for a specific rule, newest first.
+   * Get executions for a specific rule, newest first. The newest one is shown as the rule's last run, so a
+   * steps preview (iPaaS S4-d) is left out.
    */
   async getByRule(ruleId: string, limit = 50): Promise<AutomationExecution[]> {
     const rows = await db
       .selectFrom('multitable_automation_executions')
       .selectAll()
       .where('rule_id', '=', ruleId)
+      .where('triggered_by', '!=', 'steps_preview')
       .orderBy('created_at', 'desc')
       .limit(limit)
       .execute()

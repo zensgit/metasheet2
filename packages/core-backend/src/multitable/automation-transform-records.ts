@@ -170,6 +170,8 @@ export type TransformRowsResult =
   | { ok: false; failedRows: number[]; failedFields: string[] }
 
 const textLength = (value: unknown): number => (typeof value === 'string' ? value.length : 32)
+/** What `concat` leaves out, its separator included. */
+const isBlankText = (value: unknown): boolean => value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
 const longest = (values: readonly unknown[]): number => values.reduce<number>((most, value) => Math.max(most, textLength(value)), 0)
 
 /** Decided from lengths alone, before the engine builds anything. */
@@ -180,12 +182,9 @@ export function transformTooLarge(rows: ReadonlyArray<Readonly<Record<string, un
       let length = sourceField === undefined ? 0 : textLength(row[sourceField])
       for (const { fn, args = {} } of transform ?? []) {
         if (fn === 'concat') {
-          const fields = (args.fields ?? []) as string[]
-          const values = (args.values ?? []) as unknown[]
-          const separators = textLength(args.separator ?? '') * (fields.length + values.length)
-          length = fields.reduce((sum, field) => sum + textLength(row[field]), 0)
-            + values.reduce<number>((sum, value) => sum + textLength(value), 0)
-            + separators + (args.includeCurrent === false ? 0 : length)
+          const parts = [...((args.fields ?? []) as string[]).map((field) => row[field]), ...((args.values ?? []) as unknown[])].filter((part) => !isBlankText(part))
+          const separators = textLength(args.separator ?? '') * parts.length
+          length = parts.reduce<number>((sum, part) => sum + textLength(part), 0) + separators + (args.includeCurrent === false ? 0 : length)
         } else if (fn === 'defaultValue') {
           length = Math.max(length, textLength(args.value))
         } else if (fn === 'dictMap') {
