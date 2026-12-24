@@ -28,6 +28,7 @@ import {
   automationCardTriggerSummary,
   automationTriggerTypeLabel,
   callConnectionSummaryText,
+  transformRecordsSummaryText,
 } from './utils/meta-automation-labels'
 
 export type FlowStepCategory = 'record' | 'message' | 'control' | 'integration' | 'approval' | 'other'
@@ -141,6 +142,7 @@ export function flowStepCategory(type: string): FlowStepCategory {
       return 'control'
     case 'run_integration_job':
     case 'call_connection':
+    case 'transform_records':
       return 'integration'
     case 'start_approval':
     case 'write_approval_form_values':
@@ -258,7 +260,15 @@ function summarize(type: string, config: Record<string, unknown>, options: Requi
   // A saved call_connection config has no display name (the id is never shown). The editor's own
   // summary fills the name in once the approved-read list resolves.
   if (type === 'call_connection') return callConnectionSummaryText('', options.isZh)
+  if (type === 'transform_records') return transformRecordsSummaryText(transformColumnCount(config), options.isZh)
   return summarizeAutomationAction(savedConfigSnapshot(type as AutomationActionType, config, options.fieldLabel), options.isZh)
+}
+
+function transformColumnCount(config: Record<string, unknown>): number {
+  const output = isRecord(config.output) ? config.output : null
+  if (output && Array.isArray(output.columns)) return output.columns.length
+  const mapping = isRecord(config.mapping) ? config.mapping : null
+  return mapping && Array.isArray(mapping.fieldMappings) ? mapping.fieldMappings.length : 0
 }
 
 function branchCard(

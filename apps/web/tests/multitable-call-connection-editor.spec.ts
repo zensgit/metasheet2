@@ -288,8 +288,8 @@ describe('call_connection rule editor', () => {
     listSystems.mockResolvedValue(SYSTEMS)
     const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: undefined, inputs: {} }) }] }) })
     await flush()
-    expect(listReads).toHaveBeenCalledWith({ workspaceId: null }, { status: 'approved' })
-    expect(listSystems).toHaveBeenCalledWith({ workspaceId: null })
+    expect(listReads).toHaveBeenCalledWith({ workspaceId: null }, { status: 'approved', all: true })
+    expect(listSystems).toHaveBeenCalledWith({ workspaceId: null }, { all: true })
     const options = epOptions(panel(container).querySelector('[data-field="callConnectionRead"]'))
     expect(options.map((opt) => opt.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
       '销售订单 · 单条',
@@ -499,14 +499,14 @@ describe('call_connection rule editor', () => {
     ;(row(moved.container, 0).querySelector('button[title="下移"]') as HTMLButtonElement).click()
     await flush()
     expect(epSelectValue(panel(moved.container, 0).querySelector('[data-field="callConnectionKeyRef"]'))).toBe(reference)
-    expect(blockText(moved.container, 'callConnection:forward:0')).toBe('动作 1：编号只能用更前面步骤的结果。')
+    expect(blockText(moved.container, 'callConnection:forward:0')).toBe('动作 1：编号只能用更前面步骤的结果（用到的步骤：orders）。')
 
     const removed = mountEditor({ rule: pair() })
     await flush()
     ;(row(removed.container, 0).querySelector('button[title="移除动作"]') as HTMLButtonElement).click()
     await flush()
     expect(epSelectValue(panel(removed.container, 0).querySelector('[data-field="callConnectionKeyRef"]'))).toBe(reference)
-    expect(blockText(removed.container, 'callConnection:ref_unknown:0')).toBe('动作 1：编号用到的步骤或列不存在。')
+    expect(blockText(removed.container, 'callConnection:ref_unknown:0')).toBe('动作 1：编号用到的步骤或列不存在（用到的步骤：orders）。')
   })
 
   it('req 7: conditions are refused with the server sentence, and the editor blocks the save', async () => {
@@ -802,11 +802,70 @@ describe('call_connection rule editor', () => {
     try {
       mountEditor({ rule: rule() })
       await flush()
-      expect(listReads).toHaveBeenCalledWith({ workspaceId: 'ws_7' }, { status: 'approved' })
-      expect(listSystems).toHaveBeenCalledWith({ workspaceId: 'ws_7' })
+      expect(listReads).toHaveBeenCalledWith({ workspaceId: 'ws_7' }, { status: 'approved', all: true })
+      expect(listSystems).toHaveBeenCalledWith({ workspaceId: 'ws_7' }, { all: true })
     } finally {
       localStorage.removeItem('workspaceId')
     }
+  })
+
+  it('while step results are off a stored name can be taken away, and then the rule saves', async () => {
+    flagState.integrationAutomationCallConnection = true
+    listReads.mockResolvedValue([ORDERS])
+    listSystems.mockResolvedValue(SYSTEMS)
+    const onSave = vi.fn()
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: 'orders', inputs: { key: 'SO-1' } }) }] }), onSave })
+    await flush()
+    expect((q(container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+    expect(fieldInput(panel(container), 'callConnectionStepKey').disabled).toBe(true)
+    const remove = q(panel(container), '[data-field="callConnectionStepNameRemove"]') as HTMLButtonElement
+    expect(remove.textContent?.trim()).toBe('去掉名称')
+    remove.click()
+    await flush()
+    expect(q(panel(container), '[data-field="callConnectionStepKey"]')).toBeNull()
+    const saved = await save(container, onSave)
+    expect(JSON.stringify(saved)).toContain('call_connection')
+    expect(JSON.stringify(saved)).not.toContain('stepKey')
+  })
+
+  it('with step results on there is no such button', async () => {
+    flagState.integrationAutomationCallConnection = true
+    flagState.automationStepOutputs = true
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: 'orders', inputs: { key: 'SO-1' } }) }] }) })
+    await flush()
+    expect(fieldInput(panel(container), 'callConnectionStepKey').disabled).toBe(false)
+    expect(q(container, '[data-field="callConnectionStepNameRemove"]')).toBeNull()
+  })
+
+  it('a chosen list that can no longer be offered keeps its name and still asks for no number', async () => {
+    flagState.integrationAutomationCallConnection = true
+    listReads.mockResolvedValue([LINES])
+    listSystems.mockResolvedValue([])
+    const list = { ...storedCall({ stepKey: undefined, inputs: {} }), operation: { kind: 'read_source_config', configId: 'cfg_lines' } }
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: list }] }) })
+    await flush()
+    expect(epOptions(panel(container).querySelector('[data-field="callConnectionRead"]')).map((opt) => opt.value)).toEqual(['cfg_lines'])
+    expect(row(container, 0).textContent).toContain('订单行')
+    expect(q(panel(container), '[data-field="callConnectionKeyMode"]')).toBeNull()
+    expect(q(panel(container), '[data-field="callConnectionKey"]')).toBeNull()
+  })
+
+  it('brings a refused save into view each time', async () => {
+    const scrolled: string[] = []
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value(this: HTMLElement) { scrolled.push(this.dataset.field ?? '') } })
+    const props = reactive<{ rule: unknown; saveError: string | null }>({ rule: rule(), saveError: null })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp({ render: () => h(MetaAutomationRuleEditor, { visible: true, sheetId: 'sheet_1', fields, client: client(), ...props } as never) })
+    app.use(ElementPlus)
+    app.mount(container)
+    mounted.push(app)
+    await flush()
+    for (const saveError of ['refused', null, 'refused']) {
+      props.saveError = saveError
+      await flush()
+    }
+    expect(scrolled).toEqual(['saveError', 'saveError'])
   })
 
   it('choosing another read asks again whether it needs a number', async () => {
@@ -832,7 +891,10 @@ describe('call_connection rule editor', () => {
     const saved = vi.fn()
     const rowInput = { columns: { item: 'fld_name' } }
     const { container } = mountEditor({
-      rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ rowInput, inputs: { key: '{{row.item}}' } }) }] }),
+      rule: rule({
+        enabled: false,
+        actions: [{ type: 'call_connection', config: storedCall({ rowInput, inputs: { key: '{{row.item}}' } }) }],
+      }),
       onSave: saved,
     })
     await flush()
