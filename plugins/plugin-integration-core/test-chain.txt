@@ -45,6 +45,7 @@ node __tests__/connection-resolver.test.cjs
 node __tests__/legacy-binding-canonical-invariant.test.cjs
 node __tests__/pr1-canonical-legacy-read-equivalence.test.cjs
 node __tests__/adapter-contracts.test.cjs
+node __tests__/adapter-read-setup-describe.test.cjs
 node __tests__/provenance-contracts.test.cjs
 node __tests__/connector-action-contracts.test.cjs
 node __tests__/connector-template-derive.test.cjs

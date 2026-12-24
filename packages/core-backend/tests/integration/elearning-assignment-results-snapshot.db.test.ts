@@ -88,6 +88,23 @@ function input(rows = [row('a'), row('b')]) {
 }
 
 describe('assignment result native snapshot', () => {
+  it('creates and refreshes a snapshot while archive and writer fence are both on', async () => {
+    const names = ['MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'MULTITABLE_ENABLE_WRITER_FENCE']
+    const prior = names.map(name => process.env[name])
+    const request = input()
+    try {
+      for (const name of names) process.env[name] = 'true'
+      const save = () => transact(async tx => {
+        await lockResultSnapshotTarget(tx, request)
+        return saveResultSnapshot(tx, request)
+      })
+      expect(await save()).toEqual({ ...deriveAssignmentResultsTarget(request), total: 2, created: 2, updated: 0, unchanged: 0 })
+      expect(await save()).toMatchObject({ created: 0, unchanged: 2 })
+    } finally {
+      names.forEach((name, i) => { if (prior[i] === undefined) delete process.env[name]; else process.env[name] = prior[i] })
+    }
+  })
+
   it('serializes two transactions, writes 105 same-name people once, refreshes only the edited learner', async () => {
     const request = input(Array.from({ length: 105 }, (_, i) => row(`learner-${i}`)))
     const target = deriveAssignmentResultsTarget(request)

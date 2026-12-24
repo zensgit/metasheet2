@@ -1,4 +1,9 @@
-import { acquireCanonicalSheetFence, assertNoActiveWriterBlock, SheetWriterBlockedError } from '../multitable/canonical-sheet-fence'
+import {
+  acquireCanonicalSheetFence,
+  admitSheetWriterOrCreation,
+  assertFreshSheetCreated,
+  SheetWriterBlockedError,
+} from '../multitable/canonical-sheet-fence'
 import {
   ASSIGNMENT_RESULT_FIELDS,
   ASSIGNMENT_RESULTS_SYSTEM_KIND,
@@ -57,14 +62,20 @@ function validateScope(scope: AssignmentResultsScope): void {
 
 /** Call before reading mutable results in READ COMMITTED; concurrent refreshes then read source in commit order. */
 export async function lockResultSnapshotTarget(tx: AssignmentResultTransaction, scope: AssignmentResultsScope): Promise<Target> {
+  return (await admitResultSnapshotTarget(tx, scope)).target
+}
+
+async function admitResultSnapshotTarget(
+  tx: AssignmentResultTransaction,
+  scope: AssignmentResultsScope,
+): Promise<{ target: Target; createsSheet: boolean }> {
   validateScope(scope)
   const target = deriveAssignmentResultsTarget(scope)
   try {
     await assertInTransaction(tx, 'assignment_result_snapshot')
     const query = tx.query.bind(tx)
     await acquireCanonicalSheetFence(query, target.sheetId)
-    await assertNoActiveWriterBlock(query, target.sheetId)
-    return target
+    return { target, createsSheet: await admitSheetWriterOrCreation(query, target.sheetId) }
   } catch (error) {
     handleDatabaseError(error)
   }
@@ -112,6 +123,7 @@ async function provision(
   scope: AssignmentResultsScope,
   { baseId, sheetId }: Target,
   learnerIds: string[],
+  createsSheet: boolean,
 ): Promise<void> {
   // Plain inserts deliberately refuse pre-existing ids; a marker or matching name cannot adopt an
   // unregistered base, sheet, field or view that another writer created.
@@ -123,6 +135,7 @@ async function provision(
     `INSERT INTO meta_sheets (id, base_id, name, system_kind) VALUES ($1, $2, '本次指派名单的课程版本结果', $3)`,
     [sheetId, baseId, ASSIGNMENT_RESULTS_SYSTEM_KIND],
   )
+  if (createsSheet) await assertFreshSheetCreated(tx.query.bind(tx), sheetId, baseId)
   await tx.query(
     `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
      SELECT f.id, $1, f.name, f.type, '{}'::jsonb, f."order"
@@ -213,7 +226,7 @@ export async function saveResultSnapshot(
     authorizeExistingRoster: (learnerIds: readonly string[]) => Promise<void>
   },
 ): Promise<Target & { total: number; created: number; updated: number; unchanged: number }> {
-  const target = await lockResultSnapshotTarget(tx, input)
+  const { target, createsSheet } = await admitResultSnapshotTarget(tx, input)
   const learnerIds = input.rows.map(row => row.userId).sort()
   if (!learnerIds.length || learnerIds.length > ASSIGNMENT_RESULTS_MAX_LEARNERS || !learnerIds.every(isAssignmentResultLearnerId)
     || new Set(learnerIds).size !== learnerIds.length) fail('invalid_input')
@@ -227,7 +240,7 @@ export async function saveResultSnapshot(
       || binding.learnerIds.length !== learnerIds.length || binding.learnerIds.some((id, i) => id !== learnerIds[i])) fail('conflict')
   }
   try {
-    if (!binding) await provision(tx, input, target, learnerIds)
+    if (!binding) await provision(tx, input, target, learnerIds, createsSheet)
     await verifyObjects(tx, target)
     return { ...target, ...await writeRows(tx, target.sheetId, rows) }
   } catch (error) {

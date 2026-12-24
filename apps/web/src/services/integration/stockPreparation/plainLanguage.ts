@@ -1563,6 +1563,12 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '未创建备料表。请核对项目的物料清单。',
     enNext: 'No sheet was created. Check the project BOM.',
   }),
+  STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE: Object.freeze({
+    zh: 'PLM 中这个项目有一份启用的物料清单还没有下级物料明细，暂时不能拉取。',
+    en: 'An active BOM in this PLM project has no component rows yet, so the project cannot be pulled.',
+    zhNext: '未创建备料表。请在 PLM 中补全这份物料清单后再拉取，直接重试不会有变化。',
+    enNext: 'No sheet was created. Complete that BOM in PLM, then pull again. Retrying alone will not help.',
+  }),
   STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED: Object.freeze({
     zh: '没有查询该 PLM 项目的权限。',
     en: 'You do not have permission to check this PLM project.',

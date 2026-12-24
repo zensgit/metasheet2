@@ -173,6 +173,22 @@ describeRealDb('D-H2 bounded RR source prerequisite (real DB)', () => {
     })
   })
 
+  test('reads a sheet larger than one page in few statements and keeps canonical order', async () => {
+    await pool.query(`INSERT INTO meta_records (id,sheet_id,data)
+      SELECT $1||'_page_'||n,$2,jsonb_build_object($3::text,repeat('x',n%50)) FROM generate_series(1,1203) n`,
+    [PREFIX, scope.sheetId, FIELD])
+    await inTransaction(async (client) => {
+      let reads = 0
+      const captured = await readRecoveryArchiveBoundedCaptureSource((sql, params) => {
+        if (sql.includes('FROM public.meta_records e')) reads++
+        return client.query(sql, params)
+      }, scope, limits)
+      expect(captured.sections.records).toHaveLength(1204)
+      expect(captured).toEqual(await readRecoveryArchiveCaptureSource(queryFor(client), scope))
+      expect(reads).toBe(4)
+    })
+  })
+
   test('withholds an oversized individual row in SQL before payload transfer', async () => {
     const secret = 'synthetic-private-value'.repeat(4096)
     await pool.query(`UPDATE meta_records SET data=$2::jsonb WHERE id=$1`,
