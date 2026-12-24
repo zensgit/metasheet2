@@ -146,11 +146,37 @@ export class FieldWritePermissionDeniedError extends Error {
   }
 }
 
+/**
+ * The ONE decision "may this actor change this view's shared configuration" (owner decision 2026-12-24) —
+ * enforced by the routes through `canConfigureSharedViewForAccess` (permission-service.ts) and annotated to
+ * the client by `deriveViewPermissions` below, so the two cannot drift.
+ *
+ * - `canManageViews` on the sheet is always required (unchanged floor: this never admits anyone the sheet-level
+ *   gate refused, the stock-preparation clamps included).
+ * - A view without assignments: nothing more (unchanged).
+ * - A view with assignments: the actor's own grant must be write/admin — except a platform administrator and an
+ *   actor who manages the sheet's access (`canManageSheetAccess`): they administer the grants, so a view can never
+ *   be locked for everyone.
+ */
+export function canConfigureSharedView(
+  capabilities: Pick<MultitableCapabilities, 'canManageViews'> & { canManageSheetAccess?: boolean },
+  scope: ViewPermissionScope | undefined,
+  isAdminRole = false,
+): boolean {
+  if (!capabilities.canManageViews) return false
+  if (!scope?.hasAssignments) return true
+  return scope.canWrite || isAdminRole || capabilities.canManageSheetAccess === true
+}
+
 export function deriveViewPermissions(
   views: Array<{ id: string }>,
-  capabilities: Pick<MultitableCapabilities, 'canRead' | 'canManageViews'>,
+  capabilities: Pick<MultitableCapabilities, 'canRead' | 'canManageViews'> & { canManageSheetAccess?: boolean },
   viewScopeMap?: Map<string, ViewPermissionScope>,
+  // Only the annotation sites pass it (canConfigure / canDelete); `canAccess` never depends on it.
+  isAdminRole = false,
 ): Record<string, MultitableViewPermission> {
+  // The two administrators `canConfigureSharedView` always admits: their annotation follows the server decision.
+  const administersViews = isAdminRole || capabilities.canManageSheetAccess === true
   return Object.fromEntries(
     views.map((view) => {
       const scope = viewScopeMap?.get(view.id)
@@ -159,8 +185,8 @@ export function deriveViewPermissions(
           view.id,
           {
             canAccess: capabilities.canRead && scope.canRead,
-            canConfigure: capabilities.canManageViews && scope.canWrite,
-            canDelete: capabilities.canManageViews && scope.canAdmin,
+            canConfigure: canConfigureSharedView(capabilities, scope, isAdminRole),
+            canDelete: capabilities.canManageViews && (scope.canAdmin || administersViews),
           },
         ]
       }
