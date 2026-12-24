@@ -263,8 +263,9 @@
       <!-- UI-P2-1c: primary CTA migrated to shared MtButton variant="primary". -->
       <MtButton v-if="canCreateRecord && !createInFooter" variant="primary" @click="emit('add-record')">{{ l('toolbar.newRecord') }}</MtButton>
       <!-- 人工补充行 B3 (ADR §8 B3.3): on a registered project sheet in state `allowed` the same place holds
-           「+ 新增人工补充行」 (`canCreateRecord` is off there, so never both). -->
-      <MtButton v-if="manualRowCreate && !canCreateRecord && !createInFooter" variant="primary" data-testid="toolbar-add-manual-row" @click="emit('add-manual-row')">+ {{ manualRowLabel('entry.create', isZh) }}</MtButton>
+           「+ 新增人工补充行」 (`canCreateRecord` is off there, so never both). Focused by hand, since Safari does not
+           focus a clicked button: the dialog gives the focus back to its opener. -->
+      <MtButton v-if="manualRowCreate && !canCreateRecord && !createInFooter" variant="primary" data-testid="toolbar-add-manual-row" @click="($event.currentTarget as HTMLElement).focus(); emit('add-manual-row')">+ {{ manualRowLabel('entry.create', isZh) }}</MtButton>
     </div>
   </div>
 </template>

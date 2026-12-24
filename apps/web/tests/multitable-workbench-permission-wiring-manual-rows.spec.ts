@@ -2740,6 +2740,21 @@ describe('W-11 the create entry (the real toolbar and grid, fed the workbench\'s
     expect(createButtons(await mountReal('MetaToolbar')).map(entryText)).toEqual([text])
   })
 
+  // Safari does not focus a clicked button, and neither does click() here. Ctrl+Z reaches no grid from the page itself.
+  it.each([['grid', 'MetaGridTable', FOOTER_ENTRY], ['kanban', 'MetaToolbar', TOOLBAR_ENTRY]] as const)('%s: once the dialog is closed the focus is back on the clicked entry', async (viewType, component, selector) => {
+    await mount(viewType, withBlock())
+    const entry = (await mountReal(component)).querySelector<HTMLButtonElement>(selector)!
+    expect(document.activeElement).toBe(document.body)
+    entry.click()
+    await flushUi()
+    document.body.querySelector<HTMLElement>('[data-manual-row-field] input')!.focus()
+    expect(document.activeElement).not.toBe(entry)
+    document.body.querySelector<HTMLButtonElement>('[data-action="manual-row-dialog-cancel"]')!.click()
+    await flushUi()
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).toBe(entry)
+  })
+
   it.each([
     ['lock_missing', { state: 'unavailable', reason: 'lock_missing' }, '需管理员修复本表', false],
     ['disabled', { state: 'disabled' }, null, false],
