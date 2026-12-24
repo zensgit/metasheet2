@@ -29,20 +29,23 @@
           <template v-else>
             <span class="meta-view-mgr__name" :title="view.name">{{ view.name }}</span>
             <span class="meta-view-mgr__type">{{ viewTypeLabel(view.type, isZh) }}</span>
-            <button class="meta-view-mgr__action" :title="ml('action.configure')" @click="openConfig(view)">&#x2699;</button>
-            <button class="meta-view-mgr__action" :title="ml('action.conditionalFormatting')" @click="openConditionalFormatting(view)">&#x1F3A8;</button>
-            <button class="meta-view-mgr__action" :title="ml('formatting.scaleAction')" @click="openScaleFormatting(view)">&#x1F4CA;</button>
-            <button class="meta-view-mgr__action" :title="ml('action.rename')" @click="startRename(view)">&#x270E;</button>
+            <!-- Owner decision 2026-12-24: a view this member may not configure keeps its row, with every action disabled. -->
+            <span v-if="isViewLocked(view.id)" class="meta-view-mgr__type" data-view-locked="true" :title="viewLockedHint">{{ isZh ? '只读' : 'Read only' }}</span>
+            <button class="meta-view-mgr__action" :title="ml('action.configure')" :disabled="isViewLocked(view.id)" @click="openConfig(view)">&#x2699;</button>
+            <button class="meta-view-mgr__action" :title="ml('action.conditionalFormatting')" :disabled="isViewLocked(view.id)" @click="openConditionalFormatting(view)">&#x1F3A8;</button>
+            <button class="meta-view-mgr__action" :title="ml('formatting.scaleAction')" :disabled="isViewLocked(view.id)" @click="openScaleFormatting(view)">&#x1F4CA;</button>
+            <button class="meta-view-mgr__action" :title="ml('action.rename')" :disabled="isViewLocked(view.id)" @click="startRename(view)">&#x270E;</button>
             <button
               class="meta-view-mgr__action meta-view-mgr__action--danger"
               :title="ml('action.delete')"
-              :disabled="views.length <= 1"
+              :disabled="views.length <= 1 || isViewLocked(view.id)"
               @click="onDeleteView(view)"
             >&#x1F5D1;</button>
           </template>
         </div>
 
         <div v-if="!views.length" class="meta-view-mgr__empty">{{ ml('view.empty') }}</div>
+        <div v-if="views.some((view) => isViewLocked(view.id))" class="meta-view-mgr__warning" data-testid="view-mgr-locked-note">{{ viewLockedHint }}</div>
       </div>
 
       <div v-if="configTarget" class="meta-view-mgr__config">
@@ -462,6 +465,7 @@ import type {
   MetaKanbanViewConfig,
   MetaTimelineViewConfig,
   MetaView,
+  MetaViewPermission,
 } from '../types'
 import {
   FILTER_OPERATORS_BY_TYPE,
@@ -498,6 +502,7 @@ import {
   weekdayLabel,
   zoomLabel,
 } from '../utils/meta-manager-labels'
+import { metaCoreLabel } from '../utils/meta-core-labels'
 import ConditionalFormattingDialog from './ConditionalFormattingDialog.vue'
 import ScaleFormattingDialog from './ScaleFormattingDialog.vue'
 import { MtButton, MtIconButton } from '../ui'
@@ -523,6 +528,9 @@ const props = defineProps<{
   // #UX-redacted-filter: the viewer's field-read permissions, so a filter value on a field they can't read
   // renders as "value hidden by permissions" (non-editable) instead of a misleading empty input.
   fieldPermissions?: Record<string, MetaFieldPermission>
+  // Per-view annotation from the server. `canConfigure === false` ⇒ that view's row is read-only here (the manager
+  // lists every view of the sheet, not only the one it was opened from). Absent ⇒ unchanged.
+  viewPermissions?: Record<string, MetaViewPermission>
 }>()
 
 const emit = defineEmits<{
@@ -541,6 +549,8 @@ const emit = defineEmits<{
 
 const { isZh } = useLocale()
 const ml = (key: Parameters<typeof managerLabel>[0]) => managerLabel(key, isZh.value)
+const isViewLocked = (viewId: string) => props.viewPermissions?.[viewId]?.canConfigure === false
+const viewLockedHint = computed(() => metaCoreLabel('view.settingsLocked', isZh.value))
 
 const newViewName = ref('')
 const newViewType = ref<string>('grid')

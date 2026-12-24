@@ -654,6 +654,76 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     expect(await evidence()).toEqual(before)
   })
 
+  // #7366: a select / radio whose option differs from the sheet value (fixed or mapped) and multi-choice fields. The payload
+  // of such a config cannot be read back as its row, so the grant seals the persisted row instead: what each mapped column
+  // held, never the option it becomes and never an unmapped column. Every digest stays over the mapped payload.
+  function choices(value: Input): Input {
+    const fields: Array<Row & { id: string }> = [
+      { id: 'grade', control: 'select', options: ['一级', '二级'],
+        selection: { mode: 'map', entries: [{ from: 'A', values: ['一级'] }, { from: 'B', values: ['二级'] }] } },
+      { id: 'pick', control: 'radio', options: ['甲', '乙'], selection: { mode: 'fixed', values: ['乙'] } },
+      { id: 'tags', control: 'multiSelect', options: ['x', 'y', 'z'] },
+      { id: 'marks', control: 'checkbox', options: ['x', 'y', 'z'], selection: { mode: 'fixed', values: ['z', 'x'] } },
+      { id: 'flags', control: 'checkbox', options: ['x', 'y', 'z'],
+        selection: { mode: 'map', entries: [{ from: 'F1', values: ['y', 'x'] }, { from: 'F2', values: ['z'] }] } }]
+    return { config: { ...value.config,
+      fieldCatalog: [...(value.config.fieldCatalog as Row[]), ...fields.map(field => ({ required: false, ...field }))],
+      fieldMap: [...value.config.fieldMap, ...fields.map(field => ({ source: 'col_' + field.id, target: field.id, type: 'string', required: false }))] },
+    rowsText: JSON.stringify((JSON.parse(value.rowsText) as Row[]).map(row => ({ ...row, ...choiceCells, unmapped: 'SYN-UNMAPPED' }))),
+    allocation: value.allocation }
+  }
+  const choiceCells = { col_grade: 'A', col_pick: 'SYN-ANY', col_tags: 'y', col_marks: 'SYN-ANY', col_flags: 'F1' }
+  const chosen = { grade: '一级', pick: '乙', tags: ['y'], marks: ['z', 'x'], flags: ['y', 'x'] }
+
+  it.each(['original', 'equal_integer', 'equal_decimal_exact'])('#7366: a selection draft seals the persisted row (sheet values, mapped columns only) and digests the mapped payload: %s', async mode => {
+    const ordinal = mode === 'original' ? 0 : 2
+    const f = await fixture(choices(input(mode, mode === 'equal_decimal_exact' ? 0.3 : 6)), ordinal)
+    const granted = await first.service.approve(f.request), dbrow = (await tableRows(APPROVAL))[0]
+    const sealed = JSON.parse(await security.decrypt(String(dbrow.snapshot_encrypted))) as Row
+    const selected = sealed.selection as Row, compiled = compile(f.input), planned = compiled.plan.rows[ordinal]
+    expect(planned.payload).toEqual({ project: mode === 'original' ? 'DEMO-P1' : 'DEMO-P3', line: 'LINE-1',
+      qty: mode === 'original' ? 6 : mode === 'equal_integer' ? 2 : 0.1, description: 'synthetic approval part', ...chosen })
+    same(selected.source, compiled.source); same(selected.config, compiled.source.config); same(selected.plan, compiled.plan)
+    // An empty mapped column stays as it was read (null); the unmapped column is not there.
+    same(selected.selectedRow, { projectNo: planned.payload.project, lineId: 'LINE-1', parentCode: null, quantity: planned.payload.qty,
+      description: 'synthetic approval part', ...choiceCells })
+    expect(selected.businessKeyDigest === compiled.rowSpecs[ordinal].businessKeyDigest
+      && selected.rowPayloadDigest === compiled.rowSpecs[ordinal].payloadDigest && selected.planDigest === compiled.planDigest).toBe(true)
+    const expectedDigest = executionDigest({ snapshot: { ...selected, grantRef: granted.grantId,
+      expiresAt: granted.expiresAt, actorId: context().ownerId }, intent: 'create',
+      data: { ...planned.protocolPreview.data, formDataJson: canonical(planned.payload) } })
+    expect(dbrow.execution_payload_digest === expectedDigest && sealed.executionPayloadDigest === expectedDigest).toBe(true)
+    expect((await evidence()).counts).toEqual([1, 0, 0, 1, 0, 0])
+    const admitted = await first.service.admit({ grantId: granted.grantId, submissionId: 'synthetic-submission' })
+    expect([admitted.status, admitted.remainingAttempts, admitted.canSend, admitted.externalWriteAttempted]).toEqual(['admitted', 0, false, false])
+    const ledger = (await tableRows(LEDGER))[0]
+    expect(ledger.id === admitted.ledgerId && ledger.status === 'prepared' && ledger.payload_digest === expectedDigest).toBe(true)
+    expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 1])
+  })
+
+  it.each(['plan-option', 'plan-list', 'source-cell', 'member', 'sealed-row', 'sealed-list'])('#7366: a selection draft or grant with a changed %s is refused before preparing a ledger', async mode => {
+    const f = await fixture(choices(input())), grant = await first.service.approve(f.request)
+    // Every replacement is a value the config allows; only the row it belongs to says otherwise.
+    if (mode === 'member') await corrupt(MEMBERS, 'trg_yida_draft_rows_immutable', 'payload_digest', 'a'.repeat(64))
+    else if (mode === 'sealed-row' || mode === 'sealed-list') {
+      const sealed = JSON.parse(await security.decrypt(String((await tableRows(APPROVAL))[0].snapshot_encrypted))) as Row
+      const selection = sealed.selection as Row
+      if (mode === 'sealed-row') (selection.selectedRow as Row).col_grade = 'B'
+      else ((selection.plan as Compiled['plan']).rows[0].payload).tags = ['z']
+      await corrupt(APPROVAL, 'trg_yida_send_approvals_immutable', 'snapshot_encrypted', await security.encrypt(JSON.stringify(sealed)))
+    } else {
+      const snapshot = JSON.parse(await security.decrypt(String((await tableRows(OP))[0].snapshot_encrypted))) as Row
+      if (mode === 'plan-option') ((snapshot.plan as Compiled['plan']).rows[0].payload).grade = '二级'
+      else if (mode === 'plan-list') ((snapshot.plan as Compiled['plan']).rows[0].payload).flags = ['x', 'y']
+      else (snapshot.source as Row).rowsText = String((snapshot.source as Row).rowsText).replace('"col_grade":"A"', '"col_grade":"B"')
+      await corrupt(OP, 'trg_yida_draft_operations_immutable', 'snapshot_encrypted', await security.encrypt(JSON.stringify(snapshot)))
+    }
+    const before = await evidence()
+    await rejected(first.service.admit({ grantId: grant.grantId, submissionId: 'synthetic-submission' }), mode.startsWith('sealed') ? 'CONFLICT' : 'UNAVAILABLE')
+    expect(await evidence()).toEqual(before)
+    expect(await tableRows(LEDGER)).toEqual([])
+  })
+
   it.each(['prepared', 'not_sent'])('new grants, operations and aliases cannot release the permanent 089 business-key fence in %s', async status => {
     const f = await fixture(), granted = await first.service.approve(f.request)
     const admitted = await first.service.admit({ grantId: granted.grantId, submissionId: 'synthetic-submission' })
