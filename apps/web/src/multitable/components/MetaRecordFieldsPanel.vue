@@ -166,7 +166,7 @@
             v-field-value="[textControlValue(controlValue(field.id)), record?.id]"
             :aria-invalid="fieldAriaInvalid(field.id)"
             :aria-describedby="fieldAriaDescribedBy(field.id)"
-            @change="emitPatch(field.id, ($event.target as HTMLInputElement).value)"
+            @change="commitCode(field.id, $event.target as HTMLInputElement)"
           />
           <input
             v-else-if="canEditField(field.id) && field.type === 'qrcode'"
@@ -178,7 +178,7 @@
             v-field-value="[textControlValue(controlValue(field.id)), record?.id]"
             :aria-invalid="fieldAriaInvalid(field.id)"
             :aria-describedby="fieldAriaDescribedBy(field.id)"
-            @change="emitPatch(field.id, ($event.target as HTMLInputElement).value)"
+            @change="commitCode(field.id, $event.target as HTMLInputElement)"
           />
           <input
             v-else-if="canEditField(field.id) && field.type === 'location'"
@@ -458,7 +458,7 @@ import MetaDateTimeInput from './cells/MetaDateTimeInput.vue'
 import MetaDateTimePicker from './cells/MetaDateTimePicker.vue'
 import { qrSvgFromText } from '../utils/qr-code'
 import { isImeKeyEvent } from '../utils/ime-keys'
-import { vFieldValue } from '../utils/field-value-directive'
+import { revertFieldValue, shownFieldValue, vFieldValue } from '../utils/field-value-directive'
 import {
   canEditField as canEditFieldShared,
   formatRecordFieldValue,
@@ -576,8 +576,16 @@ function onNumberChange(fieldId: string, event: Event) {
   emitPatch(fieldId, input.value === '' ? null : Number(input.value))
 }
 
-function emitPatch(fieldId: string, value: unknown) {
-  rejectedDrafts.value = { ...rejectedDrafts.value, [fieldId]: value }
+// barcode, qrcode: the server stores them trimmed, so that is what is sent. The box keeps its text until the answer:
+// rewriting it here would cost it its typing history. Only spaces added to what it showed is not an edit.
+function commitCode(fieldId: string, input: HTMLInputElement) {
+  const text = input.value.trim()
+  if (text === shownFieldValue(input) && !fieldError(fieldId)) revertFieldValue(input)
+  else emitPatch(fieldId, text, input.value)
+}
+
+function emitPatch(fieldId: string, value: unknown, draft = value) {
+  rejectedDrafts.value = { ...rejectedDrafts.value, [fieldId]: draft }
   emit('patch', fieldId, value)
 }
 

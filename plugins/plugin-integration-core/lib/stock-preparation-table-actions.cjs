@@ -2730,7 +2730,7 @@ function mayReopenProtectedSpecification(consult) {
 // read hardening. Only the latter has a sheet, a refresh ledger and a write plan.
 async function readProjectExpansion({
   action, parameters, sourceAdapter, extFieldMapping, b2aTrialRegistration, b2aClaimStore,
-  b2aSourceObjects, b2aNow, governedEntry = null, refresh = null,
+  b2aSourceObjects, b2aNow, governedEntry = null, refresh = null, requireCompleteBatch = false,
 }) {
   // R-69 1b-i — CHECKPOINT 1, BEFORE THE SOURCE READ: the signal, then `await checkpoint()`, ahead of the
   // first call that can touch the source (the armed B2a schema pin just below reads its schema). No-op
@@ -2772,9 +2772,10 @@ async function readProjectExpansion({
     // reconcile all come through here), so this lane's expansion always carries `readPhase`.
     // The walk's output does not depend on it; only how many reads are in flight does.
     readConcurrency: actionReadConcurrency(action),
-    // E3-02's 断游标 half. Armed only: a page that claims `done: false` and offers no cursor stops
-    // being a silent truncation and becomes a refusal.
-    requireCompleteBatch: Boolean(b2aTrialRegistration),
+    // E3-02's 断游标 half: a page that claims `done: false` and offers no cursor stops being a silent
+    // truncation and becomes a refusal. Armed only, and for the first pull's source check, which says whether an
+    // assembly has components: a batch that broke off cannot.
+    requireCompleteBatch: requireCompleteBatch || Boolean(b2aTrialRegistration),
     // PR-3a: the #6502 demand-evidence recorder opens on THIS key, for a governed project only (a conditional
     // spread, never `demandEvidence: undefined`): a not-governed expansion stays byte-identical.
     ...(refresh && refresh.governed ? { demandEvidence: refresh.evidenceOptions } : {}),
@@ -2813,13 +2814,16 @@ async function checkStockPreparationProjectSource(input) {
   const { expansion } = await readProjectExpansion({
     action, parameters, sourceAdapter: input.sourceAdapter, extFieldMapping: input.extFieldMapping,
     b2aTrialRegistration, b2aSourceObjects, b2aClaimStore: input.b2aClaimStore, b2aNow: input.now,
+    requireCompleteBatch: true,
   })
   if (expansion.status === 'not_found' && !expansion.errors.length) return 'not_found'
-  if (!(expansion.summary.rootMatches > 0) || hasHardApplyBlockingRowErrors(expansion)) return 'failed'
+  if (!(expansion.summary.rootMatches > 0)) return 'failed'
   // The regular preview can route a large BOM to background processing, or refer individual
   // rows for review. Neither is permission to write. A read fault or timeout is never a match.
   if (expansion.errors.length && (!isLargeBomBoundedExpansion(expansion)
     || expansion.errors.some(error => error.type === 'read_time_limit_exceeded'))) return 'failed'
+  // PLM answered, and an active BOM in it has no component rows: trying again changes nothing until PLM is completed.
+  if (hasHardApplyBlockingRowErrors(expansion)) return 'incomplete'
   if (expansion.rows.length > 0) return 'ready'
   return expansion.status === 'expanded' ? 'empty' : 'failed'
 }
