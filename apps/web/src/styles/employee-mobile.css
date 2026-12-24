@@ -5,6 +5,22 @@
 }
 
 @media (max-width: 768px) {
+  .mt-workbench > .mt-workbench__capability-banner[data-capability-origin-banner] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px 6px;
+    border-radius: 8px;
+    padding-block: 6px;
+    overflow-wrap: anywhere;
+  }
+
+  .mt-workbench > .mt-workbench__capability-banner[data-capability-origin-banner] > span {
+    grid-column: 1 / -1;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
   .app-main section.user-admin {
     grid-template-columns: minmax(0, 1fr);
     padding: 12px;
