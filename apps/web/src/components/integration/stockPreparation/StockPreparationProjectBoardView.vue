@@ -2323,6 +2323,9 @@ async function onHomePullProject(value: string): Promise<void> {
       const message = result?.message || bi('未完成拉取，请重试。', 'Pull did not finish. Try again.')
       if (result?.cancelled) pullNotice.value = message
       else pullError.value = message
+      // The page stays on the list, and nothing else re-reads it: without this a sheet the run just created is missing
+      // until a reload, under a notice that says it was created.
+      if (result?.listChanged) void loadDirectory()
       return
     }
     const session = boardSession

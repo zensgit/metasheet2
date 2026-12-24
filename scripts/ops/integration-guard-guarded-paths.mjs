@@ -45,6 +45,7 @@ export const GUARDED_PATH_ENTRIES = Object.freeze([
   'apps/web/tests/MetaMaterialChangeRules.spec.ts',
   'apps/web/tests/StockPreparationRuleMatrix.spec.ts',
   'apps/web/tests/StockPreparationYidaConnectionReuse.spec.ts',
+  'apps/web/tests/StockPreparationYidaFieldValue.spec.ts',
   'apps/web/tests/StockPreparationYidaOptions.spec.ts',
   'apps/web/tests/StockPreparationYidaOwnerSend.spec.ts',
   'apps/web/tests/StockPreparationYidaPreview.spec.ts',

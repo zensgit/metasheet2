@@ -787,6 +787,7 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY'],
     [422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE'],
     [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+    [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW'],
     [403, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED'],
     [400, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID'],
   ] as const)('source check stops before planning, no fallback to blank creation (%s)', async (status, code) => {
@@ -956,6 +957,7 @@ describe('PT-CODES — every project-sheet refusal says who acts next', () => {
   it('each refusal code has its own two-line sentence (never the generic one)', () => {
     expect(STOCK_PREP_PROJECT_TARGET_ERROR_CODES.length).toBeGreaterThanOrEqual(11)
     expect(STOCK_PREP_PROJECT_TARGET_ERROR_CODES).toContain('STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE')
+    expect(STOCK_PREP_PROJECT_TARGET_ERROR_CODES).toContain('STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW')
     for (const code of STOCK_PREP_PROJECT_TARGET_ERROR_CODES) {
       const entry = STOCK_PREP_ERROR_PLAIN[code]
       expect(entry, code).toBeTruthy()

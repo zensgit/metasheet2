@@ -24,10 +24,21 @@ function definition(control: string, extra: Row = {}) {
     businessKey: ['idempotencyKey'], emptyKeyFields: [],
   } }
 }
+// The 产品资料表 layout (slot 1): the seven identity fields and the quantity; `material` is the field under test.
+const identity = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode']
+function product(control: string, extra: Row = {}, slot = 1) {
+  const sources = [...identity, 'quantity']
+  return { name: '合成表', connectionId, columns: sources.map(source => ({ fieldId: 'f_' + source, source })), config: {
+    version: 2, kind: 'yida-form-protocol-static', intent: 'create', target,
+    fieldCatalog: sources.map(source => (source === 'material' ? { id: source, control, required: true, options, ...extra }
+      : { id: source, control: source === 'quantity' ? 'number' : 'text', required: true }) as Row),
+    fieldMap: sources.map(source => ({ source, target: source, type: source === 'quantity' ? 'number' : 'string', required: true })),
+    businessKey: slot === 1 ? identity : ['idempotencyKey'], emptyKeyFields: [],
+  } }
+}
 
 // Exercise the actual save/read projections against JSON storage. No network, external store or send port.
-function fixture(type = 'string') {
-  let stored: Row | undefined
+function fixture(type = 'string', slot = 2, stored?: Row) {
   let operation: Row | undefined
   const data = { key: 'synthetic-key', column: '备料' }
   const query: Queryable['query'] = async (sql, params = []) => {
@@ -66,12 +77,13 @@ function fixture(type = 'string') {
   const sheet = {
     resolveAccess: async () => ({ userId: actor.actorId, live: true, canRead: true, canExport: true, bounded: false }),
     resolveProjectSheet: async () => ({ projectNo: 'SYN' }),
-    loadFields: async () => [{ id: 'key', type: 'string', property: { stockPreparation: { key: true } } }, { id: 'column', type }],
-    readableFieldIds: async () => new Set(['key', 'column']),
+    loadFields: async () => [{ id: 'key', type: 'string', property: { stockPreparation: { key: true } } }, { id: 'column', type },
+      ...identity.map(source => ({ id: 'f_' + source, type: 'string' })), { id: 'f_quantity', type: 'number' }],
+    readableFieldIds: async () => new Set(['key', 'column', 'f_quantity', ...identity.map(source => 'f_' + source)]),
     loadRecord: async () => [{ id: 'record', data }], readableRecordIds: async () => new Set(['record']),
   } as unknown as YidaSheetSourceDependencies
   const execute = (action: Parameters<typeof settings.execute>[4]) => settings.execute({} as Request, actor, sheet,
-    [{ slot: 2, targetRef: scope.targetRef, ...target }], action, new AbortController().signal, prepare)
+    [{ slot, targetRef: scope.targetRef, ...target }], action, new AbortController().signal, prepare)
   // The production router over the same settings and storage. Only the ports around it are synthetic.
   const post = async (path: 'save' | 'state' | 'draft', body: Row) => {
     const req = Object.assign(new EventEmitter(), { method: 'POST', url: '/target-settings/' + path, headers: {}, query: {}, body,
@@ -182,5 +194,36 @@ describe('YiDa target settings v2 choice catalogue', () => {
     }
     expect(f.verifyTargetConnection).not.toHaveBeenCalled()
     await expect(fixture('number').save(definition('checkbox', { selection: fixed }))).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+  })
+
+  // The send authority refuses such a row on every push (the key of a record already in the form is its form values).
+  const same = { mode: 'map', entries: options.map(from => ({ from, values: [from] })) }
+  const altered: Array<[string, Row]> = [['select', { selection: { mode: 'map', entries: [{ from: '甲', values: ['乙'] }] } }],
+    ['select', { selection: { mode: 'map', entries: [...same.entries.slice(0, 1), { from: '丙', values: ['乙'] }] } }],
+    ['radio', { selection: fixed }], ['multiSelect', {}], ['checkbox', { selection: mapped }], ['checkbox', { selection: same }]]
+  it('slot 1 refuses to save an identity field that is not sent as it is; a plain choice or a same-value map is saved', async () => {
+    const f = fixture('string', 1)
+    for (const [control, extra] of altered) {
+      await expect(f.save(product(control, extra))).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+    }
+    expect(f.verifyTargetConnection).not.toHaveBeenCalled()
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
+    for (const [control, extra] of [['text', { options: undefined }], ['select', {}], ['radio', { selection: same }]] as const) {
+      const input = JSON.parse(JSON.stringify(product(control, extra)))
+      expect(await fixture('string', 1).save(input)).toMatchObject({ config: input.config, version: 1 })
+    }
+  })
+
+  it('the rule is for saving only: a stored slot-1 setting of that kind still lists and toggles, and a managed target is not restricted', async () => {
+    for (const [control, extra] of altered) {
+      const definition = product(control, extra)
+      const f = fixture('string', 1, { target_ref: scope.targetRef, version: 1, enabled: true, definition })
+      expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [{ ...scope, ...definition, version: 1, enabled: true }] })
+      expect(await f.execute({ kind: 'state', ...scope, expectedVersion: 1, enabled: false })).toMatchObject({ config: definition.config, version: 2 })
+      await expect(f.execute({ kind: 'save', ...scope, expectedVersion: 2, enabled: true, definition })).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+      // The same columns on a managed target: its key is the server's creation identity, so nothing is refused.
+      const managed = product(control, extra, 2)
+      expect(await fixture().save(managed)).toMatchObject({ config: managed.config, version: 1 })
+    }
   })
 })

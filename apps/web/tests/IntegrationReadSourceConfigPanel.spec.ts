@@ -14,11 +14,12 @@ import {
   buildReadSourceConfigPayload,
   createReadSourceConfigDraft,
   isCoarseSafeRelativeReadPath,
+  listReadSourceConfigs,
   normalizeReadSourceProbeEvidence,
   validateReadSourceDraft,
   type ReadSourceConfigDraft,
 } from '../src/services/integration/readSourceConfigs'
-import type { WorkbenchExternalSystem } from '../src/services/integration/workbench'
+import { listWorkbenchExternalSystems, type WorkbenchExternalSystem } from '../src/services/integration/workbench'
 
 function jsonResponse(data: unknown): Response {
   return new Response(JSON.stringify({ ok: true, data }), {
@@ -838,5 +839,37 @@ describe('IntegrationReadSourceConfigPanel', () => {
     expect(audit.textContent).toContain('保存新版本')
     expect(audit.textContent).toContain('状态变更')
     expect(audit.textContent).toContain('consultant_1')
+  })
+})
+
+describe('lists to choose from', () => {
+  // The server's own cut: 100 rows unless asked for more, never more than 500.
+  const total = 501
+  const answer = (url: string) => {
+    const query = new URL(url, 'http://x').searchParams
+    const offset = Number(query.get('offset') ?? 0)
+    const end = Math.min(total, offset + Math.min(500, Number(query.get('limit') ?? 100)))
+    return jsonResponse(Array.from({ length: end - offset }, (_, index) => ({
+      id: `row_${offset + index}`, systemId: 'sys_1', object: 'o', mode: 'list_page', status: 'approved', version: 1,
+    })))
+  }
+
+  beforeEach(() => {
+    apiFetchMock.mockReset()
+    apiFetchMock.mockImplementation(async (url: string) => answer(url))
+  })
+
+  it.each([
+    ['reads', (all?: boolean) => listReadSourceConfigs({ workspaceId: 'ws_1' }, { status: 'approved', all })],
+    ['connections', (all?: boolean) => listWorkbenchExternalSystems({ workspaceId: 'ws_1' }, { all })],
+  ])('%s come whole when all are asked for', async (_name, list) => {
+    const rows = await list(true)
+    expect(rows).toHaveLength(total)
+    expect(rows.at(-1)?.id).toBe('row_500')
+    expect(apiFetchMock).toHaveBeenCalledTimes(2)
+    expect(apiFetchMock.mock.calls.every(([url]) => String(url).includes('workspaceId=ws_1'))).toBe(true)
+    apiFetchMock.mockClear()
+    expect(await list()).toHaveLength(100)
+    expect(String(apiFetchMock.mock.calls[0][0])).not.toMatch(/limit|offset/)
   })
 })

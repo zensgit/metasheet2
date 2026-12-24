@@ -234,8 +234,9 @@ describe('apiFetch', () => {
   it.each(['token', 'actor', 'tenantId', 'exp'])('rejects a marker with a mismatching %s binding', field => {
     const jwt = (org: string) => `header.${btoa(JSON.stringify({ userId: 'actor', tenantId: org, exp: Math.floor(Date.now() / 1000) + 60 }))}.signature`
     const auth = useAuth()
-    auth.setToken(jwt('org-a'))
-    auth.setExplicitSessionOrg(jwt('org-b'), 'org-b', jwt('org-a'))
+    const a = jwt('org-a') // made once: two tokens differ when the second changes between them
+    auth.setToken(a)
+    auth.setExplicitSessionOrg(jwt('org-b'), 'org-b', a)
     const marker = JSON.parse(store['metasheet.explicitSessionOrg.v1'])
     marker[field] = 'mismatch'
     store['metasheet.explicitSessionOrg.v1'] = JSON.stringify(marker)

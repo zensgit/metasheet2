@@ -3400,6 +3400,50 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
   })
 
+  it.each([
+    { name: 'a cancelled write after creating the sheet', created: true, blocked: false, rereads: 1 },
+    { name: 'a blocked preview after creating the sheet', created: true, blocked: true, rereads: 1 },
+    { name: 'a cancelled write on an existing sheet', created: false, blocked: false, rereads: 0 },
+  ])('re-reads the home list only when the run changed it: $name', async ({ created, blocked, rereads }) => {
+    const newProject = 'SYN-NEW-1'
+    let exists = !created
+    const state = () => (exists ? todoTarget : { ...todoTarget, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
+      may: { create: true, archive: false, restore: false } })
+    const projectTargetApi = {
+      get: vi.fn(async () => state()),
+      create: vi.fn(async () => { exists = true; return { ...todoTarget, created: true } }),
+      list: vi.fn().mockResolvedValue(null),
+    }
+    const syncApi = syncApiDouble(blocked
+      ? { dryRun: vi.fn().mockResolvedValue({ status: 'blocked', canApply: false, dryRunToken: null }) } : {})
+    const root = await mountBoard({ projectNo: '', syncApi, projectTargetApi })
+    const listReads = () => projectTargetApi.list.mock.calls.length
+    const directoryReads = () => h.apiFetch.mock.calls.filter(([url]) => String(url).includes('includePullTargets=1')).length
+    const before = { list: listReads(), directory: directoryReads() }
+    const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+    search.value = newProject
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-quick-open"]')!.click()
+    await flush()
+    if (!created) {
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-target-prompt-confirm"]')!.click()
+      await flush()
+    }
+    if (!blocked) {
+      // Waiting on the operator: nothing has been re-read yet.
+      expect(listReads()).toBe(before.list)
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-target-prompt-cancel"]')!.click()
+      await flush()
+    }
+    expect(projectTargetApi.create).toHaveBeenCalledTimes(created ? 1 : 0)
+    expect(syncApi.apply).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+    expect(root.textContent).toContain(created ? '项目表已建立' : '已取消本次写入')
+    expect(listReads() - before.list).toBe(rereads)
+    expect(directoryReads() - before.directory).toBe(rereads)
+  })
+
   it('retains the typed number and the list on a refused preview, without loading a board or writing', async () => {
     const dryRun = vi.fn().mockResolvedValue({ status: 'not_found', canApply: false, dryRunToken: null })
     const syncApi = syncApiDouble({ dryRun })

@@ -141,6 +141,8 @@ const props = defineProps<{
   /** T9-W: when provided, an update row gets a Revert action wired through these (the workbench owns the client). */
   previewRevert?: (revisionId: string) => Promise<ConfigRestorePreview>
   executeRevert?: (revisionId: string, previewToken: string, confirm?: ConfigRestoreExecuteConfirm) => Promise<void>
+  /** Per-view annotation: no Revert on a revision of a view with `canConfigure === false`. A view without one ⇒ unchanged. */
+  viewPermissions?: Record<string, { canConfigure?: boolean }>
 }>()
 
 const emit = defineEmits<{ (e: 'close'): void; (e: 'filter-change', entityType: string): void; (e: 'reverted'): void }>()
@@ -338,7 +340,9 @@ const emptyRevertState = (): RevertState => ({
 })
 const revert = ref<RevertState>(emptyRevertState())
 let revertGeneration = 0
-const canRevert = (_rev: MetaConfigRevision): boolean => typeof props.previewRevert === 'function'
+// A view this member may not configure (owner decision 2026-12-24): the server refuses its revert, so it is not offered.
+const canRevert = (rev: MetaConfigRevision): boolean => typeof props.previewRevert === 'function'
+  && !(rev.entityType === 'view' && props.viewPermissions?.[rev.entityId]?.canConfigure === false)
 const canConfirmCurrentPreview = computed(() => {
   const preview = revert.value.preview
   if (!preview || !canExecutePreview(preview)) return false
