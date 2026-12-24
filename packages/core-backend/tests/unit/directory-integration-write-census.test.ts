@@ -74,8 +74,16 @@ type Classification =
   | { path: string; owner: string; kind: WriteKind; contains: string; via: 'local-anchor'; localOnly: string }
   /** Sets none of the four columns. */
   | { path: string; owner: string; kind: 'update-other-columns'; contains: string; via: 'other-columns' }
+  /**
+   * MO-A1b discard: deletes the connections of one directory source that never synced, in the command's own
+   * transaction, after the source and its connections are locked and every referencing row is counted. A delete
+   * removes pull sources and never adds one, so it does not need the gate; it is confined to the ids the command
+   * selected by the source's exact triple (`confinedTo`).
+   */
+  | { path: string; owner: string; kind: 'delete'; contains: string; via: 'source-discard'; confinedTo: string }
 
 const SYNC = 'directory/directory-sync.ts'
+const SOURCES = 'directory/org-directory-sources.ts'
 const CARD = 'integrations/dingtalk/approval-card-config.ts'
 
 const CLASSIFIED: readonly Classification[] = [
@@ -103,6 +111,7 @@ const CLASSIFIED: readonly Classification[] = [
   { path: CARD, owner: 'generateApprovalCardLinkSecret', kind: 'update-other-columns', contains: 'WHERE id = $1 AND provider = $4', via: 'other-columns' },
   { path: CARD, owner: 'saveApprovalCardPublicAppUrl', kind: 'update-other-columns', contains: 'WHERE id = $1 AND provider = $4', via: 'other-columns' },
   { path: CARD, owner: 'saveApprovalCardPublicAppUrl', kind: 'update-other-columns', contains: "SET config = COALESCE(config, '{}'::jsonb) - $2::text,", via: 'other-columns' },
+  { path: SOURCES, owner: 'discardDirectorySource', kind: 'delete', contains: 'DELETE FROM directory_integrations', via: 'source-discard', confinedTo: 'WHERE id = ANY($1::uuid[]) RETURNING id' },
 ]
 
 /** The one directory outside the population, as a path relative to `src`. */
@@ -353,6 +362,7 @@ function census(files: SourceFile[]): string[] {
     if (entry.via === 'gate' && !member.passedToGate) offences.push(`${at} is not the write callback of ${GATE_FUNCTION}`)
     if (entry.via === 'local-anchor' && !member.text.includes(entry.localOnly)) offences.push(`${at} is not confined to the local directory anchor`)
     if (entry.via === 'other-columns' && member.kind !== 'update-other-columns') offences.push(`${at} sets a source column`)
+    if (entry.via === 'source-discard' && (member.kind !== 'delete' || !member.text.includes(entry.confinedTo))) offences.push(`${at} is not the discard of one source's connections`)
   }
   for (const entry of CLASSIFIED) {
     const count = members.filter((member) => matches(entry, member)).length
@@ -407,20 +417,22 @@ describe('census of statements that write directory_integrations', () => {
     expect(members).toHaveLength(CLASSIFIED.length)
     const byKind = (kind: WriteKind) => members.filter((member) => member.kind === kind).length
     expect({ insert: byKind('insert'), delete: byKind('delete'), source: byKind('update-source-columns'), other: byKind('update-other-columns'), builder: byKind('query-builder') })
-      .toEqual({ insert: 2, delete: 0, source: 3, other: 9, builder: 0 })
+      .toEqual({ insert: 2, delete: 1, source: 3, other: 9, builder: 0 })
   })
 
-  it('the statements that decide an organisation\'s pull sources are the two gated writes and the local anchor', () => {
+  it('the statements that decide an organisation\'s pull sources are the two gated writes, the local anchor and the source discard', () => {
     const deciding = population(SOURCE).filter((member) => member.kind !== 'update-other-columns')
     expect(deciding.map((member) => `${member.owner}:${member.kind}:${member.passedToGate ? 'gate' : 'direct'}`).sort()).toEqual([
       'createDirectoryIntegration:insert:gate',
+      // MO-A1b: removes the connections of a discarded source; never adds a pull source.
+      'discardDirectorySource:delete:direct',
       'getOrCreateLocalIntegrationInTransaction:insert:direct',
       'getOrCreateLocalIntegrationInTransaction:update-source-columns:direct',
       // The save, in its two texts; both sit in the one function handed to the gate.
       'updateDirectoryIntegration:update-source-columns:gate',
       'updateDirectoryIntegration:update-source-columns:gate',
     ])
-    expect(deciding.every((member) => member.path === SYNC)).toBe(true)
+    expect(deciding.filter((member) => member.path !== SYNC).map((member) => `${member.path}:${member.owner}`)).toEqual([`${SOURCES}:discardDirectorySource`])
   })
 
   it('the two texts of the save differ by the locked-status guard and nothing else', () => {
@@ -462,7 +474,7 @@ describe('census of statements that write directory_integrations', () => {
   it('positive control: a gated write taken out of the gate fails the census', () => {
     const create = withText(SOURCE, SYNC, (text) => edited(
       text,
-      /runGatedPullSourceWrite\(\s*\{ orgId: DEFAULT_ORG_ID, provider: DEFAULT_PROVIDER, corpId: normalized\.corpId, enforce: 'flagged' \},\s*insert,\s*\)/,
+      /runGatedPullSourceWrite\(\s*\{ orgId, provider: DEFAULT_PROVIDER, corpId: normalized\.corpId, enforce: 'flagged' \},\s*insert,\s*\)/,
       'insert({ query }).then((result) => ({ result, ...UNGATED_INTEGRATION_WRITE }))',
     ))
     expect(census(create).join('\n')).toContain(`(insert in createDirectoryIntegration) is not the write callback of ${GATE_FUNCTION}`)

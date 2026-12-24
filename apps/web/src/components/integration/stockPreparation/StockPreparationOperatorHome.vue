@@ -1146,7 +1146,12 @@ async function openSheet(no: string, fromSearch = false) {
   try {
     const checked = await targetApiOf().readVerifiedSheet?.(no, sheet, current)
     if (!current()) return
-    if (checked?.sheetId && checked.viewId && (!sheet || checked.sheetId === sheet)) {
+    if (checked && 'none' in checked) {
+      // Where the site uses no project sheets (whatever this page listed before), a project is worked on in its page,
+      // as is an unlisted number typed in without a sheet. A sheet that cannot be read is never replaced by a page.
+      if (checked.none === 'disabled' || (fromSearch && !row)) emit('open-project', no)
+      else unavailable()
+    } else if (checked?.sheetId && checked.viewId && (!sheet || checked.sheetId === sheet)) {
       emit('open-multitable', checked)
     } else unavailable()
   } catch {

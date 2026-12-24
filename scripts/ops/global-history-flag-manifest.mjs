@@ -1431,6 +1431,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isStepOnErrorEnabled',
   },
   {
+    key: 'INTEGRATION_CONNECTION_SHARING_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS C2a — tenant sharing of approved automation reads. Default OFF, exact literal 'true' only. When OFF the plugin refuses new grants with 403 and ignores existing grants. The owner or an integration admin can still revoke them. When ON only the connection owner can grant access. An authorized caller must opt in and supply the current grant ID to read as the owner. Existing core callers do not opt in. The automation call switch remains independent.",
+    source: 'plugins/plugin-integration-core/lib/connection-share-store.cjs#isConnectionSharingEnabled',
+  },
+  {
     key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -1547,6 +1558,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       "Default OFF; only the byte-exact literal 'true' enables continuous authorization of established realtime connections (the default collaboration channel and the /yjs namespace). No trim or case folding. On: every protected receive and delivery is re-checked against the committed session, watermark and membership facts of the session the connection is bound to; a connection whose session is no longer current is closed and a new handshake with the same credential is refused; each serving process holds one dedicated database session for invalidation notices, outside its pool; while that session or the authoritative read is unavailable the instance serves no protected realtime traffic. Off, with no committed login scope and no enablement record in the database: ordinary collaboration behaves as before with no extra statement and no listening session. Off while the database carries a committed login scope: protected realtime handshakes are refused. The switch is not an authorization input and never restores a revoked session. Every process that serves realtime traffic must carry the same value. Setting a deployed value is a separate owner decision.",
     source: 'packages/core-backend/src/realtime-authz/revalidation-flag.ts#isRealtimeRevalidationEnabled',
+  },
+  {
+    key: 'MULTI_ORG_DIRECTORY_SOURCES_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "MO-A1b (multi-organization ADR v5 C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). On: platform administrators may unbind, rebind and discard directory sources and switch the persisted `directory_sources` rule between shadow and enforcing (POST /api/admin/directory/sources/:sourceId/unbind, /rebind, DELETE /sources/:sourceId, POST /sources/enforcement). Off: those four routes answer 409 MULTI_ORG_DISABLED before any read. The variable never relaxes the database: a database already switched to enforcing stays enforcing when it is turned off, and returning to shadow needs the variable on (and is refused once multi-organization data is latched). Turning it on, and each switch to enforcing, are separate owner decisions.",
+    source: 'packages/core-backend/src/directory/org-directory-sources.ts#isDirectorySourceCommandsEnabled',
   },
 ])
 

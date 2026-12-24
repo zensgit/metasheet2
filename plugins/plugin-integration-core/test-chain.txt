@@ -37,6 +37,7 @@ node __tests__/db.test.cjs
 node __tests__/external-systems.test.cjs
 node __tests__/external-systems-write-rules.test.cjs
 node __tests__/external-system-rebind.test.cjs
+node __tests__/external-system-connection-owner.test.cjs
 node __tests__/external-systems-list-workspace-fallback.test.cjs
 node __tests__/external-systems-delete-dependent-references.test.cjs
 node __tests__/external-systems-delete-bind-lock-protocol.test.cjs
@@ -44,6 +45,7 @@ node __tests__/connection-resolver.test.cjs
 node __tests__/legacy-binding-canonical-invariant.test.cjs
 node __tests__/pr1-canonical-legacy-read-equivalence.test.cjs
 node __tests__/adapter-contracts.test.cjs
+node __tests__/adapter-read-setup-describe.test.cjs
 node __tests__/provenance-contracts.test.cjs
 node __tests__/connector-action-contracts.test.cjs
 node __tests__/connector-template-derive.test.cjs
@@ -242,6 +244,8 @@ node __tests__/payload-redaction.test.cjs
 node __tests__/pipeline-runner.test.cjs
 node __tests__/governed-entry-abort-checkpoints.test.cjs
 node __tests__/governed-configured-read-entry.test.cjs
+node __tests__/connection-read-principal.test.cjs
+node __tests__/connection-sharing.test.cjs
 node __tests__/connection-call-service.test.cjs
 node __tests__/integration-run-port.test.cjs
 node __tests__/integration-run-finished-publish.test.cjs
