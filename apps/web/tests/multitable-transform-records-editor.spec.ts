@@ -41,6 +41,7 @@ const listSystems = vi.hoisted(() => vi.fn())
 const flagState = vi.hoisted(() => ({
   integrationAutomationCallConnection: false as boolean,
   automationStepOutputs: false as boolean,
+  integrationAutomationCallConnectionSchedule: true as boolean,
 }))
 
 vi.mock('../src/stores/featureFlags', () => ({
@@ -920,6 +921,16 @@ describe('transform_records rule editor', () => {
     const second = mountEditor({ rule: null, seedRule: seed(storedCall({ inputs: { key: 'SO-1' } })), onSave: plain })
     await flush()
     expect(await save(second.container, plain)).not.toHaveProperty('enabled')
+    release(second)
+    flagState.integrationAutomationCallConnectionSchedule = false
+    try {
+      const off = vi.fn()
+      const third = mountEditor({ rule: null, seedRule: seed(storedCall({ inputs: { key: 'SO-1' } })), onSave: off })
+      await flush()
+      expect((await save(third.container, off)).enabled, 'scheduled reads are off').toBe(false)
+    } finally {
+      flagState.integrationAutomationCallConnectionSchedule = true
+    }
   }, 20000)
 
   it('one value listed twice in a table blocks the save instead of losing a line', async () => {
@@ -937,6 +948,31 @@ describe('transform_records rule editor', () => {
     setControl([...trPanel(container, 1).querySelectorAll('[data-field="reshapeDictFrom"]')][1], '1')
     await flush()
     expect(blockText(container, 'reshape:dict_duplicate:1')).toContain('「1」')
+  }, 20000)
+
+  it('while scheduled reads are off, a rule that reads is preview only: a new one is saved switched off, an enabled one is not saved', async () => {
+    bothOn()
+    const actions = [{ type: 'call_connection', config: storedCall({ inputs: { key: 'SO-1' } }) }]
+    const note = (container: Element) => ccPanel(container).querySelector('[data-field="callConnectionScheduleOff"]')
+    const on = mountEditor({ rule: rule({ enabled: true, actions }) })
+    await flush()
+    expect(note(on.container)).toBeNull()
+    expect(q(on.container, '[data-reason-key="callConnection:schedule_off"]')).toBeNull()
+
+    flagState.integrationAutomationCallConnectionSchedule = false
+    try {
+      const off = mountEditor({ rule: rule({ enabled: true, actions }) })
+      await flush()
+      expect(note(off.container)?.textContent).toContain('本部署没有开启定时读取')
+      expect(blockText(off.container, 'callConnection:schedule_off')).toContain('请先停用再保存')
+      expect((q(off.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+
+      const stored = mountEditor({ rule: rule({ enabled: false, actions }) })
+      await flush()
+      expect(q(stored.container, '[data-reason-key="callConnection:schedule_off"]')).toBeNull()
+    } finally {
+      flagState.integrationAutomationCallConnectionSchedule = true
+    }
   }, 20000)
 
   it('req 8: a rule that uses a picked row says it can only be previewed, and an enabled rule cannot be saved', async () => {

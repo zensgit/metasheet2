@@ -31,6 +31,11 @@ export function isAutomationStepOutputsEnabled(env: NodeJS.ProcessEnv = process.
   return env.AUTOMATION_STEP_OUTPUTS_ENABLED === 'true'
 }
 
+/** Off: a rule that reads an external system can be saved and previewed, but not left on, retried or run by its schedule. */
+export function isCallConnectionScheduleEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED === 'true'
+}
+
 /** Registered, read by nothing: a write operation is refused at save whatever any switch says (ADR §7.8). */
 export const CALL_CONNECTION_FLAGS_NOT_READ = Object.freeze([
   'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED',
