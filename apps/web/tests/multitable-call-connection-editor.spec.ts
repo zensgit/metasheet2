@@ -398,11 +398,12 @@ describe('call_connection rule editor', () => {
     flagState.integrationAutomationCallConnection = true
     listReads.mockResolvedValue([ORDERS, SHARED])
     listSystems.mockResolvedValue([{ id: 'sys_sql', access: 'inactive' }, { id: 'sys_shared', access: 'unsupported' }])
-    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ configId: 'cfg_other' }) }] }) })
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({}) }] }) })
     await flush()
     const text = (field: string) => q(container, `[data-field="${field}"]`)?.textContent?.trim()
     expect(text('callConnectionInactive')).toBe('有 1 条读取的连接已停用，没有列出来。')
     expect(['callConnectionUnshared', 'callConnectionUnlisted', 'callConnectionListEmpty'].map(text)).toEqual([undefined, undefined, undefined])
+    expect(epOptions(panel(container).querySelector('[data-field="callConnectionRead"]')).map((opt) => opt.value)).toEqual(['cfg_orders'])
   })
 
   it('keeps the saved read id and name when its connection becomes none', async () => {
@@ -520,7 +521,7 @@ describe('call_connection rule editor', () => {
     expect({
       failure,
       errorAfterRetry: panel(container).querySelector('[data-field="callConnectionListError"]') !== null,
-      loadedAfterRetry: epOptions(panel(container).querySelector('[data-field="callConnectionRead"]')).some((opt) => opt.textContent?.includes('销售订单')),
+      loadedAfterRetry: epOptions(panel(container).querySelector('[data-field="callConnectionRead"]')).some((opt) => opt.el.closest('[data-access-group="own"]') !== null && opt.textContent?.includes('销售订单')),
       calls: listSystems.mock.calls.length,
     }).toEqual({
       failure: { role: 'alert', message: true, retry: true, leakedHost: false },
