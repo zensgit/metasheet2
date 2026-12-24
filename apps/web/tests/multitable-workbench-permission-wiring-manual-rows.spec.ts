@@ -3,6 +3,7 @@ import { computed, createApp, defineComponent, h, nextTick, ref, type App as Vue
 import { useLocale } from '../src/composables/useLocale'
 import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
 import { metaCoreLabel } from '../src/multitable/utils/meta-core-labels'
+import { linkPickerLabel } from '../src/multitable/utils/meta-link-picker-labels'
 import { manualRowLabel } from '../src/multitable/utils/manual-row-labels'
 import type { GridDemandDates } from '../src/multitable/composables/useStockPrepDemandDates'
 import type { ManualCellWrite } from '../src/multitable/composables/useMultitableGrid'
@@ -214,7 +215,7 @@ function createGridMock() {
   const manualRowsOnly = ref(false)
   return {
     captureWriteIdentity: () => GRID_IDENTITY, isRowsIdentity: () => true, isWriteIdentityCurrent: () => true,
-    fields: ref(FIELDS), rows: ref(ROWS()), loading: ref(false), currentPage: ref(1), totalPages: ref(1),
+    fields: ref(FIELDS), rows: ref(ROWS()), loading: ref(false), loadingMore: ref(false), currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 2, hasMore: false }), visibleFields: ref(FIELDS), sortRules: ref([]),
     filterRules: ref([]), filterConjunction: ref('and'), filterGroups: ref([]), canLoadMore: ref(false), canUndo: ref(false), canRedo: ref(false),
     groupFieldId: ref<string | null>(null), groupFieldIds: ref([]), groupField: ref(null), groupFields: ref([]), hiddenFieldIds: ref<string[]>([]),
@@ -484,6 +485,22 @@ describe('W-06 the 新增人工补充行 dialog', () => {
     expect(showSuccessSpy.mock.calls.map((call) => call[0])).toContain('已新增人工补充行')
   })
 
+  it('a row saved just before a move to another sheet is not looked up there', async () => {
+    await openDialog()
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: { id: 'rec_wb_new', version: 1, data: {} } })
+    gridMock.loadViewData.mockImplementationOnce(async () => { workbenchMock.activeSheetId.value = 'sheet_other' })
+    for (const [fieldId, value] of [[F.name, 'Synthetic manual part'], [F.total, '4']] as const) {
+      input(fieldId)!.value = value
+      input(fieldId)!.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await flushUi()
+    submit().click()
+    await flushUi(10)
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+    expect(showSuccessSpy.mock.calls.map((call) => call[0])).toContain('已新增人工补充行')
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+  })
+
   it('a server refusal stays in the dialog with its message and the per-field errors', async () => {
     await openDialog()
     workbenchMock.client.createManualRow.mockRejectedValue(Object.assign(new Error('Record validation failed'), { status: 422, fieldErrors: { [F.total]: '总用量 is required' } }))
@@ -751,7 +768,9 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
     expect(showErrorSpy.mock.calls).toEqual([[shown]])
   })
 
-  it.each(['read', 'refused'])('a record from the notification bell whose read is %s after a move to another sheet is not opened there', async (answer) => {
+  it.each([
+    ['read', false], ['refused', false], ['read', true], ['refused', true],
+  ])('a record from the notification bell whose read is %s after a move to another sheet is not opened (come back since: %s)', async (answer, back) => {
     await mount('grid', { ...WRITER_CAPS })
     let settle!: () => void
     workbenchMock.client.getRecord.mockReturnValueOnce(new Promise((resolve, reject) => {
@@ -762,11 +781,77 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
     expect(workbenchMock.client.getRecord).toHaveBeenCalledOnce()
     workbenchMock.activeSheetId.value = 'sheet_other'
     await flushUi()
+    if (back) {
+      workbenchMock.activeSheetId.value = 'sheet_wb'
+      await flushUi()
+    }
     settle()
     await open
     await flushUi()
     expect(shownId()).toBeNull()
     expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('a record of another sheet than the one shown is not opened', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.client.getRecord.mockResolvedValueOnce({ sheet: { id: 'sheet_other' }, record: clone })
+    await (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_wb', recordId: clone.id })
+    await flushUi()
+    expect(shownId()).toBeNull()
+  })
+
+  it('a form read answered after a move to another sheet does not put its record in the drawer there', async () => {
+    let settle!: () => void
+    const load = new Promise((resolve) => { settle = () => resolve({ record: clone }) })
+    await mount('form', { ...WRITER_CAPS })
+    workbenchMock.client.loadFormContext.mockReturnValue(load)
+    workbenchMock.activeViewId.value = 'view_wb_2'
+    workbenchMock.views.value = [{ id: 'view_wb_2', sheetId: 'sheet_wb', name: 'Form', type: 'form', hiddenFieldIds: [] }, { id: 'view_other', sheetId: 'sheet_other', name: 'Other', type: 'grid', hiddenFieldIds: [] }]
+    await flushUi()
+    expect(workbenchMock.client.loadFormContext).toHaveBeenCalled()
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    workbenchMock.activeViewId.value = 'view_other'
+    await flushUi()
+    await select('rec_wb_plm')
+    settle()
+    await flushUi()
+    expect(shownId()).toBe('rec_wb_plm')
+  })
+
+  it('a route to a record of another sheet reads it there, once the sheet is open', async () => {
+    routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb' }
+    await mount('grid', { ...WRITER_CAPS })
+    let land!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise((resolve) => {
+      land = () => {
+        workbenchMock.activeSheetId.value = 'sheet_other'
+        workbenchMock.activeViewId.value = 'view_other'
+        resolve(true)
+      }
+    }))
+    workbenchMock.client.getRecord.mockResolvedValue({ record: clone })
+    routeProps.value = { sheetId: 'sheet_other', viewId: 'view_other', recordId: clone.id }
+    await flushUi()
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    land()
+    await flushUi()
+    expect(workbenchMock.client.getRecord.mock.calls).toEqual([[clone.id, { sheetId: 'sheet_other', viewId: 'view_other' }]])
+    expect(shownId()).toBe(clone.id)
+  })
+
+  it('no comment can be begun while a move to another sheet is under way', async () => {
+    routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb' }
+    await mount('grid', { ...WRITER_CAPS })
+    await select('rec_wb_plm')
+    let fail!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise((resolve) => { fail = () => resolve(false) }))
+    expect(captured.MetaRecordInspector!['comment-submitting'] ?? captured.MetaRecordInspector!.commentSubmitting).toBe(false)
+    routeProps.value = { sheetId: 'sheet_other', viewId: 'view_other' }
+    await flushUi()
+    expect(captured.MetaRecordInspector!['comment-submitting'] ?? captured.MetaRecordInspector!.commentSubmitting).toBe(true)
+    fail()
+    await flushUi()
+    expect(captured.MetaRecordInspector!['comment-submitting'] ?? captured.MetaRecordInspector!.commentSubmitting).toBe(false)
   })
 
   it('a comment draft goes with the record that a move to another sheet closes', async () => {
@@ -790,15 +875,31 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
     expect(showSuccessSpy.mock.calls.map(([text]) => text)).toEqual(['「Sheet」：已新增 1 行'])
   })
 
-  it('a refused delete leaves alone the page asked for meanwhile', async () => {
+  it.each(['the user moves on', 'it fails'])('a new record is announced when its read is out and %s', async (what) => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.createRecord.mockResolvedValueOnce(clone.id)
+    workbenchMock.client.getRecord.mockImplementationOnce(async () => {
+      if (what === 'it fails') throw new TypeError('terminated')
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      return { record: clone }
+    })
+    await (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
+    expect(showSuccessSpy.mock.calls.map(([text]) => text)).toEqual([what === 'it fails' ? '已新增 1 行' : '「Sheet」：已新增 1 行'])
+    expect(showErrorSpy.mock.calls.map(([text]) => text)).toEqual(what === 'it fails' ? [linkPickerLabel('linkPicker.errorLoad', true)] : [])
+  })
+
+  it.each([
+    ['drawer', 'loading'], ['drawer', 'loadingMore'], ['row menu', 'loading'], ['row menu', 'loadingMore'],
+  ] as const)('a refused delete from the %s leaves alone the page asked for meanwhile (%s)', async (source, read) => {
     await mount('grid', { ...WRITER_CAPS })
     await select('rec_wb_plm')
     gridMock.deleteRecord.mockImplementationOnce(async () => {
-      gridMock.loading.value = true
+      gridMock[read].value = true
       gridMock.error.value = 'Changed elsewhere'
       return false
     })
-    await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    if (source === 'drawer') await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    else await (captured.MetaGridTable!.onBulkDelete as (ids: string[]) => Promise<void>)(['rec_wb_plm'])
     expect(showErrorSpy).toHaveBeenCalledWith('Changed elsewhere')
     expect(gridMock.reloadCurrentPage).not.toHaveBeenCalled()
   })

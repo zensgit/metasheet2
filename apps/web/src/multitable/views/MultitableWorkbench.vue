@@ -694,7 +694,7 @@
         :comment-reply-to-id="selectedReplyCommentId"
         :comment-editing-id="selectedEditingCommentId"
         :comment-unread-count="commentInboxState.unreadCount.value"
-        :comment-submitting="commentsState.submitting.value"
+        :comment-submitting="commentsState.submitting.value || contextMoves > 0"
         :comments-error="commentsState.error.value"
         :comment-resolving-ids="commentsState.resolvingIds.value"
         :comment-updating-ids="commentsState.updatingIds.value"
@@ -1163,6 +1163,7 @@ import { useMultitableGrid } from '../composables/useMultitableGrid'
 import { CELL_WRITE_SUPERSEDED } from '../utils/cell-write'
 import { fieldAnchoredPatchMessage, resolvePatchFailureRoute } from '../utils/patch-failure-routing'
 import { metaCoreLabel, fieldTypeLabel } from '../utils/meta-core-labels'
+import { linkPickerLabel } from '../utils/meta-link-picker-labels'
 import { onYjsClientOutdated } from '../utils/yjsClientOutdatedNotice'
 import { onYjsInvalidChange } from '../utils/yjsInvalidChangeNotice'
 import { onYjsRecordLocked } from '../utils/yjsRecordLockedNotice'
@@ -3920,17 +3921,18 @@ async function onAddRecord() {
   const selectedAtCreate = selectedRecordId.value
   const sheetId = workbench.activeSheetId.value
   const sheetName = workbench.sheets.value.find(sheet => sheet.id === sheetId)?.name ?? sheetId
+  const announce = () => showSuccess((sheetId === workbench.activeSheetId.value ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)) + fmtRowsPasted(1, isZh.value))
   const newRecordId = await grid.createRecord()
   if (generation !== rowsOwnerGeneration.value) {
     // The record exists but the page could not be read again: say so, or the user adds another one.
-    if (newRecordId && grid.isWriteIdentityCurrent(identity)) showSuccess(fmtRowsPasted(1, isZh.value))
+    if (newRecordId && grid.isWriteIdentityCurrent(identity)) announce()
     return
   }
   if (newRecordId) {
-    // A user who has moved on keeps what is open there, and is told that the row was added.
+    // A user who has moved on keeps what is open there. When the new row does not open, say that it was added.
     const isCurrentOpen = () => navigation === rowsNavigation && selectedRecordId.value === selectedAtCreate
-    if (isCurrentOpen()) await resolveDeepLink(newRecordId, { isCurrentOpen })
-    else showSuccess((sheetId === workbench.activeSheetId.value ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)) + fmtRowsPasted(1, isZh.value))
+    await resolveDeepLink(newRecordId, { isCurrentOpen })
+    if (selectedRecordId.value !== newRecordId && grid.isWriteIdentityCurrent(identity)) announce()
     return
   }
   if (grid.error.value) showError(grid.error.value)
@@ -3969,7 +3971,7 @@ async function onDeleteRecord() {
   if (grid.error.value) showError(grid.error.value)
   // Left at the version just refused, the record would be refused on every further try.
   // A page the user has asked for meanwhile is not replaced.
-  if (pageRowFor(deletingId)) { if (!grid.loading.value) await grid.reloadCurrentPage() }
+  if (pageRowFor(deletingId)) { if (!grid.loading.value && !grid.loadingMore.value) await grid.reloadCurrentPage() }
   else if (deepLinkedRecord.value?.id === deletingId) await refreshSelectedCopy(deletingId)
 }
 
@@ -4095,9 +4097,13 @@ function copiedForNewRow(recordId: string): CopiedParent | undefined {
 // Any move to another sheet or view ends a running paste, also when the user has come back since.
 let rowsNavigation = 0
 watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value], () => { rowsNavigation++ }, { flush: 'sync' })
-// The record open in the drawer belongs to the sheet left: shown on, it could still be deleted from the next one.
+// The record open in the drawer belongs to the sheet left: shown on, it could still be deleted from the next one. So
+// could one whose read is answered after the move, also when the user has come back since.
+let sheetsLeft = 0
 watch(() => workbench.activeSheetId.value, (_sheetId, previous) => {
   if (!previous) return
+  sheetsLeft++
+  standaloneFormLoadVersion++
   selectedRecordId.value = null
   clearDeepLinkedRecordState()
   showComments.value = false
@@ -4391,7 +4397,7 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
   await grid.loadViewData(grid.page.value.offset)
   if (!record?.id) return
   if (!preview) {
-    await resolveDeepLink(record.id)
+    if (sheetId === workbench.activeSheetId.value) await resolveDeepLink(record.id)
     return
   }
   if (pendingExternalContext.value) return
@@ -6005,7 +6011,7 @@ async function onOpenAssistantFollowUpSource(source: FollowUpSource): Promise<vo
   if (!isCurrentSession() || workbenchBusy.value) throw new Error('Source access unavailable')
   if (!confirmDiscardContextChanges()) return
   if (hasUnsavedWorkbenchDrafts.value) discardWorkbenchDraftsForExternalContextChange()
-  const applied = await workbench.syncExternalContext(source)
+  const applied = await moveContext(() => workbench.syncExternalContext(source))
   if (!isCurrentSession()) return
   const isCurrentSource = () => isCurrentSession() && externalContextMatchesWorkbench(source)
   if (!applied || !isCurrentSource()) throw new Error('Source access unavailable')
@@ -6021,11 +6027,11 @@ async function onCreateSheet(name: string) {
   }
   if (!confirmDiscardContextChanges()) return
   try {
-    const res = await workbench.client.createSheet({ name, baseId: workbench.activeBaseId.value || undefined, seed: true })
-    const ok = await workbench.syncExternalContext({
+    const res = await moveContext(() => workbench.client.createSheet({ name, baseId: workbench.activeBaseId.value || undefined, seed: true }))
+    const ok = await moveContext(() => workbench.syncExternalContext({
       baseId: (res.sheet.baseId ?? workbench.activeBaseId.value) || undefined,
       sheetId: res.sheet.id,
-    })
+    }))
     if (!ok) {
       showError(workbench.error.value ?? wb('toast.sheetRefreshFailed', isZh.value))
       return
@@ -6122,10 +6128,10 @@ async function onCopySheetCopied(result: CopySheetResult): Promise<void> {
   showCopySheetDialog.value = false
   // Same refresh + select path as onCreateSheet: /context for the new sheet re-pulls the Base's sheet
   // list (the copy included, with its copiedFrom badge) and makes it the active sheet.
-  const ok = await workbench.syncExternalContext({
+  const ok = await moveContext(() => workbench.syncExternalContext({
     baseId: (result.sheet.baseId ?? activeBaseId.value) || undefined,
     sheetId: result.sheet.id,
-  })
+  }))
   if (!ok) {
     showError(workbench.error.value ?? wb('toast.sheetRefreshFailed', isZh.value))
     return
@@ -6182,7 +6188,7 @@ async function onSelectBase(baseId: string) {
   if (!alreadyActive && !confirmDiscardContextChanges()) return
   const selection = ++baseSelection
   exitDashboard()
-  const ok = await workbench.switchBase(baseId)
+  const ok = await moveContext(() => workbench.switchBase(baseId))
   if (!isCurrent() || selection !== baseSelection || alreadyActive) return
   if (!ok) {
     showError(workbench.error.value ?? wb('toast.baseLoadFailed', isZh.value))
@@ -6369,6 +6375,17 @@ function canLeaveHandoff() {
     : 'This handoff is not submitted. Switch and discard your changes?')
 }
 
+/** The composer is closed while a move to another sheet is under way: a comment begun then would be dropped unasked. */
+const contextMoves = ref(0)
+async function moveContext<T>(move: () => Promise<T>): Promise<T> {
+  contextMoves.value++
+  try {
+    return await move()
+  } finally {
+    contextMoves.value--
+  }
+}
+
 function confirmDiscardContextChanges() {
   if (prefilledManualRowSaving.value) return false
   if (handoffSubmitting.value) return canLeaveHandoff()
@@ -6512,7 +6529,7 @@ async function applyExternalContext(input: { baseId: string; sheetId: string; vi
   pendingExternalContext.value = null
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
-  const ok = await workbench.syncExternalContext(input)
+  const ok = await moveContext(() => workbench.syncExternalContext(input))
   if (!isCurrent()) return false
   if (!ok) showError(workbench.error.value ?? wb('toast.contextSyncFailed', isZh.value))
   // 最近 / Recent: a link to another sheet while the workbench stays mounted (the route reuses
@@ -6898,11 +6915,11 @@ async function onInstallTemplate(template: MetaTemplate) {
     if (!bases.value.some((base) => base.id === result.base.id)) {
       bases.value.push(result.base)
     }
-    const ok = await workbench.syncExternalContext({
+    const ok = await moveContext(() => workbench.syncExternalContext({
       baseId: result.base.id,
       sheetId: result.sheets[0]?.id,
       viewId: result.views[0]?.id,
-    })
+    }))
     if (!isCurrent()) return
     if (!ok) {
       showError(workbench.error.value ?? wb('toast.templateRefreshFailed', isZh.value))
@@ -7746,7 +7763,7 @@ async function onBulkDelete(recordIds: string[]) {
   if (deletedIds.length > 0) showSuccess(fmtRecordsDeleted(deletedIds.length, isZh.value))
   if (failedIds.length > 0) {
     showError(grid.error.value || wb('toast.bulkDeleteFailed', isZh.value))
-    await grid.reloadCurrentPage()
+    if (!grid.loading.value && !grid.loadingMore.value) await grid.reloadCurrentPage()
   }
 }
 
@@ -7931,14 +7948,14 @@ async function resolveDeepLink(recordId: string, options?: {
     return
   }
   // Fetch from server. A user who moves to another sheet meanwhile has left the record.
-  const sheetId = workbench.activeSheetId.value
+  const left = sheetsLeft
   try {
     if (isCurrentRefresh?.() === false) return
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (sheetId && sheetId !== workbench.activeSheetId.value) return
+    if (left !== sheetsLeft || (ctx.sheet?.id && workbench.activeSheetId.value && ctx.sheet.id !== workbench.activeSheetId.value)) return
     if (isCurrentOpen?.() === false || isCurrentEvidence?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
@@ -7975,7 +7992,7 @@ async function resolveDeepLink(recordId: string, options?: {
     void restoreDrawerFocus?.()
     await selected
   } catch (error) {
-    if (sheetId && sheetId !== workbench.activeSheetId.value) return
+    if (left !== sheetsLeft) return
     if (isCurrentOpen?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
@@ -7985,9 +8002,10 @@ async function resolveDeepLink(recordId: string, options?: {
     }
     // A read that failed says nothing about the record: it may just have been added.
     const failure = error as { status?: number; message?: string } | null
-    // Status 0: no answer at all.
+    // Status 0: no answer at all. A TypeError: the answer broke off.
     const unread = failure?.status === 0 || (failure?.status ?? 0) > 404
-    showError(unread && failure?.message ? failure.message : fmtRecordNotFound(recordId, isZh.value))
+    if (error instanceof TypeError) showError(linkPickerLabel('linkPicker.errorLoad', isZh.value))
+    else showError(unread && failure?.message ? failure.message : fmtRecordNotFound(recordId, isZh.value))
   }
 }
 
@@ -8395,6 +8413,8 @@ watch(
   },
 )
 
+// The move to the route's sheet that is under way, for the record the same route names.
+let routeContextSync: Promise<ExternalContextSyncResult> | null = null
 watch(
   () => [props.baseId ?? '', props.sheetId ?? '', props.viewId ?? '',
     handoffLink.value.kind === 'notification' ? handoffLink.value.batchId : ''] as const,
@@ -8409,7 +8429,13 @@ watch(
       const link = handoffLink.value
       if (link.kind !== 'notification' || link.sheetId !== sheetId || link.viewId !== viewId) return
     }
-    await requestExternalContextSync({ baseId, sheetId, viewId })
+    const sync = requestExternalContextSync({ baseId, sheetId, viewId })
+    routeContextSync = sync
+    try {
+      await sync
+    } finally {
+      if (routeContextSync === sync) routeContextSync = null
+    }
   },
 )
 
@@ -8444,6 +8470,13 @@ watch(
         if (isCurrentOpen()) void applyCommentDeepLink(recordId, { ...anchor, isCurrentOpen })
       }
       return
+    }
+    if (routeContextSync) {
+      const isCurrentSession = captureBaseSession()
+      let current = true
+      onCleanup(() => { current = false })
+      const moved = await routeContextSync.catch(() => null)
+      if (moved?.status !== 'applied' || !current || !isCurrentSession()) return
     }
     await applyCommentDeepLink(recordId, anchor)
   },
