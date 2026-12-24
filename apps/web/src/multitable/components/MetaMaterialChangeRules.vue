@@ -17,7 +17,7 @@
           <h2>{{ label('物料变更规则', 'Material change rules') }}</h2>
           <span v-if="entry">{{ label('项目', 'Project') }} {{ entry.binding.projectNo }}</span>
         </div>
-        <button v-if="!inline" type="button" :disabled="saving" @click="close">{{ label('关闭', 'Close') }}</button>
+        <button v-if="!inline" type="button" class="mt-material-rules__close" :disabled="saving" @click="close">{{ label('关闭', 'Close') }}</button>
         <slot v-else name="actions" :saving="saving" />
       </header>
       <p v-if="loading" role="status">{{ label('正在核对本表的项目登记…', 'Checking the project registration…') }}</p>
@@ -223,8 +223,13 @@ onBeforeUnmount(() => {
 .mt-rules-menu summary { padding: 3px 10px; border: 1px solid var(--ms-border-light, #d7dce2); border-radius: 4px; cursor: pointer; }
 .mt-rules-menu :is(button, [role="status"]) { position: absolute; z-index: 12; inset-inline-start: 0; top: 100%; padding: .55rem .8rem; border: 1px solid var(--ms-border-light, #d7dce2); border-radius: 4px; background: var(--ms-color-surface, #fff); color: inherit; font: inherit; cursor: pointer; }
 .mt-material-rules { color: var(--ms-color-text, #23272d); background: var(--ms-color-surface, #fff); }
-dialog.mt-material-rules { width: min(46rem, calc(100% - 2rem)); max-height: 85vh; overflow: auto; padding: 1.25rem; border: 1px solid #d7dce2; border-radius: .75rem; }
+dialog.mt-material-rules { margin: auto; width: min(46rem, calc(100% - 2rem)); max-height: 85vh; overflow: auto; padding: 1.25rem 1.25rem 0; border: 1px solid #d7dce2; border-radius: .75rem; }
 dialog.mt-material-rules::backdrop { background: rgb(28 35 44 / 35%); }
 .mt-material-rules header { display: flex; justify-content: space-between; align-items: start; gap: 1rem; margin-bottom: 1rem; }
+.mt-material-rules__close { flex: none; padding: 5px 12px; border: 1px solid var(--ms-border-light, #d7dce2); border-radius: 5px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.mt-material-rules__close:disabled { opacity: .55; cursor: default; }
+/* The action bar sticks to the dialog's bottom edge, so it carries the space that would otherwise show rows beneath it. */
+dialog.mt-material-rules :deep(.settings-actions) { padding-bottom: 1rem; }
+dialog.mt-material-rules:not(:has(.settings-actions)) { padding-bottom: 1.25rem; }
 .mt-material-rules h2 { margin: 0 0 .25rem; font-size: 1.2rem; }
 </style>
