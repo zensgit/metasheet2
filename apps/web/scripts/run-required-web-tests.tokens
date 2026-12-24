@@ -356,6 +356,7 @@ multitable-button-field-config
 multitable-button-run-client
 multitable-calendar-drag-reschedule
 multitable-calendar-view
+multitable-call-connection-editor.spec.ts
 multitable-call-connection-step-view.spec.ts
 multitable-capabilities
 multitable-cell-button
@@ -649,6 +650,7 @@ StockPreparationUnconfirmableHold
 StockPreparationUnitConfirmView
 StockPreparationWorkspace
 StockPreparationYidaConnectionReuse
+StockPreparationYidaFieldValue
 StockPreparationYidaOptions
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview

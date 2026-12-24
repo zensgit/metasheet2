@@ -622,6 +622,32 @@ test('only sourced v2 create entries can introduce option conversions or multi-v
   }
 })
 
+test('#7366: yidaUsesSelectionMapping is true exactly for a v2 config with a selection or a multi-choice field', async () => {
+  const { yidaUsesSelectionMapping, validateYidaStaticConfig, createYidaProtocolExample, createYidaTransformExample,
+    createYidaStaticExample } = await modulePromise
+  // Every shape that was valid before #7366 (plain controls only), in each contract version.
+  for (const config of [protocolConfig(), createYidaProtocolExample().config, createYidaProtocolExample('renamed').config,
+    protocolConfig(protocolSources, { businessKey: ['idempotencyKey'], emptyKeyFields: [] }),
+    protocolConfig(protocolSources, { intent: 'update', instanceIdField: 'instance' }),
+    createYidaTransformExample().config, createYidaStaticExample().config]) {
+    const validation = validateYidaStaticConfig(config)
+    assert.equal(validation.valid, true)
+    assert.equal(yidaUsesSelectionMapping(validation.normalized), false)
+  }
+  // A rule that happens to keep the value still counts: the answer depends on the config alone, never on a row.
+  for (const field of [
+    { control: 'select', selection: { mode: 'fixed', values: ['A'] } },
+    { control: 'radio', selection: { mode: 'map', entries: [{ from: 'A', values: ['A'] }] } },
+    { control: 'multiSelect' }, { control: 'checkbox' },
+    { control: 'checkbox', selection: { mode: 'map', entries: [{ from: 'x', values: ['A'] }] } }]) {
+    const config = protocolConfig()
+    config.fieldCatalog[8] = { id: 'f_priority', required: false, options: ['A'], ...field }
+    const validation = validateYidaStaticConfig(config)
+    assert.equal(validation.valid, true)
+    assert.equal(yidaUsesSelectionMapping(validation.normalized), true)
+  }
+})
+
 test('field diagnostics locate v2 number and option refusals without rejected values or option contents', async () => {
   const { buildYidaStaticPlan } = await modulePromise
   const plan = buildYidaStaticPlan({ config: protocolConfig(), rows: [

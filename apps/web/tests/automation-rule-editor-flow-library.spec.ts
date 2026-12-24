@@ -150,6 +150,7 @@ describe('automationFlowLibrary (pure)', () => {
     deletedTriggerBlocked: () => false,
     fwb: { flagOn: false, triggerType: 'record.created', outcomes: ['approved'] },
     runIntegrationJob: { switchOn: false, triggerType: 'record.created', actionCount: 2 },
+    callConnection: { switchOn: false, triggerType: 'record.created', blockedBySuspending: false },
     ...over,
   })
 
@@ -271,6 +272,7 @@ describe('rule editor Flow mode: node library + 上线门 (integration assistant
     expect(entryReason(container, 'write_approval_form_values')).toContain('approvalFwbWriteback')
     expect(entry(container, 'run_integration_job')!.disabled).toBe(true)
     expect(entryReason(container, 'run_integration_job')).toContain('integrationAutomationRunAction')
+    expect(entry(container, 'call_connection'), 'off: the library is as it was').toBeNull()
     expect(entry(container, 'send_webhook')!.disabled).toBe(false)
     expect(entry(container, 'send_webhook')!.getAttribute('data-locked')).toBe('false')
   }, TIMEOUT_MS)

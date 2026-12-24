@@ -10,7 +10,7 @@ import { createInternalYidaApprovedTargetTransactionReader } from './yida-approv
 import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransactionWriter } from './yida-draft-plan-store.mjs'
 import { compileYidaSendDraft, yidaDraftPlanErrorKind } from './yida-draft-plan.mjs'
 import { buildYidaStaticPlan, parseYidaStaticRows, yidaGeneratedLayout, yidaTransformSourceColumns,
-  yidaUsesSourceIdentity } from './yida-static-plan.mjs'
+  yidaUsesSelectionMapping, yidaUsesSourceIdentity } from './yida-static-plan.mjs'
 import { expandYidaProjectAllocationRows } from './stock-preparation-yida-allocation.mjs'
 
 // Host-private composition, never a plugin API/route/authority callback. The
@@ -126,9 +126,20 @@ function reconstructRows(compiled) {
   // Allocation is already performed by the real full draft compiler. Recover
   // source field names from its executed payloads, never rowsText[ordinal] and
   // never a second implementation of equal_integer/equal_decimal_exact.
-  const sourceRows = compiled.plan.rows.map(planned => Object.fromEntries(config.fieldMap
-    .filter(field => Object.hasOwn(planned.payload, field.target))
-    .map(field => [field.source, planned.payload[field.target]])))
+  // #7366: a selection or a multi-choice field sends another value than its column held (a mapped
+  // option, a list), so such a payload cannot be read back as its row: planned again it finds no
+  // option for the mapped value, and a list is not a row value at all. The rows of a config with one
+  // are therefore taken from the persisted source, as for v3, and projected onto the columns the
+  // field map reads; a v2 entry reads exactly its own source column. Every other v2 config keeps the
+  // reversal below unchanged. Either way the rows must reproduce the compiled plan, row by row.
+  const persisted = yidaUsesSelectionMapping(config)
+  const sourceRows = persisted
+    ? persistedSourceRows(compiled, config.fieldMap.map(field => field.source))
+    : compiled.plan.rows.map(planned => Object.fromEntries(config.fieldMap
+      .filter(field => Object.hasOwn(planned.payload, field.target))
+      .map(field => [field.source, planned.payload[field.target]])))
+  // One row per planned row, before any per-row spec is read.
+  if (sourceRows.length !== compiled.plan.rows.length) fail('UNAVAILABLE')
   if (yidaUsesSourceIdentity(config)) {
     // The original registration example can be replayed by the target reader, but it
     // cannot be selected for preview, approval or admission, even on a test slot.
@@ -149,6 +160,22 @@ function reconstructRows(compiled) {
       || row.localBusinessKey !== original.localBusinessKey || !same(row.payload, original.payload)
       || !same(row.protocolPreview, original.protocolPreview)) fail('UNAVAILABLE')
   }
+  // The reversal also proves, through the key it computes from the payload, that every business-key
+  // field reaches the form unchanged. The create fence depends on it: the key of a record that is
+  // already in the form is derived from the values in the form (yida-reconciliation-plan.mjs), while
+  // this planner derives a row's key from its columns. Persisted rows do not prove it, so it is
+  // checked here: a selection that changes a key field, or sends it as a list, stays refused.
+  if (persisted) {
+    const keyFields = config.fieldMap.filter(field => config.businessKey.includes(field.source))
+    for (const [index, planned] of verified.rows.entries()) {
+      if (keyFields.some(field => Object.hasOwn(planned.payload, field.target)
+        && planned.payload[field.target] !== sourceRows[index][field.source])) fail('UNAVAILABLE')
+      // The form transport refuses these characters in a list (yida-form-transport.cjs), but only after the
+      // row's one create has been claimed. Refused here, nothing is approved and nothing is claimed.
+      if (Object.values(planned.payload).some(value => Array.isArray(value)
+        && value.some(option => /[\p{Cf}\p{Cs}]/u.test(option)))) fail('UNAVAILABLE')
+    }
+  }
   return { sourceRows, verified }
 }
 
@@ -160,13 +187,8 @@ function reconstructRows(compiled) {
 // execution snapshot or a budget input; an absent column stays absent and null stays null. The
 // projected rows are planned again and must reproduce the compiled plan exactly, row by row.
 function projectTransformRows(compiled) {
-  const { config, rowsText, allocation } = compiled.source
-  const expanded = allocation.mode === 'original'
-    ? parseYidaStaticRows(rowsText, config)
-    : expandYidaProjectAllocationRows({ config, rowsText, allocation })
-  const columns = yidaTransformSourceColumns(config)
-  const sourceRows = expanded.map(row => Object.fromEntries(columns
-    .filter(column => Object.hasOwn(row, column)).map(column => [column, row[column]])))
+  const { config } = compiled.source
+  const sourceRows = persistedSourceRows(compiled, yidaTransformSourceColumns(config))
   const verified = buildYidaStaticPlan({ config, rows: sourceRows })
   if (verified.rows.length !== compiled.plan.rows.length || verified.evidence.invalid !== 0
     || verified.evidence.duplicateKeyCount !== 0 || verified.canApply !== false
@@ -178,6 +200,17 @@ function projectTransformRows(compiled) {
       || !same(row.protocolPreview, original.protocolPreview)) fail('UNAVAILABLE')
   }
   return { sourceRows, verified }
+}
+
+// The rows the compiler planned, taken from the persisted source and projected onto `columns` (the
+// v3 rule above, shared with a v2 selection config since #7366). The caller plans them again.
+function persistedSourceRows(compiled, columns) {
+  const { config, rowsText, allocation } = compiled.source
+  const expanded = allocation.mode === 'original'
+    ? parseYidaStaticRows(rowsText, config)
+    : expandYidaProjectAllocationRows({ config, rowsText, allocation })
+  return expanded.map(row => Object.fromEntries(columns
+    .filter(column => Object.hasOwn(row, column)).map(column => [column, row[column]])))
 }
 
 // R-71 ⑦.3 decision C1 worst-case placeholders for the draft-time budget. Every opaque id the
