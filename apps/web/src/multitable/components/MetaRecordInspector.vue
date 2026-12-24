@@ -529,6 +529,7 @@
           :reply-to-comment-id="commentReplyToId"
           :editing-comment-id="commentEditingId"
           :submitting="commentSubmitting"
+          :composer-disabled="commentComposerDisabled"
           :error="commentsError"
           :resolving-ids="commentResolvingIds"
           :updating-ids="commentUpdatingIds"
@@ -804,6 +805,7 @@ const props = withDefaults(defineProps<{
   commentEditingId?: string | null
   commentUnreadCount?: number
   commentSubmitting?: boolean
+  commentComposerDisabled?: boolean
   commentsError?: string | null
   commentResolvingIds?: string[]
   commentUpdatingIds?: string[]
@@ -861,6 +863,7 @@ const props = withDefaults(defineProps<{
   commentEditingId: null,
   commentUnreadCount: 0,
   commentSubmitting: false,
+  commentComposerDisabled: false,
   commentsError: null,
   commentResolvingIds: () => [],
   commentUpdatingIds: () => [],
