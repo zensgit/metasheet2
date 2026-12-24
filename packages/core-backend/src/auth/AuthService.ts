@@ -152,6 +152,13 @@ export class UserRoleAssignmentRecoveryBusyError extends Error {
   }
 }
 
+// True unless `single_home` is enforced and the membership's organization is not the user's home. The mode is read
+// without a row lock: this runs on every authenticated request.
+const SESSION_HOME_CROSS_CHECK = `NOT EXISTS (
+  SELECT 1 FROM org_isolation_rules r
+   WHERE r.rule = 'single_home' AND r.mode = 'enforcing'
+     AND NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = uo.user_id AND h.org_id = uo.org_id))`
+
 export class AuthService {
   private config: AuthConfig
   private logger: Logger
@@ -449,6 +456,11 @@ export class AuthService {
     }
   }
 
+  /**
+   * The organization a session may be issued for: an active membership, and (MO-A3a, appendix X.8 E2) once
+   * `single_home` is enforced also the user's home organization. The database keeps the two in step; this is the
+   * cross-check at issuance.
+   */
   async resolveSessionTenantId(userId: string, requestedTenantId?: string, client?: SessionClient): Promise<string | undefined> {
     const requested = typeof requestedTenantId === 'string' && requestedTenantId.trim().length > 0
       ? requestedTenantId.trim()
@@ -464,6 +476,7 @@ export class AuthService {
              AND uo.org_id = $2
              AND uo.is_active = true
              AND u.is_active = true
+             AND ${SESSION_HOME_CROSS_CHECK}
            LIMIT 1${client ? ' FOR SHARE OF uo' : ''}`,
           [userId, requested],
         )
@@ -477,6 +490,7 @@ export class AuthService {
          WHERE uo.user_id = $1
            AND uo.is_active = true
            AND u.is_active = true
+           AND ${SESSION_HOME_CROSS_CHECK}
          ORDER BY uo.org_id ASC
          LIMIT 2${client ? ' FOR SHARE OF uo' : ''}`,
         [userId],

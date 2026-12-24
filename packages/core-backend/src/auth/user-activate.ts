@@ -18,6 +18,7 @@
  *   Request body corp/provider hints are never consulted.
  */
 
+import { HOME_ORG_ELSEWHERE_MESSAGE, isHomeOrgRefusal } from '../org/home-org'
 import * as bcrypt from 'bcryptjs'
 import { transaction } from './user-access-transaction'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
@@ -139,6 +140,7 @@ export type ActivateErrorCode =
   | 'ACTIVATE_STRICT_CONNECTION'
   /** The chosen org has more than one directory connection and at least one is strict. */
   | 'ACTIVATE_CONNECTION_AMBIGUOUS'
+  | 'ACTIVATE_HOME_ORG_ELSEWHERE'
 
 function throwCoded(message: string, code: ActivateErrorCode): never {
   const err = new Error(message)
@@ -295,13 +297,19 @@ export async function activatePendingUser(
       // case — could not succeed at all; it died at COMMIT. Writing the real shape is the fix,
       // and the fallback goes with it: a second guess at the schema is not a substitute for
       // matching it.
-      await client.query(
-        `INSERT INTO user_orgs (user_id, org_id, is_active, created_at)
-         VALUES ($1, $2, TRUE, NOW())
-         ON CONFLICT (user_id, org_id) DO UPDATE
-           SET is_active = TRUE`,
-        [userId, membershipOrgId],
-      )
+      // MO-A3a: a source outside the home organization refuses this one activation; the whole activation rolls back.
+      try {
+        await client.query(
+          `INSERT INTO user_orgs (user_id, org_id, is_active, created_at)
+           VALUES ($1, $2, TRUE, NOW())
+           ON CONFLICT (user_id, org_id) DO UPDATE
+             SET is_active = TRUE`,
+          [userId, membershipOrgId],
+        )
+      } catch (error) {
+        if (isHomeOrgRefusal(error)) throwCoded(HOME_ORG_ELSEWHERE_MESSAGE, 'ACTIVATE_HOME_ORG_ELSEWHERE')
+        throw error
+      }
     }
 
     if (input.enableDingTalkGrant === true && !skipLegacyDingTalkGrant) {

@@ -2,6 +2,7 @@ import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirecto
 import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, resolveDirectorySourceRefusal } from './org-directory-sources'
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
+import { isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
 import * as bcrypt from 'bcryptjs'
@@ -4991,7 +4992,18 @@ export async function syncDirectoryIntegration(
           preservesOpenRehireEvidence,
           localUser,
         })
-        if (membershipDecision.write && localUserId) {
+        if (membershipDecision.write && localUserId
+          && await isHomeOrgElsewhere(client, { userId: localUserId, orgId: integration.org_id })) {
+          // MO-A3a: the person belongs to another organization. Only their membership is skipped, with a review
+          // row; the run carries on.
+          await client.query(
+            `INSERT INTO directory_home_org_reviews AS review (integration_id, account_id, user_id, org_id, last_run_id)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (integration_id, account_id) DO UPDATE SET
+               user_id = excluded.user_id, org_id = excluded.org_id, last_run_id = excluded.last_run_id, seen_at = now()`,
+            [integrationId, account.id, localUserId, integration.org_id, runId],
+          )
+        } else if (membershipDecision.write && localUserId) {
           const membershipChanged = await upsertActiveUserOrgMembership(client, {
             userId: localUserId,
             orgId: integration.org_id,
@@ -5073,6 +5085,12 @@ export async function syncDirectoryIntegration(
         const normalizedUserId = normalizeText(userId)
         if (normalizedUserId) governedUserIds.add(normalizedUserId)
       }
+
+      // MO-A3a: a review row this run did not write again is settled (the person is no longer skipped).
+      await client.query(
+        `DELETE FROM directory_home_org_reviews WHERE integration_id = $1 AND last_run_id <> $2`,
+        [integrationId, runId],
+      )
 
       // DT-OPS-01: run after the link loop so the linked/unmatched state is final.
       // Default-off: this only counts what it WOULD do unless explicitly enabled.
@@ -6748,7 +6766,8 @@ async function applyDirectoryAccountBindInTransaction(
   // W4-PRE-1b item A: the account is now linked to `localUser` — maintain their ACTIVE
   // membership in the SAME transaction. Skipped for pending_activation creates (T1 design lock).
   if (!skipUserOrgMembership) {
-    await upsertActiveUserOrgMembership(client, { userId: localUser.id, orgId })
+    // MO-A3a: a membership outside the person's home refuses the whole bind or admission.
+    await refusingOutsideHome(upsertActiveUserOrgMembership(client, { userId: localUser.id, orgId }))
   }
 
   // W4-PRE-1b item B: if this account previously belonged to a DIFFERENT local user, the link

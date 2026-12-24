@@ -2824,6 +2824,11 @@ const ACTIVATE_ERROR_POLICY_SOURCE: Record<ActivateErrorCode, { status: number; 
     status: 503,
     message: 'Multiple directory connections include a strict login connection',
   },
+  // MO-A3a: the directory source's organization is not the person's home organization.
+  ACTIVATE_HOME_ORG_ELSEWHERE: {
+    status: 409,
+    message: 'The user belongs to another organization. Move their home organization first.',
+  },
 }
 
 type ActivatePolicyRow = Readonly<{ status: number; message: string }>

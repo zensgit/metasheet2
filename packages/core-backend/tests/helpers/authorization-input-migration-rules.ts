@@ -72,7 +72,7 @@ import {
 import type { AuthorizationInputDynamicExemption, AuthorizationInputDynamicForm, AuthorizationInputMigrationVerdict } from '../../src/rbac/authorization-input-writers'
 import { judgeMigrationInputWrites } from './authorization-input-migration-judge'
 import type { MigrationJudgment } from './authorization-input-migration-judge'
-import { commentStrippedText, INPUT_TABLES, literalSqlTexts, literalTexts, scanSource, scanText, SCANNED_TABLES, SOURCE_EXTENSIONS } from './authorization-input-scan'
+import { commentStrippedText, INPUT_TABLES, literalSqlTexts, literalTexts, scanSource, scanText, SCANNED_TABLES, SCOPE_INPUT_TABLES, SOURCE_EXTENSIONS } from './authorization-input-scan'
 import type { LiteralWrite } from './authorization-input-scan'
 
 export const COMPLIANT_LOCK_BLOCK = `DO $$ DECLARE attempt int := 0; BEGIN LOOP EXIT WHEN ${AUTHORIZATION_INPUT_MIGRATION_LOCK_FORM}; attempt := attempt + 1; IF attempt >= 25 THEN RAISE EXCEPTION USING ERRCODE = '55P03'; END IF; PERFORM pg_sleep(0.2); END LOOP; END $$`
@@ -304,8 +304,34 @@ export const HANDOFF_RECIPIENT_PREDICATE_STATEMENT: PinnedStatementSet = Object.
   })]),
 })
 
+const HOME_ORG_GRANTS_PREDICATE = `CREATE FUNCTION mo.mo_user_holds_grants(p_user text) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT EXISTS (SELECT 1 FROM public.user_roles WHERE user_id = p_user AND role_id <> 'admin')
+        OR EXISTS (SELECT 1 FROM public.user_permissions WHERE user_id = p_user)
+        OR EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user
+                    AND COALESCE(to_jsonb(u.permissions), '[]'::jsonb) NOT IN ('[]'::jsonb, 'null'::jsonb))
+        OR EXISTS (SELECT 1 FROM public.user_namespace_admissions WHERE user_id = p_user AND enabled)
+        OR EXISTS (SELECT 1 FROM public.delegated_role_admin_scopes WHERE admin_user_id = p_user)
+        OR EXISTS (SELECT 1 FROM public.delegated_role_admin_member_groups WHERE admin_user_id = p_user)
+        OR EXISTS (SELECT 1 FROM public.delegated_role_admin_activation WHERE admin_user_id = p_user AND enabled)
+    $$`
+
+/**
+ * MO-A3a: whether anything is granted to a user, read from every per-user authorization input; a move or removal of a
+ * home organization is refused while it is true. `LANGUAGE sql STABLE`: PostgreSQL refuses a write inside it.
+ */
+export const HOME_ORG_GRANTS_PREDICATE_STATEMENT: PinnedStatementSet = Object.freeze({
+  id: 'AIS-PIN-MO-A3A-HOLDS-GRANTS',
+  file: 'packages/core-backend/src/db/migrations/zzzz20261223220000_org_home_organization.ts',
+  sha256: 'df5e44ac7e0ab77315d349bab1a4f30e21bb5ec1a8e86f7a6a2e04382e77a8ea',
+  reason: 'The STABLE SQL predicate tells whether a user still holds any grant; the home organization guard calls it.',
+  statements: Object.freeze([Object.freeze({
+    kind: 'CREATE FUNCTION', detail: DEFINES_OVER_INPUT, at: 'text' as const,
+    text: HOME_ORG_GRANTS_PREDICATE, written: HOME_ORG_GRANTS_PREDICATE,
+  })]),
+})
+
 export const AUTHORIZATION_INPUT_PINNED_STATEMENT_SETS: readonly PinnedStatementSet[] = Object.freeze([
-  D21_PINNED_TRIGGER_STATEMENTS, HANDOFF_RECIPIENT_PREDICATE_STATEMENT,
+  D21_PINNED_TRIGGER_STATEMENTS, HANDOFF_RECIPIENT_PREDICATE_STATEMENT, HOME_ORG_GRANTS_PREDICATE_STATEMENT,
 ])
 
 /**
@@ -423,7 +449,8 @@ export function migrationRuleProblems(files: readonly string[], frozen: readonly
     checked += 1
     const source = sourceOf(file)
     const scanned = SOURCE_EXTENSIONS.has(path.extname(file)) ? scanSource(file, source) : scanText(file, source)
-    if (scanned.writes.length > 0) writingChecked += 1
+    // Migrations are judged for the classifier's inputs and their cascade parents; a scope input is not one of them.
+    if (scanned.writes.some((write) => !(SCOPE_INPUT_TABLES as readonly string[]).includes(write.table))) writingChecked += 1
     for (const problem of checkNewMigration(file, source, isNew(file)).problems) problems.push(`${file}: ${problem}`)
   }
   return Object.freeze({ problems: Object.freeze(problems), checked, frozenSkipped, writingChecked })
