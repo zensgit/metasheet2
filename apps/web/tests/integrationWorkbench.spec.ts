@@ -6,6 +6,7 @@ import {
   listIntegrationDeadLetters,
   listExternalSystemObjects,
   listIntegrationAdapters,
+  listAutomationConnections,
   listIntegrationPipelineRuns,
   listIntegrationProvenanceByRow,
   listIntegrationStagingDescriptors,
@@ -163,6 +164,15 @@ describe('integration workbench service', () => {
     expect(getDefaultIntegrationScope()).toEqual({
       tenantId: 'default',
       workspaceId: null,
+    })
+  })
+
+  it('requests only the automation connection view with the current scope', async () => {
+    apiFetchMock.mockResolvedValue(jsonResponse([{ id: 'sys_shared', access: 'shared' }]))
+    const result = await listAutomationConnections({ tenantId: 'default', workspaceId: 'ws_1' })
+    expect({ result, calls: apiFetchMock.mock.calls }).toEqual({
+      result: [{ id: 'sys_shared', access: 'shared' }],
+      calls: [['/api/integration/external-systems?tenantId=default&workspaceId=ws_1&view=automation']],
     })
   })
 

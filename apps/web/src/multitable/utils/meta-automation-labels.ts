@@ -190,6 +190,9 @@ export type AutomationLabelKey =
   | 'callConnection.listError'
   | 'callConnection.retry'
   | 'callConnection.selectedKept'
+  | 'callConnection.groupOwn'
+  | 'callConnection.groupShared'
+  | 'callConnection.sharedReadNote'
   | 'callConnection.keyLabel'
   | 'callConnection.keyModeLiteral'
   | 'callConnection.keyModeReference'
@@ -790,6 +793,9 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.listError',
   'callConnection.retry',
   'callConnection.selectedKept',
+  'callConnection.groupOwn',
+  'callConnection.groupShared',
+  'callConnection.sharedReadNote',
   'callConnection.keyLabel',
   'callConnection.keyModeLiteral',
   'callConnection.keyModeReference',
@@ -1408,6 +1414,12 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.listError': { en: 'The list of reads did not load. Try again.', zh: '读取列表暂时没取到，可以再试一次。' },
   'callConnection.retry': { en: 'Try again', zh: '再试一次' },
   'callConnection.selectedKept': { en: 'The selected read', zh: '已选择的读取' },
+  'callConnection.groupOwn': { en: 'My connections', zh: '我的连接' },
+  'callConnection.groupShared': { en: 'Shared by others', zh: '他人共享' },
+  'callConnection.sharedReadNote': {
+    en: 'Reads use the connection owner\'s database account. If the owner stops sharing the connection, this rule will stop.',
+    zh: '读取时使用连接所有者的数据库账号；对方取消共享后，这条规则会停止。',
+  },
   'callConnection.keyLabel': { en: 'Number', zh: '编号' },
   'callConnection.keyModeLiteral': { en: 'Type it in', zh: '直接填写' },
   'callConnection.keyModeReference': { en: 'Use an earlier step\'s result', zh: '用前面步骤的结果' },
@@ -2173,8 +2185,14 @@ export function automationStepOutputView(output: unknown, isZh: boolean): Automa
 
 export function callConnectionUnlistedText(count: number, isZh: boolean): string {
   return isZh
-    ? `有 ${count} 条已批准的读取对不上系统种类，没有列出来。`
-    : `${count} approved reads did not match a system kind and are not listed.`
+    ? `有 ${count} 条已批准的读取找不到对应连接，没有列出来。`
+    : `${count} approved reads did not match a connection and are not listed.`
+}
+
+export function callConnectionUnsharedText(count: number, isZh: boolean): string {
+  return isZh
+    ? `有 ${count} 条读取属于他人且没有共享，需要对方先共享。`
+    : `${count} reads belong to other people and have not been shared. Ask their owners to share them first.`
 }
 
 export function callConnectionReferenceChoiceLabel(stepName: string, column: string | null, isZh: boolean): string {

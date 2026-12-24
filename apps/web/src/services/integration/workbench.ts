@@ -1182,6 +1182,15 @@ export async function deleteWorkbenchExternalSystem(
   return parseIntegrationResponse<WorkbenchExternalSystemDeleteResult>(response)
 }
 
+export type AutomationConnectionAccess = 'own' | 'shared' | 'none'
+
+export async function listAutomationConnections(scope: IntegrationScope = {}): Promise<{ id: string; access: AutomationConnectionAccess }[]> {
+  const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, view: 'automation' })
+  const response = await apiFetch(`/api/integration/external-systems${suffix}`)
+  const data = await parseIntegrationResponse<{ id: string; access: AutomationConnectionAccess }[]>(response)
+  return Array.isArray(data) ? data : []
+}
+
 /** Only the connections whose sharing this person can change. */
 export async function listConnectionSharing(scope: IntegrationScope = {}): Promise<{ id: string; shared: boolean }[]> {
   const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, view: 'sharing' })

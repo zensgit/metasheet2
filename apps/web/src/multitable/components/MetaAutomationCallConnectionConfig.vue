@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ReadSourceApiError, listReadSourceConfigs } from '../../services/integration/readSourceConfigs'
-import { getDefaultIntegrationScope, listWorkbenchExternalSystems } from '../../services/integration/workbench'
+import { getDefaultIntegrationScope, listAutomationConnections } from '../../services/integration/workbench'
 import {
   describeCallConnectionReference,
   columnsOfListedRead,
@@ -21,6 +21,7 @@ import {
   automationLabel,
   callConnectionReferenceChoiceLabel,
   callConnectionUnlistedText,
+  callConnectionUnsharedText,
 } from '../utils/meta-automation-labels'
 
 const props = defineProps<{
@@ -60,8 +61,12 @@ const appliedRowNames: string[] = cfg.ccRowColumns.map((row) => (isUsableColumnN
 type ListState = 'loading' | 'ready' | 'forbidden' | 'error'
 
 const listState = ref<ListState>('loading')
-const listed = ref<CallConnectionReadRow[]>([])
+const own = ref<CallConnectionReadRow[]>([])
+const shared = ref<CallConnectionReadRow[]>([])
+const unshared = ref(0)
 const unmatched = ref(0)
+const listed = computed(() => [...own.value, ...shared.value])
+const selectedShared = computed(() => shared.value.some((row) => row.id === cfg.ccConfigId))
 let loadTicket = 0
 
 const showStepName = computed(() => props.stepOutputsOn || cfg.ccStepKey !== '' || props.readOnly)
@@ -204,7 +209,7 @@ async function load(): Promise<void> {
   const { workspaceId } = getDefaultIntegrationScope()
   const [readsResult, systemsResult] = await Promise.allSettled([
     listReadSourceConfigs({ workspaceId }, { status: 'approved' }),
-    listWorkbenchExternalSystems({ workspaceId }),
+    listAutomationConnections({ workspaceId }),
   ])
   if (ticket !== loadTicket) return
   if (readsResult.status === 'rejected') {
@@ -216,10 +221,12 @@ async function load(): Promise<void> {
     return
   }
   const partitioned = partitionCallConnectionReads(readsResult.value, systemsResult.value)
-  listed.value = partitioned.listed
+  own.value = partitioned.own
+  shared.value = partitioned.shared
+  unshared.value = partitioned.unshared
   unmatched.value = partitioned.unmatched
   listState.value = 'ready'
-  const selected = partitioned.listed.find((row) => row.id === cfg.ccConfigId)
+  const selected = listed.value.find((row) => row.id === cfg.ccConfigId)
   if (selected) applyListedRow(selected)
 }
 
@@ -296,14 +303,36 @@ onMounted(() => {
         :data-value="cfg.ccConfigId"
         :label="selectedOptionLabel"
       />
-      <el-option
-        v-for="row in listed"
-        :key="row.id"
-        :value="row.id"
-        :data-value="row.id"
-        :label="optionLabel(row)"
-      />
+      <el-option-group
+        v-if="listed.length > 0"
+        :label="automationLabel('callConnection.groupOwn', isZh)"
+        data-access-group="own"
+      >
+        <el-option
+          v-for="row in own"
+          :key="row.id"
+          :value="row.id"
+          :data-value="row.id"
+          :label="optionLabel(row)"
+        />
+      </el-option-group>
+      <el-option-group
+        v-if="listed.length > 0"
+        :label="automationLabel('callConnection.groupShared', isZh)"
+        data-access-group="shared"
+      >
+        <el-option
+          v-for="row in shared"
+          :key="row.id"
+          :value="row.id"
+          :data-value="row.id"
+          :label="optionLabel(row)"
+        />
+      </el-option-group>
     </el-select>
+    <div v-if="selectedShared" class="ms-cc__note" role="status" data-field="callConnectionSharedReadNote">
+      {{ automationLabel('callConnection.sharedReadNote', isZh) }}
+    </div>
     <div v-if="listState === 'forbidden'" class="ms-cc__note" role="status" data-field="callConnectionListForbidden">
       {{ automationLabel('callConnection.forbidden', isZh) }}
     </div>
@@ -313,11 +342,14 @@ onMounted(() => {
         {{ automationLabel('callConnection.retry', isZh) }}
       </button>
     </div>
-    <div v-else-if="listState === 'ready' && unmatched > 0" class="ms-cc__note" role="status" data-field="callConnectionUnlisted">
-      {{ callConnectionUnlistedText(unmatched, isZh) }}
-    </div>
-    <div v-else-if="listState === 'ready' && listed.length === 0" class="ms-cc__note" role="status" data-field="callConnectionListEmpty">
+    <div v-else-if="listState === 'ready' && listed.length === 0 && unmatched === 0 && unshared === 0" class="ms-cc__note" role="status" data-field="callConnectionListEmpty">
       {{ automationLabel('callConnection.listEmpty', isZh) }}
+    </div>
+    <div v-if="listState === 'ready' && unshared > 0" class="ms-cc__note" role="status" data-field="callConnectionUnshared">
+      {{ callConnectionUnsharedText(unshared, isZh) }}
+    </div>
+    <div v-if="listState === 'ready' && unmatched > 0" class="ms-cc__note" role="status" data-field="callConnectionUnlisted">
+      {{ callConnectionUnlistedText(unmatched, isZh) }}
     </div>
 
     <template v-if="showKey">

@@ -68,7 +68,7 @@ vi.mock('../src/services/integration/workbench', async () => {
   const actual = await vi.importActual<typeof import('../src/services/integration/workbench')>(
     '../src/services/integration/workbench',
   )
-  return { ...actual, listWorkbenchExternalSystems: listSystems }
+  return { ...actual, listAutomationConnections: listSystems }
 })
 
 const BANNED = /config|mapping|transform|fn|stepKey|payload/i
@@ -98,7 +98,7 @@ const ORDERS = {
   },
 }
 
-const SYSTEMS = [{ id: 'sys_sql', kind: 'data-source:sql-readonly' }]
+const SYSTEMS = [{ id: 'sys_sql', access: 'own' }]
 const READS = [ORDERS]
 
 function client() {
