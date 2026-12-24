@@ -68,10 +68,10 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     await click('sp-push-open')
     await click('sp-push-settings')
   }
-  async function readForm(slot: number) {
+  async function readForm(slot: number, formFields = catalog(slot).fields) {
     fetchSpy.mockResolvedValueOnce(ok({ commandId, mode: 'saved', outcome: 'ok', tokenIssued: true,
       tokenRetained: false, externalWriteAttempted: false, canSend: false,
-      formRead: { outcome: 'ok', fields: catalog(slot).fields } }))
+      formRead: { outcome: 'ok', fields: formFields } }))
     await click('sp-yida-reuse-read')
   }
   async function prepare(slots: number[]) {
@@ -437,6 +437,29 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(sent('/target-settings/draft')).toEqual([])
     expect(sent('/approvals')).toEqual([])
     expect(sent('/submissions')).toEqual([])
+  })
+
+  it.each([1, 2])('shows the refusal of an option rule on an identity field beside that field, on the product form only (target %i)', async slot => {
+    const reason = '身份字段必须原样发送，不能改成其他选项，也不能用多选。', identity = slot === 1
+    await open([1, 2], [])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-edit-' + slot)
+    const form = catalog(slot).fields
+    form[0].componentName = 'SelectField'
+    await readForm(slot, form)
+    await type('sp-choice-options-component0', 'SYN-P1\nSYN-P2')
+    await type('sp-choice-mode-component0', 'map')
+    await type('sp-choice-from-component0-0', 'SYN-P1')
+    await type('sp-choice-value-component0-0', 'SYN-P2')
+    await type('sp-choice-sample-component0', 'SYN-P1')
+    const box = q('sp-choice-component0'), result = q('sp-choice-result-component0')
+    expect(box.textContent?.includes(reason)).toBe(identity)
+    expect(result.textContent).toBe(identity ? '请先补全选项配置，再试算。' : '匹配结果：SYN-P2')
+    expect(box.parentElement!.textContent?.includes('待核对选项')).toBe(identity)
+    // Sent as it is, the value is accepted on both.
+    await type('sp-choice-value-component0-0', 'SYN-P1')
+    expect(box.textContent).not.toContain(reason)
+    expect(result.textContent).toBe('匹配结果：SYN-P1')
   })
 
   it('requires a manual meaning for conflicting primary fields and never overwrites the chosen column', async () => {
