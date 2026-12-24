@@ -314,6 +314,14 @@ describe('a rule', () => {
       }
     })
 
+    it('work that would grow far past the limit is refused before the engine starts', async () => {
+      readAnswer = () => answer([{ code: 'x'.repeat(100 * 1024), qty: 1 }])
+      const engine = vi.fn()
+      const grown = shape([{ targetField: 'a', transform: [{ fn: 'concat', args: { fields: Array(200).fill('code') } }] }])
+      expect((await fire([list(), grown], 'live', { loadTransformRecord: (async () => engine) as never })).steps[1]).toBe('failed failed(output_too_large)')
+      expect(engine).not.toHaveBeenCalled()
+    })
+
     it('its output has the same size limit as a read', async () => {
       readAnswer = () => answer([{ code: 'x'.repeat(700 * 1024), qty: 1 }])
       const twice = shape([{ sourceField: 'code', targetField: 'a' }, { sourceField: 'code', targetField: 'b' }])
@@ -354,6 +362,14 @@ describe('a rule', () => {
       expect(execution.steps[1].output).toStrictEqual({ dryRun: true, dispatched: false, plan: { targetFields: ['n'] } })
       expect(reads).toHaveLength(0)
     })
+  })
+
+  it('a stored rule that waits for a picked row reads nothing when it fires', async () => {
+    const rowInput = { columns: { item: 'fld_item' } }
+    for (const inputs of [{}, { key: '{{row.item}}' }]) {
+      expect((await fire([list({ rowInput, inputs })])).steps).toEqual(['failed not_started(input_unresolved)'])
+    }
+    expect(reads).toHaveLength(0)
   })
 
   it('two executions at once do not see each other\'s values', async () => {
