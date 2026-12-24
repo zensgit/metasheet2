@@ -241,6 +241,8 @@ const stopSessionSwitch = onAuthSessionSwitch(drop)
 onBeforeUnmount(() => {
   mounted = false
   stopSessionSwitch()
+  // A failed re-read can remove this component mid-save; nothing it emits later would reach the caller.
+  if (saving.value) emit('saving', false)
 })
 
 function stillMine(context: StockPrepPullBatchWriteContext): boolean {

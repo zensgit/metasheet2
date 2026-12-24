@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import MetaMaterialChangeRules from '../src/multitable/components/MetaMaterialChangeRules.vue'
 import { defaultPlan } from '../src/services/integration/stockPreparation/materialDisposition'
 import type { StockPrepMaterialRulesBinding } from '../src/services/integration/stockPreparation/refreshChangePlan'
@@ -16,6 +17,7 @@ const success = (data: unknown) => Response.json({ ok: true, data })
 const brokenOff = () => new Response(new ReadableStream({ start: body => body.error(new TypeError('network error')) }))
 const refused = () => Response.json({ ok: false }, { status: 403 })
 const sheet = ref('sheet-a')
+const readable = ref(true)
 const host = document.createElement('div')
 let app: App
 let currentBinding: StockPrepMaterialRulesBinding
@@ -24,10 +26,11 @@ let maySet: boolean
 let activeName: string
 let writes: Record<string, unknown>[]
 
-function mount(inline = true, expectedBinding?: StockPrepMaterialRulesBinding, expectedProjectNo?: string) {
+// The multitable toolbar (not inline) mounts one per sheet, only while the sheet can be read: MultitableWorkbench.vue.
+function mount(inline = true, expectedBinding?: StockPrepMaterialRulesBinding, expectedProjectNo?: string, keyed = !inline) {
   document.body.append(host)
-  app = createApp({ render: () => h(MetaMaterialChangeRules, {
-    sheetId: sheet.value, isZh: true, inline, expectedBinding, expectedProjectNo,
+  app = createApp({ render: () => readable.value && h(MetaMaterialChangeRules, {
+    key: keyed ? sheet.value : undefined, sheetId: sheet.value, isZh: true, inline, expectedBinding, expectedProjectNo,
     scope: { tenantId: 'synthetic-tenant', workspaceId: 'synthetic-workspace' },
   }) })
   app.mount(host)
@@ -42,6 +45,7 @@ function click(text: string) {
 
 beforeEach(() => {
   sheet.value = 'sheet-a'
+  readable.value = true
   currentBinding = { ...registration }
   listing = { count: 1, limit: 200, items: [registration] }
   maySet = true
@@ -389,15 +393,16 @@ describe('batch labels in sheet settings', () => {
   afterEach(() => {
     localStorage.removeItem('user_permissions')
     localStorage.removeItem('auth_token')
+    localStorage.removeItem('tenantId')
   })
 
-  async function openMenu() {
-    mount(false)
+  async function openMenu(keyed = true) {
+    mount(false, undefined, undefined, keyed)
     await nextTick()
     host.querySelector('summary')!.click()
   }
-  async function openDialog() {
-    await openMenu()
+  async function openDialog(keyed = true) {
+    await openMenu(keyed)
     await vi.waitFor(() => expect(find('pull-batch-sheet-open')).not.toBeNull())
     find('pull-batch-sheet-open')!.click()
     await vi.waitFor(() => expect(find('pull-batch-sheet-settings')).not.toBeNull())
@@ -414,6 +419,19 @@ describe('batch labels in sheet settings', () => {
   }
   const saveButton = () => find('stock-prep-pull-batch-settings-sheet-save') as HTMLButtonElement
   const result = () => find('stock-prep-pull-batch-settings-sheet-result')
+  /** Presses 保存 and holds the check it makes before writing. */
+  async function saveUntilChecking() {
+    await chooseByPosition()
+    let checked!: (response: Response) => void
+    const reads = settingsReads
+    const answerAfter = answerSettings
+    answerSettings = () => new Promise(resolve => { checked = resolve })
+    saveButton().click()
+    await vi.waitFor(() => expect(settingsReads).toBe(reads + 1))
+    answerSettings = answerAfter
+    expect(sent).toEqual([])
+    return () => { checked(settings(rows)); return settle() }
+  }
   const otherTabSignsIn = (token: string) => {
     localStorage.setItem('auth_token', token)
     window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
@@ -529,12 +547,18 @@ describe('batch labels in sheet settings', () => {
     expect(find('pull-batch-sheet-refused')!.textContent).toContain('STOCK_PREP_PULL_BATCH_STORE_FAILED')
   })
 
-  it.each(['before', 'after'])('a late answer for the previous sheet does not reach the next one (%s its own answer)', async order => {
+  it.each([
+    ['before', true], ['after', true], ['before', false], ['after', false],
+  ])('a late answer for the previous sheet does not reach the next one (%s its own answer, own mount per sheet: %s)', async (order, keyed) => {
     const answers: Array<(response: Response) => void> = []
     answerSettings = () => new Promise(resolve => { answers.push(resolve) })
-    await openMenu()
+    await openMenu(keyed)
     await vi.waitFor(() => expect(answers).toHaveLength(1))
     sheet.value = 'sheet-b'
+    if (keyed) {
+      await nextTick()
+      host.querySelector('summary')!.click()
+    }
     await vi.waitFor(() => expect(answers).toHaveLength(2))
     const late = () => answers[0](settings([row({ projectNo: 'SYN/OLD', sheetId: 'sheet-b' }), row()]))
     if (order === 'before') {
@@ -550,21 +574,49 @@ describe('batch labels in sheet settings', () => {
     await vi.waitFor(() => expect(find('pull-batch-sheet-settings')?.textContent).toContain('项目 SYN/ORDER-B'))
   })
 
-  it('changing the sheet closes the settings; a save still checking then is not sent', async () => {
-    await openDialog()
-    await chooseByPosition()
-    let checked!: (response: Response) => void
-    answerSettings = () => new Promise(resolve => { checked = resolve })
-    saveButton().click()
-    await vi.waitFor(() => expect(settingsReads).toBe(2))
-    sheet.value = 'sheet-b'
+  it.each([
+    ['another sheet is opened', true, () => { sheet.value = 'sheet-b' }],
+    ['the same mount is given another sheet', false, () => { sheet.value = 'sheet-b' }],
+    ['the sheet settings are removed', true, () => { readable.value = false }],
+  ])('a save still checking when %s closes and is not sent', async (_label, keyed, leave) => {
+    await openDialog(keyed)
+    const release = await saveUntilChecking()
+    leave()
     await nextTick()
     expect(find('pull-batch-sheet-settings')).toBeNull()
-    checked(settings(rows))
-    await settle()
+    await release()
     expect(sent).toEqual([])
     expect(settingsReads).toBe(2)
     expect(result()).toBeNull()
+  })
+
+  it.each([
+    ['session', () => localStorage.setItem('auth_token', 'synthetic-other')],
+    ['tenant', () => localStorage.setItem('tenantId', 'synthetic-other-tenant')],
+  ])('a save still checking when the browser holds another %s is not sent, even before anything announces it', async (_label, replace) => {
+    await openDialog()
+    const release = await saveUntilChecking()
+    replace()
+    await release()
+    expect(sent).toEqual([])
+    expect(result()).toBeNull()
+  })
+
+  it('cannot be closed while a save is running', async () => {
+    await openDialog()
+    await chooseByPosition()
+    let release!: (response: Response) => void
+    answerSave = () => new Promise(resolve => { release = resolve })
+    saveButton().click()
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    expect((find('pull-batch-sheet-close') as HTMLButtonElement).disabled).toBe(true)
+    find('pull-batch-sheet-settings')!.dispatchEvent(new Event('cancel', { cancelable: true }))
+    await nextTick()
+    expect(find('pull-batch-sheet-settings')).not.toBeNull()
+    release(success({ sheet: row({ version: 3 }), written: true }))
+    await vi.waitFor(() => expect(result()?.dataset.result).toBe('saved'))
+    find('pull-batch-sheet-settings')!.dispatchEvent(new Event('cancel', { cancelable: true }))
+    await vi.waitFor(() => expect(find('pull-batch-sheet-settings')).toBeNull())
   })
 
   it('does not write once the project has another sheet', async () => {
@@ -586,6 +638,23 @@ describe('batch labels in sheet settings', () => {
     expect(find('stock-prep-pull-batch-settings-sheet-form')).toBeNull()
     localStorage.setItem('user_permissions', '[]')
     otherTabSignsIn('synthetic-third')
+    await vi.waitFor(() => expect(find('pull-batch-sheet-settings')).toBeNull())
+    expect(settingsReads).toBe(2)
+    expect(sent).toEqual([])
+  })
+
+  it('signing in as someone else in this tab drops the open edit and reads again; below the admin tier it closes', async () => {
+    await openDialog()
+    await chooseByPosition()
+    rows = [row({ version: 9 })]
+    localStorage.setItem('auth_token', 'synthetic-other')
+    notifyAuthPrincipalChange()
+    await vi.waitFor(() => expect(settingsReads).toBe(2))
+    await vi.waitFor(() => expect(find('stock-prep-project-pull-batch-settings-set')).not.toBeNull())
+    expect(find('stock-prep-pull-batch-settings-sheet-form')).toBeNull()
+    localStorage.setItem('user_permissions', '[]')
+    localStorage.setItem('auth_token', 'synthetic-third')
+    notifyAuthPrincipalChange()
     await vi.waitFor(() => expect(find('pull-batch-sheet-settings')).toBeNull())
     expect(settingsReads).toBe(2)
     expect(sent).toEqual([])

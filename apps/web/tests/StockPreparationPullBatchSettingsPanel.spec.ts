@@ -23,6 +23,7 @@ import { join } from 'node:path'
 //                 archived, landing / placement applied or not
 //   PBS-SHEET-EDIT a typed mismatch sends nothing; a match sends { confirmProjectNo, expectedVersion, <changed> } to the
 //                 project's path with no query; CONFIG_LOCKED names the locked keys in words and re-reads; NOT_CAPTURED
+//   PBS-ONE-SAVE  the tenant default and a sheet hold each other while one is being saved, and let go after it
 //   PBS-STRADDLE  a per-sheet form belongs to the scope and session it was opened under: a scope move or a session
 //                 switch closes it (re-read); a save click after another tab replaced the session writes nothing; an
 //                 answer landing after a switch is not painted; an unmounted panel no longer listens
@@ -606,6 +607,90 @@ describe('PBS-SHEET-EDIT — one captured, unlocked sheet', () => {
 })
 
 // ---------------------------------------------------------------------------
+// PBS-ONE-SAVE
+// ---------------------------------------------------------------------------
+
+describe('PBS-ONE-SAVE — the tenant default and a sheet are never saved at the same time', () => {
+  const button = (host: HTMLElement, id: string) => testid(host, id) as HTMLButtonElement
+  const posts = () => calls().filter(([, method]) => method === 'POST').map(([url]) => url)
+  const SHEET_URL = '/api/integration/stock-preparation/projects/S-01/target/pull-batch/settings'
+  const tenantRadios = (host: HTMLElement) => all(host, 'stock-prep-pull-batch-settings-option').map((option) => option.querySelector('input')!)
+
+  /** Both edits filled in, so only a running save can hold either button back. */
+  async function fillBoth(host: HTMLElement): Promise<void> {
+    button(host, 'stock-prep-project-pull-batch-settings-set').click()
+    await flush()
+    choose(host, 'stock-prep-pull-batch-settings-sheet-option', 'labelFormat', 'ordinal')
+    type(host, 'S-01')
+    choose(host, 'stock-prep-pull-batch-settings-option', 'placement', 'right')
+    await flush()
+    expect(button(host, 'stock-prep-pull-batch-settings-sheet-save').disabled).toBe(false)
+    expect(button(host, 'stock-prep-pull-batch-settings-set').disabled).toBe(false)
+  }
+
+  it('while a sheet is being saved the tenant default is held, and released after', async () => {
+    let release: (value: Response) => void = () => {}
+    serve((_url, init) => (init?.method === 'POST' ? new Promise<Response>((resolve) => { release = resolve }) : ok(answer())))
+    const host = mount()
+    await flush()
+    await fillBoth(host)
+    button(host, 'stock-prep-pull-batch-settings-sheet-save').click()
+    // In the same tick the button is not disabled yet: the handler itself has to refuse.
+    button(host, 'stock-prep-pull-batch-settings-set').click()
+    await flush()
+    expect(button(host, 'stock-prep-pull-batch-settings-set').disabled).toBe(true)
+    expect(tenantRadios(host).every((radio) => radio.disabled)).toBe(true)
+    expect(posts()).toEqual([SHEET_URL])
+    release(ok({ sheet: sheetRow('S-01', { version: 1 }), written: true }))
+    await flush()
+    expect(tenantRadios(host).some((radio) => radio.disabled)).toBe(false)
+  })
+
+  it('while the tenant default is being saved a sheet is held, and released after', async () => {
+    let release: (value: Response) => void = () => {}
+    serve((_url, init) => (init?.method === 'POST' ? new Promise<Response>((resolve) => { release = resolve }) : ok(answer())))
+    const host = mount()
+    await flush()
+    await fillBoth(host)
+    button(host, 'stock-prep-pull-batch-settings-set').click()
+    await flush()
+    expect(button(host, 'stock-prep-pull-batch-settings-sheet-save').disabled).toBe(true)
+    button(host, 'stock-prep-pull-batch-settings-sheet-save').click()
+    button(host, 'stock-prep-pull-batch-settings-sheet-cancel').click()
+    await flush()
+    expect(posts()).toEqual([SETTINGS_URL])
+    release(ok({ tenant: { settings: { ...PB.DEFAULT_PULL_BATCH_CONFIG, placement: 'right' }, source: 'tenant', version: 1 }, written: true, changedKeys: ['placement'] }))
+    await flush()
+    expect(button(host, 'stock-prep-pull-batch-settings-sheet-save').disabled).toBe(false)
+  })
+
+  it('a sheet save whose re-read fails does not leave the tenant default held once the panel can read again', async () => {
+    let readable = true
+    serve((_url, init) => {
+      if (init?.method !== 'POST') return readable ? ok(answer()) : refused(503, 'STOCK_PREP_PULL_BATCH_STORE_FAILED')
+      readable = false
+      return ok({ sheet: sheetRow('S-01', { version: 1 }), written: true })
+    })
+    const props = ref<{ scope: Record<string, string> }>({ scope: { ...SCOPE } })
+    const { host } = mountReactive(() => ({ scope: props.value.scope }))
+    await flush()
+    await fillBoth(host)
+    button(host, 'stock-prep-pull-batch-settings-sheet-save').click()
+    await flush()
+    expect(testid(host, 'stock-prep-pull-batch-settings-refused')).not.toBeNull()
+    readable = true
+    props.value = { scope: { ...SCOPE, workspaceId: 'workspace-syn-other' } }
+    await flush()
+    expect(tenantRadios(host).some((radio) => radio.disabled)).toBe(false)
+    choose(host, 'stock-prep-pull-batch-settings-option', 'placement', 'right')
+    await flush()
+    button(host, 'stock-prep-pull-batch-settings-set').click()
+    await flush()
+    expect(posts()).toEqual([SHEET_URL, SETTINGS_URL])
+  })
+})
+
+// ---------------------------------------------------------------------------
 // PBS-STRADDLE
 // ---------------------------------------------------------------------------
 
@@ -685,6 +770,21 @@ describe('PBS-STRADDLE — a per-sheet form acts only for the scope and session 
     release(ok({ sheet: sheetRow('S-01', { version: 1 }), written: true }))
     await flush()
     expect(testid(host, 'stock-prep-pull-batch-settings-sheet-result')).toBeNull()
+  })
+
+  it('a save that answers after the panel is gone reads nothing again', async () => {
+    let release: (value: Response) => void = () => {}
+    serve((_url, init) => (init?.method === 'POST' ? new Promise<Response>((resolve) => { release = resolve }) : ok(answer())))
+    const { host, app } = mountReactive(() => ({ scope: SCOPE }))
+    await flush()
+    await openTyped(host)
+    ;(testid(host, 'stock-prep-pull-batch-settings-sheet-save') as HTMLButtonElement).click()
+    await flush()
+    app.unmount()
+    apps = apps.filter((entry) => entry.app !== app)
+    release(ok({ sheet: sheetRow('S-01', { version: 1 }), written: true }))
+    await flush()
+    expect(calls().map(([, method]) => method)).toEqual(['GET', 'POST'])
   })
 
   it('an unmounted panel no longer listens', async () => {

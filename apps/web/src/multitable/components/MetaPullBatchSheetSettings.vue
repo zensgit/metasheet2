@@ -111,7 +111,8 @@ async function read(): Promise<void> {
   const session = readStockPrepProjectSyncRunSession()
   const browserScope = readStockPrepBrowserScope()
   owner = readOwner()
-  const current = () => props.sheetId === sheetId
+  // The workbench mounts one of these per sheet, so leaving the sheet unmounts it and `sheetId` never changes.
+  const current = () => own === generation && props.sheetId === sheetId
     && session !== 'invalid' && session === readStockPrepProjectSyncRunSession()
     && browserScope !== null && browserScope === readStockPrepBrowserScope()
   const client = createStockPreparationPullBatchSettingsApi(scope)
