@@ -384,15 +384,23 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       expect(await onDisk(file)).toBe(false)
     })
 
-    test('a request that names no record strips the record the file belongs to, and keeps a file the copy lists', async () => {
+    test('a request that names no record is refused while two records list the file; with one, it means that record', async () => {
       const { original, copy, files: [file] } = await originalAndCopy()
 
-      expect((await remove(file)).status).toBe(200)
-
-      expect((await stored(original)).files).toEqual([])
+      // It would empty the original, the record the file belongs to, when the caller may have meant the copy.
+      const refused = await remove(file)
+      expect(refused.status, JSON.stringify(refused.body)).toBe(400)
+      expect((refused.body as { error?: { code?: string } }).error?.code).toBe('VALIDATION_ERROR')
+      expect(JSON.stringify(refused.body)).not.toContain(copy)
+      expect((await stored(original)).files).toEqual([file])
       expect((await stored(copy)).files).toEqual([file])
-      expect(await attachmentRow(file)).toMatchObject({ record_id: copy, deleted_at: null })
-      expect(await onDisk(file)).toBe(true)
+      expect(await attachmentRow(file)).toMatchObject({ record_id: original, deleted_at: null })
+
+      expect((await remove(file, copy)).status).toBe(200)
+      expect((await remove(file)).status).toBe(200)
+      expect((await stored(original)).files).toEqual([])
+      expect((await attachmentRow(file))?.deleted_at).not.toBeNull()
+      expect(await onDisk(file)).toBe(false)
     })
 
     test('the record named must be one the caller may edit, in this sheet, and not locked; the original\'s lock does not hold the copy', async () => {

@@ -450,7 +450,9 @@ import {
   bindOwnDraftAttachments,
   buildAttachmentSummaries as buildAttachmentSummariesShared,
   deleteAttachmentBinary as deleteAttachmentBinaryShared,
+  ATTACHMENT_LISTING_ROW_LIMIT,
   ensureAttachmentIdsExist as ensureAttachmentIdsExistShared,
+  findAttachmentListings as findAttachmentListingsShared,
   holdListedAttachmentsOrError,
   normalizeAttachmentIds as normalizeAttachmentIdsShared,
   readAttachmentBinary as readAttachmentBinaryShared,
@@ -22884,6 +22886,24 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (refusal) return sendForbidden(res, refusal)
       } else if (!draftDeletable) {
         return sendForbidden(res, 'Attachment deletion is not allowed for this draft attachment')
+      }
+      // No record named means the record the file belongs to. While another record lists the file as well (a
+      // copied row), that may not be the row the caller is looking at, and its cell would be emptied: the caller
+      // has to say which. The web client always names the record.
+      if (!namedRecordId && attachmentRow.recordId) {
+        const elsewhere = await findAttachmentListingsShared({
+          query: pool.query.bind(pool),
+          sheetId: attachmentRow.sheetId,
+          attachments: [{ id: attachmentId, fieldId: attachmentRow.fieldId }],
+          exceptRecordId: attachmentRow.recordId,
+          rowLimit: ATTACHMENT_LISTING_ROW_LIMIT,
+        })
+        if (elsewhere.recordIds.has(attachmentId)) {
+          return res.status(400).json({
+            ok: false,
+            error: { code: 'VALIDATION_ERROR', message: 'recordId is required: more than one record lists this attachment' },
+          })
+        }
       }
       // Editing the named record is no authority over a file that belongs to another record or is someone's draft.
       const deletableOwnerIds = [targetRecordId]

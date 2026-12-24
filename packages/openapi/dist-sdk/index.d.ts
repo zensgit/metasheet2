@@ -16798,7 +16798,7 @@ export interface paths {
         delete: {
             parameters: {
                 query?: {
-                    /** @description The record to remove the file from; by default the record it was uploaded to. The stored file is deleted once no record lists it. */
+                    /** @description The record to remove the file from; by default the record the file belongs to. Required (400 otherwise) while another record lists the file as well, such as a copied row. The stored file is deleted once no record lists it, a deleted row that can still be restored included. */
                     recordId?: string;
                 };
                 header?: never;
