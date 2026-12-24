@@ -948,6 +948,45 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       expect(await onDisk(file)).toBe(false)
     })
 
+    test('the draft sweep removes a stored file only after its tombstone is committed, and comes back to one it could not remove', async () => {
+      asUser(MEMBER)
+      const draft = await uploadDraft('swept.txt')
+      const purgeState = async () => (await q(
+        'SELECT deleted_at, blob_purge_claimed_at, blob_purged_at FROM multitable_attachments WHERE id = $1',
+        [draft],
+      )).rows[0] as { deleted_at: unknown; blob_purge_claimed_at: unknown; blob_purged_at: unknown }
+
+      // The sheet's transaction does all its work and is then rolled back: the draft is live, and has its file.
+      await backdate([draft])
+      await cleanupOrphanMultitableAttachments({
+        retentionHours: 24,
+        batchSize: 1000,
+        transactionFn: (work) => poolManager.get().transaction(async (client) => {
+          await work(client)
+          throw new Error('connection lost before the commit')
+        }),
+      })
+      expect(await purgeState()).toEqual({ deleted_at: null, blob_purge_claimed_at: null, blob_purged_at: null })
+      expect(await onDisk(draft)).toBe(true)
+
+      // The file cannot be removed: the tombstone is committed and claimed, and does not say the file is gone.
+      await backdate([draft])
+      await cleanupOrphanMultitableAttachments({
+        retentionHours: 24,
+        batchSize: 1000,
+        storage: { delete: async () => { throw new Error('EACCES: permission denied') } },
+      })
+      expect(await purgeState()).toMatchObject({ blob_purged_at: null })
+      expect((await purgeState()).deleted_at).not.toBeNull()
+      expect((await purgeState()).blob_purge_claimed_at).not.toBeNull()
+      expect(await onDisk(draft)).toBe(true)
+
+      // The next run, as it is started by default, removes the file and stamps the row.
+      await sweep()
+      expect((await purgeState()).blob_purged_at).not.toBeNull()
+      expect(await onDisk(draft)).toBe(false)
+    })
+
     describe('a file with no field', () => {
       const FLD_MORE = `fld_o2bind_more_${TS}`
       const readOnlyFor = (userId: string, fieldId: string) => q(

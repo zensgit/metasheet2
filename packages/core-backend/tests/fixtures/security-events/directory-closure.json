@@ -3600,10 +3600,18 @@
     },
     {
       "file": "packages/core-backend/src/multitable/attachment-orphan-retention.ts",
-      "symbol": "settleSheetDrafts",
+      "symbol": "purgeClaimedDraft",
       "category": "warning-or-error",
       "ordinal": 1,
-      "sha256": "3e74dfd35b71e596e80abb3fd0fee0de2dc8a0a977ae02f113a48ec1115a45a2",
+      "sha256": "23db80f4d20dee4a1505dec673db55e544513959e51af52f21628cf16db65b36",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/attachment-orphan-retention.ts",
+      "symbol": "purgeClaimedDraft",
+      "category": "warning-or-error",
+      "ordinal": 2,
+      "sha256": "9a0b1db4cb9af22398ce42bb6ace5d11c121861f57cc9a03b92af99387944a4c",
       "coverage": "pending_other_source"
     },
     {
@@ -3619,14 +3627,6 @@
       "symbol": "cleanupOrphanMultitableAttachments",
       "category": "warning-or-error",
       "ordinal": 2,
-      "sha256": "f8d6f992be21ad4c2c31fd41d74aa9ebd764e97ad59ea5e780e400bd05046b05",
-      "coverage": "pending_other_source"
-    },
-    {
-      "file": "packages/core-backend/src/multitable/attachment-orphan-retention.ts",
-      "symbol": "cleanupOrphanMultitableAttachments",
-      "category": "warning-or-error",
-      "ordinal": 3,
       "sha256": "7ea78afcb3858f6a6e01684bdf208ec42e8b2cec8d544c8878b03eaec62fe99d",
       "coverage": "pending_other_source"
     },
@@ -3634,7 +3634,7 @@
       "file": "packages/core-backend/src/multitable/attachment-orphan-retention.ts",
       "symbol": "cleanupOrphanMultitableAttachments",
       "category": "warning-or-error",
-      "ordinal": 4,
+      "ordinal": 3,
       "sha256": "e2e851891f7777933d7c0b691db7c63a06a7a2977e7933e06a928990b1964e29",
       "coverage": "pending_other_source"
     },

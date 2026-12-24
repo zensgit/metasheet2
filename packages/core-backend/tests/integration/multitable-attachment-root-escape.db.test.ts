@@ -69,7 +69,9 @@ describeDb('F10 multitable-attachments default-deleter root-escape containment (
         created_by TEXT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        deleted_at TIMESTAMPTZ NULL
+        deleted_at TIMESTAMPTZ NULL,
+        -- zzzz20260919120000: the draft sweep marks a tombstone with it until the stored file is removed.
+        blob_purge_claimed_at TIMESTAMPTZ NULL
       )
     `.execute(testDb)
     // The draft sweep looks up which records and deleted rows list a file, in the sheet's attachment fields; none do here.
@@ -139,7 +141,7 @@ describeDb('F10 multitable-attachments default-deleter root-escape containment (
     expect((await attachmentRowState('esc-sweep-1')).blobPurgedAt).toBeNull()
   })
 
-  it('#2 draft-orphan cleanup — a root-escaping storage_path (../victim2.txt) is NOT deleted and the row is NOT tombstoned (default storage, no injection, default-ON production path)', async () => {
+  it('#2 draft-orphan cleanup — a root-escaping storage_path (../victim2.txt) is NOT deleted and the row is NOT stamped, at the run that tombstones it and at the next (default storage, no injection, default-ON production path)', async () => {
     const victim2 = path.join(tmpRoot, 'victim2.txt')
     await fsp.writeFile(victim2, 'do-not-delete-me-either')
 
@@ -149,9 +151,16 @@ describeDb('F10 multitable-attachments default-deleter root-escape containment (
 
     expect(result).toEqual({ inspected: 1, deleted: 0, skipped: 1 })
     expect(await pathExists(victim2)).toBe(true)
+    // No record lists the draft, so it is tombstoned; that is committed before any stored file is touched. The
+    // file outside the root is not touched at all, and the row does not say it was removed.
     const state = await attachmentRowState('esc-draft-1')
-    expect(state.deletedAt).toBeNull()
+    expect(state.deletedAt).not.toBeNull()
     expect(state.blobPurgedAt).toBeNull()
+
+    // The next run comes back to the tombstone and is refused the same way.
+    expect(await cleanupOrphanMultitableAttachments({ queryFn, retentionHours: 24 })).toEqual({ inspected: 0, deleted: 0, skipped: 1 })
+    expect(await pathExists(victim2)).toBe(true)
+    expect((await attachmentRowState('esc-draft-1')).blobPurgedAt).toBeNull()
   })
 
   it('#3 positive path (compensating sweep) — a contained storage_path is still deleted and stamped by the default deleter (no regression)', async () => {

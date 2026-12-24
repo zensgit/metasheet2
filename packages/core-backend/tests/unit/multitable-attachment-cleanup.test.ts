@@ -23,13 +23,15 @@ function draft(n: number, overrides: Partial<Draft> = {}): Draft {
 }
 
 /**
- * The statements of the draft sweep with neither flag set, answered from `drafts`: the candidates, the row locks of
- * one sheet, the records that list a draft (`listedBy`), the text cells of the sheet, the cells of its deleted rows
- * (`inRecycleBin`: the ids such a row lists), the bind and the tombstone.
+ * The statements of the draft sweep with neither flag set, answered from `drafts`: the tombstones of earlier runs
+ * still to purge (`pendingPurge`), the candidates, the row locks of one sheet, the records that list a draft
+ * (`listedBy`), the text cells of the sheet, the cells of its deleted rows (`inRecycleBin`: the ids such a row
+ * lists), the bind, the tombstone and its purge claim, and the stamp after the stored file is removed.
  */
-function sweepDatabase(drafts: Draft[], listedBy: Record<string, string[]> = {}, inRecycleBin: string[] = []) {
+function sweepDatabase(drafts: Draft[], listedBy: Record<string, string[]> = {}, inRecycleBin: string[] = [], pendingPurge: Draft[] = []) {
   const events: string[] = []
   const queryFn = vi.fn(async (text: string, params: unknown[] = []) => {
+    if (text.includes('blob_purge_claimed_at IS NOT NULL') && text.includes('LIMIT $1')) return { rows: pendingPurge }
     if (text.includes('LIMIT $2')) return { rows: drafts }
     if (text.includes('FOR UPDATE')) {
       events.push(`lock:${String(params[0])}`)
@@ -54,9 +56,17 @@ function sweepDatabase(drafts: Draft[], listedBy: Record<string, string[]> = {},
       events.push(`bind:${String(params[0])}`)
       return { rows: [], rowCount: 1 }
     }
-    if (text.includes('blob_purged_at = now()')) {
+    if (text.includes('SET deleted_at = now()')) {
       events.push(`tombstone:${String(params[0])}`)
-      return { rows: [], rowCount: 1 }
+      return { rows: drafts.filter((row) => row.id === params[0]) }
+    }
+    if (text.includes('SET blob_purge_claimed_at=')) {
+      events.push(`claim:${String(params[0])}`)
+      return { rows: [{ id: params[0] }] }
+    }
+    if (text.includes('SET blob_purged_at=clock_timestamp()')) {
+      events.push(`purged:${String(params[0])}`)
+      return { rows: [{ id: params[0] }] }
     }
     if (text.includes('SET updated_at = now()')) {
       events.push(`put-off:${[params[0]].flat().join(',')}`)
@@ -67,8 +77,11 @@ function sweepDatabase(drafts: Draft[], listedBy: Record<string, string[]> = {},
   return { queryFn, events }
 }
 
+const candidatesCall = (queryFn: { mock: { calls: unknown[][] } }) =>
+  queryFn.mock.calls.find(([text]) => String(text).includes('LIMIT $2'))
+
 describe('cleanupOrphanMultitableAttachments', () => {
-  it('marks orphan attachments deleted after storage cleanup succeeds', async () => {
+  it('tombstones orphan attachments, then removes their stored files and stamps the rows', async () => {
     const { queryFn, events } = sweepDatabase([draft(1), draft(2)])
     const storage = {
       delete: vi.fn().mockResolvedValue(undefined),
@@ -83,14 +96,16 @@ describe('cleanupOrphanMultitableAttachments', () => {
     })
 
     expect(result).toEqual({ inspected: 2, deleted: 2, skipped: 0 })
-    expect(queryFn.mock.calls[0]?.[1]).toEqual([24, 10])
+    expect(candidatesCall(queryFn)?.[1]).toEqual([24, 10])
     expect(storage.delete).toHaveBeenCalledTimes(2)
     expect(storage.delete).toHaveBeenNthCalledWith(1, 'file-1', 'sheet-a/unassigned/file-1.bin')
     expect(storage.delete).toHaveBeenNthCalledWith(2, 'file-2', 'sheet-a/unassigned/file-2.bin')
-    expect(events.filter((event) => event.startsWith('tombstone'))).toEqual(['tombstone:att-1', 'tombstone:att-2'])
+    expect(events.slice(-6)).toEqual([
+      'tombstone:att-1', 'claim:att-1', 'tombstone:att-2', 'claim:att-2', 'purged:att-1', 'purged:att-2',
+    ])
   })
 
-  it('keeps db row when storage deletion fails with a real error', async () => {
+  it('leaves a claimed tombstone, not stamped, when the stored file cannot be removed', async () => {
     const { queryFn, events } = sweepDatabase([draft(1)])
     const storage = {
       delete: vi.fn().mockRejectedValue(new Error('permission denied')),
@@ -103,10 +118,10 @@ describe('cleanupOrphanMultitableAttachments', () => {
     })
 
     expect(result).toEqual({ inspected: 1, deleted: 0, skipped: 1 })
-    expect(events.some((event) => event.startsWith('tombstone'))).toBe(false)
+    expect(events.slice(-2)).toEqual(['tombstone:att-1', 'claim:att-1'])
   })
 
-  it('treats missing storage files as deletable and still tombstones db rows', async () => {
+  it('takes a stored file that is missing for removed, and stamps the row', async () => {
     const { queryFn, events } = sweepDatabase([draft(1)])
     const storage = {
       delete: vi.fn().mockRejectedValue(new Error('File not found')),
@@ -119,13 +134,13 @@ describe('cleanupOrphanMultitableAttachments', () => {
     })
 
     expect(result).toEqual({ inspected: 1, deleted: 1, skipped: 0 })
-    expect(events).toContain('tombstone:att-1')
+    expect(events.slice(-3)).toEqual(['tombstone:att-1', 'claim:att-1', 'purged:att-1'])
   })
 
   it.each([
     ['archive disabled', 'false', 'true'],
     ['writer fence disabled', 'true', 'false'],
-  ])('locks the drafts of a sheet before it looks for the records that list them, storage before tombstone, when %s', async (_, archiveFlag, writerFenceFlag) => {
+  ])('locks the drafts of a sheet before it looks for the records that list them, and touches storage only after the commit, when %s', async (_, archiveFlag, writerFenceFlag) => {
     vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', archiveFlag)
     vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', writerFenceFlag)
     const { queryFn, events } = sweepDatabase([draft(1)])
@@ -134,7 +149,7 @@ describe('cleanupOrphanMultitableAttachments', () => {
         events.push('storage')
       }),
     }
-    // One transaction for the drafts of one sheet: the row locks last until the tombstone is written.
+    // One transaction for the drafts of one sheet: the row locks last until the tombstones are committed.
     const transactionFn = vi.fn(async (work: (client: { query: typeof queryFn }) => Promise<unknown>) => {
       events.push('begin')
       const result = await work({ query: queryFn })
@@ -150,7 +165,7 @@ describe('cleanupOrphanMultitableAttachments', () => {
     })).resolves.toEqual({ inspected: 1, deleted: 1, skipped: 0 })
 
     // Every old draft is a candidate, listed or not: no test of the records in this statement.
-    expect(queryFn.mock.calls[0]?.[0]).toBe(`SELECT id, sheet_id, field_id, storage_file_id, storage_path
+    expect(candidatesCall(queryFn)?.[0]).toBe(`SELECT id, sheet_id, field_id, storage_file_id, storage_path
          FROM multitable_attachments
         WHERE record_id IS NULL
           AND deleted_at IS NULL
@@ -159,7 +174,8 @@ describe('cleanupOrphanMultitableAttachments', () => {
         ORDER BY updated_at ASC, id ASC
         LIMIT $2`)
     expect(events).toEqual([
-      'begin', 'lock:sheet-a', 'look:att-1', 'text:sheet-a', 'bin:sheet-a', 'storage', 'tombstone:att-1', 'commit',
+      'begin', 'lock:sheet-a', 'look:att-1', 'text:sheet-a', 'bin:sheet-a', 'tombstone:att-1', 'claim:att-1', 'commit',
+      'storage', 'purged:att-1',
     ])
     expect(queryFn.mock.calls.some(([text]) => String(text).includes('pg_advisory_xact_lock'))).toBe(false)
   })
@@ -176,7 +192,7 @@ describe('cleanupOrphanMultitableAttachments', () => {
 
     expect(events).toEqual([
       'lock:sheet-a', 'look:att-1', 'look:att-2', 'look:att-3', 'text:sheet-a', 'bin:sheet-a',
-      'tombstone:att-1', 'bind:att-2', 'tombstone:att-3',
+      'tombstone:att-1', 'claim:att-1', 'bind:att-2', 'tombstone:att-3', 'claim:att-3', 'purged:att-1', 'purged:att-3',
     ])
     // The recycle bin is asked only about the drafts no live record lists.
     expect(queryFn.mock.calls.find(([text]) => String(text).includes('FROM meta_records_trash t'))?.[1])
@@ -203,7 +219,7 @@ describe('cleanupOrphanMultitableAttachments', () => {
       logger: new Logger('AttachmentCleanupTest'),
     })).resolves.toEqual({ inspected: 2, deleted: 1, skipped: 1 })
 
-    expect(events.slice(-2)).toEqual(['tombstone:att-1', 'put-off:att-2'])
+    expect(events.slice(-4)).toEqual(['tombstone:att-1', 'claim:att-1', 'put-off:att-2', 'purged:att-1'])
     expect(storage.delete).toHaveBeenCalledTimes(1)
     expect(storage.delete).toHaveBeenCalledWith('file-1', 'sheet-a/unassigned/file-1.bin')
   })
@@ -225,7 +241,57 @@ describe('cleanupOrphanMultitableAttachments', () => {
       logger: new Logger('AttachmentCleanupTest'),
     })).resolves.toEqual({ inspected: 2, deleted: 1, skipped: 1 })
 
-    expect(events).toEqual(['put-off:att-1', 'lock:sheet-b', 'look:att-2', 'text:sheet-b', 'bin:sheet-b', 'tombstone:att-2'])
+    expect(events).toEqual([
+      'put-off:att-1', 'lock:sheet-b', 'look:att-2', 'text:sheet-b', 'bin:sheet-b', 'tombstone:att-2', 'claim:att-2', 'purged:att-2',
+    ])
+  })
+
+  it('removes no stored file in a sheet transaction that is rolled back: its drafts stay, with their files', async () => {
+    const { queryFn, events } = sweepDatabase([draft(1), draft(2)])
+    const storage = { delete: vi.fn().mockResolvedValue(undefined) }
+    // Everything in the transaction ran, tombstones included, and then the commit failed.
+    const transactionFn = async (work: (client: { query: typeof queryFn }) => Promise<unknown>) => {
+      await work({ query: queryFn })
+      throw new Error('Connection terminated unexpectedly')
+    }
+
+    await expect(cleanupOrphanMultitableAttachments({
+      queryFn,
+      transactionFn: transactionFn as never,
+      storage,
+      logger: new Logger('AttachmentCleanupTest'),
+    })).resolves.toEqual({ inspected: 2, deleted: 0, skipped: 2 })
+
+    expect(storage.delete).not.toHaveBeenCalled()
+    expect(events.some((event) => event.startsWith('purged'))).toBe(false)
+    expect(events.at(-1)).toBe('put-off:att-1,att-2')
+  })
+
+  it('starts a run with the claimed tombstones whose stored file is still there: removed and stamped, or put off', async () => {
+    const { queryFn, events } = sweepDatabase([], {}, [], [draft(7), draft(8)])
+    const storage = {
+      delete: vi.fn(async (storageFileId: string) => {
+        if (storageFileId === 'file-8') throw new Error('EACCES: permission denied')
+      }),
+    }
+
+    await expect(cleanupOrphanMultitableAttachments({
+      batchSize: 50,
+      queryFn,
+      storage,
+      logger: new Logger('AttachmentCleanupTest'),
+    })).resolves.toEqual({ inspected: 0, deleted: 1, skipped: 1 })
+
+    const pending = queryFn.mock.calls[0]
+    expect(String(pending?.[0])).toContain('record_id IS NULL')
+    expect(String(pending?.[0])).toContain('deleted_at IS NOT NULL')
+    expect(String(pending?.[0])).toContain('blob_purge_claimed_at IS NOT NULL')
+    expect(String(pending?.[0])).toContain('blob_purged_at IS NULL')
+    expect(String(pending?.[0])).toContain('ORDER BY updated_at ASC, id ASC')
+    expect(pending?.[1]).toEqual([50])
+    expect(storage.delete).toHaveBeenNthCalledWith(1, 'file-7', 'sheet-a/unassigned/file-7.bin')
+    // The one that failed again goes to the back of the queue.
+    expect(events).toEqual(['purged:att-7', 'put-off:att-8'])
   })
 
   /** The statements of one sheet's transaction with both flags set; `pinned` answers the source-pin check. */
@@ -264,6 +330,8 @@ describe('cleanupOrphanMultitableAttachments', () => {
     expect(transactionQuery.mock.calls.some(([text]) => String(text).includes('meta_recovery_archive_attachment_refs'))).toBe(true)
     expect(transactionQuery.mock.calls.some(([text]) => String(text).startsWith('UPDATE'))).toBe(false)
     expect(storage.delete).not.toHaveBeenCalled()
+    // With the guard, the claimed tombstones of earlier runs are the blob purge sweep's.
+    expect(queryFn.mock.calls.some(([text]) => String(text).includes('blob_purge_claimed_at IS NOT NULL'))).toBe(false)
   })
 
   it.each([false, true])('commits the orphan tombstone before storage and rejects stale completion=%s', async (stale) => {

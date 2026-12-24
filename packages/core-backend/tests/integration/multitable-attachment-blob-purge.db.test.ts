@@ -77,7 +77,9 @@ describeDb('F9 multitable-attachments blob-purge compensation (real DB, isolated
         created_by TEXT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        deleted_at TIMESTAMPTZ NULL
+        deleted_at TIMESTAMPTZ NULL,
+        -- zzzz20260919120000: the draft sweep marks a tombstone with it until the stored file is removed.
+        blob_purge_claimed_at TIMESTAMPTZ NULL
       )
     `.execute(testDb)
     // The draft sweep looks up which records and deleted rows list a file, in the sheet's attachment fields; none do here.
