@@ -273,6 +273,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "integration_b2a_operation_claim": {"class":"P-infra","owner":"none","note":"claim_key idempotency claim (078 migration); no business content"},
   "integration_bridge_agent_checklist_audit": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_bridge_agent_checklists": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
+  "integration_connection_shares": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"Tenant-wide grant for one external system."},
   "integration_dead_letters": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_external_systems": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_field_mappings": {"class":"O-parent","owner":"MO-H10","parent":"pipeline_id -> integration_pipelines","note":"child row via pipeline_id -> integration_pipelines"},
