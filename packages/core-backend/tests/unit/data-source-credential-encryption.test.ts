@@ -22,20 +22,35 @@ function statefulFakeDb() {
     return b
   }
   const selectBuilder = () => {
+    let whereId: string | undefined
     const b = {
       selectAll: () => b,
-      where: () => b,
-      execute: async () => [...rows.values()].filter((r) => r.is_active === true && r.deleted_at == null),
+      select: () => b,
+      forUpdate: () => b,
+      where: (column: unknown, _operator: unknown, value: unknown) => {
+        if (column === 'id') whereId = value as string
+        return b
+      },
+      execute: async () => whereId !== undefined
+        ? [...rows.values()].filter((r) => r.id === whereId)
+        : [...rows.values()].filter((r) => r.is_active === true && r.deleted_at == null),
     }
     return b
+  }
+  const executor = {
+    selectFrom: () => selectBuilder(),
+    insertInto: () => insertBuilder(),
+    updateTable: () => ({ set: () => ({ where: () => ({ execute: async () => [] }) }) }),
+    deleteFrom: () => ({ where: () => ({ execute: async () => [] }) }),
   }
   return {
     rows,
     db: {
-      selectFrom: () => selectBuilder(),
-      insertInto: () => insertBuilder(),
-      updateTable: () => ({ set: () => ({ where: () => ({ execute: async () => [] }) }) }),
-      deleteFrom: () => ({ where: () => ({ execute: async () => [] }) }),
+      ...executor,
+      transaction: () => ({
+        setIsolationLevel() { return this },
+        execute: async <T>(cb: (trx: typeof executor) => Promise<T>): Promise<T> => cb(executor),
+      }),
     },
   }
 }

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import { isElearningAnalyticsSurfaceEnabled } from '../elearning/feature-flags'
-import { fenceWriterEntry } from '../multitable/canonical-sheet-fence'
+import { assertFreshSheetCreated, fenceWriterEntryOrCreation } from '../multitable/canonical-sheet-fence'
 import {
   deriveElearningProjectionBaseId,
   deriveElearningProjectionFieldId,
@@ -303,6 +303,7 @@ async function ensureProjectionObjects(
   orgId: string,
   baseId: string,
   sheetId: string,
+  createsSheet: boolean,
 ): Promise<void> {
   await tx.query(
     `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id)
@@ -344,6 +345,7 @@ async function ensureProjectionObjects(
     || sheetRow?.base_id !== baseId
     || sheetRow.system_kind !== ELEARNING_PROJECTION_SYSTEM_KIND
   ) fail('unavailable')
+  if (createsSheet) await assertFreshSheetCreated(tx.query.bind(tx), sheetId, baseId)
 
   for (let order = 0; order < ELEARNING_STATS_MULTITABLE_FIELDS.length; order += 1) {
     const field = ELEARNING_STATS_MULTITABLE_FIELDS[order]!
@@ -411,14 +413,14 @@ export async function projectElearningStatsToMultitable(
   const recordId = deriveElearningProjectionRecordId(orgId, departmentId, statsDate)
 
   return db.transaction(async (tx) => {
-    await fenceWriterEntry(tx.query.bind(tx), sheetId)
+    const createsSheet = await fenceWriterEntryOrCreation(tx.query.bind(tx), sheetId)
     await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
       `elearning-stats-multitable:${orgId}:${departmentId}:${statsDate}`,
     ])
     const source = await tx.query(SOURCE_SQL, [orgId, departmentId, statsDate])
     if (source.rows.length !== 1) fail('not_found')
     const { data, suppressed } = buildProjectionData(orgId, source.rows[0]!)
-    await ensureProjectionObjects(tx, orgId, baseId, sheetId)
+    await ensureProjectionObjects(tx, orgId, baseId, sheetId, createsSheet)
 
     const existing = await tx.query(
       `SELECT sheet_id, data, version

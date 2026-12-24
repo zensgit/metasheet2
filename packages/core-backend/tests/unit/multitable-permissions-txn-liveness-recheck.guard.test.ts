@@ -160,7 +160,16 @@ const STOCK_PREP_REDUCTION_SCOPE_LOCK = "multitable/stock-preparation-selected-r
   + " ))"
   + " FOR SHARE OF t,r,l"
 
+// Admission for a caller that already runs SERIALIZABLE. It proves the recovery block, not liveness.
+const SERIALIZABLE_WRITER_ADMISSION_LOCK =
+  'multitable/canonical-sheet-fence.ts :: SELECT recovery_writer_state FROM public.meta_sheets WHERE id = $1 FOR UPDATE'
+
 const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
+  [
+    SERIALIZABLE_WRITER_ADMISSION_LOCK,
+    'Archive-mode writer admission under SERIALIZABLE: the lock turns a block committed after the snapshot into 40001. '
+    + 'It writes nothing; its one opted-in route re-checks liveness in the next statement (asserted below).',
+  ],
   [OWNED_ARCHIVE_CLEANUP_LOCK, 'Owned expired cleanup reads sheet liveness in its locking statement, then fresh canonical full-read/management before archive mutations; no grant writes.'],
   [
     'multitable/sheet-liveness.ts :: SELECT deleted_at FROM meta_sheets WHERE id = $1 FOR UPDATE',
@@ -832,7 +841,13 @@ describe('#6085 follow-up — the census adds (a) schema-qualified and (b) JOIN 
     const added = tree.filter((k) => !main.has(k))
     const inStatement = [...SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT.keys()]
     expect(added).toEqual([...inStatement, OWNED_ARCHIVE_AUTHORITY_LOCK, OWNED_ARCHIVE_ABANDON_LOCK,
-      RESTORE_JOB_CLEANUP_LOCK, ...KNOWN_SHEET_LIVENESS_GAPS.map((g) => g.site)].sort())
+      RESTORE_JOB_CLEANUP_LOCK, SERIALIZABLE_WRITER_ADMISSION_LOCK, ...KNOWN_SHEET_LIVENESS_GAPS.map((g) => g.site)].sort())
+    // The serializable admission does not read liveness, so its only opt-in must do so before anything else.
+    const optIns = srcFiles(SRC).flatMap((file) => [...readFileSync(file, 'utf8').matchAll(/(?:assertNoActiveWriterBlock|fenceWriterEntry)\([^)]*serializable: /g)].map(() => file))
+    expect(optIns.map((file) => file.slice(SRC.length + 1).replaceAll('\\', '/')).sort())
+      .toEqual(['multitable/canonical-sheet-fence.ts', 'routes/univer-meta.ts'])
+    expect(readFileSync(join(SRC, 'routes/univer-meta.ts'), 'utf8')).toMatch(
+      /fenceWriterEntry\(query, sheetId, \{ serializable: Boolean\(plan\) \}\)[\s\S]{0,420}?if \(plan\) \{\s+await assertSheetLiveForUpdate\(query, sheetId\)/)
     // A verdict is checked against the statement text, never taken from prose alone.
     for (const [key, predicate] of SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT) {
       expect(predicate).toMatch(/\bdeleted_at\b/)

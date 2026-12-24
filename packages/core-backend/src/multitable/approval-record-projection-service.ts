@@ -63,7 +63,7 @@ import { APPROVAL_PROJECTION_BASE_ID } from './approval-projection-constants'
  */
 export { deriveProjectionFieldId } from './approval-projection-constants'
 import { deriveProjectionFieldId } from './approval-projection-constants'
-import { fenceWriterEntry } from './canonical-sheet-fence'
+import { assertFreshSheetCreated, fenceWriterEntryOrCreation } from './canonical-sheet-fence'
 /** Reserved owner/actor for the system-managed base + record rows (not a real user). */
 export const APPROVAL_PROJECTION_SYSTEM_OWNER = 'system:approval-projection'
 
@@ -241,7 +241,7 @@ export class ApprovalRecordProjectionService {
       // it future-proofs against any later widening of recovery scope. LOCK ORDER: canonical fence FIRST,
       // then the per-instance projection lock — no other code path takes the projection lock, so no path can
       // hold projection-then-canonical, and the order cannot deadlock against fenced writers.
-      await fenceWriterEntry((sql, params) => client.query(sql, params), sheetId)
+      const createsSheet = await fenceWriterEntryOrCreation((sql, params) => client.query(sql, params), sheetId)
       // Serialize every reconcile for THIS instance (auto-approve create-hook↔event, sweep↔terminal).
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`approval-projection:${instanceId}`])
 
@@ -259,7 +259,7 @@ export class ApprovalRecordProjectionService {
       // Provision base→sheet→fields (idempotent) BEFORE the record upsert so the meta_records→meta_sheets
       // FK is satisfied even for a concurrent first-projection of a brand-new template family.
       await this.ensureSystemBase(client)
-      await this.ensureFamilySheet(client, sheetId, instance.templateId, instance.templateName)
+      await this.ensureFamilySheet(client, sheetId, instance.templateId, instance.templateName, createsSheet)
 
       // revision-exempt: derived read-model projection into the system approval base, regenerable by
       // sweep()/reconcile(); authoritative history lives in the approval domain (OD-6 owner ruling).
@@ -435,6 +435,7 @@ export class ApprovalRecordProjectionService {
     sheetId: string,
     templateId: string,
     templateName: string | null,
+    createsSheet: boolean,
   ): Promise<void> {
     // W0-1 L5 P1-a: set the server-owned, non-forgeable `system_kind` at provisioning time so the history
     // trust predicate (`isSystemSheet`) still excludes this server-regenerated read-model AFTER the forgeable
@@ -468,6 +469,9 @@ export class ApprovalRecordProjectionService {
           'System-managed approval read-model projection (T3-6)',
         ],
       )
+    }
+    if (createsSheet) {
+      await assertFreshSheetCreated((sql, params) => client.query(sql, params), sheetId, APPROVAL_PROJECTION_BASE_ID)
     }
     for (let order = 0; order < PROJECTION_COLUMNS.length; order += 1) {
       const column = PROJECTION_COLUMNS[order]

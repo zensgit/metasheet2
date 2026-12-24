@@ -586,8 +586,10 @@ import {
 import {
   acquireCanonicalSheetFence,
   acquireCanonicalSheetFencesInOrder,
+  assertFreshSheetCreated,
   assertNoActiveWriterBlock,
   fenceWriterEntry,
+  fenceWriterEntryOrCreation,
   isWriterFenceEnabled,
   SheetWriterBlockedError,
 } from '../multitable/canonical-sheet-fence'
@@ -7666,7 +7668,7 @@ async function ensurePeopleSheetPreset(
   // D-H1: people-directory provisioning writes meta_sheets / meta_fields / meta_records.
   // The route resolves the target before opening this writer transaction, so this canonical fence is
   // the transaction's first statement and precedes every source read/write. Flag-off ⇒ no-op.
-  await fenceWriterEntry(query, peopleSheetId)
+  const createsSheet = await fenceWriterEntryOrCreation(query, peopleSheetId)
 
   if (!peopleSheetRow) {
     await query(
@@ -7680,6 +7682,7 @@ async function ensurePeopleSheetPreset(
        VALUES ($1, $2, $3, $4, 'people_directory')`,
       [peopleSheetId, baseId, SYSTEM_PEOPLE_SHEET_NAME, SYSTEM_PEOPLE_SHEET_DESCRIPTION],
     )
+    if (createsSheet) await assertFreshSheetCreated(query, peopleSheetId, baseId)
     peopleSheetRow = {
       id: peopleSheetId,
       base_id: baseId,
@@ -8496,7 +8499,7 @@ async function createSeededSheet(args: { sheetId: string; name: string; descript
   const run = async (query: QueryFn) => {
     // D-H1: GET /view?seed=true and POST /sheets?seed=true write meta_sheets / meta_fields / meta_records.
     // Fence-before-check in THIS transaction (the route's txn, or the helper's own txn). Flag-off ⇒ no-op.
-    await fenceWriterEntry(query, args.sheetId)
+    const createsSheet = await fenceWriterEntryOrCreation(query, args.sheetId)
     const baseId = await ensureLegacyBase(query)
 
     // ②a §2a.4-c TOCTOU close — CENTRALIZED chokepoint. `createSeededSheet` is the sheet-create sink for
@@ -8525,6 +8528,7 @@ async function createSeededSheet(args: { sheetId: string; name: string; descript
        ON CONFLICT (id) DO NOTHING`,
       [args.sheetId, baseId, args.name, args.description ?? null],
     )
+    if (createsSheet) await assertFreshSheetCreated(query, args.sheetId, baseId)
 
     for (const field of fields) {
       // 种子是裸 SQL 写口，绕开了 POST/PATCH /fields 上的 `assertLinkFieldForeignSheetPresent`。把同一条
@@ -16422,7 +16426,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // Exact-anchor recovery binds its plan to the complete field schema. Join the canonical
         // sheet fence before reading or changing that schema so a create cannot commit between
         // the recovery transaction's schema hash and its final writes. Flag-off remains a no-op.
-        await fenceWriterEntry(query, sheetId)
+        await fenceWriterEntry(query, sheetId, { serializable: Boolean(plan) })
         // AOI-16: under enforcement, a caller-chosen id reads the sheet's config history
         // (assertAttendanceMirrorChosenFieldIdAllowed), before the first write below.
         if (!plan) await assertAttendanceMirrorChosenFieldIdAllowed(query as unknown as AttendanceMirrorSourceQueryFn, sheetId, parsed.data.id)

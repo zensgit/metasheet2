@@ -110,6 +110,18 @@ describe('ManualArchiveCapture', () => {
     expect(q('[data-test="manual-archive-status"]')).toBeNull()
     expect(ctx.completed).not.toHaveBeenCalled()
   })
+  it.each([[true, '请点击“准备新归档”并重新创建一次'], [false, 'select “New archive” and create it again']])(
+    'says how to unlock the table after an archive did not finish (zh %s)', async (isZh, expected) => {
+      const capture = vi.fn(async (_sheet: string, requestId: string) => ({ requestId, generationId, state: 'incomplete' as const }))
+      mountManual({ isZh, capture })
+      await confirmManual()
+      expect(q('[data-test="manual-archive-incomplete-hint"]')).toBeNull()
+      q('[data-test="manual-archive-submit"]')!.click()
+      await flush()
+      expect(q('[data-test="manual-archive-incomplete-hint"]')?.textContent).toContain(expected)
+      expect(q('[data-test="manual-archive-new"]')).not.toBeNull()
+    })
+
   it('requires explicit confirmation and persists identity before POST without restoring data', async () => {
     const ctx = mountManual()
     await flush()
@@ -359,6 +371,7 @@ describe('RecoveryArchiveModal', () => {
       resumeJob: vi.fn().mockRejectedValue(scopeMissing),
     })
     await flush()
+    expect(q('[data-test="archive-recovery-job-paused-hint"]')?.textContent).toContain('handed off or submitted for approval')
     q('[data-test="archive-recovery-job-resume"]')!.click()
     await flush()
     expect(q('[data-test="archive-recovery-job-counts"]')?.textContent).toBe('2500 / 6001')
@@ -1218,7 +1231,7 @@ describe('RecoveryArchiveModal', () => {
   it.each([
     ['system_managed_fields', '数量请通过重新拉取或核减流程处理'],
     ['system_managed_rows', '请改用“回退”'],
-    ['handoff_protected', '请先在备料业务办理入口更正或撤回这些物料'],
+    ['handoff_protected', '请先在备料业务办理入口撤回这些物料'],
   ] as const)('explains %s with the next step and no way to execute', async (blockedReason, nextStep) => {
     const props = mount({ isZh: true, previewArchive: vi.fn(async () => ({ ...syncPreview(), executable: false, previewIdentity: null, blockedReason })) })
     await flush()

@@ -176,6 +176,7 @@
               :aria-valuenow="jobProgressPercent"
             ><span :style="{ width: `${jobProgressPercent}%` }"></span></div>
             <p v-if="jobActive" class="archive-recovery__state">{{ deadlineLabel }}</p>
+            <p v-if="job.state === 'paused_retryable'" class="archive-recovery__state" data-test="archive-recovery-job-paused-hint">{{ l('jobPausedHint') }}</p>
             <p v-if="jobOutcomeLabel" class="archive-recovery__state" :class="jobOutcomeClass" data-test="archive-recovery-job-outcome">{{ jobOutcomeLabel }}</p>
             <p v-if="jobNotice" class="archive-recovery__state archive-recovery__state--error" data-test="archive-recovery-job-error">{{ jobNotice }}</p>
             <div class="archive-recovery__job-actions">
@@ -410,6 +411,7 @@ function l(key: string): string {
     resumeDeadline: '最晚继续时间', refresh: '刷新', resume: '继续作业', cancelJob: '取消作业', newRecovery: '开始新的恢复',
     cancelBusy: '这张表正忙，未能取消恢复作业。请稍后重试。',
     job_planned: '等待执行', job_applying: '正在执行', job_paused_retryable: '已暂停，可继续', job_done: '已完成', job_abandoned_partial: '部分执行后终止', job_cancelled_zero_write: '未写入并已取消',
+    jobPausedHint: '可以继续作业。如果继续后又暂停，请检查范围内是否有物料在预览后被交接或提交审批：先在备料业务办理入口撤回，再继续作业。已经处理、不能撤回的，请取消作业，再不选这些记录重新生成预览。',
     jobDone: '作业已完整完成。', jobCancelled: '作业在写入前取消。', jobPartial: '作业仅完成部分写入，未发布完整恢复结果。',
     job_stopped_zero_write: '未写入并已终止', jobStopped: '作业在写入前已终止，表格数据未改动。如仍需恢复，请重新生成预览。',
     executeUnconfirmed: '未能确认恢复是否已执行，系统不会自动重试。请先核对表格数据，再重新生成预览。',
@@ -419,7 +421,7 @@ function l(key: string): string {
     managedField: '由备料拉取维护，不可恢复',
     system_managed_fields: '恢复范围包含由备料拉取维护的列（如总数量），归档恢复不会改写这些列，数据未改动。要恢复人工填写的内容，请先选中记录，再选择“选中记录的指定字段”；数量请通过重新拉取或核减流程处理。',
     system_managed_rows: '此次重置会删除由备料拉取维护的物料行，已拒绝执行，数据未改动。请改用“回退”；物料增减请在 PLM 处理后重新拉取。',
-    handoff_protected: '恢复范围内有已交接或提交审批的物料，归档恢复不会改写，数据未改动。请先在备料业务办理入口更正或撤回这些物料，或只选中其他记录后重新生成预览。',
+    handoff_protected: '恢复范围内有已交接或提交审批的物料，归档恢复不会改写，数据未改动。请先在备料业务办理入口撤回这些物料；不能撤回的，请只选中其他记录后重新生成预览。',
   }
   const en: Record<string, string> = {
     title: 'Archive recovery', subtitle: 'Choose a recovery point, scope, and mode, then preview before running.', close: 'Close archive recovery', loading: 'Loading archive recovery points…',
@@ -443,6 +445,7 @@ function l(key: string): string {
     resumeDeadline: 'Resume deadline', refresh: 'Refresh', resume: 'Resume job', cancelJob: 'Cancel job', newRecovery: 'Start another recovery',
     cancelBusy: 'The sheet is busy. Try cancelling the recovery job again shortly.',
     job_planned: 'Queued', job_applying: 'Applying', job_paused_retryable: 'Paused and resumable', job_done: 'Completed', job_abandoned_partial: 'Stopped after partial application', job_cancelled_zero_write: 'Cancelled before writes',
+    jobPausedHint: 'You can resume the job. If it pauses again, check whether materials in this recovery were handed off or submitted for approval after the preview: withdraw them in the stock-preparation process, then resume. If they were already processed and cannot be withdrawn, cancel the job and preview again without those records.',
     jobDone: 'The recovery job completed in full.', jobCancelled: 'The job was cancelled before any write.', jobPartial: 'Only part of the job was applied; no complete recovery result was published.',
     job_stopped_zero_write: 'Stopped before writes', jobStopped: 'The job stopped before any write, so the sheet data is unchanged. Preview again if you still need this recovery.',
     executeUnconfirmed: 'Could not confirm whether the recovery ran. It will not be retried automatically. Check the sheet data, then preview again.',
@@ -452,7 +455,7 @@ function l(key: string): string {
     managedField: 'maintained by the stock-preparation pull, not recoverable',
     system_managed_fields: 'This scope includes columns maintained by the stock-preparation pull, such as total quantity. Archive recovery does not rewrite them, and no data was changed. To restore manually entered values, select the records and use “Chosen fields on selected records”. Change quantities through a new pull or the reduction process.',
     system_managed_rows: 'This reset would delete material rows maintained by the stock-preparation pull, so it was refused and no data was changed. Use Revert instead; add or remove materials in PLM, then pull again.',
-    handoff_protected: 'This scope includes materials already handed off or under approval. Archive recovery does not rewrite them, and no data was changed. Correct or withdraw them in the stock-preparation process first, or select only other records and preview again.',
+    handoff_protected: 'This scope includes materials already handed off or under approval. Archive recovery does not rewrite them, and no data was changed. Withdraw them in the stock-preparation process first. If they cannot be withdrawn, select only other records and preview again.',
   }
   return (props.isZh ? zh : en)[key] ?? key
 }
