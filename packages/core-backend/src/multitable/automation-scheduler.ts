@@ -558,7 +558,7 @@ export class AutomationScheduler {
    * cancel whichever leg is pending) and unref'd; a stale leg is ignored by the identity guard. A NaN or
    * infinite target never becomes a 1 ms timer: it keeps hopping at the bound and never fires.
    */
-  private armRuleTimer(ruleId: string, targetMs: number, onDue: () => void): void {
+  private armRuleTimer(ruleId: string, targetMs: number, onDue: (clockSetBack: boolean) => void): void {
     if (this.destroyed) return
     const remainingMs = targetMs - Date.now()
     const finalLeg = remainingMs <= MAX_TIMER_DELAY_MS
@@ -568,9 +568,9 @@ export class AutomationScheduler {
       const earlyMs = targetMs - Date.now()
       // Node can fire a timer about 1 ms before the wall clock gets there. Running then would make the caller's next
       // occurrence, computed from now, this very instant again: the rule would run twice for it. More than a second is
-      // no early timer but a clock that was set back; the target is stale then, and the caller goes on from now.
+      // no early timer but a clock that was set back; the target is stale then, and `onDue` is told.
       if (finalLeg && (earlyMs <= 0 || earlyMs > EARLY_WAKE_TOLERANCE_MS)) {
-        onDue()
+        onDue(earlyMs > 0)
         return
       }
       // Intermediate or early wake: re-arm toward the SAME target; the rule does not run here.
@@ -600,9 +600,9 @@ export class AutomationScheduler {
     })
   }
 
-  private registerCron(rule: AutomationRule, expression: string, timeZone?: string): void {
+  private registerCron(rule: AutomationRule, expression: string, timeZone?: string, afterMs = Date.now()): void {
     if (this.destroyed) return
-    const nextMs = nextCronOccurrenceMs(expression, Date.now(), timeZone)
+    const nextMs = nextCronOccurrenceMs(expression, afterMs, timeZone)
     if (!nextMs) {
       logger.warn(`Rule ${rule.id}: unsupported cron expression: ${expression}`)
       return
@@ -612,7 +612,13 @@ export class AutomationScheduler {
     // nothing that could move it.
     const nowMs = Date.now()
     const targetMs = nowMs + Math.max(1_000, nextMs - nowMs)
-    this.armRuleTimer(rule.id, targetMs, () => {
+    this.armRuleTimer(rule.id, targetMs, (clockSetBack) => {
+      if (clockSetBack) {
+        // Not this rule's minute by the new time: nothing runs, and the next one is looked for from now, now included.
+        this.timers.delete(rule.id)
+        if (this.isLeader && !this.destroyed) this.registerCron(rule, expression, timeZone, Date.now() - 1)
+        return
+      }
       this.runScheduledRule(rule)
       this.timers.delete(rule.id)
       // Re-arm from NOW (no catch-up — Q3 at-most-once). On a DST fall-back day the next-occurrence scan
