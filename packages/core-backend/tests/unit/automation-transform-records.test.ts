@@ -12,6 +12,7 @@ import {
   TRANSFORM_FUNCTION_ARGS,
   transformRows,
   transformSourceColumns,
+  transformTooLarge,
   type TransformRecordFn,
   type TransformRecordsConfig,
 } from '../../src/multitable/automation-transform-records'
@@ -64,6 +65,22 @@ describe('the functions, through the real engine', () => {
     const config = parse([{ sourceField: 'a', targetField: 'n', transform: [{ fn: 'toNumber' }] }, { sourceField: 'a', targetField: 'kept' }])
     const result = transformRows([{ a: '1' }, { a: 'SENTINEL' }, { a: '3' }, { a: 'SENTINEL' }], config, engine)
     expect(result).toEqual({ ok: false, failedRows: [2, 4], failedFields: ['n'] })
+  })
+
+  it('turns a negative zero into zero, which a later step can use', () => {
+    expect(transformRows([{ a: '-0.00' }], parse([{ sourceField: 'a', targetField: 'b', transform: [{ fn: 'toNumber' }] }]), engine)).toStrictEqual({ ok: true, rows: [{ b: 0 }] })
+  })
+
+  it.each<[string, unknown[], Json, boolean]>([
+    ['one long cell repeated in one concat', [{ targetField: 'b', transform: [{ fn: 'concat', args: { fields: Array(200).fill('a') } }] }], { a: 'x'.repeat(100_000) }, true],
+    ['a concat that grows on itself', [{ sourceField: 'a', targetField: 'b', transform: Array(8).fill({ fn: 'concat', args: { fields: Array(5).fill('a') } }) }], { a: 'x'.repeat(100_000) }, true],
+    ['long constants', Array.from({ length: 64 }, (_, i) => ({ targetField: `b${i}`, transform: Array(8).fill({ fn: 'concat', args: { values: Array(200).fill('x'.repeat(1000)) } }) })), {}, true],
+    ['a long separator', Array.from({ length: 64 }, (_, i) => ({ targetField: `b${i}`, transform: Array(8).fill({ fn: 'concat', args: { separator: 'x'.repeat(1000), fields: Array(200).fill('a') } }) })), { a: '1' }, true],
+    ['many copies of a long cell', Array.from({ length: 64 }, (_, i) => ({ sourceField: 'a', targetField: `b${i}` })), { a: 'x'.repeat(1_000_000) }, true],
+    ['a full-size cell through all eight functions', [{ sourceField: 'a', targetField: 'b', transform: Array(8).fill({ fn: 'trim' }) }], { a: 'x'.repeat(1024 * 1024) }, false],
+    ['ordinary rows', [{ sourceField: 'a', targetField: 'b', transform: [{ fn: 'concat', args: { fields: ['c'], separator: ' / ' } }] }], { a: 'x', c: 'y' }, false],
+  ])('knows from the lengths alone whether the work is too large: %s', (_name, mappings, row, expected) => {
+    expect(transformTooLarge([row], parse(mappings))).toBe(expected)
   })
 
   it('hands the engine rows without a prototype', () => {
