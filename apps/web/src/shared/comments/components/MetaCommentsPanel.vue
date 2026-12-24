@@ -182,7 +182,7 @@
         :mention-search="mentionSearch"
         :initial-mentions="composerInitialMentions"
         :mention-selection="composerMentionSelection"
-        :disabled="!canComment"
+        :disabled="!canComment || composerDisabled"
         :submitting="submitting"
         :placeholder="composerPlaceholder"
         :submit-label="composerSubmitLabel"
@@ -229,6 +229,8 @@ const props = withDefaults(defineProps<{
   replyToCommentId?: string | null
   editingCommentId?: string | null
   submitting?: boolean
+  /** Closes the composer for a while; the text in it stays. */
+  composerDisabled?: boolean
   error?: string | null
   resolvingIds?: string[]
   updatingIds?: string[]
@@ -265,6 +267,7 @@ const props = withDefaults(defineProps<{
   replyToCommentId: null,
   editingCommentId: null,
   submitting: false,
+  composerDisabled: false,
   error: null,
   resolvingIds: () => [],
   updatingIds: () => [],

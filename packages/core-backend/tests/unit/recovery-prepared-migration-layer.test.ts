@@ -30,6 +30,7 @@ vi.mock('../../src/db/migrations/zzzz20260918140000_create_recovery_archive_manu
 vi.mock('../../src/db/migrations/zzzz20260919160000_create_archive_attachment_restore_stages', () => control.layer('attachment-stages'))
 vi.mock('../../src/db/migrations/zzzz20261001120000_add_archive_abandoned_object_bindings', () => control.layer('abandoned-bindings'))
 vi.mock('../../src/db/migrations/zzzz20261007120000_amend_recovery_archive_cleanup_anchor', () => control.layer('cleanup-anchor'))
+vi.mock('../../src/db/migrations/zzzz20261224121000_stock_prep_archive_claim_scope', () => control.layer('claim-scope'))
 
 import { restorePreparedMigrationLayer, suspendPreparedMigrationLayer } from '../utils/recovery-prepared-migration-layer'
 
@@ -67,6 +68,9 @@ test('restores the current anchor guard after a historical claim-anchor migratio
     expect(calls.indexOf('cleanup-anchor:down')).toBeLessThan(calls.indexOf('abandoned-bindings:down'))
     expect(calls.filter(call => call === 'cleanup-anchor:up')).toHaveLength(1)
     expect(calls.indexOf('cleanup-anchor:up')).toBeGreaterThan(calls.lastIndexOf('abandoned-bindings:up'))
+    // The claim scope amendment is the last one installed and the first one removed.
+    expect(calls[0]).toBe('claim-scope:down')
+    expect(calls[calls.length - 1]).toBe('claim-scope:up')
     const before = [...calls]
     await restorePreparedMigrationLayer(db)
     expect(calls).toEqual(before)
@@ -91,10 +95,10 @@ test('preserves a cleanup-anchor rollback refusal before dismantling older layer
   control.state.refuseCleanupDown = true
   try {
     await expect(suspendPreparedMigrationLayer(db)).rejects.toThrow('RECOVERY_ARCHIVE_CLEANUP_ANCHOR_IN_USE')
-    expect(control.state.calls).toEqual(['cleanup-anchor:down'])
+    expect(control.state.calls).toEqual(['claim-scope:down', 'cleanup-anchor:down'])
     expect(queries).toContain('rollback')
     await restorePreparedMigrationLayer(db)
-    expect(control.state.calls).toEqual(['cleanup-anchor:down'])
+    expect(control.state.calls).toEqual(['claim-scope:down', 'cleanup-anchor:down'])
     expect(control.state.guard).toBe('cleanup-anchor')
   } finally {
     await db.destroy()

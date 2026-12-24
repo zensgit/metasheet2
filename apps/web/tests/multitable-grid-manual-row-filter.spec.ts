@@ -170,18 +170,29 @@ describe('Manual supplementary row grid filter', () => {
     expect(toggle(root)).toBeNull()
   })
 
-  it('combines search and the viewer filter without persisting draft view filters', async () => {
+  it('combines search and the viewer filter; a draft view filter stays staged and is not persisted', async () => {
     const server = makeServer()
     const { grid } = await mountGrid(server)
     grid.setSearchQuery('Assembly')
     await grid.setViewerFilter({ label: 'Assembly A', conditions: [{ fieldId: PARENT.id, operator: 'is', value: 'Assembly A' }] })
+    const before = [...server.requests.at(-1)!.url.searchParams]
     grid.addFilterRule({ fieldId: TITLE.id, operator: 'contains', value: 'draft' })
+    grid.addSortRule({ fieldId: TITLE.id, direction: 'desc' })
     await grid.setManualRowsOnly(true)
     const { url } = server.requests.at(-1)!
+    // Nothing of the draft goes along, under any name.
+    expect([...url.searchParams].filter(([key]) => key !== 'manualRowsOnly')).toEqual(before)
     expect(url.searchParams.get('manualRowsOnly')).toBe('true')
     expect(url.searchParams.get('search')).toBe('Assembly')
     expect(url.searchParams.get('viewerFilter')).toBe(grid.viewerFilterParam.value)
-    expect(grid.filterRules.value).toEqual([])
+    const draft = [{ fieldId: TITLE.id, operator: 'contains', value: 'draft' }]
+    expect(grid.filterRules.value).toEqual(draft)
+    expect(grid.sortFilterDirty.value).toBe(true)
+    await grid.setManualRowsOnly(false)
+    expect([...server.requests.at(-1)!.url.searchParams]).toEqual(before)
+    expect(grid.filterRules.value).toEqual(draft)
+    expect(grid.sortRules.value).toEqual([{ fieldId: TITLE.id, direction: 'desc' }])
+    expect(grid.sortFilterDirty.value).toBe(true)
     expect(server.requests.every(({ method }) => method === 'GET')).toBe(true)
   })
 

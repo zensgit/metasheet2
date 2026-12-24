@@ -18,12 +18,12 @@
 //        and no new ENUMERABLE member on the returned object (the executor's own non-enumerable `page` stays).
 //   C-06 an already-aborted signal: no system load, no adapter, no read; GOVERNED_ENTRY_ABORTED at `load`.
 //   C-07 a refusing checkpoint: at `load` => zero system loads; at `read` => zero outbound reads.
-//   C-08 the options key set is CLOSED to { signal, checkpoint }: transport / readPurpose / rowCap / foo,
+//   C-08 the options key set is CLOSED (S1-b adds readPurpose / readRun / rowCap, one accepted value each): transport / foo,
 //        symbol, non-enumerable and inherited keys, non-plain objects and malformed shapes are a TypeError
 //        before any store read; the positive controls run.
 //   C-09 the optional workspaceId hint reaches BOTH lookups (config row and external system) as one value; the
 //        HTTP handler never passes it (static).
-//   C-10 `governedEntries` is exactly three entries, non-enumerable; no entry name is an enumerable handler
+//   C-10 `governedEntries` is exactly four entries, non-enumerable; no entry name is an enumerable handler
 //        key, and every ROUTES handler name still resolves (this slice only: the handler table is not pinned).
 //   C-11 the entry's own gates for a request-free caller: the read tier first, then the closed request shape.
 //   C-12 no options (undefined / null / {}) => the checkpoint seam is never called (the `if (governedEntry)`
@@ -527,7 +527,7 @@ const tests = [
     }
   }],
 
-  ['C-08 the options key set is closed to { signal, checkpoint }: anything else is a TypeError before any store read; the positive controls run', async () => {
+  ['C-08 the options key set is closed: anything else is a TypeError before any store read; the positive controls run', async () => {
     const m = mountConfiguredRead()
     try {
       const entry = entryOf(m)
@@ -538,7 +538,14 @@ const tests = [
         ['readPurpose', { readPurpose: 'automation_connection_call' }],
         ['rowCap', { rowCap: 10 }],
         ['foo', { foo: 1 }],
-        ['signal plus an extra key', { signal: controller.signal, rowCap: 100 }],
+        ['rowCap one above', { rowCap: 101 }],
+        ['rowCap as text', { rowCap: '100' }],
+        ['readPurpose without readRun', { readPurpose: 'automation.call-connection.read' }],
+        ['readRun without readPurpose', { readRun: { runId: 'r', attended: true } }],
+        ['another read path\'s purpose', { readPurpose: 'pipeline-runner.source-read', readRun: { runId: 'r', attended: true } }],
+        ['readRun with an extra key', { readPurpose: 'automation.call-connection.read', readRun: { runId: 'r', attended: true, x: 1 } }],
+        ['readRun without a run id', { readPurpose: 'automation.call-connection.read', readRun: { runId: '', attended: true } }],
+        ['signal plus an extra key', { signal: controller.signal, foo: 100 }],
         ['an undefined-valued extra key', { transport: undefined }],
         ['array', [controller.signal]],
         ['string', 'strict'],
@@ -547,7 +554,7 @@ const tests = [
         ['malformed checkpoint', { checkpoint: 'later' }],
         // Fix round 1: keys Object.keys cannot see, and objects that are not plain.
         ['a symbol key', { [Symbol('s1a')]: 1 }],
-        ['a non-enumerable rowCap', Object.defineProperty({}, 'rowCap', { value: 100 })],
+        ['a non-enumerable transport', Object.defineProperty({}, 'transport', { value: 'strict' })],
         ['an inherited key', Object.create({ transport: 'strict' })],
         ['a class instance carrying checkpoint', new (class S1aOptions { constructor() { this.checkpoint = async () => {} } })()],
       ]) {
@@ -603,12 +610,12 @@ const tests = [
     }
   }],
 
-  ['C-10 governedEntries: exactly three entries, frozen, non-enumerable; no entry is a handler key; every ROUTES handler resolves', () => {
+  ['C-10 governedEntries: exactly four entries, frozen, non-enumerable; no entry is a handler key; every ROUTES handler resolves', () => {
     const m = mountConfiguredRead()
     try {
       const { governedEntries } = m.handlers
       assert.ok(governedEntries, 'governedEntries exists')
-      assert.deepEqual(Object.keys(governedEntries).sort(), ['runGovernedConfiguredRead', 'runGovernedPipeline', 'runGovernedStockPrepPull'])
+      assert.deepEqual(Object.keys(governedEntries).sort(), ['describeGovernedConfiguredRead', 'runGovernedConfiguredRead', 'runGovernedPipeline', 'runGovernedStockPrepPull'])
       assert.ok(Object.isFrozen(governedEntries), 'frozen')
       assert.equal(Object.getOwnPropertyDescriptor(m.handlers, 'governedEntries').enumerable, false, 'non-enumerable on the handler map')
       // This slice only (fix round 1): the handler table itself is not pinned, so an unrelated new handler
@@ -629,7 +636,7 @@ const tests = [
         services: m.h.services,
         logger: silentLogger,
       })
-      assert.equal(Object.keys(registered.governedEntries).length, 3)
+      assert.equal(Object.keys(registered.governedEntries).length, 4)
       assert.equal(Object.keys(registered).includes('governedEntries'), false)
     } finally {
       m.h.restore()

@@ -637,6 +637,8 @@ function globalHistoryFlagsInSource() {
   // exact name, also read by the host. The refusal code STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED has
   // a different prefix and suffix, so grep -o never answers it.
   const stockPrepMvpPersist = grepPluginFlagTokens('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED')
+  // 备料归档逐表确认: read by the host only. `_ENABLED` only, so refusal codes sharing the prefix are not flags.
+  const stockPrepArchiveScope = grepFlagTokens('STOCK_PREP_ARCHIVE_SHEET_SCOPE_[A-Z_0-9]*ENABLED')
   // Derive the reviewed owner-send switches from actual core reads, including phantom detection; the one
   // non-boolean YiDa knob (the D20 unbound test-target list) is named exactly, as the e-learning and task
   // families do, so a list flag that source stops reading is still reported as a phantom.
@@ -657,6 +659,8 @@ function globalHistoryFlagsInSource() {
   // registered names with NO read point yet (their own test below pins that); the family scan sees the names
   // where automation-run-integration-job.ts declares them, so the registration is deliberate, not phantom.
   const integrationAutomationRun = grepFlagTokens('INTEGRATION_AUTOMATION_RUN_[A-Z_0-9]+_ENABLED')
+  // iPaaS S1-b (ADR §7.8): read in the plugin's lib, which the default scan does not cover.
+  const integrationAutomationCall = [grepPluginFlagTokens, grepFlagTokens].flatMap((grep) => grep('INTEGRATION_AUTOMATION_CALL_[A-Z_0-9]+_ENABLED'))
   // The leave cancel-round launch flag (AGENTS.md: every new env flag; reviewer finding F3, 2026-10-08) is
   // read by the attendance PLUGIN, not under packages/core-backend/src. Only this one family is scanned
   // there: the plugin's older env flags go through its lenient parseBoolean and are NOT registered here.
@@ -671,7 +675,7 @@ function globalHistoryFlagsInSource() {
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()),
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]),
   ]
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepArchiveScope, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun, ...integrationAutomationCall])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {
@@ -1692,6 +1696,7 @@ test('automation flags: the read-site scan finds every registered automation key
   assert.deepEqual(automationFlagsInSource(), [
     'AUTOMATION_CLASSA_CLAIM_ENABLED',
     'AUTOMATION_DURABLE_DELIVERY_ENABLED',
+    'AUTOMATION_STEP_OUTPUTS_ENABLED',
     'AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED',
     'AUTOMATION_WEBHOOK_MAX_RETRIES',
     'AUTOMATION_WEBHOOK_TIMEOUT_MS',
@@ -1827,6 +1832,64 @@ test('INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED: exact true, danger high, predic
 // R-69 1c: Bridge 2's switch is READ now, at exactly the three points the ADR names (§7): the action layer before
 // it emits, core on receipt (publish + dispatch), and the plugin before it publishes.
 const RUN_EVENTS_MODULE = 'packages/core-backend/src/core/integration-run-events.ts'
+test('INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: exact true, danger high, plugin read points registered, .env.example OFF', async () => {
+  const { createRequire } = await import('node:module')
+  const key = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.ok(spec, `${key} must be registered in the manifest`)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.match(spec.purpose, /Default OFF/)
+  assert.equal(spec.source, 'plugins/plugin-integration-core/lib/connection-call-admission.cjs#isCallConnectionEnabled')
+  assert.deepEqual(grepPluginFlagTokens('INTEGRATION_AUTOMATION_CALL_[A-Z_0-9]+_ENABLED'), [key], 'no unregistered member of the family')
+  assert.ok(globalHistoryFlagsInSource().includes(key), 'the completeness scan covers the plugin read point')
+  const { isCallConnectionEnabled } = createRequire(import.meta.url)('../../plugins/plugin-integration-core/lib/connection-call-admission.cjs')
+  for (const value of ['true', undefined, '', 'false', '1', 'TRUE', ' true', 'true ', 'yes']) {
+    assert.equal(isCallConnectionEnabled({ [key]: value }), value === 'true', `reader: ${JSON.stringify(value)}`)
+    assert.equal(isActivated(spec, value), value === 'true', `manifest: ${JSON.stringify(value)}`)
+  }
+  const service = readRepoSource('plugins/plugin-integration-core/lib/connection-call-service.cjs')
+  assert.match(service, /if \(!isCallConnectionEnabled\(env\)\) return settle\('action_disabled'\)/)
+  assert.match(readRepoSource('.env.example'), /\n# INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED=false\n/)
+})
+
+const CALL_CONNECTION_MODULE = 'packages/core-backend/src/multitable/automation-call-connection.ts'
+test('call_connection: core reads switches 1 and 3 as exact literals at save and on every run, and nothing reads the write switch', () => {
+  const module = readRepoSource(CALL_CONNECTION_MODULE)
+  const readers = {
+    INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: 'isCallConnectionActionEnabled',
+    AUTOMATION_STEP_OUTPUTS_ENABLED: 'isAutomationStepOutputsEnabled',
+  }
+  const gate = readRepoSource('packages/core-backend/src/multitable/automation-call-connection-save.ts')
+  const run = readRepoSource('packages/core-backend/src/multitable/automation-call-connection-run.ts')
+  for (const [key, name] of Object.entries(readers)) {
+    const reader = new RegExp(`\\nexport function ${name}\\([^)]*\\): boolean \\{\\n([\\s\\S]*?)\\n\\}\\n`).exec(module)
+    assert.ok(reader, `${name} is found`)
+    assert.equal(reader[1].trim(), `return env.${key} === 'true'`, 'exact literal, its own key only')
+    assert.ok(gate.includes(`!${name}()`), `the save gate reads ${name}`)
+    assert.ok(run.includes(`!${name}()`), `every run reads ${name}`)
+    assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
+  }
+  const outputs = GLOBAL_HISTORY_FLAG_BY_KEY.AUTOMATION_STEP_OUTPUTS_ENABLED
+  assert.equal(outputs.danger, 'medium')
+  assert.equal(outputs.source, `${CALL_CONNECTION_MODULE}#isAutomationStepOutputsEnabled`)
+  for (const value of ['TRUE', ' true', '1', '', undefined]) assert.equal(isActivated(outputs, value), false, String(value))
+
+  const write = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED'
+  assert.equal(GLOBAL_HISTORY_FLAG_BY_KEY[write].danger, 'high')
+  assert.match(GLOBAL_HISTORY_FLAG_BY_KEY[write].purpose, /REGISTERED, NOT READ/)
+  assert.equal(GLOBAL_HISTORY_FLAG_BY_KEY[write].source, `${CALL_CONNECTION_MODULE}#CALL_CONNECTION_FLAGS_NOT_READ`)
+  assert.equal(hasReadSite(`env[.]${write}`), false, 'nothing reads the write switch')
+  assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${write}=false\\n`))
+
+  const migration = migrationOnDisk(/^zzzz\d{14}_add_call_connection_automation_action\.ts$/)
+  assert.ok(GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED.purpose.includes(migration.slice(0, 18)))
+})
+
 const PLUGIN_RUN_EVENTS_MODULE = 'plugins/plugin-integration-core/lib/integration-run-events.cjs'
 test('INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED: exact true, danger medium, predicate source, the three read points (action layer, core receipt, plugin publish), .env.example OFF', () => {
   const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED
@@ -2330,6 +2393,24 @@ test('EXTERNAL_NOTIFICATION_DELIVERY_ENABLED: exact literal, high danger and bot
   assert.match(spec.purpose, /409 NOTIFICATION_DELIVERY_DISABLED/)
   assert.equal(isActivated(spec, 'true'), true)
   for (const value of [undefined, '', 'false', '0', 'TRUE', 'True', ' true', 'true ', ' true ', '1', 'yes', 'on']) {
+    assert.equal(isActivated(spec, value), false, String(value))
+  }
+})
+
+test('stock-preparation archive scope setup flag is independent, dangerous and exact true', () => {
+  const key = 'STOCK_PREP_ARCHIVE_SHEET_SCOPE_SETUP_ENABLED'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  const [file, symbol] = spec.source.split('#')
+  const reader = readRepoSource(file)
+  assert.ok(reader.includes(`export function ${symbol}(`))
+  assert.ok(reader.includes(`return env.${key} === 'true'`))
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'false', 'TRUE', ' true', 'true ', '1', 'on']) {
     assert.equal(isActivated(spec, value), false, String(value))
   }
 })

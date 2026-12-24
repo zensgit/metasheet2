@@ -158,6 +158,13 @@ const DELEGATED_GUARDS: Record<string, { helper: string; delegated: string; wiri
     registrar: 'registerRecoveryArchiveRestoreOwnerRoutes',
     property: 'resolveContext',
   },
+  'routes/recovery-archive-sheet-scope.ts': {
+    helper: 'resolveContext',
+    delegated: 'dependencies.resolveContext',
+    wiringFile: 'routes/univer-meta.ts',
+    registrar: 'registerRecoveryArchiveSheetScopeRoutes',
+    property: 'resolveContext',
+  },
 }
 
 /** The only calls a route may await BEFORE its sheet gate. */
@@ -1274,7 +1281,7 @@ const COVERED: Record<string, CoveredFile> = {
         'await loadBatchSources(query, access, req.params.sheetId, input.recordIds)',
         'if (!auth.capabilities.canManageAutomation) denied()', 'await loadWorkflow(', 'await snapshot()', 'await snapshot()'),
       'POST /sheets/:sheetId/batch-pushes/preview': batchRoute(
-        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds)',
+        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds, true, repeated)',
         'await resolveWorkflowLink(query, req.params.sheetId,', 'await workflowSelection(query, req.params.sheetId, source, link)',
         'await createBatchPlan(', 'await resolveWorkflowLink(query, req.params.sheetId,', 'await loadWorkflow(', 'await createBatchPlan('),
       'GET /sheets/:sheetId/batch-pushes': batchRoute(
@@ -1284,7 +1291,7 @@ const COVERED: Record<string, CoveredFile> = {
       'POST /batch-pushes/:pushId/groups/:groupId/refresh': batchPlanRoute('UPDATE multitable_batch_push_groups SET records='),
       'POST /batch-pushes/:pushId/groups/:groupId/send': batchPlanRoute(
         'await submitBatchGroup(', 'async authorize(q, records, pinned)', 'await lockRecordLinkMultiTargetCreatePathOnQuery(q,',
-        'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id))', 'UPDATE multitable_batch_push_groups'),
+        'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id), true, true)', 'UPDATE multitable_batch_push_groups'),
       'GET /batch-push-context/:instanceId': batchContextRoute(
         'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()',
         'const group = await resultGroup(query, req.params.instanceId)',
@@ -1475,6 +1482,7 @@ const COVERED: Record<string, CoveredFile> = {
   // refusal before anything else is read.
   'routes/multitable-record-tasks.ts': { minHandlers: 1, minInScope: 1, exempt: {} },
   'routes/recovery-archive-restore-owner.ts': { minHandlers: 11, minInScope: 11, exempt: {} },
+  'routes/recovery-archive-sheet-scope.ts': { minHandlers: 2, minInScope: 2, exempt: {} },
   // #5829 CLOSED: all three legacy grant-table routes now run the same capability/liveness PAIR as
   // the forward routes — resolveSheetCapabilities → 403 on !canManageSheetAccess →
   // sendSheetNotLive — through the same-file helpers mayManageSheetAccess /

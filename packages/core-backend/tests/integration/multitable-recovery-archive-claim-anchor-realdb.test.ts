@@ -4,6 +4,7 @@ import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool, type PoolClient } from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest'
 import * as cleanupAnchorMigration from '../../src/db/migrations/zzzz20261007120000_amend_recovery_archive_cleanup_anchor'
+import * as claimScopeMigration from '../../src/db/migrations/zzzz20261224121000_stock_prep_archive_claim_scope'
 import * as checkpointMigration from '../../src/db/migrations/zzzz20260918120000_add_recovery_archive_section_checkpoints'
 
 import * as claimAnchorMigration from '../../src/db/migrations/zzzz20260828126000_amend_recovery_archive_claim_anchor'
@@ -688,6 +689,7 @@ describeIfRealDbStep('Phase D2 recovery archive claim-anchor amendment (real DB)
       FROM pg_catalog.pg_proc p
       WHERE p.oid=pg_catalog.to_regprocedure('public.meta_recovery_archives_claim_anchor_reservation_guard()')`.execute(db)
     if (cleanupAnchor.rows.length > 0 && cleanupAnchor.rows[0].body_hash !== '9d0e0a0832d262412b4464ba103ace82') {
+      await db.transaction().execute(claimScopeMigration.down)
       await db.transaction().execute(cleanupAnchorMigration.down)
       restoreCleanupAnchorSchema = true
     }
@@ -803,6 +805,7 @@ describeIfRealDbStep('Phase D2 recovery archive claim-anchor amendment (real DB)
       try {
         if (restoreCheckpointSchema) await db.transaction().execute(checkpointMigration.up)
         if (restoreCleanupAnchorSchema) await db.transaction().execute(cleanupAnchorMigration.up)
+        if (restoreCleanupAnchorSchema) await db.transaction().execute(claimScopeMigration.up)
       } finally {
         await db.destroy()
       }

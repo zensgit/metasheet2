@@ -388,6 +388,7 @@ export type ExactAnchorApplyRefusal =
   | 'link-integrity' // missing/ambiguous foreign sheet, missing/wrong-sheet target, same-op delete target, mirror, or hierarchy parent cycle
   | 'value-invalid' // current-schema scalar exactness OR whole-record validateRecord fails
   | 'record-locked' // in-fence lock check: record locked by another actor (values-free)
+  | 'stock-prep-row-protected' // DB trigger SPH01: the row is in a stock-preparation handoff or approval
   | 'scope-too-large' // archive sync would exceed the 5,000-record one-transaction ceiling
   | 'history-incomplete' // strict in-fence chain/content precheck failed; established values-free 409 contract
   | 'recovery-trust-required' // fence/strict/txn substrate missing or malformed
@@ -534,11 +535,12 @@ const defaultLeaseBackoffSleep = (ms: number): Promise<void> =>
 const isUniqueViolation = (e: unknown): boolean =>
   typeof e === 'object' && e !== null && (e as { code?: unknown }).code === '23505'
 
-/** Database conflicts that are safe, whole-transaction retry signals rather than server faults. */
+/** Database refusals that rolled the whole transaction back: retryable conflicts, or a protected handoff row. */
 export function classifyExactAnchorDatabaseConflict(e: unknown): ExactAnchorApplyRefusal | null {
   if (typeof e !== 'object' || e === null) return null
   const pg = e as { code?: unknown; constraint?: unknown }
   if (pg.code === '40P01' || pg.code === '40001' || pg.code === '55P03') return 'preview-drift'
+  if (pg.code === 'SPH01') return 'stock-prep-row-protected'
   return null
 }
 

@@ -75,6 +75,9 @@ import type { buildRecordPatchContext } from './univer-meta'
 
 type Dependencies = {
   context: typeof buildRecordPatchContext
+  /** AOI-17: under enforcement, removes from `ids` the fields of the sheet whose values come from a mirror the session's
+   *  organization may not read (switch off: `ids` unchanged, no statement). */
+  withhold(req: Request, query: QueryFn, sheetId: string, ids: Set<string>, fields: Context['fields'] | undefined): Promise<void>
   writer(req: Request): RecordWriteService
   writeError(res: Response, err: unknown): Response | null
   config?: typeof deploymentHandoffConfig
@@ -465,6 +468,9 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
   const ctx = await deps.context(req, q, s.sheet, s.auth.access, s.auth.capabilities)
   const fields = fieldList(ctx, s, step)
   const fieldNames = new Map(ctx?.readableEchoFields.map((f) => [f.id, f.name]) ?? [])
+  const shown = new Set(fieldNames.keys())
+  await deps.withhold(req, q, s.sheet, shown, ctx?.fields)
+  for (const fieldId of [...fieldNames.keys()]) if (!shown.has(fieldId)) fieldNames.delete(fieldId)
   // Retry and completion both recheck every active record at write time. Do not
   // offer either action based on the visible subset alone.
   let activeRowsEligible = true
@@ -911,7 +917,9 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         const s = await scope(req, query, 'dates')
         if (!s) return { available: false, manualDateFieldId: null, dates: [] }
         const ctx = await deps.context(req, query, s.sheet, s.auth.access, s.auth.capabilities)
-        return readStockPreparationDateProjection(query, s, ctx?.readableEchoFieldIds ?? new Set(), input.data.recordIds)
+        const readable = new Set(ctx?.readableEchoFieldIds ?? [])
+        await deps.withhold(req, query, s.sheet, readable, ctx?.fields)
+        return readStockPreparationDateProjection(query, s, readable, input.data.recordIds)
       })
       return res.json({ ok: true, data })
     } catch (err) { return failure(res, err) }
@@ -949,7 +957,9 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         const items = await loadItems(query, linked.id)
         const visible = await inspectRecords(query, s, items.map((item) => item.record_id), false)
         const ctx = await deps.context(req, query, s.sheet, auth.access, auth.capabilities)
-        const fields = ctx?.readableEchoFields ?? []
+        const readable = new Set(ctx?.readableEchoFieldIds ?? [])
+        await deps.withhold(req, query, s.sheet, readable, ctx?.fields)
+        const fields = (ctx?.readableEchoFields ?? []).filter((field) => readable.has(field.id))
         return {
           batchId: linked.id, sheetId: linked.sheet_id, viewId: linked.view_id, projectNo: linked.project_no,
           fields: fields.map(({ id, name, type }) => ({ id, name, type })),

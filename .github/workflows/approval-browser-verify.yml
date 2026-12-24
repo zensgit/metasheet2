@@ -76,6 +76,7 @@ jobs:
                 apps/web/src/views/attendance/AttendanceExperienceView.vue|\
                 apps/web/src/views/attendance/attendanceRequester.ts|\
                 apps/web/src/views/attendance/attendanceCompanyZoneDisplay.ts|\
+                apps/web/src/views/attendance/AttendanceOtherZonesLine.vue|\
                 apps/web/src/views/attendance/useAttendanceCompanyTimezone.ts|\
                 apps/web/src/views/approval*|\
                 apps/web/src/types/approval.ts|\

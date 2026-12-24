@@ -133,6 +133,32 @@ describe('multitable xlsx routes', () => {
     expect(JSON.parse(String(insertCall?.[1]?.[2]))).toEqual({ fld_name: 'Alpha', fld_amount: '12' })
   })
 
+  test('reports a NUL cell as a row failure and still imports the clean rows', async () => {
+    const buffer = buildXlsxBuffer(xlsx, {
+      sheetName: 'Rows',
+      headers: ['Name', 'Amount'],
+      rows: [['Alpha', 12], [`a${String.fromCharCode(0)}b`, 7]],
+    })
+    const { app, mockPool } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: defaultQueryHandler(),
+    })
+
+    const response = await request(app)
+      .post(`/api/multitable/sheets/${SHEET_ID}/import-xlsx`)
+      .attach('file', buffer, 'rows.xlsx')
+      .expect(200)
+
+    expect(response.body.ok).toBe(false)
+    expect(response.body.data).toMatchObject({ attempted: 2, imported: 1, failed: 1 })
+    expect(response.body.data.failures).toEqual([
+      { rowIndex: 1, message: 'Value contains a null character', code: 'VALIDATION_ERROR' },
+    ])
+    const calls = mockPool.query.mock.calls
+    expect(calls.filter(([sql]) => String(sql).includes('INSERT INTO meta_records'))).toHaveLength(1)
+    expect(calls.filter(([, params]) => JSON.stringify(params ?? []).includes('u0000'))).toEqual([])
+  })
+
   test('rejects invalid xlsx files before creating records', async () => {
     const { app, mockPool } = await createApp({
       tokenPerms: ['multitable:read', 'multitable:write'],

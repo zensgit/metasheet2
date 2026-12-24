@@ -505,6 +505,8 @@ describe('ResetConfirmDialog — T8-2 / W2 exact-anchor Reset UI', () => {
     await errCase(409, 'HISTORY_INCOMPLETE', '重置不可用——无法验证此数据表的历史可信度。')
     await errCase(422, 'SCHEMA_DRIFT', '自该时间点以来结构已发生变化——请重新预览或选择其他时间点。')
     await errCase(409, 'LINK_INTEGRITY', '相关联的链接目标缺失或无效——未做任何更改。')
+    await errCase(409, 'STOCK_PREP_SYSTEM_MANAGED', '此操作会改写由备料拉取维护的列或物料行，已拒绝，未做任何更改。数量和物料请通过重新拉取或核减流程处理。')
+    await errCase(409, 'STOCK_PREP_ROW_PROTECTED', '范围内有已交接或提交审批的物料，未做任何更改。请先在备料业务办理入口更正或撤回这些物料。')
     await errCase(422, 'VALUE_INVALID', '某个目标值对当前结构已不再有效——未做任何更改。')
     await errCase(409, 'INBOUND_UNPROVABLE', '此次重置无法安全地恢复已删除的记录——未做任何更改。')
     await errCase(410, 'PREVIEW_IDENTITY_INVALID', '数据表在预览之后已发生变化 — 请重新预览后再试。')

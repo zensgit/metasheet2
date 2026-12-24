@@ -158,8 +158,8 @@ describe('IntegrationWorkbenchView — IU-2a chrome integration', () => {
     app.use(createPinia())
     app.component('router-link', {
       props: ['to'],
-      setup(_props, { slots }) {
-        return () => h('a', slots.default?.())
+      setup(props, { slots }) {
+        return () => h('a', { href: typeof props.to === 'string' ? props.to : undefined }, slots.default?.())
       },
     })
     app.component('ElCard', defineComponent({
@@ -198,7 +198,8 @@ describe('IntegrationWorkbenchView — IU-2a chrome integration', () => {
     await mountView()
     expect(container!.querySelector('.ms-page-shell')).toBeTruthy()
     expect(container!.querySelector('.ms-page-shell--wide')).toBeTruthy()
-    expect(container!.querySelector('.ms-page-header__title')?.textContent).toBe('数据工厂')
+    expect(container!.querySelector('.ms-page-header__title')?.textContent).toBe('实施设置')
+    expect(container!.querySelector('[data-testid="workbench-back-to-catalog"]')?.getAttribute('href')).toBe('/integrations/workbench')
     expect(container!.querySelector('[data-testid="integration-help-link"]')).toBeTruthy()
     for (const groupId of ['hub-overview', 'connection', 'read-source', 'combination', 'cleaning-mapping', 'run-push', 'monitoring', 'bridge-agent']) {
       expect(container!.querySelector(`[data-testid="integration-rail-${groupId}"]`)).toBeTruthy()

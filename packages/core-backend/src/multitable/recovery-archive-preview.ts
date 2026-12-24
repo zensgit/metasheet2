@@ -44,6 +44,11 @@ import { prepareRecoveryArchiveRestorePlan } from './recovery-archive-restore-jo
 import { materializeRecoveryArchiveLinksForSync, RecoveryArchiveSyncRestoreError } from './recovery-archive-sync-restore'
 import { compileRecoveryArchiveSyncPlan } from './recovery-archive-sync-plan'
 import {
+  explainSystemOwnedRefusal,
+  findHandoffProtectedBlock,
+  type RecoverySystemOwnedBlock,
+} from './recovery-system-owned-block'
+import {
   hashAnchorRecoveryScope,
   hashExactAnchorLiveSet,
   hashExactAnchorSchema,
@@ -118,6 +123,7 @@ export type RecoveryArchivePreviewBlockedReason =
   | 'schema_drift'
   | 'inbound_unprovable'
   | 'async_plan_required'
+  | RecoverySystemOwnedBlock
 
 export interface RecoveryArchivePreviewResult {
   readonly generationId: string
@@ -287,14 +293,19 @@ export async function previewRecoveryArchive(
     } catch { fail('RECOVERY_ARCHIVE_PREVIEW_SUBSTRATE_INVALID') }
   }
 
-  if (!(await admitted.evaluatePlanAuthorization(query, {
+  const authorizationContext = {
     mode: admitted.mode,
     sheetId: admitted.sheetId,
     actorId: admitted.actorId,
     plan: details.plan,
     revertWrites: details.revertWrites,
     deleteRecordIds: details.deleteRecordIds,
-  }))) {
+  }
+  if (!(await admitted.evaluatePlanAuthorization(query, authorizationContext))) {
+    const systemOwned = await explainSystemOwnedRefusal(
+      query, authorizationContext, authoritativeLiveById, admitted.evaluatePlanAuthorization,
+    )
+    if (systemOwned) return blockedResult(admitted, systemOwned, details.summary)
     fail('RECOVERY_ARCHIVE_PREVIEW_AUTHORITY_DENIED')
   }
 
@@ -313,6 +324,8 @@ export async function previewRecoveryArchive(
   if (details.summary.effectiveWriteCount === 0) {
     return blockedResult(admitted, 'no_changes', details.summary)
   }
+  const handoffProtected = await findHandoffProtectedBlock(query, authorizationContext)
+  if (handoffProtected) return blockedResult(admitted, handoffProtected, details.summary)
 
   const scopeHash = hashAnchorRecoveryScope(
     [...prepared.anchorTarget.values()].map((state) => ({

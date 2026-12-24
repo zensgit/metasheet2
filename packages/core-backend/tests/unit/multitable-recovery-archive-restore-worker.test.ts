@@ -196,6 +196,17 @@ describe('recovery archive restore worker', () => {
     expect(ops.abandon).not.toHaveBeenCalled()
   })
 
+  it('pauses when a row was handed off after the preview, so the owner can resume', async () => {
+    const ops = operations({
+      executeChunk: vi.fn(async () => {
+        throw Object.assign(new Error('STOCK_PREP_ROW_PROTECTED'), { code: 'SPH01' })
+      }),
+    })
+    await expect(worker(ops).runOnce()).resolves.toMatchObject({ kind: 'paused_retryable' })
+    expect(ops.pause).toHaveBeenCalledWith(claim)
+    expect(ops.abandon).not.toHaveBeenCalled()
+  })
+
   it('pauses an unknown infrastructure failure and exposes no thrown value', async () => {
     const ops = operations({
       executeChunk: vi.fn(async () => {

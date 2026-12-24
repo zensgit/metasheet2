@@ -423,7 +423,7 @@ const CROSS_FILE_ENUMERATORS: Record<string, {
   },
   previewExactAnchorRecovery: {
     module: 'multitable/exact-anchor-recovery-route.ts',
-    returns: "Promise< | ExactAnchorPreviewSuccess | { ok: false; reason: ResolveAnchorRefusal } | { ok: false; reason: 'too-large'; recordCount: number; maxRecords: number } | { ok: false; reason: 'history-incomplete' } | { ok: false; reason: 'recovery-trust-required' } >",
+    returns: "Promise< | ExactAnchorPreviewSuccess | { ok: false; reason: ResolveAnchorRefusal } | { ok: false; reason: 'too-large'; recordCount: number; maxRecords: number } | { ok: false; reason: 'history-incomplete' } | { ok: false; reason: 'recovery-trust-required' } | { ok: false; reason: 'system-owned'; block: RecoverySystemOwnedBlock } >",
     binds: false,
     reason:
       'Builds the PLAN for a revert/reset (what would change), under recovery authority plus a full-read '
@@ -512,6 +512,24 @@ const CROSS_FILE_ENUMERATORS: Record<string, {
     returns: 'Promise<void>',
     binds: false,
     reason: 'WRITE under canManageFields: captures the deleted field values as tombstones. Returns nothing.',
+  },
+  findAttachmentListingsShared: {
+    module: 'multitable/attachment-service.ts',
+    returns: 'Promise<AttachmentListings>',
+    binds: false,
+    reason:
+      'Which records list ONE attachment id the caller already sent, to decide whether a file may be opened '
+      + 'or has to be removed from a named record. The routes answer the file, a refusal or the removal: the '
+      + 'record ids found never reach the caller, nor does any cell. A read window would miss a record that '
+      + 'lists the file, and the file would be deleted under it.',
+  },
+  removeAttachmentIfUnlistedShared: {
+    module: 'multitable/attachment-service.ts',
+    returns: 'Promise<boolean>',
+    binds: false,
+    reason:
+      'WRITE under the record edit gate: deletes an attachment that no record lists any more, or binds it to one '
+      + 'that does. It answers whether the stored file is unused; the records it read stay inside the transaction.',
   },
   assertRichLongTextToggleAllowed: {
     module: 'multitable/field-codecs.ts',

@@ -7,6 +7,7 @@ import type { AuthorizationInputTransactionRunner } from '../../src/rbac/authori
 import { AUTHORIZATION_OPERATION_FENCE_TABLES, assertAuthorizationOperationReadReady, assertAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
 import * as bindings from '../../src/db/migrations/zzzz20261001120000_add_archive_abandoned_object_bindings'
 import * as cleanupAnchor from '../../src/db/migrations/zzzz20261007120000_amend_recovery_archive_cleanup_anchor'
+import * as claimScope from '../../src/db/migrations/zzzz20261224121000_stock_prep_archive_claim_scope'
 import { installStockPrepHandoffRecordGuard } from '../../src/db/migrations/zzzz20261211123500_create_stock_prep_row_handoffs'
 import * as directorySourcesCaseFold from '../../src/db/migrations/zzzz20261223090000_org_directory_sources_case_fold'
 
@@ -189,6 +190,8 @@ suite('authorization operation table fence on a migrated synthetic database', ()
           finally { await query('SET LOCAL search_path TO public') }
         }
         await check()
+        await claimScope.down(tx)
+        await check()
         await cleanupAnchor.down(tx)
         await expect(check()).rejects.toMatchObject({ code: 'AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE' })
         await bindings.down(tx)
@@ -196,6 +199,8 @@ suite('authorization operation table fence on a migrated synthetic database', ()
         await bindings.up(tx)
         await expect(check()).rejects.toMatchObject({ code: 'AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE' })
         await cleanupAnchor.up(tx)
+        await check()
+        await claimScope.up(tx)
         await check()
         throw rollback
       })).rejects.toBe(rollback)
