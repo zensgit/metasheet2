@@ -692,6 +692,9 @@ export function useMultitableGrid(opts: {
   // Told every undo or redo that was not applied, with the text to show: undo and redo return nothing, and a step
   // nobody hears about looks like a key that does not work. The workbench shows it as a toast.
   onHistoryReplayFailed?: (message: string) => void
+  // Told every undo or redo that was sent, once it is answered, with what it stored (null: it was not applied). The
+  // grid shows it on the record's row; a copy of a record that is not on the page is the caller's to bring up to date.
+  onHistoryReplaySettled?: (recordId: string, stored: { fieldId: string; value: unknown; version: number } | null) => void
   onRowsOwnerChanged?: () => void
 }) {
   const client = opts.client ?? multitableClient
@@ -2293,9 +2296,13 @@ export function useMultitableGrid(opts: {
       return void opts.onHistoryReplayFailed?.(fallback('grid.errorReplayNotDone'))
     }
     historyIndex.value = direction === 'undo' ? index - 1 : index
-    return writeCell(edit.recordId, edit.fieldId, direction === 'undo' ? edit.oldValue : edit.newValue, edit.version, {
+    const { recordId, fieldId } = edit
+    const value = direction === 'undo' ? edit.oldValue : edit.newValue
+    let stored: { fieldId: string; value: unknown; version: number } | null = null
+    return writeCell(recordId, fieldId, value, edit.version, {
       nextLinkSummaries: direction === 'undo' ? edit.oldLinkSummaries : edit.newLinkSummaries,
-    }, { edit, historyId })
+      onCommitted: (version) => { stored = { fieldId, value, version } },
+    }, { edit, historyId }).then(() => opts.onHistoryReplaySettled?.(recordId, stored))
   }
 
   async function undo() {

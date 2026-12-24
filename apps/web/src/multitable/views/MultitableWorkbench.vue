@@ -1488,6 +1488,7 @@ const grid = useMultitableGrid({
   // An undo or redo that was not applied (someone else saved the cell since, the server refused it, the session
   // changed): undo and redo return nothing, so this toast is the only way the user learns of it.
   onHistoryReplayFailed: (message) => showError(message),
+  onHistoryReplaySettled: (recordId, stored) => void bringCopyPastReplay(recordId, stored),
   // 人工补充行 B3 (ADR §3.4, N12): the six fillable cells of a manual row write through PATCH …/manual-fields — edit,
   // undo, redo and the conflict retry alike (see `resolveManualCellWrite` below; gated on the /context block).
   resolveManualCellWrite: (recordId, fieldId) => resolveManualCellWrite(recordId, fieldId),
@@ -8145,6 +8146,19 @@ async function refreshSelectedRecordContext(recordId: string) {
   const inPage = grid.rows.value.some((row) => row.id === recordId)
   if (inPage) return
   await refreshSelectedCopy(recordId)
+}
+
+// An undo or redo of a record the drawer shows as a copy (it is not on the page, so the grid has no row to show it on):
+// the copy takes the stored value and version at once, by the rule of a drawer save (`commitDrawerPatch`), so the next
+// edit is not refused as a conflict. It is then read again, for what the answer did not name (link summaries,
+// formulas) and after a step that was not applied; a read older than the copy is left out.
+async function bringCopyPastReplay(recordId: string, stored: { fieldId: string; value: unknown; version: number } | null) {
+  const copy = deepLinkedRecord.value
+  if (copy?.id !== recordId || activeViewType.value === 'form' || pageRowFor(recordId)) return
+  if (stored && stored.version === copy.version + 1) {
+    deepLinkedRecord.value = { ...copy, version: stored.version, data: { ...copy.data, [stored.fieldId]: stored.value } }
+  }
+  await refreshSelectedCopy(recordId, (record) => deepLinkedRecord.value?.id === recordId && record.version >= deepLinkedRecord.value.version)
 }
 
 async function refreshSelectedCopy(recordId: string, accept?: (record: MetaRecord) => boolean) {

@@ -2460,6 +2460,75 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
     expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
+  /** 备注 of a record off the page saved in the drawer as 'a', then as 'b'. */
+  async function savedTwiceOffThePage(): Promise<void> {
+    await openedOffThePage('rec_wb_far')
+    for (const value of ['a', 'b']) {
+      const save = onPatch()(F.notes, value)
+      await step()
+      await server.answerAll()
+      await save
+    }
+    expect(shown()).toMatchObject({ id: 'rec_wb_far', version: 10, data: { [F.notes]: 'b' } })
+  }
+  async function pressed(key: 'undo' | 'redo'): Promise<void> {
+    const replay = realGrid[key]()
+    await step()
+    await server.answerAll()
+    await replay
+    await step()
+  }
+
+  it('a record off the page: undo and redo show what they stored in the drawer, and the next edit is stored', async () => {
+    await savedTwiceOffThePage()
+    await pressed('undo')
+    expect(shown()).toMatchObject({ version: 11, data: { [F.notes]: 'a' } })
+    await pressed('undo')
+    expect(shown()).toMatchObject({ version: 12, data: { [F.notes]: '' } })
+    await pressed('redo')
+    expect(shown()).toMatchObject({ version: 13, data: { [F.notes]: 'a' } })
+    const later = onPatch()(F.notes, 'c')
+    await step()
+    await server.answerAll()
+    await later
+    expect(writes().at(-1)).toEqual([F.notes, 'c', 13, 'stored v14'])
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('a record off the page: the undone value is shown before the record is read again, and an older read does not replace it', async () => {
+    await savedTwiceOffThePage()
+    const older = { record: { id: 'rec_wb_far', version: 10, data: { ...server.stored.get('rec_wb_far')!.data } }, rowActions: { canEdit: true } }
+    let answer = (_value: unknown) => {}
+    workbenchMock.client.getRecord.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+    await pressed('undo')
+    expect(shown()).toMatchObject({ version: 11, data: { [F.notes]: 'a' } })
+    answer(older)
+    await step()
+    expect(shown()).toMatchObject({ version: 11, data: { [F.notes]: 'a' } })
+  })
+
+  it('a record off the page: after an undo refused because someone else saved the cell, the drawer shows what is stored', async () => {
+    await savedTwiceOffThePage()
+    const record = server.stored.get('rec_wb_far')!
+    record.version = 11
+    record.data[F.notes] = 'theirs'
+    await pressed('undo')
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+    expect(shown()).toMatchObject({ version: 11, data: { [F.notes]: 'theirs' } })
+  })
+
+  it('a record on the page: undo reads no copy of it', async () => {
+    await onTheRow('rec_wb_plm')
+    const save = onPatch()(F.notes, 'a')
+    await step()
+    await server.answerAll()
+    await save
+    workbenchMock.client.getRecord.mockClear()
+    await pressed('undo')
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(shown()).toBe(row('rec_wb_plm'))
+  })
+
   it.each([['in the grid'], ['in the drawer']])('a record on the page: a save is stored (its answer on the way), and an attachment removal is stored and answered: the page is reloaded at once, so a save of 规格 made %s meanwhile goes from the reloaded row and is stored', async (where) => {
     server.stored.get('rec_wb_plm')!.data[F.code] = ['att_1', 'att_2']
     await onTheRow('rec_wb_plm')
