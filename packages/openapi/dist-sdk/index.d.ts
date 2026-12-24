@@ -16383,6 +16383,8 @@ export interface paths {
                             [key: string]: unknown;
                         };
                         order?: number;
+                        /** @description Id of another field of the same sheet. Moves this field to where that one stands: after it when moving down, before it when moving up. The fields of the sheet are renumbered from 0 in the order they are shown. Not together with order. */
+                        takePlaceOf?: string;
                     };
                 };
             };

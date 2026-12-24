@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vit
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
-import { holdViewRow, tracked, useWriterFencePinnedOff, withWriterFenceOn } from '../utils/field-row-race-harness'
+import { holdAfter, holdViewRow, raceParkedOrSettled, tracked, useWriterFencePinnedOff, withWriterFenceOn } from '../utils/field-row-race-harness'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 const TS = Date.now()
@@ -19,6 +19,8 @@ const ACTOR = `user_cr_${TS}`
 const SUBJECT = `user_cr_subject_${TS}`
 
 const q = (sql: string, params: unknown[]) => poolManager.get().query(sql, params)
+const MANAGER_PERMS = ['multitable:read', 'multitable:write', 'multitable:manage', 'multitable:manage-schema']
+let actorPerms = MANAGER_PERMS
 let app: Express
 const createField = (body: Record<string, unknown>) => request(app).post('/api/multitable/fields').send({ sheetId: SHEET, ...body })
 const updateField = (fieldId: string, body: Record<string, unknown>) => request(app).patch(`/api/multitable/fields/${fieldId}`).send(body)
@@ -54,7 +56,7 @@ describeIfDatabase('multitable config-revisions recording — T9-R1 (real DB)', 
     app = express()
     app.use(express.json())
     // canManageFields now requires multitable:manage-schema (src/multitable/manage-schema-permission.ts)
-    app.use((req, _res, next) => { ;(req as any).user = { id: ACTOR, roles: ['owner'], perms: ['multitable:read', 'multitable:write', 'multitable:manage', 'multitable:manage-schema'] }; next() })
+    app.use((req, _res, next) => { ;(req as any).user = { id: ACTOR, roles: ['owner'], perms: actorPerms }; next() })
     app.use('/api/multitable', univerMetaRouter())
     await q('INSERT INTO meta_bases (id, name) VALUES ($1,$2)', [BASE, 'CR Base'])
     await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [SHEET, BASE, 'CR Sheet'])
@@ -185,6 +187,120 @@ describeIfDatabase('multitable config-revisions recording — T9-R1 (real DB)', 
     expect(byId[a].action).toBe('update'); expect(byId[a].changed_keys).toContain('order')
     expect(byId[b].changed_keys).toEqual(['order']); expect(byId[c].changed_keys).toEqual(['order'])
     expect(new Set(revs.map((r) => r.batch_id)).size).toBe(1)
+  })
+
+  describe('PATCH /fields takePlaceOf: a move to where another field stands', () => {
+    useWriterFencePinnedOff()
+    const LOCK_SQL = 'SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE'
+    const fid = (tag: string) => `fld_${tag}_${TS}`
+    const move = (tag: string, onto: string) => updateField(fid(tag), { takePlaceOf: fid(onto) })
+    async function seed(orders: Record<string, number>) {
+      await q('DELETE FROM meta_fields WHERE sheet_id = $1', [SHEET])
+      await q('DELETE FROM meta_config_revisions WHERE sheet_id = $1', [SHEET])
+      for (const [tag, order] of Object.entries(orders)) {
+        await q(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,'string','{}'::jsonb,$4)`, [fid(tag), SHEET, `F ${tag}`, order])
+      }
+    }
+    /** The columns as the sheet shows them: [tag, stored number]. */
+    const shown = async () => ((await q('SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order", id', [SHEET])).rows as Array<{ id: string; order: number }>)
+      .map((row) => [row.id.split('_')[1], row.order] as [string, number])
+    const numbered = (tags: string[]) => tags.map((tag, index) => [tag, index])
+
+    test('distinct, shared and gapped numbers, every field onto every other: stored as dropped, numbered 0..n-1, each changed field in one batch', async () => {
+      for (const start of [{ a: 0, b: 1, c: 2, d: 3 }, { a: 0, b: 0, c: 0, d: 0 }, { a: 0, b: 1, c: 1, d: 5 }, { d: 2, b: 7, c: 7, a: 40 }]) {
+        await seed(start)
+        const tags = (await shown()).map(([tag]) => tag)
+        for (const from of tags) for (const onto of tags) {
+          if (from === onto) continue
+          await seed(start)
+          const label = `${JSON.stringify(start)} ${from}->${onto}`
+          const wanted = [...tags]
+          wanted.splice(tags.indexOf(onto), 0, ...wanted.splice(tags.indexOf(from), 1))
+          const res = await move(from, onto)
+          expect(res.status, label).toBe(200)
+          expect(res.body.data.field.order, label).toBe(wanted.indexOf(from))
+          expect(await shown(), label).toEqual(numbered(wanted))
+          const revs = await configRevs()
+          const changes = Object.fromEntries(revs.map((r) => [r.entity_id.split('_')[1], [r.before.order, r.after.order]]))
+          const expected = Object.entries(start).map(([tag, order]) => [tag, [order, wanted.indexOf(tag)]] as const).filter(([, [was, is]]) => was !== is)
+          expect(changes, label).toEqual(Object.fromEntries(expected))
+          expect(revs.every((r) => r.action === 'update' && r.changed_keys.join() === 'order' && r.actor_id === ACTOR), label).toBe(true)
+          expect(new Set(revs.map((r) => r.batch_id)).size, label).toBe(1)
+        }
+      }
+    })
+
+    test('a field this member cannot see keeps its place between the others', async () => {
+      await seed({ a: 0, b: 1, x: 1, c: 2 })
+      await q('INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1,$2,$3,$4,false,true)', [SHEET, fid('x'), 'user', ACTOR])
+      expect((await move('c', 'b')).status).toBe(200)
+      expect(await shown()).toEqual(numbered(['a', 'c', 'b', 'x']))
+      expect((await move('a', 'b')).status).toBe(200)
+      expect(await shown()).toEqual(numbered(['c', 'b', 'a', 'x']))
+    })
+
+    test('refused: no other field of this sheet, order in the same request, a member who may not manage fields', async () => {
+      const otherSheet = `${SHEET}_other`
+      const start = { a: 0, b: 0, c: 4 }
+      await seed(start)
+      await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [otherSheet, BASE, 'CR Other'])
+      try {
+        await q(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,'F far','string','{}'::jsonb,1)`, [fid('far'), otherSheet])
+        for (const body of [{ takePlaceOf: fid('gone') }, { takePlaceOf: fid('far') }, { takePlaceOf: fid('a') }, { takePlaceOf: fid('c'), order: 2 }]) {
+          const res = await updateField(fid('a'), body)
+          expect([res.status, res.body.error?.code], JSON.stringify(body)).toEqual([400, 'VALIDATION_ERROR'])
+        }
+        actorPerms = ['multitable:read', 'multitable:write']
+        await q('DELETE FROM spreadsheet_permissions WHERE sheet_id = $1', [SHEET])
+        expect((await move('a', 'c')).status).toBe(403)
+      } finally {
+        actorPerms = MANAGER_PERMS
+        await q('DELETE FROM meta_sheets WHERE id = $1', [otherSheet])
+      }
+      expect(await shown()).toEqual(Object.entries(start))
+      expect(await configRevs()).toEqual([])
+    })
+
+    test('a move that arrives during another one waits for it and starts from the order it stored', async () => {
+      await seed({ a: 0, b: 0, c: 0, d: 0 })
+      const hold = holdAfter(LOCK_SQL)
+      try {
+        const first = tracked(() => move('d', 'a'))
+        const pid = await hold.reached()
+        const second = tracked(() => move('a', 'c'))
+        expect(await raceParkedOrSettled({ blockerPid: pid, queryText: LOCK_SQL, settled: second.settled })).toBe('parked')
+        hold.release()
+        expect([(await first.promise).status, (await second.promise).status]).toEqual([200, 200])
+      } finally {
+        hold.restore()
+      }
+      expect(await shown()).toEqual(numbered(['d', 'b', 'c', 'a']))
+    })
+
+    test('many moves at once all succeed and leave one valid order', async () => {
+      await seed({ a: 0, b: 0, c: 1, d: 1, e: 9 })
+      const moves = [['a', 'e'], ['e', 'a'], ['b', 'd'], ['d', 'b'], ['c', 'a'], ['a', 'c'], ['e', 'b'], ['d', 'a']]
+      const results = await Promise.all(moves.map(([from, onto]) => move(from, onto)))
+      expect(results.map((res) => res.status)).toEqual(moves.map(() => 200))
+      const after = await shown()
+      expect(after.map(([, order]) => order)).toEqual([0, 1, 2, 3, 4])
+      expect(after.map(([tag]) => tag).sort()).toEqual(['a', 'b', 'c', 'd', 'e'])
+    })
+
+    test('reverting the recorded changes brings the numbers from before the move back', async () => {
+      const start = { a: 0, b: 0, c: 3, d: 9 }
+      await seed(start)
+      expect((await move('d', 'b')).status).toBe(200)
+      const revs = (await q('SELECT id FROM meta_config_revisions WHERE sheet_id = $1', [SHEET])).rows as Array<{ id: string }>
+      expect(revs).toHaveLength(2) // d 9→1, b 0→2; a and c keep their numbers
+      for (const { id: revisionId } of revs) {
+        const preview = await request(app).post(`/api/multitable/sheets/${SHEET}/config-restore-preview`).send({ revisionId })
+        expect(preview.body.data?.preview, JSON.stringify(preview.body)).toMatchObject({ driftConflict: false })
+        const done = await request(app).post(`/api/multitable/sheets/${SHEET}/config-restore-execute`).send({ revisionId, previewToken: preview.body.data.previewToken })
+        expect(done.status, JSON.stringify(done.body)).toBe(200)
+      }
+      expect(await shown()).toEqual(Object.entries(start))
+    })
   })
 
   test('DELETE shift: deleting a middle field shifts later fields -1 — recorded under ONE batchId', async () => {

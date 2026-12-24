@@ -16702,7 +16702,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       type: z.enum(MULTITABLE_FIELD_INPUT_TYPES).optional(),
       property: z.record(z.unknown()).optional(),
       order: z.number().int().nonnegative().optional(),
+      // Move the field to where this other field of the sheet stands: after it when moving down, before it when moving up.
+      takePlaceOf: z.string().min(1).max(50).optional(),
     }).refine((v) => Object.keys(v).length > 0, { message: 'At least one field must be updated' })
+      .refine((v) => v.order === undefined || v.takePlaceOf === undefined, { message: 'order and takePlaceOf exclude each other' })
 
     const parsed = schema.safeParse(req.body)
     if (!parsed.success) {
@@ -16979,6 +16982,36 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
         }
 
+        let takenOrder: number | undefined
+        if (parsed.data.takePlaceOf !== undefined) {
+          // Always by id: of two moves at once the second waits for the first instead of deadlocking with it.
+          await query('SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE', [sheetId])
+          // A statement of its own, so that it sees what that first move stored.
+          const stored = ((await query(
+            'SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
+            [sheetId],
+          )) as any).rows as Array<{ id: string; order: number }>
+          const ids = stored.map((r) => String(r.id))
+          const from = ids.indexOf(fieldId)
+          const to = ids.indexOf(parsed.data.takePlaceOf)
+          if (from < 0) throw new NotFoundError(`Field not found: ${fieldId}`)
+          if (to < 0 || to === from) throw new ValidationError('takePlaceOf must be another field of the same sheet')
+          ids.splice(to, 0, ...ids.splice(from, 1))
+          takenOrder = to
+          // Numbered 0..n-1, which also parts fields that shared a number.
+          const before = new Map(stored.map((r) => [String(r.id), Number(r.order)]))
+          const moved = ids
+            .map((id, newOrder) => ({ id, newOrder, delta: newOrder - before.get(id)! }))
+            .filter((f) => f.id !== fieldId && f.delta !== 0)
+          if (moved.length > 0) {
+            await query(
+              'UPDATE meta_fields SET "order" = moved."order" FROM unnest($2::text[], $3::int[]) AS moved(id, "order") WHERE meta_fields.sheet_id = $1 AND meta_fields.id = moved.id',
+              [sheetId, moved.map((f) => f.id), moved.map((f) => f.newOrder)],
+            )
+            for (const f of moved) await recordFieldOrderShifts(query, sheetId, [f], f.delta, configBatchId, getRequestActorId(req))
+          }
+        }
+
         // Lost-update guard: the locked re-read, one statement before the UPDATE. It sits after the sibling shift, so
         // the row is first locked where the UPDATE used to lock it (no new lock-order edge); FOR NO KEY UPDATE is the
         // lock the UPDATE itself takes, so FK child inserts (links, attachments, auto-number) are never blocked by it.
@@ -16991,7 +17024,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const writeProperty = carryPullBatchBandMarker(locked.property, carryManualRowPolicy(locked.property, carryHumanWriteLock(locked.property, nextProperty)))
         // `order` is not compared (a sibling's shift moves this row during a shared drag): a PATCH without `order`
         // keeps the row's CURRENT order instead of writing back the one it read.
-        const nextOrder = typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0)
+        const nextOrder = takenOrder ?? (typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0))
 
         const update = await query(
           `UPDATE meta_fields
