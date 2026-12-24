@@ -1337,7 +1337,7 @@ jobs:
 
   # The whole no-DB core-backend suite, split by vitest itself: same config and same file list, each file
   # in exactly one shard. The other steps of the former combined job stay in `unit`, once.
-  # To change the number of shards, change `shard` AND the `/N` of the command together;
+  # To change the number of shards, change `shard`, `outputs`, the `/N` of the command and REQUIRED_SHARDS together;
   # plugin-tests-parallel-contract.test.mjs refuses any other combination.
   # One shard locally: CI=true pnpm --filter @metasheet/core-backend run test --shard=1/2 --maxWorkers=2 --minWorkers=1
   core-backend:
@@ -1352,6 +1352,11 @@ jobs:
       matrix:
         node-version: [20.x]
         shard: [1, 2]
+    # One entry per shard, written only by that shard after its tests passed. GitHub can report a matrix as
+    # successful although one of its jobs was cancelled before it started, so the gate asks for both.
+    outputs:
+      shard_1: ${{ steps.shard-passed.outputs.shard_1 }}
+      shard_2: ${{ steps.shard-passed.outputs.shard_2 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -1408,6 +1413,10 @@ jobs:
       - name: Run core-backend tests
         run: |
           pnpm --filter @metasheet/core-backend run test --shard=${{ matrix.shard }}/2
+
+      - name: Record that this shard passed
+        id: shard-passed
+        run: echo "shard_${{ matrix.shard }}=passed" >> "$GITHUB_OUTPUT"
 
       - name: Upload core-backend test results
         if: always()
