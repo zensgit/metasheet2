@@ -9798,19 +9798,18 @@ function requireStockPreparationAudit() {
       requireAccess(req, 'read')
       const query = requestQuery(req)
       // The catalog cards need this one boolean, not the stored config and failure text of every connection.
-      if (query.view === 'sharing') {
-        if (!connectionShares?.enabled()) return sendOk(res, [])
-        const listed = await externalSystems.listExternalSystems(scopedInput(req, { limit: HUB_OVERVIEW_SYSTEM_LIMIT }))
-        const systems = await withSharingStatus(req, listed)
-        return sendOk(res, systems.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [{ id, shared }] : [])))
-      }
+      const sharingOnly = query.view === 'sharing'
+      if (sharingOnly && !connectionShares?.enabled()) return sendOk(res, [])
       const systems = await externalSystems.listExternalSystems(scopedInput(req, {
         kind: query.kind,
         status: query.status,
-        limit: asListLimit(query.limit),
+        limit: sharingOnly ? HUB_OVERVIEW_SYSTEM_LIMIT : asListLimit(query.limit),
         offset: asListOffset(query.offset),
       }))
-      return sendOk(res, await withSharingStatus(req, systems))
+      const listed = await withSharingStatus(req, systems)
+      return sendOk(res, sharingOnly
+        ? listed.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [{ id, shared }] : []))
+        : listed)
     },
 
     async externalSystemsUpsert(req, res) {
