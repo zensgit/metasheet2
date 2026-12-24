@@ -4,9 +4,11 @@
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import { inspect } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionCallPort } from '../../src/core/connection-call-port'
-import { runCallConnectionStep, runningConnectionRunCount, type CallConnectionRunDeps } from '../../src/multitable/automation-call-connection-run'
+import { Logger } from '../../src/core/logger'
+import { recheckCallConnectionStep, runCallConnectionStep, runningConnectionRunCount, type CallConnectionRunDeps } from '../../src/multitable/automation-call-connection-run'
 import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
 import { activeStepOutputExecutionCount } from '../../src/multitable/automation-step-outputs'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
@@ -38,17 +40,19 @@ const answer = (rows: Row[], extra: Row = {}): Row => ({
 })
 const refused = (reason: string, extra: Row = {}): Row => ({ reason, capReached: false, complete: false, durationMs: 1, ...extra })
 const ONE = [{ code: 'A-1', qty: 2 }]
+const SHARE = { grantId: 'grant_1', ownerId: 'u_private_owner' }
+const shared = stamped({ connection: { systemId: 'sys_1', grantId: SHARE.grantId } })
 
 let reads: Array<Parameters<ConnectionCallPort['callRead']>[0]>
 let descriptions: number
-let describeAnswer: () => unknown
+let describeAnswer: (input: Parameters<ConnectionCallPort['describeRead']>[0]) => unknown
 let readAnswer: (input: Parameters<ConnectionCallPort['callRead']>[0]) => unknown
 let authority: Awaited<ReturnType<CallConnectionRunDeps['readAuthority']>>
 let registryRow: Row | null
 let registryBroken: boolean
 
 const port: ConnectionCallPort = {
-  describeRead: async () => { descriptions += 1; return describeAnswer() },
+  describeRead: async (input) => { descriptions += 1; return describeAnswer(input) },
   callRead: async (input) => { reads.push(input); return readAnswer(input) },
 }
 const query = async () => {
@@ -56,7 +60,7 @@ const query = async () => {
   return { rows: registryRow ? [registryRow] : [], rowCount: registryRow ? 1 : 0 }
 }
 const deps = (extra: Partial<CallConnectionRunDeps> = {}): CallConnectionRunDeps => ({
-  port: () => port, query: query as never, readAuthority: async () => authority, track: () => {}, ...extra,
+  port: () => port, query: query as never, readAuthority: async () => authority, checkOwner: async () => null, track: () => {}, ...extra,
 })
 const step = (config: Config = stamped(), extra: Partial<CallConnectionRunDeps> = {}, input: Row = {}) => runCallConnectionStep({
   config, executionId: 'axe_1', sheetId: SHEET, ruleCreatedBy: CREATOR, stepPath: '0', ...input,
@@ -73,6 +77,41 @@ beforeEach(() => {
   registryBroken = false
 })
 afterEach(() => { vi.unstubAllEnvs() })
+
+describe('shared reads', () => {
+  it.each([
+    ['revoked', shared, { ok: false, reason: 'system_unavailable' }, 'system_unavailable'],
+    ['reopened', shared, described({ share: { ...SHARE, grantId: 'grant_2' } }), 'operation_changed'],
+    ['now shared', stamped(), described({ share: SHARE }), 'operation_changed'],
+    ['now owned', shared, described(), 'operation_changed'],
+    ['malformed', stamped(), described({ share: { ownerId: SHARE.ownerId } }), 'source_error'],
+  ] as const)('sends nothing when %s', async (_name, config, description, expected) => {
+    describeAnswer = () => description
+    const output = await step(config)
+    expect([output.reason, reads.length]).toEqual([expected, 0])
+  })
+
+  it.each([undefined, null, 1, '', ' spaced', 'a\nb', 'x'.repeat(256)])('refuses invalid stored grant #%# before describing', async (grantId) => {
+    const output = await step(stamped({ connection: { systemId: 'sys_1', grantId } }))
+    expect([output.reason, descriptions, reads.length]).toEqual(['config_invalid', 0, 0])
+  })
+
+  it('opts in without sending a grant key on an unshared read', async () => {
+    describeAnswer = ({ acceptShared }) => acceptShared ? described() : refused('system_unavailable')
+    const output = await step()
+    expect([output.reason, reads[0]?.acceptShared, Object.hasOwn(reads[0] ?? {}, 'grantId')]).toEqual(['ok', true, false])
+  })
+
+  it('checks the draft grant again before delivery', async () => {
+    const input = { config: shared, executionId: 'axe_1', sheetId: SHEET, ruleCreatedBy: CREATOR, stepPath: '0', origin: 'steps_draft' as const }
+    describeAnswer = ({ acceptShared }) => acceptShared ? described({ share: SHARE }) : refused('system_unavailable')
+    const output = await runCallConnectionStep(input, deps())
+    describeAnswer = () => described()
+    const rechecked = await recheckCallConnectionStep(input, deps())
+    expect([output.reason, reads[0]?.automation.origin, reads[0]?.acceptShared, reads[0]?.grantId, rechecked, reads.length])
+      .toEqual(['ok', 'steps_draft', true, SHARE.grantId, 'operation_changed', 1])
+  })
+})
 
 describe('one step', () => {
   it('reads as the creator and reports counts only', async () => {
@@ -119,7 +158,7 @@ describe('one step', () => {
   })
 
   it.each(cases)('sends nothing when %s: %s', async (_name, expected, arrange) => {
-    const { config, extra, input } = arrange() ?? {}
+    const { config, extra, input } = arrange() || {}
     const { outcome, reason, counts } = await step(config, extra, input)
     expect(`${outcome}(${reason})`).toBe(expected)
     expect(counts).toEqual({ rows: 0, columns: 0, bytes: 0 })
@@ -219,6 +258,92 @@ describe('a rule', () => {
     const execution = await executor(extra).execute(rule, { _triggeredBy: 'schedule' }, undefined, undefined, mode)
     return { execution, steps: execution.steps.map(({ status, error }) => (error ? `${status} ${error}` : status)) }
   }
+
+  it('keeps the requester lock order and refuses a member without automation rights before describing', async () => {
+    const locks: string[] = []
+    const transaction: AutomationDeps['transaction'] = (work) => work({ query: async (sql) => {
+      const table = /FROM (\w+) .*FOR SHARE$/.exec(sql)?.[1]
+      if (table) locks.push(table)
+      if (table === 'user_roles') return { rows: [{ role_id: 'reader' }] }
+      if (table === 'users') return { rows: [{ id: CREATOR, is_active: true, activation_status: 'activated' }] }
+      if (table === 'user_orgs') return { rows: [{ user_id: CREATOR, org_id: TENANT, is_active: true }] }
+      return { rows: [] }
+    } })
+    const { steps } = await fire([action(shared)], 'live', { transaction, resolveIntegrationRunPrincipal: undefined })
+    expect({ locks, steps, descriptions }).toEqual({
+      locks: ['user_roles', 'role_permissions', 'user_permissions', 'users', 'user_orgs'],
+      steps: ['failed skipped(principal_unauthorized)'], descriptions: 0,
+    })
+  })
+
+  describe('the shared connection owner', () => {
+    const user = { id: SHARE.ownerId, role: 'user', is_active: true, activation_status: 'activated' }
+    const membership = { user_id: SHARE.ownerId, org_id: TENANT, is_active: true }
+    const run = (users: Row[], memberships: Row[] | null) => {
+      const events: unknown[] = []
+      const transaction: AutomationDeps['transaction'] = async (work) => {
+        const result = await work({ query: async (sql, params) => {
+          events.push([sql, params])
+          if (sql.includes('FROM users ')) return { rows: users }
+          if (sql.includes('FROM user_orgs ')) {
+            if (!memberships) throw new Error(SHARE.ownerId)
+            return { rows: memberships }
+          }
+          return { rows: [] }
+        } })
+        events.push('commit')
+        return result
+      }
+      describeAnswer = ({ acceptShared }) => {
+        events.push('describe')
+        return acceptShared ? described({ share: SHARE }) : refused('system_unavailable')
+      }
+      readAnswer = () => { events.push('read'); return answer(ONE) }
+      return fire([action(shared)], 'live', { transaction }).then((result) => ({ ...result, events }))
+    }
+
+    it('needs no owner permissions and releases both locks before reading as the creator', async () => {
+      const { steps, events } = await run([user], [membership])
+      expect({ steps, events, read: reads[0] }).toMatchObject({
+        steps: ['success'],
+        events: [
+          'describe',
+          ['SET TRANSACTION ISOLATION LEVEL READ COMMITTED', undefined],
+          [expect.stringMatching(/FROM users WHERE id = \$1 FOR SHARE$/), [SHARE.ownerId]],
+          [expect.stringMatching(/FROM user_orgs WHERE user_id = \$1 AND org_id = \$2 ORDER BY org_id FOR SHARE$/), [SHARE.ownerId, TENANT]],
+          'commit', 'read',
+        ],
+        read: { acceptShared: true, grantId: SHARE.grantId, context: { user: { id: CREATOR } } },
+      })
+    })
+
+    it.each([
+      ['missing', [], []],
+      ['inactive', [{ ...user, is_active: false }], [membership]],
+      ['pending', [{ ...user, activation_status: 'pending_activation' }], [membership]],
+      ['left', [user], []],
+      ['inactive membership', [user], [{ ...membership, is_active: false }]],
+      ['different tenant', [user], [{ ...membership, org_id: 'another' }]],
+      ['duplicate membership', [user], [membership, membership]],
+      ['query failed', [user], null],
+    ] as Array<[string, Row[], Row[] | null]>)('sends nothing when %s', async (_name, users, memberships) => {
+      const { steps } = await run(users, memberships)
+      const expected = memberships ? 'skipped(principal_unauthorized)' : 'not_started(authority_unavailable)'
+      expect([steps, reads.length]).toEqual([[`failed ${expected}`], 0])
+    })
+
+    it('omits owner metadata from the execution, errors, logs and call requests', async () => {
+      const logs = (['debug', 'info', 'warn', 'error'] as const).map((level) => vi.spyOn(Logger.prototype, level))
+      try {
+        const success = await run([user], [membership])
+        const failure = await run([user], null)
+        const outputs = [success.execution, failure.execution, reads, logs.map((log) => log.mock.calls)]
+        expect(inspect(outputs, { depth: null })).not.toMatch(/ownerId|u_private_owner/)
+      } finally {
+        for (const log of logs) log.mockRestore()
+      }
+    })
+  })
 
   it('hands one step\'s value to the next, keeps it out of the record, and forgets it afterwards', async () => {
     readAnswer = () => answer([{ code: 'SENTINEL-1', qty: 7 }])

@@ -248,9 +248,7 @@
     "attendance/w4c3b-central-approval-hooks.ts": {},
     "attendance/w7-resolver/w7-composite-lock-order.ts": {},
     "auth/AuthService.ts": {},
-    "routes/admin-directory-routing-policy.ts": {
-      "'default'": 1
-    },
+    "routes/admin-directory-routing-policy.ts": {},
     "routes/admin-users.ts": {
       "x-org-id": 1,
       "authenticatedTenantId": 1,
