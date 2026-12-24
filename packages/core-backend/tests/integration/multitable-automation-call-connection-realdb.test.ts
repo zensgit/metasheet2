@@ -315,7 +315,12 @@ describeIfDatabase('call_connection rules on real tables', () => {
       // Not a run of the rule: not counted, not listed, not retryable.
       expect((await service.logs.getStats(ruleId)).total).toBe(0)
       expect((await service.logs.getRecent(200)).some(({ ruleId: id }) => id === ruleId)).toBe(false)
-      expect(await service.retryExecution((rows[0] as { id: string }).id, CREATOR)).not.toMatchObject({ ok: true })
+      const { id } = rows[0] as { id: string }
+      expect((await service.logs.getByRule(ruleId)).map((run) => run.id), 'not the last run of the rule either').not.toContain(id)
+      expect((await service.logs.getById(id))?.id).toBe(id)
+      expect(await service.retryExecution(id, CREATOR)).toMatchObject({ code: 'NOT_RETRYABLE' })
+      await q(`UPDATE multitable_automation_executions SET status = 'failed' WHERE id = $1`, [id])
+      expect(await service.retryExecution(id, CREATOR)).toMatchObject({ code: 'MISSING_TRIGGER_EVENT' })
       expect(calls).toHaveLength(1)
     })
 

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
-import { Kysely, PostgresDialect } from 'kysely'
+import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Client, Pool } from 'pg'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -17,6 +17,7 @@ import { down as dropReceiptTable } from '../../src/db/migrations/zzzz2026121906
 import { down as removeSelectedHoldResolution } from '../../src/db/migrations/zzzz20261219074100_stock_prep_selected_hold_resolution'
 import { down as removeProtectedSpecInvalidation } from '../../src/db/migrations/zzzz20261219193000_stock_prep_protected_spec_invalidation'
 import { down as dropReductionReceipts } from '../../src/db/migrations/zzzz20261221100000_stock_prep_selected_reduction_receipt'
+import { down as dropReceiptRules, up as addReceiptRules } from '../../src/db/migrations/zzzz20261223080000_stock_prep_source_material_rules'
 import type { MultitableProvisioningObjectDescriptor } from '../../src/multitable/contracts'
 import { claimPluginObjectScope, isSheetOwnedByProject } from '../../src/multitable/plugin-scope'
 import { assertPluginWriteFence, resolvePluginWriteFence } from '../../src/multitable/plugin-write-fence'
@@ -105,6 +106,52 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
     return { rows: result.rows, rowCount: result.rowCount ?? undefined }
   }
   const query: MultitableRecordsQueryFn = (statement, params) => on(client)(statement, params)
+
+  it('preserves legacy receipt bytes through the rules migration and refuses to rewrite or discard captured plans', async () => {
+    const db = new Kysely<unknown>({
+      dialect: new PostgresDialect({ pool: new Pool({ connectionString: isolatedDatabase(), ssl: false, max: 1 }) }),
+    })
+    // All DDL and fixture rows are rolled back on this checkout. This suite runs on an isolated database.
+    const finished = new Error('rollback synthetic fixture')
+    try {
+      await expect(db.transaction().execute(async tx => {
+        const retained = await sql`SELECT 1 FROM public.integration_stock_prep_selected_source
+          WHERE material_rules_at_receipt IS NOT NULL LIMIT 1`.execute(tx)
+        if (!retained.rows.length) await dropReceiptRules(tx)
+        const registration = randomUUID()
+        await sql`
+          INSERT INTO public.integration_stock_prep_selected_source
+            (registration_id, tenant_id, project_no, sheet_id, state_id, occurrence_digest, source_content_digest,
+             source_binding, source_batch_id, source_version, payload, payload_digest)
+          VALUES (${registration}, 'tenant', 'project', 'sheet', 'state', repeat('a', 64),
+             repeat('b', 32), repeat('c', 64), 'batch1', 1, 'retained payload', repeat('d', 64))
+        `.execute(tx)
+        if (!retained.rows.length) await addReceiptRules(tx)
+        const read = () => sql`SELECT payload, payload_digest, material_rules_at_receipt FROM public.integration_stock_prep_selected_source
+          WHERE registration_id = ${registration} ORDER BY source_version`.execute(tx)
+        const legacy = { payload: 'retained payload', payload_digest: 'd'.repeat(64), material_rules_at_receipt: null }
+        expect((await read()).rows).toEqual([legacy])
+        const rule = { version: 1, active: { preset: 'custom', name: 'Synthetic receipt', overrides: {} } }
+        await sql`INSERT INTO public.integration_stock_prep_selected_source
+          SELECT copy.* FROM public.integration_stock_prep_selected_source s
+          CROSS JOIN LATERAL jsonb_populate_record(NULL::public.integration_stock_prep_selected_source,
+            to_jsonb(s) || jsonb_build_object('source_batch_id','batch2','source_version',2,'occurrence_digest',repeat('e',64),
+              'material_rules_at_receipt',${JSON.stringify(rule)}::jsonb)) copy WHERE s.registration_id = ${registration}`.execute(tx)
+        await sql`SAVEPOINT preserve_rules`.execute(tx)
+        await expect(dropReceiptRules(tx)).rejects.toMatchObject({ code: '55000', message: 'STOCK_PREP_SOURCE_MATERIAL_RULES_PRESENT' })
+        await sql`ROLLBACK TO SAVEPOINT preserve_rules`.execute(tx)
+        for (const version of [1, 2]) {
+          await expect(sql`UPDATE public.integration_stock_prep_selected_source SET material_rules_at_receipt = '{}'::jsonb
+            WHERE registration_id = ${registration} AND source_version = ${version}`.execute(tx)).rejects.toMatchObject({
+            code: '55000', message: 'STOCK_PREP_SOURCE_MATERIAL_RULES_IMMUTABLE',
+          })
+          await sql`ROLLBACK TO SAVEPOINT preserve_rules`.execute(tx)
+        }
+        expect((await read()).rows).toEqual([legacy, { ...legacy, material_rules_at_receipt: rule }])
+        throw finished
+      })).rejects.toBe(finished)
+    } finally { await db.destroy() }
+  })
   const allowFixture = async (_query: MultitableRecordsQueryFn, input: Readonly<StockPreparationSelectedAppendInput>) =>
     input.actorId === actorId
 
@@ -1089,15 +1136,22 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
         data.DN_PDM_BomDetailsInfo[1].Bom_ExAttr1 = '5'
         const preview = await order.post('dry-run', {})
         expect(preview.statusCode, JSON.stringify(preview.body.error)).toBe(200)
-        const get = (suffix: string) => callRegisteredRoute(routes, 'GET',
+        const get = (suffix: string, query: object = {}) => callRegisteredRoute(routes, 'GET',
           '/api/integration/stock-preparation/projects/:projectNo/refresh/' + suffix,
-          { user: puller, authenticatedTenantId: tenantId, params: { projectNo } })
-        const page = await get('change-plans/current')
+          { user: puller, authenticatedTenantId: tenantId, params: { projectNo }, query })
+        const holdsRead = (await get('holds')).body.data.readReceipt.id
+        const page = await get('change-plans/current', { receipt: holdsRead })
         expect(page.statusCode, JSON.stringify(page.body.error)).toBe(200)
-        const { materialRulesBinding, proposal, selectedDispatch } = page.body.data
+        const { materialRulesBinding, materialRulesAtReceipt, proposal, selectedDispatch } = page.body.data
         expect(materialRulesBinding).toEqual(binding)
+        expect(materialRulesAtReceipt).toEqual({ version: binding.version, active: rules.body.data.rules.active })
         expect(proposal.records).toHaveLength(2)
-        const policy = rules.body.data.rules.active
+        for (const recordCursor of [0, 1]) {
+          const slice = (await get('change-plans/current', { receipt: holdsRead, recordCursor, recordLimit: 1 })).body.data
+          expect(slice.proposal.recordPage.index).toBe(recordCursor)
+          expect(slice.materialRulesAtReceipt).toEqual(materialRulesAtReceipt)
+        }
+        const policy = materialRulesAtReceipt.active
         const guard = proposalPageGuard(proposal, false)
         expect(guard).toBeNull()
         const changed = proposal.records.find((r: { fields: object }) => 'componentName' in r.fields)
@@ -1143,7 +1197,7 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
         })
         if (configured) continue
 
-        // Reclassify the kept revision on this order without rewriting the other line's dispatch.
+        // Edit the current rules without changing this receipt's recommendation or the sibling dispatch.
         const batchId = candidates[0].selection.snapshotBatchId
         const { received, audits } = standaloneReview(order)
         const evidence = async () => ({
@@ -1174,14 +1228,15 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
         expect(edit, JSON.stringify(edit.body.error)).toMatchObject({ statusCode: 200, body: { data: { written: true, version: 1 } } })
         const updated = (await settings(projectNo, undefined, puller)).body.data
         expect(updated).toMatchObject({ ...binding, version: 1, rules: { active: revised }, may: { set: false } })
-        const reopened = (await get('change-plans/current')).body.data
+        const reopened = (await get('change-plans/current', { receipt: holdsRead })).body.data
         expect(reopened.materialRulesBinding).toEqual({ ...binding, version: 1 })
         expect(reopened.proposal).toMatchObject({ holdIds: deferred, records: [{ fields: changed.fields, dispositionCheck: 'verified' }] })
         const currentGuard = proposalPageGuard(reopened.proposal, false)
         expect(currentGuard).toBeNull()
-        const currentLevels = proposalFieldLevels(reopened.proposal.records[0], currentGuard, updated.rules.active)
+        expect(reopened.materialRulesAtReceipt).toEqual(materialRulesAtReceipt)
+        const currentLevels = proposalFieldLevels(reopened.proposal.records[0], currentGuard, reopened.materialRulesAtReceipt.active)
         expect(currentLevels.get('componentName')).toBe('warn')
-        expect(currentLevels.get('sourceVersion')).toBe('must')
+        expect(currentLevels.get('sourceVersion')).toBe('warn')
         expect((await get('holds')).body.data.page.holds).toEqual(kept)
         expect(await evidence()).toEqual(before)
 
