@@ -20,6 +20,7 @@ import {
 import {
   automationLabel,
   callConnectionReferenceChoiceLabel,
+  callConnectionInactiveText,
   callConnectionUnlistedText,
   callConnectionUnsharedText,
 } from '../utils/meta-automation-labels'
@@ -65,6 +66,9 @@ const own = ref<CallConnectionReadRow[]>([])
 const shared = ref<CallConnectionReadRow[]>([])
 const unshared = ref(0)
 const unmatched = ref(0)
+const inactive = ref(0)
+/** Kept to name the chosen read when it can no longer be offered. */
+const approvedReads = ref<CallConnectionReadRow[]>([])
 const listed = computed(() => [...own.value, ...shared.value])
 const selectedShared = computed(() => shared.value.some((row) => row.id === cfg.ccConfigId))
 let loadTicket = 0
@@ -171,7 +175,7 @@ function onRowNameDone(index: number): void {
 }
 
 const selectedOptionLabel = computed(() => {
-  const row = listed.value.find((entry) => entry.id === cfg.ccConfigId)
+  const row = approvedReads.value.find((entry) => entry.id === cfg.ccConfigId)
   if (row) return optionLabel(row)
   if (cfg.ccObjectLabel) return cfg.ccObjectLabel
   if (cfg.ccConfigId) return automationLabel('callConnection.selectedKept', props.isZh)
@@ -208,7 +212,7 @@ async function load(): Promise<void> {
   // The workspace the integration workbench is on, so that both show the same reads.
   const { workspaceId } = getDefaultIntegrationScope()
   const [readsResult, systemsResult] = await Promise.allSettled([
-    listReadSourceConfigs({ workspaceId }, { status: 'approved' }),
+    listReadSourceConfigs({ workspaceId }, { status: 'approved', all: true }),
     listAutomationConnections({ workspaceId }),
   ])
   if (ticket !== loadTicket) return
@@ -221,10 +225,12 @@ async function load(): Promise<void> {
     return
   }
   const partitioned = partitionCallConnectionReads(readsResult.value, systemsResult.value)
+  approvedReads.value = readsResult.value
   own.value = partitioned.own
   shared.value = partitioned.shared
   unshared.value = partitioned.unshared
   unmatched.value = partitioned.unmatched
+  inactive.value = partitioned.inactive
   listState.value = 'ready'
   const selected = listed.value.find((row) => row.id === cfg.ccConfigId)
   if (selected) applyListedRow(selected)
@@ -342,11 +348,14 @@ onMounted(() => {
         {{ automationLabel('callConnection.retry', isZh) }}
       </button>
     </div>
-    <div v-else-if="listState === 'ready' && listed.length === 0 && unmatched === 0 && unshared === 0" class="ms-cc__note" role="status" data-field="callConnectionListEmpty">
+    <div v-else-if="listState === 'ready' && listed.length === 0 && unmatched === 0 && unshared === 0 && inactive === 0" class="ms-cc__note" role="status" data-field="callConnectionListEmpty">
       {{ automationLabel('callConnection.listEmpty', isZh) }}
     </div>
     <div v-if="listState === 'ready' && unshared > 0" class="ms-cc__note" role="status" data-field="callConnectionUnshared">
       {{ callConnectionUnsharedText(unshared, isZh) }}
+    </div>
+    <div v-if="listState === 'ready' && inactive > 0" class="ms-cc__note" role="status" data-field="callConnectionInactive">
+      {{ callConnectionInactiveText(inactive, isZh) }}
     </div>
     <div v-if="listState === 'ready' && unmatched > 0" class="ms-cc__note" role="status" data-field="callConnectionUnlisted">
       {{ callConnectionUnlistedText(unmatched, isZh) }}
@@ -432,6 +441,15 @@ onMounted(() => {
       <div v-if="stepOutputsOn && !readOnly" class="ms-cc__hint" data-field="callConnectionStepNameHint">
         {{ automationLabel('callConnection.stepNameHint', isZh) }}
       </div>
+      <button
+        v-else-if="!controlsDisabled && cfg.ccStepKey !== ''"
+        type="button"
+        class="ms-cc__retry"
+        data-field="callConnectionStepNameRemove"
+        @click="cfg.ccStepKey = ''"
+      >
+        {{ automationLabel('callConnection.stepNameRemove', isZh) }}
+      </button>
     </template>
 
     <div v-if="isFirstRead && !readOnly && !scheduledReadsOn && !showRowPreview" class="ms-cc__note" role="status" data-field="callConnectionScheduleOff">

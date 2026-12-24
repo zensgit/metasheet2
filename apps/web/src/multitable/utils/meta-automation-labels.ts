@@ -198,6 +198,7 @@ export type AutomationLabelKey =
   | 'callConnection.keyModeReference'
   | 'callConnection.stepNameLabel'
   | 'callConnection.stepNameHint'
+  | 'callConnection.stepNameRemove'
   | 'callConnection.intervalHint'
   | 'callConnection.cronHint'
   | 'callConnection.modeSingle'
@@ -801,6 +802,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.keyModeReference',
   'callConnection.stepNameLabel',
   'callConnection.stepNameHint',
+  'callConnection.stepNameRemove',
   'callConnection.intervalHint',
   'callConnection.cronHint',
   'callConnection.modeSingle',
@@ -1417,14 +1419,15 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.groupOwn': { en: 'My connections', zh: '我的连接' },
   'callConnection.groupShared': { en: 'Shared by others', zh: '他人共享' },
   'callConnection.sharedReadNote': {
-    en: 'Reads use the connection owner\'s database account. If the owner stops sharing the connection, this rule will stop.',
-    zh: '读取时使用连接所有者的数据库账号；对方取消共享后，这条规则会停止。',
+    en: 'Reads use the connection owner\'s database account. If the rule was created by someone else, it stops when the owner stops sharing the connection.',
+    zh: '读取时使用连接所有者的数据库账号。规则的创建人不是连接所有者时，对方取消共享后这条规则会停止。',
   },
   'callConnection.keyLabel': { en: 'Number', zh: '编号' },
   'callConnection.keyModeLiteral': { en: 'Type it in', zh: '直接填写' },
   'callConnection.keyModeReference': { en: 'Use an earlier step\'s result', zh: '用前面步骤的结果' },
   'callConnection.stepNameLabel': { en: 'Step name', zh: '步骤名' },
   'callConnection.stepNameHint': { en: 'Later steps can use this name to take this step\'s result. Start with a letter; at most 32 letters, digits or underscores.', zh: '后面的步骤可以用这个名字取这一步的结果。以字母开头，最长 32 位，只含字母、数字和下划线。' },
+  'callConnection.stepNameRemove': { en: 'Remove the name', zh: '去掉名称' },
   'callConnection.intervalHint': { en: 'Read an external connection waits at least 15 minutes between runs. A shorter gap cannot be saved.', zh: '读取外部连接两次运行至少隔 15 分钟。间隔更短时不能保存。' },
   'callConnection.cronHint': { en: 'On a clock schedule, runs must be at least 15 minutes apart. Once an hour is fine; every 5 minutes is not.', zh: '按钟点运行时，相邻两次至少隔 15 分钟。例如每小时一次可以，每 5 分钟一次不行。' },
   'callConnection.modeSingle': { en: 'One record', zh: '单条' },
@@ -2189,10 +2192,16 @@ export function callConnectionUnlistedText(count: number, isZh: boolean): string
     : `${count} approved reads did not match a connection and are not listed.`
 }
 
+export function callConnectionInactiveText(count: number, isZh: boolean): string {
+  return isZh
+    ? `有 ${count} 条读取的连接已停用，没有列出来。`
+    : `${count} reads use a connection that is switched off and are not listed.`
+}
+
 export function callConnectionUnsharedText(count: number, isZh: boolean): string {
   return isZh
-    ? `有 ${count} 条读取属于他人且没有共享，需要对方先共享。`
-    : `${count} reads belong to other people and have not been shared. Ask their owners to share them first.`
+    ? `有 ${count} 条读取用的是他人的连接，目前没有可用的共享，没有列出来。`
+    : `${count} reads use another person's connection that is not shared at present and are not listed.`
 }
 
 export function callConnectionReferenceChoiceLabel(stepName: string, column: string | null, isZh: boolean): string {

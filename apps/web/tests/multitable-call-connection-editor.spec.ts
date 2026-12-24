@@ -307,7 +307,7 @@ describe('call_connection rule editor', () => {
     const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: undefined, inputs: {} }) }] }) })
     await flush()
     expect(listFullSystems).not.toHaveBeenCalled()
-    expect(listReads).toHaveBeenCalledWith({ workspaceId: null }, { status: 'approved' })
+    expect(listReads).toHaveBeenCalledWith({ workspaceId: null }, { status: 'approved', all: true })
     expect(listSystems).toHaveBeenCalledWith({ workspaceId: null })
     const options = epOptions(panel(container).querySelector('[data-field="callConnectionRead"]'))
     expect(options.map((opt) => ({
@@ -346,7 +346,7 @@ describe('call_connection rule editor', () => {
     }).toEqual({
       values: ['cfg_orders'],
       ownGroupNamed: true,
-      unshared: '有 1 条读取属于他人且没有共享，需要对方先共享。',
+      unshared: '有 1 条读取用的是他人的连接，目前没有可用的共享，没有列出来。',
     })
   })
 
@@ -361,7 +361,7 @@ describe('call_connection rule editor', () => {
       unshared: q(container, '[data-field="callConnectionUnshared"]')?.textContent?.trim(),
     }).toEqual({
       values: ['cfg_orders'],
-      unshared: '有 1 条读取属于他人且没有共享，需要对方先共享。',
+      unshared: '有 1 条读取用的是他人的连接，目前没有可用的共享，没有列出来。',
     })
   })
 
@@ -388,10 +388,21 @@ describe('call_connection rule editor', () => {
       ownNoteAfterSwitchingBack: box.querySelector('[data-field="callConnectionSharedReadNote"]')?.textContent ?? null,
     }).toEqual({
       ownNote: null,
-      zhNote: '读取时使用连接所有者的数据库账号；对方取消共享后，这条规则会停止。',
-      enNote: 'Reads use the connection owner\'s database account. If the owner stops sharing the connection, this rule will stop.',
+      zhNote: '读取时使用连接所有者的数据库账号。规则的创建人不是连接所有者时，对方取消共享后这条规则会停止。',
+      enNote: 'Reads use the connection owner\'s database account. If the rule was created by someone else, it stops when the owner stops sharing the connection.',
       ownNoteAfterSwitchingBack: null,
     })
+  })
+
+  it('counts reads on a switched-off connection apart, and says nothing of kinds no step can read', async () => {
+    flagState.integrationAutomationCallConnection = true
+    listReads.mockResolvedValue([ORDERS, SHARED])
+    listSystems.mockResolvedValue([{ id: 'sys_sql', access: 'inactive' }, { id: 'sys_shared', access: 'unsupported' }])
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ configId: 'cfg_other' }) }] }) })
+    await flush()
+    const text = (field: string) => q(container, `[data-field="${field}"]`)?.textContent?.trim()
+    expect(text('callConnectionInactive')).toBe('有 1 条读取的连接已停用，没有列出来。')
+    expect(['callConnectionUnshared', 'callConnectionUnlisted', 'callConnectionListEmpty'].map(text)).toEqual([undefined, undefined, undefined])
   })
 
   it('keeps the saved read id and name when its connection becomes none', async () => {
@@ -400,7 +411,7 @@ describe('call_connection rule editor', () => {
     const config = reactive({
       ccConfigId: 'cfg_orders',
       ccWorkspaceId: 'ws_1',
-      ccObjectLabel: '销售订单',
+      ccObjectLabel: '',
       ccMode: 'single_record',
       ccKeyMode: 'literal',
       ccKey: 'SO-100',
@@ -440,7 +451,7 @@ describe('call_connection rule editor', () => {
       configId: config.ccConfigId,
       selected: epSelectValue(select),
       label: epOptions(select).find((opt) => opt.value === 'cfg_orders')?.textContent,
-    }).toEqual({ configId: 'cfg_orders', selected: 'cfg_orders', label: '销售订单' })
+    }).toEqual({ configId: 'cfg_orders', selected: 'cfg_orders', label: '销售订单 · 单条' })
   })
 
   it('req 3: a 403 is a status sentence and keeps the selection; other failures can be retried', async () => {
@@ -968,11 +979,39 @@ describe('call_connection rule editor', () => {
     try {
       mountEditor({ rule: rule() })
       await flush()
-      expect(listReads).toHaveBeenCalledWith({ workspaceId: 'ws_7' }, { status: 'approved' })
+      expect(listReads).toHaveBeenCalledWith({ workspaceId: 'ws_7' }, { status: 'approved', all: true })
       expect(listSystems).toHaveBeenCalledWith({ workspaceId: 'ws_7' })
     } finally {
       localStorage.removeItem('workspaceId')
     }
+  })
+
+  it('while step results are off a stored name can be taken away, and then the rule saves', async () => {
+    flagState.integrationAutomationCallConnection = true
+    listReads.mockResolvedValue([ORDERS])
+    listSystems.mockResolvedValue(SYSTEMS)
+    const onSave = vi.fn()
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: 'orders', inputs: { key: 'SO-1' } }) }] }), onSave })
+    await flush()
+    expect((q(container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+    expect(fieldInput(panel(container), 'callConnectionStepKey').disabled).toBe(true)
+    const remove = q(panel(container), '[data-field="callConnectionStepNameRemove"]') as HTMLButtonElement
+    expect(remove.textContent?.trim()).toBe('去掉名称')
+    remove.click()
+    await flush()
+    expect(q(panel(container), '[data-field="callConnectionStepKey"]')).toBeNull()
+    const saved = await save(container, onSave)
+    expect(JSON.stringify(saved)).toContain('call_connection')
+    expect(JSON.stringify(saved)).not.toContain('stepKey')
+  })
+
+  it('with step results on there is no such button', async () => {
+    flagState.integrationAutomationCallConnection = true
+    flagState.automationStepOutputs = true
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: 'orders', inputs: { key: 'SO-1' } }) }] }) })
+    await flush()
+    expect(fieldInput(panel(container), 'callConnectionStepKey').disabled).toBe(false)
+    expect(q(container, '[data-field="callConnectionStepNameRemove"]')).toBeNull()
   })
 
   it('choosing another read asks again whether it needs a number', async () => {
@@ -1052,7 +1091,7 @@ describe('call_connection rule editor', () => {
       automationLabel('callConnection.groupShared', false),
       automationLabel('callConnection.sharedReadNote', false),
     ].join(' ')
-    expect(sharingCopy).not.toContain('工作区成员')
+    expect(sharingCopy).not.toMatch(/工作区成员|workspace members/i)
     for (const code of ['switch_off', 'key_required', 'forward', 'ref_unknown', 'choose_read', 'too_often_interval', 'conditions']) {
       expect(callConnectionBlockText(code, 0, true), code).not.toMatch(banned)
     }

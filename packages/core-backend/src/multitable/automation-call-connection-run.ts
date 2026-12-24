@@ -7,7 +7,7 @@
  * returned here, and therefore logged, is a closed outcome, a reason and counts.
  */
 import type { StepOutput, StepOutputReason, RuleRunValueStore, RunValueErrorReasonMap } from './automation-step-outputs'
-import { StepConditionError } from './automation-step-condition-values'
+import { isStepConditionsEnabled, stepConditionField, stepConditionIds, StepConditionError } from './automation-step-condition-values'
 import {
   buildStepOutput,
   measureStepOutput,
@@ -112,9 +112,7 @@ export async function withCallConnectionOutputs<T>(
   if (running.has(executionId)) throw new RunValueStoreError('RUN_VALUE_INPUT')
   const flat = scopedSteps(steps)
   const branched = flat.some((step) => step.scope)
-  // Even an unnamed, independent read must not escape a rejected branch plan.
-  const withoutPlan = async (refusal: StepOutputReason = 'config_invalid') => {
-    if (!branched) return run()
+  const refused = async (refusal: StepOutputReason) => {
     running.set(executionId, { tenantId: '', columns: new Map(), refusal })
     try {
       return await run()
@@ -122,6 +120,11 @@ export async function withCallConnectionOutputs<T>(
       running.delete(executionId)
     }
   }
+  // Even an unnamed, independent read must not escape a rejected branch plan.
+  const withoutPlan = async (refusal: StepOutputReason = 'config_invalid') => (branched ? refused(refusal) : run())
+  // The branch could not be judged, so the rule cannot finish: the reads before it would be made for nothing, on every fire.
+  if (!isStepConditionsEnabled() && flat.some((step) => step.type === CALL_CONNECTION_ACTION_TYPE)
+    && flat.some((step) => stepConditionIds(step).some((id) => stepConditionField(id) !== null))) return refused('action_disabled')
   if (branched) {
     if (!isBranchStepsEnabled()) return withoutPlan('action_disabled')
     if (validateCallConnectionPlacement({ actionType: steps[0].type, actionConfig: steps[0].config as Record<string, unknown>, actions: steps })) return withoutPlan()

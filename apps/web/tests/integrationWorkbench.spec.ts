@@ -172,7 +172,7 @@ describe('integration workbench service', () => {
     const result = await listAutomationConnections({ tenantId: 'default', workspaceId: 'ws_1' })
     expect({ result, calls: apiFetchMock.mock.calls }).toEqual({
       result: [{ id: 'sys_shared', access: 'shared' }],
-      calls: [['/api/integration/external-systems?tenantId=default&workspaceId=ws_1&view=automation']],
+      calls: [['/api/integration/external-systems?tenantId=default&workspaceId=ws_1&view=automation&limit=500']],
     })
   })
 

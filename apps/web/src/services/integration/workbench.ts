@@ -918,14 +918,33 @@ export async function listIntegrationAdapters(): Promise<IntegrationAdapterMetad
   return Array.isArray(data) ? data : []
 }
 
-export async function listWorkbenchExternalSystems(scope: IntegrationScope = {}): Promise<WorkbenchExternalSystem[]> {
-  const query = buildQueryString({
-    tenantId: scope.tenantId,
-    workspaceId: scope.workspaceId,
-  })
-  const response = await apiFetch(`/api/integration/external-systems${query ? `?${query}` : ''}`)
-  const data = await parseIntegrationResponse<WorkbenchExternalSystem[]>(response)
-  return Array.isArray(data) ? data : []
+/** The most rows, and the furthest start, that the server's lists accept. */
+const INTEGRATION_PAGE_LIMIT = 500
+const INTEGRATION_PAGE_MAX_OFFSET = 10_000
+
+/** Every row of a paged list. A row added meanwhile moves the pages, so one row may come twice; it is kept once. */
+export async function fetchEveryIntegrationPage<T>(fetchPage: (page: { limit: number; offset?: number }) => Promise<T[]>): Promise<T[]> {
+  const rows = new Map<unknown, T>()
+  for (let offset = 0; offset <= INTEGRATION_PAGE_MAX_OFFSET; offset += INTEGRATION_PAGE_LIMIT) {
+    const page = await fetchPage({ limit: INTEGRATION_PAGE_LIMIT, ...(offset > 0 ? { offset } : {}) })
+    for (const row of page) rows.set((row as { id?: unknown } | null)?.id ?? row, row)
+    if (page.length < INTEGRATION_PAGE_LIMIT) break
+  }
+  return [...rows.values()]
+}
+
+export async function listWorkbenchExternalSystems(scope: IntegrationScope = {}, options: { all?: boolean } = {}): Promise<WorkbenchExternalSystem[]> {
+  const fetchRows = async (page: { limit?: number; offset?: number }): Promise<WorkbenchExternalSystem[]> => {
+    const query = buildQueryString({
+      tenantId: scope.tenantId,
+      workspaceId: scope.workspaceId,
+      ...page,
+    })
+    const response = await apiFetch(`/api/integration/external-systems${query ? `?${query}` : ''}`)
+    const data = await parseIntegrationResponse<WorkbenchExternalSystem[]>(response)
+    return Array.isArray(data) ? data : []
+  }
+  return options.all ? fetchEveryIntegrationPage(fetchRows) : fetchRows({})
 }
 
 // ---------------------------------------------------------------------------
@@ -1182,13 +1201,15 @@ export async function deleteWorkbenchExternalSystem(
   return parseIntegrationResponse<WorkbenchExternalSystemDeleteResult>(response)
 }
 
-export type AutomationConnectionAccess = 'own' | 'shared' | 'none'
+export type AutomationConnectionAccess = 'own' | 'shared' | 'none' | 'inactive' | 'unsupported'
 
 export async function listAutomationConnections(scope: IntegrationScope = {}): Promise<{ id: string; access: AutomationConnectionAccess }[]> {
-  const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, view: 'automation' })
-  const response = await apiFetch(`/api/integration/external-systems${suffix}`)
-  const data = await parseIntegrationResponse<{ id: string; access: AutomationConnectionAccess }[]>(response)
-  return Array.isArray(data) ? data : []
+  return fetchEveryIntegrationPage(async (page) => {
+    const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, view: 'automation', ...page })
+    const response = await apiFetch(`/api/integration/external-systems${suffix}`)
+    const data = await parseIntegrationResponse<{ id: string; access: AutomationConnectionAccess }[]>(response)
+    return Array.isArray(data) ? data : []
+  })
 }
 
 /** Only the connections whose sharing this person can change. */

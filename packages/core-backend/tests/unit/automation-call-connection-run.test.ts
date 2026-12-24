@@ -680,9 +680,17 @@ describe('a rule', () => {
       }
     })
 
-    it.each(['', 'TRUE', '1'])('fails while its switch is %j', async (value) => {
+    it.each(['', 'TRUE', '1'])('fails while its switch is %j, before anything is read', async (value) => {
       vi.stubEnv(CONDITIONS, value)
       const result = await decide([list(), branch([when('x', COUNT, 'greater_than', 0)])])
+      // The rule could not finish, so the read in front of the branch is not made on every fire either.
+      expect(result.execution.steps.map(({ status, error }) => error ?? status)).toEqual(['skipped(action_disabled)', 'skipped'])
+      expect([result.execution.status, result.key, result.inBranch, reads]).toEqual(['failed', undefined, [], []])
+    })
+
+    it('with the switch off a branch in a rule that reads nothing still fails by itself', async () => {
+      vi.stubEnv(CONDITIONS, '')
+      const result = await decide([branch([when('x', COUNT, 'greater_than', 0)])])
       expect([result.error, result.inBranch]).toEqual(['skipped(action_disabled)', []])
     })
 

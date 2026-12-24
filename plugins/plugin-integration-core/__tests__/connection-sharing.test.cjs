@@ -235,12 +235,20 @@ const tests = [
       const res = await m.route('GET', '/api/integration/external-systems', user, { query: { workspaceId, view: 'automation' } })
       return res.body.data
     }
-    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }])
+    const http = { id: 'http', access: 'unsupported' }
+    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }, http])
     await m.open()
-    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'shared' }, { id: 'mine', access: 'own' }])
-    assert.equal((await list(owner))[0].access, 'own')
+    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'shared' }, { id: 'mine', access: 'own' }, http])
+    // An owner who may automate would find the share too: own comes first.
+    for (const user of [owner, { ...owner, permissions: ['integration:read', 'workflow:execute'] }]) assert.equal((await list(user))[0].access, 'own')
     const noAutomation = { ...reader, permissions: ['integration:read'] }
-    assert.deepEqual(await list(noAutomation), [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }])
+    assert.deepEqual(await list(noAutomation), [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }, http])
+    // A session without a tenant claim keeps its own connections and sees no share.
+    const claimless = await m.route('GET', '/api/integration/external-systems', reader, { authenticatedTenantId: undefined, query: { workspaceId, view: 'automation' } })
+    assert.deepEqual(claimless.body.data, [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }, http])
+    m.system.status = 'inactive'
+    assert.equal((await list(reader))[0].access, 'inactive')
+    m.system.status = 'active'
     delete m.env.INTEGRATION_CONNECTION_SHARING_ENABLED
     assert.equal((await list(reader))[0].access, 'none')
   }],

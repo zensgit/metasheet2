@@ -1,4 +1,7 @@
 import type { Request, Response } from 'express'
+import { query } from '../db/pg'
+import { integrationInActingOrg, requireDirectoryActingOrg, type IntegrationOrgQuery } from '../org/directory-acting-org'
+import type { MultiOrgModeOptions } from '../org/multi-org-mode'
 import { Router } from 'express'
 import * as auditModule from '../audit/audit'
 import { Logger } from '../core/logger'
@@ -135,8 +138,23 @@ async function auditTransfer(
   }
 }
 
-export function adminDirectoryOrgTransfersRouter(): Router {
+/**
+ * MO-A2b: `options` is passed by code only (tests). In strict mode a transfer is created only between integrations of
+ * the acting organization, and a transfer of another organization named by id is 404; compatibility mode reads
+ * nothing more than before.
+ */
+export function adminDirectoryOrgTransfersRouter(options: MultiOrgModeOptions = {}): Router {
   const router = Router()
+  const orgQuery: IntegrationOrgQuery = (sql, params) => query(sql, params)
+  async function transferInActingOrg(req: Request, res: Response, transferId: string): Promise<boolean> {
+    const acting = requireDirectoryActingOrg(req, res, options)
+    if (!acting) return false
+    if (!acting.strict) return true
+    const row = (await orgQuery('SELECT org_id FROM provider_org_transfers WHERE id = $1', [transferId])).rows[0]
+    if (row?.org_id === acting.orgId) return true
+    jsonError(res, 404, 'ORG_TRANSFER_NOT_FOUND', 'Org transfer not found')
+    return false
+  }
 
   router.post('/', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
@@ -159,6 +177,9 @@ export function adminDirectoryOrgTransfersRouter(): Router {
       jsonError(res, 400, 'ORG_TRANSFER_INVALID_INPUT', 'targetIntegrationId must be a UUID')
       return
     }
+    // MO-A2b: strict mode only, both integrations must belong to the acting organization (else 404).
+    if (!await integrationInActingOrg(req, res, sourceIntegrationId, orgQuery, options)) return
+    if (!await integrationInActingOrg(req, res, targetIntegrationId, orgQuery, options)) return
 
     try {
       const transfer = await orgTransferService.createOrgTransfer({
@@ -183,6 +204,7 @@ export function adminDirectoryOrgTransfersRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (rejectNonUuidParam(res, 'transferId', req.params.transferId)) return
+    if (!await transferInActingOrg(req, res, req.params.transferId)) return
 
     try {
       const detail = await orgTransferService.getOrgTransfer(req.params.transferId)
@@ -196,6 +218,7 @@ export function adminDirectoryOrgTransfersRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (rejectNonUuidParam(res, 'transferId', req.params.transferId)) return
+    if (!await transferInActingOrg(req, res, req.params.transferId)) return
     // Lifecycle body contract: zero accepted fields. Remove this guard → body-smuggle scan test reds.
     if (rejectUnlistedFields(req, res, LIFECYCLE_BODY_FIELDS)) return
 
@@ -219,6 +242,7 @@ export function adminDirectoryOrgTransfersRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (rejectNonUuidParam(res, 'transferId', req.params.transferId)) return
+    if (!await transferInActingOrg(req, res, req.params.transferId)) return
     // Lifecycle body contract: zero accepted fields (dry-run is query-only). Remove this guard →
     // body-smuggle apply tests red.
     if (rejectUnlistedFields(req, res, LIFECYCLE_BODY_FIELDS)) return
@@ -257,6 +281,7 @@ export function adminDirectoryOrgTransfersRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (rejectNonUuidParam(res, 'transferId', req.params.transferId)) return
+    if (!await transferInActingOrg(req, res, req.params.transferId)) return
     // Lifecycle body contract: zero accepted fields. Remove this guard → body-smuggle cancel test reds.
     if (rejectUnlistedFields(req, res, LIFECYCLE_BODY_FIELDS)) return
 
@@ -280,6 +305,7 @@ export function adminDirectoryOrgTransfersRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (rejectNonUuidParam(res, 'transferId', req.params.transferId)) return
+    if (!await transferInActingOrg(req, res, req.params.transferId)) return
     if (rejectUnlistedFields(req, res, SOURCE_SYNC_FREEZE_FIELDS)) return
 
     const body = (req.body ?? {}) as Record<string, unknown>

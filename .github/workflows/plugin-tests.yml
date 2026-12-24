@@ -2527,6 +2527,7 @@ jobs:
             tests/integration/multitable-automation-job-lease-realdb.test.ts \
             tests/integration/multitable-automation-run-integration-job-realdb.test.ts \
             tests/integration/multitable-automation-call-connection-realdb.test.ts \
+            tests/integration/multitable-automation-ipaas-chain-realdb.test.ts \
             tests/integration/notification-delivery-result.db.test.ts \
             tests/integration/multitable-fwb-write-action-realdb.test.ts \
             tests/integration/multitable-fwb-activation-realdb.test.ts \
@@ -2877,6 +2878,10 @@ jobs:
             tests/integration/org-reference-manifests-attacks-round5.db.test.ts \
             tests/integration/org-reference-manifests-regression-round5.db.test.ts \
             tests/integration/org-registry.db.test.ts \
+            tests/integration/org-lifecycle.db.test.ts \
+            tests/integration/directory-acting-org.db.test.ts \
+            tests/integration/directory-compat-responses.db.test.ts \
+            tests/integration/multi-org-latch-fallback.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \

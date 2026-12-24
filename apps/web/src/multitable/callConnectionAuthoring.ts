@@ -986,13 +986,13 @@ export interface CallConnectionSystemRow {
 }
 
 /**
- * The automation view has already filtered system kinds. A missing system stays `unmatched`; an
- * unrecognized access fails closed with `none` so a future server value cannot become selectable.
+ * A connection of a kind no step can read is left out without a word; one that was not listed at all is `unmatched`.
+ * An unrecognized access counts as `none`, so a future server value cannot become selectable.
  */
 export function partitionCallConnectionReads<T extends CallConnectionReadRow>(
   rows: readonly T[],
   systems: readonly CallConnectionSystemRow[],
-): { own: T[]; shared: T[]; unshared: number; unmatched: number } {
+): { own: T[]; shared: T[]; unshared: number; inactive: number; unmatched: number } {
   const accessById = new Map<string, string | null | undefined>()
   for (const system of systems) {
     if (!system || typeof system.id !== 'string' || accessById.has(system.id)) continue
@@ -1001,6 +1001,7 @@ export function partitionCallConnectionReads<T extends CallConnectionReadRow>(
   const own: T[] = []
   const shared: T[] = []
   let unshared = 0
+  let inactive = 0
   let unmatched = 0
   for (const row of rows) {
     if (!row || typeof row.id !== 'string' || row.id === '') continue
@@ -1013,9 +1014,10 @@ export function partitionCallConnectionReads<T extends CallConnectionReadRow>(
     const access = accessById.get(row.systemId)
     if (access === 'own') own.push(row)
     else if (access === 'shared') shared.push(row)
-    else unshared += 1
+    else if (access === 'inactive') inactive += 1
+    else if (access !== 'unsupported') unshared += 1
   }
-  return { own, shared, unshared, unmatched }
+  return { own, shared, unshared, inactive, unmatched }
 }
 
 /** The column names of a listed read that a later step can name. */

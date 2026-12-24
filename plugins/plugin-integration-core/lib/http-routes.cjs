@@ -9660,22 +9660,31 @@ function requireStockPreparationAudit() {
     }
   }
 
-  /** Whose connection a rule of this person would read through. Only labels a choice: saving and every run check again. */
+  /**
+   * Whose connection a rule of this person would read through. Only labels a choice: saving and every run check
+   * again. One entry for each system of the page, so that a caller can tell a short page from a filtered one.
+   */
   async function automationAccess(req, systems) {
-    const tenantId = resolveVerifiedClaimTenantId(req)
+    // Without a verified tenant nothing is shared; the person's own connections stay.
+    const tenantId = req.authenticatedTenantId
     const viewerId = requestPrincipal(req)
-    const callable = systems.filter(system => system.tenantId === tenantId && isAutomationCallableKind(system.kind))
+    const readable = systems.filter(system => isAutomationCallableKind(system.kind) && system.status !== 'inactive')
     let shared = new Set()
-    if (connectionShares && mayAutomate(req)) {
+    if (tenantId && connectionShares && mayAutomate(req)) {
       try {
-        shared = await connectionShares.sharedSystemIds(tenantId, callable)
+        shared = await connectionShares.sharedSystemIds(tenantId, readable.filter(system => system.tenantId === tenantId))
       } catch {
         throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
       }
     }
-    return callable.map((system) => {
-      const own = Boolean(viewerId) && connectionOwnerIdFor(system.kind, system.config) === viewerId
-      return { id: system.id, access: own ? 'own' : shared.has(system.id) ? 'shared' : 'none' }
+    return systems.map((system) => {
+      const access = () => {
+        if (!isAutomationCallableKind(system.kind)) return 'unsupported'
+        if (system.status === 'inactive') return 'inactive'
+        if (viewerId && connectionOwnerIdFor(system.kind, system.config) === viewerId) return 'own'
+        return shared.has(system.id) ? 'shared' : 'none'
+      }
+      return { id: system.id, access: access() }
     })
   }
 
@@ -9827,7 +9836,7 @@ function requireStockPreparationAudit() {
       const systems = await externalSystems.listExternalSystems(scopedInput(req, {
         kind: query.kind,
         status: query.status,
-        limit: sharingOnly || forAutomation ? HUB_OVERVIEW_SYSTEM_LIMIT : asListLimit(query.limit),
+        limit: sharingOnly ? HUB_OVERVIEW_SYSTEM_LIMIT : asListLimit(query.limit),
         offset: asListOffset(query.offset),
       }))
       if (forAutomation) return sendOk(res, await automationAccess(req, systems))
