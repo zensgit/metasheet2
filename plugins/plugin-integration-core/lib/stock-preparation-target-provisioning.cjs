@@ -818,7 +818,7 @@ async function ensureStockPreparationTarget(input = {}) {
   const modePrefix = optionalString(input.modePrefix) || 'canonical'
   const fieldMapMode = optionalString(input.fieldMapMode) || CANONICAL_FIELD_MAP_MODE
   const includeObjectId = input.includeObjectId !== false
-  const inspect = () => inspectStockPreparationTarget({
+  const inspected = await inspectStockPreparationTarget({
     context,
     projectId,
     permission: input.permission,
@@ -834,7 +834,6 @@ async function ensureStockPreparationTarget(input = {}) {
     // table-action completeness gate is what refuses to write until they exist.
     extensionFieldIds: input.extensionFieldIds,
   })
-  const inspected = await inspect()
   if (inspected.ready) return inspected
   if (inspected.mode === `${modePrefix}_incomplete`) {
     throw new StockPreparationTargetProvisioningError(
@@ -871,22 +870,11 @@ async function ensureStockPreparationTarget(input = {}) {
         env: input.env,
       })
     : { baseId: input.baseId || null, source: 'unchanged' }
-  let ensured
-  try {
-    ensured = await provisioning.ensureObject({
-      projectId,
-      baseId: ownBase.baseId,
-      descriptor: buildStockPreparationTargetDescriptor({ template, description: input.description, locale: input.locale }),
-    })
-  } catch (error) {
-    // Two first creates at once: the other one made this same table after the look above and has already marked its
-    // columns, which the host refuses to overwrite. When a second look finds that table ready, answer as if the first
-    // look had found it. Every other failure stays one.
-    if (!error || error.code !== 'MULTITABLE_ENSURE_FIELDS_REFUSED') throw error
-    const winner = await inspect()
-    if (!winner.ready) throw error
-    return winner
-  }
+  const ensured = await provisioning.ensureObject({
+    projectId,
+    baseId: ownBase.baseId,
+    descriptor: buildStockPreparationTargetDescriptor({ template, description: input.description, locale: input.locale }),
+  })
   const resolvedAfterCreate = await provisioning.resolveFieldIds({
     projectId,
     objectId: template.objectId,

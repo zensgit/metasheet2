@@ -394,8 +394,13 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
       await exerciseProjectDeleteDelivery(pinned, fixture, project(tenant(), 'delivery'))
     }, 120000)
 
-    test('two first creates of one project at once: one sheet, and the second answers that it already exists', async () => {
-      await exerciseTwoFirstCreates(pinned, fixture, newScope('two-first-creates'))
+    test.each([{ archive: false }, { archive: true }])('two first creates of one project at once (the first sheet archived in between: $archive): one sheet, the second answers that it already exists and changes nothing on it', async ({ archive }) => {
+      const scope = newScope('two-first-creates')
+      await exerciseTwoFirstCreates(pinned, fixture, scope, { archive, facts: async sheetId => [
+        await snapshot(scope, sheetId, []),
+        // Every column or option write moves this one, even a write of the same value.
+        (await q('SELECT * FROM sheet_permission_versions WHERE sheet_id = $1', [sheetId])).rows,
+      ] })
     }, 60000)
 
     test('the same apply sent twice: the refused second copy leaves the recorded outcome of the pull', async () => {

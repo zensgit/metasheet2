@@ -2953,6 +2953,12 @@ describe('项目备料页 — the operator project board', () => {
     expect(card).not.toBeNull()
   })
 
+  it('a first pull whose preview brought nothing to write with: the home page says so, not that the preview went well', async () => {
+    const { syncApi, error } = await firstHomePull({ dryRun: async () => ({ status: 'ready', canApply: true, dryRunToken: null, counts: { add: 2 } }) })
+    expect(error).toBe('项目表已建立。没有可以执行的计划,所以没有写入。请重新试算一次。这次没有写入数据。')
+    expect(syncApi.apply).not.toHaveBeenCalled()
+  })
+
   it('retains the typed number and the list on a refused preview, without loading a board or writing', async () => {
     const dryRun = vi.fn().mockResolvedValue({ status: 'not_found', canApply: false, dryRunToken: null })
     const syncApi = syncApiDouble({ dryRun })

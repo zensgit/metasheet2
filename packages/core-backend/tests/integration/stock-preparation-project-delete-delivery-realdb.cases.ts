@@ -131,8 +131,12 @@ export async function mountProjectPullHttp(pinned: PinnedServer, fixture: Projec
     tableAction: '/api/integration/table-actions/' + actionId, dropConfirmResponse: (drop: boolean) => { loseConfirmResponse = drop } }
 }
 
-/** Two first pulls of one project at once: both look before the sheet exists, the second ensures after the first is done. */
-export async function exerciseTwoFirstCreates(pinned: PinnedServer, fixture: ProjectDeleteTestStack, scope: Scope) {
+/**
+ * Two first pulls of one project at once: both look before the sheet exists, the second ensures after the first is done
+ * (and, with `archive`, after its sheet was archived). The second leaves everything about that sheet as it is.
+ */
+export async function exerciseTwoFirstCreates(pinned: PinnedServer, fixture: ProjectDeleteTestStack, scope: Scope,
+  { archive, facts }: { archive: boolean; facts: (sheetId: string) => Promise<unknown> }) {
   await fixture.admitAdmins(scope.tenantId)
   const multitable = fixture.context.api.multitable!
   const objectId = load('stock-preparation-project-targets').deriveProjectSheetObjectId(scope.tenantId, scope.projectNo)
@@ -141,10 +145,16 @@ export async function exerciseTwoFirstCreates(pinned: PinnedServer, fixture: Pro
   let firstDone!: () => void
   const both = new Promise<void>(resolve => { bothArrived = resolve })
   const first = new Promise<void>(resolve => { firstDone = resolve })
+  let before: unknown
   const provisioning = { ...multitable.provisioning, async ensureObject(input: Parameters<typeof multitable.provisioning.ensureObject>[0]) {
     if (input.descriptor.id !== objectId) return multitable.provisioning.ensureObject(input)
     arrived += 1
-    if (arrived === 2) { bothArrived(); await first } else await both
+    if (arrived === 2) {
+      bothArrived()
+      await first
+      if (archive) await fixture.registry.archive({ ...scope, actorId: scope.actor })
+      before = await facts((await fixture.registry.get(scope)).sheetId)
+    } else await both
     return multitable.provisioning.ensureObject(input)
   } }
   const context = { ...fixture.context, api: { ...fixture.context.api, multitable: { ...multitable, provisioning } } }
@@ -157,7 +167,10 @@ export async function exerciseTwoFirstCreates(pinned: PinnedServer, fixture: Pro
     const [created, refused] = answers.sort((a, b) => a.status - b.status)
     expect([created.status, refused.status, refused.body.error?.code]).toEqual([201, 409, 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS'])
     const rows = await fixture.registry.list({ tenantId: scope.tenantId })
-    expect(rows.map((row: { projectNo: string; sheetId: string }) => [row.projectNo, row.sheetId])).toEqual([[scope.projectNo, created.body.data.sheetId]])
+    expect(rows.map((row: { projectNo: string; sheetId: string; status: string }) => [row.projectNo, row.sheetId, row.status]))
+      .toEqual([[scope.projectNo, created.body.data.sheetId, archive ? 'archived' : 'active']])
+    expect(before).toBeDefined()
+    expect(await facts(created.body.data.sheetId)).toEqual(before)
   } finally {
     if (old === undefined) delete process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
     else process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = old

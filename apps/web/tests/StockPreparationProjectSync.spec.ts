@@ -705,6 +705,11 @@ describe('項目接入 — the four-step import run', () => {
       expect(`${plain.zh}${plain.zhNext ?? ''}`, reason).not.toContain('什么都没有改动')
       expect(`${plain.en} ${plain.enNext ?? ''}`, reason).not.toMatch(/nothing was changed/i)
     }
+    // The headline and the write step of such a run, which speak about the data in Chinese already.
+    for (const plain of [STOCK_PREP_SYNC_VERDICT_PLAIN.blocked, STOCK_PREP_SYNC_REASON_PLAIN.WRITE_FAILED]) {
+      expect(plain.zh).toContain('数据没有变化')
+      expect(plain.en).toContain('no data was changed')
+    }
   })
 
   it('G-3: an unknown project number stops before any write', async () => {
@@ -1428,6 +1433,13 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
     ['a gateway page with another 5xx', 524, '<html></html>', 'WRITE_ANSWER_LOST'],
     ['a token that is already gone', 409, '{"ok":false,"error":{"code":"TABLE_ACTION_DRY_RUN_TOKEN_INVALID","details":{}}}', 'WRITE_ANSWER_LOST'],
     ['a token nobody used in time', 409, '{"ok":false,"error":{"code":"TABLE_ACTION_DRY_RUN_TOKEN_INVALID","details":{"reason":"expired"}}}', 'WRITE_FAILED'],
+    ['a 409 that was cut off', 409, '{"ok":false,"error":{"code":"TABLE_ACT', 'WRITE_ANSWER_LOST'],
+    ['a 409 without a code', 409, '{"ok":false}', 'WRITE_ANSWER_LOST'],
+    ['a 409 with a code of its own', 409, '{"ok":false,"error":{"code":"SOME_REFUSAL"}}', 'WRITE_FAILED'],
+    ['a source-read authorization that is already spent', 403,
+      '{"ok":false,"error":{"code":"B2A_AUTHORIZATION_INVALID","details":{"reason":"operation_already_consumed","sourceReadOperationLimit":1}}}', 'WRITE_ANSWER_LOST'],
+    ['a source-read authorization refused for another reason', 403,
+      '{"ok":false,"error":{"code":"B2A_AUTHORIZATION_INVALID","details":{"reason":"operation_claim_lost"}}}', 'WRITE_FAILED'],
     ['a refusal page (4xx)', 403, '<html></html>', 'WRITE_FAILED'],
     ['this server\'s own failure', 500, '{"ok":false,"error":{"code":"SOME_FAILURE"}}', 'WRITE_FAILED'],
     ['this server\'s own failure without a code', 500, '{"ok":false}', 'WRITE_FAILED'],

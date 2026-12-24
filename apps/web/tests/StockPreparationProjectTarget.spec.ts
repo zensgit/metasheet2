@@ -688,6 +688,7 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     ['no answer at all', new TypeError('synthetic connection reset')],
     ['a gateway timeout', new StockPreparationProjectTargetCallError(504, 'POST')],
     ['an answer that cannot be read', new StockPreparationProjectTargetCallError(201, 'POST', { malformed: true })],
+    ['a 409 whose code did not arrive', new StockPreparationProjectTargetCallError(409, 'POST')],
   ]
   it.each(LOST_CREATES)('a create whose answer was lost (%s): looks once and carries on with the sheet it finds, asking before the write', async (_name, error) => {
     const log: string[] = []
@@ -955,6 +956,24 @@ describe('PT-PANEL — the pull panel', () => {
     expect(refusal?.textContent).toContain(STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_PROJECT_TARGET_LIMIT.zh)
     expect(refusal?.textContent).toContain('STOCK_PREPARATION_PROJECT_TARGET_LIMIT')
     expect(limitLog).not.toContain('dryRun')
+    // Archived sheets count toward the limit, so archiving one is no way out.
+    const limitPlain = STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_PROJECT_TARGET_LIMIT
+    expect(limitPlain.zhNext).toContain('归档不会腾出位置')
+    expect(limitPlain.enNext).toContain('Archiving a sheet does not free a place')
+  })
+
+  it.each([
+    { locale: 'zh-CN', never: '拉过', rows: '表里现在共 12 行' },
+    { locale: 'en', never: 'pulled yet', rows: 'The sheet now has 12 rows' },
+  ])('the preview declined on a sheet a colleague already filled: nowhere that it was never pulled, beside its row count ($locale)', async ({ locale, never, rows }) => {
+    h.locale = locale
+    const { root } = mountPanel([], [ABSENT(), targetState()], {
+      create: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' }) } })
+    await typeAndRun(root)
+    await press(root, 'stock-prep-project-sync-target-prompt-cancel')
+    expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('not_written')
+    expect(testid(root, 'stock-prep-project-sync-target-rows')?.textContent).toContain(rows)
+    expect(root.textContent).not.toContain(never)
   })
 
   it('a create whose answer was lost says the sheet may exist, never that nothing changed', async () => {

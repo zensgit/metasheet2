@@ -41,6 +41,7 @@ const {
   StockPreparationTargetProvisioningError,
   ensureStockPreparationCanonicalTarget,
   ensureStockPreparationTodoView,
+  inspectStockPreparationCanonicalTarget,
   resolveFieldExistence,
   reconcileFrozenTemplateColumnsOnObject,
   STOCK_PREPARATION_TODO_VIEW_LOGICAL_ID,
@@ -261,16 +262,27 @@ async function provisionProjectSheet({ context, projectId, tenantId, projectNo, 
   if (!provisioning || typeof provisioning.patchObjectFieldProperty !== 'function') {
     throw new StockPreparationProjectTargetError(503, 'STOCK_PREPARATION_PROJECT_TARGET_PROVISIONING_UNAVAILABLE', 'a project sheet needs its contract option sets; this host cannot write field metadata (multitable.provisioning.patchObjectFieldProperty)', { requiredMethods: ['patchObjectFieldProperty'] })
   }
-  const ensured = await ensureStockPreparationCanonicalTarget({
-    context,
-    projectId,
-    permission: 'admin',
-    template,
-    tenantId,
-    resolveOwnBase: true,
-    env,
-    locale,
-  })
+  let ensured
+  try {
+    ensured = await ensureStockPreparationCanonicalTarget({
+      context,
+      projectId,
+      permission: 'admin',
+      template,
+      tenantId,
+      resolveOwnBase: true,
+      env,
+      locale,
+    })
+  } catch (error) {
+    // Two first creates at once: the other one made this sheet after ours looked and has already marked its columns,
+    // which the host refuses to overwrite. The sheet is the other create's (it may even be archived by now), so this
+    // one stops here, before it writes anything onto it. Every other failure stays one.
+    if (!error || error.code !== 'MULTITABLE_ENSURE_FIELDS_REFUSED') throw error
+    const winner = await inspectStockPreparationCanonicalTarget({ context, projectId, permission: 'admin', template })
+    if (!winner.ready) throw error
+    throw new StockPreparationProjectTargetError(409, 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS', 'this project already has a stock-preparation sheet', { field: 'projectNo' })
+  }
   const sheetId = ensured && ensured.target && ensured.target.sheetId ? String(ensured.target.sheetId) : null
   if (!sheetId) {
     throw new StockPreparationProjectTargetError(500, 'STOCK_PREPARATION_PROJECT_TARGET_SHEET_UNKNOWN', 'the project sheet was ensured but no sheet id came back', { objectId: template.objectId })

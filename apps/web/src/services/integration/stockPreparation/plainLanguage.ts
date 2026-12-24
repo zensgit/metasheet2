@@ -81,6 +81,8 @@ export const STOCK_PREP_STEP_OUTCOME: Record<string, StockPrepPlainText> = Objec
   skip: Object.freeze({ zh: '跳过', en: 'Skipped' }),
   fail: Object.freeze({ zh: '失败', en: 'Failed' }),
   pending: Object.freeze({ zh: '待运行', en: 'Not run yet' }),
+  // A write whose answer was lost: it may have been done, so it is neither 成功 nor 失败.
+  unconfirmed: Object.freeze({ zh: '待核对', en: 'To be checked' }),
 })
 
 export function stockPrepStepOutcomeText(status: string): StockPrepPlainText {
@@ -1591,8 +1593,8 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   STOCK_PREPARATION_PROJECT_TARGET_LIMIT: Object.freeze({
     zh: '这家工厂的项目备料表已经到上限(含已归档的),这次没有新建。',
     en: 'This factory has reached the limit of per-project stock-preparation sheets (archived ones included), so no new sheet was created.',
-    zhNext: '请拉取人员先把不再用的空表归档腾出位置,或请平台管理员处理;再点一次不会有变化。',
-    enNext: 'Ask a pull operator to archive sheets that are no longer used, or ask a platform administrator — pressing again will not change it.',
+    zhNext: '归档不会腾出位置。请联系平台管理员处理;再点一次不会有变化。',
+    enNext: 'Archiving a sheet does not free a place. Ask a platform administrator — pressing again will not change it.',
   }),
   STOCK_PREPARATION_PROJECT_TARGET_EXISTS: Object.freeze({
     zh: '这个项目的备料表刚刚已经被建好了(可能是同事同时在建)。',
@@ -4075,7 +4077,7 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   WRITE_PROTECTED_SPEC_CHANGE: PROTECTED_SPEC_WRITE_STOP,
   WRITE_FAILED: Object.freeze({
     zh: '这一步没有写成,数据没有变化',
-    en: 'That did not write; nothing was changed',
+    en: 'That did not write; no data was changed',
     zhNext: '可以再点一次同步;重复同步不会弄乱数据。',
     enNext: 'You can sync again — re-syncing cannot scramble your data.',
   }),
@@ -4152,8 +4154,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   WRITE_NOT_CONFIRMED: Object.freeze({
     zh: '看完预览后您选择了先不写,这次什么都没写入',
     en: 'You chose not to write after the preview, so nothing was written',
-    zhNext: '备料表已经建好,状态是「还没拉过」;需要时再按「从PLM拉取数据」,不会再建第二张表。不要的空表由拉取人员归档。',
-    enNext: 'The sheet exists and reads "not pulled yet". Press 从PLM拉取数据 whenever you are ready — no second sheet is created. A pull operator archives an empty sheet nobody needs.',
+    zhNext: '备料表已经建好;需要时再按「从PLM拉取数据」,不会再建第二张表。不要的空表由拉取人员归档。',
+    enNext: 'The sheet exists. Press 从PLM拉取数据 whenever you are ready — no second sheet is created. A pull operator archives an empty sheet nobody needs.',
   }),
   // PR-7 — the apply's batch-refresh refusals (plugin stock-preparation-refresh-lanes.cjs).
   WRITE_PULL_SUSPENDED: Object.freeze({
@@ -4468,8 +4470,8 @@ export const STOCK_PREP_SYNC_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> 
   not_written: Object.freeze({
     zh: '这次没有写入 —— 您在看完预览后选择了先不写,表里什么都没有改动。',
     en: 'Nothing was written — you chose not to after the preview, and nothing in the table changed.',
-    zhNext: '备料表已经建好、还没拉过;需要时再按一次「从PLM拉取数据」。',
-    enNext: 'The sheet exists and has not been pulled yet; press 从PLM拉取数据 again whenever you are ready.',
+    zhNext: '备料表已经建好;需要时再按一次「从PLM拉取数据」。',
+    enNext: 'The sheet exists; press 从PLM拉取数据 again whenever you are ready.',
   }),
   // PR-7: a governed project's pull, suspended for a puller's decision — work, not a fault.
   suspended: Object.freeze({
@@ -4512,7 +4514,7 @@ export const STOCK_PREP_SYNC_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> 
   }),
   blocked: Object.freeze({
     zh: '这次没有导入成功,数据没有变化。',
-    en: 'Nothing was imported this time, and nothing was changed.',
+    en: 'Nothing was imported this time, and no data was changed.',
   }),
   not_run: Object.freeze({
     zh: '还没有同步过。填上项目号,点「同步这个项目」。',

@@ -806,47 +806,7 @@ async function testCanonicalRepairReachabilityIsPinned() {
   console.log('  testCanonicalRepairReachabilityIsPinned OK')
 }
 
-// Two first creates at once: the other one makes the same table between this one's look and its ensure, and has marked
-// its columns by then, so the host refuses the ensure. The table it made is the answer; every other failure stays one.
-async function testSecondOfTwoFirstCreatesAnswersWithTheExistingTable() {
-  const run = async ({ refusal, winnerLeaves }) => {
-    const { context, calls } = createContext({ sheetExists: false })
-    const provisioning = context.api.multitable.provisioning
-    const ensureObject = provisioning.ensureObject.bind(provisioning)
-    provisioning.ensureObject = async (input) => {
-      if (winnerLeaves !== 'nothing') await ensureObject(input)
-      if (winnerLeaves === 'half a table') {
-        provisioning.resolveExistingObjectFieldIds = async () => ({})
-        provisioning.resolveFieldIds = async () => ({})
-      }
-      throw refusal
-    }
-    const answer = await ensureStockPreparationCanonicalTarget({ context, projectId: 'tenant:proj', permission: 'admin' })
-      .then((value) => ({ value }), (error) => ({ error }))
-    return { ...answer, calls }
-  }
-  const refused = () => Object.assign(new Error('mock columns are marked'), { code: 'MULTITABLE_ENSURE_FIELDS_REFUSED' })
-
-  const second = await run({ refusal: refused(), winnerLeaves: 'the table' })
-  assert.equal(second.error, undefined, String(second.error))
-  assert.equal(second.value.ready, true)
-  assert.equal(second.value.target.sheetId, 'sheet_created_stock_target')
-  assert.equal(second.calls.findObjectSheet.length, 2, 'it looked again')
-  assert.equal(second.calls.ensureObject.length, 1, 'and made nothing itself')
-
-  for (const winnerLeaves of ['nothing', 'half a table']) {
-    const refusal = refused()
-    const kept = await run({ refusal, winnerLeaves })
-    assert.equal(kept.error, refusal, `the refusal stays when the second look finds ${winnerLeaves}`)
-  }
-  const other = new Error('mock host failure')
-  const failed = await run({ refusal: other, winnerLeaves: 'the table' })
-  assert.equal(failed.error, other, 'any other failure stays one, table or not')
-  assert.equal(failed.calls.findObjectSheet.length, 1, 'without a second look')
-}
-
 async function main() {
-  await testSecondOfTwoFirstCreatesAnswersWithTheExistingTable()
   await testCanonicalRepairReachabilityIsPinned()
   await testFillViewDescriptorIsPhysicalAndValuesFree()
   await testFillViewContractCannotHideAHumanColumn()

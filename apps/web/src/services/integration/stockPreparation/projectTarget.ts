@@ -1015,11 +1015,14 @@ export interface StockPrepProjectPullDeps {
   sharedRetry?: { deletionId: string | null; remember: (deletionId: string | null) => void }
 }
 
-/** No answer to the create, a gateway's in its place, or one that cannot be read: the server may have made the sheet. */
+/**
+ * No answer to the create, a gateway's in its place, or one that cannot be read: the server may have made the sheet.
+ * A 409 without its code too: the browser sends a create again when its connection drops, and that can be EXISTS.
+ */
 function createAnswerLost(error: unknown): boolean {
   if (projectTargetErrorCode(error) !== null) return false
   const status = projectTargetErrorStatus(error)
-  return status === 0 || status >= 500 || (error instanceof StockPreparationProjectTargetCallError && error.malformed)
+  return status === 0 || status === 409 || status >= 500 || (error instanceof StockPreparationProjectTargetCallError && error.malformed)
 }
 
 async function rereadCounts(

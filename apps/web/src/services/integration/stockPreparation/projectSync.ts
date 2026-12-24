@@ -1031,9 +1031,14 @@ const STOCK_PREP_WRITE_NEUTRAL_STOP_REASONS: readonly StockPreparationProjectSyn
   'WRITE_PROTECTED_SPEC_CHANGE',
 ])
 
+/** Whether this step is a write whose own outcome is not known: neither done nor failed. */
+export function applyStepUnconfirmed(step: StockPreparationProjectSyncStepResult | null | undefined): boolean {
+  return step?.id === 'apply' && step.status === 'fail' && STOCK_PREP_WRITE_UNKNOWN_REASONS.includes(step.reason)
+}
+
 export function applyStepMayHaveLanded(step: StockPreparationProjectSyncStepResult | null | undefined): boolean {
   if (!step || step.id !== 'apply' || step.status !== 'fail') return false
-  if (STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS.includes(step.reason) || STOCK_PREP_WRITE_UNKNOWN_REASONS.includes(step.reason)) return true
+  if (STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS.includes(step.reason) || applyStepUnconfirmed(step)) return true
   const partial = step.detail ? step.detail.partial : undefined
   if (partial === 1) return true
   return STOCK_PREP_WRITE_NEUTRAL_STOP_REASONS.includes(step.reason) && partial !== 0
@@ -1077,7 +1082,7 @@ export function summarizeProjectSync(
   else if (plan?.reason === 'PLAN_REVIEW_PENDING' || write?.reason === 'WRITE_REVIEW_PENDING') verdict = 'review_pending'
   else if (plan?.reason === 'PLAN_RECOVERY_PENDING' || write?.reason === 'WRITE_RECOVERY_PENDING') verdict = 'awaiting_recovery'
   // PR-8 review fix B1: a write that stopped after rows may have landed never reads 「数据没有变化」.
-  else if (write && STOCK_PREP_WRITE_UNKNOWN_REASONS.includes(write.reason)) verdict = 'write_unconfirmed'
+  else if (applyStepUnconfirmed(write)) verdict = 'write_unconfirmed'
   else if (applyStepMayHaveLanded(write)) verdict = 'interrupted'
   else if (steps.length > 0) verdict = 'blocked'
 
@@ -1406,20 +1411,23 @@ function codeOf(error: unknown): string | null {
 }
 
 /**
- * The write was sent and this server's own answer never came: nothing arrived, it could not be read (a 4xx refused the
- * request, readable or not), or a gateway answered in its place (502 / 503 / 504 without this server's code). An apply reads the whole BOM again, so on a slow
+ * The write was sent and this server's own answer never came: nothing arrived, it could not be read (any 4xx but a 409
+ * refused the request, readable or not), or a gateway answered in its place (502 / 503 / 504 without this server's code). An apply reads the whole BOM again, so on a slow
  * PLM the gateway can give up while the server goes on writing.
  *
  * Also a token that is already gone. When the connection drops before an answer, the browser itself sends the request
  * again; the first copy used the token and may have written, the second gets this code. `expired` is the server's word
  * that nobody had used the token, so that one is a plain refusal.
+ *
+ * Two more refusals such a second copy can get: a source-read authorization that is already spent (it covers one run,
+ * and that run may be the first copy), and a 409 whose code did not arrive, which can be any of the above.
  */
 function writeAnswerLost(error: unknown): boolean {
-  if (codeOf(error) === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID') {
-    return !(error instanceof StockPreparationProjectSyncCallError && error.detailReason === 'expired')
-  }
+  const reason = error instanceof StockPreparationProjectSyncCallError ? error.detailReason : null
+  if (codeOf(error) === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID') return reason !== 'expired'
+  if (codeOf(error) === 'B2A_AUTHORIZATION_INVALID') return reason === 'operation_already_consumed'
   if (codeOf(error) !== null) return false
-  if (isMalformed(error) || [0, 502, 503, 504].includes(statusOf(error))) return true
+  if (isMalformed(error) || [0, 409, 502, 503, 504].includes(statusOf(error))) return true
   return error instanceof StockPreparationProjectSyncCallError && error.unreadable && error.status >= 500
 }
 
@@ -1867,7 +1875,7 @@ export async function runStockPreparationProjectSync(
     // be false — the archive is skipped as an incomplete write instead (its own sentence: some rows did not land).
     const write = steps.find((step) => step.id === 'apply')
     if (applyStepMayHaveLanded(write)) {
-      record(result(4, 'archive', 'skip', write && STOCK_PREP_WRITE_UNKNOWN_REASONS.includes(write.reason) ? 'BATCH_ARCHIVE_WRITE_UNCONFIRMED' : 'BATCH_ARCHIVE_WRITE_INCOMPLETE', {}))
+      record(result(4, 'archive', 'skip', applyStepUnconfirmed(write) ? 'BATCH_ARCHIVE_WRITE_UNCONFIRMED' : 'BATCH_ARCHIVE_WRITE_INCOMPLETE', {}))
       return done()
     }
     record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_NOT_ATTEMPTED', {}))

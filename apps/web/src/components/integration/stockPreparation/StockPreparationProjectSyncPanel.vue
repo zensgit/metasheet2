@@ -315,7 +315,8 @@
       </strong>
       <span v-if="verdictNext" class="sp-sync__verdict-next">{{ verdictNext }}</span>
       <span class="sp-sync__token">
-        OK {{ report.okCount }} · SKIP {{ report.skipCount }} · FAIL {{ report.failCount }}
+        OK {{ report.okCount }} · SKIP {{ report.skipCount }} · FAIL {{ report.failCount - (writeUnconfirmed ? 1 : 0) }}{{
+          writeUnconfirmed ? ` · ${statusLabel('unconfirmed')} 1` : '' }}
       </span>
     </p>
     <p v-if="showAlreadyCoveredByDispatch" class="sp-sync__hint" data-testid="stock-prep-sync-already-covered-by-dispatch" role="status">
@@ -596,11 +597,11 @@
         :data-status="row.status"
       >
         <span class="sp-sync__step-marker" aria-hidden="true">
-          <span class="sp-sync__step-icon" :class="`sp-sync__step-icon--${row.status}`">{{ stepIcon(row.status) }}</span>
+          <span class="sp-sync__step-icon" :class="`sp-sync__step-icon--${row.shown}`">{{ stepIcon(row.shown) }}</span>
           <span class="sp-sync__step-index">{{ idx + 1 }}</span>
         </span>
         <span class="sp-sync__step-body">
-          <span class="sp-sync__status" :class="`sp-sync__status--${row.status}`">{{ statusLabel(row.status) }}</span>
+          <span class="sp-sync__status" :class="`sp-sync__status--${row.shown}`">{{ statusLabel(row.shown) }}</span>
           <span class="sp-sync__step-name">{{ bi(row.descriptor.zh, row.descriptor.en) }}</span>
           <!-- §4.4 row 6 / 线框 C ②: 第④步 存档 is not the operator's job on this deployment, and
                a bare SKIP reads as "something did not happen" rather than "this one was never
@@ -721,6 +722,7 @@ import {
   STOCK_PREPARATION_DRY_RUN_JOB_POLL_INTERVAL_MS,
   STOCK_PREPARATION_PROJECT_SYNC_STEPS,
   STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON,
+  applyStepUnconfirmed,
   createStockPreparationProjectSyncApi,
   runStockPreparationProjectSync,
   runStockPreparationSettlementCheck,
@@ -1676,7 +1678,7 @@ async function runFromHome() {
     return { open: false, cancelled: true, listChanged, message }
   }
   if ((report.verdict === 'blocked' && !showsLargeBomPull.value) || report.verdict === 'not_run') {
-    const stopped = report.steps.find(step => step.status === 'fail') ?? plan
+    const stopped = report.steps.find(step => step.status === 'fail') ?? report.steps.find(step => step.reason === 'WRITE_NO_PLAN') ?? plan
     const reason = stopped ? homeMessage(reasonText(stopped), reasonNext(stopped)) : bi('未完成拉取。', 'Pull did not finish.')
     const message = outcome.createdSheet ? bi(`项目表已建立。${reason}`, `The project sheet was created. ${reason}`) : reason
     return { open: false, cancelled: false, listChanged, message }
@@ -1901,17 +1903,23 @@ const suspendedHoldCount = computed<number | null>(() => {
  */
 defineExpose({ run: onRun, runFromHome, runSettlementCheck, pullPhase })
 
+/** What a step is shown as: its status, except that a write whose answer was lost is not shown as failed. */
+type ShownStepStatus = StockPreparationProjectSyncStepStatus | 'unconfirmed'
+
 /** Every planned step, with its result once it has one. Steps not reached are still listed. */
 const stepRows = computed(() => STOCK_PREPARATION_PROJECT_SYNC_STEPS.map((descriptor) => {
   const found = results.value.find((entry) => entry.id === descriptor.id) ?? null
+  const status = (found ? found.status : 'pending') as StockPreparationProjectSyncStepStatus
   return {
     descriptor,
     result: found,
-    status: (found ? found.status : 'pending') as StockPreparationProjectSyncStepStatus,
+    status,
+    shown: (applyStepUnconfirmed(found) ? 'unconfirmed' : status) as ShownStepStatus,
   }
 }))
+const writeUnconfirmed = computed(() => stepRows.value.some(row => row.shown === 'unconfirmed'))
 
-function statusLabel(status: StockPreparationProjectSyncStepStatus): string {
+function statusLabel(status: ShownStepStatus): string {
   const text = stockPrepStepOutcomeText(status)
   return bi(text.zh, text.en)
 }
@@ -1935,9 +1943,9 @@ function showsNotYoursBadge(row: { descriptor: { id: string }; result: StockPrep
 }
 
 /** P0-3 皮肤: purely decorative (aria-hidden — `statusLabel` above still carries the accessible text). */
-function stepIcon(status: StockPreparationProjectSyncStepStatus): string {
+function stepIcon(status: ShownStepStatus): string {
   if (status === 'ok') return '✔'
-  if (status === 'skip') return '●'
+  if (status === 'skip' || status === 'unconfirmed') return '●'
   if (status === 'fail') return '✖'
   return '○'
 }
@@ -2051,7 +2059,9 @@ const posture = computed<StockPrepPosture>(() => {
   const missingComponentsCount = missingList && hasMissingComponents(missingList) ? effectiveDistinctCount(missingList) : 0
   return stockPrepPosture({
     busy: busy.value,
-    progressUnknown: ['write_counts_unavailable', 'write_unconfirmed', 'interrupted'].includes(value.verdict),
+    // Rows counted on a sheet this run did not write came from an earlier pull: not 「还没拉过」.
+    progressUnknown: ['write_counts_unavailable', 'write_unconfirmed', 'interrupted'].includes(value.verdict)
+      || (!showsSheetLink.value && (afterState.value?.rowCount ?? 0) > 0),
     pendingDecisionCount,
     missingComponentsCount,
     pulledRowCount: showsSheetLink.value ? 1 : 0,
@@ -2566,7 +2576,8 @@ function onExportMissingComponents(): void {
 }
 
 .sp-sync__step-icon--ok { border-color: var(--ms-color-success); color: var(--ms-color-success); }
-.sp-sync__step-icon--skip { border-color: var(--ms-color-warning); color: var(--ms-color-warning); }
+.sp-sync__step-icon--skip,
+.sp-sync__step-icon--unconfirmed { border-color: var(--ms-color-warning); color: var(--ms-color-warning); }
 .sp-sync__step-icon--fail { border-color: var(--ms-color-danger); color: var(--ms-color-danger); }
 
 .sp-sync__step-index {
@@ -2597,7 +2608,8 @@ function onExportMissingComponents(): void {
   color: var(--ms-color-success, #2f9e44);
 }
 
-.sp-sync__status--skip {
+.sp-sync__status--skip,
+.sp-sync__status--unconfirmed {
   color: var(--ms-color-warning, #b8860b);
 }
 
