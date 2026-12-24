@@ -137,6 +137,7 @@ async function detail(phase: Phase, scenario: Scenario = {}) {
   })
   const router = stockPreparationRowHandoffsRouter({
     context: async () => null,
+    withhold: async () => undefined,
     writer: () => {
       throw new Error('Unexpected write')
     },

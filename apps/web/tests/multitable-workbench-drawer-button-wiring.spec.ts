@@ -147,7 +147,8 @@ function createWorkbenchMock() {
     client: {
       listBases: vi.fn().mockResolvedValue({ bases: [{ id: 'base_ops', name: 'Ops Base' }] }),
       loadContext: vi.fn().mockResolvedValue({ base: { id: 'base_ops' }, sheet: null, sheets: [], views: [], capabilities: {} }),
-      loadFormContext: vi.fn(), getRecord: vi.fn(), createSheet: vi.fn(), createBase: vi.fn(),
+      loadFormContext: vi.fn(), createSheet: vi.fn(), createBase: vi.fn(),
+      getRecord: vi.fn(async (id: string) => ({ record: { id, version: 1, data: {} } })),
       createField: vi.fn(), preparePersonField: vi.fn(), updateField: vi.fn(), deleteField: vi.fn(),
       createView: vi.fn(), deleteView: vi.fn(), patchRecords: vi.fn(), submitForm: vi.fn(), updateView: vi.fn(),
       // The function under test:
@@ -175,6 +176,7 @@ function createWorkbenchMock() {
 
 function createGridMock() {
   return {
+    captureWriteIdentity: () => ({ principal: 'account-a', tenant: 'org-a', orgClaim: '' }), isWriteIdentityCurrent: () => true,
     fields: ref([]), rows: ref([]), loading: ref(false), currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 0, hasMore: false }), visibleFields: ref([]), sortRules: ref([]),
     filterRules: ref([]), filterConjunction: ref('and'), filterGroups: ref([]), canLoadMore: ref(false), canUndo: ref(false), canRedo: ref(false),

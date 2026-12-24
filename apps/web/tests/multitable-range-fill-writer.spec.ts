@@ -51,8 +51,9 @@ async function setup(extra: { holdsHistory?: () => boolean } = {}) {
   const viewId = ref('v1')
   const grid = useMultitableGrid({ sheetId, viewId, client, ...extra })
   await vi.waitFor(() => expect(grid.loading.value).toBe(false))
+  // `version`: the version the record was left at (r1 is at 5), which the entry's undo or redo is sent from.
   grid.editHistory.value = [
-    { recordId: 'r1', fieldId: 'f1', oldValue: 'older', newValue: 'old', version: 4 },
+    { recordId: 'r1', fieldId: 'f1', oldValue: 'older', newValue: 'old', version: 5 },
     { recordId: 'r1', fieldId: 'f2', oldValue: 10, newValue: 11, version: 5 },
   ]
   grid.historyIndex.value = 0

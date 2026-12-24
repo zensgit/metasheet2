@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
 import AttendanceView from '../src/views/AttendanceView.vue'
 import { apiFetch } from '../src/utils/api'
+import { useLocale } from '../src/composables/useLocale'
 
 vi.mock('../src/composables/usePlugins', () => ({
   usePlugins: () => ({
@@ -205,6 +206,39 @@ function findButtonByText(container: HTMLElement, text: string): HTMLButtonEleme
     .find(item => item.textContent?.includes(text))
   expect(button, `expected button containing "${text}"`).toBeTruthy()
   return button as HTMLButtonElement
+}
+
+function recordDataRows(root: ParentNode): HTMLTableRowElement[] {
+  return Array.from(root.querySelectorAll<HTMLTableRowElement>('[data-report-card="records"] tbody > tr'))
+    .filter(row => !row.classList.contains('attendance__table-row--meta'))
+}
+
+function recordCell(row: HTMLTableRowElement, header: string): string {
+  const headers = Array.from(row.closest('table')!.tHead!.rows[0].cells)
+  const index = headers.findIndex(cell => cell.textContent?.trim() === header)
+  expect(index, `expected header "${header}"`).toBeGreaterThanOrEqual(0)
+  return row.cells[index]?.textContent?.trim() ?? ''
+}
+
+function reportRecord(
+  id: string,
+  workDate: string,
+  status: string,
+  lateMinutes: number,
+  earlyLeaveMinutes: number,
+) {
+  return {
+    id,
+    work_date: workDate,
+    first_in_at: `${workDate}T09:00:00+08:00`,
+    last_out_at: `${workDate}T18:00:00+08:00`,
+    work_minutes: 480,
+    late_minutes: lateMinutes,
+    early_leave_minutes: earlyLeaveMinutes,
+    status,
+    meta: {},
+    workday_context: { timezone: 'Asia/Shanghai' },
+  }
 }
 
 describe('Attendance reports analytics', () => {
@@ -561,5 +595,141 @@ describe('Attendance reports analytics', () => {
     userInput!.dispatchEvent(new Event('input'))
     await flushUi(3)
     expect(container!.querySelector<HTMLButtonElement>('[data-testid="attendance-export-xlsx"]')!.disabled).toBe(true)
+  })
+
+  it('explains the early-leave chip and keeps its number equal to the filtered rows for mixed early-leave records', async () => {
+    window.localStorage.setItem(
+      'metasheet_attendance_report_record_columns',
+      '{"mode":"all","visibleCodes":[]}',
+    )
+    const items = [
+      reportRecord('record-a', '2026-04-01', 'early_leave', 0, 20),
+      reportRecord('record-b', '2026-04-02', 'adjusted', 0, 15),
+      reportRecord('record-c', '2026-04-03', 'late_early', 10, 30),
+    ]
+    const reportFields = [
+      { code: 'work_date', name: '日期', sortOrder: 1000 },
+      { code: 'attendance_result', name: '考勤结果', sortOrder: 2000 },
+      { code: 'early_leave_count', name: '早退次数', sortOrder: 3000 },
+      { code: 'early_leave_duration', name: '早退', sortOrder: 4000 },
+    ]
+    const fallback = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.includes('/api/attendance/records?')) {
+        return jsonResponse(200, { ok: true, data: { items, total: 3, reportFields } })
+      }
+      return fallback(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'reports' })
+    app.mount(container!)
+    await flushUi()
+
+    const earlyChip = container!.querySelector<HTMLButtonElement>('[data-report-kpi="early-leave"]')!
+    expect(earlyChip.querySelector('strong')?.textContent?.trim()).toBe('1')
+    expect(container!.querySelector('[data-report-kpi="flagged"] strong')?.textContent?.trim()).toBe('3')
+    const note = container!.querySelector('[data-reports-kpi-note]')
+    expect(note).toBeTruthy()
+    expect(note!.textContent).toContain('on this page')
+    expect(note!.textContent).toContain('final status')
+    expect(note!.textContent).toContain('early-leave minutes')
+    expect(earlyChip.title).toContain('final status')
+
+    earlyChip.click()
+    await flushUi(3)
+    const filtered = recordDataRows(container!)
+    expect(filtered).toHaveLength(Number(earlyChip.querySelector('strong')?.textContent?.trim()))
+    expect(filtered).toHaveLength(1)
+    expect(filtered[0]?.textContent).toContain('2026-04-01')
+    expect(filtered[0]?.textContent).not.toContain('2026-04-02')
+    expect(filtered[0]?.textContent).not.toContain('2026-04-03')
+    expect(container!.querySelector('[data-report-card="records"] .attendance__records-summary')?.textContent)
+      .toContain('1 of 3 on this page')
+
+    findButtonByText(container!, 'Clear filters').click()
+    await flushUi(3)
+    const rows = recordDataRows(container!)
+    expect(rows).toHaveLength(3)
+    const rowFor = (date: string) => {
+      const row = rows.find(item => item.textContent?.includes(date))
+      expect(row, date).toBeTruthy()
+      return row!
+    }
+    expect(recordCell(rowFor('2026-04-01'), 'Status')).toBe('Early leave')
+    expect(recordCell(rowFor('2026-04-01'), 'Early leave count')).toBe('1')
+    expect(recordCell(rowFor('2026-04-01'), 'Early leave')).toBe('20')
+    expect(recordCell(rowFor('2026-04-02'), 'Status')).toBe('Adjusted')
+    expect(recordCell(rowFor('2026-04-02'), 'Early leave count')).toBe('1')
+    expect(recordCell(rowFor('2026-04-02'), 'Early leave')).toBe('15')
+    expect(recordCell(rowFor('2026-04-03'), 'Status')).toBe('Late + Early')
+    expect(recordCell(rowFor('2026-04-03'), 'Early leave count')).toBe('1')
+    expect(recordCell(rowFor('2026-04-03'), 'Early leave')).toBe('30')
+  })
+
+  it('shows the early-leave chip note in Chinese', async () => {
+    try {
+      window.localStorage.setItem('metasheet_locale', 'zh-CN')
+      useLocale().setLocale('zh-CN')
+      app = createApp(AttendanceView, { mode: 'reports' })
+      app.mount(container!)
+      await flushUi()
+      expect(container!.querySelector('[data-reports-kpi-note]')?.textContent?.trim()).toBe(
+        '「异常」「早退」只统计本页记录，不是整段日期的汇总。「早退」只数最终状态为「早退」的记录，「已调整」「迟到+早退」的记录即使有早退分钟也不计入。表格的「早退」列是早退分钟，「早退次数」列有早退分钟就记一次。',
+      )
+    } finally {
+      useLocale().setLocale('en')
+    }
+  })
+
+  it('keeps the early-leave chip, the filtered rows and the page hint consistent across two pages', async () => {
+    const page1 = Array.from({ length: 20 }, (_, index) => reportRecord(
+      `page1-${index + 1}`,
+      `2026-04-${String(index + 1).padStart(2, '0')}`,
+      index < 2 ? 'early_leave' : 'normal',
+      0,
+      index < 2 ? 20 : 0,
+    ))
+    const page2 = [
+      reportRecord('page2-early', '2026-04-21', 'early_leave', 0, 10),
+      reportRecord('page2-adjusted', '2026-04-22', 'adjusted', 0, 15),
+      reportRecord('page2-normal', '2026-04-23', 'normal', 0, 0),
+    ]
+    const fallback = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.includes('/api/attendance/records?')) {
+        const page = new URL(url, 'https://synthetic.invalid').searchParams.get('page')
+        return jsonResponse(200, {
+          ok: true,
+          data: { items: page === '2' ? page2 : page1, total: 23 },
+        })
+      }
+      return fallback(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'reports' })
+    app.mount(container!)
+    await flushUi()
+
+    const earlyCount = () => container!.querySelector('[data-report-kpi="early-leave"] strong')?.textContent?.trim()
+    const summary = () => container!.querySelector('[data-report-card="records"] .attendance__records-summary')?.textContent ?? ''
+    const pagination = () => container!.querySelector('[data-report-card="records"] .attendance__pagination')!
+    container!.querySelector<HTMLButtonElement>('[data-report-kpi="early-leave"]')!.click()
+    await flushUi(3)
+
+    expect(earlyCount()).toBe('2')
+    expect(recordDataRows(container!)).toHaveLength(2)
+    expect(summary()).toContain('2 of 20 on this page')
+    expect(pagination().textContent).toContain('Page')
+    expect(pagination().textContent).toContain('1 / 2')
+
+    pagination().querySelectorAll('button')[1]!.click()
+    await flushUi()
+
+    expect(earlyCount()).toBe('1')
+    expect(recordDataRows(container!)).toHaveLength(1)
+    expect(recordDataRows(container!)[0]?.textContent).toContain('2026-04-21')
+    expect(summary()).toContain('1 of 3 on this page')
+    expect(pagination().textContent).toContain('2 / 2')
+    expect(container!.querySelector('[data-reports-kpi-note]')).toBeTruthy()
   })
 })
