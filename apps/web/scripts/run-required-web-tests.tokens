@@ -340,6 +340,7 @@ multitable-automation-interval-minutes
 multitable-automation-manager
 multitable-automation-manager-roundtrip
 multitable-automation-rule-editor
+multitable-automation-steps-preview.spec.ts
 multitable-automation-trigger-time
 multitable-b4-field-always-readonly
 multitable-barcode-field
@@ -355,6 +356,7 @@ multitable-button-field-config
 multitable-button-run-client
 multitable-calendar-drag-reschedule
 multitable-calendar-view
+multitable-call-connection-editor.spec.ts
 multitable-call-connection-step-view.spec.ts
 multitable-capabilities
 multitable-cell-button
@@ -648,6 +650,7 @@ StockPreparationUnconfirmableHold
 StockPreparationUnitConfirmView
 StockPreparationWorkspace
 StockPreparationYidaConnectionReuse
+StockPreparationYidaFieldValue
 StockPreparationYidaOptions
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview

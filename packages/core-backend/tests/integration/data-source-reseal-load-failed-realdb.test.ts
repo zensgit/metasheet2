@@ -272,7 +272,7 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
     const result = await manager.resealLoadFailedDataSource('rdb-ok', { password: SECRET.newPassword }, OWNER)
     expect(result.restartRequired).toBe(false)
     expect(sqlLog.map((s) => s.trim().replace(/\s+/g, ' '))).toEqual([
-      expect.stringMatching(/^begin$/i),
+      expect.stringMatching(/^start transaction isolation level read committed$/i),
       expect.stringMatching(GUARDED_SELECT_FOR_UPDATE),
       expect.stringMatching(GUARDED_UPDATE),
       expect.stringMatching(/^commit$/i),

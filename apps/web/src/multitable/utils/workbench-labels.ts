@@ -67,7 +67,7 @@ export type WorkbenchLabelKey =
   | 'toast.viewCreateFailed' | 'toast.viewUpdateFailed' | 'toast.viewDeleteFailed'
   // #6075 round 3 (S2): the toolbar's sort/filter write was rejected (403 without canManageViews, 400 hidden-filter
   // mismatch, network) — values-free on purpose: no rules, no field names, no server prose.
-  | 'toast.sortFilterSaveFailed'
+  | 'toast.sortFilterSaveFailed' | 'toast.viewSettingSaveFailed'
   | 'toast.sheetAccessRefreshFailed'
   | 'toast.sheetCreateBlocked' | 'toast.sheetRefreshFailed' | 'toast.sheetCreateFailed'
   | 'toast.baseLoadFailed' | 'toast.contextSyncFailed'
@@ -301,6 +301,7 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'toast.viewUpdateFailed': { en: 'Failed to update view', zh: '更新视图失败' },
   'toast.viewDeleteFailed': { en: 'Failed to delete view', zh: '删除视图失败' },
   'toast.sortFilterSaveFailed': { en: 'Sort/filter could not be saved to the view', zh: '排序/筛选未能保存到视图' },
+  'toast.viewSettingSaveFailed': { en: 'The change could not be saved to the view', zh: '更改未能保存到视图' },
   'toast.sheetAccessRefreshFailed': { en: 'Failed to refresh sheet access', zh: '刷新数据表权限失败' },
   'toast.sheetCreateBlocked': {
     en: 'Sheet creation requires multitable write access.',

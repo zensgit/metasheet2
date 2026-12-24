@@ -730,3 +730,32 @@ describe('getConfigHistory — T9-R3↔R4 wire (drift lock)', () => {
     expect(fetchFn.mock.calls[0][0]).toContain('/config-restore-preview')
   })
 })
+
+// Owner decision 2026-12-24 follow-up: config-restore of a view revision is refused for a member who may not configure
+// that view, so its Revert is not offered. Other entities, and a view without a known annotation, are unchanged.
+describe('MetaConfigHistoryModal — revert of a view this member may not configure', () => {
+  const items = () => [
+    rev({ id: 'locked', entityType: 'view', entityId: 'view_locked', action: 'update', changedKeys: ['name'], before: { name: 'A' }, after: { name: 'B' } }),
+    rev({ id: 'open', entityType: 'view', entityId: 'view_open', action: 'update', changedKeys: ['name'], before: { name: 'A' }, after: { name: 'B' } }),
+    rev({ id: 'unknown', entityType: 'view', entityId: 'view_unknown', action: 'update', changedKeys: ['name'], before: { name: 'A' }, after: { name: 'B' } }),
+    // Same id as the locked view, another entity type: not a view revision.
+    rev({ id: 'field', entityType: 'field', entityId: 'view_locked', action: 'update', changedKeys: ['name'], before: { name: 'A' }, after: { name: 'B' } }),
+  ]
+  const revertable = () => Array.from(document.body.querySelectorAll('.cfg-history__row'))
+    .map((row) => row.querySelector('[data-test="config-history-revert"]') !== null)
+
+  it('the locked view\'s revision has no Revert; the others keep theirs', async () => {
+    mountModal({
+      items: items(), previewRevert: vi.fn(),
+      viewPermissions: { view_locked: { canConfigure: false }, view_open: { canConfigure: true } },
+    } as Partial<Props>)
+    await flush()
+    expect(revertable()).toEqual([false, true, true, true])
+  })
+
+  it('without the annotation every revision keeps its Revert', async () => {
+    mountModal({ items: items(), previewRevert: vi.fn() })
+    await flush()
+    expect(revertable()).toEqual([true, true, true, true])
+  })
+})

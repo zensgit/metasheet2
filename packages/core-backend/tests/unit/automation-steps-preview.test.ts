@@ -58,6 +58,7 @@ const query = async () => ({ rows: [{ sheet_id: 'sheet_1', tenant_id: 'tenant_1'
 const deps = (extra: Partial<StepsPreviewDeps> = {}): StepsPreviewDeps => ({
   port: () => port, query: query as never, track: () => {}, loadTransformRecord,
   readAuthority: async () => ({ ok: true, user: { id: 'u_owner', permissions: [], roles: [], role: 'user', tenantId: 'tenant_1' } }) as never,
+  checkOwner: async () => null,
   transaction: async (work) => work({ query: async () => ({ rows: [{ action_type: actions[0].type, action_config: actions[0].config, actions }], rowCount: 1 }) } as never),
   recordSummary: async (_trx, entry) => { recorded.push(entry) },
   readRow: async () => ({ item: 'A-1', note: 'SENTINEL-ROW' }),
@@ -163,6 +164,27 @@ describe('what is refused before anything is read', () => {
 })
 
 describe('checks between the steps', () => {
+  it.each(['ok', 'operation_changed', 'principal_unauthorized'] as const)('rechecks a shared read before releasing rows (%s)', async (reason) => {
+    const share = { grantId: 'grant_1', ownerId: 'u_private_owner' }
+    actions = [call({ connection: { systemId: 'sys_1', grantId: share.grantId } })]
+    const description = describe_()
+    describe_ = () => ({ ...description, share })
+    answer = () => {
+      if (reason === 'operation_changed') share.grantId = 'grant_2'
+      return rows([{ code: 'A', qty: 1 }])
+    }
+    const checkOwner = vi.fn(async () => reads.length && reason === 'principal_unauthorized' ? reason : null)
+    const result = await preview({}, { checkOwner })
+    expect({
+      reason: result.reason, rows: result.rows, grants: reads.map((read) => read.grantId),
+      checks: checkOwner.mock.calls, leaked: /ownerId|u_private_owner/.test(JSON.stringify([result, recorded])),
+    }).toEqual({
+      reason, rows: reason === 'ok' ? [{ code: 'A', qty: 1 }] : undefined, grants: ['grant_1'],
+      checks: Array(reason === 'operation_changed' ? 1 : 2).fill([{ principalId: share.ownerId, tenantId: scope.tenantId }]),
+      leaked: false,
+    })
+  })
+
   it('admission runs at the start, before each read, and before the rows are handed out', async () => {
     actions = [byRow(), call({ inputs: { key: '{{steps.found.output.first.code}}' } })]
     admission.answer = () => { order.push('admit'); return null }
