@@ -1119,6 +1119,7 @@ export async function runStockPreparationProjectPull(
       // Look once, never create again. A sheet that is there is this project's one sheet, whoever made it. EXISTS too:
       // the create that won the race may still be at work, and until it is done a preview finds no sheet.
       const found = await rereadCounts(api, projectNo, deps.isCurrent)
+      if (found?.status === 'archived') return { kind: 'archived', mayRestore: found.may.restore, state: found }
       if (found?.status !== 'active') return { kind: 'create_unconfirmed' }
     } finally {
       deps.onSourceChecked?.()

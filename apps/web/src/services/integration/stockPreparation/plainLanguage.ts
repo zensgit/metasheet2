@@ -4868,10 +4868,10 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
     zhNext: '请再试一次;一直这样就把报错代码给管理员。',
     enNext: 'Try again; if it keeps happening, give an administrator the error code.',
   }),
-  /** The create was sent and its answer never came, and a second look found no sheet (yet). */
+  /** The create's answer never came, or it was EXISTS, and a second look found no sheet (yet). */
   create_unconfirmed: Object.freeze({
-    zh: '没有等到建表结果,这个项目的备料表可能已经建好;这次没有拉取数据。',
-    en: 'No answer to creating the sheet came back, so this project’s sheet may already exist; no data was pulled this time.',
+    zh: '没能确认建表是否完成,这个项目的备料表可能已经建好;这次没有拉取数据。',
+    en: 'It could not be confirmed whether the sheet was created, so this project’s sheet may already exist; no data was pulled this time.',
     zhNext: '请过几分钟再拉取一次;不会建出第二张表。',
     enNext: 'Pull again in a few minutes; a second sheet is never created.',
   }),

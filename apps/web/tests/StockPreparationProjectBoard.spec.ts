@@ -2920,7 +2920,7 @@ describe('项目备料页 — the operator project board', () => {
     { name: 'no code came back, so none is asked for', status: 403, code: null, rereads: 0,
       says: '这一步没有保存成功,数据没有变化。' },
     { name: 'a lost create answer', status: 504, code: null, rereads: 1,
-      says: '没有等到建表结果,这个项目的备料表可能已经建好;这次没有拉取数据。请过几分钟再拉取一次;不会建出第二张表。' },
+      says: '没能确认建表是否完成,这个项目的备料表可能已经建好;这次没有拉取数据。请过几分钟再拉取一次;不会建出第二张表。' },
   ])('the home page says the next step of a refused create too: $name', async ({ status, code, rereads, says }) => {
     const pulled = await firstHomePull({ found: false, create: async () => { throw new StockPreparationProjectTargetCallError(status, 'POST', { code }) } })
     expect(pulled.syncApi.dryRun).not.toHaveBeenCalled()

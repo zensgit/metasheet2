@@ -2213,6 +2213,8 @@ describe('StockPreparationProjectSyncPanel', () => {
       await flushUi()
       await press(root, 'stock-prep-project-sync-restore-confirm')
       expect(log).toContain('target.restore')
+      // The run on A's own board handed it the archived sheet.
+      expect(onProjectTargetChanged).toHaveBeenCalledTimes(1)
       board.projectNo = PROJECT_B
       await flushUi()
       releaseRestore()
@@ -2221,7 +2223,7 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(log.filter((entry) => entry === 'dryRun')).toEqual([])
       expect(root.querySelector('[data-testid="stock-prep-project-sync-target-prompt"]'), 'no 「重新拉取」 question about A on B\'s board').toBeNull()
       expect(double.apply).not.toHaveBeenCalled()
-      expect(onProjectTargetChanged).not.toHaveBeenCalled()
+      expect(onProjectTargetChanged).toHaveBeenCalledTimes(1)
       expect(onSynced).not.toHaveBeenCalled()
       expect(root.querySelector('[data-testid="stock-prep-project-sync-restore-prompt"]')).toBeNull()
       expect(verdictOf(root)).toBeNull()

@@ -710,6 +710,14 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     expect(log).toEqual(['target.get', 'target.create', 'target.get'])
   })
 
+  it('EXISTS, and the sheet is already archived: stops as for any archived sheet', async () => {
+    const log: string[] = []
+    const archived = targetState({ status: 'archived', may: { create: false, archive: false, restore: true } })
+    const { deps: d } = deps(log, [ABSENT(), archived], {}, true, async () => { throw EXISTS })
+    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'archived', mayRestore: true, state: archived })
+    expect(log).toEqual(['target.get', 'target.create', 'target.get'])
+  })
+
   it('a refusal without a code (a 4xx) is still a refusal: no second look', async () => {
     const log: string[] = []
     const { deps: d } = deps(log, [ABSENT()], {}, true, async () => { throw new StockPreparationProjectTargetCallError(403, 'POST') })
@@ -976,6 +984,15 @@ describe('PT-PANEL — the pull panel', () => {
     expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('not_written')
     expect(testid(root, 'stock-prep-project-sync-target-rows')?.textContent).toContain(rows)
     expect(root.textContent).not.toContain(never)
+  })
+
+  it('EXISTS on a sheet that is archived by now: says so, and the board is handed the archived sheet', async () => {
+    const archived = targetState({ status: 'archived', may: { create: false, archive: false, restore: false } })
+    const { root, onTarget } = mountPanel([], [ABSENT(), archived], {
+      create: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' }) } })
+    await typeAndRun(root)
+    expect(testid(root, 'stock-prep-project-sync-target-notice')?.dataset.notice).toBe('archived')
+    expect(onTarget.mock.calls).toEqual([[archived]])
   })
 
   it('a create whose answer was lost says the sheet may exist, never that nothing changed', async () => {
