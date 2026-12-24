@@ -202,6 +202,7 @@ function fakeDb() {
     // the callback is this same builder set. Statement ORDER is pinned in
     // data-source-remove-ordering.test.ts; this matrix pins WHO may delete WHAT.
     transaction: () => ({
+      setIsolationLevel() { return this },
       execute: async <T>(cb: (trx: typeof executor) => Promise<T>): Promise<T> => cb(executor),
     }),
   }
@@ -769,7 +770,6 @@ describe('DataSourceManager.countExternalSystemReferences (owner-attributed, P2-
         const b = { select: () => b, where: () => b, execute: async () => { throw err } }
         return b
       },
-      // addDataSource persists through these; only the reference COUNT read throws.
       insertInto: () => {
         const b = { values: () => b, onConflict: () => b, execute: async () => [] }
         return b
@@ -781,7 +781,7 @@ describe('DataSourceManager.countExternalSystemReferences (owner-attributed, P2-
     })
     const withSource = async (db: unknown) => {
       const m = new DataSourceManager({ db: db as never })
-      await m.addDataSource(countCfg('err-src'), { ownerId: 'alice' })
+      await m.addDataSource(countCfg('err-src'), { persist: false, ownerId: 'alice' })
       return m
     }
 
@@ -830,7 +830,7 @@ describe('DataSourceManager.countExternalSystemReferences (owner-attributed, P2-
       },
     }
     const m = new DataSourceManager({ db: ddlRaceDb as never })
-    await m.addDataSource(countCfg('ddl-race-src'), { ownerId: 'alice' })
+    await m.addDataSource(countCfg('ddl-race-src'), { persist: false, ownerId: 'alice' })
     await expect(m.countExternalSystemReferences('ddl-race-src')).rejects.toThrow(/disappeared/)
   })
 })
@@ -1054,7 +1054,7 @@ describe('DataSourceManager.countExternalSystemReferencesByIds (batched; same se
         },
       } as never,
     })
-    await m.addDataSource(batchCfg('asked'), { ownerId: 'alice' })
+    await m.addDataSource(batchCfg('asked'), { persist: false, ownerId: 'alice' })
     const counts = await m.countExternalSystemReferencesByIds(['asked'])
     expect([...counts.keys()]).toEqual(['asked'])
     // one canonical row + one legacy row for 'asked'; the unrequested id is dropped
@@ -1078,7 +1078,7 @@ describe('DataSourceManager.countExternalSystemReferencesByIds (batched; same se
     })
     const withSource = async (db: unknown) => {
       const m = new DataSourceManager({ db: db as never })
-      await m.addDataSource(batchCfg('batch-err-src'), { ownerId: 'alice' })
+      await m.addDataSource(batchCfg('batch-err-src'), { persist: false, ownerId: 'alice' })
       return m
     }
 
