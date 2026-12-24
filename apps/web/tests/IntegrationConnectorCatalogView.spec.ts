@@ -44,6 +44,11 @@ async function flushUi(cycles = 8): Promise<void> {
   }
 }
 
+const permissions = new Set<string>()
+vi.mock('../src/composables/useAuth', () => ({
+  useAuth: () => ({ hasPermission: (code: string) => permissions.has(code) }),
+}))
+
 function bilingual(zh: string, en: string) {
   return { zh, en }
 }
@@ -145,6 +150,7 @@ describe('IntegrationConnectorCatalogView', () => {
 
   beforeEach(() => {
     apiFetchMock.mockReset()
+    permissions.clear()
     if (typeof localStorage?.clear === 'function') localStorage.clear()
     useLocale().setLocale('zh-CN')
   })
@@ -798,6 +804,63 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(message).toBe('改名失败。')
     expect(message).not.toContain('已有同名连接')
     expect(root.textContent).not.toContain('example.test')
+  })
+
+  it('sets up a read from a SQL card and shows it on the card once approved', async () => {
+    permissions.add('integration:write')
+    const approved: unknown[] = []
+    const saved: unknown[] = []
+    apiFetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith('/api/integration/hub/overview')) {
+        return jsonResponse(overviewPayload([hubSystem(), hubSystem({ id: 'sys_http', kind: 'http' })]))
+      }
+      if (url.startsWith('/api/integration/adapters')) return jsonResponse([])
+      if (url.includes('/sys_1/objects')) return jsonResponse([{ name: 'dbo.orders', label: 'orders', kind: 'table' }])
+      if (url.includes('/sys_1/schema')) return jsonResponse({ object: 'dbo.orders', fields: [{ name: 'code', type: 'text' }] })
+      if (url.includes('/sys_1/read-source-probe')) return jsonResponse({ ok: true, recordCount: 3, capReached: false })
+      if (url.includes('/cfg_new/approve')) {
+        approved.push(approvedConfig({ id: 'cfg_new', object: 'dbo.orders' }))
+        return jsonResponse(approved[0])
+      }
+      if (url.startsWith('/api/integration/read-source-configs') && init?.method === 'POST') {
+        saved.push(JSON.parse(String(init.body)))
+        return jsonResponse({ id: 'cfg_new', version: 1, status: 'draft', reused: false, contentKey: 'key' })
+      }
+      if (url.startsWith('/api/integration/read-source-configs')) return jsonResponse(approved)
+      throw new Error(`unexpected URL ${url}`)
+    })
+    const root = await mount()
+    const get = <T extends HTMLElement>(id: string) => root.querySelector(`[data-testid="${id}"]`) as T
+    const choose = async (id: string, value: string) => {
+      get<HTMLSelectElement>(id).value = value
+      get(id).dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+    }
+    const click = async (id: string) => { get(id).click(); await flushUi() }
+    expect(get('connector-card-read-setup-sys_http')).toBeNull()
+    expect(get('sql-read-panel')).toBeNull()
+    await click('connector-card-read-setup-sys_1')
+    await choose('sql-object', 'dbo.orders')
+    await click('sql-field-code')
+    await choose('sql-mode', 'list_page')
+    await click('sql-probe')
+    await click('sql-save')
+    expect(saved).toHaveLength(1)
+    expect(get('connector-card-ops-state-sys_1').textContent).toContain('暂无可用操作')
+    await click('sql-approve')
+    expect(get('sql-approved')).not.toBeNull()
+    expect(get('connector-card-ops-state-sys_1').textContent).toContain('有可用操作（1）')
+    await click('sql-close')
+    expect(get('sql-read-panel')).toBeNull()
+  })
+
+  it('a reader can look at tables but not test, save or approve', async () => {
+    defaultFetch()
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-read-setup-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="sql-readonly-reason"]')).not.toBeNull()
   })
 
   it('uses the English catalog copy', async () => {
