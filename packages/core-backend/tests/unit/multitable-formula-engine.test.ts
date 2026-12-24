@@ -351,9 +351,10 @@ describe('MultitableFormulaEngine', () => {
       expect(result!.fld_total).toBe(30)
       // Writes back via a JSONB merge of ONLY the formula key (not a full-blob replace),
       // so a concurrent write to other fields between SELECT and UPDATE is not clobbered.
-      expect(updateCalls).toHaveLength(1)
-      expect(updateCalls[0].sql).toContain('data || ')
-      expect(JSON.parse(updateCalls[0].params[0] as string)).toEqual({ fld_total: 30 })
+      expect(updateCalls).toEqual([{
+        sql: 'UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3',
+        params: [JSON.stringify({ fld_total: 30 }), 'rec_1', 'sheet_1'],
+      }])
     })
 
     it('falls back to a legacy "=..." string in record data when no property.expression', async () => {

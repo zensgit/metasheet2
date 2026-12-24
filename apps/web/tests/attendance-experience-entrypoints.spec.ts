@@ -19,7 +19,8 @@ const routeState = reactive<{
   params: {},
 })
 
-const replaceSpy = vi.fn(async (location: { query?: Record<string, unknown> }) => {
+const replaceSpy = vi.fn(async (location: { name?: string, query?: Record<string, unknown> }) => {
+  if (location.name === 'approval-attendance') return
   if (Object.prototype.hasOwnProperty.call(location, 'query')) {
     routeState.query = location.query ?? {}
   }
@@ -44,6 +45,7 @@ vi.mock('vue-router', () => ({
 }))
 
 const adminFeatureEnabled = ref(true)
+const centerEnabled = ref(false)
 const workflowFeatureEnabled = ref(true)
 // Fix 1 (retargeted per GATE-5086): hoisted so specific tests can flip the override gate and
 // assert on the local-override write, mirroring adminFeatureEnabled/workflowFeatureEnabled above.
@@ -55,6 +57,7 @@ vi.mock('../src/stores/featureFlags', () => ({
   useFeatureFlags: () => ({
     hasFeature: (feature: string) => {
       if (feature === 'attendanceAdmin') return adminFeatureEnabled.value
+      if (feature === 'attendanceApprovalCenter') return centerEnabled.value
       if (feature === 'workflow') return workflowFeatureEnabled.value
       return false
     },
@@ -143,6 +146,7 @@ describe('Attendance experience entrypoints', () => {
     routeState.name = undefined
     routeState.params = {}
     adminFeatureEnabled.value = true
+    centerEnabled.value = false
     workflowFeatureEnabled.value = true
     overrideAllowedRef.value = false
     loadProductFeaturesSpy.mockClear()
@@ -323,17 +327,20 @@ describe('Attendance experience entrypoints', () => {
     expect(container!.querySelector<HTMLElement>('[data-view="admin"]')?.dataset.section).toBe('')
   })
 
-  it('routes the attendance approval queue shortcut into the overview requests section', async () => {
+  it.each([false, true])('routes the attendance request shortcut according to the handling flag (%s)', async enabled => {
+    centerEnabled.value = enabled
     routeState.query = { section: 'attendance-overview-requests', requestId: 'request-123' }
 
     app = createApp(AttendanceExperienceView)
     app.mount(container!)
     await flushUi()
 
-    const overviewView = container!.querySelector<HTMLElement>('[data-view="overview"]')
-    expect(overviewView).toBeTruthy()
-    expect(overviewView?.dataset.section).toBe('attendance-overview-requests')
-    expect(overviewView?.dataset.requestId).toBe('request-123')
+    const target = { name: 'approval-attendance', query: { requestId: 'request-123' } }
+    if (enabled) expect(replaceSpy).toHaveBeenCalledWith(target)
+    else {
+      expect(replaceSpy).not.toHaveBeenCalledWith(target)
+      expect(container!.querySelector('[data-view="overview"]')).toBeTruthy()
+    }
   })
 
   it('routes the attendance anomaly shortcut into the overview anomaly section', async () => {

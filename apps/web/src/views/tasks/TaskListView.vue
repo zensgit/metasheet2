@@ -58,7 +58,7 @@
                 :disabled="pending"
                 :aria-invalid="renameError ? 'true' : undefined"
                 :aria-describedby="renameError ? 'tasks-list-detail-rename-error' : undefined"
-                @input="renameError = null"
+                @input="renameError = null; noteHostInteraction()"
               />
               <button type="submit" data-testid="tasks-list-detail-rename-submit" :disabled="pending || renameDraft.trim().length === 0">
                 {{ t.save }}
@@ -129,6 +129,7 @@
               :truncated="boardTruncated"
               :can-manage="canManage"
               :identity-holds="actorNames.identityHolds"
+              :host-interaction-generation="hostInteractionGeneration"
               :reload="reloadBoard"
               flat-testid="tasks-list-detail-items"
               row-testid="tasks-list-detail-item"
@@ -202,7 +203,7 @@
               class="tasks-list-page__link-button"
               data-testid="tasks-list-detail-add-task-by-id-toggle"
               :aria-expanded="addTaskByIdOpen ? 'true' : 'false'"
-              @click="addTaskByIdOpen = !addTaskByIdOpen"
+              @click="addTaskByIdOpen = !addTaskByIdOpen; noteHostInteraction()"
             >{{ t.listAddTaskByIdToggle }}</button>
           </div>
           <form
@@ -223,7 +224,7 @@
               :disabled="pending"
               :aria-invalid="addTaskError ? 'true' : undefined"
               :aria-describedby="addTaskError ? 'tasks-list-detail-add-task-error' : undefined"
-              @input="addTaskError = null"
+              @input="addTaskError = null; noteHostInteraction()"
             />
             <button type="submit" data-testid="tasks-list-detail-add-task-submit" :disabled="pending || addTaskId.trim().length === 0">
               {{ t.listAddTask }}
@@ -414,6 +415,7 @@ import {
   type TaskGroup,
   type TaskList,
   type TaskListEvent,
+  type CollectionResult,
   type TaskListItem,
   type TaskListRole,
   type TaskPlacement,
@@ -425,7 +427,9 @@ import TaskRowDue from './TaskRowDue.vue'
 import { notifyListsChanged } from '../../tasks/tasksListsBus'
 import { checkListName, normalizeUserText } from '../../tasks/tasksDraft'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
+import { readTaskListBoardSnapshot } from '../../tasks/taskGroupBoardSnapshot'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
+import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 
 const route = useRoute()
 const router = useRouter()
@@ -519,9 +523,18 @@ function clearScopedActorNames(): void {
 
 const actorNames = createTaskPeopleNames({ onSwitch: reloadForAccount })
 
+function actorBaseName(event: TaskListEvent): string {
+  if (event.actorName !== undefined) return scopedActorNames.value.get(event.id) ?? ''
+  return actorNames.nameOf(event.actorId)
+}
+
+const actorsByName = computed(() => {
+  const state = eventsResult.value
+  return peopleByName(state.kind === 'ok' ? state.items.map((event) => [event.actorId, actorBaseName(event)] as const) : [])
+})
+
 function actorLabel(event: TaskListEvent): string {
-  if (event.actorName !== undefined) return scopedActorNames.value.get(event.id) || event.actorId
-  return actorNames.nameOf(event.actorId) || event.actorId
+  return personLabel(event.actorId, actorBaseName(event), actorsByName.value)
 }
 
 /** Directory lookup for events that omit actorName. List names are kept only when this read's
@@ -550,6 +563,15 @@ let groupsGeneration = 0
 let placementsGeneration = 0
 let eventsGeneration = 0
 let writeToken = 0
+let hostInteractions = 0
+
+function hostInteractionGeneration(): number {
+  return hostInteractions
+}
+
+function noteHostInteraction(): void {
+  hostInteractions += 1
+}
 
 // The viewer's own id, resolved once per account, for the creator half of the archive rule.
 const currentUserId = ref<string | null>(null)
@@ -578,6 +600,14 @@ const headerTitle = computed(() => (listResult.value.kind === 'ok' ? listResult.
 const canManage = computed(() => {
   const state = listResult.value
   return state.kind === 'ok' && (state.list.myRole === 'edit' || state.list.myRole === 'owner')
+})
+
+watch(canManage, (manage) => {
+  if (!manage) {
+    confirmingRemoveId.value = null
+    taskPickerOpen.value = false
+    clearCreateRetryBanner()
+  }
 })
 
 const canCreateInList = computed(() => canManage.value && itemsResult.value.kind === 'ok' && !orgMissing.value)
@@ -660,19 +690,34 @@ async function loadList(options: { quiet?: boolean } = {}): Promise<void> {
 
 // RULED(2026-10-07): [R04] — the rows link to the task's own page; nothing assumes a list
 // member sees the task in any list view.
-/** The list's items (every page; past the page bound the read is cut short). Any failure says the
- *  items are unavailable and leaves the rest of the page alone. */
-// [fe-21] the page state comes from the list read alone: an items read that fails, a 404 included,
-// only swaps the items section for "unavailable" (the header, rename and archive stay), and the
-// add-a-task form renders only while the items read is ok.
+/** The list's items (every page; past the page bound the read is cut short). A manual-read failure
+ *  says the items are unavailable; an automatic transient failure keeps the last good items. */
+// [fe-21] a manual items read that fails (a 404 included) only swaps the items section for
+// "unavailable" (the header, rename and archive stay); the add-a-task form needs an ok items read.
+function acceptItems(page: Extract<CollectionResult<TaskListItem>, { kind: 'ok' }>, lossesOnly = false): void {
+  const truncated = page.nextCursor !== undefined ? page.nextCursor !== null : page.items.length < page.total
+  if (!truncated && confirmingRemoveId.value !== null && !page.items.some((item) => item.id === confirmingRemoveId.value)) {
+    confirmingRemoveId.value = null
+  }
+  if (lossesOnly) {
+    if (truncated || itemsResult.value.kind !== 'ok') return
+    const ids = new Set(page.items.map(item => item.id))
+    const retained = itemsResult.value.items.filter(item => ids.has(item.id))
+    itemsResult.value = { kind: 'ok', items: retained, truncated: retained.length < page.items.length }
+    return
+  }
+  itemsResult.value = { kind: 'ok', items: page.items, truncated }
+}
+
 async function loadItems(options: { quiet?: boolean } = {}): Promise<void> {
   itemsGeneration += 1
   const mine = itemsGeneration
   if (!options.quiet) itemsResult.value = { kind: 'loading' }
-  const result = await listTaskListItems(listId.value, { isSuperseded: () => mine !== itemsGeneration || !actorNames.identityHolds() })
-  if (mine !== itemsGeneration || !actorNames.identityHolds()) return
+  const isSuperseded = () => mine !== itemsGeneration || !actorNames.identityHolds()
+  const result = await listTaskListItems(listId.value, { isSuperseded })
+  if (isSuperseded()) return
   if (result.kind === 'ok') {
-    itemsResult.value = { kind: 'ok', items: result.items, truncated: result.nextCursor !== undefined ? result.nextCursor !== null : result.items.length < result.total }
+    acceptItems(result)
     return
   }
   if (result.kind === 'org_missing') {
@@ -684,7 +729,7 @@ async function loadItems(options: { quiet?: boolean } = {}): Promise<void> {
 
 // RULED(2026-10-07): [R11] — every list has exactly one default group; a task without a
 // placement sits in it, after the placed ones.
-/** The list's groups (one page: the group cap fits in it). A failure leaves the items flat. */
+/** The list's groups (one page: the group cap fits in it). A manual-read failure leaves the items flat. */
 async function loadGroups(options: { quiet?: boolean } = {}): Promise<void> {
   groupsGeneration += 1
   const mine = groupsGeneration
@@ -707,8 +752,9 @@ async function loadPlacements(options: { quiet?: boolean } = {}): Promise<void> 
   placementsGeneration += 1
   const mine = placementsGeneration
   if (!options.quiet) placementsResult.value = { kind: 'loading' }
-  const result = await listTaskListGroupItems(listId.value, { isSuperseded: () => mine !== placementsGeneration || !actorNames.identityHolds() })
-  if (mine !== placementsGeneration || !actorNames.identityHolds()) return
+  const isSuperseded = () => mine !== placementsGeneration || !actorNames.identityHolds()
+  const result = await listTaskListGroupItems(listId.value, { isSuperseded })
+  if (isSuperseded()) return
   if (result.kind === 'ok') {
     placementsResult.value = { kind: 'ok', placements: result.items, truncated: result.items.length < result.total }
     return
@@ -720,10 +766,57 @@ async function loadPlacements(options: { quiet?: boolean } = {}): Promise<void> 
   placementsResult.value = { kind: 'unavailable' }
 }
 
+async function reloadBoardAutomatically(isCurrent: () => boolean): Promise<void> {
+  const snapshot = await readTaskListBoardSnapshot(listId.value, isCurrent)
+  if (!isCurrent()) return
+  const results = [snapshot.list, snapshot.items, snapshot.groups, snapshot.placements]
+  if (results.some((result) => result.kind === 'org_missing')) {
+    orgMissing.value = true
+    return
+  }
+  if (results.some(result => result.kind === 'forbidden' || (result.kind === 'error' && result.status === 401))) {
+    listResult.value = { kind: 'forbidden' }
+    return
+  }
+  if (results.some(result => result.kind === 'not_found')) {
+    listResult.value = { kind: 'not_found' }
+    return
+  }
+  if (snapshot.list.kind !== 'ok' || snapshot.items.kind !== 'ok' || snapshot.groups.kind !== 'ok' || snapshot.placements.kind !== 'ok') {
+    // A sibling read failed. Apply confirmed losses without granting new access
+    // or replacing a working board with a partially loaded one.
+    if (snapshot.list.kind === 'ok' && snapshot.list.list.myRole === 'read') {
+      listResult.value = { kind: 'ok', list: snapshot.list.list }
+    }
+    if (snapshot.items.kind === 'ok') acceptItems(snapshot.items, true)
+    return
+  }
+
+  listResult.value = { kind: 'ok', list: snapshot.list.list }
+  acceptItems(snapshot.items)
+  // Only a complete snapshot can replace both initial board reads still in flight.
+  groupsGeneration += 1
+  placementsGeneration += 1
+  groupsResult.value = {
+    kind: 'ok',
+    groups: snapshot.groups.items,
+    truncated: snapshot.groups.items.length < snapshot.groups.total,
+  }
+  placementsResult.value = {
+    kind: 'ok',
+    placements: snapshot.placements.items,
+    truncated: snapshot.placements.items.length < snapshot.placements.total,
+  }
+}
+
 /** The board's quiet re-read: the groups and the placements; with `items` (a 404, the refresh
- *  button) also the items and the list itself — [fe-44] the members dialog's 404 rule: a viewer who
- *  lost the list sees not_found, a changed role changes the controls. */
-async function reloadBoard(options: { items?: boolean } = {}): Promise<void> {
+ *  button) also the items and the list itself. Automatic responses commit as one snapshot, so any
+ *  denial retires the whole stale page and transient failures retain the last good state. */
+async function reloadBoard(options: { items?: boolean; isCurrent?: () => boolean } = {}): Promise<void> {
+  if (options.isCurrent !== undefined) {
+    await reloadBoardAutomatically(options.isCurrent)
+    return
+  }
   await Promise.all([
     options.items ? reloadListQuietly() : undefined,
     options.items ? loadItems({ quiet: true }) : undefined,
@@ -838,6 +931,7 @@ function openRename(): void {
   if (state.kind !== 'ok' || pending.value) return
   renameDraft.value = state.list.name
   renameError.value = null
+  noteHostInteraction()
   renameOpen.value = true
   void focusAfterSwap(() => pageRef.value, 'tasks-list-detail-rename-input')
 }
@@ -856,11 +950,13 @@ function cancelRename(): void {
 
 // [fe-50] the remove confirmation swaps out the row's remove button, and cancel swaps it back.
 function openRemoveConfirm(taskId: string): void {
+  noteHostInteraction()
   confirmingRemoveId.value = taskId
   void focusAfterSwap(() => pageRef.value, 'tasks-list-detail-item-remove-confirm-yes', { attr: 'data-task-id', value: taskId })
 }
 
 function cancelRemoveConfirm(taskId: string): void {
+  noteHostInteraction()
   confirmingRemoveId.value = null
   void focusAfterSwap(() => pageRef.value, 'tasks-list-detail-item-remove', { attr: 'data-task-id', value: taskId })
 }
@@ -963,6 +1059,7 @@ async function addTaskById(taskId: string, options: { clearInput: boolean }): Pr
  *  hands focus back to it on close. */
 function openTaskPicker(event: MouseEvent): void {
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
+  noteHostInteraction()
   taskPickerOpen.value = true
 }
 
@@ -1028,6 +1125,7 @@ function closeMembers(): void {
 /** The first click that discovers a different reader refreshes the page instead of opening the old list. */
 function onOpenMembers(): void {
   if (!actorNames.identityHolds()) return
+  noteHostInteraction()
   membersOpen.value = true
 }
 
@@ -1047,6 +1145,7 @@ function reloadListQuietly(): Promise<void> {
 
 /** Everything that belongs to the list that was showing. */
 function resetPage(): void {
+  hostInteractions += 1
   listGeneration += 1
   itemsGeneration += 1
   groupsGeneration += 1

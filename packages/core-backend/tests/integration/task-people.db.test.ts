@@ -16,6 +16,7 @@ import {
   type SeededTaskActor,
 } from '../helpers/task-m4-fixtures'
 import { rawRequest, startTasksListener, tasksClient, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * Task usability package 1b: the people directory (`GET /api/tasks/people`) and the people on one
@@ -140,6 +141,7 @@ function post(path: string, bearer: string, body: unknown): Promise<Reply> {
 async function search(term: string, bearer: string, extra = ''): Promise<{ items: Item[]; hasMore: boolean; text: string }> {
   const reply = await get(`/api/tasks/people?q=${encodeURIComponent(term)}${extra}`, bearer)
   expect(reply.status, reply.text).toBe(200)
+  assertTaskResponse('GET', '/api/tasks/people', reply.status, reply.body)
   const body = reply.body as { items: Item[]; hasMore: boolean; requiresQuery: boolean }
   expect(body.requiresQuery).toBe(false)
   return { items: body.items, hasMore: body.hasMore, text: reply.text }
@@ -148,6 +150,7 @@ async function search(term: string, bearer: string, extra = ''): Promise<{ items
 async function resolve(ids: string[], bearer: string): Promise<Item[]> {
   const reply = await get(`/api/tasks/people?ids=${ids.map(encodeURIComponent).join(',')}`, bearer)
   expect(reply.status, reply.text).toBe(200)
+  assertTaskResponse('GET', '/api/tasks/people', reply.status, reply.body)
   return (reply.body as { items: Item[] }).items
 }
 
@@ -276,6 +279,10 @@ describe('people directory: bounds and fields', () => {
     const stamp = stampOf()
     const orgId = orgOf('bnd', stamp)
     const caller = await actor('bnd', stamp, orgId)
+    const blank = await get('/api/tasks/people', caller.bearer)
+    expect(blank.status).toBe(200)
+    assertTaskResponse('GET', '/api/tasks/people', blank.status, blank.body)
+    expect(blank.body).toEqual({ items: [], hasMore: false, requiresQuery: true, limit: 20, minQueryLength: 1 })
     const term = `Bnd${stamp}`
     const ids: string[] = []
     for (let i = 1; i <= 21; i += 1) ids.push(await person(`usrB_${i}_${stamp}`, orgId, { name: `${term} ${String(i).padStart(2, '0')}` }))

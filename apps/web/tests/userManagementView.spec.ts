@@ -3941,6 +3941,140 @@ describe('UserManagementView', () => {
         expect(creates()).toHaveLength(0)
       })
 
+      it.each(['subscriber-first', 'storage-first', 'other-account'])(
+        'keeps the interrupted creation notice in the form only for its administrator (%s)',
+        async order => {
+          mountCatalogues()
+          await flushUi(20)
+          field<HTMLButtonElement>('[data-testid="open-create-user"]').click()
+          await flushUi(20)
+          const panel = field<HTMLElement>('.user-admin__modal--open[aria-hidden="false"]')
+          const actor = authState.adminId
+          let release!: () => void
+          const held = new Promise<void>(resolve => { release = resolve })
+          const base = apiFetchMock.getMockImplementation()!
+          apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url === '/api/admin/users' && init?.method === 'POST') await held
+            return base(url, init)
+          })
+          try {
+            findButtonByText(container!, '确认创建').click()
+            await confirmAdminAuthorization(container!)
+            expect(creates()).toHaveLength(1)
+            authState.adminId = ''
+            localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'changing', epoch: crypto.randomUUID() }))
+            if (order === 'storage-first') signalSwitch()
+            else {
+              notifyAuthPrincipalChange()
+              await flushUi()
+              window.dispatchEvent(new StorageEvent('storage', { key: EXPLICIT_SESSION_ORG_KEY }))
+            }
+            await settleRendered()
+            expect(container!.textContent).toContain('当前登录身份还没读到，授权操作已暂停')
+            authState.adminId = order === 'other-account' ? 'next-admin' : actor
+            publishOrg('beta')
+            signalSwitch()
+            await settleRendered()
+          } finally {
+            release()
+            await flushUi(20)
+          }
+          expect(creates()).toHaveLength(1)
+          expect(container!.textContent).not.toContain('用户已创建')
+          const notice = '请在原企业核对邀请结果'
+          if (order === 'other-account') expect(container!.textContent).not.toContain(notice)
+          else {
+            expect(panel.textContent).toContain(notice)
+            panel.querySelector<HTMLButtonElement>('.user-admin__modal-backdrop')!.click()
+            await flushUi()
+            expect(container!.textContent).not.toContain(notice)
+          }
+        },
+      )
+
+      it.each(['resend', 'revoke', 'late list', 'late resend', 'late revoke', 'stale click'])(
+        'drops previous invitation details on a direct switch (%s)',
+        async phase => {
+          mountCatalogues()
+          await flushUi(20)
+          const record = { id: 'prior', email: 'prior@example.test', status: 'pending', inviteToken: 'sample' }
+          const base = apiFetchMock.getMockImplementation()!
+          let release!: () => void
+          const held = new Promise<void>(resolve => { release = resolve })
+          let reads = 0
+          const writes: string[] = []
+          const checks: Array<((headers: Headers) => void) | undefined> = []
+          apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit & { assertSession?: (headers: Headers) => void }) => {
+            const path = String(input).split('?')[0]
+            if (path === '/api/admin/invites') {
+              if (++reads === 2 && phase === 'late list') await held
+              return createJsonResponse({ ok: true, data: { items: [record] } })
+            }
+            if (!path.startsWith('/api/admin/invites/prior/')) return base(input, init)
+            writes.push(path)
+            checks.push(init?.assertSession)
+            if (phase.startsWith('late ')) await held
+            return createJsonResponse({ ok: true, data: { onboarding: { inviteMessage: 'prior note' } } })
+          })
+          const tab = field<HTMLButtonElement>('[data-testid="pending-invites-tab"]')
+          tab.click()
+          await flushUi()
+          const refresh = findButtonByText(container!, '刷新邀请记录')
+          refresh.click()
+          await flushUi(20)
+          expect(tab.querySelector('.user-admin__tab-count')?.textContent).toBe('1')
+          const revoke = phase.endsWith('revoke')
+          const action = findButtonByText(container!, revoke ? '撤销邀请' : '重发邀请')
+          const headers = new Headers(authHeaders())
+          if (phase === 'late list') refresh.click()
+          else if (phase !== 'stale click') action.click()
+          await flushUi(20)
+          if (phase === 'resend' || phase === 'revoke') expect(pageStatus()).toContain(record.email)
+          if (phase !== 'revoke') authState.adminId = 'next-admin'
+          publishOrg('beta')
+          notifyAuthPrincipalChange()
+          if (phase === 'stale click') action.click()
+          await settleRendered()
+          release()
+          await flushUi(20)
+          expect(writes).toEqual(phase === 'stale click' || phase === 'late list'
+            ? [] : ['/api/admin/invites/prior/' + (revoke ? 'revoke' : 'resend')])
+          expect(reads).toBe(['resend', 'revoke', 'late list'].includes(phase) ? 2 : 1)
+          expect(pageStatus()).not.toContain(record.email)
+          expect(container!.querySelector('.user-admin__invite-list')).toBeNull()
+          expect(tab.querySelector('.user-admin__tab-count')).toBeNull()
+          expect(refresh.disabled).toBe(false)
+          for (const check of checks) {
+            expect(check).toBeTypeOf('function')
+            expect(() => check!(headers)).toThrow()
+          }
+        },
+      )
+
+      it('drops previous invitation details on a direct switch before storage notification', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        const base = apiFetchMock.getMockImplementation()!
+        let release!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+          if (String(input).split('?')[0] !== '/api/admin/invites') return base(input, init)
+          await held
+          return createJsonResponse({ ok: true, data: { items: [{ id: 'prior', email: 'prior@example.test', status: 'pending' }] } })
+        })
+        field<HTMLButtonElement>('[data-testid="pending-invites-tab"]').click()
+        await flushUi()
+        const refresh = findButtonByText(container!, '刷新邀请记录')
+        refresh.click()
+        await flushUi()
+        expect(refresh.disabled).toBe(true)
+        publishOrg('beta')
+        release()
+        await flushUi(20)
+        expect(refresh.disabled).toBe(false)
+        expect(container!.querySelector('.user-admin__invite-list')).toBeNull()
+      })
+
       it('ignores an already sent create response after the invite moves to a new organization', async () => {
         mountCatalogues()
         await flushUi(20)

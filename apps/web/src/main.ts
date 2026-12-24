@@ -4,6 +4,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHistory } from 'vue-router'
+import { installTodoReturn } from './todo/todoReturn'
 import ElementPlus from 'element-plus'
 import 'element-plus/dist/index.css'
 // MetaSheet design tokens (single source of truth per the UI foundation
@@ -26,6 +27,7 @@ import { resolveAdminRouteRedirect } from './router/adminAccess'
 import { appRoutes } from './router/appRoutes'
 import { buildRouteGuardContext, buildRouteGuardInput, resolveRouteGuardDecision } from './router/guardPolicy'
 import { ROUTE_PATHS } from './router/types'
+import { resolveLegacyWorkbenchBookmarkRedirect } from './views/integrationWorkbenchLanding'
 import { resolveRouteDocumentTitle } from './router/routeTitles'
 import { useFeatureFlags } from './stores/featureFlags'
 import { resolvePreferredLocale } from './utils/localePreference'
@@ -53,6 +55,7 @@ const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: appRoutes,
 })
+installTodoReturn(router)
 
 function requiresPasswordChange(user: unknown): boolean {
   if (!user || typeof user !== 'object') return false
@@ -78,6 +81,11 @@ function isFailClosedManagementRoute(to: {
 }
 
 router.beforeEach(async (to, _from, next) => {
+  const legacyWorkbench = resolveLegacyWorkbenchBookmarkRedirect(to)
+  if (legacyWorkbench) {
+    return next(legacyWorkbench)
+  }
+
   const auth = useAuth()
   const token = auth.getToken()
   const isLoginRoute = to.path === ROUTE_PATHS.LOGIN

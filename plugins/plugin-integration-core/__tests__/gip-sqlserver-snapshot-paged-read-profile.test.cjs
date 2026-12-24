@@ -515,7 +515,7 @@ function profileHasNoStaticRuntimeConsumer() {
         continue
       }
       if (fs.readFileSync(absolute, 'utf8').includes(moduleToken)) {
-        consumers.push(path.relative(workspace, absolute))
+        consumers.push(path.relative(workspace, absolute).split(path.sep).join('/'))
       }
     }
   }

@@ -14,10 +14,8 @@
     >
       {{ resolvedEmptyText }}
     </div>
+    <template v-for="row in approvals" v-else :key="row.id">
     <button
-      v-for="row in approvals"
-      v-else
-      :key="row.id"
       type="button"
       class="approval-mobile-list__card"
       data-testid="approval-mobile-card"
@@ -26,12 +24,19 @@
     >
       <div class="approval-mobile-list__card-top">
         <span class="approval-mobile-list__title">{{ row.title ?? t.titleFallback }}</span>
-        <StatusTag v-bind="closeReasons.tagProps(row)" size="sm" />
+        <strong v-if="isBatchPostComplete(row)">{{ batchCompletedLabel(isZh) }}</strong>
+        <StatusTag v-else v-bind="closeReasons.tagProps(row)" size="sm" />
       </div>
       <div class="approval-mobile-list__meta">
         <span class="approval-mobile-list__request-no">{{ row.requestNo ?? '-' }}</span>
+        <span
+          v-if="isAttendanceApprovalRow(row)"
+          class="approval-mobile-list__attendance-tag"
+          data-testid="approval-attendance-type-tag"
+        >{{ attendanceTypeTagText(row, isZh) }}</span>
         <span class="approval-mobile-list__requester">{{ row.requester?.name ?? '-' }}</span>
       </div>
+      <BatchPostProgress v-if="row.batchPost" :posts="row.batchPost.postProgress" :is-zh="isZh" />
       <!-- B2-01: key-field summary — same muted glance line as the desktop table's title column,
            built from the LIVE template schema cache the parent passes down (see
            useApprovalListFieldSummary.ts for the live-label drift caveat). Absent for rows with no
@@ -46,11 +51,13 @@
       <div
         class="approval-mobile-list__date"
         :class="`approval-mobile-list__date--${waitSeverity(row.createdAt)}`"
-        :title="formatDate(row.createdAt)"
+        :title="formatRowDate(row)"
       >
         {{ waitingPhrase(formatRelativeWait(row.createdAt, isZh), isZh) }}
       </div>
     </button>
+    <BatchFillLink v-if="row.batchPost?.postLabel" :row="row" :is-zh="isZh" />
+    </template>
   </div>
 </template>
 
@@ -58,11 +65,16 @@
 import { computed, watch } from 'vue'
 import type { FormSchema, UnifiedApprovalDTO } from '../../types/approval'
 import { useLocale } from '../../composables/useLocale'
+import { attendanceTypeTagText, isAttendanceApprovalRow } from './attendanceRowDisplay'
+import { isAttendanceApproval } from '../../approvals/attendanceRequestLink'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
 import { formatApprovalInstant } from '../../approvals/instantDisplay'
 import { resolveRowSummaryLine } from '../../approvals/useApprovalListFieldSummary'
 import { useCancelRoundCloseReasons } from '../../approvals/useCancelRoundCloseReasons'
 import StatusTag from '../../components/status/StatusTag.vue'
+import BatchFillLink from './BatchFillLink.vue'
+import BatchPostProgress from './BatchPostProgress.vue'
+import { batchCompletedLabel, isBatchPostComplete } from './batchPost'
 
 // T3-1 v0 — dedicated touch-first list card (ballot Q10). Replaces the desktop
 // `el-table` (fixed column widths + horizontal scroll + tiny row-click targets)
@@ -84,11 +96,15 @@ const props = withDefaults(
     // only formats whatever is already cached; a templateId with no entry yet (not fetched / still
     // in flight / fetch failed) or a row with no templateId simply renders no summary line.
     templateSchemas?: Map<string, FormSchema>
+    // Company-zone display (owner ruling 2026-12-17): formats an attendance row's created time
+    // (company zone, or the labeled device zone); other rows keep the shared formatter.
+    attendanceInstant?: ((row: UnifiedApprovalDTO, value: string) => string | null) | null
   }>(),
   {
     loading: false,
     emptyText: undefined,
     templateSchemas: () => new Map(),
+    attendanceInstant: null,
   },
 )
 
@@ -131,6 +147,14 @@ const resolvedEmptyText = computed(() => props.emptyText ?? t.value.empty)
 function formatDate(dateStr: string): string {
   if (!dateStr) return '-'
   return formatApprovalInstant(dateStr, t.value.dateLocale) ?? dateStr
+}
+
+// Company-zone display (owner ruling 2026-12-17): same attendance-row rule as the desktop table.
+function formatRowDate(row: UnifiedApprovalDTO): string {
+  if (row.createdAt && props.attendanceInstant && isAttendanceApproval(row)) {
+    return props.attendanceInstant(row, row.createdAt) ?? row.createdAt
+  }
+  return formatDate(row.createdAt)
 }
 
 // B2-01: same row-summary glue the desktop table uses, resolved against the `templateSchemas`
@@ -194,6 +218,16 @@ function rowSummaryLine(row: UnifiedApprovalDTO): string {
   font-weight: 600;
   color: var(--el-text-color-primary);
   line-height: 1.4;
+}
+
+.approval-mobile-list__attendance-tag {
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  white-space: nowrap;
 }
 
 .approval-mobile-list__meta {

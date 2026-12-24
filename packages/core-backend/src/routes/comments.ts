@@ -396,17 +396,11 @@ async function resolveCommentInboxScope(
 /** #5840 — the refusal for a mark-all-read that names someone other than the caller. Values-free. */
 const MARK_READ_OTHER_USER_MESSAGE = 'Comments can only be marked read for the signed-in user'
 
-/**
- * #5808 — whose comments on a list page get `mentionLabels` (see CommentService.getComments). Only an
- * interactive session caller's own comments, i.e. the comments the edit UI can open: an API-token
- * request (`apiTokenId`, set by apiTokenAuth) gets none — the token surface cannot reach the mention
- * search either, so labels there would be a new disclosure — and so does a request without an
- * authenticated user id.
- */
-function mentionLabelsAuthorFor(req: Request, context: CommentReadContext): string | undefined {
+// Only interactive sessions receive author names and, for their own comments, #5808 mention labels.
+// API tokens have a user id too. The legacy user header is not an authenticated session.
+function commentSessionUserId(req: Request, authenticatedUserId: string): string | undefined {
   if (typeof req.apiTokenId === 'string' && req.apiTokenId.length > 0) return undefined
-  const authorId = context.authenticatedUserId.trim()
-  return authorId.length > 0 ? authorId : undefined
+  return authenticatedUserId.trim() || undefined
 }
 
 function isRowDenied(context: CommentReadContext, rowId?: string): boolean {
@@ -546,7 +540,8 @@ export function commentsRouter(injector?: Injector): Router {
         viewerId: context.userId,
         excludeRowIds: deniedRows(context),
       }
-      const mentionLabelsAuthorId = mentionLabelsAuthorFor(req, context)
+      const mentionLabelsAuthorId = commentSessionUserId(req, context.authenticatedUserId)
+      options.includeAuthorNames = Boolean(mentionLabelsAuthorId)
       if (mentionLabelsAuthorId) options.mentionLabelsAuthorId = mentionLabelsAuthorId
       const result = await commentService.getComments(spreadsheetId, options)
       return res.json({ ok: true, data: { items: result.items, total: result.total, limit, offset } })
@@ -622,7 +617,8 @@ export function commentsRouter(injector?: Injector): Router {
       const offset = clampOffset(parsed.data.offset)
       // #5831 part B: only readable, live sheets and non-denied rows, filtered before COUNT/LIMIT.
       const inbox = await resolveCommentInboxScope(req, commentService)
-      const result = await commentService.getInbox(inbox.userId, { limit, offset }, inbox.scope)
+      const includeAuthorNames = Boolean(commentSessionUserId(req, inbox.userId))
+      const result = await commentService.getInbox(inbox.userId, { limit, offset, includeAuthorNames }, inbox.scope)
       // 客户反馈 2026-09-24 #4c follow-up: the inbox page loads no /context, so the page carries the instance
       // business timezone (a zone id, instance-wide, not actor data) for its comment times.
       return res.json({
@@ -799,6 +795,7 @@ export function commentsRouter(injector?: Injector): Router {
         parentId: parsed.data.parentId,
         mentions: parsed.data.mentions,
         authorId: context.userId,
+        includeAuthorNames: Boolean(commentSessionUserId(req, context.authenticatedUserId)),
         oapiAudit: buildOapiAuditContext(req, 'create', 'comments:write'),
       })
       return res.status(201).json({ ok: true, data: { comment } })
@@ -827,7 +824,10 @@ export function commentsRouter(injector?: Injector): Router {
       const context = await resolveCommentIdContext(req, res, commentService, commentId)
       if (!context) return // #5831: the comment's own sheet — read gate, liveness, row deny
       if (refuseCommentWriteOnReadOnlySheet(res, context)) return // S3 fix round 1 (R11)
-      const comment = await commentService.updateComment(commentId, getUserId(req), parsed.data)
+      const comment = await commentService.updateComment(commentId, getUserId(req), {
+        ...parsed.data,
+        includeAuthorNames: Boolean(commentSessionUserId(req, context.authenticatedUserId)),
+      })
       return res.json({ ok: true, data: { comment } })
     } catch (error) {
       logger.error('Failed to update comment', error as Error)

@@ -134,6 +134,15 @@ test('RC3: the run layout must be exactly the sealed seven keys with a required 
   conflict({ projectKeyTarget: 'totalQty' })
 })
 
+test('#7251: remote values cannot reconstruct a source-only identity or authorize a reconcile search', async () => {
+  const { yidaObservedBusinessKey, assertYidaReconcileLayout } = await planPromise
+  const keyDefinition = { algorithm: 'yida-source-identity-v1', fields: [] }
+  const formData = { project: 'DEMO-P1', drawingNo: 'DRW-1', partName: 'Synthetic part', specification: 'spec', materialGrade: 'MAT' }
+  assert.deepEqual(yidaObservedBusinessKey({ locator: TARGET, keyDefinition, formData }), { comparable: false })
+  assert.throws(() => assertYidaReconcileLayout({ keyDefinition, expectedKeyTargets: Object.keys(formData),
+    projectKeyTarget: 'project' }), { code: 'YIDA_RECONCILE_PLAN_CONFLICT' })
+})
+
 test('RC4: the holder of the fence tuple decides the outcome, never a ledger update', async () => {
   const { classifyYidaReconcileRecord } = await planPromise
   const classify = (holder, mode = 'register') => classifyYidaReconcileRecord({ mode, holder, observedInstanceId: 'FINST-1' })

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { types } from 'node:util'
 import canonical from './gip-canonical-json.cjs'
-import { buildYidaStaticPlan, parseYidaStaticRows, transformDependencies, validateYidaStaticConfig, YidaStaticPlanError } from './yida-static-plan.mjs'
+import { buildYidaStaticPlan, parseYidaStaticRows, transformDependencies, validateYidaStaticConfig, YidaStaticPlanError,
+  YIDA_SOURCE_IDENTITY_ALGORITHM, yidaUsesSourceIdentity } from './yida-static-plan.mjs'
 import { buildYidaProjectAllocationPreview, YidaAllocationError } from './stock-preparation-yida-allocation.mjs'
 
 // Pure, unregistered local draft compilation. Neither a locator nor a digest
@@ -117,13 +118,26 @@ function compareCodePoints(left, right) {
 
 const hash = text => createHash('sha256').update(text, 'utf8').digest('hex')
 const hashCanonical = value => hash(stableCanonicalStringify(value))
+const creationIdentity = (keyValue, projectNo) => hashCanonical({ version: 1, kind: 'yida-creation-identity', keyValue, projectNo })
 
 // Returns the plan and, for every planned row, its origin: the source row index and the project the row
 // carries (the allocated project, or null when the rows are planned as written).
-function compilePlan(config, rowsText, allocation) {
+function compilePlan(config, rowsText, allocation, identitySource) {
   try {
     if (allocation.mode === 'original') {
       const rows = parseYidaStaticRows(rowsText, config)
+      if (identitySource !== undefined) {
+        // #7251: verify the physical key column and its raw values BEFORE projecting the
+        // server's logical identity. This column is absent from fieldMap and never sent.
+        const binding = parseSourceBinding(identitySource, rows)
+        if (binding.keyAlias !== 'idempotencyKey') fail(ROW_PROBLEM.SOURCE_KEY_FIELD_MISMATCH)
+        const projected = rows.map((row, index) => {
+          const { keyValue, projectNo } = binding.records[index]
+          return { ...row, idempotencyKey: creationIdentity(keyValue, projectNo) }
+        })
+        return { plan: buildYidaStaticPlan({ config, rows: projected }), binding,
+          sourceRows: rows, origins: rows.map((_, index) => ({ sourceIndex: index, project: null })) }
+      }
       const plan = buildYidaStaticPlan({ config, rows })
       return { plan, sourceRows: rows, origins: rows.map((_, index) => ({ sourceIndex: index, project: null })) }
     }
@@ -155,7 +169,12 @@ function text(value, max = 128) {
 // Closed shape of the host-supplied binding. Every id is opaque text; aliases are planner identifiers; the
 // key column must be one of the bound columns; records align one-to-one with the source rows.
 function parseSourceBinding(value, sourceRows) {
-  exactRecord(value, BINDING_KEYS)
+  const versioned = Object.hasOwn(value ?? {}, 'profileVersion')
+  const profiled = Object.hasOwn(value ?? {}, 'profileDigest')
+  exactRecord(value, profiled ? [...BINDING_KEYS, 'profileVersion', 'profileDigest']
+    : versioned ? [...BINDING_KEYS, 'profileVersion'] : BINDING_KEYS)
+  if (versioned && (!Number.isSafeInteger(value.profileVersion) || value.profileVersion < 1)) fail('INPUT')
+  if (profiled && (typeof value.profileDigest !== 'string' || !/^[0-9a-f]{64}$/.test(value.profileDigest))) fail('INPUT')
   const sheetId = text(value.sheetId), keyFieldId = text(value.keyFieldId)
   if (!value.fieldBindings || typeof value.fieldBindings !== 'object' || Array.isArray(value.fieldBindings)) fail('INPUT')
   const fieldBindings = {}
@@ -209,7 +228,7 @@ function bindRow(binding, origin, fieldDependencies) {
   return {
     sourceBinding,
     sourceRecordDigest: hashCanonical({ version: 1, kind: 'yida-source-record', ...sourceBinding }),
-    creationIdentityDigest: hashCanonical({ version: 1, kind: 'yida-creation-identity', keyValue: record.keyValue, projectNo }),
+    creationIdentityDigest: creationIdentity(record.keyValue, projectNo),
   }
 }
 
@@ -234,7 +253,37 @@ function assertValidPlan(plan, intent) {
   }
 }
 
-function compile(input, versions, persistent = false) {
+// Registration, configuration edits and send selection must derive the same
+// locator and business-key definition, independently of any example row.
+function targetDefinition(config) {
+  const locator = config.target
+  const locatorDigest = hashCanonical({ version: 1, kind: 'yida-local-locator', ...locator })
+  const keyDefinition = yidaUsesSourceIdentity(config) ? { algorithm: YIDA_SOURCE_IDENTITY_ALGORITHM, fields: [] } : {
+    algorithm: 'yida-protocol-v2',
+    // v2 names key parts by source column (one entry per column); v3 by primary target.
+    // Both yield the same definition for the same layout, so the digests stay comparable.
+    fields: config.businessKey.map(keyField => {
+      const entry = config.version === 3
+        ? config.fieldMap.find(field => field.transform === 'direct' && field.target === keyField)
+        : config.fieldMap.find(field => field.source === keyField)
+      return { target: entry.target, type: entry.type, empty: config.emptyKeyFields.includes(keyField) }
+    }).sort((left, right) => compareCodePoints(left.target, right.target)),
+  }
+  return { locator, locatorDigest, keyDefinition, keyDefinitionDigest: hashCanonical(keyDefinition) }
+}
+
+// Private save-time check. A mapping has no row data, so it cannot create a draft.
+export function compileYidaTargetDefinition(input) {
+  try {
+    bounded(input, INPUT_BUDGET)
+    const checked = validateYidaStaticConfig(deepCloneFrozenCanonical(input))
+    if (!checked.valid || checked.normalized.version !== 2 || checked.normalized.intent !== 'create') fail('CONFIG')
+    const { locatorDigest, keyDefinitionDigest } = targetDefinition(checked.normalized)
+    return Object.freeze({ locatorDigest, keyDefinitionDigest })
+  } catch (error) { throw new YidaDraftPlanError(ownErrors.get(error) || 'INPUT') }
+}
+
+function compile(input, versions, purpose = 'local') {
   try {
     bounded(input, INPUT_BUDGET)
     const hasBinding = Boolean(input) && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, 'sourceBinding')
@@ -246,6 +295,9 @@ function compile(input, versions, persistent = false) {
     if (!checked.valid) fail('CONFIG')
     const config = checked.normalized
     const allocation = owned.allocation
+    const sourceOnly = yidaUsesSourceIdentity(config)
+    if (sourceOnly && allocation?.mode !== 'original') fail('CONFIG')
+    if (sourceOnly && purpose === 'send' && !hasBinding) fail(ROW_PROBLEM.SOURCE_UNBOUND)
     if (allocation?.mode === 'original') exactRecord(allocation, ['mode'])
     else {
       // Q4 (R-88): quantityRounding is optional; the allocation module owns its values and mode pairing.
@@ -258,15 +310,16 @@ function compile(input, versions, persistent = false) {
     // stored plan_digest and golden stays byte-identical, while a legacy-1dp plan can never share a digest with
     // an exact one even when the rounded shares happen to be exact.
     const legacyRounding = allocation.mode !== 'original' && allocation.quantityRounding === 'legacy-1dp'
-    const { plan, sourceRows, origins } = compilePlan(config, owned.rowsText, allocation)
+    const { plan, sourceRows, origins, binding: projectedBinding } = compilePlan(config, owned.rowsText, allocation,
+      sourceOnly && hasBinding ? owned.sourceBinding : undefined)
     assertValidPlan(plan, config.intent)
-    const binding = hasBinding ? parseSourceBinding(owned.sourceBinding, sourceRows) : null
+    const binding = projectedBinding ?? (hasBinding ? parseSourceBinding(owned.sourceBinding, sourceRows) : null)
     // The persistent send entry refuses a generated field on an unbound row, whatever its template (addendum
     // 2026-11-06; row problem SOURCE_UNBOUND, its own kind since slice YE). A binding covers every row of a draft or
     // none, so this is per draft. Main's R-71 ⑦.4 core (#6777) admits the `generated` transform, so this check is
     // live. The local recompute (compileYidaLocalDraft) needs no binding. This is an extra check, not the uniqueness
     // guarantee (v2.3 §3.3: the fences are).
-    if (persistent && binding === null && config.fieldMap.some(entry => entry.transform === 'generated')) fail(ROW_PROBLEM.SOURCE_UNBOUND)
+    if (purpose !== 'local' && binding === null && config.fieldMap.some(entry => entry.transform === 'generated')) fail(ROW_PROBLEM.SOURCE_UNBOUND)
     const fieldDependencies = binding ? dependenciesByTarget(config, binding.fieldBindings) : null
     // The preset parts: rowIdOf and projectOf name the two inputs the code is minted from (G1 makes projectOf a key
     // target; the hook below ties both to the row's creation identity).
@@ -279,20 +332,7 @@ function compile(input, versions, persistent = false) {
     if (binding && presetParts.some(part => config.fieldMap.find(entry => entry.transform === 'direct' && entry.target === part.rowIdOf)?.source
       !== binding.keyAlias)) fail(ROW_PROBLEM.SOURCE_KEY_FIELD_MISMATCH)
     const source = { config, rowsText: owned.rowsText, allocation, ...(hasBinding ? { sourceBinding: owned.sourceBinding } : {}) }
-    const locator = config.target
-    const locatorDigest = hashCanonical({ version: 1, kind: 'yida-local-locator', ...locator })
-    const keyDefinition = {
-      algorithm: 'yida-protocol-v2',
-      // v2 names key parts by source column (one entry per column); v3 by primary target.
-      // Both yield the same definition for the same layout, so the digests stay comparable.
-      fields: config.businessKey.map(keyField => {
-        const entry = config.version === 3
-          ? config.fieldMap.find(field => field.transform === 'direct' && field.target === keyField)
-          : config.fieldMap.find(field => field.source === keyField)
-        return { target: entry.target, type: entry.type, empty: config.emptyKeyFields.includes(keyField) }
-      }).sort((left, right) => compareCodePoints(left.target, right.target)),
-    }
-    const keyDefinitionDigest = hashCanonical(keyDefinition)
+    const { locator, locatorDigest, keyDefinition, keyDefinitionDigest } = targetDefinition(config)
     // A bound row adds its two digests and its per-row binding (§7.2); an unbound row's spec is byte-identical
     // to the pre-binding shape, so every stored unbound plan_digest and every v2 golden stays as it was.
     const rowSpecs = plan.rows.map(row => {
@@ -333,6 +373,10 @@ function compile(input, versions, persistent = false) {
     // the same mapping reuses the operation while a changed binding is a new operation.
     const planDigest = hashCanonical({
       version: 1, kind: 'yida-local-plan', locator, keyDefinition, intent: config.intent,
+      // The profile revision invalidates operation reuse. It never changes a row's source
+      // binding, business identity or payload. The encrypted source retains it for replay.
+      ...(Object.hasOwn(owned.sourceBinding ?? {}, 'profileVersion') ? { profileVersion: owned.sourceBinding.profileVersion } : {}),
+      ...(Object.hasOwn(owned.sourceBinding ?? {}, 'profileDigest') ? { profileDigest: owned.sourceBinding.profileDigest } : {}),
       ...(config.version === 3 ? { mapping: 3 } : {}),
       ...(legacyRounding ? { quantityRounding: 'legacy-1dp' } : {}),
       rows: rowSpecs.map(({ businessKeyDigest, payloadDigest, sourceRecordDigest, creationIdentityDigest }) => ({
@@ -355,11 +399,15 @@ export function compileYidaDraft(input) {
   return compile(input, [2])
 }
 
-// R-71 ⑦.3: the persistent send path (draft store, send authority, owner send port) compiles v2
-// or v3. A v3 draft can only go to a target whose sealed key definition it matches exactly.
-// It is the one entry that refuses a generated field on an unbound row (kind SOURCE_UNBOUND).
+// The store also persists initialization examples. An unbound v2 source-only example
+// can seal the target's layout, but never becomes a sendable row.
+export function compileYidaStoredDraft(input) {
+  return compile(input, [2, 3], 'store')
+}
+
+// The send path requires server bindings for generated fields and source-only identities.
 export function compileYidaSendDraft(input) {
-  return compile(input, [2, 3], true)
+  return compile(input, [2, 3], 'send')
 }
 
 // The closed per-row binding shape a bound row spec carries (host re-authorization and write-back read it).

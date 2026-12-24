@@ -5,8 +5,10 @@
  * the insert fails as 422, not a raw constraint error. More than
  * `TASK_ASSIGNEE_SOFT_LIMIT` distinct ids is 422 LIMIT.
  */
+import { createHash } from 'node:crypto'
 import { isStorableText } from '../tasks/task-ids'
 import { TASK_ASSIGNEE_SOFT_LIMIT } from '../tasks/task-membership'
+import type { TaskDateFields } from '../tasks/task-edit'
 
 const PRINTABLE_ID = /^[!-~]+$/
 
@@ -46,6 +48,35 @@ export function isValidMemberId(value: unknown): value is string {
     && PRINTABLE_ID.test(value)
     && value !== '.'
     && value !== '..'
+}
+
+const CREATE_KEY = /^[A-Za-z0-9_-]{8,64}$/
+
+export function isCreateKey(value: unknown): value is string {
+  return typeof value === 'string' && CREATE_KEY.test(value)
+}
+
+export function fingerprintTaskCreate(input: {
+  title: string
+  assignees: readonly string[]
+  completionMode: 'all' | 'any'
+  dates: TaskDateFields
+  dueAt: Date | null
+  remindAt: Date | null | undefined
+}): string {
+  const normalized = {
+    title: input.title,
+    assignees: [...new Set(input.assignees)].sort(),
+    completionMode: input.completionMode,
+    dueDate: input.dates.dueDate,
+    dueTime: input.dates.dueTime,
+    startDate: input.dates.startDate,
+    startTime: input.dates.startTime,
+    timeZone: input.dates.timeZone,
+    dueAt: input.dueAt?.toISOString() ?? null,
+    remindAt: input.remindAt === undefined ? 'default' : input.remindAt?.toISOString() ?? null,
+  }
+  return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
 }
 
 function rejectAssignees(): never {

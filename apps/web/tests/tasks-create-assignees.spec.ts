@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 
+const CREATE_KEY = /^[0-9a-f-]{36}$/
+
 const mocks = vi.hoisted(() => ({
   loadTasksContext: vi.fn(),
   listTasks: vi.fn(),
@@ -170,7 +172,7 @@ describe('Choosing assignees when creating a task', () => {
     expect(mocks.searchPeople).not.toHaveBeenCalled()
     await submit()
     expect(mocks.createTask).toHaveBeenCalledTimes(1)
-    expect(mocks.createTask).toHaveBeenCalledWith({ title: 'Review drawings', completionMode: 'all' })
+    expect(mocks.createTask).toHaveBeenCalledWith({ title: 'Review drawings', completionMode: 'all', createKey: expect.stringMatching(CREATE_KEY) })
   })
 
   it('can remove the creator and create with nobody assigned', async () => {
@@ -178,7 +180,7 @@ describe('Choosing assignees when creating a task', () => {
     await toggleSelf()
     await submit()
     expect(mocks.createTask).toHaveBeenCalledTimes(1)
-    expect(mocks.createTask).toHaveBeenCalledWith({ title: 'Review drawings', completionMode: 'all', assignees: [] })
+    expect(mocks.createTask).toHaveBeenCalledWith({ title: 'Review drawings', completionMode: 'all', assignees: [], createKey: expect.stringMatching(CREATE_KEY) })
     expect(query('tasks-create-hidden-notice')).not.toBeNull()
     expect(control('tasks-create-hidden-text').textContent).toBe(TASKS_ZH.createdHiddenByView)
     expect(query('tasks-create-hidden-show-open')).toBeNull()
@@ -195,7 +197,7 @@ describe('Choosing assignees when creating a task', () => {
     expect(mocks.addAssignee).not.toHaveBeenCalled()
     await submit()
     expect(mocks.createTask).toHaveBeenCalledTimes(1)
-    expect(mocks.createTask).toHaveBeenCalledWith({ title: 'Review drawings', completionMode: 'all', assignees: ['creator', 'person-a', 'person-b'] })
+    expect(mocks.createTask).toHaveBeenCalledWith({ title: 'Review drawings', completionMode: 'all', assignees: ['creator', 'person-a', 'person-b'], createKey: expect.stringMatching(CREATE_KEY) })
     expect(mocks.addAssignee).not.toHaveBeenCalled()
     expect(mocks.notifyTasksChanged).toHaveBeenCalledTimes(1)
   })
@@ -206,6 +208,54 @@ describe('Choosing assignees when creating a task', () => {
     await toggleSelf()
     await submit()
     expect(mocks.createTask.mock.calls[0][0].assignees).toEqual(['person-a'])
+  })
+
+  it('names each chosen chip and remove button by the people still selected', async () => {
+    const choice = (id: string, name: string) => ({ id, name, detail: '', canUseTasks: true })
+    mocks.searchPeople.mockResolvedValue({
+      kind: 'ok', hasMore: false, requiresQuery: false,
+      items: [
+        choice('creator', 'Unique label'),
+        choice('person-a', 'Shared label'),
+        choice('person-b', 'Shared label'),
+        choice('person-c', 'Unique label'),
+        choice('person-d', ''),
+        choice('person-e', 'shared label'),
+        choice('person-f', 'Shared label '),
+      ],
+    })
+    const chips = () => [...host!.querySelectorAll('[data-testid="tasks-create-assignee"]')].map((chip) => [
+      chip.getAttribute('data-person-id'),
+      chip.querySelector('span')?.textContent,
+      chip.querySelector('button')?.getAttribute('aria-label'),
+      chip.querySelector('button')?.textContent,
+    ])
+    const remove = TASKS_ZH.remove
+
+    await mount()
+    await pick('person-c')
+    await pick('creator', 'person-c')
+    expect(chips()).toEqual([['person-c', 'Unique label', `${remove} Unique label`, remove]])
+
+    await pick('person-a', 'person-b', 'person-d', 'person-e', 'person-f')
+    expect(chips()).toEqual([
+      ['person-c', 'Unique label', `${remove} Unique label`, remove],
+      ['person-a', 'Shared label · person-a', `${remove} Shared label · person-a`, remove],
+      ['person-b', 'Shared label · person-b', `${remove} Shared label · person-b`, remove],
+      ['person-d', 'person-d', `${remove} person-d`, remove],
+      ['person-e', 'shared label', `${remove} shared label`, remove],
+      ['person-f', 'Shared label ', `${remove} Shared label `, remove],
+    ])
+
+    host!.querySelector<HTMLButtonElement>('[data-person-id="person-a"] [data-testid="tasks-create-assignee-remove"]')!.click()
+    await flush()
+    expect(chips()).toEqual([
+      ['person-c', 'Unique label', `${remove} Unique label`, remove],
+      ['person-b', 'Shared label', `${remove} Shared label`, remove],
+      ['person-d', 'person-d', `${remove} person-d`, remove],
+      ['person-e', 'shared label', `${remove} shared label`, remove],
+      ['person-f', 'Shared label ', `${remove} Shared label `, remove],
+    ])
   })
 
   it('merges repeated picks and treats choosing the creator as selecting Me', async () => {
@@ -279,7 +329,7 @@ describe('Choosing assignees when creating a task', () => {
     expect(query('tasks-create-assignee')).toBeNull()
     expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
     await submit()
-    expect(mocks.createTask.mock.calls[1][0]).toEqual({ title: 'Review drawings', completionMode: 'all' })
+    expect(mocks.createTask.mock.calls[1][0]).toEqual({ title: 'Review drawings', completionMode: 'all', createKey: expect.stringMatching(CREATE_KEY) })
   })
 
   it('disables selection during creation and submits only once', async () => {
@@ -513,7 +563,7 @@ describe('Choosing assignees when creating a task', () => {
     control<HTMLButtonElement>(`tasks-view-switch-${view}`).click()
     await flush()
     await submit()
-    expect(mocks.createTask).toHaveBeenCalledWith({ title: 'Review drawings', completionMode: 'all' })
+    expect(mocks.createTask).toHaveBeenCalledWith({ title: 'Review drawings', completionMode: 'all', createKey: expect.stringMatching(CREATE_KEY) })
     expect(control('tasks-create-hidden-text').textContent).toBe((chinese ? TASKS_ZH : TASKS_EN).createdHiddenByView)
     expect(query('tasks-create-hidden-show-open')).toBeNull()
     expect(control<HTMLAnchorElement>('tasks-create-hidden-open-task').getAttribute('href')).toBe('/tasks/new-task')
@@ -538,6 +588,56 @@ describe('Choosing assignees when creating a task', () => {
     await submit()
     expect(query('tasks-create-hidden-show-open')).toBeNull()
     expect(control('tasks-create-hidden-text').textContent).toBe(TASKS_ZH.createdHiddenByViewAndFilter)
+  })
+})
+
+describe('C3 ordinary create retry identity', () => {
+  it('keeps one key through lost responses, revocation, conflicts and transient errors until confirmed success', async () => {
+    mocks.createTask
+      .mockResolvedValueOnce({ kind: 'error', status: 0 })
+      .mockResolvedValueOnce({ kind: 'validation', code: 'INACTIVE_ORG_MEMBER' })
+      .mockResolvedValueOnce({ kind: 'error', status: 503 })
+      .mockResolvedValueOnce({ kind: 'error', status: 429 })
+      .mockResolvedValueOnce({ kind: 'error', status: 409 })
+      .mockResolvedValueOnce({ kind: 'error', status: 200 })
+      .mockResolvedValueOnce({ kind: 'ok', id: 'replayed-task' })
+      .mockResolvedValueOnce({ kind: 'ok', id: 'next-task' })
+    await mount()
+    await submit()
+    const firstKey = mocks.createTask.mock.calls[0][0].createKey as string
+    expect(firstKey).toMatch(CREATE_KEY)
+    for (let i = 1; i < 7; i++) await submit()
+    expect(mocks.createTask.mock.calls.map(([input]) => input.createKey)).toEqual(Array(7).fill(firstKey))
+    await submit()
+    expect(mocks.createTask.mock.calls[7][0].createKey).toMatch(CREATE_KEY)
+    expect(mocks.createTask.mock.calls[7][0].createKey).not.toBe(firstKey)
+  })
+
+  it('uses a fresh key after the payload changes', async () => {
+    mocks.createTask.mockResolvedValueOnce({ kind: 'error', status: 0 }).mockResolvedValue({ kind: 'ok', id: 'new-task' })
+    await mount()
+    await submit()
+    const firstKey = mocks.createTask.mock.calls[0][0].createKey
+    await type('tasks-create-title', 'Different intent')
+    control<HTMLFormElement>('tasks-create-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flush()
+    expect(mocks.createTask.mock.calls[1][0].title).toBe('Different intent')
+    expect(mocks.createTask.mock.calls[1][0].createKey).not.toBe(firstKey)
+  })
+
+  it('drops the old attempt on an identity switch even when the next payload is identical', async () => {
+    mocks.createTask.mockResolvedValueOnce({ kind: 'error', status: 0 }).mockResolvedValue({ kind: 'ok', id: 'new-task' })
+    await mount()
+    await submit()
+    const firstKey = mocks.createTask.mock.calls[0][0].createKey
+    mocks.identity = 'viewer-b'
+    mocks.getCurrentUserId.mockResolvedValue('creator-b')
+    window.dispatchEvent(new Event('storage'))
+    await flush()
+    await submit()
+    expect(mocks.createTask).toHaveBeenCalledTimes(2)
+    expect(mocks.createTask.mock.calls[1][0].title).toBe('Review drawings')
+    expect(mocks.createTask.mock.calls[1][0].createKey).not.toBe(firstKey)
   })
 })
 

@@ -90,7 +90,14 @@ const GOLDEN: Record<string, Partial<Record<(typeof EGRESS_HELPERS)[number], num
     // resolveProcurementFieldBindings only binds IDs in the taint-masked read set. The final projection
     // narrows that set again. business-assistant-view-realdb.test.ts checks a denied field's ID and
     // value plus a denied row under session auth in the zero-skip business-assistant-realdb.yml lane.
-    filterRecordDataByFieldIds: 18,
+    // 19 includes single PATCH realtime formula values, bounded by the readable set from
+    // buildRecordPatchContext used by bulk writes and by the fields at the write. Covered by
+    // the final case in tests/integration/multitable-write-echo-field-mask.test.ts.
+    // 20 = +1 for the manual row copy preview. buildManualRowCopyData intersects the
+    // taint-masked read set with the create-write permissions and copy whitelist.
+    // The final projection only keeps dialog fields. The manual copy preview case in
+    // multitable-record-duplicate.test.ts locks the field and record denials.
+    filterRecordDataByFieldIds: 20,
     loadRecordSummaries: 3,
     // 6 = +2 for the 2a filter-by-link materialization in GET /view and loadDashboardSourceRows. These two
     // call-sites are FILTER-INTERNAL: buildLinkSummaries computes the permission-filtered display set used
@@ -104,11 +111,14 @@ const GOLDEN: Record<string, Partial<Record<(typeof EGRESS_HELPERS)[number], num
     // filter references a LINK field, export-xlsx materializes the same permission-filtered display set to
     // evaluate evaluateLinkFilterCondition over the loaded rows, then DISCARDS it (it is never serialized —
     // the export cells come from the single filterRecordDataByFieldIds(record.data, fieldIds) projection,
-    // which never includes a link cell's display). Identical filter-internal/discarded pattern as GET /view,
+    // independent of this filter). Identical filter-internal/discarded pattern as GET /view,
     // so it adds no NEW wire-egress channel; the denied-link non-leak is already locked by
     // multitable-filter-by-link-view.test.ts, and the export parity case is in
     // tests/integration/multitable-export-allrows-maskroute-realdb.test.ts.
-    buildLinkSummaries: 7,
+    // 8 adds link titles to the shared export projection, after row denial and column selection.
+    // Both paths are covered by multitable-lookup-foreign-field-mask-export.test.ts and
+    // multitable-permmatrix-b4-g7-export-subset-read-realdb.test.ts.
+    buildLinkSummaries: 8,
     serializeLinkSummaryMap: 1,
     // 3 = linkSummaries + attachmentSummaries + native person (人员) personSummaries (design
     // 2026-06-16). The personSummaries egress is routed through the SAME layer-2 ∧ layer-3

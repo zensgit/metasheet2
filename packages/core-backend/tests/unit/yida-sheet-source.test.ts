@@ -6,9 +6,11 @@ import { pathToFileURL } from 'node:url'
 import type { Request } from 'express'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
-  parseYidaSheetSourceInput, readYidaSheetSourceRows, YIDA_SHEET_SOURCE_LIMITS,
+  parseYidaSheetSourceInput, readYidaHistoryPage, readYidaSelectedRow, readYidaSheetSourceRows, YIDA_SHEET_SOURCE_LIMITS,
   type YidaSheetSourceAccess, type YidaSheetSourceDependencies, type YidaSheetSourceField,
 } from '../../src/integration/yida-sheet-source'
+import { yidaSheetViewFilter } from '../../src/integration/yida-sheet-source-host'
+import { createYidaSourceBindingReauthorizer, createYidaSourceReauthorizationHostDependencies } from '../../src/integration/yida-source-reauthorization-host'
 
 const root = path.resolve(__dirname, '..', '..', '..', '..')
 const importNative = createRequire(import.meta.url)('../utils/yida-native-module-import.cjs') as (url: string) => Promise<Record<string, unknown>>
@@ -213,6 +215,116 @@ describe('YiDa sheet/view source (Y2)', () => {
       async resolveProjectSheet(_req, sheetId) { calls.push('registry:' + sheetId); return { projectNo: 'SYN-P1' } } }
     return { dependencies: bound, calls }
   }
+  const visible = { fieldId: 'fld_status', operator: 'is', value: 'open' }
+  const viewFilter = { conjunction: 'and', conditions: [visible] }
+  function selected(filterInfo: unknown, readableFields?: string[]) {
+    const sheetId = 'sheet_synthetic'
+    const { dependencies } = registered({ readableFields, view: { sheetId, filterInfo } })
+    return readYidaSelectedRow(req, source({ viewId: 'view_synthetic', columns: columns.filter(c => c.fieldId !== 'fld_line') }), {
+      ...dependencies, filter: yidaSheetViewFilter,
+      async loadRecord(sheet, id) {
+        expect([sheet, id]).toEqual([sheetId, 'rec_1'])
+        return [record(id, 'SYN-L1', 6)]
+      },
+      async loadRecords() { throw new Error('unexpected full scan') },
+    }, 'rec_1', 1)
+  }
+  it('reads a bounded history page once, checks every id, and never reuses decisions on refresh', async () => {
+    const input = source({ viewId: 'view_synthetic', columns: columns.filter(c => c.fieldId !== 'fld_line') })
+    const ids = ['rec_1', 'rec_2']
+    const access = { readableRecords: [...ids], view: { sheetId: input.sheetId, filterInfo: viewFilter } }
+    const { dependencies, calls } = registered(access)
+    const query = () => readYidaHistoryPage(req, input, {
+      ...dependencies, filter: yidaSheetViewFilter,
+      async loadSelectedRecords(sheetId, selected) {
+        calls.push('page')
+        expect([sheetId, selected]).toEqual([input.sheetId, ids])
+        return [record('rec_2', 'SYN-L2', 7, { fld_status: 'closed' }), record('rec_1', 'SYN-L1', 6)]
+      },
+      async loadRecords() { throw new Error('unexpected full scan') },
+    }, ids, 1)
+    const page = await query()
+    expect(page.map(item => [item.recordId, item.read?.rowCount ?? 0])).toEqual([['rec_1', 1], ['rec_2', 0]])
+    for (const key of ['page', 'fields', 'view:view_synthetic', 'record-permissions:synthetic-owner']) {
+      expect(calls.filter(item => item === key)).toHaveLength(1)
+    }
+    access.readableRecords.pop()
+    expect(await code(query())).toBe('YIDA_SHEET_SOURCE_DENIED')
+    expect(calls.filter(item => item === 'page')).toHaveLength(2)
+    expect(await code(readYidaHistoryPage(req, input, dependencies, Array.from({ length: 21 }, (_, i) => String(i)), 1)))
+      .toBe('YIDA_SHEET_SOURCE_INPUT')
+  })
+  it('a missing or unreadable selected row gets one denial, distinct from a readable filtered row', async () => {
+    const input = source({ columns: columns.filter(c => c.fieldId !== 'fld_line') })
+    for (const records of [[], [record('rec_1', 'SYN-L1', 6)]]) {
+      const { dependencies } = registered({ readableRecords: [] })
+      expect(await code(readYidaSelectedRow(req, input, { ...dependencies, async loadRecord() { return records } }, 'rec_1', 1)))
+        .toBe('YIDA_SHEET_SOURCE_DENIED')
+    }
+    expect(await selected({ conditions: [{ ...visible, value: 'closed' }] })).toBeNull()
+  })
+  it('managed views reject dropped conditions, incompatible operators and unreadable filter-only columns', async () => {
+    for (const filter of [{}, { conditions: [] }, viewFilter, { conditions: [viewFilter, { fieldId: 'fld_qty', operator: 'between', value: [5, 7] }] }]) {
+      const result = await selected(filter)
+      expect(result?.rowCount).toBe(1)
+      expect(Object.values(result!.binding!.fieldBindings)).not.toContain('fld_status')
+      expect(result?.rowsText).not.toContain('open')
+    }
+    expect(await selected({ conditions: [{ ...visible, value: 'closed' }] })).toBeNull()
+    expect(await code(selected(viewFilter, fields.filter(f => f.id !== 'fld_status').map(f => f.id)))).toBe('YIDA_SHEET_SOURCE_DENIED')
+    const invalid = [
+      { fieldId: 'fld_qty' }, { ...visible, operator: 'unsupported' }, { fieldId: 'fld_formula', operator: 'isEmpty' },
+      { fieldId: 'fld_qty', operator: 'contains', value: '6' }, { fieldId: 'fld_qty', operator: 'between', value: [5, 'invalid'] },
+      { ...visible, operator: 'isAnyOf', value: [] }, { ...visible, operator: 'contains', value: '' },
+      { conditions: [visible, { fieldId: 'fld_qty' }] },
+    ]
+    for (const leaf of invalid) {
+      expect(await code(selected({ conditions: [visible, leaf] }))).toBe('YIDA_SHEET_SOURCE_UNSUPPORTED')
+    }
+    expect(await code(selected({ conditions: [{ fieldId: 'fld_qty' }] }))).toBe('YIDA_SHEET_SOURCE_UNSUPPORTED')
+  })
+  it('D21 rechecks an unmapped view field and evaluates its current type and locked value without changing legacy bindings', async () => {
+    const actor = { tenantId: 'tenant', actorId: 'owner', workspaceId: null }
+    const binding = { sheetId: 'sheet_synthetic', recordId: 'rec_1', keyFieldId: 'fld_line', keyValue: 'SYN-L1',
+      projectNo: 'SYN-P1', fieldBindings: { line: 'fld_line', quantity: 'fld_qty' }, fieldDependencies: { qty: ['fld_qty'] } }
+    let readable = true, type = 'select', value = 'open', enabled = true, current = true, queries = 0
+    const trx = { async query(sql: string, params?: unknown[]) {
+      queries++
+      expect(sql).toContain('integration_yida_setting_operations')
+      expect(params).toEqual(['op', actor.tenantId, actor.actorId, binding.sheetId, binding.recordId])
+      return { rows: [{ enabled, current_version: current, view_id: 'v', found_id: 'v', filter_info: viewFilter }] }
+    } }
+    const authorize = createYidaSourceBindingReauthorizer({
+      ...createYidaSourceReauthorizationHostDependencies(),
+      async sessionReplicationRole() { return 'origin' },
+      async lockProjectRegistration() { return { sheetId: binding.sheetId, status: 'active' } },
+      async lockAuthority() { return { permissionCodes: [], isAdmin: false, record: {
+        sheetId: binding.sheetId, recordId: binding.recordId, deletedAt: null,
+        data: record('rec_1', 'SYN-L1', 6, { fld_status: value }).data,
+      } } },
+      async resolveSheetAccess() { return { canRead: true, canExport: true, bounded: false, live: true, capabilities: {} } },
+      async loadFields() { return keyed.map(field => field.id === 'fld_status' ? { ...field, type } : field) },
+      async readableFieldIds() { return new Set(keyed.filter(f => readable || f.id !== 'fld_status').map(f => f.id)) },
+      async readableRecordIds() { return new Set([binding.recordId]) },
+    })
+    const check = () => authorize(trx, actor, binding, 'op')
+    expect(await check()).toEqual({ authorized: true })
+    readable = false
+    expect(await check()).toEqual({ authorized: false, code: 'FIELD' })
+    expect(await authorize(trx, actor, binding)).toEqual({ authorized: true })
+    expect(queries).toBe(2)
+    readable = true
+    type = 'number'
+    expect(await check()).toEqual({ authorized: false, code: 'FIELD' })
+    type = 'select'
+    value = 'closed'
+    expect(await check()).toEqual({ authorized: false, code: 'RECORD' })
+    current = false
+    expect(await check()).toEqual({ authorized: false, code: 'CONFLICT' })
+    current = true
+    enabled = false
+    expect(await check()).toEqual({ authorized: false, code: 'CONFLICT' })
+  })
   it('a registered sheet read yields the binding: key column, alias map and one record per row; rowsText is unchanged', async () => {
     const { dependencies, calls } = registered({ readableRecords: ['rec_1', 'rec_3'] })
     const read = await readYidaSheetSourceRows(req, source(), dependencies)

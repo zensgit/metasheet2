@@ -27,6 +27,14 @@
         >
           {{ t.create }}
         </el-button>
+        <el-button
+          v-if="hasFeature('attendanceAdmin') && attendanceFlowsState === 'allowed'"
+          class="approval-center__attendance-flows-button"
+          data-testid="approval-attendance-flows-entry"
+          @click="openAttendanceFlows"
+        >
+          {{ t.attendanceFlowsEntry }}
+        </el-button>
       </template>
     </PageHeader>
 
@@ -55,6 +63,16 @@
             <el-option :label="t.sourceAll" value="all" />
             <el-option :label="t.sourcePlatform" value="platform" />
             <el-option :label="t.sourcePlm" value="plm" />
+          </el-select>
+          <el-select
+            v-model="workflowFilter"
+            :placeholder="t.workflowPlaceholder"
+            class="approval-center__toolbar-select"
+            data-testid="approval-attendance-filter"
+            @change="handleSearch"
+          >
+            <el-option :label="t.workflowAll" value="all" />
+            <el-option :label="t.workflowAttendance" value="attendance" />
           </el-select>
           <el-button
             class="approval-center__filter-toggle"
@@ -285,6 +303,7 @@
           </el-button>
         </div>
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.pendingApprovals"
           :loading="store.loading"
@@ -296,6 +315,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           ref="pendingTableRef"
           :rows="store.pendingApprovals"
@@ -316,6 +336,7 @@
                attendance module via row-click and never show these). @click.stop on every
                reference so opening the popconfirm / reject dialog never also navigates the row. -->
           <template #actions="{ row }">
+            <BatchFillLink v-if="row.batchPost?.postLabel" :row="row" :is-zh="isZh" />
             <template v-if="isRowBatchSelectable(row)">
               <el-popconfirm
                 :title="inlineApproveConfirmTitle(row.title)"
@@ -382,6 +403,7 @@
           </span>
         </template>
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.myApprovals"
           :loading="store.loading"
@@ -393,6 +415,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.myApprovals"
           :loading="store.loading"
@@ -458,6 +481,7 @@
           </span>
         </template>
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.ccApprovals"
           :loading="store.loading"
@@ -469,6 +493,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.ccApprovals"
           :loading="store.loading"
@@ -491,6 +516,7 @@
 
       <el-tab-pane :label="t.tabCompleted" name="completed">
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.completedApprovals"
           :loading="store.loading"
@@ -502,6 +528,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.completedApprovals"
           :loading="store.loading"
@@ -527,6 +554,7 @@
            actor already acted, there is nothing left to do here). -->
       <el-tab-pane :label="t.tabProcessed" name="processed">
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.processedApprovals"
           :loading="store.loading"
@@ -538,6 +566,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.processedApprovals"
           :loading="store.loading"
@@ -700,7 +729,7 @@ import { ElMessage } from 'element-plus'
 import type { UnifiedApprovalDTO, ApprovalStatus } from '../../types/approval'
 import { useApprovalStore } from '../../approvals/store'
 import { useApprovalPermissions } from '../../approvals/permissions'
-import { attendanceRequestIdOf, attendanceRequestQuery, isAttendanceApproval } from '../../approvals/attendanceRequestLink'
+import { attendanceRequestIdOf, isAttendanceApproval } from '../../approvals/attendanceRequestLink'
 import {
   APPROVAL_EXPORT_UNEXPECTED_RESPONSE,
   ApprovalApiError,
@@ -728,7 +757,9 @@ import {
   isCancelRoundClientRefusal,
   isCancelRoundWorkflow,
 } from '../../approvals/cancelRound'
-import { useApprovalCountsRealtime, type ApprovalCountsUpdatedPayload } from '../../approvals/useApprovalCountsRealtime'
+import { useApprovalCountsRealtime } from '../../approvals/useApprovalCountsRealtime'
+import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onTodoSessionChange } from '../../todo/session'
 import { useApprovalListFieldSummary } from '../../approvals/useApprovalListFieldSummary'
 import { ensureUserNamesResolved } from '../../approvals/directoryResolve'
 import { createDetailPaneController } from '../../approvals/approvalCenterDetailPaneController'
@@ -739,8 +770,14 @@ import { useLocale } from '../../composables/useLocale'
 import { remindSuccessText } from '../../approvals/remindNotifySummary'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
 import { CENTER_EN, CENTER_ZH } from './approvalCenterLabels'
+import { ATTENDANCE_WORKFLOW_KEY } from './attendanceRowDisplay'
+import { useAttendanceFlowsEntry } from './useAttendanceFlowsEntry'
+import { apiFetch } from '../../utils/api'
+import { formatAttendanceRowInstant, readDeviceTimezone } from '../attendance/attendanceCompanyZoneDisplay'
+import { useAttendanceCompanyTimezone } from '../attendance/useAttendanceCompanyTimezone'
 import ApprovalMobileList from './ApprovalMobileList.vue'
 import ApprovalCenterTable from './ApprovalCenterTable.vue'
+import BatchFillLink from './BatchFillLink.vue'
 import ApprovalCenterDetailPane from './ApprovalCenterDetailPane.vue'
 import PageShell from '../../components/layout/PageShell.vue'
 import PageHeader from '../../components/layout/PageHeader.vue'
@@ -763,6 +800,31 @@ const allVisibleApprovals = computed<UnifiedApprovalDTO[]>(() => [
   ...store.completedApprovals,
   ...store.processedApprovals,
 ])
+// Company-zone display (owner ruling 2026-12-17; approval center included): attendance rows show
+// their created time in the company zone (the org's default attendance-rule zone). One rules/me
+// read, only for a viewer who may read attendance and only while the page holds an attendance row.
+// Each row's snapshot organization must equal the organization the zone was read for; any other
+// row, or no zone, gets the device zone with the attendance offset label (never `GMT`). Rows of
+// other approval kinds keep the shared formatter.
+// Access without a permission list (not yet loaded) reads as "no attendance access": no zone read.
+const canReadAttendance = computed(() => {
+  const access = approvalAccess?.value
+  if (!access || !Array.isArray(access.permissions)) return false
+  return canDecideCancelRoundWith(access) || access.permissions.includes('attendance:read')
+})
+const hasAttendanceRow = computed(() => allVisibleApprovals.value.some(isAttendanceApproval))
+const attendanceCompanyZone = useAttendanceCompanyTimezone({
+  send: apiFetch,
+  enabled: () => hasAttendanceRow.value && canReadAttendance.value,
+})
+function attendanceRowInstant(row: UnifiedApprovalDTO, value: string): string | null {
+  const orgId = row.formSnapshot?.orgId
+  return formatAttendanceRowInstant(value, isZh.value ? 'zh-CN' : 'en-US', typeof orgId === 'string' ? orgId : null, {
+    zone: attendanceCompanyZone.zone.value,
+    orgId: attendanceCompanyZone.serverOrgId.value,
+    state: attendanceCompanyZone.state.value,
+  }, readDeviceTimezone())
+}
 // `immediate: true` covers the case where a tab's data is already populated at setup time (e.g.
 // a fresh mount whose store was pre-loaded); every subsequent load (tab switch/page/search/filter)
 // re-fires this because `allVisibleApprovals` recomputes to a new array reference.
@@ -956,6 +1018,8 @@ const { isZh } = useLocale()
 // O-8 / F8-1: the rest of this view's chrome reads the same locale through approvalCenterLabels.ts
 // (flat strings) and the small interpolating helpers below (counts / titles).
 const t = computed(() => (isZh.value ? CENTER_ZH : CENTER_EN))
+// P1: one probe on mount decides whether the attendance approval-flow entry is shown.
+const { state: attendanceFlowsState } = useAttendanceFlowsEntry(() => hasFeature('attendanceAdmin'))
 const filterSummaryText = computed(() => (isZh.value ? `已启用 ${activeFilterCount.value} 项筛选` : `${activeFilterCount.value} filter(s) active`))
 const pendingBadgeTooltip = computed(() => (isZh.value ? `待办 ${pendingTotalCount.value} / 其中 ${pendingBadgeCount.value} 未读` : `${pendingTotalCount.value} to-do / ${pendingBadgeCount.value} unread`))
 const ccUnreadBadgeTooltip = computed(() => `${ccUnreadCount.value} ${t.value.ccUnreadBadgeSuffix}`)
@@ -1346,17 +1410,45 @@ function applyPendingBadgeCount(count: number, unreadCount: number): void {
   pendingTotalCount.value = Number.isFinite(count) ? count : 0
 }
 
+let pendingRequest = 0
+let listRequest = 0
+let acceptPendingReads = true
+const stopPendingSession = onTodoSessionChange(() => {
+  const transition = ++pendingRequest
+  listRequest = 0
+  acceptPendingReads = false
+  pendingBadgeCount.value = 0
+  pendingTotalCount.value = 0
+  pendingCountAtLoad.value = null
+  // useAuth notifies before updating storage. Re-check once the write has finished.
+  queueMicrotask(() => {
+    if (transition !== pendingRequest || readAuthSessionSignature() === 'invalid' || !getAuthPrincipalKey()) return
+    acceptPendingReads = true
+    void refreshPendingBadgeCount()
+  })
+})
+
 // G-B2-11: `resnapshot` ties a fresh server count to "the list was just (re)loaded" — see
 // `pendingCountAtLoad` below. Only call sites that ALSO reload the pending list (or are the very
 // first load) pass this; a bare badge poll must never move the baseline the pill compares against.
 async function refreshPendingBadgeCount(options?: { resnapshot?: boolean }): Promise<void> {
+  if (!acceptPendingReads) return
+  const request = ++pendingRequest
+  const source = sourceSystemFilter.value
+  const session = readAuthSessionSignature()
+  if (session === 'invalid') return
+  if (options?.resnapshot) {
+    listRequest = request
+    pendingCountAtLoad.value = null
+  }
+  const current = () => source === sourceSystemFilter.value && session === readAuthSessionSignature()
   try {
-    const result = await getPendingCount(sourceSystemFilter.value)
-    applyPendingBadgeCount(result.count, result.unreadCount)
-    if (options?.resnapshot) {
-      pendingCountAtLoad.value = result.count
-    }
+    const result = await getPendingCount(source)
+    if (!current()) return
+    if (request === pendingRequest) applyPendingBadgeCount(result.count, result.unreadCount)
+    if (request === listRequest) pendingCountAtLoad.value = result.count
   } catch {
+    if (request !== pendingRequest || !current()) return
     // Badge is decorative — do not surface errors here; the tab itself
     // surfaces list-load failures via `store.error`.
     pendingBadgeCount.value = 0
@@ -1364,15 +1456,11 @@ async function refreshPendingBadgeCount(options?: { resnapshot?: boolean }): Pro
   }
 }
 
-function handleRealtimeCountsUpdated(payload: ApprovalCountsUpdatedPayload): void {
-  const scopedCounts = payload.countsBySourceSystem?.[sourceSystemFilter.value] ?? payload
-  // Deliberately NOT resnapshotted: a realtime push updates the live count (and can therefore
-  // surface the G-B2-11 pill below) without ever moving `pendingCountAtLoad` — the whole point of
-  // the pill is to notice this push happened while the list itself sat unrefreshed.
-  applyPendingBadgeCount(scopedCounts.count, scopedCounts.unreadCount)
-  // The tab badges have no event of their own (test report 2026-10-08: no new realtime event in
-  // this slice). An existing counts frame — e.g. the one the server sends this user after their
-  // own mark-read — is used as a cue to re-ask; the frame's payload is never read for them.
+function handleRealtimeCountsUpdated(): void {
+  if (!acceptPendingReads) return
+  // Other recipients' push snapshots can lack their queue permissions. Ask with the
+  // current session. Keep the list, selection and new-item pill baseline intact.
+  void refreshPendingBadgeCount()
   void refreshTabBadgeCounts()
 }
 
@@ -1485,6 +1573,9 @@ const statusFilter = ref<ApprovalStatus | ''>('')
 // Wave 2 WP2: source filter driving the `sourceSystem` query param on /api/approvals.
 // Default 'all' surfaces the unified feed; switching narrows to platform or PLM-mirrored rows.
 const sourceSystemFilter = ref<'all' | 'platform' | 'plm'>('all')
+// P1: 考勤 filter → `workflowKey=attendance.request` (server-side exact match, so total/paging stay
+// consistent). The tab badges and counts do not follow it: the count routes only take sourceSystem.
+const workflowFilter = ref<'all' | 'attendance'>('all')
 // B3-03 (模板/时间筛选): `templateId` + a created-at window, additive alongside the filters above.
 const templateFilter = ref('')
 const templateOptions = ref<Array<{ id: string; name: string }>>([])
@@ -1502,6 +1593,7 @@ const advancedFilterCount = computed(() => [
 const activeFilterCount = computed(() => [
   searchText.value.trim(),
   sourceSystemFilter.value === 'all' ? '' : sourceSystemFilter.value,
+  workflowFilter.value === 'all' ? '' : workflowFilter.value,
   statusFilter.value,
   templateFilter.value,
   createdRange.value,
@@ -1510,7 +1602,8 @@ const activeFilterCount = computed(() => [
 // B3-03: `createdRange` holds plain `YYYY-MM-DD` day boundaries from the picker (or a deep link);
 // widen to inclusive day-start/day-end instants for the server, the same convention
 // ApprovalMetricsView's own since/until range uses. The day is the viewer's own (browser-zone) day,
-// the zone every time in this list is shown in, not the UTC day (localDayRange.ts).
+// not the UTC day (localDayRange.ts). Attendance rows show their created time in the company zone,
+// so for a viewer in another zone such a row's printed day can differ from the day picked here.
 const createdFromQuery = computed(() => (createdRange.value?.[0] ? localDayStartIso(createdRange.value[0]) : undefined))
 const createdToQuery = computed(() => (createdRange.value?.[1] ? localDayEndIso(createdRange.value[1]) : undefined))
 
@@ -1693,11 +1786,13 @@ async function handleExportCsv(): Promise<void> {
 let isInitialTabLoad = true
 
 function loadCurrentTab() {
+  attendanceCompanyZone.retryIfUnavailable()
   const filters = {
     search: searchText.value || undefined,
     status: (statusFilter.value || undefined) as ApprovalStatus | undefined,
     sourceSystem: sourceSystemFilter.value,
     templateId: templateFilter.value || undefined,
+    workflowKey: workflowFilter.value === 'attendance' ? ATTENDANCE_WORKFLOW_KEY : undefined,
     createdFrom: createdFromQuery.value,
     createdTo: createdToQuery.value,
   }
@@ -1762,6 +1857,7 @@ function clearFilters() {
   searchText.value = ''
   statusFilter.value = ''
   sourceSystemFilter.value = 'all'
+  workflowFilter.value = 'all'
   templateFilter.value = ''
   createdRange.value = null
   currentPage.value = 1
@@ -1783,12 +1879,17 @@ function handlePageChange(page: number) {
   loadCurrentTab()
 }
 
+function openAttendanceFlows() {
+  void router.push({
+    name: 'attendance',
+    query: { tab: 'admin', section: 'attendance-admin-approval-flows' },
+  })
+}
+
 function handleRowClick(row: UnifiedApprovalDTO) {
   if (isAttendanceApproval(row)) {
-    router.push({
-      name: 'attendance',
-      query: attendanceRequestQuery(row),
-    })
+    const requestId = attendanceRequestIdOf(row)
+    void router.push({ name: 'approval-attendance', query: { tab: activeTab.value, ...(requestId ? { requestId } : {}) } })
     return
   }
   // UI-7: wide desktop only — select into the master-detail pane instead of navigating away.
@@ -1802,13 +1903,7 @@ function handleRowClick(row: UnifiedApprovalDTO) {
 }
 
 function openAttendanceApprovalQueue() {
-  const firstPendingAttendanceRequest = store.pendingApprovals.find(row =>
-    isAttendanceApproval(row) && attendanceRequestIdOf(row) !== null,
-  )
-  router.push({
-    name: 'attendance',
-    query: attendanceRequestQuery(firstPendingAttendanceRequest),
-  })
+  void router.push({ name: 'approval-attendance', query: { tab: 'pending' } })
 }
 
 // B3-03 (看板钻取): ApprovalMetricsView's KPI tiles / per-template rows deep-link here with
@@ -1966,6 +2061,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopPendingSession()
+  listRequest = 0
+  acceptPendingReads = false
+  pendingRequest += 1
   window.removeEventListener('keydown', handleDetailPaneKeydown)
 })
 </script>

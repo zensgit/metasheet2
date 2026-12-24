@@ -18,6 +18,7 @@ import {
   type SeededTaskActor,
 } from '../helpers/task-m4-fixtures'
 import { rawRequest, startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * M4 PR-3a S7 (design task-m4-pr3a-backend-design-20260930.md §3.4, §4.3, §4.4, §5.5, §10.4 list
@@ -1174,6 +1175,7 @@ describe('named list cursor paging', () => {
     for (let page = 0; page < 4; page += 1) {
       const response = await app().get(path).query({ limit: '1', ...(cursor ? { cursor } : {}) }).set(auth(me.bearer))
       expect(response.status).toBe(200)
+      assertTaskResponse('GET', '/api/task-lists/{id}/items', response.status, response.body)
       expect(response.body.total).toBe(page === 0 ? 4 : 3)
       expect(response.body.items).toHaveLength(1)
       seen.push(response.body.items[0].id)

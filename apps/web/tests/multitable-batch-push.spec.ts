@@ -1,8 +1,11 @@
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { __resetResolvedDirectoryNamesForTests, resolvedUserNames } from '../src/approvals/directoryResolve'
 import { useLocale } from '../src/composables/useLocale'
-import type { MultitableApiClient } from '../src/multitable/api/client'
+import type { MetaField } from '../src/multitable/types'
+import { MultitableApiClient } from '../src/multitable/api/client'
 import type { BatchPushPage, BatchPushPlan, BatchPushSummary } from '../src/multitable/api/batch-push'
+import { resetBusinessTimezone } from '../src/multitable/utils/business-timezone'
 
 const dialogState = vi.hoisted(() => ({ props: null as Record<string, Function> | null }))
 vi.mock('../src/multitable/components/MetaRecordApprovalSubmitDialog.vue', () => ({ default: defineComponent({
@@ -12,7 +15,7 @@ vi.mock('../src/multitable/components/MetaRecordApprovalSubmitDialog.vue', () =>
 import MetaBatchPush from '../src/multitable/components/MetaBatchPush.vue'
 
 const field = { id: 'project', name: 'Project', type: 'string' as const }
-function plan(): BatchPushPlan { return { id: 'plan', sheetId: 'sheet', groupFieldIds: ['project'], fields: [field], groups: ['A', 'B'].map((value, position) => ({ id: value, position, values: [value], records: [{ id: 'row-' + value, label: value, data: { project: value }, changed: false }], instanceId: null, status: 'draft', errorCode: null, hasRequest: false })) } }
+function plan(): BatchPushPlan { return { id: 'plan', sheetId: 'sheet', groupFieldIds: ['project'], fields: [field], groups: ['A', 'B'].map((value, position) => ({ id: value, position, revision: 'seen-' + value, values: [value], records: [{ id: 'row-' + value, label: value, data: { project: value }, changed: false }], instanceId: null, status: 'draft', errorCode: null, hasRequest: false })) } }
 let app: ReturnType<typeof createApp> | undefined
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setTimeout(resolve, 0)) }
 function button(label: string) { const result = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label); if (!result) throw new Error('Missing button ' + label); return result }
@@ -72,7 +75,7 @@ describe('batch push selection and recovery', () => {
     await dialog.previewBatch(body)
     expect(client.previewBatchRoute).toHaveBeenCalledWith('plan', ['A', 'B'], { ...body, definitionId: 'published-definition' })
     await dialog.submitBatch(body)
-    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'A', { ...body, definitionId: 'published-definition' })
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'A', { ...body, definitionId: 'published-definition' }, 'seen-A')
   })
   it('rejects an unloaded form and discards late form loads instead of changing the submitted definition', async () => {
     const { client } = setup()
@@ -137,7 +140,7 @@ describe('batch push selection and recovery', () => {
     expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
     await click('Retry prepared groups (1)')
     expect(client.sendBatchPushGroup).toHaveBeenCalledTimes(1)
-    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'B', undefined)
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'B', undefined, 'seen-B')
     await click('Back to batch history')
     expect(document.querySelector('.batch-push-history-item')?.textContent).toContain('2/2 groups sent')
     expect(client.listBatchPushPage).toHaveBeenCalledTimes(1)
@@ -149,12 +152,128 @@ describe('batch push selection and recovery', () => {
     await click('Push selected records (2)'); await click('Preview batches'); await click('Preview batches')
     expect(client.previewBatchPush.mock.calls[0]).toEqual(client.previewBatchPush.mock.calls[1])
   })
+  it('refuses a preview of more than 500 records before calling the server', async () => {
+    const { client, props } = setup()
+    props.selectedIds = Array.from({ length: 501 }, (_, index) => `row-${index}`)
+    await nextTick()
+    await click('Push selected records (501)')
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe('At most 500 records at a time. Close this window and tick fewer rows.')
+    expect(button('Preview batches').disabled).toBe(true)
+    button('Preview batches').click()
+    await flush()
+    expect(client.previewBatchPush).not.toHaveBeenCalled()
+    useLocale().setLocale('zh')
+    await nextTick()
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe('一次最多 500 条记录，请关闭窗口后减少勾选。')
+    await click('关闭')
+    props.selectedIds = Array.from({ length: 500 }, (_, index) => `row-${index}`)
+    useLocale().setLocale('en')
+    await nextTick()
+    await click('Push selected records (500)')
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(button('Preview batches').disabled).toBe(false)
+    await click('Preview batches')
+    expect(client.previewBatchPush).toHaveBeenCalledTimes(1)
+    expect(client.previewBatchPush.mock.calls[0]?.[1].recordIds).toHaveLength(500)
+  })
   it('does not send changed groups until explicit refresh', async () => {
     const { client, setSaved } = setup(); const saved = plan(); saved.groups[0].records[0].changed = true; setSaved(saved)
     await click('Push selected records (2)'); await click('Preview batches')
     await click('Choose workflow and push (1 groups)'); await click('Send form')
     expect(client.sendBatchPushGroup.mock.calls.map(call => call[1])).toEqual(['B'])
     expect(document.querySelector('[data-group-id="A"]')?.textContent).toContain('Reload this group')
+  })
+  it('sends the revision the user reviewed, not one that arrives while the groups are being sent', async () => {
+    const { client, setSaved } = setup()
+    await click('Push selected records (2)'); await click('Preview batches'); await click('Choose workflow and push (2 groups)')
+    const refreshedElsewhere = plan(); refreshedElsewhere.groups[0].instanceId = 'instance-A'; refreshedElsewhere.groups[1].revision = 'newer-B'
+    setSaved(refreshedElsewhere)
+    client.sendBatchPushGroup.mockResolvedValueOnce(refreshedElsewhere)
+    client.sendBatchPushGroup.mockRejectedValueOnce(new Error('Records changed. Reload this group.'))
+    await click('Send form')
+    expect(client.sendBatchPushGroup.mock.calls.map(call => [call[1], (call as unknown[])[3]])).toEqual([['A', 'seen-A'], ['B', 'seen-B']])
+    // The refused group offers the reload its message asks for. Sending it again uses what is shown now.
+    const group = document.querySelector('[data-group-id="B"]')!
+    expect(group.textContent).toContain('Records changed. Reload this group.')
+    await click('Reload and preview this group')
+    expect(client.refreshBatchPushGroup).toHaveBeenCalledWith('plan', 'B')
+    await click('Choose workflow and push (1 groups)'); await click('Send form')
+    expect((client.sendBatchPushGroup.mock.calls.at(-1) as unknown[])[3]).toBe('newer-B')
+  })
+  it('puts the reviewed revision in the request and leaves it out when the server gave none', async () => {
+    const fetchFn = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ ok: true, data: plan() })))
+    const client = new MultitableApiClient({ fetchFn: fetchFn as unknown as typeof fetch })
+    const request = { templateId: 'template', definitionId: 'published', formData: {} }
+    await client.sendBatchPushGroup('plan', 'A', request, 'seen-A')
+    await client.sendBatchPushGroup('plan', 'A', undefined, 'seen-A')
+    await client.sendBatchPushGroup('plan', 'A')
+    expect(fetchFn.mock.calls.map(call => JSON.parse(String(call[1]?.body)))).toEqual([{ ...request, revision: 'seen-A' }, { revision: 'seen-A' }, {}])
+  })
+  it('opens a batch with a deleted record, marks only its group and still sends the others', async () => {
+    const { client, setSaved } = setup()
+    const saved = plan()
+    saved.groups[0].instanceId = 'already-created'; saved.groups[0].status = 'pending'
+    saved.groups.push({ ...plan().groups[1], id: 'C', position: 2, values: ['C'], revision: 'seen-C', errorCode: 'BATCH_SUBMIT_FAILED', hasRequest: true,
+      records: [{ id: 'row-C', label: '3', data: {}, changed: true, missing: true }] })
+    setSaved(saved)
+    await click('Batch history')
+    document.querySelector<HTMLButtonElement>('.batch-push-history-item')!.click(); await flush()
+    const text = (id: string) => document.querySelector(`[data-group-id="${id}"]`)!.textContent!
+    expect(document.querySelector('[data-group-id="A"] a')?.getAttribute('href')).toBe('/approvals/already-created')
+    expect(text('C')).toContain('A record in this group was deleted, so the group cannot be sent.')
+    expect(text('C')).not.toContain('Reload')
+    expect(text('C')).not.toContain('Retry it')
+    expect(text('B')).not.toContain('was deleted')
+    expect(document.body.textContent).not.toContain('Retry prepared groups')
+    useLocale().setLocale('zh-CN'); await nextTick()
+    expect(text('C')).toContain('本组有记录已被删除，不能下推。')
+    useLocale().setLocale('en'); await nextTick()
+    await click('Choose workflow and push (1 groups)'); await click('Send form')
+    expect(client.sendBatchPushGroup.mock.calls.map(call => call[1])).toEqual(['B'])
+  })
+  it('drops the message about a deleted record once refreshed data shows the record again', async () => {
+    const { client, setSaved } = setup()
+    await click('Push selected records (2)'); await click('Preview batches'); await click('Choose workflow and push (2 groups)')
+    // Row B is deleted between the preview and the confirmation. Group A fails for another reason.
+    const deleted = plan(); deleted.groups[1].records = [{ id: 'row-B', label: '2', data: {}, changed: true, missing: true }]
+    setSaved(deleted)
+    client.sendBatchPushGroup.mockRejectedValueOnce(new Error('Workflow input is incomplete.'))
+    client.sendBatchPushGroup.mockRejectedValueOnce(Object.assign(new Error('A record in this group was deleted, so the group cannot be sent.'), { status: 409, code: 'BATCH_RECORD_DELETED' }))
+    await click('Send form')
+    const text = (id: string) => document.querySelector(`[data-group-id="${id}"]`)!.textContent!
+    expect(text('B')).toContain('A record in this group was deleted')
+    // The record is restored elsewhere, one version higher.
+    const restored = plan(); restored.groups[1].records[0].changed = true
+    setSaved(restored)
+    await click('Refresh status')
+    expect(text('B')).not.toContain('deleted')
+    expect(document.querySelector('[data-group-id="B"] [role="alert"]')).toBeNull()
+    expect(text('B')).toContain('Some records changed. Reload this group')
+    // Only that message goes. Another failure stays until its group is reloaded or sent.
+    expect(document.querySelector('[data-group-id="A"] [role="alert"]')?.textContent).toBe('Workflow input is incomplete.')
+  })
+  it('gives the refusal of a changed or deleted group in the user\u2019s language, chosen by its code', async () => {
+    // The server writes both sentences in Chinese only.
+    const answers = [
+      ['BATCH_SOURCE_CHANGED', '记录已变化，请重新读取本组并确认后重试', 'The records changed. Reload this group and check it before sending again.', '记录已变化，请重新读取本组并确认后重试。'],
+      ['BATCH_RECORD_DELETED', '本组有记录已被删除，不能下推。请恢复记录后刷新状态，或重新选择记录建立批次',
+        'A record in this group was deleted, so the group cannot be sent. Restore the record and refresh the status, or select records for a new batch.',
+        '本组有记录已被删除，不能下推。请恢复记录后刷新状态，或重新选择记录建立批次。'],
+    ]
+    const request = { templateId: 'template', definitionId: 'published', formData: {} }
+    for (const [code, message, en, zh] of answers) {
+      for (const isZh of [false, true]) {
+        const fetchFn = vi.fn(async () => new Response(JSON.stringify({ ok: false, error: { code, message } }), { status: 409 }))
+        const client = new MultitableApiClient({ fetchFn: fetchFn as unknown as typeof fetch, isZh })
+        for (const call of [() => client.sendBatchPushGroup('plan', 'A', request, 'seen-A'), () => client.previewBatchRoute('plan', ['A'], request), () => client.refreshBatchPushGroup('plan', 'A')]) {
+          const error = await call().then(() => null, (reason: unknown) => reason as Error & { status?: number; code?: string })
+          expect([error?.status, error?.code, error?.message]).toEqual([409, code, isZh ? zh : en])
+        }
+      }
+    }
+    // Another refusal of the same routes keeps the sentence the server sent.
+    const other = new MultitableApiClient({ fetchFn: (async () => new Response(JSON.stringify({ ok: false, error: { code: 'BATCH_OWNER_CHANGED', message: '本组负责人已变化' } }), { status: 409 })) as unknown as typeof fetch })
+    await expect(other.sendBatchPushGroup('plan', 'A')).rejects.toThrow('本组负责人已变化')
   })
 })
 
@@ -275,5 +394,238 @@ describe('batch history pagination', () => {
     expect(historyIds()).toEqual(['other-batch'])
     expect(document.querySelector('[role="alert"]')).toBeNull()
     expect(client.listBatchPushPage.mock.calls).toEqual([['sheet', undefined], ['other-sheet', undefined]])
+  })
+})
+
+function personPlan(): BatchPushPlan {
+  const field = (id: string, name: string, type: string) => ({ id, name, type })
+  const record = (id: string, owner: string, city: string) => ({ id, label: id, data: { owner, city }, changed: false })
+  return {
+    id: 'plan', sheetId: 'sheet', groupFieldIds: [],
+    fields: [field('owner', 'Owner', 'person'), field('city', 'City', 'string')],
+    groups: [
+      { id: 'A', position: 0, values: [], records: [record('r1', 'user-wang', 'North'), record('r2', 'user-li', 'South')], instanceId: null, status: 'draft', errorCode: null, hasRequest: false },
+      { id: 'B', position: 1, values: [], records: [record('r3', 'user-wang', 'North')], instanceId: null, status: 'draft', errorCode: null, hasRequest: false },
+    ],
+  }
+}
+function maximizeButton() {
+  const button = document.querySelector<HTMLButtonElement>('[data-testid="batch-push-maximize"]')
+  if (!button) throw new Error('Missing maximize button')
+  return button
+}
+async function openDetails(groupId = 'A') {
+  document.querySelector(`[data-group-id="${groupId}"] summary`)!.click()
+  await flush()
+}
+function setValue(input: HTMLInputElement, value: string) {
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+function deferredPlan() {
+  let resolve!: (value: BatchPushPlan) => void
+  const promise = new Promise<BatchPushPlan>(finish => { resolve = finish })
+  return { promise, resolve }
+}
+describe('batch push record review', () => {
+  beforeEach(() => { useLocale().setLocale('en'); __resetResolvedDirectoryNamesForTests() })
+  afterEach(() => { app?.unmount(); document.body.innerHTML = ''; __resetResolvedDirectoryNamesForTests(); vi.restoreAllMocks() })
+
+  it('toggles maximize while busy and returns to the normal size the next time the dialog opens', async () => {
+    const { client } = setup()
+    const pending = deferredPlan()
+    client.previewBatchPush.mockReturnValueOnce(pending.promise)
+    await click('Push selected records (2)')
+    const maximize = maximizeButton()
+    expect(maximize.getAttribute('aria-pressed')).toBe('false')
+    expect(maximize.getAttribute('aria-label')).toBe('Maximize')
+    expect(maximize.disabled).toBe(false)
+    button('Preview batches').click()
+    await nextTick()
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('Processing')
+    expect(maximize.disabled).toBe(false)
+    expect(button('Close').disabled).toBe(true)
+    maximize.click(); await nextTick()
+    expect(maximize.getAttribute('aria-pressed')).toBe('true')
+    expect(maximize.getAttribute('aria-label')).toBe('Restore')
+    expect(document.querySelector('.batch-push')?.classList.contains('is-maximized')).toBe(true)
+    expect(document.querySelector('.batch-push-overlay')?.classList.contains('is-maximized')).toBe(true)
+    pending.resolve(plan()); await flush()
+    await openDetails()
+    const scroll = document.querySelector('.batch-push-scroll')
+    expect(scroll?.classList.contains('is-fill')).toBe(true)
+    maximize.click(); await nextTick()
+    expect(maximize.getAttribute('aria-pressed')).toBe('false')
+    expect(scroll?.classList.contains('is-fill')).toBe(false)
+    await click('Close')
+    await click('Push selected records (2)')
+    expect(maximizeButton().getAttribute('aria-pressed')).toBe('false')
+    expect(maximizeButton().getAttribute('aria-label')).toBe('Maximize')
+    expect(document.querySelector('.batch-push')?.classList.contains('is-maximized')).toBe(false)
+  })
+
+  it('keeps the column select in the tab cycle', async () => {
+    setup()
+    const rect = { width: 8, height: 8, top: 0, left: 0, bottom: 8, right: 8, x: 0, y: 0, toJSON() { return {} } }
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) {
+      const visible = this.tagName === 'SELECT' || this.getAttribute('data-testid') === 'batch-push-maximize'
+      if (!visible) return { length: 0, item: () => null } as unknown as DOMRectList
+      return { length: 1, 0: rect, item: () => rect } as unknown as DOMRectList
+    })
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const select = document.querySelector('select')!
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    select.focus()
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(maximizeButton())
+  })
+
+  it('clears the record search on Escape before it closes the dialog', async () => {
+    const { setSaved } = setup()
+    setSaved(personPlan())
+    resolvedUserNames['user-wang'] = '王芳'
+    resolvedUserNames['user-li'] = '李娜'
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, 'North'); await nextTick()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(input.value).toBe('')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('ignores Escape while an input method is composing', async () => {
+    const { setSaved } = setup()
+    setSaved(personPlan())
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, '王'); await nextTick()
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(input.value).toBe('王')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true }))
+    await nextTick()
+    expect(input.value).toBe('王')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(input.value).toBe('王')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+  })
+
+  it('searches the formatted person name and still submits the same groups and request', async () => {
+    const { client, setSaved } = setup()
+    setSaved(personPlan())
+    resolvedUserNames['user-wang'] = '王芳'
+    resolvedUserNames['user-li'] = '李娜'
+    await click('Push selected records (2)'); await click('Preview batches'); await openDetails()
+    const group = document.querySelector('[data-group-id="A"]')!
+    expect(group.textContent).toContain('王芳')
+    expect(group.textContent).not.toContain('user-wang')
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, '王芳'); await nextTick()
+    expect(document.querySelector('[data-testid="batch-push-match-count"]')?.textContent).toContain('Matched 1 / 2')
+    expect(document.querySelector('[data-testid="batch-push-review-note"]')?.textContent).toContain('does not change what gets pushed')
+    expect(group.textContent).toContain('2 records')
+    expect((document.querySelector('[data-group-id="A"] input[type="checkbox"]') as HTMLInputElement).checked).toBe(true)
+    expect((document.querySelector('[data-group-id="B"] input[type="checkbox"]') as HTMLInputElement).checked).toBe(true)
+    expect(client.previewBatchPush).toHaveBeenCalledTimes(1)
+    expect(client.previewBatchPush).toHaveBeenCalledWith('sheet', expect.objectContaining({ recordIds: ['row-A', 'row-B'], groupFieldIds: [] }))
+    expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
+    await click('Choose workflow and push (2 groups)'); await click('Send form')
+    const request = { templateId: 'template', formData: { note: 'Shared' }, definitionId: 'published-definition' }
+    expect(client.sendBatchPushGroup.mock.calls.map(call => [call[1], call[2]])).toEqual([['A', request], ['B', request]])
+  })
+
+  const WHEN = { city: { id: 'city', name: 'City', type: 'string' }, when: { id: 'when', name: 'When' } }
+  const EARLY = '2026-12-24T00:00:30.000Z'
+  const LATE = '2026-12-24T00:00:45.000Z'
+  function timedPlan(groups: string[][], groupFieldIds: string[], type = 'dateTime'): BatchPushPlan {
+    return { id: 'plan', sheetId: 'sheet', groupFieldIds, fields: [WHEN.city, { ...WHEN.when, type }, { id: 'by', name: 'By', type: 'created_by' }], groups: groups.map((times, position) => ({
+      id: 'G' + position, position, values: groupFieldIds.length ? [times[0]] : [],
+      records: times.map((when, index) => ({ id: `r${position}${index}`, label: '', data: { city: 'North', when }, changed: false })),
+      instanceId: null, status: 'draft', errorCode: null, hasRequest: false,
+    })) }
+  }
+  function sheetFields(property?: Record<string, unknown>) {
+    return [{ ...WHEN.city }, { ...WHEN.when, type: 'dateTime', property }, { id: 'by', name: 'By', type: 'createdBy' }] as MetaField[]
+  }
+
+  it('shows a date-time as the grid does in the cells and the search, also for an older type name', async () => {
+    resetBusinessTimezone()
+    const { props, setSaved } = setup()
+    Object.assign(props, { sheetFields: sheetFields() })
+    setSaved(timedPlan([[EARLY, LATE]], [], 'date_time'))
+    await click('Push selected records (2)')
+    await click('Preview batches')
+    await openDetails('G0')
+    const cells = (id: string) => [...document.querySelectorAll(`[data-record-id="${id}"] td`)].map(node => node.textContent)
+    expect(cells('r00')).toEqual(['North', '2026-12-24 08:00'])
+    expect(cells('r01')).toEqual(['North', '2026-12-24 08:00'])
+    expect(document.querySelector('[data-testid="batch-push-unavailable-fields"]')?.textContent).toBe('See these fields in the table: By')
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, '2026-12-24 08:00')
+    await nextTick()
+    expect(document.querySelector('[data-testid="batch-push-match-count"]')?.textContent).toContain('Matched 2 / 2')
+    setValue(input, '00:00:30')
+    await nextTick()
+    expect(document.querySelector('[data-testid="batch-push-no-match"]')).not.toBeNull()
+    setValue(input, '')
+    await nextTick()
+    const select = document.querySelector<HTMLSelectElement>('[data-testid="batch-push-column-mode"]')!
+    select.value = 'different'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    const head = [...document.querySelectorAll('thead th')].map(node => node.textContent?.replace(/\s+/g, ' ').trim())
+    expect(head).toEqual(['#', 'City', 'When'])
+  })
+
+  it('titles tell apart two groups in the same minute and use the time zone of the field', async () => {
+    resetBusinessTimezone()
+    const { props, setSaved } = setup()
+    Object.assign(props, { sheetFields: sheetFields({ timezone: 'Asia/Tokyo' }) })
+    setSaved(timedPlan([[EARLY], [LATE], ['2026-12-24T00:01:00.000Z']], ['when']))
+    await click('Push selected records (2)')
+    await click('Preview batches')
+    const titles = [...document.querySelectorAll('[data-group-id] strong')].map(node => node.textContent)
+    expect(titles).toEqual(['When：2026-12-24 09:00:30', 'When：2026-12-24 09:00:45', 'When：2026-12-24 09:01'])
+    await openDetails('G0')
+    expect(document.querySelector('[data-record-id="r00"]')?.textContent).toContain('2026-12-24 09:00')
+  })
+
+  it('puts focus back on the record search after Clear so Escape still closes the window', async () => {
+    setup()
+    await click('Push selected records (2)')
+    await click('Preview batches')
+    await openDetails()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, 'A')
+    await nextTick()
+    const clear = document.querySelector<HTMLButtonElement>('[data-testid="batch-push-clear-search"]')!
+    clear.focus()
+    clear.click()
+    await flush()
+    expect(input.value).toBe('')
+    expect(document.querySelector('[data-testid="batch-push-clear-search"]')).toBeNull()
+    expect(document.activeElement).toBe(input)
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('uses the Chinese maximize label', async () => {
+    useLocale().setLocale('zh')
+    setup()
+    await click('下推选中记录 (2)')
+    expect(maximizeButton().getAttribute('aria-label')).toBe('最大化')
+    maximizeButton().click(); await nextTick()
+    expect(maximizeButton().getAttribute('aria-label')).toBe('还原')
+    expect(maximizeButton().getAttribute('aria-pressed')).toBe('true')
   })
 })

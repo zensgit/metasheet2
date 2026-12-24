@@ -12,8 +12,9 @@
  * the wider DB-rebuilt `viewerRoles` (`approval-instance-readability.ts`); see
  * `approval-seat-authorization.ts`'s own docblock for why the door's narrower set is deliberate.
  *
- * WHERE clause (four conditions, `buildApprovalPendingConditions` below) + the optional
- * `source_system` conjunct are copied byte-for-byte from the pre-extraction route body:
+ * WHERE clause (five conditions, `buildApprovalPendingConditions` below) + the optional
+ * `source_system` conjunct. Conditions 1-4 are copied byte-for-byte from the pre-extraction route
+ * body; condition 5 was added later:
  *   1. `a.is_active = TRUE` — only ACTIVE seats count (a large population: every node advance
  *      deactivates the seats it leaves behind).
  *   2. `i.status = 'pending'` — closed instances never count.
@@ -27,6 +28,9 @@
  *      dangling `published_definition_id` is INCLUDED, not excluded — do not "fix" this to
  *      `EXISTS <published definition>`, that flips the polarity the lock's class ⑦ fixture exists to
  *      pin.
+ *   5. The attendance party exclusion (`attendanceRequestPartyExclusionCondition` below): an
+ *      attendance request is not pending work for its employee, its shift-swap counterparty or the
+ *      person who filed it. It binds no new parameter (it reuses `$1`).
  *
  * `source_system` (`sourceSystem` query param upstream) is optional: `'platform'` / `'plm'` add a
  * `COALESCE(i.source_system, 'platform') = $n` conjunct; `'all'` / absent adds nothing.
@@ -63,21 +67,43 @@ export type ApprovalPendingSourceSystemFilter = 'platform' | 'plm' | null
  * `listApprovalPendingRowsForViewer`). Do not inline a NEW copy of this string anywhere: that is
  * precisely the drift judging criterion C's mutation looks for.
  *
- * KNOWN EXCEPTION, not created by this module and not yet folded in: `approval-realtime.ts`'s
- * `computeApprovalPendingCounts` (top of that file) hand-copies this same three-arm disjunction but
- * OMITS `handlerNodeExclusionCondition` below — it is a pre-existing, known-divergent second copy
- * relative to the ratified §1.5 ① baseline (todo-center-design-lock v2.14), not an equivalent
- * alternate source of truth. Its presence is not license to add a third. See
- * `docs/development/todo-center-phase1-verification-20260918.md`'s "P1-1" entry for the
- * reproduction (same viewer/instance shape, REST vs. realtime side by side) and the three
- * disposition options (fold in / register + narrow judge D's scope / BLOCKED), still pending an
- * owner call.
+ * The approval realtime publisher also uses this predicate via buildApprovalPendingConditions.
  */
 export function approvalPendingAssigneeMatchCondition(alias: string): string {
   return `(
     (${alias}.assignment_type = 'user' AND ${alias}.assignee_id = $1)
     OR (${alias}.assignment_type = 'role' AND ${alias}.assignee_id = ANY($2))
     OR (${alias}.assignment_type = 'source_queue' AND ${alias}.assignee_id = ANY($3))
+  )`
+}
+
+const ATTENDANCE_REQUEST_BUSINESS_KEY_PREFIX = 'attendance-request:'
+const ATTENDANCE_REQUEST_BUSINESS_KEY_PATTERN =
+  '^attendance-request:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+
+/**
+ * An attendance request is not pending work for its own parties: the employee, the shift-swap
+ * counterparty, and the person who filed it (first calculation snapshot or completed creation
+ * receipt). The request is found by primary key from the `attendance-request:<id>` business key of
+ * the instance; the pattern check keeps a malformed key from reaching the uuid cast. Instances
+ * without such a key are unaffected. `actorParam` is the placeholder bound to the viewer id.
+ */
+export function attendanceRequestPartyExclusionCondition(instanceAlias: string, actorParam: string): string {
+  return `NOT EXISTS (
+    SELECT 1 FROM attendance_requests party_request
+    WHERE party_request.id = CASE WHEN ${instanceAlias}.business_key ~ '${ATTENDANCE_REQUEST_BUSINESS_KEY_PATTERN}'
+        THEN substr(${instanceAlias}.business_key, ${ATTENDANCE_REQUEST_BUSINESS_KEY_PREFIX.length + 1})::uuid END
+      AND party_request.approval_instance_id = ${instanceAlias}.id
+      AND (party_request.user_id = ${actorParam}
+        OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap
+          WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = ${actorParam})
+        OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation
+          WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id
+            AND party_creation.version = 1 AND party_creation.created_by = ${actorParam})
+        OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt
+          WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create'
+            AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id
+            AND party_receipt.actor_id = ${actorParam}))
   )`
 }
 
@@ -96,9 +122,9 @@ interface ApprovalPendingConditions {
 }
 
 /**
- * The four WHERE conditions (+ optional `source_system` conjunct) over `approval_assignments a
- * INNER JOIN approval_instances i ON i.id = a.instance_id`, exactly as `/pending-count` built them
- * pre-extraction. `params` is always `[actorId, rolesParam, permissionsParam]`, plus `sourceSystem`
+ * The five WHERE conditions (+ optional `source_system` conjunct) over `approval_assignments a
+ * INNER JOIN approval_instances i ON i.id = a.instance_id`; conditions 1-4 exactly as `/pending-count`
+ * built them pre-extraction. `params` is always `[actorId, rolesParam, permissionsParam]`, plus `sourceSystem`
  * appended when a filter is requested — same order the original route used.
  */
 export function buildApprovalPendingConditions(
@@ -114,6 +140,7 @@ export function buildApprovalPendingConditions(
     approvalPendingAssigneeMatchCondition('a'),
     handoffApprovalOrgCondition('i', 1),
     handlerNodeExclusionCondition('i', 'a'),
+    attendanceRequestPartyExclusionCondition('i', '$1'),
   ]
   const params: unknown[] = [viewer.actorId, rolesParam, permissionsParam]
 

@@ -5,11 +5,16 @@ import { computed, createApp, defineComponent, h, nextTick, reactive, ref, type 
 // P3-2 (2026-09-05): pure-function coverage for the mentionDisplayFieldId unification lives here,
 // beside the WB `mentionDisplayFieldId` computed it replaces — see that describe block below.
 import { resolveMentionDisplayField, resolvePrimaryField } from '../src/multitable/utils/recordDisplay'
+import { businessTodayKey } from '../src/multitable/utils/business-timezone'
 import { recordLabel } from '../src/multitable/utils/meta-record-labels'
 import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
 import type { MetaField } from '../src/multitable/types'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { MultitableApiClient } from '../src/multitable/api/client'
+import * as workflowOptions from '../src/multitable/api/batch-workflow-links'
+import { useMultitableComments } from '../src/multitable/composables/useMultitableComments'
+import { useMultitableCommentRealtime } from '../src/multitable/composables/useMultitableCommentRealtime'
+import { useMultitableComments as useSharedComments } from '../src/shared/comments/composables/useMultitableComments'
 import { beginExplicitSessionOrgChange, EXPLICIT_SESSION_ORG_KEY, installExplicitSessionOrg } from '../src/utils/explicitSessionOrg'
 
 const showInfoSpy = vi.fn()
@@ -204,13 +209,14 @@ vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
     getAccessSnapshot: () => authAccessSnapshot,
     getCurrentUserId: vi.fn().mockResolvedValue('user_1'),
+    getToken: () => null,
     // #5813: read only by the real inspector's provenance section (opt-in `realInspector` harness).
     hasPermission: () => false,
   }),
 }))
 
 vi.mock('../src/multitable/composables/useMultitableComments', () => ({
-  useMultitableComments: () => (commentsStateMock = {
+  useMultitableComments: vi.fn(() => (commentsStateMock = {
     comments: ref([]),
     loading: ref(false),
     submitting: ref(false),
@@ -220,13 +226,14 @@ vi.mock('../src/multitable/composables/useMultitableComments', () => ({
     reactingKeys: ref<string[]>([]),
     error: ref<string | null>(null),
     loadComments: loadCommentsSpy,
+    clearComments: vi.fn(),
     addComment: addCommentSpy,
     updateComment: vi.fn(),
     deleteComment: vi.fn(),
     resolveComment: resolveCommentSpy,
     addReaction: vi.fn(),
     removeReaction: vi.fn(),
-  }),
+  })),
 }))
 
 vi.mock('../src/multitable/composables/useMultitableCommentInbox', () => ({
@@ -262,6 +269,12 @@ vi.mock('../src/multitable/composables/useMultitableCommentInboxSummary', () => 
 
 vi.mock('../src/multitable/composables/useMultitableCommentRealtime', () => ({
   useMultitableCommentRealtime: vi.fn(),
+}))
+
+const roomHandlers = new Map<string, (room: { spreadsheetId: string; rowId: string }) => void>()
+const roomEmit = vi.fn()
+vi.mock('socket.io-client', () => ({
+  io: () => ({ on: roomHandlers.set.bind(roomHandlers), emit: roomEmit, disconnect: vi.fn() }),
 }))
 
 vi.mock('../src/multitable/composables/useMultitableSheetRealtime', () => ({
@@ -344,6 +357,7 @@ vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({
 // workbench passed, so the sheet-switch specs see the real buttons (mount identity, `disabled`, the closed-reason
 // span). Off by default: every other spec keeps the stand-in below.
 const toolbarMode = vi.hoisted(() => ({ real: false }))
+const alternativeViewMode = vi.hoisted(() => ({ real: false }))
 vi.mock('../src/multitable/components/MetaToolbar.vue', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/multitable/components/MetaToolbar.vue')>()
   return {
@@ -386,6 +400,7 @@ vi.mock('../src/multitable/components/MetaToolbar.vue', async (importOriginal) =
           'data-toolbar-export-pending': String(this.$props.exportPending),
         },
         [
+          this.$slots['view-actions']?.(),
           // The stub's xlsx button ignores any disabled state on purpose: it stands for a stale or scripted
           // emit, so the workbench's own re-check is what the closure tests exercise.
           h(
@@ -704,6 +719,8 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       // #5808: the comment-tab props the real inspector forwards to MetaCommentsPanel, declared so the
       // opt-in real panel below receives them typed (see `inspectorStubRealComments`).
       comments: { type: Array, default: () => [] },
+      commentsLoading: { type: Boolean, default: false },
+      commentReplyToId: { type: String, default: null },
       commentDraft: { type: String, default: '' },
       commentEditingId: { type: String, default: null },
       commentComposerInitialMentions: { type: Array, default: () => [] },
@@ -713,9 +730,9 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       openComments: { type: Boolean, default: false },
     },
     emits: [
-      'close', 'toggle-comments', 'comment-field', 'navigate', 'delete', 'patch', 'open-link-picker', 'open-person-picker',
+      'close', 'toggle-comments', 'comment-field', 'navigate', 'delete', 'duplicate', 'patch', 'open-link-picker', 'open-person-picker',
       'comment-submit', 'comment-reply', 'comment-cancel-reply', 'update:comment-draft',
-      'comment-edit', 'comment-cancel-edit',
+      'comment-edit', 'comment-cancel-edit', 'comments-visible',
       // Record inspector v3 (2026-09-05, PR-B1 §1.3 "Copy link"): the real inspector's copy-link icon
       // emits `copy-link`; the workbench owns the clipboard write (`onCopyRecordLink`). The
       // `data-copy-link` button below is this stub's stand-in for that icon.
@@ -761,6 +778,10 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
             canComment: this.$props.canComment,
             canDelete: false,
             comments: this.$props.comments,
+            commentsLoading: this.$props.commentsLoading,
+            commentReplyToId: this.$props.commentReplyToId,
+            highlightedCommentId: this.$props.highlightedCommentId,
+            commentTargetFieldId: this.$props.commentTargetFieldId,
             commentDraft: this.$props.commentDraft,
             commentEditingId: this.$props.commentEditingId,
             currentUserId: this.$props.currentUserId,
@@ -770,6 +791,8 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
             openComments: this.$props.openComments,
             onCommentSubmit: (payload: { content: string; mentions: string[] }) => this.$emit('comment-submit', payload),
             onCommentEdit: (commentId: string) => this.$emit('comment-edit', commentId),
+            onCommentReply: (commentId: string) => this.$emit('comment-reply', commentId),
+            onCommentsVisible: (visible: boolean) => this.$emit('comments-visible', visible),
             onCommentCancelEdit: () => this.$emit('comment-cancel-edit'),
             onToggleComments: () => this.$emit('toggle-comments'),
             'onUpdate:commentDraft': (value: string) => this.$emit('update:comment-draft', value),
@@ -782,6 +805,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       return h('div', {
         'data-record-drawer': recordId,
         'data-record-version': record?.version,
+        'data-comment-draft': this.$props.commentDraft,
         'data-current-comment-field': this.$props.commentTargetFieldId ?? '',
         'data-highlighted-comment': this.$props.highlightedCommentId ?? '',
         'data-mention-suggestions-count': String((this.$props.mentionSuggestions as unknown[]).length),
@@ -862,6 +886,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
           h('div', { 'data-stub-editable': 'true', contenteditable: 'true', tabindex: 0 }, 'two words'),
           h('div', { role: 'tabpanel', tabindex: 0, 'data-stub-tabpanel': 'true' }),
         ]),
+        h('button', { 'data-duplicate-record': 'true', onClick: () => this.$emit('duplicate') }),
         h(
           'button',
           {
@@ -1223,19 +1248,23 @@ vi.mock('../src/multitable/components/MetaSheetPermissionManager.vue', () => ({
     },
   }),
 }))
-vi.mock('../src/multitable/components/MetaKanbanView.vue', () => ({
-  default: defineComponent({
-    name: 'MetaKanbanView',
-    props: {
-      canEdit: { type: Boolean, default: false },
-    },
-    render() {
-      return h('div', {
-        'data-kanban-can-edit': String(this.$props.canEdit),
-      })
-    },
-  }),
-}))
+vi.mock('../src/multitable/components/MetaKanbanView.vue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/multitable/components/MetaKanbanView.vue')>()
+  return {
+    default: defineComponent({
+      name: 'MetaKanbanView',
+      props: {
+        canEdit: { type: Boolean, default: false },
+      },
+      render() {
+        if (alternativeViewMode.real) return h(actual.default, { ...this.$attrs, ...this.$props })
+        return h('div', {
+          'data-kanban-can-edit': String(this.$props.canEdit),
+        })
+      },
+    }),
+  }
+})
 vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({
   default: defineComponent({
     name: 'MetaGalleryView',
@@ -1263,113 +1292,143 @@ vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({
     },
   }),
 }))
-vi.mock('../src/multitable/components/MetaCalendarView.vue', () => ({ default: stubComponent('MetaCalendarView') }))
-vi.mock('../src/multitable/components/MetaTimelineView.vue', () => ({
-  default: defineComponent({
-    name: 'MetaTimelineView',
-    props: {
-      viewConfig: { type: Object, default: null },
-      canEdit: { type: Boolean, default: false },
-    },
-    emits: ['update-view-config', 'patch-dates'],
-    render() {
-      return h('div', {
-        'data-timeline-can-edit': String(this.$props.canEdit),
-      }, [
-        h(
-          'button',
-          {
-            'data-timeline-config': JSON.stringify(this.$props.viewConfig ?? null),
-            onClick: () => this.$emit('update-view-config', {
-              config: {
+vi.mock('../src/multitable/components/MetaTimelineView.vue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/multitable/components/MetaTimelineView.vue')>()
+  return {
+    default: defineComponent({
+      name: 'MetaTimelineView',
+      props: {
+        viewConfig: { type: Object, default: null },
+        canEdit: { type: Boolean, default: false },
+      },
+      emits: ['update-view-config', 'patch-dates'],
+      render() {
+        if (alternativeViewMode.real) {
+          return h(actual.default, {
+            ...this.$attrs,
+            ...this.$props,
+            onUpdateViewConfig: (input: { config: Record<string, unknown> }) => this.$emit('update-view-config', input),
+            onPatchDates: (payload: unknown) => this.$emit('patch-dates', payload),
+          })
+        }
+        return h('div', {
+          'data-timeline-can-edit': String(this.$props.canEdit),
+        }, [
+          h(
+            'button',
+            {
+              'data-timeline-config': JSON.stringify(this.$props.viewConfig ?? null),
+              onClick: () => this.$emit('update-view-config', {
+                config: {
+                  startFieldId: 'fld_start',
+                  endFieldId: 'fld_end',
+                  labelFieldId: 'fld_title',
+                  zoom: 'month',
+                },
+              }),
+            },
+            'timeline-config',
+          ),
+          h(
+            'button',
+            {
+              'data-timeline-patch': 'true',
+              onClick: () => this.$emit('patch-dates', {
+                recordId: 'rec_1',
+                version: 3,
                 startFieldId: 'fld_start',
                 endFieldId: 'fld_end',
-                labelFieldId: 'fld_title',
-                zoom: 'month',
-              },
-            }),
-          },
-          'timeline-config',
-        ),
-        h(
-          'button',
-          {
-            'data-timeline-patch': 'true',
-            onClick: () => this.$emit('patch-dates', {
-              recordId: 'rec_1',
-              version: 3,
-              startFieldId: 'fld_start',
-              endFieldId: 'fld_end',
-              startValue: '2026-03-25',
-              endValue: '2026-03-27',
-            }),
-          },
-          'timeline-patch',
-        ),
-      ])
-    },
-  }),
-}))
-vi.mock('../src/multitable/components/MetaGanttView.vue', () => ({
-  default: defineComponent({
-    name: 'MetaGanttView',
-    props: {
-      sheetId: { type: String, default: '' },
-      canEdit: { type: Boolean, default: false },
-    },
-    emits: ['patch-dates'],
-    render() {
-      return h('div', {
-        'data-gantt-sheet-id': this.$props.sheetId,
-        'data-gantt-can-edit': String(this.$props.canEdit),
-      }, [
-        h(
-          'button',
-          {
-            'data-gantt-patch': 'true',
-            onClick: () => this.$emit('patch-dates', {
-              recordId: 'rec_1',
-              version: 4,
-              startFieldId: 'fld_start',
-              endFieldId: 'fld_end',
-              startValue: '2026-04-01',
-              endValue: '2026-04-04',
-            }),
-          },
-          'gantt-patch',
-        ),
-      ])
-    },
-  }),
-}))
-vi.mock('../src/multitable/components/MetaHierarchyView.vue', () => ({
-  default: defineComponent({
-    name: 'MetaHierarchyView',
-    props: {
-      canEdit: { type: Boolean, default: false },
-    },
-    emits: ['reparent-record'],
-    render() {
-      return h('div', {
-        'data-hierarchy-can-edit': String(this.$props.canEdit),
-      }, [
-        h(
-          'button',
-          {
-            'data-hierarchy-reparent': 'true',
-            onClick: () => this.$emit('reparent-record', {
-              recordId: 'rec_1',
-              version: 5,
-              parentFieldId: 'fld_parent',
-              parentRecordId: 'rec_parent',
-            }),
-          },
-          'hierarchy-reparent',
-        ),
-      ])
-    },
-  }),
-}))
+                startValue: '2026-03-25',
+                endValue: '2026-03-27',
+              }),
+            },
+            'timeline-patch',
+          ),
+        ])
+      },
+    }),
+  }
+})
+vi.mock('../src/multitable/components/MetaGanttView.vue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/multitable/components/MetaGanttView.vue')>()
+  return {
+    default: defineComponent({
+      name: 'MetaGanttView',
+      props: {
+        sheetId: { type: String, default: '' },
+        canEdit: { type: Boolean, default: false },
+      },
+      emits: ['patch-dates'],
+      render() {
+        if (alternativeViewMode.real) {
+          return h(actual.default, {
+            ...this.$attrs,
+            ...this.$props,
+            onPatchDates: (payload: unknown) => this.$emit('patch-dates', payload),
+          })
+        }
+        return h('div', {
+          'data-gantt-sheet-id': this.$props.sheetId,
+          'data-gantt-can-edit': String(this.$props.canEdit),
+        }, [
+          h(
+            'button',
+            {
+              'data-gantt-patch': 'true',
+              onClick: () => this.$emit('patch-dates', {
+                recordId: 'rec_1',
+                version: 4,
+                startFieldId: 'fld_start',
+                endFieldId: 'fld_end',
+                startValue: '2026-04-01',
+                endValue: '2026-04-04',
+              }),
+            },
+            'gantt-patch',
+          ),
+        ])
+      },
+    }),
+  }
+})
+vi.mock('../src/multitable/components/MetaHierarchyView.vue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/multitable/components/MetaHierarchyView.vue')>()
+  return {
+    default: defineComponent({
+      name: 'MetaHierarchyView',
+      props: {
+        canEdit: { type: Boolean, default: false },
+      },
+      emits: ['reparent-record'],
+      render() {
+        if (alternativeViewMode.real) {
+          return h(actual.default, {
+            ...this.$attrs,
+            ...this.$props,
+            onReparentRecord: (payload: unknown) => this.$emit('reparent-record', payload),
+          })
+        }
+        return h('div', {
+          'data-hierarchy-can-edit': String(this.$props.canEdit),
+        }, [
+          h(
+            'button',
+            {
+              'data-hierarchy-reparent': 'true',
+              onClick: () => this.$emit('reparent-record', {
+                recordId: 'rec_1',
+                version: 5,
+                parentFieldId: 'fld_parent',
+                parentRecordId: 'rec_parent',
+              }),
+            },
+            'hierarchy-reparent',
+          ),
+        ])
+      },
+    }),
+  }
+})
 vi.mock('../src/multitable/components/MetaImportModal.vue', () => ({
   default: defineComponent({
     name: 'MetaImportModal',
@@ -1485,8 +1544,13 @@ vi.mock('../src/multitable/components/MetaToast.vue', () => ({
 
 import MultitableWorkbench from '../src/multitable/views/MultitableWorkbench.vue'
 
+const WRITE_IDENTITY = { principal: 'account-a', tenant: 'org-a', orgClaim: '' }
 /** The drawer asks for the version the server returns on every save (`patchCell`'s `onCommitted`). */
-const ROW_SAVE = { onCommitted: expect.any(Function) }
+const ROW_SAVE = { writeIdentity: WRITE_IDENTITY, onCommitted: expect.any(Function) }
+const C2_NEXT_OWNERS = [
+  ['account', { ...WRITE_IDENTITY, principal: 'account-b' }],
+  ['organization', { ...WRITE_IDENTITY, tenant: 'org-b' }],
+] as const
 import { DIALOG_META_REFRESH_INTERVAL_MS } from '../src/multitable/utils/dialog-meta-refresh'
 import { CELL_WRITE_SUPERSEDED } from '../src/multitable/utils/cell-write'
 import { createWorkbenchUndo, drawerCommitContainers, installWorkbenchUndo, isWorkbenchGridSurface, isWorkbenchGridTarget, textEntryHost } from '../src/multitable/utils/workbench-undo'
@@ -1658,17 +1722,22 @@ function createGridMock() {
     redo: vi.fn(),
     setGroupField: vi.fn(), setGroupFields: vi.fn(),
     goToPage: vi.fn(),
+    captureWriteIdentity: vi.fn(() => WRITE_IDENTITY),
+    isRowsIdentity: vi.fn(() => true),
+    isWriteIdentityCurrent: vi.fn(() => true),
     patchCell: vi.fn(),
     bulkPatch: vi.fn(),
     patchBulkChanges: vi.fn(),
     createRecord: vi.fn(),
+    duplicateRecord: vi.fn(),
     deleteRecord: vi.fn(),
     mergeRemoteRecord: vi.fn().mockReturnValue(true),
     applyRemoteRecordPatch: vi.fn().mockReturnValue(true),
     removeRemoteRecord: vi.fn().mockReturnValue(true),
+    discardDeniedRecord: vi.fn(() => { mock.conflict.value = null }),
     loadViewData: vi.fn(),
     reloadCurrentPage: vi.fn(),
-    dismissConflict: vi.fn(),
+    dismissConflict: vi.fn(() => { mock.conflict.value = null }),
     retryConflict: vi.fn(),
     setColumnWidth: vi.fn(),
     setSearchQuery: vi.fn(),
@@ -1715,6 +1784,7 @@ describe('MultitableWorkbench view wiring', () => {
     workbenchMock = createWorkbenchMock()
     gridMock = createGridMock()
     toolbarMode.real = false
+    alternativeViewMode.real = false
     inspectorStubSeen.openerEl = null
     inspectorStubSeen.renders = 0
     inspectorStubSeen.fieldLayout = undefined
@@ -2212,8 +2282,13 @@ describe('MultitableWorkbench view wiring', () => {
 
     const banner = container!.querySelector('[data-capability-origin-banner="true"]')
     expect(banner?.getAttribute('data-capability-origin-source')).toBe('sheet-grant')
-    expect(banner?.textContent).toContain('Shared sheet access')
+    expect(banner?.querySelector('strong')?.textContent).toBe('Shared sheet access')
     expect(banner?.textContent).toContain('direct sheet share')
+
+    useLocale().setLocale('zh-CN')
+    await nextTick()
+    expect(banner?.querySelector('strong')?.textContent).toBe('共享数据表权限')
+    expect(banner?.querySelector('span')?.textContent).toBe('您可以通过直接共享访问此数据表，权限不只取决于您的工作区角色。')
   })
 
   it('explains which actions are limited when sheet scope narrows access', async () => {
@@ -2240,6 +2315,276 @@ describe('MultitableWorkbench view wiring', () => {
     expect(banner?.getAttribute('data-capability-origin-source')).toBe('sheet-scope')
     expect(banner?.textContent).toContain('Restricted sheet access')
     expect(banner?.textContent).toContain('record creation, editing, deletion, field changes, and sheet access changes are limited on this sheet')
+
+    useLocale().setLocale('zh-CN')
+    await nextTick()
+    expect(banner?.querySelector('strong')?.textContent).toBe('此数据表的权限受限')
+    expect(banner?.querySelector('span')?.textContent).toBe('此数据表限制了您的工作区权限，不能使用：新增记录、编辑、删除、修改字段、修改数据表权限。')
+  })
+
+  it.each([
+    ['admin', '管理员权限', '您以管理员身份访问此数据表。'],
+    ['global-rbac', '工作区角色权限', '您在此数据表的权限由工作区角色决定。'],
+  ] as const)('shows the %s access notice in Chinese', async (source, title, message) => {
+    workbenchMock.capabilityOrigin.value = { source, hasSheetAssignments: false }
+    useLocale().setLocale('zh-CN')
+    mountWorkbench()
+    await flushUi()
+
+    const banner = container!.querySelector('[data-capability-origin-banner="true"]')
+    expect(banner?.querySelector('strong')?.textContent).toBe(title)
+    expect(banner?.querySelector('span')?.textContent).toBe(message)
+  })
+
+  it.each(['createRecord', 'duplicateRecord'] as const)('ignores a stale row response from %s when another owner has an error', async (action) => {
+    const reply = createDeferred<string | null>()
+    gridMock[action].mockReturnValueOnce(reply.promise)
+    mountWorkbench()
+    await flushUi()
+    if (action === 'duplicateRecord') {
+      container!.querySelector<HTMLButtonElement>('[data-expand-record="rec_1"]')!.click()
+      await flushUi()
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+      try {
+        container!.querySelector<HTMLButtonElement>('[data-duplicate-record="true"]')!.click()
+      } finally {
+        confirm.mockRestore()
+      }
+    } else {
+      container!.querySelector<HTMLButtonElement>('[data-add-record="true"]')!.click()
+    }
+    expect(gridMock[action]).toHaveBeenCalledOnce()
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.error.value = 'New owner error'
+    reply.resolve(null)
+    await flushUi()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['account', { ...WRITE_IDENTITY, principal: 'account-b' }],
+    ['organization', { ...WRITE_IDENTITY, tenant: 'org-b' }],
+  ] as const)('discards a calendar drag after an %s switch, then accepts a fresh drag', async (_, nextOwner) => {
+    const month = businessTodayKey().slice(0, 7)
+    workbenchMock.views.value.push({
+      id: 'view_calendar', sheetId: 'sheet_orders', name: 'Calendar', type: 'calendar',
+      config: { dateFieldId: 'fld_start', titleFieldId: 'fld_title' },
+    })
+    gridMock.fields.value.push({ id: 'fld_start', name: 'Start', type: 'date' })
+    const rows = () => [{ id: 'rec_1', version: 7, data: { fld_title: 'Alpha', fld_start: month + '-10' } }]
+    gridMock.rows.value = rows()
+    mountWorkbench({ viewId: 'view_calendar' })
+    await flushUi()
+
+    const start = () => {
+      const event = container!.querySelector('.meta-calendar__event')
+      expect(event?.getAttribute('draggable')).toBe('true')
+      event!.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    }
+    const drop = () => {
+      const cells = container!.querySelectorAll('.meta-calendar__cell:not(.meta-calendar__cell--outside)')
+      const target = Array.from(cells).find(cell => cell.querySelector('.meta-calendar__day-num')?.textContent?.trim() === '20')
+      target!.dispatchEvent(new Event('drop', { bubbles: true }))
+    }
+
+    start()
+    gridMock.captureWriteIdentity.mockReturnValue(nextOwner)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(gridMock.patchCell).not.toHaveBeenCalled()
+
+    start()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
+    expect(gridMock.patchCell).toHaveBeenCalledWith('rec_1', 'fld_start', month + '-20', 7, { writeIdentity: nextOwner })
+  })
+
+  it.each(C2_NEXT_OWNERS)('discards a kanban drag after an %s switch, then accepts one fresh same-owner drag', async (_, nextOwner) => {
+    alternativeViewMode.real = true
+    workbenchMock.views.value.push({
+      id: 'view_kanban', sheetId: 'sheet_orders', name: 'Kanban', type: 'kanban',
+      config: { groupFieldId: 'fld_status', cardFieldIds: [] },
+    })
+    gridMock.fields.value = [
+      { id: 'fld_title', name: 'Title', type: 'string', order: 1 },
+      { id: 'fld_status', name: 'Status', type: 'select', order: 2, options: [{ value: 'todo' }, { value: 'Doing' }] },
+    ]
+    const rows = () => [{ id: 'rec_1', version: 7, data: { fld_title: 'Alpha', fld_status: 'todo' } }]
+    gridMock.rows.value = rows()
+    mountWorkbench({ viewId: 'view_kanban' })
+    await flushUi()
+
+    const start = () => container!.querySelector('.meta-kanban__card')!
+      .dispatchEvent(new Event('dragstart', { bubbles: true }))
+    const drop = () => {
+      const column = Array.from(container!.querySelectorAll('.meta-kanban__column'))
+        .find(item => item.querySelector('.meta-kanban__column-header span')?.textContent === 'Doing')!
+      column.querySelector('.meta-kanban__cards')!.dispatchEvent(new Event('drop', { bubbles: true }))
+    }
+
+    start()
+    gridMock.captureWriteIdentity.mockReturnValue(nextOwner)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(gridMock.patchCell).not.toHaveBeenCalled()
+
+    start()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
+    expect(gridMock.patchCell).toHaveBeenCalledWith('rec_1', 'fld_status', 'Doing', 7, { writeIdentity: nextOwner })
+  })
+
+  it.each(C2_NEXT_OWNERS)('discards a timeline drag after an %s switch, then accepts one fresh same-owner drag', async (_, nextOwner) => {
+    alternativeViewMode.real = true
+    workbenchMock.views.value = [{
+      id: 'view_timeline', sheetId: 'sheet_orders', name: 'Timeline', type: 'timeline',
+      config: { startFieldId: 'fld_start', endFieldId: 'fld_end', labelFieldId: 'fld_title', zoom: 'week' },
+    }]
+    gridMock.fields.value.push(
+      { id: 'fld_start', name: 'Start', type: 'date' },
+      { id: 'fld_end', name: 'End', type: 'date' },
+    )
+    const rows = () => [{ id: 'rec_1', version: 7, data: { fld_title: 'Alpha', fld_start: '2026-03-01', fld_end: '2026-03-03' } }]
+    gridMock.rows.value = rows()
+    mountWorkbench({ viewId: 'view_timeline' })
+    await flushUi()
+
+    const start = () => container!.querySelector('.meta-timeline__bar')!
+      .dispatchEvent(new Event('dragstart', { bubbles: true }))
+    const drop = () => {
+      const area = container!.querySelector('.meta-timeline__bar-area') as HTMLElement
+      Object.defineProperty(area, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ left: 0, width: 200, top: 0, height: 24, right: 200, bottom: 24 }),
+      })
+      area.dispatchEvent(new MouseEvent('drop', { bubbles: true, clientX: 100 }))
+    }
+
+    start()
+    gridMock.captureWriteIdentity.mockReturnValue(nextOwner)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+
+    start()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+    expect(workbenchMock.client.patchRecords.mock.calls[0][0].changes[0]).toMatchObject({ recordId: 'rec_1', expectedVersion: 7 })
+  })
+
+  it.each(C2_NEXT_OWNERS)('cleans up a gantt resize after an %s switch, then accepts one fresh same-owner resize', async (_, nextOwner) => {
+    alternativeViewMode.real = true
+    workbenchMock.views.value.push({
+      id: 'view_gantt', sheetId: 'sheet_orders', name: 'Gantt', type: 'gantt',
+      config: { startFieldId: 'fld_start', endFieldId: 'fld_end', titleFieldId: 'fld_title' },
+    })
+    gridMock.fields.value.push(
+      { id: 'fld_start', name: 'Start', type: 'date' },
+      { id: 'fld_end', name: 'End', type: 'date' },
+    )
+    const rows = () => [{ id: 'rec_1', version: 7, data: { fld_title: 'Alpha', fld_start: '2026-04-01', fld_end: '2026-04-03' } }]
+    gridMock.rows.value = rows()
+    mountWorkbench({ viewId: 'view_gantt' })
+    await flushUi()
+
+    const start = () => {
+      const area = container!.querySelector('.meta-gantt__bar-area') as HTMLElement
+      Object.defineProperty(area, 'getBoundingClientRect', {
+        value: () => ({ left: 0, width: 300, top: 0, height: 40, right: 300, bottom: 40 }),
+      })
+      container!.querySelector('.meta-gantt__resize-handle--end')!
+        .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 150 }))
+    }
+    const finish = () => {
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 300 }))
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 300 }))
+    }
+
+    start()
+    gridMock.captureWriteIdentity.mockReturnValue(nextOwner)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.rows.value = rows()
+    await flushUi()
+    finish()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+
+    start()
+    gridMock.rows.value = rows()
+    await flushUi()
+    finish()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+    expect(workbenchMock.client.patchRecords.mock.calls[0][0].changes[0]).toMatchObject({ recordId: 'rec_1', expectedVersion: 7 })
+  })
+
+  it.each(C2_NEXT_OWNERS)('rejects old hierarchy data after an %s switch, then accepts one fresh same-owner drag', async (_, nextOwner) => {
+    alternativeViewMode.real = true
+    workbenchMock.views.value.push({
+      id: 'view_hierarchy', sheetId: 'sheet_orders', name: 'Hierarchy', type: 'hierarchy',
+      config: { parentFieldId: 'fld_parent', titleFieldId: 'fld_title', defaultExpandDepth: 2 },
+    })
+    gridMock.fields.value.push({ id: 'fld_parent', name: 'Parent', type: 'link', property: { limitSingleRecord: true } })
+    const rows = () => [
+      { id: 'rec_1', version: 7, data: { fld_title: 'Alpha' } },
+      { id: 'rec_parent', version: 2, data: { fld_title: 'Parent' } },
+    ]
+    gridMock.rows.value = rows()
+    mountWorkbench({ viewId: 'view_hierarchy' })
+    await flushUi()
+
+    const data = new Map<string, string>()
+    const oldTransfer = {
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? '',
+      effectAllowed: 'move',
+      dropEffect: 'none',
+    } as unknown as DataTransfer
+    const row = (title: string) => (Array.from(container!.querySelectorAll('.meta-hierarchy__title'))
+      .find(button => button.textContent === title)!.closest('.meta-hierarchy__row') as HTMLElement)
+    const dragEvent = (type: string, transfer?: DataTransfer) => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      if (transfer) Object.defineProperty(event, 'dataTransfer', { value: transfer })
+      return event
+    }
+
+    row('Alpha').dispatchEvent(dragEvent('dragstart', oldTransfer))
+    gridMock.captureWriteIdentity.mockReturnValue(nextOwner)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.rows.value = rows()
+    await flushUi()
+    row('Parent').dispatchEvent(dragEvent('drop', oldTransfer))
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+
+    row('Alpha').dispatchEvent(dragEvent('dragstart'))
+    gridMock.rows.value = rows()
+    await flushUi()
+    row('Parent').dispatchEvent(dragEvent('drop'))
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+    expect(workbenchMock.client.patchRecords.mock.calls[0][0].changes[0]).toMatchObject({
+      recordId: 'rec_1', fieldId: 'fld_parent', value: ['rec_parent'], expectedVersion: 7,
+    })
   })
 
   it('surfaces create-record validation failures from required-field sheets', async () => {
@@ -2827,6 +3172,38 @@ describe('MultitableWorkbench view wiring', () => {
     expect(gridMock.patchBulkChanges.mock.calls[1][0]).toEqual([{ recordId: 'rec_2', fieldId: 'fld_title', value: 'Together', expectedVersion: 1 }])
   })
 
+  it('discards batch previews on denied reads but keeps them on a temporary failure', async () => {
+    gridMock.loadError = ref(null)
+    workbenchMock.capabilities.value.canSubmitApproval = true
+    workbenchMock.client.getBatchWorkflowSettings = vi.fn().mockResolvedValue({ groupFieldIds: [] })
+    mountWorkbench()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-select-rows]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-testid="batch-push-open"]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-bulk-fill]')!.click()
+    gridMock.loadError.value = { kind: 'failed' }
+    await flushUi()
+    expect(document.body.querySelector('.bulk-fill')).not.toBeNull()
+    expect(document.body.querySelector('.batch-push')).not.toBeNull()
+
+    gridMock.rows.value = []
+    gridMock.loadError.value = { kind: 'denied' }
+    await flushUi()
+    expect(document.body.querySelector('.bulk-fill')).toBeNull()
+    expect(document.body.querySelector('.batch-push')).toBeNull()
+    expect(container!.querySelector('[data-testid="batch-push-history"]')).toBeNull()
+    expect(container!.querySelector('[data-bulk-fill]')).toBeNull()
+
+    gridMock.loadError.value = null
+    await flushUi()
+    expect(container!.querySelector('[data-testid="batch-push-history"]')).not.toBeNull()
+    expect(container!.querySelector('[data-testid="batch-push-open"]')).toBeNull()
+    expect(document.body.querySelector('.batch-push')).toBeNull()
+    expect(document.body.querySelector('.bulk-fill')).toBeNull()
+  })
+
   it('closes a bulk fill preview when its source sheet changes', async () => {
     mountWorkbench()
     await flushUi()
@@ -2837,6 +3214,55 @@ describe('MultitableWorkbench view wiring', () => {
     await flushUi()
     expect(document.body.querySelector('.bulk-fill')).toBeNull()
     expect(gridMock.patchBulkChanges).not.toHaveBeenCalled()
+  })
+
+  it('a bulk edit closes its dialog without a message after another account reloads the rows', async () => {
+    let answer!: (result: { updated: string[]; failed: [] }) => void
+    gridMock.bulkPatch.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    mountWorkbench()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-bulk-edit="true"]')!.click()
+    await flushUi()
+    const fieldSelect = document.body.querySelector<HTMLSelectElement>('.meta-bulk-edit__select')!
+    fieldSelect.value = 'fld_title'
+    fieldSelect.dispatchEvent(new Event('change'))
+    await flushUi()
+    const apply = document.body.querySelector<HTMLButtonElement>('.meta-bulk-edit__btn--primary')!
+    apply.click()
+    await flushUi()
+    expect(apply.disabled).toBe(true)
+    expect(gridMock.captureWriteIdentity).toHaveBeenCalledTimes(1)
+
+    gridMock.isRowsIdentity.mockReturnValue(false)
+    gridMock.rows.value = [{ id: 'rec_1', version: 8, data: { fld_title: 'Other account title' } }]
+    gridMock.lastBatchId.value = 'other-account-batch'
+    answer({ updated: ['rec_1'], failed: [] })
+    await flushUi()
+
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(gridMock.isRowsIdentity).toHaveBeenCalledWith(WRITE_IDENTITY)
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    expect(document.body.querySelector('.meta-bulk-edit__success')).toBeNull()
+    expect(document.body.querySelector('.meta-bulk-edit-modal')).toBeNull()
+  })
+
+  it('a bulk edit still reports success while the rows remain bound to its account', async () => {
+    gridMock.bulkPatch.mockResolvedValue({ updated: ['rec_1'], failed: [] })
+    mountWorkbench()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-bulk-edit="true"]')!.click()
+    await flushUi()
+    const fieldSelect = document.body.querySelector<HTMLSelectElement>('.meta-bulk-edit__select')!
+    fieldSelect.value = 'fld_title'
+    fieldSelect.dispatchEvent(new Event('change'))
+    await flushUi()
+    document.body.querySelector<HTMLButtonElement>('.meta-bulk-edit__btn--primary')!.click()
+    await flushUi()
+
+    expect(gridMock.isRowsIdentity).toHaveBeenCalledWith(WRITE_IDENTITY)
+    expect(showSuccessSpy).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    expect(document.body.querySelector('.meta-bulk-edit-modal')).toBeNull()
   })
 
   it('syncs external base/sheet/view props after mount', async () => {
@@ -2923,6 +3349,86 @@ describe('MultitableWorkbench view wiring', () => {
     expect(gridMock.removeRemoteRecord).toHaveBeenCalledWith('rec_2')
   })
 
+  it('closes workflow configuration and hides both workflow entry points on a denied view read', async () => {
+    gridMock.loadError = ref(null)
+    Object.assign(workbenchMock.capabilities.value, { canManageAutomation: true, canSubmitApproval: true })
+    workbenchMock.client.getBatchWorkflowSettings = vi.fn().mockResolvedValue({ requiresTemplateLink: true })
+    workbenchMock.client.listApprovalTemplates = vi.fn().mockResolvedValue({ data: [] })
+    const links = vi.spyOn(workflowOptions, 'getWorkflowLinks').mockResolvedValue({ version: 1, links: [] })
+    try {
+      mountWorkbench()
+      await flushUi()
+      const get = (id: string) => document.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')
+      expect(get('linked-workflow-start')).not.toBeNull()
+      get('workflow-links-open')!.click()
+      await flushUi()
+      expect(get('workflow-links-dialog')).not.toBeNull()
+      gridMock.loadError.value = { kind: 'failed' }
+      await flushUi()
+      expect(get('workflow-links-dialog')).not.toBeNull()
+      gridMock.loadError.value = { kind: 'denied' }
+      await flushUi()
+      expect(get('workflow-links-dialog')).toBeNull()
+      expect(get('workflow-links-open')).toBeNull()
+      expect(get('linked-workflow-start')).toBeNull()
+      gridMock.loadError.value = null
+      await flushUi()
+      expect(get('workflow-links-open')).not.toBeNull()
+      expect(get('linked-workflow-start')).not.toBeNull()
+      expect(get('workflow-links-dialog')).toBeNull()
+      expect(links).toHaveBeenCalledTimes(1)
+    } finally {
+      links.mockRestore()
+    }
+  })
+
+  it('opens the same linked workflow picker for an off-page PLM batch and checked rows on a schema-clamped project sheet', async () => {
+    Object.assign(workbenchMock.capabilities.value, {
+      stockPrepProjectSheetSchemaClamped: true, canManageFields: false, canManageViews: false,
+      canManageAutomation: true, canSubmitApproval: true,
+    })
+    workbenchMock.client.getBatchWorkflowSettings = vi.fn().mockResolvedValue({ requiresTemplateLink: true })
+    const picker = vi.spyOn(workflowOptions, 'getWorkflowOptions').mockResolvedValue({
+      version: 4, links: [{ templateId: 'published', definitionId: 'v4', name: 'Review' }],
+      pullBatches: [{ fieldId: 'pullBatch', value: '第2批', recordIds: ['rec_2', 'off-page-1', 'off-page-2'] }],
+    })
+    workbenchMock.client.getBatchWorkflowForm = vi.fn().mockResolvedValue({
+      definitionId: 'v4', template: { id: 'published', formFields: [] },
+    })
+    try {
+      mountWorkbench()
+      await flushUi()
+      const get = (testId: string) => document.querySelector<HTMLButtonElement>('[data-testid="' + testId + '"]')
+      expect(get('workflow-links-open')).not.toBeNull()
+      expect(get('batch-push-open')).toBeNull()
+      get('linked-workflow-start')!.click()
+      await flushUi()
+      expect(picker).toHaveBeenCalledWith('sheet_orders', expect.any(Function))
+      const source = document.querySelector<HTMLSelectElement>('[data-testid="linked-workflow-source"]')!
+      expect(source.options[1].textContent).toContain('第2批 (3)')
+      source.value = '0'
+      source.dispatchEvent(new Event('change'))
+      await flushUi()
+      expect(get('linked-workflow-count')?.textContent).toContain('3 rows')
+      get('record-approval-dialog')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-select-rows]')!.click()
+      await flushUi()
+      expect(get('batch-push-open')).toBeNull()
+      expect(get('batch-push-history')).not.toBeNull()
+      get('linked-workflow-start')!.click()
+      await flushUi()
+      expect(get('linked-workflow-count')?.textContent).toContain('1 row in one workflow')
+      expect(get('record-approval-template-select')?.value).toBe('published')
+      workbenchMock.capabilities.value.canSubmitApproval = false
+      await flushUi()
+      expect(get('linked-workflow-start')).toBeNull()
+      expect(get('record-approval-dialog')).toBeNull()
+    } finally {
+      picker.mockRestore()
+    }
+  })
+
   it('opens workflow designer with multitable context when automation is enabled', async () => {
     workbenchMock.capabilities.value.canManageAutomation = true
     mountWorkbench()
@@ -2943,6 +3449,51 @@ describe('MultitableWorkbench view wiring', () => {
         recordId: undefined,
       },
     })
+  })
+
+  it('ignores a stale row response from a forced form without a view id', async () => {
+    workbenchMock.views.value = []
+    const reply = createDeferred<{ updated: unknown[] }>()
+    workbenchMock.client.patchRecords.mockReturnValueOnce(reply.promise)
+    mountWorkbench({ viewId: '', mode: 'form', recordId: 'rec_1' })
+    await flushUi(8)
+    container!.querySelector<HTMLButtonElement>('[data-form-submit="true"]')!.click()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledOnce()
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.loadViewData.mockClear()
+    reply.resolve({ updated: [] })
+    await flushUi()
+    expect(gridMock.loadViewData).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+  })
+
+  it.each(['accepted', 'rejected'] as const)('ignores a stale row response after the owner changes during a form save (%s)', async (outcome) => {
+    workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+    workbenchMock.activeViewId.value = 'view_form'
+    const reply = createDeferred<{ mode: string; record: { id: string; version: number; data: object } }>()
+    workbenchMock.client.submitForm.mockReturnValueOnce(reply.promise)
+    const host = mountWorkbench({ viewId: 'view_form' })
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-form-submit="true"]')!.click()
+    await flushUi()
+    expect(workbenchMock.client.submitForm).toHaveBeenCalledOnce()
+
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    await flushUi()
+    expect(host.workbenchRef.getEmbedHostState().busy).toBe(false)
+    container!.querySelector<HTMLButtonElement>('[data-form-dirty="true"]')!.click()
+    gridMock.loadViewData.mockClear()
+    if (outcome === 'accepted') reply.resolve({ mode: 'create', record: { id: 'old', version: 1, data: {} } })
+    else reply.reject(new Error('Old form failure'))
+    await flushUi()
+    expect(formStubSeen.record).toBeNull()
+    expect(host.workbenchRef.getEmbedHostState().blockingReason).toBe('unsaved-drafts')
+    expect(gridMock.loadViewData).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
   })
 
   it('replays the latest busy external context after form submit settles', async () => {
@@ -3045,11 +3596,17 @@ describe('MultitableWorkbench view wiring', () => {
     expect(container?.textContent).toContain('Update conflict')
     expect(container?.textContent).toContain('Title changed elsewhere. Latest version is 8.')
 
+    const pending = gridMock.conflict.value
+    gridMock.rows.value[0].version = 8
+    gridMock.reloadCurrentPage.mockResolvedValueOnce(() => true)
     ;(container?.querySelector('.mt-workbench__conflict-btn') as HTMLButtonElement | null)?.click()
     await flushUi()
     expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(1)
+    expect(gridMock.conflict.value).toBeNull()
     expect(showSuccessSpy).toHaveBeenCalledWith('Loaded the latest row state', undefined)
 
+    gridMock.conflict.value = pending
+    await flushUi()
     ;(container?.querySelector('.mt-workbench__conflict-btn--primary') as HTMLButtonElement | null)?.click()
     await flushUi()
     expect(gridMock.retryConflict).toHaveBeenCalledTimes(1)
@@ -3059,7 +3616,7 @@ describe('MultitableWorkbench view wiring', () => {
       (button as HTMLButtonElement).textContent?.includes('Dismiss'),
     ) as HTMLButtonElement | undefined
     dismissButton?.click()
-    expect(gridMock.dismissConflict).toHaveBeenCalledTimes(1)
+    expect(gridMock.dismissConflict).toHaveBeenCalledTimes(2)
   })
 
   it('shows an error when user base switch fails', async () => {
@@ -3607,6 +4164,272 @@ describe('MultitableWorkbench view wiring', () => {
     expect(showSuccessSpy).toHaveBeenCalledWith('Hierarchy updated', undefined)
   })
 
+  it.each([
+    ['timeline', 'view_timeline', '[data-timeline-patch="true"]', 'accepted'],
+    ['timeline', 'view_timeline', '[data-timeline-patch="true"]', 'rejected'],
+    ['gantt', 'view_gantt', '[data-gantt-patch="true"]', 'accepted'],
+    ['gantt', 'view_gantt', '[data-gantt-patch="true"]', 'rejected'],
+    ['hierarchy', 'view_hierarchy', '[data-hierarchy-reparent="true"]', 'accepted'],
+    ['hierarchy', 'view_hierarchy', '[data-hierarchy-reparent="true"]', 'rejected'],
+  ] as const)('ignores a stale %s patch result after the rows owner changes (%s)', async (view, viewId, selector, outcome) => {
+    if (view !== 'timeline') {
+      workbenchMock.views.value.push({
+        id: viewId, sheetId: 'sheet_orders', name: view, type: view,
+        config: view === 'hierarchy' ? { parentFieldId: 'fld_parent' } : { zoom: 'week' },
+      })
+    }
+    const reply = createDeferred<{ updated: unknown[] }>()
+    workbenchMock.client.patchRecords.mockReturnValueOnce(reply.promise)
+    mountWorkbench({ viewId })
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>(selector)!.click()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledOnce()
+
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.loadViewData.mockClear()
+    showErrorSpy.mockClear()
+    showSuccessSpy.mockClear()
+    if (outcome === 'accepted') reply.resolve({ updated: [] })
+    else reply.reject(new Error('Old owner failure'))
+    await flushUi()
+
+    expect(gridMock.loadViewData).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['timeline', 'view_timeline', '[data-timeline-patch="true"]'],
+    ['gantt', 'view_gantt', '[data-gantt-patch="true"]'],
+    ['hierarchy', 'view_hierarchy', '[data-hierarchy-reparent="true"]'],
+  ] as const)('ignores a stale %s reload completion after the rows owner changes', async (view, viewId, selector) => {
+    if (view !== 'timeline') {
+      workbenchMock.views.value.push({
+        id: viewId, sheetId: 'sheet_orders', name: view, type: view,
+        config: view === 'hierarchy' ? { parentFieldId: 'fld_parent' } : { zoom: 'week' },
+      })
+    }
+    workbenchMock.client.patchRecords.mockResolvedValue({ updated: [] })
+    const reload = createDeferred<void>()
+    gridMock.loadViewData.mockReturnValueOnce(reload.promise)
+    mountWorkbench({ viewId })
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>(selector)!.click()
+    await flushUi()
+    expect(gridMock.loadViewData).toHaveBeenCalledOnce()
+
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    showErrorSpy.mockClear()
+    showSuccessSpy.mockClear()
+    reload.resolve()
+    await flushUi()
+
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['timeline', 'view_timeline', '[data-timeline-patch="true"]'],
+    ['gantt', 'view_gantt', '[data-gantt-patch="true"]'],
+    ['hierarchy', 'view_hierarchy', '[data-hierarchy-reparent="true"]'],
+  ] as const)('ignores a stale %s deep-link completion after the rows owner changes', async (view, viewId, selector) => {
+    if (view !== 'timeline') {
+      workbenchMock.views.value.push({
+        id: viewId, sheetId: 'sheet_orders', name: view, type: view,
+        config: view === 'hierarchy' ? { parentFieldId: 'fld_parent' } : { zoom: 'week' },
+      })
+    }
+    workbenchMock.client.patchRecords.mockResolvedValue({ updated: [] })
+    gridMock.loadViewData.mockResolvedValue(undefined)
+    const record = createDeferred<{ record: { id: string; version: number; data: Record<string, unknown> } }>()
+    mountWorkbench({ viewId, recordId: 'rec_1' })
+    await flushUi()
+    gridMock.rows.value = []
+    workbenchMock.client.getRecord.mockReturnValueOnce(record.promise)
+    container!.querySelector<HTMLButtonElement>(selector)!.click()
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_1', { sheetId: 'sheet_orders', viewId })
+
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    showErrorSpy.mockClear()
+    showSuccessSpy.mockClear()
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Old owner' } } })
+    await flushUi()
+
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  type C2DirectView = 'timeline' | 'gantt' | 'hierarchy'
+
+  async function beginC2OffPageRead(view: C2DirectView) {
+    const viewId = `view_${view}`
+    if (view !== 'timeline') {
+      workbenchMock.views.value.push({
+        id: viewId, sheetId: 'sheet_orders', name: view, type: view,
+        config: view === 'hierarchy' ? { parentFieldId: 'fld_parent' } : { zoom: 'week' },
+      })
+    }
+    workbenchMock.client.patchRecords.mockResolvedValue({ updated: [] })
+    gridMock.loadViewData.mockImplementationOnce(async () => {
+      gridMock.rows.value = [{ id: 'rec_2', version: 1, data: { fld_title: 'Beta' } }]
+    })
+    const record = createDeferred<{ record: { id: string; version: number; data: Record<string, unknown> } }>()
+    mountWorkbench({ viewId, recordId: 'rec_1' })
+    await flushUi()
+    workbenchMock.client.getRecord.mockReturnValueOnce(record.promise)
+    const selector = view === 'timeline'
+      ? '[data-timeline-patch="true"]'
+      : view === 'gantt' ? '[data-gantt-patch="true"]' : '[data-hierarchy-reparent="true"]'
+    container!.querySelector<HTMLButtonElement>(selector)!.click()
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_1', { sheetId: 'sheet_orders', viewId })
+    return { record, viewId }
+  }
+
+  it.each(['timeline', 'gantt', 'hierarchy'] as const)('keeps the inspector closed when a same-record C2 refresh finishes after close (%s)', async (view) => {
+    const { record } = await beginC2OffPageRead(view)
+    container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
+    await flushUi()
+    expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'After close' } } })
+    await flushUi()
+
+    expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 8, data: { fld_title: 'After close' } })
+  })
+
+  it('only updates data when a same-record C2 refresh finishes with a comment draft', async () => {
+    const { record } = await beginC2OffPageRead('timeline')
+    container!.querySelector<HTMLButtonElement>('[data-toggle-comments="true"]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-set-comment-draft="true"]')!.click()
+    await flushUi()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Refreshed' } } })
+    await flushUi()
+
+    const drawer = container!.querySelector('[data-record-drawer="rec_1"]')
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 8, data: { fld_title: 'Refreshed' } })
+    expect(drawer?.getAttribute('data-comment-draft')).toBe('Need review')
+  })
+
+  it('keeps a newer off-page realtime record when a same-record C2 refresh finishes late', async () => {
+    const { record } = await beginC2OffPageRead('timeline')
+    workbenchMock.client.getRecord.mockResolvedValueOnce({ record: { id: 'rec_1', version: 9, data: { fld_title: 'Latest' } } })
+    const realtime = useMultitableSheetRealtimeMock.mock.calls[0]?.[0] as { mergeRemoteRecord: (id: string) => Promise<boolean> }
+    expect(await realtime.mergeRemoteRecord('rec_1')).toBe(true)
+    await flushUi()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9 })
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Late' } } })
+    await flushUi()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9, data: { fld_title: 'Latest' } })
+  })
+
+  it.each(['timeline', 'gantt', 'hierarchy'] as const)('keeps a newer in-page row when the %s off-page reply arrives late', async (view) => {
+    const { record } = await beginC2OffPageRead(view)
+    gridMock.mergeRemoteRecord.mockImplementation((next: { id: string; version: number; data: Record<string, unknown> }) => {
+      const index = gridMock.rows.value.findIndex((row: { id: string }) => row.id === next.id)
+      if (index < 0) return false
+      const rows = [...gridMock.rows.value]
+      rows[index] = next
+      gridMock.rows.value = rows
+      return true
+    })
+    gridMock.rows.value = [
+      { id: 'rec_1', version: 9, data: { fld_title: 'Latest v9' } },
+      { id: 'rec_2', version: 1, data: { fld_title: 'Beta' } },
+    ]
+    await flushUi()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9 })
+    gridMock.mergeRemoteRecord.mockClear()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Late v8' } } })
+    await flushUi()
+
+    expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9, data: { fld_title: 'Latest v9' } })
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it.each(['timeline', 'hierarchy'] as const)('does not reopen the %s record after the selection changes during its off-page reply', async (view) => {
+    const { record } = await beginC2OffPageRead(view)
+    container!.querySelector<HTMLButtonElement>('[data-navigate-record="rec_2"]')!.click()
+    await flushUi()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_2' })
+    gridMock.mergeRemoteRecord.mockClear()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Late selection' } } })
+    await flushUi()
+
+    expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_2', data: { fld_title: 'Beta' } })
+  })
+
+  it.each(['timeline', 'hierarchy'] as const)('ignores the %s off-page reply after the active view changes', async (view) => {
+    const { record } = await beginC2OffPageRead(view)
+    workbenchMock.activeViewId.value = 'view_gallery'
+    await flushUi()
+    gridMock.mergeRemoteRecord.mockClear()
+    showSuccessSpy.mockClear()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Late view' } } })
+    await flushUi()
+
+    expect(workbenchMock.activeViewId.value).toBe('view_gallery')
+    expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+    expect(inspectorStubSeen.record).not.toMatchObject({ version: 8, data: { fld_title: 'Late view' } })
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+  })
+
+  it('ignores an off-page date read that completes after the workbench unmounts', async () => {
+    const { record } = await beginC2OffPageRead('timeline')
+    gridMock.mergeRemoteRecord.mockClear()
+    app!.unmount()
+    app = null
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Late unmount' } } })
+    await flushUi()
+
+    expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('uses the normal not-found error for a current off-page date read', async () => {
+    const { record } = await beginC2OffPageRead('timeline')
+    showErrorSpy.mockClear()
+
+    record.reject(new Error('Old read failed'))
+    await flushUi()
+
+    expect(showErrorSpy).toHaveBeenCalledWith('Record not found: rec_1')
+    expect(showErrorSpy).not.toHaveBeenCalledWith('The source record is unavailable.')
+  })
+
+  it('keeps the in-page fast path after a date update reloads the selected row', async () => {
+    workbenchMock.client.patchRecords.mockResolvedValue({ updated: [] })
+    gridMock.loadViewData.mockImplementationOnce(async () => {
+      gridMock.rows.value = [{ id: 'rec_1', version: 9, data: { fld_title: 'Latest v9' } }]
+    })
+    mountWorkbench({ viewId: 'view_timeline', recordId: 'rec_1' })
+    await flushUi()
+    workbenchMock.client.getRecord.mockClear()
+    container!.querySelector<HTMLButtonElement>('[data-timeline-patch="true"]')!.click()
+    await flushUi()
+
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9 })
+    expect(showSuccessSpy).toHaveBeenCalledWith('Dates updated', undefined)
+  })
+
   it('blocks timeline patch updates when scoped rowActions disallow edits', async () => {
     gridMock.rowActions.value = {
       canEdit: false,
@@ -3666,7 +4489,7 @@ describe('MultitableWorkbench view wiring', () => {
     await flushUi(8)
     container!.querySelector<HTMLButtonElement>(`[data-form-remove-attachment="${attachmentId}"]`)!.click()
     await flushUi()
-    expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith(attachmentId)
+    expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith(attachmentId, 'rec_1')
     container!.querySelector<HTMLButtonElement>('[data-form-submit="true"]')!.click()
     await flushUi()
     expect(workbenchMock.client.submitForm).toHaveBeenCalledWith('view_form', expect.objectContaining({ recordId: 'rec_1', expectedVersion }))
@@ -3693,7 +4516,7 @@ describe('MultitableWorkbench view wiring', () => {
     const loads = workbenchMock.client.loadFormContext.mock.calls.length
     await expect(formStubSeen.deleteAttachmentFn!('att_new', { recordId: 'rec_1', fieldId: 'fld_files' })).resolves.toBeUndefined()
     await flushUi()
-    expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new')
+    expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new', 'rec_1')
     expect(workbenchMock.client.loadFormContext).toHaveBeenCalledTimes(loads)
     expect(formStubSeen.record).toBe(before)
   })
@@ -4777,6 +5600,204 @@ describe('MultitableWorkbench view wiring', () => {
         createdAt: '2026-09-01T00:00:00.000Z',
       })
 
+      describe('live comment threads', () => {
+        const room = { spreadsheetId: 'sheet_orders', rowId: 'rec_1' }
+        const target = { ...apiComment('c_target', 'Original', [], {}), authorId: 'user_2' }
+        let api: MultitableApiClient
+
+        beforeEach(async () => {
+          // Keep the real inspector, list generation guard and room join handler. Only the
+          // transport decides whether the initial GET or the post-join GET finishes first.
+          inspectorStubRealComments.realInspector = true
+          roomHandlers.clear()
+          api = new MultitableApiClient({ fetchFn: vi.fn() })
+          vi.mocked(useMultitableComments).mockImplementationOnce(() => useSharedComments(api))
+          const real = await vi.importActual<typeof import('../src/multitable/composables/useMultitableCommentRealtime')>(
+            '../src/multitable/composables/useMultitableCommentRealtime',
+          )
+          vi.mocked(useMultitableCommentRealtime).mockImplementationOnce(real.useMultitableCommentRealtime)
+        })
+
+        async function acknowledgeJoin() {
+          expect(roomEmit).toHaveBeenCalledWith('join-comment-record', room)
+          roomHandlers.get('joined-comment-record')!(room)
+          await flushUi()
+        }
+
+        it.each(['manual', 'grid'])('joins the visible thread on %s entry and leaves on keyboard exit', async (entry) => {
+          vi.spyOn(api, 'listComments').mockResolvedValue({ comments: [] })
+          await mountRealInspector()
+          const opener = entry === 'manual' ? '[data-expand-record="rec_1"]' : '[data-open-comments="rec_1"]'
+          container!.querySelector<HTMLButtonElement>(opener)!.click()
+          await flushUi()
+          if (entry === 'manual') {
+            expect(roomEmit).not.toHaveBeenCalledWith('join-comment-record', room)
+            await switchToTab('Comments')
+          }
+          expect(composerTextarea()).not.toBeNull()
+          await acknowledgeJoin()
+          inspectorTab('Comments').focus()
+          inspectorTab('Comments').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+          await flushUi()
+          expect(composerTextarea()).toBeNull()
+          expect(roomEmit).toHaveBeenCalledWith('leave-comment-record', room)
+        })
+
+        it.each(['Edit', 'Reply'])('a late initial read preserves the %s target chosen after the join read', async (action) => {
+          const item = action === 'Edit' ? { ...target, authorId: 'user_1' } : { ...target, fieldId: 'fld_title' }
+          let release!: () => void
+          const list = vi.spyOn(api, 'listComments')
+            .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ comments: [item] }) }))
+            .mockResolvedValue({ comments: [item] })
+          const edit = vi.spyOn(api, 'updateComment').mockResolvedValue({ comment: { ...item, content: 'Changed' } })
+          const create = vi.spyOn(api, 'createComment').mockResolvedValue({ comment: apiComment('c_new', 'Changed', [], {}) })
+          await mountRealInspector()
+          const opener = action === 'Edit' ? '[data-open-comments="rec_1"]' : '[data-open-field-comments="rec_1/fld_title"]'
+          container!.querySelector<HTMLButtonElement>(opener)!.click()
+          await flushUi()
+          expect(list).toHaveBeenCalledTimes(1)
+          await acknowledgeJoin()
+          expect(list).toHaveBeenCalledTimes(2)
+          const button = Array.from(container!.querySelectorAll<HTMLButtonElement>('.meta-comments-drawer__reply'))
+            .find(node => node.textContent?.trim() === action)
+          expect(button).toBeTruthy()
+          button!.click()
+          await flushUi()
+          expect(container!.querySelector('.meta-comments-drawer__reply-preview')?.textContent).toBe(item.content)
+          await typeInto(composerTextarea()!, 'Changed')
+          release()
+          await flushUi()
+          await submitComposer()
+          if (action === 'Edit') {
+            expect(create).not.toHaveBeenCalled()
+            expect(edit).toHaveBeenCalledWith(item.id, { content: 'Changed', mentions: [] })
+          } else {
+            expect(create).toHaveBeenCalledWith(expect.objectContaining({
+              parentId: item.id, targetFieldId: 'fld_title', content: 'Changed',
+            }))
+          }
+        })
+
+        it('keeps the record scope chosen after opening a field reply when a live update arrives', async () => {
+          const root = { ...target, id: 'c_parent', fieldId: 'fld_title', targetFieldId: 'fld_title', content: 'Field body' }
+          const reply = { ...target, parentId: root.id, fieldId: 'fld_title', targetFieldId: 'fld_title', content: 'Field reply' }
+          const general = apiComment('c_general', 'Record body', [], {})
+          const list = vi.spyOn(api, 'listComments').mockResolvedValue({ comments: [root, reply, general] })
+          const create = vi.spyOn(api, 'createComment').mockResolvedValue({ comment: apiComment('c_new', 'New body', [], {}) })
+          const contents = () => Array.from(container!.querySelectorAll('.meta-comments-drawer__content')).map(n => n.textContent)
+          mountWorkbench({ recordId: room.rowId, commentId: reply.id, openComments: true })
+          await flushUi(12)
+          await acknowledgeJoin()
+          expect(container!.querySelector('.meta-comments-drawer__item--highlighted')?.textContent).toContain(reply.content)
+          expect(workbenchMock.client.markCommentRead.mock.calls).toEqual([[reply.id]])
+          expect(contents()).toEqual([root.content, reply.content])
+
+          // The header button resets the field scope without closing the active tab.
+          container!.querySelector<HTMLButtonElement>('.meta-record-drawer__btn--comment')!.click()
+          await flushUi()
+          expect(inspectorTab('Comments').getAttribute('aria-selected')).toBe('true')
+          expect(contents()).toEqual([root.content, reply.content, general.content])
+          await typeInto(composerTextarea()!, 'New body')
+          const event = { ...room, comment: root }
+          roomHandlers.get('comment:updated')!(event)
+          await flushUi(12)
+          expect(list).toHaveBeenCalledTimes(3)
+          expect(inspectorTab('Comments').getAttribute('aria-selected')).toBe('true')
+          expect(roomEmit).not.toHaveBeenCalledWith('leave-comment-record', room)
+          expect(composerTextarea()?.value).toBe('New body')
+          expect.soft(contents()).toEqual([root.content, reply.content, general.content])
+          await submitComposer()
+          expect(create).toHaveBeenCalledTimes(1)
+          expect(create.mock.calls[0][0].targetFieldId).toBeUndefined()
+        })
+
+        it('leaves a highlighted reply unread when the active field excludes its thread', async () => {
+          const root = { ...target, id: 'c_parent', fieldId: 'fld_title', targetFieldId: 'fld_title' }
+          const reply = { ...target, parentId: root.id, fieldId: 'fld_title', targetFieldId: 'fld_title' }
+          const other = { ...target, id: 'c_status', fieldId: 'fld_status', targetFieldId: 'fld_status', content: 'Status body' }
+          vi.spyOn(api, 'listComments').mockResolvedValue({ comments: [root, reply, other] })
+          mountWorkbench({ recordId: room.rowId, commentId: reply.id, fieldId: other.fieldId, openComments: true })
+          await flushUi(12)
+          await acknowledgeJoin()
+          expect(inspectorTab('Comments').getAttribute('aria-selected')).toBe('true')
+          expect(roomEmit).not.toHaveBeenCalledWith('leave-comment-record', room)
+          const contents = Array.from(container!.querySelectorAll('.meta-comments-drawer__content')).map(n => n.textContent)
+          expect(contents).toEqual([other.content])
+          expect(container!.querySelector('.meta-comments-drawer__item--highlighted')).toBeNull()
+          expect(workbenchMock.client.markCommentRead).not.toHaveBeenCalled()
+        })
+
+        it.each(['joined', 'details', 'absent'])('marks a mention only when its visible read completes (%s)', async (mode) => {
+          let releaseFirst!: () => void
+          let releaseJoined!: () => void
+          const item = { ...target, targetFieldId: 'fld_title', fieldId: 'fld_title', mentions: ['user_1'] }
+          const list = vi.spyOn(api, 'listComments')
+            .mockImplementationOnce(() => new Promise(resolve => { releaseFirst = () => resolve({ comments: mode === 'absent' ? [] : [item] }) }))
+            .mockImplementationOnce(() => new Promise(resolve => { releaseJoined = () => resolve({ comments: [item] }) }))
+          await mountRealInspector()
+          mentionInboxSummaryMock.summary.value = {
+            spreadsheetId: room.spreadsheetId,
+            unresolvedMentionCount: 1,
+            unreadMentionCount: 1,
+            mentionedRecordCount: 1,
+            unreadRecordCount: 1,
+            items: [{ rowId: room.rowId, mentionedCount: 1, unreadCount: 1, mentionedFieldIds: ['fld_title'] }],
+          }
+          await flushUi()
+          container!.querySelector<HTMLButtonElement>('.mt-workbench__mention-chip')!.click()
+          await flushUi()
+          container!.querySelector<HTMLButtonElement>('[data-mention-popover-select="rec_1"]')!.click()
+          await flushUi()
+          expect(inspectorTab('Comments').getAttribute('aria-selected')).toBe('true')
+          expect(list).toHaveBeenCalledTimes(1)
+          if (mode === 'joined') {
+            await acknowledgeJoin()
+            expect(list).toHaveBeenCalledTimes(2)
+          } else if (mode === 'details') {
+            await switchToTab('Details')
+            expect(inspectorTab('Details').getAttribute('aria-selected')).toBe('true')
+          }
+          releaseFirst()
+          await flushUi(12)
+          expect(mentionInboxSummaryMock.markRead).not.toHaveBeenCalled()
+          if (mode === 'joined') {
+            releaseJoined()
+            await flushUi(12)
+            expect(container!.querySelector('.meta-comments-drawer__content')?.textContent).toBe(item.content)
+            expect(mentionInboxSummaryMock.markRead.mock.calls).toEqual([[{ spreadsheetId: room.spreadsheetId }]])
+          }
+        })
+
+        it('does not mark an absent inbox target read', async () => {
+          vi.spyOn(api, 'listComments').mockResolvedValue({ comments: [{ ...target, id: 'c_other' }] })
+          mountWorkbench({ recordId: room.rowId, commentId: target.id, openComments: true })
+          await flushUi(10)
+          await acknowledgeJoin()
+          expect(container!.querySelector('.meta-comments-drawer__item--highlighted')).toBeNull()
+          expect(workbenchMock.client.markCommentRead).not.toHaveBeenCalled()
+        })
+
+        it('waits for the post-join read when it supersedes the inbox jump read', async () => {
+          let finishInitial!: () => void
+          let finishJoined!: () => void
+          const list = vi.spyOn(api, 'listComments')
+            .mockImplementationOnce(() => new Promise(resolve => { finishInitial = () => resolve({ comments: [target] }) }))
+            .mockImplementationOnce(() => new Promise(resolve => { finishJoined = () => resolve({ comments: [target] }) }))
+          mountWorkbench({ recordId: room.rowId, commentId: target.id, openComments: true })
+          await flushUi(10)
+          await acknowledgeJoin()
+          expect(list).toHaveBeenCalledTimes(2)
+          finishInitial()
+          await flushUi()
+          expect(container!.querySelector('.meta-comments-drawer__item--highlighted')).toBeNull()
+          expect(workbenchMock.client.markCommentRead).not.toHaveBeenCalled()
+          finishJoined()
+          await flushUi()
+          expect(container!.querySelector('.meta-comments-drawer__item--highlighted')?.textContent).toContain(target.content)
+          expect(workbenchMock.client.markCommentRead.mock.calls).toEqual([[target.id]])
+        })
+      })
+
       it('new comment: a person picked before a tab switch is still mentioned after it', async () => {
         await mountRealInspector()
         await openNewCommentOn('rec_1')
@@ -4978,6 +5999,35 @@ describe('MultitableWorkbench view wiring', () => {
           content: 'fresh note',
           mentions: [],
         }))
+      })
+
+      it('does not mark sheet mentions read after declining to leave the current draft', async () => {
+        await mountRealInspector()
+        await openNewCommentOn('rec_1')
+        await typeInto(composerTextarea()!, 'Unsent')
+        mentionInboxSummaryMock.summary.value = {
+          spreadsheetId: 'sheet_orders',
+          unresolvedMentionCount: 1,
+          unreadMentionCount: 1,
+          mentionedRecordCount: 1,
+          unreadRecordCount: 1,
+          items: [{ rowId: 'rec_2', mentionedCount: 1, unreadCount: 1, mentionedFieldIds: ['fld_title'] }],
+        }
+        await flushUi()
+        container!.querySelector<HTMLButtonElement>('.mt-workbench__mention-chip')!.click()
+        await flushUi()
+        const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+        try {
+          container!.querySelector<HTMLButtonElement>('[data-mention-popover-select="rec_2"]')!.click()
+          await flushUi(12)
+          expect(confirm).toHaveBeenCalledTimes(1)
+          expect(container!.querySelector('[data-record-drawer="rec_1"]')).not.toBeNull()
+          expect(composerTextarea()?.value).toBe('Unsent')
+          expect(loadCommentsSpy).not.toHaveBeenCalledWith(expect.objectContaining({ targetId: 'rec_2' }))
+          expect(mentionInboxSummaryMock.markRead).not.toHaveBeenCalled()
+        } finally {
+          confirm.mockRestore()
+        }
       })
 
       it('new comment: the header Comments button keeps an unsent draft and its picked mention', async () => {
@@ -5484,7 +6534,13 @@ describe('MultitableWorkbench view wiring', () => {
   })
 
   it('opens the mention popover and selects a mentioned record', async () => {
+    inspectorStubRealComments.realInspector = true
     mountWorkbench()
+    commentsStateMock.comments.value = [{
+      id: 'c_2', containerId: 'sheet_orders', targetId: 'rec_2', targetFieldId: 'fld_title',
+      fieldId: 'fld_title', content: 'Mention', mentions: ['user_1'], authorId: 'user_2',
+      createdAt: '2026-04-04T08:00:00.000Z',
+    }]
     await flushUi()
 
     mentionInboxSummaryMock.summary.value = {
@@ -6038,15 +7094,29 @@ describe('MultitableWorkbench view wiring', () => {
       expect(hash()).toBe('')
     })
 
+    it('opens a copied hash link without a record prop and preserves the history entry', async () => {
+      const state = { position: 1, back: '/source' }
+      window.history.replaceState(state, '', '#recordId=rec_1')
+      mountWorkbench()
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer]')).not.toBeNull()
+      expect(hash()).toBe('#recordId=rec_1')
+      expect(window.history.state).toEqual(state)
+    })
+
     it('expand-record writes #recordId=<id>; close strips it (selectedRecordId itself survives)', async () => {
+      const routeState = { position: 3, back: '/source', custom: 'preserved' }
+      window.history.replaceState(routeState, '', window.location.href)
       mountWorkbench()
       await flushUi()
       container!.querySelector<HTMLButtonElement>('[data-expand-record="rec_1"]')!.click()
       await flushUi()
       expect(hash()).toBe('#recordId=rec_1')
+      expect(window.history.state).toEqual(routeState)
       container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
       await flushUi()
       expect(hash()).toBe('')
+      expect(window.history.state).toEqual(routeState)
     })
   })
 
@@ -6435,7 +7505,7 @@ describe('MultitableWorkbench view wiring', () => {
 
       container!.querySelector<HTMLButtonElement>('[data-delete-record="true"]')!.click()
       await flushUi()
-      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1')
+      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1', 1)
       expect(container!.querySelector('[data-record-drawer]')).toBeNull() // force-closed by the watcher, not via onCloseDrawer
 
       const commentBtnC = document.createElement('button')
@@ -6487,6 +7557,38 @@ describe('MultitableWorkbench view wiring', () => {
   // `true` from before the delete, and that same plain select-record WOULD reopen it (`visible =
   // true && !!rec_2` = true) — a real explicit-open-discipline violation.
   describe('force-close watcher resets inspectorOpen when selectedRecordId is cleared out-of-band (§1.1, P3-5)', () => {
+    it('ignores a stale row response from a delete while the new owner is drafting a comment', async () => {
+      const reply = createDeferred<boolean>()
+      gridMock.deleteRecord.mockReturnValueOnce(reply.promise)
+      mountWorkbench()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-expand-record="rec_1"]')!.click()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-delete-record="true"]')!.click()
+      await flushUi()
+      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1', 1)
+
+      gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+      gridOptions.onRowsOwnerChanged()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-open-comments="rec_2"]')!.click()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-set-comment-draft="true"]')!.click()
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer="rec_2"]')).toBeTruthy()
+      reply.resolve(true)
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer="rec_2"]')).toBeTruthy()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      try {
+        container!.querySelector<HTMLButtonElement>('[data-select-record="rec_1"]')!.click()
+        expect(confirm).toHaveBeenCalledWith('Discard unsaved record changes?')
+      } finally {
+        confirm.mockRestore()
+      }
+    })
+
     it('deleting the open record closes the panel, and a later plain select-record on another row does NOT reopen it', async () => {
       gridMock.deleteRecord.mockResolvedValueOnce(true)
       mountWorkbench()
@@ -6498,7 +7600,7 @@ describe('MultitableWorkbench view wiring', () => {
 
       container!.querySelector<HTMLButtonElement>('[data-delete-record="true"]')!.click()
       await flushUi()
-      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1')
+      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1', 1)
       expect(container!.querySelector('[data-record-drawer]')).toBeNull() // panel closed by the delete
 
       // The discriminating step: a PLAIN cursor move (not expand-record) on a DIFFERENT record must
@@ -6664,7 +7766,8 @@ describe('MultitableWorkbench view wiring', () => {
         return null
       })
     }
-    const COPY_SAVE = { onCommitted: expect.any(Function), chainVersion: false }
+    // A save made on a copy also names the value the copy held (`previousValue`), asserted where the copy is known.
+    const COPY_SAVE = expect.objectContaining({ ...ROW_SAVE, chainVersion: false })
 
     it('422 with fieldErrors → NO toast, inline error under that field (no success toast either)', async () => {
       await openRec1()
@@ -6774,10 +7877,52 @@ describe('MultitableWorkbench view wiring', () => {
       const bannerText = container!.querySelector('.mt-workbench__conflict-copy span')?.textContent
       expect(bannerText).toContain('Title changed elsewhere. Latest version is 8.')
       expect(fieldErrorEl('fld_title')?.textContent).toBe(bannerText)
-      // Reload / retry / dismiss all null `conflict` in the real composable; the marker follows it.
-      gridMock.conflict.value = null
+      gridMock.reloadCurrentPage.mockImplementationOnce(async () => {
+        gridMock.rows.value[0] = { id: 'rec_1', version: 9, data: { fld_title: 'Latest' } }
+        return () => true
+      })
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
       await flushUi()
+      expect(gridMock.conflict.value).toBeNull()
+      expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9, data: { fld_title: 'Latest' } })
       expect(fieldErrorEl('fld_title')).toBeNull()
+    })
+
+    it.each(['failed', 'superseded', 'stale row', 'different conflict', 'dismissed'] as const)('withholds conflict reload success for %s', async (outcome) => {
+      await openRec1()
+      const conflict = { recordId: 'rec_1', fieldId: 'fld_title', attemptedValue: ATTEMPTED, message: 'Conflict', serverVersion: 8 }
+      gridMock.conflict.value = conflict
+      gridMock.rows.value[0].version = outcome === 'stale row' ? 7 : 8
+      const read = createDeferred<(() => boolean) | undefined>()
+      gridMock.reloadCurrentPage.mockReturnValueOnce(read.promise)
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
+      if (outcome === 'different conflict') gridMock.conflict.value = { ...conflict }
+      if (outcome === 'dismissed') gridMock.conflict.value = null
+      const current = gridMock.conflict.value
+      read.resolve(outcome === 'failed' ? undefined : () => outcome !== 'superseded')
+      await flushUi()
+      expect(gridMock.conflict.value).toBe(current)
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+    })
+
+    it.each(['before', 'during'] as const)('keeps the drawer closed when closed %s a successful conflict reload', async (when) => {
+      await openRec1()
+      gridMock.conflict.value = { recordId: 'rec_1', fieldId: 'fld_title', attemptedValue: ATTEMPTED, message: 'Conflict' }
+      const read = createDeferred<() => boolean>()
+      gridMock.reloadCurrentPage.mockReturnValueOnce(read.promise)
+      await flushUi()
+      const close = () => container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
+      if (when === 'before') close()
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
+      if (when === 'during') close()
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+      read.resolve(() => true)
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+      expect(gridMock.conflict.value).toBeNull()
+      expect(showSuccessSpy).toHaveBeenCalledWith('Loaded the latest row state', undefined)
     })
 
     it('a conflict raised and cleared on a field that carries a VALIDATION alert leaves that alert alone (round 2: origin-tagged clear)', async () => {
@@ -6789,8 +7934,11 @@ describe('MultitableWorkbench view wiring', () => {
       // composable sets `conflict`, then the user reloads/dismisses → `conflict` clears.
       gridMock.conflict.value = { recordId: 'rec_1', fieldId: 'fld_title', attemptedValue: 'grid edit', message: 'Row changed elsewhere', serverVersion: 9 }
       await flushUi()
-      gridMock.conflict.value = null
+      gridMock.rows.value[0].version = 9
+      gridMock.reloadCurrentPage.mockResolvedValueOnce(() => true)
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
       await flushUi()
+      expect(gridMock.conflict.value).toBeNull()
       // Round 1 wiped the validation alert here (it cleared whatever sat under `previous.fieldId`).
       expect(fieldErrorEl('fld_title')?.textContent).toBe('Title is too long')
       expect(showErrorSpy).not.toHaveBeenCalled()
@@ -6806,6 +7954,62 @@ describe('MultitableWorkbench view wiring', () => {
       expect(fieldErrorEl('fld_title')).toBeNull()
       expect(showSuccessSpy).toHaveBeenCalledTimes(1)
       expect(showErrorSpy).not.toHaveBeenCalled()
+    })
+
+    it('a drawer save shows no success or history link after another account reloads the rows', async () => {
+      await openRec1()
+      let answer!: (failure: null) => void
+      gridMock.patchCell.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+      await patchTitle()
+      expect(gridMock.patchCell).toHaveBeenCalledWith('rec_1', 'fld_title', ATTEMPTED, 1, ROW_SAVE)
+
+      gridMock.isRowsIdentity.mockReturnValue(false)
+      gridMock.rows.value = [{ id: 'rec_1', version: 8, data: { fld_title: 'Other account title' } }]
+      gridMock.lastBatchId.value = 'other-account-batch'
+      answer(null)
+      await flushUi()
+
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+      expect(gridMock.isRowsIdentity).toHaveBeenCalledWith(WRITE_IDENTITY)
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      expect(inspectorStubSeen.record).toMatchObject({ version: 8, data: { fld_title: 'Other account title' } })
+    })
+
+    it('a skipped drawer save clears its earlier field error and settles the title history without a toast', async () => {
+      await openRec1()
+      rejectNextPatch('Title is too long', { status: 422, code: 'VALIDATION_ERROR', fieldErrors: { fld_title: 'Title is too long' } })
+      await patchTitle()
+      expect(fieldErrorEl('fld_title')?.textContent).toBe('Title is too long')
+
+      const title = Object.assign(document.createElement('input'), { type: 'text', className: 'meta-record-drawer__title-input', value: 'Loaded title' })
+      container!.querySelector('[data-record-drawer="rec_1"]')!.appendChild(title)
+      title.focus()
+      title.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText' }))
+      title.value = 'Pending title'
+      title.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }))
+
+      let answer!: (failure: null) => void
+      gridMock.patchCell.mockImplementation(() => {
+        gridMock.error.value = null
+        return new Promise((resolve) => { answer = resolve })
+      })
+      await patchTitle()
+      expect(fieldErrorEl('fld_title')).not.toBeNull()
+      gridMock.isRowsIdentity.mockReturnValue(false)
+      gridMock.rows.value = [{ id: 'rec_1', version: 8, data: { fld_title: 'Other account title' } }]
+      answer(null)
+      await flushUi()
+
+      expect(fieldErrorEl('fld_title')).toBeNull()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      title.focus()
+      const undo = new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true, cancelable: true })
+      title.dispatchEvent(undo)
+      expect(undo.defaultPrevented).toBe(true)
+      expect(title.value).toBe('Pending title')
+      expect(gridMock.undo).not.toHaveBeenCalled()
+      title.remove()
     })
 
     // A realtime merge of the open record (on the page) gives the drawer a copy of it (`deepLinkedRecord`); the drawer
@@ -6846,7 +8050,7 @@ describe('MultitableWorkbench view wiring', () => {
       container!.querySelector<HTMLButtonElement>('[data-patch-record="fld_title"]')!.click()
       await flushUi()
       // Chained by the grid (no `chainVersion: false`); the version returned is asked for, for the copy.
-      expect(gridMock.patchCell.mock.calls.at(-1)).toEqual(['rec_1', 'fld_title', ATTEMPTED, row.version, { onCommitted: expect.any(Function) }])
+      expect(gridMock.patchCell.mock.calls.at(-1)).toEqual(['rec_1', 'fld_title', ATTEMPTED, row.version, ROW_SAVE])
     })
 
     it('a record opened by its link before the page\'s rows came: the drawer shows its copy until the rows hold the record, then the grid\'s row, whose saves the grid chains', async () => {
@@ -6866,7 +8070,7 @@ describe('MultitableWorkbench view wiring', () => {
       container!.querySelector<HTMLButtonElement>('[data-patch-record="fld_title"]')!.click()
       await flushUi()
       // Chained by the grid (no `chainVersion: false`); the version returned is asked for, for the copy.
-      expect(gridMock.patchCell.mock.calls.at(-1)).toEqual(['rec_1', 'fld_title', ATTEMPTED, row.version, { onCommitted: expect.any(Function) }])
+      expect(gridMock.patchCell.mock.calls.at(-1)).toEqual(['rec_1', 'fld_title', ATTEMPTED, row.version, ROW_SAVE])
     })
 
     it('a copy of the record shown takes an accepted save and moves one version on, so the next save carries it', async () => {
@@ -6977,7 +8181,7 @@ describe('MultitableWorkbench view wiring', () => {
       // The removal is answered while the save is still out.
       const removal = inspectorStubSeen.deleteAttachmentFn!('att_new', { recordId: 'rec_1', fieldId: 'fld_files' })
       await flushUi()
-      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new')
+      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new', 'rec_1')
       answers[0](null)
       await expect(removal).resolves.toBeUndefined()
       await flushUi()
@@ -7052,6 +8256,24 @@ describe('MultitableWorkbench view wiring', () => {
       if (kind === 'person') expect(pickedPersonSummaries()).toEqual([{ id: 'user_jamie', display: 'Jamie' }])
     })
 
+    it('a link picker save shows no success after another account reloads the rows', async () => {
+      await openPicker('link')
+      let answer!: (failure: null) => void
+      gridMock.patchCell.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+      await confirmPicker('link')
+      expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
+      expect(gridMock.captureWriteIdentity).toHaveBeenCalledTimes(1)
+
+      gridMock.isRowsIdentity.mockReturnValue(false)
+      gridMock.rows.value = [{ id: 'rec_1', version: 8, data: { fld_parts: ['other-account-link'] } }]
+      answer(null)
+      await flushUi()
+
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+      expect(gridMock.isRowsIdentity).toHaveBeenCalledWith(WRITE_IDENTITY)
+      expect(showErrorSpy).not.toHaveBeenCalled()
+    })
+
     it.each(['link', 'person'] as const)('a %s picker save the grid replaced unsent with a newer save of the cell (CELL_WRITE_SUPERSEDED) shows nothing, and applies no summaries: the newer save answers for the cell', async (kind) => {
       await openPicker(kind)
       gridMock.patchCell.mockImplementation(async () => CELL_WRITE_SUPERSEDED)
@@ -7102,6 +8324,29 @@ describe('MultitableWorkbench view wiring', () => {
       await flushUi()
       expect(gridMock.retryConflict).toHaveBeenCalledTimes(1)
     }
+
+    it('a conflict retry skips its toast and record read after another account reloads the rows', async () => {
+      await openRec1()
+      let answer!: (result: true) => void
+      gridMock.retryConflict.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+      gridMock.conflict.value = { recordId: 'rec_1', fieldId: 'fld_title', attemptedValue: 'patched', message: 'Row changed elsewhere', serverVersion: 8 }
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn--primary')!.click()
+      await flushUi()
+      expect(gridMock.captureWriteIdentity).toHaveBeenCalledTimes(1)
+      expect(gridMock.retryConflict).toHaveBeenCalledTimes(1)
+      workbenchMock.client.getRecord.mockClear()
+
+      gridMock.isRowsIdentity.mockReturnValue(false)
+      gridMock.rows.value = [{ id: 'rec_2', version: 8, data: { fld_title: 'Other account title' } }]
+      answer(true)
+      await flushUi()
+
+      expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      expect(gridMock.isRowsIdentity).toHaveBeenCalledWith(WRITE_IDENTITY)
+    })
 
     it('a retry that fails toasts the retry\'s own failure, not the grid\'s shared error', async () => {
       gridMock.retryConflict.mockImplementation(async () => {
@@ -7235,6 +8480,8 @@ describe('MultitableWorkbench view wiring', () => {
       await flushUi(8)
       expect(container!.querySelector('[data-record-drawer="rec_far"]')).toBeTruthy()
       expect(gridMock.patchCell.mock.calls).toEqual([['rec_remote', 'fld_title', 'typed on rec_remote', 4, COPY_SAVE]])
+      // The grid has no row of this record: the value the copy held is what it undoes the save to.
+      expect(gridMock.patchCell.mock.calls[0][4]).toHaveProperty('previousValue', 'Remote')
       expect(document.activeElement).toBe(field)
     })
 
@@ -7322,6 +8569,141 @@ describe('MultitableWorkbench view wiring', () => {
       answer()
       await flushUi()
       expect(fireBeforeUnload().defaultPrevented).toBe(false)
+    })
+
+    function mockOffPageReload(current = () => true) {
+      gridMock.reloadCurrentPage.mockImplementationOnce(async ({ acceptOffPage }: {
+        acceptOffPage: (guard: () => boolean) => Promise<boolean>
+      }) => await acceptOffPage(current) ? current : undefined)
+    }
+
+    it.each(['denied', 'other selected', 'uncoded', 'gateway', 'wrong status', 'superseded', 'replaced'] as const)(
+      'limits a refused conflict reload to the current denied record: %s', async (outcome) => {
+        await openRemoteWithCommentDraft()
+        const other = outcome === 'other selected'
+        const recordId = other ? 'rec_far' : 'rec_remote'
+        const reply = createDeferred()
+        workbenchMock.client.getRecord.mockReturnValueOnce(reply.promise)
+        const conflict = { recordId, fieldId: 'fld_title', attemptedValue: 'x', message: 'Changed', serverVersion: 5 }
+        gridMock.conflict.value = conflict
+        let current = true
+        mockOffPageReload(() => current)
+        await flushUi()
+        container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
+        await flushUi()
+        expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(2)
+        expect(workbenchMock.client.getRecord.mock.calls[1][0]).toBe(recordId)
+        if (outcome === 'superseded') current = false
+        if (outcome === 'replaced') gridMock.conflict.value = { ...conflict }
+        const pending = gridMock.conflict.value
+        reply.reject({
+          status: outcome === 'wrong status' ? 503 : 403,
+          code: outcome === 'uncoded' ? undefined : outcome === 'gateway' ? 'GATEWAY_INTERFERENCE' : 'FORBIDDEN',
+        })
+        await flushUi(8)
+        const denied = outcome === 'denied' || other
+        expect(gridMock.discardDeniedRecord.mock.calls).toEqual(denied ? [[recordId]] : [])
+        expect(gridMock.conflict.value).toBe(denied ? null : pending)
+        expect(showSuccessSpy).not.toHaveBeenCalled()
+        expect(commentsStateMock.clearComments).toHaveBeenCalledTimes(outcome === 'denied' ? 1 : 0)
+        expect(!!container!.querySelector('[data-record-drawer="rec_remote"]')).toBe(outcome !== 'denied')
+        expect(fireBeforeUnload().defaultPrevented).toBe(outcome !== 'denied')
+      },
+    )
+
+    it('keeps another draft after a denied record’s pending comment succeeds', async () => {
+      const host = await openRemoteWithCommentDraft()
+      const comment = createDeferred()
+      addCommentSpy.mockReturnValueOnce(comment.promise)
+      container!.querySelector<HTMLButtonElement>('[data-submit-comment="true"]')!.click()
+      await flushUi()
+      expect(addCommentSpy).toHaveBeenCalledTimes(1)
+      await deepLinkToFar(host, true)
+      container!.querySelector<HTMLButtonElement>('[data-set-comment-draft="true"]')!.click()
+      workbenchMock.client.getRecord.mockRejectedValueOnce({ status: 403, code: 'FORBIDDEN' })
+      gridMock.conflict.value = { recordId: 'rec_remote', fieldId: 'fld_title', attemptedValue: 'x', message: 'Changed' }
+      mockOffPageReload()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
+      await flushUi(8)
+      expect(gridMock.discardDeniedRecord.mock.calls).toEqual([['rec_remote']])
+      expect(fireBeforeUnload().defaultPrevented).toBe(true)
+      comment.resolve({})
+      await flushUi()
+      expect(fireBeforeUnload().defaultPrevented).toBe(true)
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+    })
+
+    it.each(['success', 'failure'])('consumes an old realtime %s after denial without reloading the whole view', async (reply) => {
+      await openRemoteWithCommentDraft()
+      const late = createDeferred<{ record: { id: string; version: number } }>()
+      workbenchMock.client.getRecord.mockReturnValueOnce(late.promise)
+      const merging = realtimeMerge()('rec_remote')
+      workbenchMock.client.getRecord.mockRejectedValueOnce({ status: 403, code: 'FORBIDDEN' })
+      gridMock.conflict.value = { recordId: 'rec_remote', fieldId: 'fld_title', attemptedValue: 'x', message: 'Changed' }
+      mockOffPageReload()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
+      await flushUi(8)
+      expect(gridMock.discardDeniedRecord.mock.calls).toEqual([['rec_remote']])
+      if (reply === 'failure') late.reject(new Error('offline'))
+      else late.resolve({ record: { id: 'rec_remote', version: 5 } })
+      await expect(merging).resolves.toBe(true)
+      expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+      expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(1)
+    })
+
+    it('ignores an older successful deep link to the denied record without moving the other drawer', async () => {
+      const host = await openRemoteWithCommentDraft()
+      const older = createDeferred<{ record: { id: string; version: number; data: { fld_title: string } } }>()
+      workbenchMock.client.getRecord.mockReturnValueOnce(older.promise)
+      host.recordId = 'rec_far'
+      await flushUi(8)
+      expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(2)
+      workbenchMock.client.getRecord.mockRejectedValueOnce({ status: 403, code: 'FORBIDDEN' })
+      gridMock.conflict.value = { recordId: 'rec_far', fieldId: 'fld_title', attemptedValue: 'x', message: 'Changed' }
+      mockOffPageReload()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
+      await flushUi(8)
+      expect(gridMock.discardDeniedRecord.mock.calls).toEqual([['rec_far']])
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+      try {
+        older.resolve({ record: { id: 'rec_far', version: 5, data: { fld_title: 'Old' } } })
+        await flushUi(8)
+        expect(confirm).not.toHaveBeenCalled()
+        expect(inspectorStubSeen.record?.id).toBe('rec_remote')
+        expect(fireBeforeUnload().defaultPrevented).toBe(true)
+      } finally {
+        confirm.mockRestore()
+      }
+    })
+
+    it.each(['current', 'failed', 'stale', 'superseded', 'replaced'] as const)('reloads the selected off-page conflict without discarding the comment draft: %s', async (outcome) => {
+      await openRemoteWithCommentDraft()
+      const reply = createDeferred<{ record: { id: string; version: number; data: { fld_title: string } } }>()
+      workbenchMock.client.getRecord.mockReturnValueOnce(reply.promise)
+      const conflict = { recordId: 'rec_remote', fieldId: 'fld_title', attemptedValue: 'x', message: 'Changed', serverVersion: 5 }
+      gridMock.conflict.value = conflict
+      let current = true
+      gridMock.reloadCurrentPage.mockImplementationOnce(async ({ acceptOffPage }: {
+        acceptOffPage: (guard: () => boolean) => Promise<boolean>
+      }) => await acceptOffPage(() => current) ? () => current : undefined)
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
+      await flushUi()
+      expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(2)
+      if (outcome === 'superseded') current = false
+      if (outcome === 'replaced') gridMock.conflict.value = { ...conflict }
+      const pending = gridMock.conflict.value
+      if (outcome === 'failed') reply.reject(new Error('Offline'))
+      else reply.resolve({ record: { id: 'rec_remote', version: outcome === 'stale' ? 4 : 5, data: { fld_title: 'Latest' } } })
+      await flushUi(8)
+      const applied = outcome === 'current'
+      expect(inspectorStubSeen.record?.data.fld_title).toBe(applied ? 'Latest' : 'Remote')
+      expect(gridMock.conflict.value).toBe(applied ? null : pending)
+      expect(showSuccessSpy).toHaveBeenCalledTimes(applied ? 1 : 0)
+      expect(fireBeforeUnload().defaultPrevented).toBe(true)
     })
 
     it('a same-record refresh of a deep-linked record that has a draft does not ask the discard prompt, and refreshes the copy (control)', async () => {
@@ -7580,7 +8962,7 @@ describe('MultitableWorkbench view wiring', () => {
       workbenchMock.client.deleteAttachment = vi.fn().mockResolvedValue({ deleted: 'att_1' })
       await inspectorStubSeen.deleteAttachmentFn!('att_1', { recordId: 'rec_remote', fieldId: 'fld_files' })
       await flushUi()
-      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_1')
+      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_1', 'rec_remote')
       acceptNextPatch()
       await patchFor('rec_remote')
       // version 4, plus one for the delete that ended while rec_2 was shown
@@ -7614,6 +8996,8 @@ describe('MultitableWorkbench view wiring', () => {
         ['rec_remote', 'fld_files', ['att_2'], 4, COPY_SAVE],
         ['rec_remote', 'fld_files', ['att_2'], 5, COPY_SAVE],
       ])
+      // Each names what the copy held when it was made: the second is undone to the first, not to nothing.
+      expect(gridMock.patchCell.mock.calls.map((call) => call[4].previousValue)).toEqual([['att_1', 'att_2'], ['att_2']])
     })
 
     it('an attachment delete on the page record rec_2 leaves the deep-linked rec_remote copy alone: its later patch carries its own version 4', async () => {
@@ -7621,7 +9005,7 @@ describe('MultitableWorkbench view wiring', () => {
       workbenchMock.client.deleteAttachment = vi.fn().mockResolvedValue({ deleted: 'att_9' })
       await inspectorStubSeen.deleteAttachmentFn!('att_9', { recordId: 'rec_2', fieldId: 'fld_files' })
       await flushUi()
-      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_9')
+      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_9', 'rec_2')
       acceptNextPatch()
       await patchFor('rec_remote')
       expect(gridMock.patchCell.mock.calls).toEqual([['rec_remote', 'fld_files', ['att_2'], 4, COPY_SAVE]])
@@ -7632,7 +9016,7 @@ describe('MultitableWorkbench view wiring', () => {
       workbenchMock.client.deleteAttachment = vi.fn().mockResolvedValue({ deleted: 'att_new' })
       await inspectorStubSeen.deleteAttachmentFn!('att_new', { recordId: 'rec_remote', fieldId: 'fld_files' })
       await flushUi()
-      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new')
+      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new', 'rec_remote')
       acceptNextPatch()
       await patchFor('rec_remote')
       expect(gridMock.patchCell.mock.calls).toEqual([['rec_remote', 'fld_files', ['att_2'], 4, COPY_SAVE]])
@@ -7654,7 +9038,7 @@ describe('MultitableWorkbench view wiring', () => {
       // Awaited directly, so a rejected delete fails here as an assertion.
       await expect(inspectorStubSeen.deleteAttachmentFn!('att_1', { recordId: 'rec_remote', fieldId: 'fld_files' })).resolves.toBeUndefined()
       await flushUi()
-      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_1')
+      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_1', 'rec_remote')
       expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_remote', version: 5, data: { fld_files: [] } })
       expect(container!.querySelector('[data-record-drawer="rec_remote"]')).toBeTruthy()
       acceptNextPatch()
@@ -9234,6 +10618,14 @@ describe('MultitableWorkbench view wiring', () => {
         workbenchMock.client.deleteAttachment = vi.fn(() => Promise.reject(new Error('delete failed')))
         await expect(inspectorStubSeen.deleteAttachmentFn!('att_2', context)).rejects.toThrow('delete failed')
         expect(held()).toBe(false)
+      })
+
+      it('an undo or redo the grid did not apply is shown as an error toast: nothing else tells the user', async () => {
+        mountWorkbench()
+        await flushUi()
+        expect(showErrorSpy).not.toHaveBeenCalled()
+        gridOptions.onHistoryReplayFailed('This step was not applied.')
+        expect(showErrorSpy).toHaveBeenCalledWith('This step was not applied.')
       })
 
       it('a removal or Clear all that the grid cell editor has not patched into its cell yet holds the grid undo and redo, while the grid is shown', async () => {

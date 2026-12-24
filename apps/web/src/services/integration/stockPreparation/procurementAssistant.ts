@@ -42,13 +42,36 @@ export const FOLLOW_UP_GROUPS = {
   unknown_reply: ['采购回复无法判定', 'Reply undetermined'],
 } as const
 export type FollowUpGroup = keyof typeof FOLLOW_UP_GROUPS
+type RiskTier = NonNullable<PurchaseFilters['tier']>
+export type PurchaseSignals = {
+  tier: RiskTier | null
+  state: 'completed' | 'unknown' | 'overdue' | 'dueSoon' | 'undated' | 'later'
+  response: 'replied' | 'awaiting' | 'unclearReply' | null
+  due: string | null
+}
+const countKeys = ['total', 'completed', 'unknown', 'overdue', 'dueSoon', 'undated', 'awaiting', 'unclearReply'] as const
+type Counts = Record<typeof countKeys[number], number>
+export type PurchaseReport = {
+  kind: NonNullable<PurchaseFilters['report']>
+  today: string
+  through: string
+  timeZone: string
+  tiers: Record<RiskTier, number>
+  totals: Counts
+  suppliers: Array<Counts & { supplier: string | null }>
+}
 export interface FollowUpRow {
+  supplier?: string | null
+  signals?: PurchaseSignals
   id: string
   group: FollowUpGroup
   label: string | null
   manual: boolean
   replyDate: string | null
 }
+
+type SupplierGroup = { supplier: string | null; count: number; amountCnyCents?: number | null }
+type DeliveryPeriod = { from?: string; to: string; today: string; timeZone: string }
 
 type ProcurementResult =
   | { kind: 'unavailable' }
@@ -66,6 +89,10 @@ type ProcurementResult =
     windowMayBePartial?: boolean
     viewName: string
     reviewed: number
+    report?: PurchaseReport
+    supplierGroups?: SupplierGroup[]
+    deliveryPeriod?: DeliveryPeriod
+    amountCnyCents?: number | null
     matched: number
     distinctMaterials: number | null
     rows: FollowUpRow[]
@@ -127,18 +154,84 @@ const confirmedGroups: Record<PurchaseReadIntent, readonly string[]> = {
   unanswered_unfinished_purchases: ['unanswered_unfinished'],
 }
 
+function validCounts(c: Counts) {
+  if (!c || !countKeys.every(key => isCount(c[key]))) return false
+  const open = c.total - c.completed - c.unknown
+  return c.overdue + c.dueSoon + c.undated <= open && c.awaiting + c.unclearReply <= open
+}
+
+function validDay(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value)
+}
+
+function validReport(r: PurchaseReport | undefined, kind: PurchaseReport['kind'], matched: number, rows: FollowUpRow[]) {
+  if (!r || r.kind !== kind || !validDay(r.today) || !validDay(r.through)
+    || Date.parse(r.through) - Date.parse(r.today) !== 6 * 86400000
+    || !r.timeZone || typeof r.timeZone !== 'string' || !validCounts(r.totals) || r.totals.total !== matched
+    || !Array.isArray(r.suppliers) || r.suppliers.length > matched) return false
+  const tiers = r.tiers
+  if (!tiers || ![tiers.urgent, tiers.attention, tiers.routine].every(isCount)
+    || tiers.urgent + tiers.attention + tiers.routine !== matched - r.totals.completed) return false
+  const remaining = { ...tiers }
+  for (const row of rows) {
+    const s = row.signals
+    if (!s || (s.due !== null && !validDay(s.due))) return false
+    const tier = s.state === 'completed' ? null : s.state === 'overdue' || (s.state === 'dueSoon' && s.due === r.today)
+      ? 'urgent' : s.state === 'later' && s.response === 'replied' ? 'routine' : 'attention'
+    if (s.tier !== tier || (tier && --remaining[tier] < 0)) return false
+    if (s.state === 'completed' || s.state === 'unknown') {
+      if (s.response !== null) return false
+    } else if (s.state !== (!s.due ? 'undated' : s.due < r.today ? 'overdue' : s.due <= r.through ? 'dueSoon' : 'later')
+      || !s.response || !['replied', 'awaiting', 'unclearReply'].includes(s.response)) return false
+  }
+  if (kind !== 'suppliers') return r.suppliers.length === 0 && rows.every(row => row.supplier === undefined)
+  const names = new Set<string | null>()
+  for (const g of r.suppliers) {
+    if (!validCounts(g) || !g.total || (g.supplier !== null && typeof g.supplier !== 'string') || names.has(g.supplier)) return false
+    names.add(g.supplier)
+  }
+  if (rows.some(row => row.supplier === undefined || !names.has(row.supplier))) return false
+  return countKeys.every(key => r.suppliers.reduce((sum, g) => sum + g[key], 0) === r.totals[key])
+}
+
 function projectAnswer(
-  result: unknown, projectNo: string, choice: PurchaseChoice, intent: PurchaseReadIntent, filtered: boolean,
+  result: unknown, projectNo: string, choice: PurchaseChoice, intent: PurchaseReadIntent, filters: PurchaseFilters,
 ): ProcurementResult {
   const unavailable = { kind: 'unavailable' } as const
   if (!result || typeof result !== 'object') return unavailable
   const data = result as Record<string, unknown>
+  const filtered = Object.keys(filters).length > 0
+  const amount = data.amountCnyCents
+  if (filters.sumCny && amount !== null && !isCount(amount)) return unavailable
   const { reviewed, matched, distinctMaterials, truncated, viewName, rows } = data
   if (data.sheetId !== choice.sheetId || data.viewId !== choice.viewId || data.projectNo !== projectNo
     || typeof viewName !== 'string' || !isCount(reviewed) || !isCount(matched) || matched > reviewed
     || (distinctMaterials !== null && (!isCount(distinctMaterials) || distinctMaterials > matched))
     || !Array.isArray(rows) || rows.length > PROCUREMENT_PAGE_SIZE || rows.length > reviewed
     || typeof truncated !== 'boolean' || (truncated && (rows.length !== PROCUREMENT_PAGE_SIZE || reviewed <= rows.length))) return unavailable
+  const supplierGroups: SupplierGroup[] = []
+  if (filters.groupSupplier) {
+    if (!Array.isArray(data.supplierGroups) || data.supplierGroups.length > matched) return unavailable
+    const names = new Set<string | null>()
+    for (const item of data.supplierGroups) {
+      if (!item || (item.supplier !== null && typeof item.supplier !== 'string') || names.has(item.supplier)
+        || !isCount(item.count) || item.count === 0
+        || (filters.sumCny && item.amountCnyCents !== null && !isCount(item.amountCnyCents))) return unavailable
+      names.add(item.supplier)
+      supplierGroups.push({ supplier: item.supplier, count: item.count, amountCnyCents: filters.sumCny ? item.amountCnyCents : undefined })
+    }
+    if (supplierGroups.reduce((n, item) => n + item.count, 0) !== matched) return unavailable
+  }
+  let deliveryPeriod: DeliveryPeriod | undefined
+  if (filters.deliveryWindow) {
+    const period = data.deliveryPeriod as Partial<DeliveryPeriod> | undefined
+    const day = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    if (!period || !day(period.today) || !day(period.to) || typeof period.timeZone !== 'string'
+      || (filters.deliveryWindow === 'overdue' ? period.from !== undefined : !day(period.from))) return unavailable
+    deliveryPeriod = { today: period.today, from: period.from, to: period.to, timeZone: period.timeZone }
+  }
   const seen = new Set<string>()
   let confirmed = 0
   for (const row of rows) {
@@ -151,11 +244,18 @@ function projectAnswer(
     else if (intent === 'all_purchases' || !row.group.startsWith('unknown_')) return unavailable
   }
   if (confirmed !== Math.min(matched, PROCUREMENT_PAGE_SIZE) || (!truncated && confirmed !== matched)) return unavailable
+  const report = data.report as PurchaseReport | undefined
+  if (filters.tier && (filters.report !== 'risk' || report?.tiers?.[filters.tier] !== matched)) return unavailable
+  if (filters.report && (intent !== 'all_purchases' || !validReport(report, filters.report, matched, rows))) return unavailable
   // Drafts use the original, bounded source definition. They cannot represent
   // an extra condition or evidence that only exists on a later page.
   const canCreateFollowUp = !filtered && !truncated && reviewed <= PROCUREMENT_PAGE_SIZE
     && intent !== 'all_purchases' && data.canCreateFollowUp === true
   return {
+    ...(filters.report ? { report } : {}),
+    ...(filters.groupSupplier ? { supplierGroups } : {}),
+    ...(deliveryPeriod ? { deliveryPeriod } : {}),
+    ...(filters.sumCny ? { amountCnyCents: isCount(amount) ? amount : null } : {}),
     kind: 'answer', choice, projectTotal: true, truncated, viewName, reviewed, matched, distinctMaterials,
     rows, canCreateFollowUp, canSaveView: canCreateFollowUp && data.canSaveView === true,
   }
@@ -186,7 +286,7 @@ export async function readProcurementFollowUp(
         sheetId, viewId, projectNo, intent, filters, fieldId: choice.fieldId,
         projectFieldId: choice.projectFieldId, purchaseOption: choice.value,
       })
-      return isCurrent() ? projectAnswer(result, projectNo, choice, intent, filtered) : { kind: 'unavailable' }
+      return isCurrent() ? projectAnswer(result, projectNo, choice, intent, filters) : { kind: 'unavailable' }
     } catch (error) {
       if (!isCurrent()) return { kind: 'unavailable' }
       const code = failureCode(error)

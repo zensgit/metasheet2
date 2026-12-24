@@ -22,6 +22,7 @@ import {
   listTaskListItems,
   reopenTask,
 } from '../src/tasks/tasksApi'
+import { listTaskActivity } from '../src/tasks/taskActivityApi'
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -39,7 +40,75 @@ beforeEach(() => {
   h.apiFetch.mockReset()
 })
 
+describe('listTaskActivity', () => {
+  it('binds the request to the current account before a delayed denial can expire a new login', async () => {
+    const previous = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'first-reader')
+      h.apiFetch.mockResolvedValue(jsonResponse(401, null))
+      await listTaskActivity('tsk_1', { limit: 20 })
+      const guard = lastCall()[1]?.assertSession as () => void
+      expect(guard).not.toThrow()
+      localStorage.setItem('auth_token', 'second-reader')
+      expect(guard).toThrow('TODO_SESSION_CHANGED')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  const event = { eventType: 'created', occurredAt: '2026-12-18T00:00:00.123456Z', actorName: '备料员' }
+
+  it('requests a cursor page and keeps only the safe event projection', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, {
+      items: [{ ...event, id: 'tev_1', actorId: 'usr_1', payload: { secret: true } }], nextCursor: null,
+    }))
+    await expect(listTaskActivity('tsk 1', { limit: 20, cursor: 'cursor / 1' })).resolves.toEqual({
+      kind: 'ok', items: [event], nextCursor: null,
+    })
+    expect(lastCall()[0]).toBe('/api/tasks/tsk%201/events?limit=20&cursor=cursor%20%2F%201')
+  })
+
+  it.each([401, 403, 404])('classifies %i as denial', async (status) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(status, null))
+    await expect(listTaskActivity('tsk_1', { limit: 20 })).resolves.toEqual({ kind: 'denied' })
+  })
+
+  it.each([
+    { items: [{ ...event, eventType: 'unsafe_custom_event' }], nextCursor: null },
+    { items: [event] },
+    { items: event, nextCursor: null },
+    { items: [], nextCursor: '' },
+  ])('rejects a malformed success body %#', async (body) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, body))
+    await expect(listTaskActivity('tsk_1', { limit: 20 })).resolves.toEqual({ kind: 'error', status: 200 })
+  })
+
+  it('classifies transport and server failures as retryable errors', async () => {
+    h.apiFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(listTaskActivity('tsk_1', { limit: 20 })).resolves.toEqual({ kind: 'error', status: 0 })
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(500, null))
+    await expect(listTaskActivity('tsk_1', { limit: 20 })).resolves.toEqual({ kind: 'error', status: 500 })
+  })
+})
+
 describe('listTasks', () => {
+  it('binds the request to the current account before a delayed denial can expire a new login', async () => {
+    const previous = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'first-reader')
+      h.apiFetch.mockResolvedValue(jsonResponse(401, null))
+      await listTasks('created', { cursor: 'next' }, undefined, 'query')
+      const guard = lastCall()[1]?.assertSession as () => void
+      expect(guard).not.toThrow()
+      localStorage.setItem('auth_token', 'second-reader')
+      expect(guard).toThrow('TODO_SESSION_CHANGED')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it('requests the given view and resolves ok with items', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [{ id: 't1', title: 'x', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }] }))
     const result = await listTasks('assigned')
@@ -141,6 +210,19 @@ describe('getTask', () => {
     }
   }
 
+  it('guards both requests for a personal completion and sends the locked precondition', async () => {
+    const assertSession = vi.fn()
+    const pending = { version: 4, completionMode: 'all' } as const
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, fullTaskBody({ version: 4 })))
+      .mockResolvedValueOnce(jsonResponse(409, { error: { code: 'PENDING_CHANGED' } }))
+    await getTask('t1', assertSession)
+    await expect(completeTask('t1', { pending, assertSession })).resolves.toEqual({ kind: 'error', status: 409 })
+    expect(h.apiFetch.mock.calls).toEqual([
+      ['/api/tasks/t1', { assertSession }],
+      ['/api/tasks/t1/complete', { method: 'POST', assertSession, body: JSON.stringify({ pending }) }],
+    ])
+  })
+
   it('requests GET /api/tasks/:id (URI-encoded) and resolves ok with the full camelCase task', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, fullTaskBody({ id: 't 1' })))
     const result = await getTask('t 1')
@@ -237,6 +319,34 @@ describe('createTask', () => {
     await createTask({ title: 'x', assignees: ['u1', 'u2'], completionMode: 'any' })
     const body = JSON.parse(lastCall()[1]?.body as string)
     expect(body).toEqual({ title: 'x', assignees: ['u1', 'u2'], completionMode: 'any' })
+  })
+
+  it('C3 sends createKey only when supplied and classifies its documented errors', async () => {
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1 }))
+    await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'ok', id: 't1', version: 1 })
+    expect(JSON.parse(lastCall()[1]?.body as string)).toEqual({ title: 'x', createKey: 'ordinary-key' })
+
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_CREATE_KEY' } }))
+    await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'validation', code: 'INVALID_CREATE_KEY' })
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(409, { error: { code: 'CREATE_KEY_CONFLICT' } }))
+    await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'error', status: 409 })
+  })
+
+  it('C3 rejects malformed keyed success bodies and preserves normal keyed and keyless success', async () => {
+    for (const body of [
+      { id: ' \t ', version: 1 },
+      { id: 't1' },
+      { id: 't1', version: 0 },
+      { id: 't1', version: 1.5 },
+      { id: 't1', version: '1' },
+    ]) {
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(200, body))
+      await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'error', status: 200 })
+    }
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1 }))
+    await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'ok', id: 't1', version: 1 })
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1' }))
+    await expect(createTask({ title: 'x' })).resolves.toEqual({ kind: 'ok', id: 't1' })
   })
 
   it('resolves ok with the created id on 200 (the backend does NOT echo the full row)', async () => {

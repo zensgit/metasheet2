@@ -1,3 +1,4 @@
+import { isAssignmentResultsStorageId } from './multitable/assignment-results-identity-protection'
 /**
  * MetaSheet Backend Core
  * 后端核心服务器入口
@@ -30,6 +31,11 @@ import {
   unregisterIntegrationRunPortOwnedBy,
   type IntegrationRunPort,
 } from './core/integration-run-port'
+import {
+  registerConnectionCallPort,
+  unregisterConnectionCallPortOwnedBy,
+  type ConnectionCallPort,
+} from './core/connection-call-port'
 // R-69 1c: the integration.run_finished publish port and sink registry (module-level, no server field).
 import { publishIntegrationRunFinished, registerIntegrationRunFinishedSink } from './core/integration-run-events'
 import type {
@@ -66,7 +72,8 @@ import { buildXlsxBuffer, type XlsxModule } from './multitable/xlsx-service'
 // establish tenancy from `req.user.tenantId` alone (the auth middleware copies the `x-tenant-id`
 // header onto that field when the token carried no claim), and the plugin's first value-bearing
 // tenant-scoped read must not be built on a caller-supplied string.
-import { createTenantPrincipalDirectoryBoundaryV1 } from './services/tenant-principal-directory-boundary'
+import { createIntegrationSelectedDispatchContext } from './services/integration-selected-append-context'
+import { createIntegrationTenantDirectoryContext } from './services/integration-tenant-directory-context'
 import { createStockPreparationProjectWriterActivity } from './services/stock-preparation-project-writer-activity'
 import { authorizeStockPreparationProjectDeleteWithin } from './services/stock-preparation-project-delete-authority'
 // 备料按部门列写权限: the per-column WRITE-scope port, injected into plugin-integration-core ONLY,
@@ -246,6 +253,7 @@ import {
   registerCancelRoundCancelledEventDelivery,
 } from './core/attendance-cancellation-execution-port'
 import { buildApprovalCancelRoundEntryPort } from './approvals/approval-cancel-round-entry-port'
+import { isAdmin as isRbacAdmin, userHasPermission } from './rbac/service'
 import {
   deriveApprovalInstanceOrgIdWithSelector,
   ApprovalOrgUnresolvedError,
@@ -285,6 +293,7 @@ import { tasksRouter } from './routes/tasks'
 import { setTaskCountsBroadcaster } from './services/task-counts-realtime'
 import { pendingSourceRegistry } from './services/pending-source-registry'
 import { approvalPendingSource } from './services/approval-pending-source'
+import { handlerPendingSource } from './services/handler-pending-source'
 import { taskPendingSource } from './services/task-pending-source'
 import { authRouter } from './routes/auth'
 import { securityActionParseErrorHandler, securityActionsRouter } from './routes/security-actions'
@@ -507,6 +516,7 @@ import { createYidaConnectionTestRuntime } from './integration/yida-connection-t
 import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from './integration/yida-saved-connection-runtime'
 import { createYidaSetupDraftRuntime } from './integration/yida-setup-draft-runtime'
 import { createYidaReconciliationRuntime } from './integration/yida-reconciliation-runtime'
+import { checkYidaSetting, createYidaTargetSettings } from './integration/yida-target-settings'
 import { createYidaSheetSourceHostDependencies } from './integration/yida-sheet-source-host'
 import { createYidaSourceBindingReauthorizer } from './integration/yida-source-reauthorization-host'
 import { isYidaOwnerHttpObservationPath } from './integration/yida-owner-http-observation'
@@ -719,6 +729,7 @@ export class MetaSheetServer {
     // D21 (design baseline v2.3 §7.2): a bound row is re-authorized inside the approval and admission transactions
     // from the rows the protocol locked there, never from the request or the RBAC cache.
     reauthorizeSourceBinding: createYidaSourceBindingReauthorizer(),
+    checkSetting: checkYidaSetting,
     warn: yidaOwnerRuntimeWarn,
   })
   // Issue #7066: reads one tenant's active saved connection inside the caller's already authorized transaction.
@@ -734,6 +745,8 @@ export class MetaSheetServer {
     hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
     // Issue #7066: the connectionId form of initialize/register; its own default-OFF switch (exact 'true').
     readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    saveFromInitialized: (trx, actor, input) =>
+      this.yidaSavedConnectionRuntime.saveFromInitializedInTransaction(trx, actor, input),
     resolveSavedConnection: this.yidaSavedConnectionResolver,
   })
   // Owner-run token-only 测试连接 before initialization: its own default-OFF switch, never the send
@@ -1982,6 +1995,9 @@ export class MetaSheetServer {
     if (unregisterIntegrationRunPortOwnedBy(pluginName)) {
       this.logger.info(`IntegrationRunPort unbound (plugin ${pluginName})`)
     }
+    if (unregisterConnectionCallPortOwnedBy(pluginName)) {
+      this.logger.info(`ConnectionCallPort unbound (plugin ${pluginName})`)
+    }
 
     const namespaces = this.pluginCommunicationNamespacesByPlugin.get(pluginName)
     if (namespaces) {
@@ -2270,6 +2286,7 @@ export class MetaSheetServer {
     }))
     // 路由：待办中心（todo-center-design-lock §3/§4）。任务来源随任务路由一起注册。
     pendingSourceRegistry.register(approvalPendingSource)
+    pendingSourceRegistry.register(handlerPendingSource)
     this.app.use(todoRouter())
     const taskRoutes = tasksRouter()
     if (taskRoutes) {
@@ -2365,7 +2382,15 @@ export class MetaSheetServer {
       this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(), this.yidaReconciliationRuntime,
       // Issue #7066: the saved-connection port (without it the /connections paths and the connectionId bodies stay off even
       // with the switch ON) and the setup-draft port.
-      this.yidaSavedConnectionRuntime, this.yidaSetupDraftRuntime))
+      this.yidaSavedConnectionRuntime, this.yidaSetupDraftRuntime, createYidaTargetSettings({
+        security: this.pluginRuntimeSecurityService,
+        reauthorizeSourceBinding: createYidaSourceBindingReauthorizer(),
+        database: { transaction: yidaOwnerTransaction },
+        enabled: () => this.yidaOwnerRuntime.multiTargetEnabled(),
+        resolveSavedConnection: this.yidaSavedConnectionResolver,
+        verifyTargetConnection: (actor, input, options) => this.yidaInitializationRuntime.verifyTargetConnection(actor, input, options),
+        hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input, true),
+      })))
     this.app.use(YIDA_OWNER_HTTP_PREFIX, yidaOwnerParseErrorHandler)
     // AI routes — internal/not-in-OpenAPI, per-route guards; platform JWT
     // comes from the global /api/** middleware above:
@@ -2774,6 +2799,7 @@ export class MetaSheetServer {
               return overviewIds.has(sheetId)
             },
             assertSheetScope: async ({ sheetId, pluginName }) => {
+              if (isAssignmentResultsStorageId(sheetId)) throw new Error('ASSIGNMENT_RESULTS_SHEET_SCOPE_FORBIDDEN')
               const txQuery: MultitableProvisioningQueryFn = async (sql, params) => {
                 const result = await poolManager.get().query(sql, params)
                 return {
@@ -3025,9 +3051,16 @@ export class MetaSheetServer {
     // multitable api is provided. The facade is read-only by construction and principal-gated; an
     // unknown plugin gets the unchanged api. (A drifted allowlist key fails LOUD in the adapter's
     // context.api.dataSources guard, not silently.)
-    const pluginApiSurface = manifest.name === 'plugin-integration-core'
+    const integrationDirectory = manifest.name === 'plugin-integration-core'
+      ? createIntegrationTenantDirectoryContext(pluginCoreApi.database)
+      : undefined
+    const selectedDispatch = integrationDirectory
+      ? createIntegrationSelectedDispatchContext(manifest.name, integrationDirectory.database)
+      : undefined
+    const pluginApiSurface = selectedDispatch
       ? {
           ...pluginCoreApi,
+          database: selectedDispatch.database,
           dataSources: createDataSourcePluginFacade(getDataSourceManager),
           dataSourceWrites: createDataSourceWritePluginFacade(getDataSourceManager)
         }
@@ -3064,6 +3097,14 @@ export class MetaSheetServer {
         // description; every other plugin gets undefined and the consumer's fail-closed path.
         approvalAssigneeResolver:
           manifest.name === 'plugin-attendance' ? this.buildApprovalAssigneeResolverPort() : undefined,
+        getAttendanceApprovalInboxAccess: manifest.name === 'plugin-attendance'
+          ? async (userId: string, tab: 'mine' | 'pending' | 'processed') => {
+              if (await isRbacAdmin(userId)) return { fullAdmin: true }
+              if (tab !== 'mine' && await userHasPermission(userId, 'attendance:admin')) return { fullAdmin: true }
+              const permission = tab === 'mine' ? 'attendance:read' : 'attendance:approve'
+              return await userHasPermission(userId, permission) ? { fullAdmin: false } : null
+            }
+          : undefined,
         // Approval change-request lock v5.9, product entry v2 phase A + A2 (P-1 Q1′ = (i)): the
         // cancel-round entry port. Least-privilege like approvalAssigneeResolver — ONLY
         // plugin-attendance receives it; every other plugin gets undefined, and without it the
@@ -3810,12 +3851,8 @@ export class MetaSheetServer {
         // vouch for the (user, tenant) pairing instead, submitting two identity strings and receiving
         // one boolean; the host keeps the table, the SQL and the pool. Absent for every other plugin,
         // and REQUIRED (not fail-open) by the one read that uses it.
-        tenantPrincipalDirectory: manifest.name === 'plugin-integration-core'
-          ? createTenantPrincipalDirectoryBoundaryV1({
-              query: (sql: string, params?: unknown[]) =>
-                poolManager.get().query(sql, params) as unknown as Promise<{ rows: unknown[] }>,
-            })
-          : undefined,
+        tenantPrincipalDirectory: integrationDirectory?.tenantPrincipalDirectory,
+        stockPreparationSelectedDispatchHost: selectedDispatch?.port,
         // 备料按部门列写权限: the per-column WRITE-scope port for plugin-integration-core ONLY. The
         // plugin declares "this ROLE may NOT WRITE this column" and the host writes the ONE table the
         // grid's write gate actually reads (`field_permissions`). WRITE-only by construction — it
@@ -3890,6 +3927,17 @@ export class MetaSheetServer {
               register: (port: IntegrationRunPort) => {
                 const unbind = registerIntegrationRunPort(pluginName, port)
                 this.logger.info(`IntegrationRunPort bound by plugin: ${pluginName}`)
+                return unbind
+              },
+            }
+          : undefined,
+        // iPaaS S1-b: the ConnectionCallPort registration, same direction and scope as integrationRun. Dormant:
+        // nothing in core calls the bound port yet.
+        connectionCall: manifest.name === 'plugin-integration-core'
+          ? {
+              register: (port: ConnectionCallPort) => {
+                const unbind = registerConnectionCallPort(pluginName, port)
+                this.logger.info(`ConnectionCallPort bound by plugin: ${pluginName}`)
                 return unbind
               },
             }
@@ -5628,7 +5676,7 @@ export class MetaSheetServer {
         // record write decision comes from the auth checker above; this one answers for the fields
         // the change touches, with the same property guards and per-subject field permissions the
         // flush below applies. A field that is not a field of the record's sheet is refused.
-        yjsWsAdapter.setFieldWriteChecker(async (userId, recordId, fieldIds) => {
+        yjsWsAdapter.setFieldWriteChecker(async (userId, recordId, fieldIds, fieldTypes) => {
           try {
             const query = pool.query.bind(pool)
             const recResult = await query('SELECT sheet_id FROM meta_records WHERE id = $1', [recordId])
@@ -5651,6 +5699,7 @@ export class MetaSheetServer {
               if (!field) return false
               if (isFieldReadOnlyForPeople(field as any)) return false
               if (field.property.hidden === true || field.property.permissionHidden === true) return false
+              fieldTypes?.set(fieldId, field.type)
             }
             const visibleSheetFields = sheetFields.filter((f) => !(f.property.hidden === true || f.property.permissionHidden === true))
             const { capabilities } = await resolveSheetCapabilitiesForUser(query, sheetId, userId)

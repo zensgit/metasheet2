@@ -115,6 +115,26 @@ const pgMocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }))
 
+const sourcesMocks = vi.hoisted(() => ({
+  listDirectorySourcesSnapshot: vi.fn(),
+  // MO-A2a: the readiness route serves the whole report (directory sources, registry, isolation) in one snapshot.
+  readReadinessSnapshot: vi.fn(),
+}))
+vi.mock('../../src/org/readiness', () => sourcesMocks)
+
+// MO-A1b source commands: the four services rejected; the switch variable on so each request reaches its catch.
+vi.hoisted(() => { process.env.MULTI_ORG_DIRECTORY_SOURCES_ENABLED = 'true' })
+const sourceCommandMocks = vi.hoisted(() => ({
+  setDirectorySourcesEnforcement: vi.fn(),
+  unbindDirectorySource: vi.fn(),
+  rebindDirectorySource: vi.fn(),
+  discardDirectorySource: vi.fn(),
+}))
+vi.mock('../../src/directory/org-directory-sources', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ...sourceCommandMocks,
+}))
+
 const ownerReviewMocks = vi.hoisted(() => ({
   listDirectoryAccountOwnerConflicts: vi.fn(),
   retainDirectoryAccountOwner: vi.fn(),
@@ -236,6 +256,7 @@ const encryptionMaterialTyped = {
 const fixed500 = (code: string, message: string): Outcome => ({ kind: 'fixed', status: 500, code, message, logged: false })
 
 const INTEGRATION = { integrationId: 'd1000000-0000-4000-8000-000000000001' }
+const SOURCE = { sourceId: 'd6000000-0000-4000-8000-000000000006' }
 const ACCOUNT = { accountId: 'ac000000-0000-4000-8000-000000000001' }
 
 /** Every `catch (x)` clause of routes/admin-directory.ts, in source order. */
@@ -310,6 +331,42 @@ const CATCH_SITES: Site[] = [
     calls: [{ method: 'get', path: '/integrations' }],
     fail: rejectWith(syncMocks.listDirectoryIntegrations),
     outcome: helper('DIRECTORY_LIST_FAILED', 'Failed to load directory integrations'),
+  },
+  {
+    owner: 'GET /sources',
+    calls: [{ method: 'get', path: '/sources' }],
+    fail: rejectWith(sourcesMocks.listDirectorySourcesSnapshot),
+    outcome: helper('DIRECTORY_SOURCES_FAILED', 'Failed to load directory sources'),
+  },
+  {
+    owner: 'GET /sources/readiness',
+    calls: [{ method: 'get', path: '/sources/readiness' }],
+    fail: rejectWith(sourcesMocks.readReadinessSnapshot),
+    outcome: helper('DIRECTORY_SOURCES_READINESS_FAILED', 'Failed to load directory source readiness'),
+  },
+  {
+    owner: 'POST /sources/enforcement',
+    calls: [{ method: 'post', path: '/sources/enforcement', body: { mode: 'enforcing' } }],
+    fail: rejectWith(sourceCommandMocks.setDirectorySourcesEnforcement),
+    outcome: helper('DIRECTORY_SOURCES_ENFORCEMENT_FAILED', 'Failed to switch directory sources'),
+  },
+  {
+    owner: 'POST /sources/:sourceId/unbind',
+    calls: [{ method: 'post', path: '/sources/:sourceId/unbind', params: SOURCE, body: { expectedRevision: 1 } }],
+    fail: rejectWith(sourceCommandMocks.unbindDirectorySource),
+    outcome: helper('DIRECTORY_SOURCE_UNBIND_FAILED', 'Failed to unbind directory source'),
+  },
+  {
+    owner: 'POST /sources/:sourceId/rebind',
+    calls: [{ method: 'post', path: '/sources/:sourceId/rebind', params: SOURCE, body: { expectedRevision: 1 } }],
+    fail: rejectWith(sourceCommandMocks.rebindDirectorySource),
+    outcome: helper('DIRECTORY_SOURCE_REBIND_FAILED', 'Failed to rebind directory source'),
+  },
+  {
+    owner: 'DELETE /sources/:sourceId',
+    calls: [{ method: 'delete', path: '/sources/:sourceId', params: SOURCE, body: { expectedRevision: 1 } }],
+    fail: rejectWith(sourceCommandMocks.discardDirectorySource),
+    outcome: helper('DIRECTORY_SOURCE_DISCARD_FAILED', 'Failed to discard directory source'),
   },
   {
     owner: 'POST /integrations',
@@ -809,7 +866,7 @@ describe('routes/admin-directory.ts — every catch clause is enumerated (#6163 
     expect(clauses.filter((c) => !c.binding).map((c) => c.owner)).toEqual(BARE_CATCH_SITES.map((s) => s.owner))
     // The plain-text count, so a clause the AST walk could misread still has to be listed.
     expect(ROUTE_SOURCE.split('catch (').length - 1).toBe(CATCH_SITES.length)
-    expect(CATCH_SITES.length).toBe(45)
+    expect(CATCH_SITES.length).toBe(51)
   })
 
   it('every sendDirectoryFailure call in the route is a helper site of the table, with its code and literal fallback', () => {

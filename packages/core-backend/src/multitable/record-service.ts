@@ -8,6 +8,8 @@ import type { MultitableCapabilities } from './access'
 import {
   bindOwnDraftAttachments,
   ensureAttachmentIdsExist as ensureAttachmentIdsExistShared,
+  holdListedAttachments,
+  holdListedAttachmentsOrError,
   normalizeAttachmentIds as normalizeAttachmentIdsShared,
 } from './attachment-service'
 import {
@@ -21,8 +23,10 @@ import {
   normalizeJsonArray,
   validateLongTextValue,
   validatePersonValue,
+  serializeFieldRow,
   type MultitableField,
 } from './field-codecs'
+import { cellInputError } from './cell-input'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
 import {
@@ -44,7 +48,7 @@ import {
 import { getDefaultValidationRules, validateRecord } from './field-validation-engine'
 import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-recheck'
 import type { FieldValidationConfig } from './field-validation'
-import { loadFieldsForSheet } from './loaders'
+import { loadFieldsForSheet, loadSheetFieldRows, snapshotSheetFieldDefinition, type SheetFieldDefinition } from './loaders'
 import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import {
   createYjsInvalidationPostCommitHook,
@@ -58,6 +62,7 @@ import {
   assertManualRowCreateInTransaction,
   assertManualRowParentPairForCreate,
   isMintedManualRowCreateExtension,
+  manualRowQuantityErrors,
   rewriteManualRowValidation,
   type ManualRowCreateExtension,
   type ManualRowsSheet,
@@ -637,8 +642,22 @@ export type FormulaRecalcHook = (
   recordIds: string[],
 ) => Promise<Array<{ recordId: string; data: Record<string, unknown> }>>
 
+export type PatchRecalcHook = (
+  query: QueryFn,
+  sheetId: string,
+  recordId: string,
+  changedFieldIds: string[],
+  fields: UniverMetaField[],
+  fieldRows: SheetFieldDefinition[],
+  skipped: { count: number },
+) => Promise<{
+  formulaData: Record<string, unknown>
+  relatedRecords: Array<{ sheetId: string; recordId: string; affectedFieldIds: string[] }>
+}>
+
 export class RecordService {
   private formulaRecalcHook?: FormulaRecalcHook
+  private patchRecalcHook?: PatchRecalcHook
 
   constructor(
     private pool: ConnectionPool,
@@ -653,6 +672,10 @@ export class RecordService {
   /** A-min-create: inject the route-supplied formula recalc hook (null clears it). */
   setFormulaRecalcHook(hook: FormulaRecalcHook | null): void {
     this.formulaRecalcHook = hook ?? undefined
+  }
+
+  setPatchRecalcHook(hook: PatchRecalcHook | null): void {
+    this.patchRecalcHook = hook ?? undefined
   }
 
   setYjsInvalidator(invalidator: YjsInvalidator | null): void {
@@ -795,6 +818,10 @@ export class RecordService {
         if (isFieldAlwaysReadOnly(field)) {
           throw new RecordFieldForbiddenError(`Field is readonly: ${fieldId}`, fieldId)
         }
+
+        // A sheet copy retains historical inputs under CS-21.
+        const inputError = copy ? null : cellInputError(field.type, value)
+        if (inputError) throw new RecordValidationError(inputError, 'VALIDATION_ERROR', fieldId)
 
         if (field.type === 'person') {
           if (copy) {
@@ -951,8 +978,11 @@ export class RecordService {
           manualSheet ? rewriteManualRowValidation(validationFields, manualSheet) : validationFields,
           patch,
         )
-        if (!directValidationResult.valid) {
-          throw new RecordValidationFailedError(directValidationResult.errors)
+        const fieldErrors = manualSheet
+          ? [...directValidationResult.errors, ...manualRowQuantityErrors(manualSheet, validationFields, data)]
+          : directValidationResult.errors
+        if (fieldErrors.length > 0) {
+          throw new RecordValidationFailedError(fieldErrors)
         }
       }
 
@@ -1010,6 +1040,14 @@ export class RecordService {
             }
           }
         }
+      }
+
+      // The files listed are held until this write commits: a removal from another record that lists one of them
+      // would not see this row yet and delete the file (holdListedAttachments). One removed since it was checked
+      // above is refused the same way.
+      const goneAttachment = await holdListedAttachmentsOrError({ query, sheetId, attachmentIdsByField: attachmentWrites })
+      if (goneAttachment) {
+        throw new RecordValidationError(goneAttachment.message, 'VALIDATION_ERROR', goneAttachment.fieldId)
       }
 
       // A file uploaded before this record existed is a draft (`record_id` NULL) that the draft sweep deletes after
@@ -1454,6 +1492,7 @@ export class RecordService {
     // twoWay link (`isFieldAlwaysReadOnly` ⇒ `mirrorOf`). The spine invariant (mirror never owns a meta_links row)
     // must not depend on snapshot hygiene; an explicit skip makes it structural.
     const linkFieldIds = sheetFields.filter((f) => f.type === 'link' && !isFieldAlwaysReadOnly(f)).map((f) => f.id)
+    const attachmentFieldIds = sheetFields.filter((f) => f.type === 'attachment').map((f) => f.id)
 
     let inboundOut: (InboundReplayResult & { recoverable: boolean }) | undefined
     const inboundEnabled = isRecordUndeleteInboundEnabled()
@@ -1559,6 +1598,14 @@ export class RecordService {
         }
         throw err
       }
+      // The row lists its files again, and they are held until the commit so that a removal from another record
+      // cannot decide in between that no record lists them (holdListedAttachments). A file that is gone already
+      // does not stop the restore: the row comes back as it was deleted.
+      await holdListedAttachments({
+        query,
+        sheetId,
+        attachmentIdsByField: attachmentFieldIds.map((fieldId) => [fieldId, normalizeAttachmentIdsShared(snapshot[fieldId])] as const),
+      })
       if (restoreLinkFencePlan) {
         try {
           await assertRecordLinkRestoreTargetsLive(query, restoreLinkFencePlan)
@@ -1663,7 +1710,9 @@ export class RecordService {
       Object.keys(data),
     )
 
-    const fields = await loadFieldsForSheet(this.pool.query.bind(this.pool), sheetId)
+    const fieldRows = await loadSheetFieldRows(this.pool.query.bind(this.pool), sheetId)
+    const patchDefinitionRows = this.patchRecalcHook ? fieldRows.map(snapshotSheetFieldDefinition) : []
+    const fields = fieldRows.map(serializeFieldRow)
     if (fields.length === 0) {
       throw new RecordNotFoundError(`Sheet not found: ${sheetId}`)
     }
@@ -1701,6 +1750,11 @@ export class RecordService {
       }
       if (field.readOnly === true || field.type === 'lookup' || field.type === 'rollup') {
         fieldErrors[fieldId] = 'Field is readonly'
+        continue
+      }
+      const inputError = cellInputError(field.type, value)
+      if (inputError) {
+        fieldErrors[fieldId] = inputError
         continue
       }
       if (field.type === 'person') {
@@ -2010,6 +2064,13 @@ export class RecordService {
         }
       }
 
+      // The files listed are held until this write commits, and one removed since it was checked (before this
+      // transaction) is refused: see createRecord and holdListedAttachments.
+      const goneAttachment = await holdListedAttachmentsOrError({ query, sheetId, attachmentIdsByField: attachmentWrites })
+      if (goneAttachment) {
+        throw new RecordPatchFieldValidationError({ [goneAttachment.fieldId]: goneAttachment.message })
+      }
+
       // The writer's own draft uploads (stored with no record) written into this record are bound to it, so the
       // draft sweep does not delete them (bindOwnDraftAttachments).
       for (const [fieldId, ids] of attachmentWrites.entries()) {
@@ -2051,16 +2112,57 @@ export class RecordService {
       for (const hook of this.postCommitHooks) {
         try {
           await hook(context)
-        } catch (err) {
+        } catch {
           console.error(
-            `[record-service] Post-commit hook failed for record ${recordId} — downstream state may be stale until the next successful sync:`,
-            err,
+            '[record-service] Post-commit hook failed — downstream state may be stale until the next successful sync'
           )
         }
       }
     }
 
     const actorId = access.userId ?? 'system'
+    const changedFieldIds = Object.keys(patch)
+    let derived: Awaited<ReturnType<PatchRecalcHook>> = { formulaData: {}, relatedRecords: [] }
+    if (this.patchRecalcHook && changedFieldIds.length > 0) {
+      const skipped = { count: 0 }
+      try {
+        derived = await this.patchRecalcHook(this.pool.query.bind(this.pool), sheetId, recordId, changedFieldIds, fields, patchDefinitionRows, skipped)
+      } catch {
+        console.error('[record-service] Formula recalculation failed')
+      } finally {
+        if (skipped.count) console.warn('[record-service] Skipped derived writes after a concurrent change', skipped)
+      }
+    }
+
+    const affectedBySheet = new Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>()
+    for (const related of derived.relatedRecords) {
+      if (related.affectedFieldIds.length === 0) continue
+      let group = affectedBySheet.get(related.sheetId)
+      if (!group) {
+        group = { recordIds: new Set(), fieldIds: new Set() }
+        affectedBySheet.set(related.sheetId, group)
+      }
+      group.recordIds.add(related.recordId)
+      for (const fieldId of related.affectedFieldIds) group.fieldIds.add(fieldId)
+    }
+    for (const [relatedSheetId, group] of affectedBySheet) {
+      const context: RecordPostCommitContext = {
+        sheetId: relatedSheetId,
+        recordIds: [...group.recordIds],
+        committedOwners: committedOwners.filter((owner) => group.recordIds.has(owner.recordId)),
+        actorId,
+        source: 'rest',
+      }
+      for (const hook of this.postCommitHooks) {
+        try {
+          await hook(context)
+        } catch {
+          console.error('[record-service] Post-commit hook failed for related records')
+        }
+      }
+    }
+
+    const formulaIds = Object.keys(derived.formulaData)
     publishMultitableSheetRealtime({
       spreadsheetId: sheetId,
       actorId,
@@ -2068,13 +2170,23 @@ export class RecordService {
       kind: 'record-updated',
       recordId,
       recordIds: [recordId],
-      fieldIds: Object.keys(patch),
+      fieldIds: formulaIds.length ? [...new Set([...changedFieldIds, ...formulaIds])] : changedFieldIds,
       recordPatches: [{
         recordId,
         version: nextVersion,
-        patch,
+        patch: formulaIds.length ? { ...patch, ...derived.formulaData } : patch,
       }],
     })
+    // The single-record response omits dependants, so the editor's tabs also need to refetch them.
+    for (const [relatedSheetId, group] of affectedBySheet) {
+      publishMultitableSheetRealtime({
+        spreadsheetId: relatedSheetId,
+        source: 'multitable',
+        kind: 'record-updated',
+        recordIds: [...group.recordIds],
+        fieldIds: [...group.fieldIds],
+      })
+    }
     // P1#2 REPLACE: flag OFF ⇒ legacy post-commit emit (byte-identical — the payload's actorId is the same
     // `access.userId ?? 'system'` value); flag ON ⇒ SUPPRESSED (the same-txn enqueue above is the delivery path).
     emitRecordEventIfLegacy(this.eventBus, 'multitable.record.updated', updatedEventPayload)

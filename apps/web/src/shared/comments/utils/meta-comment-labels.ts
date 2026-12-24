@@ -1,6 +1,6 @@
 // Comments drawer + composer chrome string table (T3B2).
 //
-// Scope: comment drawer/composer chrome plus row-comment action chip labels in
+// Scope: comment inbox and drawer/composer chrome plus row-comment action chip labels in
 // alternative views. User content, author names, record labels, field names, and
 // backend/composable error bodies stay raw and are never translated here.
 // Frontend-owned composable fallback strings live here once no raw backend
@@ -14,6 +14,25 @@
 export type MetaCommentLabelKey =
   | 'comment.title'
   | 'comment.inbox'
+  | 'comment.inboxTitle'
+  | 'comment.inboxRefreshing'
+  | 'comment.inboxRefresh'
+  | 'comment.inboxTotal'
+  | 'comment.inboxLoaded'
+  | 'comment.inboxLoading'
+  | 'comment.inboxEmpty'
+  | 'comment.inboxBase'
+  | 'comment.inboxSheet'
+  | 'comment.inboxRow'
+  | 'comment.inboxView'
+  | 'comment.inboxField'
+  | 'comment.inboxMention'
+  | 'comment.inboxOpening'
+  | 'comment.inboxOpen'
+  | 'comment.inboxMarkRead'
+  | 'comment.inboxRead'
+  | 'comment.inboxNoMultitableView'
+  | 'comment.inboxOpenFailed'
   | 'comment.loading'
   | 'comment.retry'
   | 'comment.cancel'
@@ -63,6 +82,28 @@ export type MetaCommentLabelKey =
 const META_COMMENT_LABELS: Record<MetaCommentLabelKey, { en: string; zh: string }> = {
   'comment.title': { en: 'Comments', zh: '评论' },
   'comment.inbox': { en: 'Inbox', zh: '收件箱' },
+  'comment.inboxTitle': { en: 'Multitable Comment Inbox', zh: '多维表格评论收件箱' },
+  'comment.inboxRefreshing': { en: 'Refreshing...', zh: '正在刷新...' },
+  'comment.inboxRefresh': { en: 'Refresh', zh: '刷新' },
+  'comment.inboxTotal': { en: 'Total', zh: '总数' },
+  'comment.inboxLoaded': { en: 'Loaded', zh: '已加载' },
+  'comment.inboxLoading': { en: 'Loading comment inbox...', zh: '正在加载评论收件箱...' },
+  'comment.inboxEmpty': { en: 'No comments in inbox yet.', zh: '收件箱中暂无评论。' },
+  'comment.inboxBase': { en: 'Base', zh: '工作区' },
+  'comment.inboxSheet': { en: 'Sheet', zh: '数据表' },
+  'comment.inboxRow': { en: 'Row', zh: '行' },
+  'comment.inboxView': { en: 'View', zh: '视图' },
+  'comment.inboxField': { en: 'Field', zh: '字段' },
+  'comment.inboxMention': { en: 'Mention', zh: '提及' },
+  'comment.inboxOpening': { en: 'Opening...', zh: '正在打开...' },
+  'comment.inboxOpen': { en: 'Open', zh: '打开' },
+  'comment.inboxMarkRead': { en: 'Mark read', zh: '标记为已读' },
+  'comment.inboxRead': { en: 'Read', zh: '已读' },
+  'comment.inboxNoMultitableView': {
+    en: 'No multitable view is available for this sheet yet.',
+    zh: '此数据表暂无可用视图。',
+  },
+  'comment.inboxOpenFailed': { en: 'Failed to open comment', zh: '打开评论失败' },
   'comment.loading': { en: 'Loading...', zh: '正在加载...' },
   'comment.retry': { en: 'Retry', zh: '重试' },
   'comment.cancel': { en: 'Cancel', zh: '取消' },
@@ -115,6 +156,18 @@ const META_COMMENT_LABELS: Record<MetaCommentLabelKey, { en: string; zh: string 
 export function commentLabel(key: MetaCommentLabelKey, isZh: boolean): string {
   const entry = META_COMMENT_LABELS[key]
   return isZh ? entry.zh : entry.en
+}
+
+export function userNameLabel(
+  name: string | null | undefined,
+  id: string,
+  isZh: boolean,
+): string {
+  const displayName = name?.trim()
+  if (!displayName || displayName === id || /^\S+@\S+$/.test(displayName)) {
+    return commentLabel('comment.mentionUnknownUser', isZh)
+  }
+  return displayName
 }
 
 export function emptyMessage(

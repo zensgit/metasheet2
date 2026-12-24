@@ -5,6 +5,7 @@
  * keeping PLM as the source of truth.
  */
 
+import { attachBatchPostSummaries } from '../multitable/batch-posts'
 import { Logger } from '../core/logger'
 import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
 import { pool } from '../db/pg'
@@ -38,6 +39,7 @@ import { APPROVAL_ERROR_CODES } from './approval-bridge-types'
 import { collectRoutingDriverFieldIds } from './approval-routing-fields'
 import { canAccessBoundHandoffOrg, handoffApprovalOrgCondition, isOrgPinEnabled, viewerActiveOrgIds, viewerRolesFailClosed } from './approval-instance-readability'
 import { approvalCcTabConditionSql, approvalCcUnreadConditionSql } from './approval-cc-predicate'
+import { attendanceRequestPartyExclusionCondition } from './approval-pending-query'
 import { approvalMineOutcomeUnseenConditionSql } from './approval-mine-outcome-predicate'
 import {
   collectActiveNodeKeys,
@@ -525,6 +527,12 @@ export class ApprovalBridgeService {
       conditions.push(`workflow_key = $${paramIndex++}`)
       params.push(options.workflowKey)
     }
+    if (options?.attendanceOrgId) {
+      const orgParam = paramIndex++
+      params.push(options.attendanceOrgId)
+      conditions.push(`EXISTS (SELECT 1 FROM attendance_requests ar
+        WHERE ar.approval_instance_id = approval_instances.id AND ar.org_id = $${orgParam})`)
+    }
     if (options?.businessKey) {
       conditions.push(`business_key = $${paramIndex++}`)
       params.push(options.businessKey)
@@ -653,6 +661,7 @@ export class ApprovalBridgeService {
               )
             )`,
           )
+          conditions.push(attendanceRequestPartyExclusionCondition('approval_instances', `$${actorIdParam()}`))
         } else if (options.tab === 'mine') {
           conditions.push(`requester_snapshot->>'id' = $${actorIdParam()}`)
         } else if (options.tab === 'cc') {
@@ -724,6 +733,7 @@ export class ApprovalBridgeService {
                 )
             )`,
           )
+          conditions.push(attendanceRequestPartyExclusionCondition('approval_instances', `$${actorIdParam()}`))
         } else if (options.tab === 'mine') {
           conditions.push(`requester_snapshot->>'id' = $${actorIdParam()}`)
         } else if (options.tab === 'cc') {
@@ -1034,6 +1044,32 @@ export class ApprovalBridgeService {
       return dto
     })
 
+    await attachBatchPostSummaries((sql, args) => pool!.query(sql, args), data, options?.actorId)
+    if (options?.attendanceOrgId && data.length) {
+      const identities = await pool.query<{
+        instance_id: string; user_id: string; user_name: string | null; delegate_id: string | null; delegate_name: string | null
+      }>(`SELECT ar.approval_instance_id AS instance_id, ar.user_id, NULLIF(BTRIM(employee.name), '') AS user_name,
+                 NULLIF(COALESCE(creation.created_by, receipt.actor_id), ar.user_id) AS delegate_id, NULLIF(BTRIM(delegate.name), '') AS delegate_name
+            FROM attendance_requests ar
+            LEFT JOIN user_orgs membership ON membership.org_id = ar.org_id AND membership.user_id = ar.user_id
+            LEFT JOIN users employee ON employee.id = membership.user_id
+            LEFT JOIN attendance_request_calculation_snapshots creation
+              ON creation.org_id = ar.org_id AND creation.request_id = ar.id AND creation.version = 1
+             AND creation.subject_user_id = ar.user_id
+            LEFT JOIN attendance_result_operations receipt ON creation.request_id IS NULL AND receipt.org_id = ar.org_id
+              AND receipt.entrypoint = 'request_create' AND receipt.state = 'completed' AND receipt.resolved_request_id = ar.id
+              AND receipt.response_snapshot #>> '{data,request,user_id}' = ar.user_id
+            LEFT JOIN user_orgs delegate_membership ON delegate_membership.org_id = ar.org_id AND delegate_membership.user_id = NULLIF(COALESCE(creation.created_by, receipt.actor_id), ar.user_id)
+            LEFT JOIN users delegate ON delegate.id = delegate_membership.user_id
+           WHERE ar.org_id = $1 AND ar.approval_instance_id = ANY($2::text[])`, [options.attendanceOrgId, data.map(row => row.id)])
+      const byInstance = new Map(identities.rows.map(row => [row.instance_id, row]))
+      for (const dto of data) {
+        const identity = byInstance.get(dto.id)
+        dto.subject = { ...dto.subject, userId: identity?.user_id, userName: identity?.user_name,
+          delegateId: identity?.delegate_id, delegateName: identity?.delegate_name }
+      }
+    }
+
     // FWB-0 Layer 2 P1-1: project record-link fields for the list viewer (actorId).
     // Fail-closed redaction when actorId is absent; authorized viewers keep { recordId }.
     if (data.length > 0) {
@@ -1098,6 +1134,7 @@ export class ApprovalBridgeService {
       // The detail read is the one bridge carrier of `returnableNodeKeys` (the list never offers 退回).
       { withReturnableNodeKeys: true },
     )
+    await attachBatchPostSummaries((sql, args) => pool!.query(sql, args), [dto], viewerUserId)
     // Lock-7 OD-L7-10 — DETAIL-only actor-scoped per-field access map. Computed from the viewer's
     // ACTIVE user-typed seats (the same seats the write path claims), over the SAME
     // `resolveFieldAccessAtNodes` derivation as the write mask, so `editable` here ⊆ writable there
@@ -1213,8 +1250,12 @@ export class ApprovalBridgeService {
                ON r.instance_id=v.instance_id AND r.id=v.audit_record_id AND r.actor_id=v.actor_id
             WHERE v.instance_id=$1 AND v.node_key=ANY($2::text[]) AND v.field_id=ANY($3::text[])
               AND r.action='handle' AND r.metadata->>'handlerWorkMode'='independent'
+              AND (v.actor_id=$4 OR NOT EXISTS (
+                SELECT 1 FROM multitable_batch_push_groups g JOIN multitable_batch_pushes p ON p.id=g.push_id
+                CROSS JOIN LATERAL jsonb_array_elements(g.handler_results->'posts') post
+                WHERE g.instance_id=v.instance_id AND post->>'nodeKey'=v.node_key AND p.actor_id<>$4))
             GROUP BY v.node_key,v.node_entry_epoch,v.actor_id,r.actor_name,r.id ORDER BY r.id`,
-          [id, independentNodeKeys, visible],
+          [id, independentNodeKeys, visible, viewerUserId],
         )
         if (results.rows.length) dto.independentHandlerResults = results.rows
       }

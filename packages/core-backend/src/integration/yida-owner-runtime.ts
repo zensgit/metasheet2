@@ -50,6 +50,7 @@ export type YidaOwnerRuntimeDependencies = {
   // D21 (design baseline v2.3 §7.2): the host's in-transaction re-authorization of a bound row, run by the core
   // service inside its approval and admission transactions (yida-source-reauthorization-host.ts). Captured once;
   // absent = the service refuses every bound row (fail closed). Never authority for an unbound (pasted) row.
+  checkSetting?: Parameters<typeof createInternalYidaSendExecutionAuthority>[0]['checkSetting']
   reauthorizeSourceBinding?: YidaSourceBindingReauthorizer
   // Y9 (design baseline v2.3 §7.3, D13 a): the write-back's live re-check, run on the run-scoped database. Defaults to the
   // real host check (yida-issue-confirm-writeback-authority.ts); a unit suite may substitute it. Never a request input.
@@ -66,9 +67,11 @@ export type YidaOwnerIssueConfirmWritebackInput = Readonly<{ ledgerIds?: readonl
 export type YidaOwnerPrepareDraftInput = Readonly<{ config: unknown; rowsText: string; allocation?: unknown; targetRef?: string; sourceBinding?: unknown }>
 export type YidaOwnerProveDraftOwnerInput = Readonly<{ targetRef?: string }>
 export type YidaOwnerPreviewInput = Readonly<{ operationId: string; rowKey: string; targetRef?: string }>
-export type YidaOwnerApproveInput = YidaOwnerPreviewInput & Readonly<{ confirmationId: string; ttlMs?: number }>
+export type YidaOwnerApproveInput = YidaOwnerPreviewInput & Readonly<{
+  confirmationId: string; ttlMs?: number; planDigest?: string; rowPayloadDigest?: string
+}>
 export type YidaOwnerGrantInput = Readonly<{ grantId: string }>
-export type YidaOwnerSubmitInput = YidaOwnerGrantInput & Readonly<{ submissionId: string }>
+export type YidaOwnerSubmitInput = YidaOwnerGrantInput & Readonly<{ submissionId: string; retryConfirmed?: true }>
 // CURSOR_STALE (Y9 sweep): the owner recovery entry's cursor was issued under another listed target set. It is the one
 // code whose wire text is not YIDA_OWNER_RUNTIME_*: it is the plugin core's fixed YIDA_ISSUE_CONFIRM_CURSOR_STALE (409).
 type Code = 'INPUT' | 'DISABLED' | 'INACTIVE' | 'UNAVAILABLE' | 'CANCELLED' | 'CURSOR_STALE'
@@ -206,7 +209,7 @@ function record(value: unknown, keys: readonly string[], required = keys): Row {
 }
 function id(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
-    || /[\u0000-\u001f\u007f]/u.test(value)) fail('INPUT')
+    || Array.from(value).some(char => char < ' ' || char === '\u007f')) fail('INPUT')
   return value
 }
 function actor(value: unknown): YidaOwnerActor {
@@ -247,7 +250,10 @@ function metadata(value: unknown, grantId: string, reused: boolean): Readonly<Ro
   return Object.freeze({ ...raw })
 }
 function submitView(value: unknown, grantId: string): Readonly<Row> {
-  const raw = record(value, ['approval', 'delivery', 'reused', 'status', 'externalWriteAttempted', 'businessVerified', 'durable'])
+  const keys = ['approval', 'delivery', 'reused', 'status', 'externalWriteAttempted', 'businessVerified', 'durable']
+  const raw = record(value, [...keys, 'retryAvailable'], keys)
+  if (Object.hasOwn(raw, 'retryAvailable') && (raw.retryAvailable !== true || raw.status !== 'prepared'
+    || raw.externalWriteAttempted !== false || raw.durable !== true)) fail('UNAVAILABLE')
   if (typeof raw.reused !== 'boolean' || typeof raw.externalWriteAttempted !== 'boolean'
     || raw.businessVerified !== false || typeof raw.durable !== 'boolean'
     || ![...DELIVERY_STATES, 'not_started', 'state_unconfirmed'].includes(raw.status as string)) fail('UNAVAILABLE')
@@ -350,6 +356,7 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
   const readMultiTarget = dependencies.readMultiTargetEnablement ?? (() => 'false')
   const readSheetSource = dependencies.readSheetSourceEnablement ?? (() => 'false')
   const readUnboundTestTargetRefs = dependencies.readUnboundTestTargetRefs ?? (() => undefined)
+  const checkSetting = dependencies.checkSetting
   const reauthorizeSourceBinding = dependencies.reauthorizeSourceBinding
   const issueConfirmRecheck = dependencies.issueConfirmRecheck ?? yidaIssueConfirmLiveRecheck
   const warnSink = dependencies.warn ?? (() => {})
@@ -437,7 +444,7 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
         run.dependencies.add(pending)
         try { return await pending } finally { run.dependencies.delete(pending) }
       }
-      async function checked<R>(operation: () => Promise<R>): Promise<R> {
+      const checked = async <R>(operation: () => Promise<R>): Promise<R> => {
         checkpoint()
         const result = await tracked(operation())
         checkpoint()
@@ -475,6 +482,7 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
           const authority = createInternalYidaSendExecutionAuthority({ database, security, context, primitives,
             ...(multiTargetOn() ? { multiTarget: true } : {}), ...(sheetSourceOn() ? { sheetSource: true } : {}),
             unboundTestTargetRefs: unboundTestTargetRefs(),
+            ...(checkSetting ? { checkSetting } : {}),
             ...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}) })
           checkpoint()
           return await checked(() => work(authority, state, context, checkpoint, controller.signal, tracked, database))
@@ -613,8 +621,13 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
     },
     approve(context: YidaOwnerActor, supplied: YidaOwnerApproveInput) {
       return input(() => {
-        const parsed = record(supplied, ['operationId', 'rowKey', 'confirmationId', 'ttlMs', 'targetRef'], ['operationId', 'rowKey', 'confirmationId'])
+        const parsed = record(supplied, ['operationId', 'rowKey', 'confirmationId', 'ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'],
+          ['operationId', 'rowKey', 'confirmationId'])
         if (Object.hasOwn(parsed, 'targetRef') && !multiTargetOn()) fail('INPUT')
+        if (Object.hasOwn(parsed, 'planDigest') || Object.hasOwn(parsed, 'rowPayloadDigest')) {
+          if (!Object.hasOwn(parsed, 'targetRef') || typeof parsed.planDigest !== 'string' || typeof parsed.rowPayloadDigest !== 'string'
+            || !/^[0-9a-f]{64}$/.test(parsed.planDigest) || !/^[0-9a-f]{64}$/.test(parsed.rowPayloadDigest)) fail('INPUT')
+        }
         return { ...parsed, operationId: id(parsed.operationId), rowKey: id(parsed.rowKey), confirmationId: id(parsed.confirmationId),
           ...(Object.hasOwn(parsed, 'targetRef') ? { targetRef: id(parsed.targetRef) } : {}) }
       }, parsed => execute(context, {}, true, authority => authority.approvals.approve(parsed)))
@@ -629,8 +642,11 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
     },
     submit(context: YidaOwnerActor, supplied: YidaOwnerSubmitInput, options: { signal?: AbortSignal } = {}) {
       return input(() => {
-        const parsed = record(supplied, ['grantId', 'submissionId'])
-        return { grantId: id(parsed.grantId), submissionId: id(parsed.submissionId) }
+        const keys = ['grantId', 'submissionId']
+        const parsed = record(supplied, multiTargetOn() ? [...keys, 'retryConfirmed'] : keys, keys)
+        if (Object.hasOwn(parsed, 'retryConfirmed') && parsed.retryConfirmed !== true) fail('INPUT')
+        return { grantId: id(parsed.grantId), submissionId: id(parsed.submissionId),
+          ...(parsed.retryConfirmed === true ? { retryConfirmed: true as const } : {}) }
       }, parsed => {
         let received: { actor: YidaOwnerActor; response: unknown } | undefined
         const sent = execute(context, options, true, async (authority, state, fixed, checkpoint, signal, tracked) => {

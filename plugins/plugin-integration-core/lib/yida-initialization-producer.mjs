@@ -2,10 +2,11 @@ import { types } from 'node:util'
 import database from './db.cjs'
 import credentialMaterials from './yida-credential-material-store.cjs'
 import { compileYidaDraft } from './yida-draft-plan.mjs'
+import { compileYidaTargetDefinition } from './yida-draft-compiler.mjs'
 import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransactionWriter } from './yida-draft-plan-store.mjs'
 import {
   createInternalYidaAdditionalTargetTransactionWriter, createInternalYidaApprovedTargetTransactionLister,
-  createInternalYidaApprovedTargetTransactionWriter,
+  createInternalYidaApprovedTargetTransactionReader, createInternalYidaApprovedTargetTransactionWriter,
 } from './yida-approved-target-store.mjs'
 
 // Private persistence composition only. The host must first establish actual
@@ -65,15 +66,19 @@ function crud(rawTrx) {
     return result.rows
   } } })
 }
-function capturedInput(input) {
-  const parsed = record(input, ['commandId', 'material', 'draft', 'attestation'])
-  if (typeof parsed.commandId !== 'string' || !UUID.test(parsed.commandId)) fail()
-  const material = record(parsed.material, ['appKey', 'appSecret', 'systemToken', 'userId'])
+function captureMaterial(input) {
+  const material = record(input, ['appKey', 'appSecret', 'systemToken', 'userId'])
   for (const name of Object.keys(material)) {
     if (typeof material[name] !== 'string' || !material[name].trim() || material[name].length > (name === 'userId' ? 128 : 4096)) fail()
   }
   // Check, never trim or normalize, the four original material fields.
   if (Buffer.byteLength(JSON.stringify(material), 'utf8') > 16 * 1024) fail()
+  return Object.freeze(material)
+}
+function capturedInput(input) {
+  const parsed = record(input, ['commandId', 'material', 'draft', 'attestation'])
+  if (typeof parsed.commandId !== 'string' || !UUID.test(parsed.commandId)) fail()
+  const material = captureMaterial(parsed.material)
   const draft = record(parsed.draft, ['config', 'rowsText', 'allocation'])
   if (typeof draft.rowsText !== 'string' || Buffer.byteLength(draft.rowsText, 'utf8') > 128 * 1024) fail()
   const compiled = compileYidaDraft({ config: draft.config, rowsText: draft.rowsText, allocation: draft.allocation })
@@ -84,7 +89,7 @@ function capturedInput(input) {
   if (Object.hasOwn(attestation, 'organizationId')) id(attestation.organizationId)
   id(attestation.executionIdentity)
   if (attestation.executionIdentity !== material.userId) fail()
-  return Object.freeze({ commandId: parsed.commandId, material: Object.freeze(material),
+  return Object.freeze({ commandId: parsed.commandId, material,
     draft: compiled.source, attestation: Object.freeze(attestation) })
 }
 function draftView(checked, reused) {
@@ -106,6 +111,18 @@ export function createYidaInitializationBinding(options) {
         const writeDraft = createInternalYidaDraftTransactionWriter(options)
         const writeTarget = createInternalYidaApprovedTargetTransactionWriter(options)
         const readDraft = createInternalYidaDraftTransactionReader(options)
+        const readTarget = createInternalYidaApprovedTargetTransactionReader(options)
+        const readMaterial = credentialMaterials.createInternalYidaCredentialExecutionReader(options)
+        async function currentTarget(trx, targetRef) {
+          const { target, envelope, checked } = await readTarget(trx, targetRef)
+          if (target.credential_generation !== 1) fail('UNAVAILABLE')
+          const current = await readMaterial(trx, { credentialRef: target.credential_ref, credentialGeneration: 1 })
+          const reviewed = envelope.attestation
+          if (current.tenantId !== context.tenantId || current.workspaceId !== null || current.ownerId !== context.ownerId
+            || current.credentialRef !== target.credential_ref || current.credentialGeneration !== 1
+            || current.userId !== reviewed.executionIdentity) fail('UNAVAILABLE')
+          return { target, checked, current, reviewed, locator: envelope.locator }
+        }
         // Y2 (host multi-target switch ON only): additional targets of the anchor owner.
         const writeAdditionalTarget = createInternalYidaAdditionalTargetTransactionWriter(options)
         const listTargets = createInternalYidaApprovedTargetTransactionLister(options)
@@ -144,6 +161,39 @@ export function createYidaInitializationBinding(options) {
               const requested = record(input, ['operationId'])
               const operationId = id(requested.operationId)
               return draftView(await readDraft(crud(rawTrx), { operationId }), true)
+            } catch (error) { closed(error) }
+          },
+          // #7250. Host only, under the initialization lock. Never accepts a caller-selected
+          // locator or executor. The target reader authenticates the original draft and seal.
+          async readInitializedConnectionInTransaction(rawTrx) {
+            try {
+              const { target, checked, current, reviewed, locator } = await currentTarget(crud(rawTrx))
+              if (target.slot !== 1) fail('UNAVAILABLE')
+              return Object.freeze({
+                draft: draftView(checked, true), targetRef: target.target_ref, credentialRef: current.credentialRef,
+                credentialGeneration: current.credentialGeneration, appType: id(locator.appType),
+                ...(Object.hasOwn(reviewed, 'organizationId') ? { organizationId: id(reviewed.organizationId) } : {}),
+                material: Object.freeze({ appKey: current.appKey, appSecret: current.appSecret,
+                  systemToken: current.systemToken, userId: current.userId }),
+              })
+            } catch (error) { closed(error) }
+          },
+          // #7251. The saved connection is supplied only by the host's tenant-scoped
+          // resolver. Compare against the authenticated target, revealing a boolean only.
+          async verifyTargetConnectionInTransaction(rawTrx, input) {
+            try {
+              const proposed = record(input, ['targetRef', 'config', 'material', 'organizationId'], 'organizationId')
+              if (typeof proposed.targetRef !== 'string' || !UUID.test(proposed.targetRef)) fail()
+              if (Object.hasOwn(proposed, 'organizationId')) id(proposed.organizationId)
+              const material = captureMaterial(proposed.material)
+              let definition
+              try { definition = compileYidaTargetDefinition(proposed.config) } catch { return false }
+              const { target, current, reviewed } = await currentTarget(crud(rawTrx), proposed.targetRef)
+              return target.target_ref === proposed.targetRef && target.locator_digest === definition.locatorDigest
+                && target.key_definition_digest === definition.keyDefinitionDigest
+                && Object.hasOwn(reviewed, 'organizationId') === Object.hasOwn(proposed, 'organizationId')
+                && reviewed.organizationId === proposed.organizationId
+                && Object.keys(material).every(key => current[key] === material[key])
             } catch (error) { closed(error) }
           },
         })

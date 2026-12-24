@@ -13,11 +13,12 @@
  * (the guard matches by array-index + (fieldId, operator); reorder → intentional 400, R5).
  */
 import express, { type Express } from 'express'
-import request from 'supertest'
+import request, { type Response } from 'supertest'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { holdViewRow, tracked } from '../utils/field-row-race-harness'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -174,5 +175,34 @@ describeIfDatabase('multitable view-config re-save guard (#2068, real DB)', () =
     expect(res.status).toBe(400)
     expect(res.body.error?.code).toBe('VALIDATION_ERROR')
     expect(valueOf(await dbFilterInfo(), FLD_SECRET)).toBe(SECRET_LIT) // DB untouched on reject
+  })
+
+  // Another person changes the filter while this writer's re-save is already under way.
+  const resaveDuring = async (otherConditions: Array<Record<string, unknown>>) => {
+    const hold = await holdViewRow(VIEW_ID)
+    try {
+      await hold.query('UPDATE meta_views SET filter_info = $2::jsonb WHERE id = $1', [VIEW_ID, JSON.stringify({ conjunction: 'and', conditions: otherConditions })])
+      const save = tracked<Response>(() => patch({ name: 'RSG Overlap', filterInfo: { conjunction: 'and', conditions: redactedEcho() } }))
+      await hold.waiting(1)
+      await hold.release()
+      return await save.promise
+    } finally {
+      await hold.release()
+    }
+  }
+
+  test('R11: the preserved literal is the one stored when the save is written, not the one it first read', async () => {
+    const res = await resaveDuring(SEED_CONDITIONS.map((c) => c.fieldId === FLD_SECRET ? { ...c, value: 'secret-changed-meanwhile' } : c))
+    expect(res.status).toBe(200)
+    expect(valueOf(await dbFilterInfo(), FLD_SECRET)).toBe('secret-changed-meanwhile')
+    expect(JSON.stringify(res.body)).not.toContain('secret-changed-meanwhile')
+  })
+
+  test('R12: an echo that no longer matches the filter stored meanwhile → 400, the other change stays', async () => {
+    const others = [...SEED_CONDITIONS].reverse()
+    const res = await resaveDuring(others)
+    expect(res.status).toBe(400)
+    expect(res.body.error?.code).toBe('VALIDATION_ERROR')
+    expect(await dbFilterInfo()).toEqual({ conjunction: 'and', conditions: others })
   })
 })

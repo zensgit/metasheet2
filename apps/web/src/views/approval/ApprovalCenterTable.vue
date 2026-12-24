@@ -36,6 +36,12 @@
           data-testid="approval-row-unread-dot"
         />
         {{ row.title }}
+        <BatchPostProgress v-if="row.batchPost" :posts="row.batchPost.postProgress" :is-zh="isZh" />
+        <span
+          v-if="isAttendanceApprovalRow(row)"
+          class="approval-center__attendance-tag"
+          data-testid="approval-attendance-type-tag"
+        >{{ attendanceTypeTagText(row, isZh) }}</span>
         <div
           v-if="summaryLineFor(row)"
           class="approval-center__row-summary"
@@ -52,13 +58,22 @@
     </el-table-column>
     <el-table-column :label="t.colStatus" width="100">
       <template #default="{ row }: { row: UnifiedApprovalDTO }">
-        <StatusTag v-bind="closeReasons.tagProps(row)" />
+        <strong v-if="isBatchPostComplete(row)">{{ batchCompletedLabel(isZh) }}</strong>
+        <StatusTag v-else v-bind="closeReasons.tagProps(row)" />
       </template>
     </el-table-column>
-    <!-- 230: room for the zone label the shared formatter appends, e.g. "(GMT+8)". -->
-    <el-table-column :label="t.colCreatedAt" width="230">
+    <!-- An attendance time carries a zone label of any length: "(+08:00 · 北京)", or the IANA id of a
+         zone without a Chinese name. The label is one unit: beside the time when it fits, else whole
+         on a line of its own. 262 holds the longest id in the zone list at the label's 12px (237 of
+         238px in Chromium on Windows). -->
+    <el-table-column :label="t.colCreatedAt" width="262">
       <template #default="{ row }: { row: UnifiedApprovalDTO }">
-        {{ formatDate(row.createdAt) }}
+        <template v-if="attendanceInstant && isAttendanceApproval(row)">
+          <template v-for="{ time, label } in [splitZoneLabel(formatRowDate(row))]" :key="time">
+            <span class="approval-center__instant-part">{{ time }}</span>{{ ' ' }}<span v-if="label" class="approval-center__instant-part approval-center__instant-zone">{{ label }}</span>
+          </template>
+        </template>
+        <template v-else>{{ formatRowDate(row) }}</template>
       </template>
     </el-table-column>
     <!-- B1-03 (part 2): 已等待 aging — glanceable severity (>3d warn / >7d urgent), pending-tab
@@ -67,10 +82,10 @@
       <template #default="{ row }: { row: UnifiedApprovalDTO }">
         <span :class="waitClass(row.createdAt)">{{ formatRelativeWait(row.createdAt, isZh) }}</span>
         <div
-          v-if="row.currentStep != null && row.totalSteps != null"
+          v-if="stepProgressDisplay(row, isZh)"
           class="approval-center__wait-progress"
         >
-          {{ stepProgressText(row.currentStep, row.totalSteps) }}
+          {{ stepProgressDisplay(row, isZh)?.text }}
         </div>
       </template>
     </el-table-column>
@@ -97,6 +112,11 @@ import { useLocale } from '../../composables/useLocale'
 import { CENTER_TABLE_EN, CENTER_TABLE_ZH } from './approvalCenterLabels'
 import { useCancelRoundCloseReasons } from '../../approvals/useCancelRoundCloseReasons'
 import StatusTag from '../../components/status/StatusTag.vue'
+import BatchPostProgress from './BatchPostProgress.vue'
+import { batchCompletedLabel, isBatchPostComplete } from './batchPost'
+import { attendanceTypeTagText, isAttendanceApprovalRow, stepProgressDisplay } from './attendanceRowDisplay'
+import { isAttendanceApproval } from '../../approvals/attendanceRequestLink'
+import { splitZoneLabel } from '../attendance/attendanceCompanyZoneDisplay'
 
 // UF-5 (ui-foundation-design-lock-20260706.md §6): the shared table body behind ApprovalCenterView's
 // four tabs (待我处理/我发起的/抄送我的/已完成), which previously each hand-rolled the same
@@ -113,9 +133,6 @@ import StatusTag from '../../components/status/StatusTag.vue'
 // O-8 / F8-1: table chrome follows the shell locale (same singleton the parent view reads).
 const { isZh } = useLocale()
 const t = computed(() => (isZh.value ? CENTER_TABLE_ZH : CENTER_TABLE_EN))
-function stepProgressText(current: number | null | undefined, total: number | null | undefined): string {
-  return isZh.value ? `第 ${current}/${total} 步` : `Step ${current}/${total}`
-}
 
 const props = withDefaults(
   defineProps<{
@@ -150,6 +167,12 @@ const props = withDefaults(
      * caller on narrower widths/mobile) renders no marker class at all — purely additive.
      */
     selectedRowId?: string | null
+    /**
+     * Company-zone display (owner ruling 2026-12-17): the formatter for an ATTENDANCE row's
+     * 发起时间 (company zone, or the labeled device zone; never `GMT`). Every other row, and every
+     * caller that passes none, keeps the shared formatter byte-for-byte.
+     */
+    attendanceInstant?: ((row: UnifiedApprovalDTO, value: string) => string | null) | null
   }>(),
   {
     showSelection: false,
@@ -159,6 +182,7 @@ const props = withDefaults(
     showUnreadDot: false,
     unreadDotFor: undefined,
     selectedRowId: null,
+    attendanceInstant: null,
   },
 )
 
@@ -194,6 +218,13 @@ function formatDate(dateStr: string | null | undefined): string {
   // O-8 / F8-1: same date locale rule as ApprovalDetailView's formatDate; the shared formatter
   // appends the zone the time is shown in (instantDisplay.ts).
   return formatApprovalInstant(dateStr, isZh.value ? 'zh-CN' : 'en-US') ?? dateStr
+}
+
+function formatRowDate(row: UnifiedApprovalDTO): string {
+  if (row.createdAt && props.attendanceInstant && isAttendanceApproval(row)) {
+    return props.attendanceInstant(row, row.createdAt) ?? row.createdAt
+  }
+  return formatDate(row.createdAt)
 }
 
 // B1-03: 已等待 aging severity class — shared by the 已等待 column above.
@@ -240,6 +271,14 @@ defineExpose({
   vertical-align: middle;
 }
 
+.approval-center__instant-part {
+  display: inline-block;
+}
+
+.approval-center__instant-zone {
+  font-size: 12px;
+}
+
 /* B1-03: 已等待 aging severity — normal inherits the surrounding text color; warn/urgent escalate. */
 .approval-center__wait {
   display: inline-block;
@@ -254,6 +293,18 @@ defineExpose({
 
 .approval-center__wait--urgent {
   color: var(--el-color-danger);
+}
+
+.approval-center__attendance-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  white-space: nowrap;
 }
 
 .approval-center__wait-progress {

@@ -1,5 +1,5 @@
 {
- "routeCount": 221,
+ "routeCount": 224,
  "boundaryRegisteredUnchanged": true,
  "boundaryConfigKeys": [
   "adapters"
@@ -293,6 +293,15 @@
   {
    "phase": "approve: claim differs from row org",
    "scope": "txn#5",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
    "sql": "SELECT EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin' ) AS platform_admin FROM users u WHERE u.id = $1 AND u.is_active = TRUE AND COALESCE(u.activation_status, 'activated') = 'activated'",
    "params": [
     "approver-1"
@@ -343,6 +352,15 @@
    "sql": "SELECT * FROM attendance_requests WHERE id = $1::uuid",
    "params": [
     "<uuid>"
+   ]
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
    ]
   },
   {
@@ -387,6 +405,15 @@
   {
    "phase": "approve: no claim",
    "scope": "txn#6",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
    "sql": "SELECT EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin' ) AS platform_admin FROM users u WHERE u.id = $1 AND u.is_active = TRUE AND COALESCE(u.activation_status, 'activated') = 'activated'",
    "params": [
     "approver-1"
@@ -437,6 +464,15 @@
    "sql": "SELECT * FROM attendance_requests WHERE id = $1::uuid",
    "params": [
     "<uuid>"
+   ]
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
    ]
   },
   {
@@ -481,6 +517,15 @@
   {
    "phase": "reject: claim differs from row org",
    "scope": "txn#7",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
    "sql": "SELECT EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin' ) AS platform_admin FROM users u WHERE u.id = $1 AND u.is_active = TRUE AND COALESCE(u.activation_status, 'activated') = 'activated'",
    "params": [
     "approver-1"
@@ -531,6 +576,15 @@
    "sql": "SELECT * FROM attendance_requests WHERE id = $1::uuid",
    "params": [
     "<uuid>"
+   ]
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
    ]
   },
   {
@@ -1601,6 +1655,15 @@
   {
    "phase": "reach: approve",
    "scope": "txn#15",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "reach: approve",
+   "scope": "txn#15",
    "sql": "SELECT EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin' ) AS platform_admin FROM users u WHERE u.id = $1 AND u.is_active = TRUE AND COALESCE(u.activation_status, 'activated') = 'activated'",
    "params": [
     "approver-1"
@@ -1656,6 +1719,15 @@
   {
    "phase": "reach: approve",
    "scope": "txn#15",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "reach: approve",
+   "scope": "txn#15",
    "sql": "SELECT * FROM approval_instances WHERE id = $1",
    "params": [
     "approval-reach"
@@ -1672,6 +1744,15 @@
   {
    "phase": "reach: approve",
    "scope": "txn#15",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "reach: approve",
+   "scope": "txn#15",
    "sql": "<adapter request_decision.execute>"
   },
   {
@@ -1680,6 +1761,15 @@
    "sql": "SELECT * FROM attendance_requests WHERE id = $1 FOR UPDATE",
    "params": [
     "<uuid>"
+   ]
+  },
+  {
+   "phase": "reach: approve",
+   "scope": "txn#15",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
    ]
   },
   {
@@ -1923,6 +2013,15 @@
   {
    "phase": "reach: reject",
    "scope": "txn#16",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "reach: reject",
+   "scope": "txn#16",
    "sql": "SELECT EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin' ) AS platform_admin FROM users u WHERE u.id = $1 AND u.is_active = TRUE AND COALESCE(u.activation_status, 'activated') = 'activated'",
    "params": [
     "approver-1"
@@ -1978,6 +2077,15 @@
   {
    "phase": "reach: reject",
    "scope": "txn#16",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "reach: reject",
+   "scope": "txn#16",
    "sql": "SELECT * FROM approval_instances WHERE id = $1",
    "params": [
     "approval-reach"
@@ -1994,6 +2102,15 @@
   {
    "phase": "reach: reject",
    "scope": "txn#16",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "reach: reject",
+   "scope": "txn#16",
    "sql": "<adapter request_decision.execute>"
   },
   {
@@ -2002,6 +2119,15 @@
    "sql": "SELECT * FROM attendance_requests WHERE id = $1 FOR UPDATE",
    "params": [
     "<uuid>"
+   ]
+  },
+  {
+   "phase": "reach: reject",
+   "scope": "txn#16",
+   "sql": "SELECT (party_request.user_id = $2 OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap WHERE party_swap.request_id = party_request.id AND party_swap.counterparty_user_id = $2) OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation WHERE party_creation.org_id = party_request.org_id AND party_creation.request_id = party_request.id AND party_creation.version = 1 AND party_creation.created_by = $2) OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt WHERE party_receipt.org_id = party_request.org_id AND party_receipt.entrypoint = 'request_create' AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = party_request.id AND party_receipt.actor_id = $2)) AS request_party FROM attendance_requests party_request WHERE party_request.id = $1::uuid",
+   "params": [
+    "<uuid>",
+    "approver-1"
    ]
   },
   {

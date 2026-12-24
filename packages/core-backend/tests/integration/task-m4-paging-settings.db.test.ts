@@ -9,8 +9,10 @@ import request from 'supertest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { MetaSheetServer } from '../../src/index'
 import { completeTask, countPendingList, createTask, listTasksPage } from '../../src/services/task-records'
+import { addTaskListMember, addTaskToList, createTaskList } from '../../src/services/task-list-records'
 import { dropTaskM4Fixtures, runSourceMutant, seedOrgMembers, seedTaskActor, type SeededTaskActor } from '../helpers/task-m4-fixtures'
 import { startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * M4 PR-3a S3 (design task-m4-pr3a-backend-design-20260930.md §7, §8, §3.6, §10.7 gate 13).
@@ -336,6 +338,7 @@ describe('settings routes', () => {
     const me = await actor('sget', stamp, orgId, ['tasks:read'])
     const response = await app().get('/api/task-settings').set(auth(me.bearer))
     expect(response.status).toBe(200)
+    assertTaskResponse('GET', '/api/task-settings', response.status, response.body)
     expect(response.body).toEqual(DEFAULT_SETTINGS)
     expect(await settingsRow(me.userId, orgId)).toBeUndefined()
   })
@@ -351,6 +354,7 @@ describe('settings routes', () => {
     const zone = await server.patch('/api/task-settings').set(auth(me.bearer))
       .send({ timeZone: 'asia/shanghai', dailyReminderEnabled: true, defaultRemindPolicy: { mode: 'none' } })
     expect(zone.status).toBe(200)
+    assertTaskResponse('PATCH', '/api/task-settings', zone.status, zone.body)
     const expected = { badgeScope: 'off', dailyReminderEnabled: true, defaultRemindPolicy: { mode: 'none' }, timeZone: 'Asia/Shanghai' }
     expect(zone.body).toEqual(expected)
     const read = await server.get('/api/task-settings').set(auth(me.bearer))
@@ -780,11 +784,13 @@ describe('task cursor paging', () => {
     const filter = { view, status: 'open', q: 'CURSOR', limit: '1' }
     const first = await app().get('/api/tasks').query(filter).set(auth(me.bearer))
     expect(first.status).toBe(200)
+    assertTaskResponse('GET', '/api/tasks', first.status, first.body)
     expect(first.body.total).toBe(2)
     expect(first.body.items.map((row: { id: string }) => row.id)).toEqual(expected.slice(0, 1))
     expect(typeof first.body.nextCursor).toBe('string')
     const last = await app().get('/api/tasks').query({ ...filter, cursor: first.body.nextCursor }).set(auth(me.bearer))
     expect(last.status).toBe(200)
+    assertTaskResponse('GET', '/api/tasks', last.status, last.body)
     expect(last.body.total).toBe(2)
     expect(last.body.items.map((row: { id: string }) => row.id)).toEqual(expected.slice(1))
     expect(last.body.nextCursor).toBeNull()
@@ -800,5 +806,174 @@ describe('task cursor paging', () => {
       expect(response.status).toBe(422)
       expect(response.body).toEqual({ error: { code: 'INVALID_CURSOR' } })
     }
+  })
+})
+
+
+describe('C6 task activity', () => {
+  const path = (taskId: string) => `/api/tasks/${taskId}/events`
+
+  it('requires authentication and tasks:read, and matches detail visibility including list-only access', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('actauth', stamp)
+    const owner = await actor('actowner', stamp, orgId)
+    const reader = await actor('actreader', stamp, orgId, ['tasks:read'])
+    const writer = await actor('actwriter', stamp, orgId, ['tasks:write'])
+    const outsider = await actor('actoutside', stamp, orgId)
+    const task = await createTask({ orgId, creatorId: owner.userId, title: '备料动态', assignees: [], completionMode: 'all' })
+
+    expect((await app().get(path(task.id))).status).toBe(401)
+    expect((await app().get(path(task.id)).set(auth(writer.bearer))).status).toBe(403)
+    expect((await app().get(path(task.id)).set(auth(reader.bearer))).status).toBe(404)
+    expect((await app().get(path(task.id)).set(auth(outsider.bearer))).status).toBe(404)
+
+    const list = await createTaskList({ orgId, actorId: owner.userId, body: { name: '备料列表' } })
+    await addTaskListMember({ orgId, actorId: owner.userId, listId: list.id, body: { userId: reader.userId, role: 'read' } })
+    await addTaskToList({ orgId, actorId: owner.userId, listId: list.id, body: { taskId: task.id } })
+    const detail = await app().get(`/api/tasks/${task.id}`).set(auth(reader.bearer))
+    const activity = await app().get(path(task.id)).set(auth(reader.bearer))
+    expect([detail.status, activity.status]).toEqual([200, 200])
+    assertTaskResponse('GET', '/api/tasks/{id}/events', activity.status, activity.body)
+    expect(Object.keys(activity.body).sort()).toEqual(['items', 'nextCursor'])
+    expect(activity.body.items).toHaveLength(2)
+    for (const item of activity.body.items) {
+      expect(Object.keys(item).sort()).toEqual(['actorName', 'eventType', 'occurredAt'])
+      expect(item.actorName).toBe('actowner')
+    }
+    expect(activity.text).not.toContain(list.id)
+    expect(activity.text).not.toContain(reader.userId)
+
+    const direct = await actor('actdirect', stamp, orgId, ['tasks:read'])
+    const own = await createTask({ orgId, creatorId: direct.userId, title: '本人动态', assignees: [], completionMode: 'all' })
+    expect((await app().get(path(own.id)).set(auth(direct.bearer))).status).toBe(200)
+  })
+
+  it('pages ties without loss across microseconds and rollover, projecting no ids, payload or secrets', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('actpage', stamp)
+    const me = await actor('actpage', stamp, orgId, ['tasks:read'])
+    const task = await createTask({ orgId, creatorId: me.userId, title: '微秒动态', assignees: [], completionMode: 'all' })
+    const inactive = `usr_actinactive_${stamp}`
+    await seedOrgMembers(orgId, [inactive], { active: false, taskAccess: false })
+    seededUsers.push(inactive)
+    const outside = `usr_actoutside_${stamp}`
+    const at = '2026-12-18T00:00:00.123456Z'
+    await poolManager.get().query(
+      `UPDATE task_events SET occurred_at = $2::timestamptz,
+         payload = '{"secret":"c6-do-not-leak","listId":"tlst_c6_secret","targetUserId":"usr_c6_secret"}'::jsonb
+       WHERE task_id = $1`,
+      [task.id, at],
+    )
+    const rows = [
+      [`tev_c6z_${stamp}`, 'title_changed', outside, at],
+      [`tev_c6a_${stamp}`, 'description_changed', inactive, at],
+      [`tev_c6b_${stamp}`, 'commented', me.userId, '2026-12-18T00:00:00.123455Z'],
+      [`tev_c6c_${stamp}`, 'completed', me.userId, '2026-12-18T00:00:00.123454Z'],
+    ] as const
+    for (const [id, type, actorId, occurredAt] of rows) {
+      await poolManager.get().query(
+        `INSERT INTO task_events (id, task_id, actor_id, event_type, occurred_at, payload)
+         VALUES ($1, $2, $3, $4, $5::timestamptz, '{"otherEntityId":"c6-do-not-leak"}'::jsonb)`,
+        [id, task.id, actorId, type, occurredAt],
+      )
+    }
+    const expected = (await poolManager.get().query(
+      `SELECT event_type, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
+         FROM task_events WHERE task_id = $1 ORDER BY occurred_at DESC, id DESC`,
+      [task.id],
+    )).rows.map((row) => ({ eventType: row.event_type, occurredAt: row.at }))
+    expect(expected).toHaveLength(5)
+
+    const first = await app().get(path(task.id)).query({ limit: '2' }).set(auth(me.bearer))
+    expect(first.status).toBe(200)
+    assertTaskResponse('GET', '/api/tasks/{id}/events', first.status, first.body)
+    expect(first.body.items.map((item: unknown) => item)).toEqual(expected.slice(0, 2).map((event) => ({
+      ...event,
+      actorName: event.eventType === 'title_changed' ? null : event.eventType === 'description_changed' ? inactive : 'actpage',
+    })))
+    expect(first.body.nextCursor).toMatch(/^[A-Za-z0-9_-]+$/)
+    expect(JSON.parse(Buffer.from(first.body.nextCursor, 'base64url').toString())[0]).toBe(at)
+    for (const item of first.body.items) expect(Object.keys(item).sort()).toEqual(['actorName', 'eventType', 'occurredAt'])
+    expect(first.text).not.toContain('c6-do-not-leak')
+    expect(first.text).not.toContain('tlst_c6_secret')
+    expect(first.text).not.toContain('usr_c6_secret')
+
+    // A newer row after page one belongs ahead of the cursor and cannot disturb the remaining pages.
+    await poolManager.get().query(
+      `INSERT INTO task_events (id, task_id, actor_id, event_type, occurred_at)
+       VALUES ($1, $2, $3, 'reopened', '2026-12-18T00:00:00.123457Z')`,
+      [`tev_c6new_${stamp}`, task.id, me.userId],
+    )
+    const seen = [...first.body.items]
+    let cursor: string | null = first.body.nextCursor
+    for (let offset = 2; offset < expected.length; offset += 2) {
+      const page = await app().get(path(task.id)).query({ limit: '2', cursor }).set(auth(me.bearer))
+      expect(page.status).toBe(200)
+      seen.push(...page.body.items)
+      cursor = page.body.nextCursor
+      if (offset === 2) expect(JSON.parse(Buffer.from(cursor!, 'base64url').toString())[0]).toBe('2026-12-18T00:00:00.123455Z')
+    }
+    expect(cursor).toBeNull()
+    expect(seen.map((item) => item.eventType)).toEqual(expected.map((item) => item.eventType))
+    expect(seen.map((item) => item.occurredAt)).toEqual(expected.map((item) => item.occurredAt))
+    expect(seen).toHaveLength(5)
+    expect(seen.some((item) => item.eventType === 'reopened')).toBe(false)
+    expect(seen.find((item) => item.eventType === 'description_changed')?.actorName).toBe(inactive)
+  })
+
+  it('rejects offset and malformed or repeated paging only after visibility, with uniform denial and no writes', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('actvalid', stamp)
+    const me = await actor('actvalid', stamp, orgId)
+    const other = await actor('actother', stamp, orgId)
+    const task = await createTask({ orgId, creatorId: me.userId, title: '动态校验', assignees: [], completionMode: 'all' })
+    const hidden = await createTask({ orgId, creatorId: other.userId, title: '不可见动态', assignees: [], completionMode: 'all' })
+    const valid = Buffer.from(JSON.stringify(['2026-12-18T00:00:00.123456Z', 'tev_c6'])).toString('base64url')
+    const before = await poolManager.get().query(
+      `SELECT (SELECT json_agg(t ORDER BY t.id) FROM tasks t WHERE t.org_id = $1) AS tasks,
+              (SELECT json_agg(e ORDER BY e.id) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.org_id = $1) AS events`,
+      [orgId],
+    )
+    const invalid: Array<[Record<string, unknown>, string]> = [
+      [{ offset: '0' }, 'INVALID_OFFSET'],
+      [{ offset: 'bad' }, 'INVALID_OFFSET'],
+      [{ offset: ['0', '1'] }, 'INVALID_OFFSET'],
+      [{ cursor: valid, offset: '0' }, 'INVALID_CURSOR'],
+      [{ cursor: 'bad' }, 'INVALID_CURSOR'],
+      [{ cursor: [valid, valid] }, 'INVALID_CURSOR'],
+      [{ limit: '0' }, 'INVALID_LIMIT'],
+      [{ limit: ['1', '2'] }, 'INVALID_LIMIT'],
+    ]
+    for (const [query, code] of invalid) {
+      const response = await app().get(path(task.id)).query(query).set(auth(me.bearer))
+      expect(response.status, JSON.stringify(query)).toBe(422)
+      expect(response.body).toEqual({ error: { code } })
+    }
+    expect((await app().get(`${path(task.id)}?offset=0&cursor=${valid}`).set(auth(me.bearer))).body)
+      .toEqual({ error: { code: 'INVALID_CURSOR' } })
+    const after = await poolManager.get().query(
+      `SELECT (SELECT json_agg(t ORDER BY t.id) FROM tasks t WHERE t.org_id = $1) AS tasks,
+              (SELECT json_agg(e ORDER BY e.id) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.org_id = $1) AS events`,
+      [orgId],
+    )
+    expect(after.rows).toEqual(before.rows)
+
+    for (const target of [task.id, hidden.id, `tsk_missing_${stamp}`]) {
+      const bearer = target === hidden.id ? me.bearer : other.bearer
+      const response = await app().get(path(target)).query({ limit: '0', cursor: 'bad', offset: '0' }).set(auth(bearer))
+      expect(response.status).toBe(404)
+      expect(response.body).toEqual({ error: { code: 'NOT_FOUND' } })
+    }
+    const otherOrg = orgOf('actelsewhere', stamp)
+    await poolManager.get().query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [me.userId, otherOrg])
+    const crossOrg = await app().get(path(task.id)).query({ limit: '0' }).set(auth(bearerFor(me, otherOrg)))
+    expect(crossOrg.status).toBe(404)
+    const orgLess = await app().get(path(task.id)).query({ limit: '0' }).set(auth(orgLessBearer(me)))
+    expect(orgLess.status).toBe(404)
+
+    await poolManager.get().query('UPDATE tasks SET deleted_at = now() WHERE id = $1', [task.id])
+    const deleted = await app().get(path(task.id)).query({ limit: '0' }).set(auth(me.bearer))
+    expect(deleted.status).toBe(404)
+    expect(deleted.body).toEqual({ error: { code: 'NOT_FOUND' } })
   })
 })

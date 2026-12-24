@@ -191,6 +191,8 @@
         :hero-clock-time="heroClockTime"
         :hero-clock-date="heroClockDate"
         :hero-clock-timezone="heroClockTimezone"
+        :hero-local-time="heroLocalTime"
+        :hero-other-zones="heroOtherZones"
         :punching="punching"
         :refreshing-after-punch="refreshingAfterPunch"
         :hero-timeline="heroTodayTimeline"
@@ -468,6 +470,13 @@
             {{ tr('Clear filters', '清除筛选') }}
           </button>
         </div>
+        <p
+          v-if="!reportsUnavailable"
+          class="attendance__field-hint"
+          data-reports-kpi-note
+        >
+          {{ tr('Flagged and Early leave count only the records on this page, not the whole date range. Early leave counts only records whose final status is Early leave; Adjusted and Late + Early records are not included, even when they have early-leave minutes. In the table, the Early leave column shows early-leave minutes, and the Early leave count column counts one whenever a record has early-leave minutes.', '「异常」「早退」只统计本页记录，不是整段日期的汇总。「早退」只数最终状态为「早退」的记录，「已调整」「迟到+早退」的记录即使有早退分钟也不计入。表格的「早退」列是早退分钟，「早退次数」列有早退分钟就记一次。') }}
+        </p>
         <details class="attendance__reports-caliber" data-reports-insight="caliber-guide" data-attendance-caliber-guide>
           <summary>{{ tr('Caliber guide', '口径说明') }}</summary>
           <p class="attendance__field-hint">
@@ -627,9 +636,21 @@
           </div>
         </div>
 
-        <!-- 请假撤销 —— 考勤侧「待我审批的撤销」列表: its own card, never inside the collapsed request tools. -->
+        <details v-if="showOverview && !centerEnabled" class="attendance__card" @toggle="onDispatchListToggle">
+          <summary>{{ tr('Dispatches in my scope', '我的调度范围') }}</summary>
+          <p v-if="scheduleDispatchLoading">{{ tr('Loading…', '加载中…') }}</p>
+          <template v-else>
+            <p v-if="!scheduleDispatchRequests.length">{{ tr('No pending dispatches.', '没有待审调度单。') }}</p>
+            <ul v-else><li v-for="dispatch in scheduleDispatchRequests" :key="dispatch.requestId">
+              {{ dispatch.userId }} · {{ scheduleDispatchDateRangeLabel(dispatch) }} · {{ scheduleDispatchShiftLabel(dispatch) }}
+              <button class="attendance__btn" @click="withdrawDispatch(dispatch.requestId)">{{ tr('Withdraw dispatch', '撤回调度单') }}</button>
+            </li></ul>
+          </template>
+          <button v-if="dispatchPage > 1" :disabled="scheduleDispatchLoading" @click="changeDispatchPage(-1)">{{ tr('Previous', '上一页') }}</button>
+          <button v-if="dispatchPage * 20 < scheduleDispatchRequestsTotal" :disabled="scheduleDispatchLoading" @click="changeDispatchPage(1)">{{ tr('Next', '下一页') }}</button>
+        </details>
         <AttendanceCancelRoundApproverPanel
-          v-if="showOverview"
+          v-if="showOverview && !centerEnabled"
           class="attendance__card"
           :can-decide="cancelRoundApproverVisible"
           :org-id="normalizedOrgId()"
@@ -638,6 +659,11 @@
           :format-request-type="formatRequestType"
           @focused-row-shown="cancelRoundApproverLandedFor = $event"
         />
+
+        <div v-if="showOverview && centerEnabled" class="attendance__card">
+          <router-link :to="{ name: 'approval-attendance', query: { tab: 'pending' } }">{{ tr('Attendance approvals', '考勤审批') }}</router-link>
+          · <router-link :to="{ name: 'approval-attendance', query: { tab: 'mine' } }">{{ tr('My attendance records', '我的考勤单') }}</router-link>
+        </div>
 
         <details
           v-if="showOverview"
@@ -878,6 +904,7 @@
               <span>{{ tr('Recent requests', '最近申请') }}</span>
               <button class="attendance__btn" :disabled="loading" @click="reloadRequestsWithStatus">{{ tr('Reload', '重载') }}</button>
             </div>
+            <small v-if="requests.length > 0 && overviewCompanyZoneHint" class="attendance__field-hint" data-attendance-requests-zone-hint>{{ overviewCompanyZoneHint }}</small>
             <div v-if="requests.length === 0" class="attendance__empty">{{ tr('No requests.', '暂无申请。') }}</div>
             <ul v-else class="attendance__request-list">
               <li
@@ -912,6 +939,8 @@
                   <span data-attendance-request-in>{{ tr('In', '入') }}: {{ formatRequestInstant(item.requested_in_at) }}</span>
                   <span data-attendance-request-out>{{ tr('Out', '出') }}: {{ formatRequestInstant(item.requested_out_at) }}</span>
                 </div>
+                <div v-if="requestZoneSecondaryLine(item)" class="attendance__request-meta" data-attendance-request-zone>{{ requestZoneSecondaryLine(item) }}</div>
+                <AttendanceOtherZonesLine class="attendance__request-other-zones" :items="requestOtherZones.get(item.id) ?? null" :is-zh="isZh" />
                 <div
                   v-if="attendanceRequestDecisionTimes(item).length"
                   class="attendance__request-meta"
@@ -923,23 +952,25 @@
                     :data-attendance-request-decision="decision.kind"
                   >{{ requestDecisionTimeLabel(decision.kind) }}: {{ formatRequestInstant(decision.at) }}</span>
                 </div>
-                <div class="attendance__request-actions" v-if="item.status === 'pending'">
-                  <button v-if="!isFocusedAttendanceRequest(item)" class="attendance__btn" @click="cancelRequest(item.id, item.request_type)">{{ tr('Cancel', '取消') }}</button>
+                <div class="attendance__request-actions" v-if="!centerEnabled && item.status === 'pending'">
+                  <button v-if="!isFocusedAttendanceRequest(item) && item.request_type !== 'schedule_dispatch'" class="attendance__btn" @click="cancelRequest(item.id, item.request_type)">{{ tr('Cancel', '取消') }}</button>
                   <template v-if="canReviewAttendanceRequest(item)">
                     <button class="attendance__btn" @click="resolveRequest(item.id, 'approve')">{{ tr('Approve', '批准') }}</button>
                     <button class="attendance__btn attendance__btn--danger" @click="resolveRequest(item.id, 'reject')">
                       {{ tr('Reject', '驳回') }}
                     </button>
                   </template>
+                  <span v-else-if="attendanceDeciderVisible && currentUserId && item.user_id === currentUserId">{{ tr('You cannot review attendance requests that involve you.', '不能办理与本人有关的考勤单') }}</span>
                 </div>
                 <!-- 请假撤销入口(撤销锁 P-1):only on LEAVE rows of this list — never the shift-swap list below. -->
                 <AttendanceCancelRoundPanel
-                  v-if="item.request_type === 'leave' || item.request_type === 'business_trip'"
+                  v-if="!centerEnabled && (item.request_type === 'leave' || item.request_type === 'business_trip')"
                   :request="item"
                   :org-id="orgId"
                   :current-user-id="currentUserId"
                   :format-date-time="formatDateTime"
                 />
+                <router-link v-if="centerEnabled" :to="{ name: 'approval-attendance', query: { requestId: item.id } }">{{ tr('Open in approval center', '在审批中心查看') }}</router-link>
               </li>
             </ul>
           </div>
@@ -985,9 +1016,10 @@
                   <button v-if="canRejectShiftSwap(item)" class="attendance__btn attendance__btn--danger" @click="respondShiftSwap(item.requestId, 'reject')">
                     {{ tr('Reject swap', '拒绝换班') }}
                   </button>
-                  <button v-if="canCancelShiftSwap(item)" class="attendance__btn" @click="cancelShiftSwapRequest(item.requestId)">
+                  <button v-if="!centerEnabled && canCancelShiftSwap(item)" class="attendance__btn" @click="cancelShiftSwapRequest(item.requestId)">
                     {{ tr('Cancel', '取消') }}
                   </button>
+                  <router-link v-if="centerEnabled && canCancelShiftSwap(item)" :to="{ name: 'approval-attendance', query: { tab: 'mine', requestId: item.requestId } }">{{ tr('Open in approval center', '在审批中心查看') }}</router-link>
                 </div>
               </li>
             </ul>
@@ -4442,6 +4474,11 @@
                 @recheck="recheckDefaultRulePreflight"
                 @dismiss="dismissDefaultRulePreflight"
               />
+              <AttendanceDisplayTimezonesPanel
+                :tr="tr"
+                :active="shouldShowAdminSection(ATTENDANCE_ADMIN_SECTION_IDS.defaultRule)"
+                :company-timezone="ruleSavedState?.source === 'stored' ? ruleSavedState.timezone : null"
+              />
             </div>
 
             <div
@@ -6744,7 +6781,7 @@
                   {{ tr('Preview rows', '预览行数') }}: {{ importAsyncJob.preview?.total ?? 0 }} / {{ importAsyncJob.preview?.rowCount }}
                 </div>
                 <div class="attendance__field-hint">{{ importPreviewTimezoneHint }}</div>
-                <div v-if="importAsyncJob.error">{{ tr('Error', '错误') }}: {{ importAsyncJob.error }}</div>
+                <div v-if="importAsyncJobErrorText">{{ tr('Error', '错误') }}: {{ importAsyncJobErrorText }}</div>
               </div>
               <div v-if="importCsvWarnings.length" class="attendance__status attendance__status--error">
                 <div>{{ tr('CSV warnings', 'CSV 警告') }}: {{ importCsvWarnings.join('; ') }}</div>
@@ -8595,6 +8632,10 @@
                             {{ formatStatus(item.requestStatus || 'pending') }}
                           </span>
                           <div class="attendance__field-hint">{{ scheduleDispatchPublishStatusLabel(item.publishStatus) }}</div>
+                          <template v-if="item.requestStatus === 'pending'">
+                            <router-link v-if="centerEnabled" :to="{ name: 'approval-attendance', query: { tab: 'dispatch', requestId: item.requestId } }">{{ tr('Review or withdraw', '查看或撤回调度单') }}</router-link>
+                            <button v-else class="attendance__btn" @click="withdrawDispatch(item.requestId)">{{ tr('Withdraw dispatch', '撤回调度单') }}</button>
+                          </template>
                         </td>
                         <td>{{ scheduleDispatchAssignmentSummary(item) }}</td>
                       </tr>
@@ -10553,6 +10594,14 @@ import { copyText } from '../utils/clipboard'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getAuthPrincipalKey } from '../composables/authPrincipal'
+import { useFeatureFlags } from '../stores/featureFlags'
+import AttendanceCancelRoundPanel from './attendance/AttendanceCancelRoundPanel.vue'
+import AttendanceCancelRoundApproverPanel from './attendance/AttendanceCancelRoundApproverPanel.vue'
+import { canDecideCancelRoundWith } from '../approvals/cancelRound'
+import { canReviewAttendanceRequestRow } from './attendance/attendanceRequestReviewEntitlement'
+import { parseWithdrawalSnapshot } from './approval/attendanceRequestWithdrawal'
+import { createAttendanceOperationSender } from './attendance/attendanceOperation'
+import { createAttendanceSchedulingOperations } from './attendance/attendanceSchedulingOperations'
 import { randomUuid } from '../utils/uuid'
 import {
   ATTENDANCE_RECORD_REQUEST_PREFILL_KEY,
@@ -10570,9 +10619,6 @@ import AttendanceShiftFlexPolicyEditor from './attendance/AttendanceShiftFlexPol
 import AttendanceSetupReadiness from './attendance/AttendanceSetupReadiness.vue'
 // W5-1 (Wave 5 explainability design-lock, RATIFIED §6/§9 W5-1): dual-face decision-trace wiring.
 import AttendanceDecisionTrace from './attendance/AttendanceDecisionTrace.vue'
-import AttendanceCancelRoundPanel from './attendance/AttendanceCancelRoundPanel.vue'
-import AttendanceCancelRoundApproverPanel from './attendance/AttendanceCancelRoundApproverPanel.vue'
-import { canDecideCancelRoundWith } from '../approvals/cancelRound'
 import {
   ATTENDANCE_DECISION_TRACE_CATEGORIES,
   attendanceTraceCategoryLabel,
@@ -10592,9 +10638,16 @@ import AttendanceSetupTemplatePrefillDialog from './attendance/AttendanceSetupTe
 // an ops env gate. Pure modules + one display component; no behaviour change (see the module headers).
 import AttendanceScheduledFeatureStatus from './attendance/AttendanceScheduledFeatureStatus.vue'
 import AttendanceTimezonePolicyPanel from './attendance/AttendanceTimezonePolicyPanel.vue'
+import AttendanceOtherZonesLine from './attendance/AttendanceOtherZonesLine.vue'
 import AttendanceDefaultRulePreflightNotice from './attendance/AttendanceDefaultRulePreflightNotice.vue'
+import AttendanceDisplayTimezonesPanel from './attendance/AttendanceDisplayTimezonesPanel.vue'
 import { useAttendanceDefaultRulePreflight } from './attendance/useAttendanceDefaultRulePreflight'
 import { attendanceTimezoneErrorMessage } from './attendance/attendanceTimezoneError'
+import {
+  ATTENDANCE_IMPORT_PLAN_CHANGED_CODE,
+  attendanceImportApplyRefusalMessage,
+  attendanceImportJobRefusalMessage,
+} from './attendance/attendanceImportApplyRefusal'
 import AttendanceBusinessTripRequestCard from './attendance/AttendanceBusinessTripRequestCard.vue'
 import AttendanceRequestTimezoneFields from './attendance/AttendanceRequestTimezoneFields.vue'
 import { useAttendanceRequestTimezone } from './attendance/useAttendanceRequestTimezone'
@@ -10883,7 +10936,6 @@ import {
   type AttendanceLeaveQuickFillShiftWindow,
 } from './attendance/halfDayLeaveHelper'
 import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from './attendance/rulesMeContract'
-import { canReviewAttendanceRequestRow } from './attendance/attendanceRequestReviewEntitlement'
 import {
   attendanceRequestDecisionTimes,
   formatAttendanceDecisionInstant,
@@ -10917,6 +10969,18 @@ import {
 import { formatRecordWorkMinutes, presentRecordInstantClock, presentRecordReportCell } from './attendance/recordReportPresentation'
 import { createAttendanceServerClock, ATTENDANCE_CLOCK_RESAMPLE_MS } from './attendance/attendanceServerClock'
 import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './attendance/attendanceCurrentTimeContext'
+import {
+  companyZoneFromCurrentContext,
+  companyZoneCountHint,
+  companyZonePageHint,
+  companyZoneStatusHint,
+  deviceLocalLine,
+  displayTimezonesFromRulesMe,
+  otherZoneItems,
+  type AttendanceOtherZoneItem,
+  readDeviceTimezone,
+  zoneSecondaryRangeLine,
+} from './attendance/attendanceCompanyZoneDisplay'
 import {
   attendanceDayTimezoneLabel,
   attendanceShiftVsDayTimezoneLabel,
@@ -11272,6 +11336,7 @@ interface MissedPunchReminderCandidate {
 
 interface AttendanceRequest {
   id: string
+  org_id?: string | null
   work_date: string
   request_type: string
   requested_in_at: string | null
@@ -11387,6 +11452,7 @@ type AttendanceSelfServiceActionKey =
   | 'request-report'
 
 interface AttendanceSelfServiceRequestFollowup {
+  requestId?: string
   title: string
   detail: string
   status: string | null
@@ -12089,6 +12155,7 @@ interface AttendanceImportJob {
   progressPercent?: number
   throughputRowsPerSec?: number
   error?: string | null
+  executionReasonCode?: string | null
   preview?: {
     items?: AttendanceImportPreviewItem[]
     total?: number
@@ -12953,11 +13020,11 @@ const overviewTimezoneLabel = computed(() => {
         ? heroClockLoadingText.value
         : tr('Rule timezone unavailable', '规则时区不可用')
 })
-const overviewRefreshTimezoneContextHint = computed(() =>
-  `${tr('Overview timezone context', '总览时区上下文')}: ${overviewTimezoneLabel.value}`
+const overviewRefreshTimezoneContextHint = computed(() => overviewCompanyZoneStatusHint.value
+  ?? `${tr('Overview timezone context', '总览时区上下文')}: ${overviewTimezoneLabel.value}`
 )
-const calendarTimezoneContextHint = computed(() =>
-  `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
+const calendarTimezoneContextHint = computed(() => overviewCompanyZoneCountHint.value
+  ?? `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 const requestTimezoneFieldLabel = computed(() => {
   const target = requestTimezone.target.value
@@ -12966,12 +13033,20 @@ const requestTimezoneFieldLabel = computed(() => {
 const requestTimezoneContextHint = computed(() =>
   `${tr('Request timezone context', '申请时区上下文')}: ${requestTimezoneFieldLabel.value || tr('Awaiting attendance timezone confirmation', '等待确认考勤时区')}`
 )
-const summaryTimezoneContextHint = computed(() =>
-  `${tr('Summary timezone context', '汇总时区上下文')}: ${overviewTimezoneLabel.value}`
+const summaryTimezoneContextHint = computed(() => overviewCompanyZoneCountHint.value
+  ?? `${tr('Summary timezone context', '汇总时区上下文')}: ${overviewTimezoneLabel.value}`
 )
-const anomaliesTimezoneContextHint = computed(() =>
-  `${tr('Anomalies timezone context', '异常时区上下文')}: ${overviewTimezoneLabel.value}`
+const anomaliesTimezoneContextHint = computed(() => overviewCompanyZoneCountHint.value
+  ?? `${tr('Anomalies timezone context', '异常时区上下文')}: ${overviewTimezoneLabel.value}`
 )
+// Status banners append a clause (「时间按公司时区 +08:00 · 北京」), never the list hint
+// 「以下时间为公司时区 …」, which reads wrong glued onto a sentence such as 「异常已加载（…）。」.
+const overviewCompanyZoneStatusHint = computed(() => {
+  const zone = overviewNamedCompanyTimezone.value
+  return zone ? companyZoneStatusHint(zone, heroClockNow.value ?? new Date(), isZh.value) : null
+})
+const anomaliesStatusContext = computed(() => overviewCompanyZoneStatusHint.value ?? anomaliesTimezoneContextHint.value)
+const calendarStatusContext = computed(() => overviewCompanyZoneStatusHint.value ?? calendarTimezoneContextHint.value)
 function anomalyFilterLabel(filter: AttendanceAnomalyFilter = anomalyFilter.value): string {
   return filter === 'owed_punch'
     ? tr('Owed punch only', '仅欠卡')
@@ -13113,18 +13188,22 @@ const attendanceSessionGuard = provideAttendanceSessionGuard(
 )
 const attendanceSessionStale = attendanceSessionGuard.stale
 const apiFetch = attendanceSessionGuard.wrapFetch(sendApiFetch)
+const { hasFeature } = useFeatureFlags()
+const centerEnabled = computed(() => hasFeature('attendanceApprovalCenter'))
+const cancelRoundApproverVisible = computed(() => (
+  typeof auth.getAccessSnapshot === 'function' && canDecideCancelRoundWith(auth.getAccessSnapshot())
+))
+// Only viewers who can decide attendance requests are told why their own pending request has no
+// approve/reject actions.
+const attendanceDeciderVisible = cancelRoundApproverVisible
+// The deep-linked request id whose row the approver list brought into view (P-11 (a): a cancel round's todo
+// item links here). That row is where this viewer decides, so the deep-link section scroll leaves it in view.
+const cancelRoundApproverLandedFor = ref('')
+const schedulingOperations = createAttendanceSchedulingOperations(apiFetch)
 function reloadAttendanceSession() { window.location.reload() }
 const attendanceAdminGlobalUserScope = computed(() => (
   typeof auth.getAccessSnapshot === 'function' && auth.getAccessSnapshot().isAdmin
 ))
-// 请假撤销 —— 考勤侧「待我审批的撤销」列表(owner 2026-09-29 16:5x 「Attendance-side list」): shown to the
-// holders of the grant its route checks, through the same display predicate the approval surfaces use.
-const cancelRoundApproverVisible = computed(() => (
-  typeof auth.getAccessSnapshot === 'function' && canDecideCancelRoundWith(auth.getAccessSnapshot())
-))
-// The deep-linked request id whose row the approver list brought into view (P-11 (a): a cancel round's todo
-// item links here). That row is where this viewer decides, so the deep-link section scroll leaves it in view.
-const cancelRoundApproverLandedFor = ref('')
 // Navigability audit fix 4: `useRouter()` resolves via Vue's provide/inject up to the app root
 // regardless of whether THIS component is the routed match — always available when the real app
 // mounts AttendanceView anywhere under its router-installed tree. Only `undefined` in isolated
@@ -14221,8 +14300,9 @@ const selfServiceRequestFollowup = computed<AttendanceSelfServiceRequestFollowup
       title: tr('Pending follow-up', '待跟进申请'),
       detail: describeRequestStatus('pending', pending),
       status: 'pending',
+      requestId: pending.id,
       action: 'request-report',
-      actionLabel: tr('Open request report', '打开申请报表'),
+      actionLabel: centerEnabled.value ? tr('View request', '查看申请') : tr('Open request report', '打开申请报表'),
     }
   }
 
@@ -14232,8 +14312,9 @@ const selfServiceRequestFollowup = computed<AttendanceSelfServiceRequestFollowup
       title: tr('Needs attention', '需要关注'),
       detail: describeRequestStatus('rejected', rejected),
       status: 'rejected',
+      requestId: rejected.id,
       action: 'request-report',
-      actionLabel: tr('Review request history', '查看申请历史'),
+      actionLabel: centerEnabled.value ? tr('View request', '查看申请') : tr('Review request history', '查看申请历史'),
     }
   }
 
@@ -14243,8 +14324,9 @@ const selfServiceRequestFollowup = computed<AttendanceSelfServiceRequestFollowup
       title: tr('Latest approval', '最近已批准'),
       detail: describeRequestStatus('approved', approved),
       status: 'approved',
+      requestId: approved.id,
       action: 'request-report',
-      actionLabel: tr('Open request report', '打开申请报表'),
+      actionLabel: centerEnabled.value ? tr('View request', '查看申请') : tr('Open request report', '打开申请报表'),
     }
   }
 
@@ -14495,6 +14577,29 @@ const importAsyncJobTelemetryText = computed(() => {
   if (throughputRowsPerSec !== null) parts.push(`Throughput: ${throughputRowsPerSec.toFixed(2)} rows/s`)
 
   return parts.join(' · ')
+})
+
+// Preview jobs store `{code,message}` JSON. inferErrorCodeFromMessage matches the key
+// CODE first, so read a JSON code field and otherwise use that same scanner.
+function importJobErrorCode(message: string): string {
+  const text = String(message || '').trim()
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text) as { code?: unknown }
+      if (parsed && typeof parsed.code === 'string' && parsed.code.trim()) {
+        return normalizeErrorCode(parsed.code)
+      }
+    } catch {
+      // Not JSON; the scanner below is the parser nestedCode already uses.
+    }
+  }
+  return inferErrorCodeFromMessage(text)
+}
+
+const importAsyncJobErrorText = computed(() => {
+  const stored = String(importAsyncJob.value?.error || '')
+  if (!stored) return attendanceImportJobRefusalMessage(importAsyncJob.value, tr) ?? ''
+  return attendanceTimezoneErrorMessage(importJobErrorCode(stored), tr) ?? stored
 })
 
 const shiftEditingId = ref<string | null>(null)
@@ -16518,24 +16623,8 @@ const adminTaskHomeGroups = computed<AttendanceAdminTaskHomeGroup[]>(() => {
     actions: [
       {
         key: 'pending-attendance-approvals',
-        // Navigability audit fix 2: `tab=overview` made explicit (was implicit-via-absence) —
-        // Fix 3 gives Overview an explicit, linkable `?tab=overview`, and this link should not
-        // rely on "no tab param" happening to default there.
-        //
-        // Label corrected per independent review GATE-5086 (P2-1/P3-5): this link's destination
-        // (`loadRequests()`) sends `userId: normalizedUserId()`, which is empty by default — the
-        // server (GET /api/attendance/requests) then scopes to the REQUESTER's own rows, i.e.
-        // this admin's own attendance requests, not a queue of requests awaiting their review.
-        // The destination section already labels itself honestly ("Recent requests" /
-        // "最近申请", `:783`) — this task-home shortcut previously did not, calling itself
-        // "Pending approvals" and implying an org-wide review queue that no backend query
-        // provides (see attendanceRequestReviewEntitlement.ts's header comment). `key` is left
-        // unchanged (it is not user-facing) to avoid rippling into every test/data-attribute
-        // that targets this action by id. Building a real org-wide "requests awaiting my
-        // approval" queue is a backend/business-logic feature, out of scope for this
-        // navigation-only fix.
         label: tr('My requests', '我的申请'),
-        href: '/attendance?tab=overview&section=attendance-overview-requests',
+        href: centerEnabled.value ? '/approvals/attendance?tab=mine' : '/attendance?tab=overview&section=attendance-overview-requests',
         primary: true,
       },
       {
@@ -18215,7 +18304,10 @@ function selfServiceRequestSubtitle(item: AttendanceRequest): string {
     item.requested_in_at ? `${tr('In', '入')}: ${formatRequestInstant(item.requested_in_at)}` : '',
     item.requested_out_at ? `${tr('Out', '出')}: ${formatRequestInstant(item.requested_out_at)}` : '',
   ].filter(Boolean)
-  if (pieces.length > 0) return pieces.join(' · ')
+  // Owner ruling 2026-12-17: the compact card states a differing request zone, like the full list.
+  // It is one long joined string, so it does not repeat the organization's other display zones.
+  const zoneLine = requestZoneSecondaryLine(item)
+  if (pieces.length > 0) return [...pieces, ...(zoneLine ? [zoneLine] : [])].join(' · ')
   return tr('No explicit time range', '没有显式时间段')
 }
 
@@ -18254,11 +18346,24 @@ function requestDecisionTimeLabel(kind: AttendanceRequestDecisionKind): string {
 // differ only by the offset. Same zone choice as formatDateTime: the attendance zone on the
 // overview/report surfaces, else the browser zone; no attendance zone there means no time, as
 // formatDateTime does.
+// Owner ruling 2026-12-17: on the overview the company zone (the org's default-rule zone) comes
+// first, so an old request is never re-rendered in a zone the employee later moved to.
 function formatRequestInstant(value: string | null | undefined): string {
   if (!value) return '--'
   if (!showOverview.value && !showReports.value) return formatAttendanceDecisionInstant(value, locale.value) ?? '--'
-  const zone = resolvedAttendanceTimezone.value
+  const zone = overviewCompanyTimezone.value ?? resolvedAttendanceTimezone.value
   return zone ? formatAttendanceDecisionInstant(value, locale.value, zone) ?? '--' : '--'
+}
+
+// A request saved in another attendance zone (`metadata.timezoneContextV1.timezone`) states it on a
+// labeled secondary line; hidden when that zone has the company offset at the requested times.
+function requestZoneSecondaryLine(item: AttendanceRequest): string | null {
+  const company = overviewCompanyTimezone.value
+  const context = item.metadata?.timezoneContextV1
+  const zone = context && typeof context === 'object' && !Array.isArray(context)
+    ? (context as Record<string, unknown>).timezone : null
+  if (!company || typeof zone !== 'string') return null
+  return zoneSecondaryRangeLine(item.requested_in_at, item.requested_out_at, locale.value, zone, company, isZh.value)
 }
 
 function requestDecisionCommentLabel(item: AttendanceRequest): string {
@@ -18271,15 +18376,6 @@ function isFocusedAttendanceRequest(item: AttendanceRequest): boolean {
   return Boolean(focusedAttendanceRequestId.value && item.id === focusedAttendanceRequestId.value)
 }
 
-// Navigability audit fix 2: previously gated ONLY on `isFocusedAttendanceRequest` — a viewer who
-// reached this list any other way (e.g. the task home's "My requests" entry — labeled "Pending
-// approvals" before GATE-5086's P3-5 relabel — which carries no `?requestId=`) never saw
-// approve/reject on any row. `canReviewAttendanceRequestRow` (pure,
-// unit-tested in attendanceRequestReviewEntitlement.spec.ts) keeps the deep-link-focus case
-// working unconditionally and additionally allows any OTHER pending row this list already proved
-// the viewer has read access to (owner id differs from the viewer's own id) — see that module's
-// header comment for the full entitlement-signal reasoning. The server's own W4 request-decision
-// authorization still runs on every approve/reject POST; this only controls button visibility.
 function canReviewAttendanceRequest(item: AttendanceRequest): boolean {
   return canReviewAttendanceRequestRow(item, currentUserId.value, isFocusedAttendanceRequest(item))
 }
@@ -18912,6 +19008,8 @@ function attendanceResultEditErrorMessage(error: unknown, fallback = tr('Result 
   if (code === 'ATTENDANCE_RESULT_EDIT_IDEMPOTENCY_CONFLICT') return tr('This modal retry key was already used for a different edit. Close and reopen the modal.', '该弹窗重试键已用于另一笔更正，请关闭后重新打开。')
   if (code === 'DB_NOT_READY') return tr('Attendance tables are not ready; the edit was not applied.', '考勤表尚未就绪，更正未应用。')
   if (code === 'VALIDATION_ERROR') return (error as Error)?.message || tr('Check the required fields.', '请检查必填字段。')
+  const timezoneMessage = attendanceTimezoneErrorMessage(code, tr)
+  if (timezoneMessage) return timezoneMessage
   return (error as Error)?.message || fallback
 }
 
@@ -18941,12 +19039,12 @@ async function openResultEditModal(item: AttendanceAnomaly): Promise<void> {
     const message = attendanceResultEditAdminCapability.value === 'forbidden'
       ? tr('Admin permission required.', '需要管理员权限。')
       : tr('Unable to verify admin permission.', '无法确认管理员权限。')
-    setStatus(appendStatusContext(message, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(message, anomaliesStatusContext.value), 'error')
     return
   }
   const disabledReason = attendanceResultEditDisabledReason(item)
   if (disabledReason) {
-    setStatus(appendStatusContext(disabledReason, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(disabledReason, anomaliesStatusContext.value), 'error')
     return
   }
   attendanceResultEditModal.open = true
@@ -19034,7 +19132,7 @@ async function submitResultEditModal(): Promise<void> {
     const statusLine = result.id
       ? tr(`Result edit ${result.id}: ${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}.`, `结果更正 ${result.id}：${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}。`)
       : tr(`Result edit applied: ${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}.`, `结果更正已应用：${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}。`)
-    setStatus(appendStatusContext(`${statusLine} ${notifyLine}`, anomaliesTimezoneContextHint.value))
+    setStatus(appendStatusContext(`${statusLine} ${notifyLine}`, anomaliesStatusContext.value))
     await Promise.all([loadAnomalies(), loadRecords(), loadSummary()])
     if (showAdmin.value && adminActiveSectionId.value === ATTENDANCE_ADMIN_SECTION_IDS.notificationDeliveries) {
       void loadAttendanceNotificationDeliveries()
@@ -19119,7 +19217,7 @@ async function probeBatchAnomalyCapability(): Promise<void> {
     const message = attendanceResultEditAdminCapability.value === 'forbidden'
       ? tr('Admin permission required.', '需要管理员权限。')
       : tr('Unable to verify admin permission.', '无法确认管理员权限。')
-    setStatus(appendStatusContext(message, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(message, anomaliesStatusContext.value), 'error')
   }
 }
 
@@ -19129,16 +19227,16 @@ async function openBatchAnomalyModal(): Promise<void> {
     const message = attendanceResultEditAdminCapability.value === 'forbidden'
       ? tr('Admin permission required.', '需要管理员权限。')
       : tr('Unable to verify admin permission.', '无法确认管理员权限。')
-    setStatus(appendStatusContext(message, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(message, anomaliesStatusContext.value), 'error')
     return
   }
   const rows = anomalies.value.filter(item => batchAnomalySelectedRecordIds.has(item.recordId) && isBatchAnomalyRowSelectable(item))
   if (rows.length === 0) {
-    setStatus(appendStatusContext(tr('Select at least one eligible anomaly row.', '请至少选择一行可更正的异常。'), anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(tr('Select at least one eligible anomaly row.', '请至少选择一行可更正的异常。'), anomaliesStatusContext.value), 'error')
     return
   }
   if (!canRunBatchAnomalyResolution(rows.length)) {
-    setStatus(appendStatusContext(tr(`Select at most ${BATCH_ANOMALY_MAX_ROWS} rows.`, `最多选择 ${BATCH_ANOMALY_MAX_ROWS} 行。`), anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(tr(`Select at most ${BATCH_ANOMALY_MAX_ROWS} rows.`, `最多选择 ${BATCH_ANOMALY_MAX_ROWS} 行。`), anomaliesStatusContext.value), 'error')
     return
   }
   batchAnomalyModal.open = true
@@ -19231,7 +19329,7 @@ async function submitBatchAnomalyModal(): Promise<void> {
     const okCount = values.filter(r => r.state === 'ok').length
     const errCount = values.filter(r => r.state === 'error').length
     const line = tr(`Batch resolve: ${okCount} applied, ${errCount} failed.`, `批量处理：${okCount} 成功，${errCount} 失败。`)
-    setStatus(appendStatusContext(line, anomaliesTimezoneContextHint.value), errCount > 0 ? 'error' : undefined)
+    setStatus(appendStatusContext(line, anomaliesStatusContext.value), errCount > 0 ? 'error' : undefined)
     // loadRecords/loadSummary do NOT clear batch state; the anomaly list refreshes on close.
     await Promise.all([loadRecords(), loadSummary()])
   } finally {
@@ -21415,10 +21513,10 @@ async function runChunkedImportPreview(payload: Record<string, any>, plan: Impor
     })
     const data = await response.json().catch(() => null)
     if (!response.ok || !data?.ok) {
-      throw new Error(readErrorMessage(data, tr(
+      throw createApiError(response, data, tr(
         `Failed to preview chunk ${chunkIndex + 1}/${plan.chunkCount}`,
         `预览分片 ${chunkIndex + 1}/${plan.chunkCount} 失败`
-      )))
+      ))
     }
 
     const chunkItems = Array.isArray(data.data?.items) ? data.data.items as AttendanceImportPreviewItem[] : []
@@ -21680,10 +21778,15 @@ async function previewImport() {
     importCommitTokenExpiresAt.value = ''
   } catch (error) {
     if (importPreviewTask.value) {
+      const apiError = error as AttendanceApiError
+      const timezoneMessage = attendanceTimezoneErrorMessage(apiError?.code, tr)
+        ?? (apiError?.code === 'IMPORT_JOB_FAILED'
+          ? attendanceTimezoneErrorMessage(importJobErrorCode(apiError.message), tr)
+          : null)
       importPreviewTask.value = {
         ...importPreviewTask.value,
         status: 'failed',
-        message: readErrorMessage(error, tr('Preview failed', '预览失败')),
+        message: timezoneMessage ?? readErrorMessage(error, tr('Preview failed', '预览失败')),
       }
     }
     setStatusFromErrorWithContext(
@@ -21728,7 +21831,10 @@ async function pollImportJob(jobId: string): Promise<AttendanceImportJob> {
       importAsyncJob.value = job
       if (job.status === 'completed') return job
       if (job.status === 'failed') {
-        throw createImportJobStateError('IMPORT_JOB_FAILED', job.error || tr('Import job failed', '导入任务失败'))
+        throw createImportJobStateError(
+          'IMPORT_JOB_FAILED',
+          job.error || attendanceImportJobRefusalMessage(job, tr) || tr('Import job failed', '导入任务失败'),
+        )
       }
       if (job.status === 'canceled') {
         throw createImportJobStateError('IMPORT_JOB_CANCELED', tr('Import job canceled', '导入任务已取消'))
@@ -22334,6 +22440,8 @@ function classifyStatusError(
     message = makeupCopy.message
     if (makeupCopy.hint) meta.hint = makeupCopy.hint
     if (makeupCopy.action) meta.action = makeupCopy.action
+  } else if (code === 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED') {
+    message = attendanceTimezoneErrorMessage(code, tr) ?? rawMessage
   } else if (code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT') {
     message = attendanceTimezoneErrorMessage(code, tr) ?? rawMessage
     meta.hint = tr('Try again when no employee is on a scheduled shift, for example at night or at the weekend when nobody is scheduled.', '可在全部员工下班后（例如没有排班的夜间或周末）再保存。')
@@ -22392,6 +22500,11 @@ function classifyStatusError(
       '请确认为 CSV 文件（非 Excel .xlsx/.xls），且包含「日期」与「姓名/工号」列；若是钉钉导出的 Excel，请先「另存为 → CSV」。',
     )
     meta.action = context === 'import-run' ? 'retry-run-import' : 'retry-preview-import'
+  } else if (code === ATTENDANCE_IMPORT_PLAN_CHANGED_CODE) {
+    // The frozen plan no longer held at apply (async worker, or sync frozen-zone recheck); nothing
+    // was written. Keep the import retry.
+    message = attendanceImportApplyRefusalMessage(code, tr) ?? rawMessage
+    meta.action = defaultAction
   } else if (code === 'IMPORT_JOB_TIMEOUT') {
     message = tr('Async import job is still running in background.', '异步导入任务仍在后台运行。')
     meta.hint = tr('Use "Resume import job" to continue polling, or open the async job card for manual controls.', '可点击“恢复导入任务”继续轮询，或在异步任务卡片中手动处理。')
@@ -22414,9 +22527,13 @@ function classifyStatusError(
       meta.hint = tr('Split the CSV into smaller files, then retry import.', '请将 CSV 拆分为更小文件后重试导入。')
       meta.action = 'reload-import-csv'
     } else {
-      message = rawMessage
-      meta.hint = tr('Inspect job error details, then retry import.', '请先查看任务错误详情，再重试导入。')
-      meta.action = 'retry-run-import'
+      const jobCode = importJobErrorCode(originalMessage)
+      const timezoneMessage = attendanceTimezoneErrorMessage(jobCode, tr)
+      message = timezoneMessage ?? rawMessage
+      if (jobCode !== 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED') {
+        meta.hint = tr('Inspect job error details, then retry import.', '请先查看任务错误详情，再重试导入。')
+        meta.action = 'retry-run-import'
+      }
     }
   } else if (code === 'IMPORT_JOB_CANCELED') {
     message = tr('Async import job was canceled before completion.', '异步导入任务在完成前被取消。')
@@ -23800,13 +23917,25 @@ function employeeScheduleDispatchSlot(item: AttendanceRequest): number {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0
 }
 
+const dispatchPage = ref(1)
+function onDispatchListToggle(event: Event) {
+  if ((event.target as HTMLDetailsElement).open) {
+    dispatchPage.value = 1
+    void loadScheduleDispatchRequests()
+  }
+}
+function changeDispatchPage(delta: number) {
+  dispatchPage.value += delta
+  void loadScheduleDispatchRequests()
+}
 async function loadScheduleDispatchRequests() {
   scheduleDispatchLoading.value = true
   try {
     const query = buildQuery({
       orgId: normalizedOrgId(),
-      page: '1',
-      pageSize: '200',
+      page: showOverview.value ? String(dispatchPage.value) : '1',
+      pageSize: showOverview.value ? '20' : '200',
+      status: showOverview.value ? 'pending' : undefined,
     })
     const response = await apiFetch(`/api/attendance/schedule-dispatch-requests?${query.toString()}`)
     if (response.status === 403 || response.status === 404) {
@@ -23919,6 +24048,10 @@ async function loadFocusedAttendanceRequest(): Promise<AttendanceRequest | null>
   const response = await apiFetch(`/api/attendance/requests/${encodeURIComponent(requestId)}?${query.toString()}`)
   const data = await response.json()
   if (!response.ok || !data.ok) {
+    if (response.status === 403 && data.error?.message === 'Authenticated organization not found') {
+      throw new Error(tr('Select a session organization at the top of the workbench. If none is available, contact an administrator.',
+        '请在工作台顶部选择会话组织。若没有可选组织，请联系管理员添加组织成员资格。'))
+    }
     throw new Error(readErrorMessage(data, tr('Failed to load focused request', '加载待处理申请失败')))
   }
   return data.data?.request ?? null
@@ -24091,14 +24224,14 @@ async function setAnomalyFilter(filter: AttendanceAnomalyFilter): Promise<void> 
           `Anomalies loaded (${anomalyFilterLabel(filter)}: ${anomalies.value.length}).`,
           `异常已加载（${anomalyFilterLabel(filter)}：${anomalies.value.length} 条）。`,
         ),
-        anomaliesTimezoneContextHint.value,
+        anomaliesStatusContext.value,
       ),
     )
   } catch (error: any) {
     setStatusFromErrorWithContext(
       error,
       tr('Failed to load anomalies', '加载异常失败'),
-      anomaliesTimezoneContextHint.value,
+      anomaliesStatusContext.value,
       'refresh',
     )
   }
@@ -24320,14 +24453,14 @@ async function reloadAnomaliesWithStatus() {
           `Anomalies loaded (${anomalyFilterLabel()}: ${anomalies.value.length}).`,
           `异常已加载（${anomalyFilterLabel()}：${anomalies.value.length} 条）。`,
         ),
-        anomaliesTimezoneContextHint.value,
+        anomaliesStatusContext.value,
       ),
     )
   } catch (error: any) {
     setStatusFromErrorWithContext(
       error,
       tr('Failed to load anomalies', '加载异常失败'),
-      anomaliesTimezoneContextHint.value,
+      anomaliesStatusContext.value,
       'refresh',
     )
   }
@@ -24392,7 +24525,7 @@ async function shiftMonth(delta: number) {
   setStatus(
     appendStatusContext(
       tr(`Calendar updated: ${calendarLabel.value}.`, `日历已切换：${calendarLabel.value}。`),
-      calendarTimezoneContextHint.value,
+      calendarStatusContext.value,
     ),
   )
 }
@@ -24463,6 +24596,7 @@ function recordRequestTimes(): { requestedInAt: string; requestedOutAt: string; 
   return requestTimezone.times()
 }
 
+const submitAttendanceOperation = createAttendanceOperationSender()
 async function submitRequest() {
   if (requestSubmitting.value) return
   requestSubmitting.value = true
@@ -24480,10 +24614,7 @@ async function submitRequest() {
         reason: requestForm.reason || undefined,
         orgId: orgValue,
       }
-      const response = await apiFetch('/api/attendance/shift-swap-requests', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      })
+      const response = await schedulingOperations.createSwap(payload)
       const data = await response.json().catch(() => null)
       if (!response.ok || !data?.ok) {
         throw createApiError(response, data, tr('Shift-swap request failed', '换班申请失败'))
@@ -24510,10 +24641,7 @@ async function submitRequest() {
       attachmentUrl: requestForm.attachmentUrl || undefined,
       orgId: orgValue,
     }
-    const response = await apiFetch('/api/attendance/requests', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
+    const response = await submitAttendanceOperation(apiFetch, '/api/attendance/requests', payload)
     const data = await response.json()
     if (!response.ok || !data.ok) {
       throw createApiError(response, data, tr('Request failed', '申请失败'))
@@ -24530,6 +24658,26 @@ async function submitRequest() {
   } finally {
     requestSubmitting.value = false
   }
+}
+
+// Organizations on the canonical write boundary require an operation id with the version they
+// last read. The request detail supplies that version: the approval cursor for a decision, the
+// request snapshot for a cancellation. Without a readable detail the request is sent as before.
+async function readAttendanceRequestDetail(id: string): Promise<Record<string, any> | null> {
+  try {
+    const suffix = '?' + buildQuery({ orgId: normalizedOrgId() }).toString()
+    const read = await apiFetch('/api/attendance/requests/' + encodeURIComponent(id) + suffix)
+    const detail = await read.json().catch(() => null)
+    return read.ok && detail?.ok && detail.data && typeof detail.data === 'object' ? detail.data : null
+  } catch {
+    return null
+  }
+}
+
+async function readCancellationPreconditions(id: string) {
+  const detail = await readAttendanceRequestDetail(id)
+  const snapshot = detail ? parseWithdrawalSnapshot(detail.requestSnapshot) : null
+  return snapshot ? { expectedSnapshotVersion: snapshot.version, expectedSnapshotFingerprint: snapshot.fingerprint } : null
 }
 
 async function resolveRequest(id: string, action: 'approve' | 'reject') {
@@ -24552,10 +24700,12 @@ async function resolveRequest(id: string, action: 'approve' | 'reject') {
   }
 
   try {
-    const response = await apiFetch(`/api/attendance/requests/${id}/${action}`, {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
+    const detail = await readAttendanceRequestDetail(id)
+    const cursor = detail?.approvalCursor
+    const preconditions = cursor && Number.isSafeInteger(cursor.version) && typeof cursor.node === 'string'
+      ? { expectedApprovalVersion: cursor.version, expectedApprovalNode: cursor.node }
+      : null
+    const response = await submitAttendanceOperation(apiFetch, `/api/attendance/requests/${id}/${action}`, payload, preconditions)
     const data = await response.json()
     if (!response.ok || !data.ok) {
       throw createApiError(response, data, tr('Request update failed', '申请处理失败'))
@@ -24595,10 +24745,7 @@ function canCancelShiftSwap(item: AttendanceShiftSwapRequest): boolean {
 
 async function respondShiftSwap(id: string, action: 'accept' | 'reject') {
   try {
-    const response = await apiFetch(`/api/attendance/shift-swap-requests/${encodeURIComponent(id)}/${action}`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    })
+    const response = await schedulingOperations.respondSwap(id, action)
     const data = await response.json().catch(() => null)
     if (!response.ok || !data?.ok) {
       throw createApiError(response, data, tr('Shift-swap update failed', '换班处理失败'))
@@ -24621,10 +24768,8 @@ async function respondShiftSwap(id: string, action: 'accept' | 'reject') {
 
 async function cancelShiftSwapRequest(id: string) {
   try {
-    const response = await apiFetch(`/api/attendance/shift-swap-requests/${encodeURIComponent(id)}/cancel`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    })
+    const preconditions = await readCancellationPreconditions(id)
+    const response = await submitAttendanceOperation(apiFetch, `/api/attendance/shift-swap-requests/${encodeURIComponent(id)}/cancel`, {}, preconditions)
     const data = await response.json().catch(() => null)
     if (!response.ok || !data?.ok) {
       throw createApiError(response, data, tr('Shift-swap cancel failed', '取消换班失败'))
@@ -24642,16 +24787,34 @@ async function cancelShiftSwapRequest(id: string) {
   }
 }
 
+async function withdrawDispatch(id: string) {
+  if (!window.confirm(tr('Withdraw this dispatch?', '确认撤回这张调度单？'))) return
+  const suffix = '?' + buildQuery({ orgId: normalizedOrgId() }).toString()
+  try {
+    const read = await apiFetch('/api/attendance/requests/' + encodeURIComponent(id) + suffix)
+    const detail = await read.json()
+    if (!read.ok || detail.data?.canWithdrawDispatch !== true) throw createForbiddenError()
+    const snapshot = parseWithdrawalSnapshot(detail.data.requestSnapshot)
+    if (!snapshot) throw new Error(tr('Reload the dispatch.', '请重新加载调度单。'))
+    const response = await submitAttendanceOperation(apiFetch, '/api/attendance/schedule-dispatch-requests/' + encodeURIComponent(id) + '/cancel' + suffix, {}, {
+      expectedSnapshotVersion: snapshot.version, expectedSnapshotFingerprint: snapshot.fingerprint,
+    })
+    const result = await response.json()
+    if (!response.ok || !result.ok) throw createApiError(response, result, tr('Withdrawal failed', '撤回失败'))
+    await loadScheduleDispatchRequests()
+  } catch (error) {
+    setStatusFromErrorWithContext(error, tr('Withdrawal failed', '撤回失败'), requestTimezoneContextHint.value, 'request-cancel')
+  }
+}
+
 async function cancelRequest(id: string, requestType = '') {
   if (requestType === 'shift_swap') {
     await cancelShiftSwapRequest(id)
     return
   }
   try {
-    const response = await apiFetch(`/api/attendance/requests/${id}/cancel`, {
-      method: 'POST',
-      body: JSON.stringify({})
-    })
+    const preconditions = await readCancellationPreconditions(id)
+    const response = await submitAttendanceOperation(apiFetch, `/api/attendance/requests/${id}/cancel`, {}, preconditions)
     const data = await response.json()
     if (!response.ok || !data.ok) {
       throw createApiError(response, data, tr('Request cancel failed', '申请取消失败'))
@@ -26689,6 +26852,8 @@ interface AttendanceSelfRulesData {
   resolvedForDate?: string
   resolvedAt?: string
   attendanceTimeContext?: unknown
+  /** The organization's additional display zones; absent when none are set. Never a rule input. */
+  displayTimezones?: unknown
   assignment?: {
     attendanceGroups?: AttendanceSelfRulesGroupSummary[]
     scheduleGroups?: AttendanceSelfRulesGroupSummary[]
@@ -26734,6 +26899,61 @@ const annualBalanceSubjectLabel = computed(() => formatAnnualBalanceSubject(
 
 const selfRulesSnapshot = ref<AttendanceSelfRulesData | null>(null)
 const currentTimeContext = computed(() => parseAttendanceCurrentTimeContext(selfRulesSnapshot.value?.attendanceTimeContext))
+// Company-zone display (owner ruling 2026-12-17): on the overview the company zone is the viewer's
+// rules/me zone when its source is `system_default` (always, while the multi-timezone switch is
+// OFF). Any other source keeps today's attendance-zone behaviour; no extra request is sent. It also
+// follows the attendance zone's own gating (hidden tab, stale session, expired context): when that
+// zone is unavailable, so is the company zone.
+const overviewCompanyTimezone = computed(() => showOverview.value && resolvedAttendanceTimezone.value
+  ? companyZoneFromCurrentContext(currentTimeContext.value) : null)
+// For the sentences only: a default rule still saved as UTC is a zone nobody chose, so no sentence
+// calls it the company zone. The times keep using it.
+const overviewNamedCompanyTimezone = computed(() =>
+  isAttendanceDefaultRulePlaceholderTimezone(overviewCompanyTimezone.value) ? null : overviewCompanyTimezone.value)
+// Above the recent-requests list, whose times are all in this zone. The summary, calendar and
+// anomaly cards list no clock time, so they say which zone their days are counted in instead.
+const overviewCompanyZoneHint = computed(() => {
+  const zone = overviewNamedCompanyTimezone.value
+  return zone ? companyZonePageHint(zone, heroClockNow.value ?? new Date(), isZh.value) : null
+})
+const overviewCompanyZoneCountHint = computed(() =>
+  companyZoneCountHint(overviewNamedCompanyTimezone.value, heroClockNow.value ?? new Date(), isZh.value))
+// The zones the organization chose to show besides the company zone, from the same rules/me body.
+// The previous array is kept while the list is the same, so the resample every minute does not
+// format every request again.
+const displayTimezones = computed<string[]>((previous) => {
+  const next = displayTimezonesFromRulesMe(selfRulesSnapshot.value)
+  return previous && previous.join('\n') === next.join('\n') ? previous : next
+})
+// The other-zones lines need a zone the company chose: with a default rule still saved as UTC
+// there is none, as on the approval pages, so no line and no zone list for the device line.
+const shownDisplayTimezones = computed(() => overviewNamedCompanyTimezone.value ? displayTimezones.value : [])
+// The viewer's device time as a secondary line under the hero clock, only when its offset differs
+// and none of those zones already shows the same wall time.
+const heroLocalTime = computed(() =>
+  deviceLocalLine(heroClockNow.value, overviewCompanyTimezone.value, readDeviceTimezone(), isZh.value, shownDisplayTimezones.value) ?? '')
+// The other-zones line shows minutes, so it follows the minute, not the ticking second.
+const heroClockMinute = computed(() => {
+  const now = heroClockNow.value?.getTime() ?? Number.NaN
+  return Number.isFinite(now) ? Math.floor(now / 60_000) : null
+})
+const heroOtherZones = computed(() => heroClockMinute.value === null ? null
+  : otherZoneItems([new Date(heroClockMinute.value * 60_000)], shownDisplayTimezones.value, overviewNamedCompanyTimezone.value, isZh.value, 'clock'))
+// Per request id, its requested times in those zones. A map instead of a call in the template,
+// because the template renders again with every tick of the clock. The Org ID filter can list requests
+// of another organization of this user; the zones are not that organization's choice, so no line there.
+const displayTimezonesOrgId = computed(() => selfRulesSnapshot.value?.orgId)
+const requestOtherZones = computed(() => {
+  const lines = new Map<string, AttendanceOtherZoneItem[]>()
+  const company = overviewNamedCompanyTimezone.value
+  if (!company || shownDisplayTimezones.value.length === 0) return lines
+  for (const item of requests.value) {
+    if (item.org_id && item.org_id !== displayTimezonesOrgId.value) continue
+    const items = otherZoneItems([item.requested_in_at, item.requested_out_at], shownDisplayTimezones.value, company, isZh.value, 'request')
+    if (items) lines.set(item.id, items)
+  }
+  return lines
+})
 const lastAlignedRuleZone = ref<string | null>(null)
 let selfRulesRoundVersion = 0
 const selfRulesData = computed(() => {
@@ -28319,10 +28539,7 @@ async function createScheduleDispatchRequest() {
   try {
     const query = buildQuery({ orgId: normalizedOrgId() })
     const suffix = query.toString()
-    const response = await apiFetch(`/api/attendance/schedule-dispatch-requests${suffix ? `?${suffix}` : ''}`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    })
+    const response = await schedulingOperations.createDispatch(suffix, payload)
     if (response.status === 403) {
       adminForbidden.value = true
       throw createForbiddenError()
@@ -32776,6 +32993,11 @@ defineExpose({
 .attendance__request-meta {
   display: flex;
   gap: 12px;
+  font-size: 12px;
+  color: #666;
+}
+
+.attendance__request-other-zones {
   font-size: 12px;
   color: #666;
 }

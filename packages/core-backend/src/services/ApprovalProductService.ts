@@ -1,3 +1,7 @@
+import { notifyBatchPostInbox } from './approval-batch-inbox'
+import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
+import type { InboxSession } from './approval-inbox-decision'
+import type { InboxDecisionBinding } from './inbox-decision-input'
 import { canAccessBoundHandoffOrg, canReadApprovalInstance } from './approval-instance-readability'
 import { acquireBusinessTripRequestPrefixV1 } from '../attendance/attendance-business-trip-locks'
 import crypto from 'crypto'
@@ -197,6 +201,12 @@ import {
   isCancelRoundInstance,
   APPROVAL_CANCEL_ROUND_WORKFLOW_KEY,
 } from '../attendance/w4c3b-central-approval-hooks'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
+import {
+  CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE,
+  CANCEL_ROUND_CENTRAL_DECISION_REFUSED_MESSAGE,
+  isCancelRoundEntryPortDispatchV1,
+} from '../approvals/approval-cancel-round-central-decision-gate'
 // Lock §3 C-1 — the PORT the cancel-round redemption reaches 完整业务取消 through. Approval takes
 // no runtime dependency on the attendance PLUGIN; the plugin binds its boundary here at activate.
 // (`AttendanceW4TransactionClientV1`, the entry's client contract, is already imported below.)
@@ -865,6 +875,7 @@ export type ApprovalBulkReassignSkipReason =
   | 'not-found'
   | 'not-pending'
   | 'not-assigned'
+  | 'batch-post-fixed'
   | 'target-is-requester'
   | 'target-already-assignee'
   | 'target-user-invalid'
@@ -1050,6 +1061,7 @@ export type ApprovalDepartureTransferSkipReason =
   | 'not-pending'
   | 'attendance-central-unsupported'
   | 'no-active-seat'
+  | 'batch-post-fixed'
   | 'target-is-requester'
   | 'target-already-assignee'
   /**
@@ -5010,6 +5022,76 @@ function assertCancelRoundActionAllowed(
   throw new CancelRoundOutletForbiddenError(
     `Cancel-round instances do not accept action "${action}"`,
   )
+}
+
+/**
+ * The requester of a cancel round cannot approve or reject it, whatever seats the round carries.
+ * Answered like any other actor without a seat. Withdrawal (`revoke`) and comments are unaffected.
+ */
+function assertCancelRoundRequesterNotDeciding(
+  instance: { workflow_key?: string | null; requester_snapshot?: unknown },
+  action: ApprovalActionType,
+  actorId: string,
+): void {
+  if (!isCancelRoundInstance(instance) || (action !== 'approve' && action !== 'reject')) return
+  const requester = toNullableRecord(instance.requester_snapshot)
+  if (typeof requester?.id === 'string' && requester.id === actorId) {
+    throw new ServiceError('Approval assignment not found for actor', 403, 'APPROVAL_ASSIGNMENT_REQUIRED')
+  }
+}
+
+/**
+ * AOI-12 (attendance org isolation, decision D15 (a)). With session-org enforcement on, approve,
+ * reject and revoke on a cancel round whose original document is an attendance request are decided
+ * only through the cancel-round entry port: the attendance routes behind it resolve the row in the
+ * caller's session org first. Every other door into the dispatch reads no session org and is refused
+ * here with one answer, whoever the caller is.
+ *
+ * Nothing is read unless all four hold: a cancel round, one of the three verbs, enforcement on, and a
+ * request the entry port did not register. The identification is then its own read of the round's
+ * original document: no row lock of its own (the caller holds the round's instance row), no filter on
+ * how the round ended and no count of rounds, so a finished round and an original whose request row is
+ * missing are refused alike. The lock requirement the dispatch resolved earlier is neither consulted
+ * nor changed.
+ *
+ * AOI-14: when that read finds no original at all (no round row names this instance as its engine), the
+ * gate cannot tell what the round cancels, and refuses with the same answer. The application writes the
+ * round row with its instance in one transaction and never unlinks it, so only a database write made
+ * outside the application reaches this refusal.
+ */
+async function assertCancelRoundCentralDecisionAllowed(
+  client: Pick<ApprovalDbClient, 'query'>,
+  instance: { id: string; workflow_key?: string | null },
+  request: ApprovalActionRequest,
+): Promise<void> {
+  if (!isCancelRoundInstance(instance)) return
+  if (request.action !== 'approve' && request.action !== 'reject' && request.action !== 'revoke') return
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return
+  if (isCancelRoundEntryPortDispatchV1(request, instance.id)) return
+  const originals = await client.query<{ id: string; workflow_key: string | null; business_key: string | null }>(
+    `SELECT o.id, o.workflow_key, o.business_key
+       FROM approval_rounds r
+       JOIN approval_instances o ON o.id = r.document_id
+      WHERE r.engine_instance_id = $1`,
+    [instance.id],
+  )
+  if (originals.rows.length === 0) {
+    throw new ServiceError(
+      CANCEL_ROUND_CENTRAL_DECISION_REFUSED_MESSAGE,
+      409,
+      CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE,
+    )
+  }
+  for (const original of originals.rows) {
+    const classification = await classifyAttendanceRequestForInstanceV1(client, original, { lock: 'none' })
+    if (classification.kind === 'attendance') {
+      throw new ServiceError(
+        CANCEL_ROUND_CENTRAL_DECISION_REFUSED_MESSAGE,
+        409,
+        CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE,
+      )
+    }
+  }
 }
 
 /**
@@ -9264,6 +9346,9 @@ export class ApprovalProductService {
           instanceId, orgId: approvalOrgId, templateVersionId: bundle.version.id,
           publishedDefinitionId: bundle.publishedDefinition.id,
         })
+        if ('multitableBatchGroupId' in binding) {
+          await notifyBatchPostInbox((sql, params) => client!.query(sql, params), instanceId, initial.status)
+        }
       }
       await client.query('COMMIT')
     } catch (error) {
@@ -9930,7 +10015,10 @@ export class ApprovalProductService {
         unseatableRowCount += 1
         unseatableReasons.add('seat_unresolvable')
       }
-      const approverIds = [...new Set(seatIds)].filter((id) => !isSystemSentinelActor(id))
+      const humanApproverIds = [...new Set(seatIds)].filter((id) => !isSystemSentinelActor(id))
+      // The requester who starts the round is never one of its seats: a requester does not decide
+      // the cancellation of their own document. The other original approvers keep their seats.
+      const approverIds = humanApproverIds.filter((id) => id !== originalRequesterId)
 
       // Zero HUMAN approvers (every `approve` row on the original was synthetic) is NOT
       // `not_found` — there is nobody to restore. Lock §14.1 ratifies 席位 = 原单的原审批人 with
@@ -9966,6 +10054,14 @@ export class ApprovalProductService {
       })
 
       if (approverIds.length === 0) {
+        if (humanApproverIds.length > 0) {
+          throw new ServiceError(
+            'Cancel round could not be started: no original approver other than the requester is available',
+            409,
+            'CANCEL_ROUND_NO_ELIGIBLE_APPROVER',
+            { reason: 'no_approver_besides_requester' },
+          )
+        }
         throw new ServiceError(
           'Cancel round could not be started: this document was approved entirely by automation, so there is no original approver to re-convene',
           409,
@@ -10726,6 +10822,9 @@ export class ApprovalProductService {
         throw new ServiceError('Approval does not have an active node', 409, APPROVAL_ERROR_CODES.INVALID_STATUS_TRANSITION)
       }
 
+      if (instance.metadata?.multitableBatchGroupId && await hasFixedBatchPosts(client.query.bind(client), id)) {
+        throw new ServiceError('批次含固定岗位，不能跳转绕过岗位填写', 409, 'BATCH_POST_FIXED')
+      }
       const runtimeResult = await client.query<PublishedDefinitionRow>(
         `SELECT * FROM approval_published_definitions WHERE id = $1`,
         [instance.published_definition_id],
@@ -10879,7 +10978,7 @@ export class ApprovalProductService {
         },
       }, actor)
       await this.insertAutoApprovalEvents(client, id, nextVersion, resolution.status, resolution.autoApprovalEvents, jumpEntryEpoch)
-      await this.insertCcEvents(client, id, nextVersion, resolution.status, resolution.ccEvents)
+      await this.insertCcEvents(client, id, nextVersion, resolution.status, resolution.ccEvents, instance.metadata?.multitableBatchGroupId)
       if (resolution.status === 'approved') {
         completionEvent = this.buildCompletionEvent(
           instance,
@@ -11095,6 +11194,13 @@ export class ApprovalProductService {
         if (sourceAssignments.rows.length === 0) {
           await client.query('ROLLBACK')
           skip(instanceId, 'not-assigned')
+          continue
+        }
+        if (instance.metadata?.multitableBatchGroupId && await hasFixedBatchPosts(
+          client.query.bind(client), instanceId, sourceAssignments.rows.map(row => row.node_key),
+        )) {
+          await client.query('ROLLBACK')
+          skip(instanceId, 'batch-post-fixed')
           continue
         }
 
@@ -11470,6 +11576,13 @@ export class ApprovalProductService {
         if (sourceAssignments.rows.length === 0) {
           await client.query('ROLLBACK')
           skipDepartureTransfer(instanceId, 'no-active-seat')
+          continue
+        }
+        if (instance.metadata?.multitableBatchGroupId && await hasFixedBatchPosts(
+          client.query.bind(client), instanceId, sourceAssignments.rows.map(row => row.node_key),
+        )) {
+          await client.query('ROLLBACK')
+          skipDepartureTransfer(instanceId, 'batch-post-fixed')
           continue
         }
 
@@ -11987,7 +12100,7 @@ export class ApprovalProductService {
         },
       })
       await this.insertAutoApprovalEvents(client, id, nextVersion, resolution.status, resolution.autoApprovalEvents, timeoutJumpEntryEpoch)
-      await this.insertCcEvents(client, id, nextVersion, resolution.status, resolution.ccEvents)
+      await this.insertCcEvents(client, id, nextVersion, resolution.status, resolution.ccEvents, instance.metadata?.multitableBatchGroupId)
       if (resolution.status === 'approved') {
         completionEvent = this.buildCompletionEvent(
           instance,
@@ -12034,7 +12147,11 @@ export class ApprovalProductService {
   async dispatchAction(
     id: string,
     request: ApprovalActionRequest,
-    actor: CreateApprovalActor & { ip?: string | null; userAgent?: string | null },
+    { inboxDecision, ...actor }: CreateApprovalActor & {
+      ip?: string | null
+      userAgent?: string | null
+      inboxDecision?: InboxSession & { expected: InboxDecisionBinding }
+    },
     settlementCoordinationHandover?: ApprovalSettlementCoordinationHandoverV1,
   ): Promise<UnifiedApprovalDTO> {
     if (!pool) throw new Error('Database not available')
@@ -12112,6 +12229,10 @@ export class ApprovalProductService {
       if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }
+      if (inboxDecision) {
+        const { readInboxDecision } = await import('./approval-inbox-decision')
+        await readInboxDecision(client, id, actor.userId, inboxDecision, inboxDecision.expected)
+      }
       // Settlement coordination: the handed-over mode exists for cancel-round instances only (r6.1
       // §3.4; every other dispatch keeps its own transaction). Refused here, before any write, so the
       // port's ROLLBACK leaves the row as it was, and the node-operation policy branch below stays
@@ -12164,6 +12285,12 @@ export class ApprovalProductService {
       // judgment call site for a cancel-round instance: `{approve,reject,revoke,comment}` pass,
       // everything else (`handle`/`return`/`transfer`/`add_sign`/`reduce_sign`) is rejected here.
       assertCancelRoundActionAllowed(instance, request.action)
+      // AOI-12: under session-org enforcement a cancel round over an attendance request is decided
+      // through the attendance routes only. Placed after the version precondition and the verb gate
+      // above and before the requester and seat answers below, so a caller without the entry port's
+      // request is told the same thing whether or not they hold a seat.
+      await assertCancelRoundCentralDecisionAllowed(client, instance, request)
+      assertCancelRoundRequesterNotDeciding(instance, request.action, actor.userId)
       if (!instance.published_definition_id) {
         throw new ServiceError('Approval is not managed by the template runtime', 409, 'APPROVAL_RUNTIME_UNSUPPORTED')
       }
@@ -12657,6 +12784,9 @@ export class ApprovalProductService {
         const transferEntryEpoch = await this.currentNodeEntryEpoch(client, id, currentNodeKey)
         // Keep personal seats distinct even after a participant has finished.
         if (isIndependentHandler(runtimeGraph.nodes.find(node => node.key === currentNodeKey))) {
+          if (instance.metadata?.multitableBatchGroupId && await hasFixedBatchPosts(client.query.bind(client), id, [currentNodeKey])) {
+            throw new ServiceError('本岗位与原表填写列已绑定，请联系发起人撤销后重新发起', 409, 'BATCH_POST_FIXED')
+          }
           const previous = await client.query(
             `SELECT 1 FROM approval_assignments
               WHERE instance_id=$1 AND node_key=$2 AND entry_epoch=$3 AND assignment_type='user' AND assignee_id=$4 LIMIT 1`,
@@ -13253,7 +13383,7 @@ export class ApprovalProductService {
           await this.insertFormFieldRevisions(client, id, currentNodeKey, actor.userId, handlerNodeEpoch, completionAuditId, handlerFieldWrite.revisions)
         }
         await this.insertAutoApprovalEvents(client, id, nextVersion, resolution.status, resolution.autoApprovalEvents, advanceEntryEpoch, completionAuditId)
-        await this.insertCcEvents(client, id, nextVersion, resolution.status, resolution.ccEvents)
+        await this.insertCcEvents(client, id, nextVersion, resolution.status, resolution.ccEvents, instance.metadata?.multitableBatchGroupId)
         const completionEvent = resolution.status === 'approved'
           ? this.buildCompletionEvent(
               instance,
@@ -13380,7 +13510,7 @@ export class ApprovalProductService {
           },
         }, actor)
         await this.insertAutoApprovalEvents(client, id, nextVersion, resolution.status, resolution.autoApprovalEvents, returnEntryEpoch)
-        await this.insertCcEvents(client, id, nextVersion, resolution.status, resolution.ccEvents)
+        await this.insertCcEvents(client, id, nextVersion, resolution.status, resolution.ccEvents, instance.metadata?.multitableBatchGroupId)
         // P1#2e REPLACE (family 1) — flag-ON in-txn task_created enqueue at the END of the return txn.
         await this.enqueueApprovalTaskCreatedEventsInTxn(client, id, createdTaskEvents)
         await commitTransaction()
@@ -14127,7 +14257,7 @@ export class ApprovalProductService {
         })
       }
       await this.insertAutoApprovalEvents(client, id, nextVersion, resolution.status, resolution.autoApprovalEvents, advanceEntryEpoch)
-      await this.insertCcEvents(client, id, nextVersion, resolution.status, resolution.ccEvents)
+      await this.insertCcEvents(client, id, nextVersion, resolution.status, resolution.ccEvents, instance.metadata?.multitableBatchGroupId)
       const completionEvent = resolution.status === 'approved'
         ? this.buildCompletionEvent(
             instance,
@@ -14422,6 +14552,7 @@ export class ApprovalProductService {
       frozenRuntimeGraph,
     )
 
+    await attachBatchPostSummaries((sql, args) => pool!.query(sql, args), [dto], viewerUserId)
     // FWB-0 Layer 2 P1-1: no viewer is a deny-all viewer. Every current HTTP path passes the
     // authenticated actor explicitly; making omission fail closed prevents a future call site from
     // exposing stored linked ids by accidentally using the one-argument form.
@@ -15329,7 +15460,29 @@ export class ApprovalProductService {
     version: number,
     status: string,
     ccEvents: ApprovalCcEvent[],
+    batchGroupId?: unknown,
   ): Promise<void> {
+    if (typeof batchGroupId === 'string') {
+      await notifyBatchPostInbox((sql, params) => client.query(sql, params), instanceId, status)
+    }
+    // The transition and its single requester receipt commit together under the instance lock.
+    // A template that already notifies this person on completion supplies the receipt itself.
+    if (status === 'approved' && typeof batchGroupId === 'string') {
+      const result = await client.query<{ actor_id: string }>(
+        `SELECT p.actor_id FROM multitable_batch_push_groups g
+         JOIN multitable_batch_pushes p ON p.id=g.push_id
+         WHERE g.instance_id=$1 AND g.id::text=$2 AND jsonb_array_length(g.handler_results->'posts')>0
+           AND NOT EXISTS (SELECT 1 FROM approval_records r WHERE r.instance_id=g.instance_id
+             AND r.action='cc' AND r.metadata->>'batchReceipt'='true')`, [instanceId, batchGroupId])
+      const recipient = result.rows[0]?.actor_id
+      if (recipient && !ccEvents.some(event => event.targetType === 'user' && event.targetId === recipient)) {
+        await this.insertApprovalRecord(client, instanceId, {
+          action: 'cc', actorId: 'system', actorName: 'System', comment: '批次填写完成',
+          fromStatus: status, toStatus: status, fromVersion: version, toVersion: version,
+          metadata: { targetType: 'user', targetId: recipient, batchReceipt: true },
+        })
+      }
+    }
     for (const event of ccEvents) {
       await this.insertApprovalRecord(client, instanceId, {
         action: 'cc',

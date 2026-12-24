@@ -1,7 +1,8 @@
-import { ref, computed, watch, type Ref, type ComputedRef, type WatchStopHandle } from 'vue'
+import { ref, shallowRef, computed, nextTick, watch, type Ref, type ComputedRef, type WatchStopHandle } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { getAuthPrincipalKey, parseJwtPayload, readStoredToken } from '../../composables/authPrincipal'
 import { authHeaders } from '../../utils/api'
+import { GATEWAY_INTERFERENCE, isWriteRefused } from '../../utils/networkErrors'
 import type {
   MetaCapabilityOrigin,
   LinkedRecordSummary,
@@ -38,6 +39,8 @@ export type FilterOperator =
   | 'contains' | 'doesNotContain'
   | 'isEmpty' | 'isNotEmpty'
   | 'greater' | 'greaterEqual' | 'less' | 'lessEqual'
+
+export type GridLoadError = { kind: 'denied' | 'failed' }
 
 export type FilterConjunction = 'and' | 'or'
 
@@ -83,6 +86,7 @@ export interface CellEdit {
   fieldId: string
   oldValue: unknown
   newValue: unknown
+  /** The record's version after the edit, or after its last undo or redo: where its next step is sent from. */
   version: number
   oldLinkSummaries?: LinkedRecordSummary[]
   newLinkSummaries?: LinkedRecordSummary[]
@@ -108,6 +112,12 @@ export interface GridConflictState {
   serverVersion?: number
   previousLinkSummaries?: LinkedRecordSummary[]
   nextLinkSummaries?: LinkedRecordSummary[]
+}
+
+interface ConflictReload {
+  conflict: GridConflictState
+  copyVersion?: () => number | undefined
+  acceptOffPage: (isCurrent: () => boolean) => Promise<boolean>
 }
 
 /**
@@ -138,8 +148,20 @@ export interface GridPatchFailure {
  *  retry's own failure (a `GridPatchFailure`, or just the message when no request was made). */
 export type ConflictRetryResult = boolean | { message: string }
 
-/** A cell write waiting for, or holding, its record's turn (see `patchCell`). */
+/** An undo or redo on its way to the server (see `replayStep`). */
+interface HistoryStep {
+  /** The entry it was pressed for. */
+  edit: CellEdit
+  /** The history it was pressed in. */
+  historyId: number
+  /** A step of its cell ahead of it was not applied: it is not sent. */
+  cancelled?: boolean
+}
+
+/** A cell write waiting for, or holding, its record's turn (see `writeCell`). */
 interface QueuedCellWrite {
+  /** Records the rows the write was made on. */
+  boundTo: GridWriteIdentity
   fieldId: string
   /** The value written, and the link summaries it set (link fields): the cell shows them until it is answered. */
   value: unknown
@@ -147,21 +169,26 @@ interface QueuedCellWrite {
   /** The record was on the page when the cell was written, so the cell showed every earlier write at once, and the
    *  value was made on all of them. */
   inPage: boolean
-  /** What the cell held before this write, or before an older write of the same cell that failed or that this
-   *  one replaced unsent: the write rolls back to it, and is undone to it. */
+  /** What the cell held before this write, or before an older write of the same cell made on rows of the same
+   *  account that failed or that this one replaced unsent: the write rolls back to it, and is undone to it. */
   oldValue: unknown
   oldLinkSummaries: LinkedRecordSummary[] | undefined
-  /** The row this write's value was last put on while it waited (see `showWaiting` in `patchCell`). */
+  /** The row this write's value was last put on: the one it was made on, or the one that replaced it while the write
+   *  waited (see `showWaiting` in `writeCell`). Only there is it rolled back. */
   shownOn?: MetaRecord
+  /** An undo or redo. A newer write of its cell never replaces it unsent: every step goes out, in the order pressed. */
+  replay?: HistoryStep
   /** Starts the write's turn, or ends it unsent. */
   wake: (turn: 'send' | typeof CELL_WRITE_SUPERSEDED) => void
 }
 
 interface RecordWriteQueue {
+  sheetId?: string
   /** The writes waiting their turn, in order (not the one in flight): at most one per cell. */
   waiting: QueuedCellWrite[]
-  /** For each version an accepted write was sent with, the version it returned. */
-  advanced: Map<number, number>
+  /** For each version an accepted write was sent with, the version it returned, and the write: the server holds its
+   *  value from there on. */
+  advanced: Map<number, { to: number; write: QueuedCellWrite }>
 }
 
 /** 人工补充行 B3: the value the manual-fields route treats as CLEARING a column (its isClearingManualRowValue rule). */
@@ -204,6 +231,18 @@ export function emptyGroupInfo(): Record<string, unknown> {
 export function buildSortInfo(rules: SortRule[]): { rules: Array<{ fieldId: string; desc: boolean }> } | undefined {
   if (!rules.length) return undefined
   return { rules: rules.map((r) => ({ fieldId: r.fieldId, desc: r.direction === 'desc' })) }
+}
+
+function parseSortRules(sortInfo: unknown): SortRule[] {
+  const rules = (sortInfo as { rules?: unknown } | null | undefined)?.rules
+  return (Array.isArray(rules) ? rules : []).map((r: any) => ({
+    fieldId: String(r?.fieldId ?? ''),
+    direction: r?.desc ? 'desc' as const : 'asc' as const,
+  })).filter((r) => r.fieldId)
+}
+
+function filterNodeFieldIds(node: FilterNode): string[] {
+  return isFilterGroup(node) ? node.conditions.flatMap(filterNodeFieldIds) : [node.fieldId]
 }
 
 export function buildFilterInfo(
@@ -421,7 +460,7 @@ const SEARCH_DEBOUNCE_MS = 150
 
 type GridWriteIdentity = { principal: string | null; tenant: string | undefined; orgClaim: string } | null
 
-function readGridWriteIdentity(): GridWriteIdentity {
+export function readGridWriteIdentity(): GridWriteIdentity {
   try {
     const token = readStoredToken()
     const claim = token ? parseJwtPayload(token)?.tenantId : undefined
@@ -435,9 +474,13 @@ function readGridWriteIdentity(): GridWriteIdentity {
   }
 }
 
-function sameGridWriteIdentity(left: GridWriteIdentity, right: GridWriteIdentity): boolean {
+export function sameGridWriteIdentity(left: GridWriteIdentity, right: GridWriteIdentity): boolean {
   return left !== null && right !== null && left.principal === right.principal
     && left.tenant === right.tenant && left.orgClaim === right.orgClaim
+}
+
+function sameBinding(left: GridWriteIdentity, right: GridWriteIdentity): boolean {
+  return left === right || sameGridWriteIdentity(left, right)
 }
 
 // #6075 round 3 (S1): the longest a load waits for sort/filter writes to its view that it did not send itself — an
@@ -611,6 +654,7 @@ export function resolveCreateRecordContext(args: {
 export function useMultitableGrid(opts: {
   sheetId: Ref<string>
   viewId: Ref<string>
+  sessionEpoch?: Ref<number>
   client?: MultitableApiClient
   // Initial rows per server page. Taken as given (specs drive small/large pages through it); a viewer's own choice
   // goes through setPageSize / resolvePageSize, which only ever apply GRID_PAGE_SIZE_OPTIONS.
@@ -645,6 +689,13 @@ export function useMultitableGrid(opts: {
   // redo do nothing, as during a cell patch (a step would replay an earlier, unrelated edit to the server), also
   // for an edit made since it began.
   holdsHistory?: () => boolean
+  // Told every undo or redo that was not applied, with the text to show: undo and redo return nothing, and a step
+  // nobody hears about looks like a key that does not work. The workbench shows it as a toast.
+  onHistoryReplayFailed?: (message: string) => void
+  // Told what an undo or redo stored, before the record's next write goes out. The grid shows it on the record's row;
+  // a copy the caller holds (the drawer's, of a record that is not on the page) is the caller's to bring up to date.
+  onHistoryReplayStored?: (recordId: string, fieldId: string, value: unknown, version: number) => void
+  onRowsOwnerChanged?: () => void
 }) {
   const client = opts.client ?? multitableClient
   const initialPageSize = opts.pageSize ?? DEFAULT_PAGE_SIZE
@@ -669,6 +720,7 @@ export function useMultitableGrid(opts: {
   const rowActions = ref<MetaRowActions | null>(null)
   const rowActionOverrides = ref<Record<string, MetaRowActions>>({})
   const loading = ref(false)
+  const loadError = ref<GridLoadError | null>(null)
   // A1 infinite-scroll: a SEPARATE in-flight flag for append fetches (loadMore). It must NOT reuse
   // `loading` — `loading` drives the full-screen grid spinner and is set by every full reload, while an
   // append is a quiet background fetch that should not blank the grid. Used to dedup rapid scroll events.
@@ -677,12 +729,29 @@ export function useMultitableGrid(opts: {
   // never silent. Cleared on every reset (a reset starts a fresh accumulation from page 1).
   const accumulationCapped = ref(false)
   const error = ref<string | null>(null)
-  function captureWriteGuard() {
-    const identity = readGridWriteIdentity()
+  let rowsGeneration = 0
+  function bindRows(identity: GridWriteIdentity, discarded = false) {
+    if (discarded || !sameGridWriteIdentity(rowsIdentity, identity)) {
+      rowsGeneration++
+      clearEditHistory()
+      dismissConflict()
+      lastBatchId.value = null
+      opts.onRowsOwnerChanged?.()
+    }
+    rowsIdentity = identity
+  }
+  function isRowsIdentity(identity: GridWriteIdentity) {
+    return sameGridWriteIdentity(identity, rowsIdentity)
+  }
+  function isWriteIdentityCurrent(identity: GridWriteIdentity) {
+    return isRowsIdentity(identity) && sameGridWriteIdentity(identity, readGridWriteIdentity())
+  }
+  function captureWriteGuard(identity = readGridWriteIdentity()) {
     const matchesRows = sameGridWriteIdentity(identity, rowsIdentity)
     return () => {
       // Keep this check synchronous with the client call that reads the session headers.
-      if (!matchesRows || !sameGridWriteIdentity(identity, readGridWriteIdentity())) {
+      if (!matchesRows || !sameGridWriteIdentity(identity, readGridWriteIdentity())
+        || !sameGridWriteIdentity(identity, rowsIdentity)) {
         error.value = fallback('grid.errorSessionChanged')
         throw Object.assign(new Error(error.value), { code: 'SESSION_CHANGED' })
       }
@@ -725,6 +794,7 @@ export function useMultitableGrid(opts: {
   // Invalidate immediately, including an away/back roundtrip hidden by Vue's batched watcher.
   watch([opts.sheetId, opts.viewId], () => {
     rangeContextId++
+    loadError.value = null
     if (manualRowsOnly.value) {
       resetManualRowsScope(false)
       manualFilterResetCount.value++
@@ -806,8 +876,41 @@ export function useMultitableGrid(opts: {
   // (selectView + an explicit loadViewData that runs BEFORE the view-switch watcher), write the PREVIOUS view's
   // staged rules into the new view — and it writes only the facet(s) that differ from this baseline. Every
   // assignment installs a NEW object, so object identity doubles as the generation for compare-and-set.
-  type SortFilterBaseline = { viewId: string; sortKey: string; filterKey: string }
+  // `identity` / `personal`: whose session read it, and whether it was the user's own (personal) config. Edits staged on
+  // it stay with that account, and never move from a personal config to the shared view. A key of '' is not known (see
+  // `overtook` in syncFromView): that facet counts as changed.
+  type SortFilterBaseline = { viewId: string; sortKey: string; filterKey: string; identity: GridWriteIdentity; personal: boolean }
   let sortFilterBaseline: SortFilterBaseline | null = null
+  // An 应用 the server did not take: the next read of the view that lands puts the stored rules back over that edit.
+  let refusedSortFilter: SortFilterBaseline | null = null
+  // Sort/filter writes not settled yet, with the facets each one carries.
+  const unsettledWrites = new Set<{ viewId: string; sort: boolean; filter: boolean }>()
+  // The rules the rows shown were read with, as opposed to the toolbar's, which may be staged. The sort follows an 应用
+  // at once, like the header arrows; the filter changes only when a read lands.
+  const appliedSortRules = shallowRef<SortRule[]>([])
+  const appliedFilter = shallowRef<{ key: string; fieldIds: string[] } | null>(null)
+  const isPersonalConfig = (viewId: string) => opts.isPersonalMode?.(viewId) === true
+  // Leaving personal mode (a reset, or a context refresh that finds no saved override) drops what was staged in it: it
+  // was meant for this user only, and from here on 应用 writes to the shared view.
+  watch(() => [opts.viewId.value, isPersonalConfig(opts.viewId.value)] as const, ([viewId, personal], [previousId, wasPersonal]) => {
+    if (viewId !== previousId || personal || !wasPersonal) return
+    if (sortFilterDirty.value) {
+      sortFilterDirty.value = false
+      if (loadedSortFilter) showSortFilter(loadedSortFilter)
+    }
+    // Read under personal mode: nothing can be saved from it to the shared view, so read that one now.
+    if (sortFilterBaseline?.personal) void loadViewData(page.value.offset)
+  }, { flush: 'sync' })
+  // The stored sort/filter last read, to go back to.
+  let loadedSortFilter: { sortInfo?: unknown; filterInfo?: unknown } | null = null
+  // An account other than the one that staged the edits must not see them, also when its own read fails.
+  function dropOtherAccountsEdits() {
+    if (sortFilterBaseline && !sameBinding(sortFilterBaseline.identity, readGridWriteIdentity())) resetSortFilterState()
+  }
+  function stagedOn(viewId: string): SortFilterBaseline | null {
+    const baseline = sortFilterDirty.value ? sortFilterBaseline : null
+    return baseline?.viewId === viewId && !(baseline.personal && !isPersonalConfig(viewId)) ? baseline : null
+  }
   // Sort/filter writes still in flight, per view: the tail of that view's write chain (#6075 round 2). Writes to
   // one view are SERIALISED — each is sent only after the previous one settled — so the server applies them in
   // the order the user pressed 应用 (last write wins); and loadViewData reads a view only after the writes to it have
@@ -841,6 +944,15 @@ export function useMultitableGrid(opts: {
 
   // Server-side search
   const searchQuery = ref('')
+  // A grid may still display its previous rows during search debounce or after a failed
+  // refresh. Consumers that send data elsewhere must only offer rows from this query.
+  const rowQuery = computed(() => ({
+    sheet: opts.sheetId.value, view: opts.viewId.value, session: opts.sessionEpoch?.value,
+    search: searchQuery.value, viewerFilter: viewerFilterParam.value, manual: manualRowsOnly.value,
+  }))
+  const loadedRowQuery = shallowRef<typeof rowQuery.value | null>(null)
+  const rowsMatchQuery = computed(() => !loading.value && !loadError.value && loadedRowQuery.value === rowQuery.value)
+
   let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
   function setSearchQuery(q: string) {
@@ -862,15 +974,46 @@ export function useMultitableGrid(opts: {
   const historyIndex = ref(-1)
   const canUndo = computed(() => historyIndex.value >= 0)
   const canRedo = computed(() => historyIndex.value < editHistory.value.length - 1)
+  // The versions this history's own accepted writes moved each record through (from → to). An undo or redo is sent
+  // from the version its entry holds, followed through these: the server then takes it only while nobody else has
+  // written the record since. Emptied with the history.
+  const ownVersions = new Map<string, Map<number, number>>()
+  // Counts the histories: a step pressed in an earlier one is not sent.
+  let historyId = 0
 
   // --- Data loading ---
+
+  function discardPage(identity: GridWriteIdentity) {
+    // Clearing the new sheet must not interrupt another sheet's pending saves.
+    bindRows(identity, true)
+    fields.value = []
+    fieldPermissions.value = {}
+    viewPermission.value = null
+    capabilityOrigin.value = null
+    rowActions.value = null
+    rows.value = []
+    linkSummaries.value = {}
+    personSummaries.value = {}
+    attachmentSummaries.value = {}
+    rowActionOverrides.value = {}
+    page.value = { offset: 0, limit: pageSize.value, total: 0, hasMore: false }
+    accumulationCapped.value = false
+  }
 
   // `size` (setPageSize): read at that page size and adopt it only when the read lands — a failed or superseded
   // read leaves the size, page and rows as they were (never page-N rows labelled with the new size's page math).
   async function loadViewData(offset = 0, size?: number) {
+    await readPage(offset, size)
+  }
+
+  // A conflict reload may need a second read for a record outside the page. Only the
+  // request that actually installed this page can attest that it is still current.
+  // `apply`: the user pressed 应用 (or a header sort / 清除筛选). Only then are staged sort/filter edits saved to the view.
+  async function readPage(offset: number, size?: number, reload?: ConflictReload, apply = false): Promise<(() => boolean) | undefined> {
     const sid = opts.sheetId.value
     const vid = opts.viewId.value
     if (!sid) return
+    let loadIdentity = rowsIdentity
     const requestId = ++latestLoadRequestId
     const contextId = rangeContextId
     const onlyManual = manualRowsOnly.value
@@ -887,8 +1030,10 @@ export function useMultitableGrid(opts: {
     const limit = size ?? pageSize.value
     loading.value = true
     error.value = null
+    loadError.value = null
     try {
-      // Persist dirty sort/filter before loading — but ONLY state that was loaded from `vid` itself. Anything
+      // On 应用, persist dirty sort/filter before loading; any other read leaves them staged (syncFromView keeps them).
+      // And ONLY state that was loaded from `vid` itself. Anything
       // else is either the previous view's (create-view path: selectView + an explicit loadViewData run before
       // the view-switch watcher resets) or not known yet (vid's load in flight / failed). Writing it would put
       // foreign rules into vid, or wipe vid's stored rules with an empty toolbar — drop it instead; the load
@@ -897,8 +1042,8 @@ export function useMultitableGrid(opts: {
       const writesAhead = vid ? sortFilterWriteTails.get(vid) : undefined
       let ownWrite: Promise<void> | undefined
       if (sortFilterDirty.value && vid) {
-        if (sortFilterBaseline?.viewId === vid) ownWrite = persistSortFilter(vid)
-        else resetSortFilterState()
+        if (!stagedOn(vid)) resetSortFilterState()
+        else if (apply) ownWrite = persistSortFilter(vid)
       }
       // Read-after-write (#6075 round 2): do not read vid while a sort/filter write to it is in flight — a GET that
       // overtakes the PATCH returns the pre-write rules, and syncing from it would show (and baseline) a state the
@@ -909,7 +1054,14 @@ export function useMultitableGrid(opts: {
       if (writesAhead) await settleWithin(Promise.all([writesAhead, ownWrite]), SORT_FILTER_WRITE_WAIT_MS)
       else if (ownWrite) await ownWrite
       if (!isCurrentRequest()) return
-      const loadIdentity = readGridWriteIdentity()
+      const query = rowQuery.value
+      loadIdentity = readGridWriteIdentity()
+      const ahead = [...unsettledWrites].filter(write => write.viewId === vid)
+      const overtook = { sort: ahead.some(write => write.sort), filter: ahead.some(write => write.filter) }
+      const current = () => isCurrentRequest() && contextId === rangeContextId
+        && sameGridWriteIdentity(loadIdentity, readGridWriteIdentity())
+        && (!reload || (conflict.value === reload.conflict && sameGridWriteIdentity(loadIdentity, rowsIdentity)))
+      if (reload && !current()) return
       const data = await client.loadView({
         sheetId: sid,
         viewId: vid || undefined,
@@ -920,29 +1072,41 @@ export function useMultitableGrid(opts: {
         viewerFilter: viewerFilterParam.value,
         manualRowsOnly: onlyManual || undefined,
       })
-      if (!isCurrentRequest()) return
+      if (!isCurrentRequest() || (reload && !current())) return
+      if (!sameBinding(loadIdentity, readGridWriteIdentity())) {
+        dropOtherAccountsEdits()
+        discardPage(null)
+        loadError.value = { kind: 'failed' }
+        error.value = fallback('grid.errorLoadViewData')
+        return
+      }
       const serverPage = data.page
       const serverRows = data.rows ?? []
       if (serverPage && !serverRows.length && offset > 0 && offset >= serverPage.total) {
         const fallbackOffset = Math.max(0, Math.floor(Math.max(serverPage.total - 1, 0) / limit) * limit)
         if (fallbackOffset !== offset) {
-          await loadViewData(fallbackOffset, size)
+          return readPage(fallbackOffset, size, reload)
+        }
+      }
+      if (reload) {
+        const { recordId, serverVersion } = reload.conflict
+        const incoming = serverRows.find(row => row.id === recordId)
+        if (incoming) {
+          // A realtime update can advance this row while the page is in flight.
+          const shown = rows.value.find(row => row.id === recordId)
+          if (incoming.version < Math.max(serverVersion ?? 0, shown?.version ?? 0, reload.copyVersion?.() ?? 0)) return
+        } else if (!await reload.acceptOffPage(current) || !current()) {
+          // Keep the drawer mounted with its drafts until the record is available off-page.
           return
         }
       }
       if (limit !== pageSize.value) pageSize.value = limit
       fields.value = data.fields ?? []
+      bindRows(loadIdentity)
       rows.value = serverRows
-      if (!sameGridWriteIdentity(rowsIdentity, loadIdentity)) {
-        clearEditHistory()
-        conflict.value = null
-      }
-      rowsIdentity = loadIdentity
-      // A1: this is the RESET/REPLACE path (filter/sort/search/view/sheet change, pagination, mutation
-      // reload). It bumped latestLoadRequestId above, so any in-flight append is already superseded; here
-      // we also clear the accumulation latches so a fresh page-1 set starts a clean accumulation.
+      loadedRowQuery.value = (!vid || data.view?.id === vid) && current() ? query : null
+      // A replacement starts a fresh accumulation.
       accumulationCapped.value = false
-      loadingMore.value = false
       linkSummaries.value = data.linkSummaries ?? {}
       personSummaries.value = data.personSummaries ?? {}
       attachmentSummaries.value = data.attachmentSummaries ?? {}
@@ -958,17 +1122,39 @@ export function useMultitableGrid(opts: {
       // No view ⇒ the server applied no sort/filter/hidden columns/grouping, so the grid must not claim any
       // (客户反馈 2026-09-24 #5). It stays "not known" too (no baseline, no viewStateLoadedFor): with no view to
       // compare against, nothing may be persisted.
-      if (data.view) syncFromView(data.view, vid || undefined)
+      if (data.view) syncFromView(data.view, vid || undefined, loadIdentity, overtook)
       else resetViewState()
       if (contextId === rangeContextId) loadedRangeContextId = contextId
+      return current
     } catch (e: any) {
       if (!isCurrentRequest()) return
+      // Nothing to show instead: a refused edit stays staged for the user to 应用 again.
+      refusedSortFilter = null
+      dropOtherAccountsEdits()
       error.value = e.message ?? fallback('grid.errorLoadViewData')
-      // This reset superseded any append in flight (whose own `finally` therefore leaves the flag alone) and will
-      // not land to clear it: clear it here, or scrolling stays blocked until some later reset succeeds.
-      loadingMore.value = false
+      // A 403 counts as denied only when it carries an error code; a page rewritten on the way and the password-change answer are failed loads.
+      const code = e?.code
+      const denied = e?.status === 403 && typeof code === 'string' && code.length > 0
+        && code !== GATEWAY_INTERFERENCE && code !== 'PASSWORD_CHANGE_REQUIRED'
+      const kind = denied ? 'denied' : 'failed'
+      loadError.value = { kind }
+      // Keep cached rows for a temporary failure within their original view.
+      const keepRows = loadedRangeContextId === contextId && kind === 'failed' && isWriteIdentityCurrent(loadIdentity)
+      if (!keepRows) {
+        // The grid no longer shows these rows: drop the edit history and the conflict too, as a view switch does.
+        if (denied) {
+          for (const [recordId, queue] of recordWriteQueues) {
+            if (queue.sheetId === sid) retireRecordWrites(recordId)
+          }
+        }
+        discardPage(isWriteIdentityCurrent(loadIdentity) ? loadIdentity : null)
+      }
     } finally {
-      if (requestId === latestLoadRequestId) loading.value = false
+      if (requestId === latestLoadRequestId) {
+        loading.value = false
+        // This request superseded the append even if we decided against installing the page.
+        loadingMore.value = false
+      }
     }
   }
 
@@ -1009,9 +1195,15 @@ export function useMultitableGrid(opts: {
     if (!sid) return
     // Dedup rapid scroll (already appending) + don't race a full reset (loading) + nothing more to fetch.
     if (loadingMore.value || loading.value || !canLoadMore.value) return
+    const identity = readGridWriteIdentity()
+    if (!sameGridWriteIdentity(identity, rowsIdentity)) {
+      error.value = fallback('grid.errorSessionChanged')
+      return
+    }
 
     const requestId = ++latestLoadRequestId
     const appendToken = appendGeneration
+    const query = rowQuery.value
     const onlyManual = manualRowsOnly.value
     loadingMore.value = true
     const startCount = rows.value.length
@@ -1030,7 +1222,7 @@ export function useMultitableGrid(opts: {
       // in flight → DROP this page. Appending it would mix stale, cross-filter rows onto the fresh set,
       // breaking the "masked/filtered/sorted per fetch" contract. The reset already replaced rows.
       // A grouping change since (appendGeneration) drops it too: grouped page 1 is one page, not two.
-      if (requestId !== latestLoadRequestId || appendToken !== appendGeneration
+      if (requestId !== latestLoadRequestId || appendToken !== appendGeneration || !isWriteIdentityCurrent(identity)
         || sid !== opts.sheetId.value || vid !== opts.viewId.value || onlyManual !== manualRowsOnly.value) return
       const serverPage = data.page
       const serverRows = data.rows ?? []
@@ -1041,7 +1233,10 @@ export function useMultitableGrid(opts: {
       if (serverRows.length) {
         const held = new Set(rows.value.map((r) => r.id))
         const fresh = serverRows.filter((r) => !held.has(r.id))
-        if (fresh.length) rows.value = [...rows.value, ...fresh]
+        if (fresh.length) {
+          if (query !== loadedRowQuery.value || (vid && data.view?.id !== vid)) loadedRowQuery.value = null
+          rows.value = [...rows.value, ...fresh]
+        }
       }
       // MERGE the three display-summary maps by recordId (never replace — see mergeSummaryMap).
       linkSummaries.value = mergeSummaryMap(linkSummaries.value, data.linkSummaries)
@@ -1093,6 +1288,10 @@ export function useMultitableGrid(opts: {
     nestedFilterNodes.value = null
     sortFilterDirty.value = false
     sortFilterBaseline = null
+    refusedSortFilter = null
+    loadedSortFilter = null
+    appliedSortRules.value = []
+    appliedFilter.value = null
     liveDiscard = null
   }
 
@@ -1151,32 +1350,53 @@ export function useMultitableGrid(opts: {
       ?? emptyFilterInfo(filterConjunction.value)
   }
 
-  // `forViewId`: the view the caller asked for (loadViewData passes its request's viewId). The view's own
-  // `id` wins when present, so state is only ever attributed to the view it was actually read from.
-  function syncFromView(view: { id?: string; filterInfo?: Record<string, unknown>; sortInfo?: Record<string, unknown>; hiddenFieldIds?: string[]; fieldOrder?: string[] }, forViewId?: string) {
-    // The loaded view is AUTHORITATIVE for sort + filter (客户反馈 2026-09-24 #5): a view whose sortInfo has no
-    // `rules` array (a new view is created with `sortInfo: {}`) or whose filterInfo has no `conditions` means
-    // "no sort" / "no filter", NOT "keep whatever the previous view left in the toolbar". Keeping it showed the
-    // previous view's 排序 badge + header arrows on the new view, and the next 应用 / header click / 清除筛选
-    // then PERSISTED those foreign rules into it.
-    // Parse server sort
-    const rawSortRules = view.sortInfo && Array.isArray((view.sortInfo as any).rules)
-      ? ((view.sortInfo as any).rules as any[])
-      : []
-    sortRules.value = rawSortRules.map((r: any) => ({
-      fieldId: String(r?.fieldId ?? ''),
-      direction: r?.desc ? 'desc' as const : 'asc' as const,
-    })).filter((r) => r.fieldId)
+  /** Put a stored sort/filter into the toolbar. */
+  function showSortFilter(stored: { sortInfo?: unknown; filterInfo?: unknown }) {
+    sortRules.value = parseSortRules(stored.sortInfo)
     // Parse server filter (nesting-aware). The flat `filterRules` mirror the top-level LEAF conditions for
     // the current flat toolbar; if the stored filter has any subgroup, the full ordered tree is kept in
     // `nestedFilterNodes` so save round-trips faithfully (the old flat parse silently dropped group nodes —
     // a group has no fieldId, so `.filter(r => r.fieldId)` discarded it and the next save lost it).
     // parseFilterTree returns null for an absent / `{}` / no-conditions filterInfo ⇒ everything cleared.
-    const tree = parseFilterTree(view.filterInfo)
+    const tree = parseFilterTree(stored.filterInfo)
     filterConjunction.value = tree?.conjunction ?? 'and'
     filterRules.value = tree ? tree.nodes.filter((n): n is FilterRule => !isFilterGroup(n)) : []
     filterGroups.value = tree ? tree.nodes.filter((n): n is FilterGroup => isFilterGroup(n)) : []
     nestedFilterNodes.value = tree && tree.nodes.some(isFilterGroup) ? tree.nodes : null
+  }
+
+  // `forViewId`: the view the caller asked for (loadViewData passes its request's viewId). The view's own
+  // `id` wins when present, so state is only ever attributed to the view it was actually read from.
+  // Edits staged in the toolbar on this same view, by the same account, stay staged per facet over the rules just read.
+  // `overtook`: the facets a write was still carrying when this read went out (SORT_FILTER_WRITE_WAIT_MS), so what was
+  // read may be about to change. A staged edit of such a facet stays staged and is sent on 应用 whatever was read; else
+  // undoing the write would look like no change.
+  function syncFromView(view: { id?: string; filterInfo?: Record<string, unknown>; sortInfo?: Record<string, unknown>; hiddenFieldIds?: string[]; fieldOrder?: string[] }, forViewId?: string, identity = readGridWriteIdentity(), overtook = { sort: false, filter: false }) {
+    const loadedViewId = typeof view.id === 'string' && view.id ? view.id : (forViewId ?? opts.viewId.value)
+    const staged = stagedOn(loadedViewId)
+    const before = staged && sameBinding(staged.identity, identity) ? staged : null
+    const refused = refusedSortFilter?.viewId === loadedViewId ? refusedSortFilter : null
+    refusedSortFilter = null
+    const isStaged = (key: string, stored: string, rejected?: string) => key !== stored && key !== rejected
+    // An edit that names a column deleted since cannot be saved; it would have the server refuse the other facet too.
+    // (A stored rule can name a column this user does not see, so only a column new in the edit counts.)
+    const namesOnlyKnown = (staged: string[], stored: string[]) => !fields.value.length
+      || staged.every(id => stored.includes(id) || fields.value.some(field => field.id === id))
+    const storedNodes = parseFilterTree(view.filterInfo)?.nodes ?? []
+    const stagedSort = before && isStaged(JSON.stringify(currentSortInfo()), before.sortKey, refused?.sortKey)
+      && namesOnlyKnown(sortRules.value.map(rule => rule.fieldId), parseSortRules(view.sortInfo).map(rule => rule.fieldId))
+      ? sortRules.value : null
+    const stagedFilter = before && isStaged(JSON.stringify(currentFilterInfo()), before.filterKey, refused?.filterKey)
+      && namesOnlyKnown([...filterRules.value, ...filterGroups.value].flatMap(filterNodeFieldIds), storedNodes.flatMap(filterNodeFieldIds))
+      ? { rules: filterRules.value, groups: filterGroups.value, conjunction: filterConjunction.value, nested: nestedFilterNodes.value }
+      : null
+    // The loaded view is AUTHORITATIVE for sort + filter (客户反馈 2026-09-24 #5): a view whose sortInfo has no
+    // `rules` array (a new view is created with `sortInfo: {}`) or whose filterInfo has no `conditions` means
+    // "no sort" / "no filter", NOT "keep whatever the previous view left in the toolbar". Keeping it showed the
+    // previous view's 排序 badge + header arrows on the new view, and the next 应用 / header click / 清除筛选
+    // then PERSISTED those foreign rules into it.
+    loadedSortFilter = { sortInfo: view.sortInfo, filterInfo: view.filterInfo }
+    showSortFilter(loadedSortFilter)
     // Authoritative like sort/filter (#6075 round 2): no hidden list on the loaded view ⇒ every column shown,
     // never "keep the previous view's hidden columns".
     hiddenFieldIds.value = Array.isArray(view.hiddenFieldIds) ? [...view.hiddenFieldIds] : []
@@ -1198,10 +1418,25 @@ export function useMultitableGrid(opts: {
     // Re-established from the server: a pending discard's restore must not put the stale baseline back over it.
     liveDiscard = null
     // This state now IS the named view's stored sort/filter — the baseline persistSortFilter diffs against.
-    const loadedViewId = typeof view.id === 'string' && view.id ? view.id : (forViewId ?? opts.viewId.value)
     sortFilterBaseline = loadedViewId
-      ? { viewId: loadedViewId, sortKey: JSON.stringify(currentSortInfo()), filterKey: JSON.stringify(currentFilterInfo()) }
+      ? { viewId: loadedViewId, sortKey: JSON.stringify(currentSortInfo()), filterKey: JSON.stringify(currentFilterInfo()), identity, personal: isPersonalConfig(loadedViewId) }
       : null
+    appliedSortRules.value = sortRules.value.map(rule => ({ ...rule }))
+    appliedFilter.value = {
+      key: JSON.stringify(currentFilterInfo()),
+      fieldIds: [...new Set([...filterRules.value, ...filterGroups.value].flatMap(filterNodeFieldIds))],
+    }
+    if (sortFilterBaseline && stagedSort && overtook.sort) sortFilterBaseline.sortKey = ''
+    if (sortFilterBaseline && stagedFilter && overtook.filter) sortFilterBaseline.filterKey = ''
+    if (stagedSort) sortRules.value = stagedSort
+    if (stagedFilter) {
+      filterRules.value = stagedFilter.rules
+      filterGroups.value = stagedFilter.groups
+      filterConjunction.value = stagedFilter.conjunction
+      nestedFilterNodes.value = stagedFilter.nested
+    }
+    sortFilterDirty.value = !!sortFilterBaseline
+      && (JSON.stringify(currentSortInfo()) !== sortFilterBaseline.sortKey || JSON.stringify(currentFilterInfo()) !== sortFilterBaseline.filterKey)
     // …and the column / grouping state now IS that view's too (the gate persistHiddenFields / setGroupFields use).
     viewStateLoadedFor = loadedViewId || null
   }
@@ -1213,9 +1448,12 @@ export function useMultitableGrid(opts: {
   // Slice 3d: the personal write is ADDITIVE (read-merge-write) — a single-facet edit (e.g. { sortInfo }) must
   // not wipe the actor's other personal facets, because the backend PUT replaces the whole row. See
   // utils/personal-config-write.ts. The shared (updateView) path is unchanged.
-  async function persistViewConfig(vid: string, input: PersonalViewConfigOverlay, checkSession: () => void) {
+  // `personal`: the mode when the user made the edit. A write can wait behind others, and one made for this user only is
+  // not sent at all once the view is back in shared mode.
+  async function persistViewConfig(vid: string, input: PersonalViewConfigOverlay, checkSession: () => void, personal = isPersonalConfig(vid)) {
     checkSession()
-    if (opts.isPersonalMode?.(vid)) {
+    if (personal && !isPersonalConfig(vid)) throw new Error('personal mode was left before this edit was saved')
+    if (personal) {
       await writePersonalConfigMerged({
         getPersonalViewConfig: (viewId) => client.getPersonalViewConfig(viewId),
         putPersonalViewConfig: (viewId, overlay) => {
@@ -1244,6 +1482,7 @@ export function useMultitableGrid(opts: {
     // Fail closed: never write sort/filter state that was not loaded FROM this view (see sortFilterBaseline).
     const baseline = sortFilterBaseline
     if (!baseline || baseline.viewId !== viewId) return
+    refusedSortFilter = null
     // Send ONLY the facet(s) the user changed against the baseline: a header click must not rewrite the stored
     // filter (nor, in personal mode, pin the shared filter into the overlay). A changed facet goes out with an
     // explicit value — the explicit empty included — so clearing the last rule is actually saved: an omitted key
@@ -1264,30 +1503,37 @@ export function useMultitableGrid(opts: {
     // stores `sent`, so a 应用 pressed while this write is in flight diffs against it — re-adding the rule this
     // write removes is a real change and is sent (last write wins), not "unchanged" against the stale pre-write
     // baseline and silently dropped.
-    const sent: SortFilterBaseline = { viewId, sortKey, filterKey }
+    const sent: SortFilterBaseline = { ...baseline, sortKey, filterKey, personal: isPersonalConfig(viewId) }
     sortFilterBaseline = sent
+    const unsettled = { viewId, sort: !!input.sortInfo, filter: !!input.filterInfo }
+    unsettledWrites.add(unsettled)
     try {
-      await enqueueSortFilterWrite(viewId, () => persistViewConfig(viewId, input, checkSession))
+      await enqueueSortFilterWrite(viewId, () => persistViewConfig(viewId, input, checkSession, sent.personal))
     } catch {
       // The write failed, so the view still stores `baseline`. Compare-and-set: roll back ONLY while `sent` is
       // still the current generation. A later 应用 (it diffed against `sent`), a load's re-sync, a view switch or a
       // discard have each installed a newer object, and restoring over it would put a stale — possibly another
       // view's — baseline and dirty flag under the current view. Rolled back, the edit is staged again — but the
       // load that sent it goes on to read the view, and its re-sync replaces the staged edit with the stored rules.
-      // Only when that read fails too does the edit stay staged for the next load to retry. So the failure is
+      // Only when that read fails too does the edit stay staged, for the user to press 应用 again. So the failure is
       // always surfaced (#6075 round 3, S2), whether or not the rollback applied.
-      if (sortFilterBaseline === sent) {
+      if (sortFilterBaseline === sent && !(sent.personal && !isPersonalConfig(viewId))) {
         sortFilterBaseline = baseline
         sortFilterDirty.value = true
+        refusedSortFilter = sent
+        appliedSortRules.value = parseSortRules(loadedSortFilter?.sortInfo)
       }
       opts.onSortFilterWriteFailed?.(viewId)
+    } finally {
+      unsettledWrites.delete(unsettled)
     }
   }
 
   function applySortFilter() {
     sortFilterDirty.value = true
+    appliedSortRules.value = sortRules.value.map(rule => ({ ...rule }))
     page.value = { ...page.value, offset: 0 }
-    loadViewData(0)
+    void readPage(0, undefined, undefined, true)
   }
 
   // --- Pagination ---
@@ -1362,9 +1608,10 @@ export function useMultitableGrid(opts: {
     // server in the order they were made, or an older one committing last leaves stored != screen. Reads of this
     // view (loadViewData) wait for the queue, so a page-1 reload sees the last of them.
     try {
+      const personal = isPersonalConfig(vid)
       await enqueueSortFilterWrite(vid, () => persistViewConfig(vid, {
         groupInfo: next.length ? ({ fieldIds: next, fieldId: next[0] } as Record<string, unknown>) : emptyGroupInfo(),
-      }, checkSession))
+      }, checkSession, personal))
     } catch (e) {
       if ((e as { code?: string })?.code === 'SESSION_CHANGED') return
     }
@@ -1412,8 +1659,9 @@ export function useMultitableGrid(opts: {
     sortFilterDirty.value = true
   }
 
-  function removeSortRule(fieldId: string) {
-    sortRules.value = sortRules.value.filter((r) => r.fieldId !== fieldId)
+  /** `index`: the one rule to remove, for a view stored with the same column twice. */
+  function removeSortRule(fieldId: string, index?: number) {
+    sortRules.value = sortRules.value.filter((r, at) => r.fieldId !== fieldId || (index !== undefined && at !== index))
     sortFilterDirty.value = true
   }
 
@@ -1493,10 +1741,26 @@ export function useMultitableGrid(opts: {
     return rowActions.value
   }
 
+  /**
+   * The page read after a row was added or deleted. A read the user has asked for meanwhile (another page, another view)
+   * arrives first: replaced by this one, it would leave them on the page they had left. Another sheet has no such row.
+   */
+  async function reloadAfterRowWrite(sheetId: string, viewId: string, identity: GridWriteIdentity) {
+    // A view just chosen starts its read in a watcher.
+    if (opts.viewId.value !== viewId) await nextTick()
+    if (loading.value && opts.sheetId.value === sheetId) {
+      await new Promise<void>((resolve) => {
+        const stop = watch(loading, (busy) => { if (!busy) { stop(); resolve() } }, { flush: 'sync' })
+      })
+    }
+    if (opts.sheetId.value === sheetId && isWriteIdentityCurrent(identity)) await loadViewData(page.value.offset)
+  }
+
   // Returns the NEW record id on success (客户反馈 2026-10-27: the workbench opens it, so a person does not have to
   // scroll to the bottom to find the empty row), or null with `error` set. Callers that ignore it are unchanged.
   async function createRecord(data?: Record<string, unknown>): Promise<string | null> {
-    const checkSession = captureWriteGuard()
+    const writeIdentity = readGridWriteIdentity()
+    const checkSession = captureWriteGuard(writeIdentity)
     error.value = null
     const context = resolveCreateRecordContext({
       sheetId: opts.sheetId.value,
@@ -1508,6 +1772,8 @@ export function useMultitableGrid(opts: {
     }
     if (!opts.sheetId.value && context.sheetId) opts.sheetId.value = context.sheetId
     if (!opts.viewId.value && context.viewId) opts.viewId.value = context.viewId
+    const sheetId = opts.sheetId.value
+    const viewId = opts.viewId.value
     try {
       checkSession()
       const { record } = await client.createRecord({
@@ -1515,9 +1781,12 @@ export function useMultitableGrid(opts: {
         viewId: context.viewId,
         data,
       })
-      await loadViewData(page.value.offset)
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
+      await reloadAfterRowWrite(sheetId, viewId, writeIdentity)
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
       return record?.id ?? null
     } catch (e: any) {
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
       error.value = e.message ?? fallback('grid.errorCreateRecord')
       return null
     }
@@ -1528,45 +1797,55 @@ export function useMultitableGrid(opts: {
   // Returns the NEW record id on success (so the caller can open/select the clone), or null on failure with
   // `error` set; mirrors the create/delete catch shape.
   async function duplicateRecord(recordId: string): Promise<string | null> {
-    const checkSession = captureWriteGuard()
+    const writeIdentity = readGridWriteIdentity()
+    const checkSession = captureWriteGuard(writeIdentity)
     error.value = null
-    const context = resolveCreateRecordContext({
-      sheetId: opts.sheetId.value,
-      viewId: opts.viewId.value,
-    })
+    const sheetId = opts.sheetId.value
+    const viewId = opts.viewId.value
+    const context = resolveCreateRecordContext({ sheetId, viewId })
     try {
       checkSession()
       const { record } = await client.duplicateRecord(recordId, {
         sheetId: context.sheetId,
         viewId: context.viewId,
       })
-      await loadViewData(page.value.offset)
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
+      await reloadAfterRowWrite(sheetId, viewId, writeIdentity)
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
       return record?.id ?? null
     } catch (e: any) {
-      error.value = e.message ?? fallback('grid.errorDuplicateRecord')
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
+      const message = e.message ?? fallback('grid.errorDuplicateRecord')
+      error.value = isWriteRefused(e) ? message : `${fallback('grid.copyUnconfirmed')} ${message}`
       return null
     }
   }
 
-  async function deleteRecord(recordId: string): Promise<boolean> {
-    const checkSession = captureWriteGuard()
+  /** `version`: the one the user saw when confirming. A page read since then can hold a newer one, or no such row. */
+  async function deleteRecord(recordId: string, version?: number): Promise<boolean> {
+    const writeIdentity = readGridWriteIdentity()
+    const checkSession = captureWriteGuard(writeIdentity)
     error.value = null
     const deleteActions = resolveRowActions(recordId)
     if (deleteActions?.canDelete === false) return rejectRowDelete(deleteActions.deleteBlockedReason)
+    const sheetId = opts.sheetId.value
+    const viewId = opts.viewId.value
     try {
       const row = rows.value.find((r) => r.id === recordId)
       checkSession()
-      await client.deleteRecord(recordId, row?.version)
-      await loadViewData(page.value.offset)
-      return true
+      await client.deleteRecord(recordId, version ?? row?.version)
+      if (!isWriteIdentityCurrent(writeIdentity)) return false
+      await reloadAfterRowWrite(sheetId, viewId, writeIdentity)
+      return isWriteIdentityCurrent(writeIdentity)
     } catch (e: any) {
+      if (!isWriteIdentityCurrent(writeIdentity)) return false
       error.value = e.message ?? fallback('grid.errorDeleteRecord')
       return false
     }
   }
 
-  async function reloadCurrentPage() {
-    await loadViewData(page.value.offset)
+  function reloadCurrentPage(reload?: ConflictReload) {
+    return readPage(page.value.offset, undefined, reload)
   }
 
   /**
@@ -1580,21 +1859,29 @@ export function useMultitableGrid(opts: {
    *   is still a conflict. A record off the page (a deep-linked one) keeps its version: its copy takes a write only
    *   once it is accepted.
    * - A write still waiting when the same cell is written again is not sent (it returns `CELL_WRITE_SUPERSEDED`):
-   *   only the cell's newest value goes out, rolled back and undone to what the cell held before the older one.
-   * - The record's row keeps showing the writes still waiting, also when it was reloaded or merged meanwhile (the
-   *   server's answer to an older write brings its own link summaries for every link field). A write accepted after
-   *   the row was reloaded from an older version is shown on it; one rejected is rolled back on it.
+   *   only the cell's newest value goes out, rolled back and undone to what the cell held before the older one
+   *   made on rows of the same account.
+   * - The record's row keeps showing waiting writes made on rows of the same account, also when it was reloaded
+   *   or merged meanwhile (the server's answer to an older write brings its own link summaries for every link
+   *   field). A write accepted after the row was reloaded from an older version is shown on it; one rejected is
+   *   rolled back where its value was put, to what that row held. An answer older than the row loaded since leaves
+   *   the row alone.
    * - It counts as in flight from the call on (undo, redo and range writes are refused until it is answered), and
    *   goes to the sheet and view it was made in; its answer after a move to another sheet or view does not enter
    *   that one's undo history, nor its conflict unless the record is in the rows shown (after a move to another
    *   sheet these are the old sheet's rows until the new sheet's rows land).
+   * - An undo or redo (`replay`, see `replayStep`) takes its record's turn like a save, so a save made while it is
+   *   out follows it with the version it returned. It is sent from the version its history entry holds, does not
+   *   enter the history, raises no conflict to retry, and does not count as a save in flight (the next step can be
+   *   pressed at once).
    */
-  async function patchCell(
+  async function writeCell(
     recordId: string,
     fieldId: string,
     value: unknown,
     version: number,
     options?: {
+      writeIdentity?: GridWriteIdentity
       previousLinkSummaries?: LinkedRecordSummary[]
       nextLinkSummaries?: LinkedRecordSummary[]
       /** Told the record's version the server returned for THIS write. */
@@ -1602,18 +1889,32 @@ export function useMultitableGrid(opts: {
       /** false: send the version given, never one of this record's own accepted writes returned (the caller's
        *  copy of the record takes a write only once it is accepted, as an off-page one does). */
       chainVersion?: boolean
+      /** What the cell held, for a record that is not on the page (the caller's copy shows it): the write is undone
+       *  to it. A write of such a record that names none stays out of the undo history: its undo would empty the
+       *  cell. Name it also for an empty cell (`undefined`). */
+      previousValue?: unknown
     },
+    replay?: HistoryStep,
   ): Promise<GridPatchFailure | typeof CELL_WRITE_SUPERSEDED | null> {
-    const writeIdentity = readGridWriteIdentity()
-    const checkSession = captureWriteGuard()
+    const rowsIdentityAtCall = rowsIdentity
+    const writeIdentity = options?.writeIdentity !== undefined ? options.writeIdentity : readGridWriteIdentity()
+    const checkSession = captureWriteGuard(writeIdentity)
+    // A refused edit must never replace a pending one, even if the original user returns before its turn.
+    if (options?.writeIdentity !== undefined ? !isWriteIdentityCurrent(writeIdentity) : !sameBinding(writeIdentity, rowsIdentity)) {
+      error.value = fallback('grid.errorSessionChanged')
+      return { recordId, fieldId, attemptedValue: value, code: 'SESSION_CHANGED', message: error.value }
+    }
     if (rangePending) return {
       recordId, fieldId, attemptedValue: value, status: 409, code: 'RANGE_BUSY',
       message: fallback('grid.errorPatchCell'),
     }
     // 人工补充行 B3: a fillable cell of a manual row writes through its own route (resolved once, before the write).
     const manualWrite = opts.resolveManualCellWrite?.(recordId, fieldId) ?? null
-    error.value = null
-    conflict.value = null
+    // An undo or redo leaves what an earlier save reported, and its conflict to retry, as they are.
+    if (!replay) {
+      error.value = null
+      conflict.value = null
+    }
     // PR-B2 (§1.3): the LOCAL row-action refusal never reaches the server and yields no structured
     // failure — `error.value` is set exactly as before (rejectRowEdit) and the caller toasts it.
     if (resolveRowActions(recordId)?.canEdit === false) {
@@ -1623,18 +1924,26 @@ export function useMultitableGrid(opts: {
     const row = rows.value.find((r) => r.id === recordId)
     const entryLinkSummaries = options?.previousLinkSummaries ?? linkSummaries.value[recordId]?.[fieldId]
     const write: QueuedCellWrite = {
-      fieldId, value, inPage: Boolean(row), oldValue: row?.data[fieldId], oldLinkSummaries: entryLinkSummaries, wake: () => {},
+      boundTo: rowsIdentityAtCall,
+      fieldId, value, inPage: Boolean(row), oldValue: row ? row.data[fieldId] : options?.previousValue,
+      oldLinkSummaries: entryLinkSummaries, shownOn: row, replay, wake: () => {},
     }
     const sheetId = opts.sheetId.value || undefined
     const viewId = opts.viewId.value || undefined
     const contextId = rangeContextId
     let nextLinkSummaries: LinkedRecordSummary[] | undefined
+    let contended = false
     activeGridWrites++
-    pendingCellPatches.value++
+    if (!replay) pendingCellPatches.value++
 
     // Optimistic update
     if (row) row.data[fieldId] = value
-    if (Array.isArray(value) && fields.value.find((field) => field.id === fieldId)?.type === 'link') {
+    if (replay) {
+      // The link summaries its entry kept for the value (none for a field that is not a link).
+      nextLinkSummaries = options?.nextLinkSummaries
+      setLinkSummaries(recordId, fieldId, nextLinkSummaries)
+      write.nextLinkSummaries = nextLinkSummaries
+    } else if (Array.isArray(value) && fields.value.find((field) => field.id === fieldId)?.type === 'link') {
       nextLinkSummaries = options?.nextLinkSummaries ?? entryLinkSummaries?.filter((item) => value.map(String).includes(item.id))
       setLinkSummaries(recordId, fieldId, nextLinkSummaries)
       write.nextLinkSummaries = nextLinkSummaries
@@ -1642,22 +1951,29 @@ export function useMultitableGrid(opts: {
 
     let queue = recordWriteQueues.get(recordId)
     if (!queue) {
-      queue = { waiting: [], advanced: new Map() }
+      queue = { sheetId, waiting: [], advanced: new Map() }
       recordWriteQueues.set(recordId, queue)
     } else {
-      const at = queue.waiting.findIndex((queued) => queued.fieldId === fieldId)
+      // A waiting save of the cell, never an undo or redo: every step goes out (and none is pressed while a save
+      // waits, so it is a save that replaces one).
+      const at = queue.waiting.findIndex((queued) => queued.fieldId === fieldId && !queued.replay)
       if (at >= 0) {
         // The newer write goes last, as if the older one had not been made: the undo history keeps the order of edits.
+        // It rolls back, and is undone, to what the older one would have been, unless a newer row was loaded between
+        // them: it was then made on what that row held, which someone else may have stored.
         const [older] = queue.waiting.splice(at, 1)
-        write.oldValue = older.oldValue
-        write.oldLinkSummaries = older.oldLinkSummaries
+        if (sameBinding(older.boundTo, rowsIdentityAtCall)
+          && (older.shownOn === row || (older.shownOn && row && row.version < older.shownOn.version))) {
+          write.oldValue = older.oldValue
+          write.oldLinkSummaries = older.oldLinkSummaries
+        }
         older.wake(CELL_WRITE_SUPERSEDED)
       }
       queue.waiting.push(write)
       const turn = await new Promise<'send' | typeof CELL_WRITE_SUPERSEDED>((resolve) => { write.wake = resolve })
       if (turn === CELL_WRITE_SUPERSEDED) {
         activeGridWrites--
-        pendingCellPatches.value--
+        if (!replay) pendingCellPatches.value--
         return CELL_WRITE_SUPERSEDED
       }
     }
@@ -1666,113 +1982,216 @@ export function useMultitableGrid(opts: {
     const showWaiting = () => {
       const live = rows.value.find((r) => r.id === recordId)
       for (const queued of turns.waiting) {
+        if (!sameBinding(queued.boundTo, rowsIdentity) || queued.replay?.cancelled) continue
         if (live) {
-          // A write made with the record off the page has no value of a row to roll back to: the first time it is
-          // shown on a row (the record came onto the page meanwhile), that row's own value is it.
-          if (!queued.inPage && queued.shownOn !== live) {
-            queued.oldValue = live.data[queued.fieldId]
+          // The first time a write is shown on another row than before (the record came onto the page, or its row was
+          // loaded again), what that row holds is what the write rolls back to: someone else may have stored it. Not
+          // on a row older than the one before, which lacks the writes of this cell stored since.
+          if (queued.shownOn !== live) {
+            if (!queued.shownOn || live.version >= queued.shownOn.version) {
+              queued.oldValue = live.data[queued.fieldId]
+              if (queued.shownOn) queued.oldLinkSummaries = linkSummaries.value[recordId]?.[queued.fieldId]
+            }
             queued.shownOn = live
           }
           live.data[queued.fieldId] = queued.value
         }
-        if (queued.nextLinkSummaries) setLinkSummaries(recordId, queued.fieldId, queued.nextLinkSummaries)
+        if (queued.nextLinkSummaries || queued.replay) setLinkSummaries(recordId, queued.fieldId, queued.nextLinkSummaries)
+      }
+    }
+    // What the server holds now, on the row: after a step that was not applied, or one sent past someone else's save.
+    const reloadRecord = async () => {
+      const shown = () => recordWriteQueues.get(recordId) === turns && contextId === rangeContextId
+        && sameBinding(rowsIdentityAtCall, rowsIdentity) && isWriteIdentityCurrent(writeIdentity)
+        ? rows.value.find((r) => r.id === recordId) : undefined
+      if (!shown()) return
+      try {
+        const context = await client.getRecord(recordId, { sheetId, viewId })
+        const live = shown()
+        if (!live || context.record?.id !== recordId || live.version > context.record.version) return
+        mergeRemoteRecord(context.record, context)
+        showWaiting()
+      } catch {
+        // The row keeps what it shows.
       }
     }
 
     let expectedVersion = version
-    if (write.inPage && options?.chainVersion !== false) {
-      for (let next = turns.advanced.get(expectedVersion); next !== undefined; next = turns.advanced.get(expectedVersion)) {
-        expectedVersion = next
+    if (replay) expectedVersion = ownTip(recordId, version)
+    else if (write.inPage && options?.chainVersion !== false) {
+      for (let next = turns.advanced.get(expectedVersion); next !== undefined && sameBinding(next.write.boundTo, write.boundTo); next = turns.advanced.get(expectedVersion)) {
+        expectedVersion = next.to
       }
     }
+    // A step back to a cell that held nothing names an empty value: a change that names none is stored as no change
+    // (the manual row route refuses it), and a select takes only text.
+    const sentValue = !replay || value != null ? value
+      : fields.value.find((field) => field.id === fieldId)?.type === 'select' ? '' : null
+    // An undo or redo names no view, as before it took a turn here.
+    const send = () => manualWrite
+      ? client.patchManualRowFields(recordId, {
+        sheetId,
+        expectedVersion,
+        data: { [fieldId]: sentValue },
+      })
+      : client.patchRecords({
+        sheetId,
+        viewId: replay ? undefined : viewId,
+        changes: [{ recordId, fieldId, value: sentValue, expectedVersion }],
+      })
 
     try {
+      if (recordWriteQueues.get(recordId) !== turns) return CELL_WRITE_SUPERSEDED
       checkSession()
-      const result = manualWrite
-        ? await client.patchManualRowFields(recordId, {
-          sheetId,
-          expectedVersion,
-          data: { [fieldId]: value },
-        })
-        : await client.patchRecords({
-          sheetId,
-          viewId,
-          changes: [{ recordId, fieldId, value, expectedVersion }],
-        })
+      // Pressed in a history emptied since (another sheet or view), or behind a step of its cell that was not applied.
+      // And never without a version, which the server would not check.
+      if (replay && (replay.cancelled || replay.historyId !== historyId || !Number.isFinite(expectedVersion))) {
+        throw new Error(fallback('grid.errorReplayNotDone'))
+      }
+      let result: PatchResult
+      try {
+        result = await send()
+      } catch (e: any) {
+        // The record moved for another reason than this history's own writes. The step still goes, from the version
+        // the server named, when the record's history shows that nobody else wrote the cell; otherwise it is refused.
+        if (!replay || e?.code !== 'VERSION_CONFLICT' || typeof e.serverVersion !== 'number') throw e
+        // Another account may see fewer fields: a change of this one would then be missing from the history.
+        checkSession()
+        if (!await cellUntouchedSince(sheetId, recordId, fieldId, expectedVersion, e.serverVersion).catch(() => false)) throw e
+        if (recordWriteQueues.get(recordId) !== turns) return CELL_WRITE_SUPERSEDED
+        checkSession()
+        if (replay.historyId !== historyId) throw new Error(fallback('grid.errorReplayNotDone'))
+        expectedVersion = e.serverVersion
+        contended = true
+        result = await send()
+      }
+      if (recordWriteQueues.get(recordId) !== turns) return CELL_WRITE_SUPERSEDED
+      const rowsStillBound = sameBinding(rowsIdentityAtCall, rowsIdentity)
+      if (!rowsStillBound) return null
+      const committedVersion = (result.updated ?? []).find((update) => update.recordId === recordId)?.version
+      if (typeof committedVersion === 'number' && committedVersion > expectedVersion) {
+        turns.advanced.set(expectedVersion, { to: committedVersion, write })
+        ownVersions.set(recordId, (ownVersions.get(recordId) ?? new Map<number, number>()).set(expectedVersion, committedVersion))
+        if (replay) replay.edit.version = committedVersion
+      }
+      if (sheetId !== (opts.sheetId.value || undefined)) return null
       const live = rows.value.find((r) => r.id === recordId)
       const liveVersion = live?.version
-      applyPatchResult(result)
+      // A row loaded since from a version past this write shows what was stored after it: the answer, which is older,
+      // leaves the row, its values and its link summaries alone.
+      applyPatchResult(typeof committedVersion === 'number' && typeof liveVersion === 'number' && liveVersion > committedVersion
+        ? withoutRecord(result, recordId) : result)
+      if (typeof committedVersion === 'number' && live && typeof liveVersion === 'number' && liveVersion !== expectedVersion) {
+        // The row takes this write's version (above) only when it shows the version this write was sent at, or an older
+        // one that only this record's own accepted writes moved on from: it then shows their values too, as the
+        // version it takes holds them. Otherwise it keeps its own: a reload that read before another user's change (and
+        // landed after it) must not be given a version past data it does not show, so a write made on it conflicts; one
+        // that read after this write is newer. This holds for the row the write was made on too, when the write was
+        // sent at another version (a caller's copy, sent as given).
+        const between: QueuedCellWrite[] = []
+        let reached = liveVersion
+        for (let next = turns.advanced.get(reached); next !== undefined && reached < expectedVersion && sameBinding(next.write.boundTo, rowsIdentity); next = turns.advanced.get(reached)) {
+          reached = next.to
+          between.push(next.write)
+        }
+        if (reached !== expectedVersion) live.version = liveVersion
+        else for (const earlier of between) live.data[earlier.fieldId] = earlier.value
+      }
       showWaiting()
       // A waiting write of this cell now rolls back to this write's value, which is stored (one made with the record
       // off the page took the value of the row it was first shown on).
-      const returned = (result.updated ?? []).find((update) => update.recordId === recordId)?.version
       for (const queued of turns.waiting) {
-        if (queued.fieldId !== fieldId) continue
+        if (queued.fieldId !== fieldId || !sameBinding(queued.boundTo, rowsIdentity)) continue
         // Not when the row was replaced by one newer than this write: it shows a value stored after this one, which
         // the waiting write was made on and keeps as its own.
-        if (live && live !== row && typeof liveVersion === 'number' && liveVersion > (returned ?? Infinity)) continue
+        if (live && live !== row && typeof liveVersion === 'number' && liveVersion > (committedVersion ?? Infinity)) continue
         queued.oldValue = value
-        queued.oldLinkSummaries = nextLinkSummaries ?? write.oldLinkSummaries
+        queued.oldLinkSummaries = replay ? nextLinkSummaries : nextLinkSummaries ?? write.oldLinkSummaries
       }
       // W3-5: record the commit's batchId (undefined for a server that predates the seam) so a caller can
       // offer a "view in history" deep-link for THIS commit only — never carries a prior commit's id forward.
-      lastBatchId.value = result.batchId ?? null
-      const committedVersion = (result.updated ?? []).find((update) => update.recordId === recordId)?.version
+      if (!replay) lastBatchId.value = result.batchId ?? null
       if (typeof committedVersion === 'number') {
-        if (committedVersion > expectedVersion) turns.advanced.set(expectedVersion, committedVersion)
-        // The row takes this write's version (above) only when it shows the version this write was sent at, or an older
-        // one that only this record's own accepted writes moved on from. Otherwise it keeps its own: a reload that read
-        // before another user's change (and landed after it) must not be given a version past data it does not show, so
-        // a write made on it conflicts; one that read after this write is newer. This holds for the row the write was
-        // made on too, when the write was sent at another version (a caller's copy, sent as given).
-        if (live && typeof liveVersion === 'number' && liveVersion !== expectedVersion) {
-          let reached = liveVersion
-          for (let next = turns.advanced.get(reached); next !== undefined && reached < expectedVersion; next = turns.advanced.get(reached)) {
-            reached = next
-          }
-          if (reached !== expectedVersion) live.version = liveVersion
-        }
         // The row was reloaded or merged from a version before this write: it shows the value now stored (unless a
         // newer write of the cell waits, which it shows).
         if (live && live !== row && typeof liveVersion === 'number' && liveVersion < committedVersion
-          && !turns.waiting.some((queued) => queued.fieldId === fieldId)) {
+          && !turns.waiting.some((queued) => queued.fieldId === fieldId && sameBinding(queued.boundTo, rowsIdentity))) {
           live.data[fieldId] = value
         }
         options?.onCommitted?.(committedVersion)
       }
       // Push to undo history — 人工补充行 B3 (N12): except a manual cell whose undo would CLEAR a column that must not be
       // cleared (its route refuses it), which is left out of the stack instead of becoming an undo that cannot work.
-      // Not after a move to another sheet or view, whose history starts empty.
-      if (sameGridWriteIdentity(writeIdentity, rowsIdentity)
-        && contextId === rangeContextId && !(manualWrite?.required && isClearingCellValue(write.oldValue))) {
+      // Not after a move to another sheet or view, whose history starts empty. Not a record off the page whose
+      // previous value nobody named. Not an undo or redo, whose entry now holds the version it returned (above).
+      if (!replay && sameGridWriteIdentity(writeIdentity, rowsIdentity)
+        && contextId === rangeContextId && !(manualWrite?.required && isClearingCellValue(write.oldValue))
+        && (write.shownOn || (options && 'previousValue' in options))) {
         editHistory.value = editHistory.value.slice(0, historyIndex.value + 1)
         editHistory.value.push({
-          recordId, fieldId, oldValue: write.oldValue, newValue: value, version: expectedVersion,
+          recordId, fieldId, oldValue: write.oldValue, newValue: value, version: committedVersion ?? expectedVersion,
           oldLinkSummaries: write.oldLinkSummaries, newLinkSummaries: nextLinkSummaries,
           ...(manualWrite ? { route: 'manual' as const } : {}),
         })
         historyIndex.value = editHistory.value.length - 1
       }
+      if (contended) await reloadRecord()
     } catch (e: any) {
+      if (recordWriteQueues.get(recordId) !== turns) return CELL_WRITE_SUPERSEDED
       // Revert optimistic update — unless the cell was written again meanwhile: it shows that newer write, which
-      // now rolls back (and is undone) to what this one would have. The row as it is now is rolled back too when it
-      // still shows this write (it was reloaded or merged meanwhile, and a waiting write put the value back).
-      const newer = turns.waiting.find((queued) => queued.fieldId === fieldId)
+      // now rolls back (and is undone) to what this one would have, when it was made on this one's value (one made on
+      // a row loaded since keeps what that row held). The row as it is now is rolled back, with its link summaries,
+      // only when the value was put on it: it is the row the write was made on, or it replaced that one while the
+      // write waited. A row loaded since then shows what the server holds.
+      const rowsStillBound = sameBinding(rowsIdentityAtCall, rowsIdentity)
+      const newer = rowsStillBound
+        ? turns.waiting.find((queued) => queued.fieldId === fieldId && sameBinding(queued.boundTo, rowsIdentity))
+        : undefined
       if (newer) {
-        newer.oldValue = write.oldValue
-        newer.oldLinkSummaries = write.oldLinkSummaries
+        if (newer.shownOn === write.shownOn) {
+          newer.oldValue = write.oldValue
+          newer.oldLinkSummaries = write.oldLinkSummaries
+        }
       } else {
         if (row) row.data[fieldId] = write.oldValue
-        const live = rows.value.find((r) => r.id === recordId)
-        if (live && live !== row && live.data[fieldId] === value) live.data[fieldId] = write.oldValue
-        setLinkSummaries(recordId, fieldId, write.oldLinkSummaries)
+        if (rowsStillBound) {
+          const live = rows.value.find((r) => r.id === recordId)
+          if (write.shownOn === live) {
+            if (live) live.data[fieldId] = write.oldValue
+            setLinkSummaries(recordId, fieldId, write.oldLinkSummaries)
+          }
+        }
       }
-      showWaiting()
-      lastBatchId.value = null
+      // An undo or redo that was not applied stops those of its cell still waiting: they no longer follow from what
+      // the cell holds. They are not sent, nor shown any more.
+      const refused = replay && !replay.cancelled
+      if (refused) {
+        for (const queued of turns.waiting) {
+          if (queued.replay && queued.fieldId === fieldId) queued.replay.cancelled = true
+        }
+      }
+      if (rowsStillBound) {
+        showWaiting()
+        if (!replay) lastBatchId.value = null
+      }
+      if (replay) {
+        // No conflict to retry (the retry would write over what the server refused to), and nothing in `error`, which
+        // is the saves'. The user is told, the steps of the cell leave the history, and the row shows what the server
+        // holds. One stopped behind another says nothing: that one did.
+        if (refused) {
+          if (replay.historyId === historyId) dropCellSteps(recordId, fieldId)
+          if (rowsStillBound || e?.code === 'SESSION_CHANGED') {
+            opts.onHistoryReplayFailed?.(e?.code === 'SESSION_CHANGED' ? e.message
+              : fallback(e?.code === 'VERSION_CONFLICT' ? 'grid.errorReplayChangedElsewhere' : 'grid.errorReplayNotDone'))
+          }
+          await reloadRecord()
+        }
+        return null
+      }
       // After a move, only when the record is in the rows shown: after a move to another view of the sheet it usually
       // is, and the banner's retry works. After a move to another sheet it is not, once that sheet's rows have landed
       // (before that the old sheet's rows are still shown, and the conflict is raised there).
-      if (sameGridWriteIdentity(writeIdentity, rowsIdentity)
+      if (rowsStillBound && sameGridWriteIdentity(writeIdentity, rowsIdentity)
         && e?.code === 'VERSION_CONFLICT' && (contextId === rangeContextId || rows.value.some((r) => r.id === recordId))) {
         conflict.value = {
           recordId,
@@ -1784,9 +2203,8 @@ export function useMultitableGrid(opts: {
           nextLinkSummaries,
         }
       }
-      error.value = e.message ?? fallback('grid.errorPatchCell')
+      if (rowsStillBound || e?.code === 'SESSION_CHANGED') error.value = e.message ?? fallback('grid.errorPatchCell')
       // PR-B2 (§1.3): additive — return status/code/fieldErrors for THIS call's routing decision.
-      // Nothing above this line changed (rollback + conflict + error.value stay as-is).
       return {
         recordId,
         fieldId,
@@ -1798,24 +2216,41 @@ export function useMultitableGrid(opts: {
       }
     } finally {
       activeGridWrites--
-      pendingCellPatches.value--
+      if (!replay) pendingCellPatches.value--
       const next = turns.waiting.shift()
       if (next) next.wake('send')
-      else recordWriteQueues.delete(recordId)
+      else if (recordWriteQueues.get(recordId) === turns) recordWriteQueues.delete(recordId)
     }
     return null
   }
 
+  // A save of one cell (see `writeCell`; only undo and redo name a history step).
+  function patchCell(recordId: string, fieldId: string, value: unknown, version: number, options?: Parameters<typeof writeCell>[4]) {
+    return writeCell(recordId, fieldId, value, version, options)
+  }
+
   // --- Undo / Redo ---
 
-  // 人工补充行 B3 (ADR §3.4, N12): undo / redo use the SAME route choice as the edit. An entry written through
-  // PATCH …/manual-fields whose cell can no longer take that route (the block changed, the row is no longer a manual
-  // row, the column is no longer writable for this actor) is DROPPED from the stack — never replayed to /patch, which
-  // would answer 403 on the locked column.
-  function manualReplayRoute(edit: CellEdit): 'manual' | 'default' | 'drop' {
-    const manual = opts.resolveManualCellWrite?.(edit.recordId, edit.fieldId) ?? null
-    if (manual) return 'manual'
-    return edit.route === 'manual' ? 'drop' : 'default'
+  // The version a record reached through this history's own accepted writes, from one of its versions on.
+  function ownTip(recordId: string, version: number) {
+    const own = ownVersions.get(recordId)
+    for (let next = own?.get(version); next !== undefined && next > version; next = own?.get(version)) version = next
+    return version
+  }
+
+  // Whether the record's history shows that nobody else wrote the cell from one version to another: every version in
+  // between is one of this history's own writes, or updates the history lists that do not name the field. What it
+  // does not show (a version with no entry such as a lock, a delete, more entries than one page) counts as written.
+  async function cellUntouchedSince(sheetId: string | undefined, recordId: string, fieldId: string, from: number, to: number) {
+    if (!sheetId || to <= from) return false
+    const listed = await client.listRecordHistory(sheetId, recordId, { limit: 100 })
+    const own = new Set(ownVersions.get(recordId)?.values())
+    for (let version = from + 1; version <= to; version++) {
+      if (own.has(version)) continue
+      const entries = listed.filter((item) => item.version === version)
+      if (!entries.length || entries.some((entry) => entry.action !== 'update' || entry.changedFieldIds.includes(fieldId))) return false
+    }
+    return true
   }
 
   function dropHistoryEntry(index: number) {
@@ -1825,64 +2260,56 @@ export function useMultitableGrid(opts: {
     if (index <= historyIndex.value) historyIndex.value -= 1
   }
 
-  function replayCell(edit: CellEdit, value: unknown, expectedVersion: number | undefined, route: 'manual' | 'default') {
-    return route === 'manual'
-      ? client.patchManualRowFields(edit.recordId, {
-        sheetId: opts.sheetId.value || undefined,
-        expectedVersion,
-        data: { [edit.fieldId]: value },
-      })
-      : client.patchRecords({
-        sheetId: opts.sheetId.value || undefined,
-        changes: [{ recordId: edit.recordId, fieldId: edit.fieldId, value, expectedVersion }],
-      })
+  // The steps of a cell leave the history together: once one was not applied, the others no longer follow from what
+  // the cell holds (the next would jump over a value).
+  function dropCellSteps(recordId: string, fieldId: string) {
+    for (let index = editHistory.value.length - 1; index >= 0; index--) {
+      const edit = editHistory.value[index]
+      if (edit.recordId === recordId && edit.fieldId === fieldId) dropHistoryEntry(index)
+    }
+  }
+
+  // An undo or redo. What it depends on is settled at the press, before anything is awaited: the session it was
+  // pressed in, the history it belongs to and its entry (a later edit, or a move to another sheet, cannot hand it
+  // another one). It then takes its record's turn like a save (see `writeCell`), from the version its entry holds:
+  // the server takes it only while nobody else has written the record since. A step that is not applied is reported
+  // (`onHistoryReplayFailed`).
+  function replayStep(direction: 'undo' | 'redo') {
+    if (rangePending || pendingCellPatches.value > 0 || opts.holdsHistory?.() || !(direction === 'undo' ? canUndo : canRedo).value) return
+    const index = direction === 'undo' ? historyIndex.value : historyIndex.value + 1
+    const edit = editHistory.value[index]
+    try {
+      captureWriteGuard()()
+    } catch (e: any) {
+      return void opts.onHistoryReplayFailed?.(e.message)
+    }
+    if (resolveRowActions(edit.recordId)?.canEdit === false) {
+      rejectRowEdit()
+      return void opts.onHistoryReplayFailed?.(fallback('grid.errorEditRowBlocked'))
+    }
+    // 人工补充行 B3 (ADR §3.4, N12): undo / redo use the SAME route as the edit. An entry written through
+    // PATCH …/manual-fields whose cell can no longer take that route (the block changed, the row is no longer a manual
+    // row, the column is no longer writable for this actor) is never replayed to /patch, which would answer 403 on
+    // the locked column: the step is refused, with the cell's other steps.
+    if (edit.route === 'manual' && !opts.resolveManualCellWrite?.(edit.recordId, edit.fieldId)) {
+      dropCellSteps(edit.recordId, edit.fieldId)
+      return void opts.onHistoryReplayFailed?.(fallback('grid.errorReplayNotDone'))
+    }
+    historyIndex.value = direction === 'undo' ? index - 1 : index
+    const { recordId, fieldId } = edit
+    const value = direction === 'undo' ? edit.oldValue : edit.newValue
+    return writeCell(recordId, fieldId, value, edit.version, {
+      nextLinkSummaries: direction === 'undo' ? edit.oldLinkSummaries : edit.newLinkSummaries,
+      onCommitted: (version) => opts.onHistoryReplayStored?.(recordId, fieldId, value, version),
+    }, { edit, historyId })
   }
 
   async function undo() {
-    const checkSession = captureWriteGuard()
-    if (rangePending || pendingCellPatches.value > 0 || opts.holdsHistory?.() || !canUndo.value) return
-    const edit = editHistory.value[historyIndex.value]
-    if (resolveRowActions(edit.recordId)?.canEdit === false) return void rejectRowEdit()
-    const route = manualReplayRoute(edit)
-    if (route === 'drop') return void dropHistoryEntry(historyIndex.value)
-    activeGridWrites++
-    try {
-      checkSession()
-      historyIndex.value--
-      const row = rows.value.find((r) => r.id === edit.recordId)
-      if (row) row.data[edit.fieldId] = edit.oldValue
-      setLinkSummaries(edit.recordId, edit.fieldId, edit.oldLinkSummaries)
-      const result = await replayCell(edit, edit.oldValue, row?.version, route)
-      applyPatchResult(result)
-    } catch {
-      // silent
-    } finally {
-      activeGridWrites--
-    }
+    await replayStep('undo')
   }
 
   async function redo() {
-    const checkSession = captureWriteGuard()
-    if (rangePending || pendingCellPatches.value > 0 || opts.holdsHistory?.() || !canRedo.value) return
-    const nextHistoryIndex = historyIndex.value + 1
-    const edit = editHistory.value[nextHistoryIndex]
-    if (resolveRowActions(edit.recordId)?.canEdit === false) return void rejectRowEdit()
-    const route = manualReplayRoute(edit)
-    if (route === 'drop') return void dropHistoryEntry(nextHistoryIndex)
-    activeGridWrites++
-    try {
-      checkSession()
-      historyIndex.value = nextHistoryIndex
-      const row = rows.value.find((r) => r.id === edit.recordId)
-      if (row) row.data[edit.fieldId] = edit.newValue
-      setLinkSummaries(edit.recordId, edit.fieldId, edit.newLinkSummaries)
-      const result = await replayCell(edit, edit.newValue, row?.version, route)
-      applyPatchResult(result)
-    } catch {
-      // silent
-    } finally {
-      activeGridWrites--
-    }
+    await replayStep('redo')
   }
 
   async function bulkPatch(args: {
@@ -1890,6 +2317,7 @@ export function useMultitableGrid(opts: {
     value: unknown
     recordIds: string[]
   }): Promise<{ updated: string[]; failed: Array<{ recordId: string; reason: string }> }> {
+    const generation = rowsGeneration
     const checkSession = captureWriteGuard()
     if (rangePending) throw new Error('RANGE_BUSY')
     const changes = args.recordIds
@@ -1916,8 +2344,10 @@ export function useMultitableGrid(opts: {
         partialSuccess: true,
         changes,
       })
-      applyPatchResult(result)
-      lastBatchId.value = result.batchId ?? null
+      if (generation === rowsGeneration) {
+        applyPatchResult(result)
+        lastBatchId.value = result.batchId ?? null
+      }
       const updated = (result.updated ?? []).map((u) => u.recordId)
       const failed = (result.failed ?? []).map((failure) => ({
         recordId: failure.recordId,
@@ -2007,7 +2437,8 @@ export function useMultitableGrid(opts: {
   }
 
   async function patchRange(changes: RangeChange[]): Promise<PatchResult> {
-    const checkSession = captureWriteGuard()
+    const writeIdentity = readGridWriteIdentity()
+    const checkSession = captureWriteGuard(writeIdentity)
     if (rangePending || activeGridWrites) throw new Error('RANGE_BUSY')
     rangePending = true
     try {
@@ -2072,9 +2503,11 @@ export function useMultitableGrid(opts: {
             || Object.values(fieldMap).some(value => !Array.isArray(value)))))) {
         throw new Error('RANGE_INVALID')
       }
-      // A navigation or reload can replace rows while the atomic server write is pending.
-      if (opts.sheetId.value === sheetId && opts.viewId.value === viewId
-        && latestLoadRequestId === loadRequestId && rangeContextId === contextId) {
+      // A committed batch can outlive its submitter or the rows it targeted.
+      const sameContext = () => opts.sheetId.value === sheetId && opts.viewId.value === viewId
+        && latestLoadRequestId === loadRequestId && rangeContextId === contextId
+        && isWriteIdentityCurrent(writeIdentity)
+      if (sameContext()) {
         // Realtime may already have installed a newer revision for part of this batch.
         const liveVersions = new Map(rows.value.map(row => [row.id, row.version]))
         const superseded = new Set((result.updated ?? [])
@@ -2116,8 +2549,6 @@ export function useMultitableGrid(opts: {
         const refreshIds = [...new Set(capturedChanges.filter(change =>
           !superseded.has(change.recordId) && !scalarTypes.has(fieldsById.get(change.fieldId)!.type),
         ).map(change => change.recordId))]
-        const sameContext = () => opts.sheetId.value === sheetId && opts.viewId.value === viewId
-          && latestLoadRequestId === loadRequestId && rangeContextId === contextId
         let next = 0
         let refreshFailed = false
         await Promise.all(Array.from({ length: Math.min(4, refreshIds.length) }, async () => {
@@ -2153,6 +2584,19 @@ export function useMultitableGrid(opts: {
     }
   }
 
+  // An answer without what it says of one record: the row shown was loaded from a newer version than the answer's.
+  function withoutRecord(result: PatchResult, recordId: string): PatchResult {
+    const others = <T>(byRecord?: Record<string, T>) => byRecord
+      && Object.fromEntries(Object.entries(byRecord).filter(([id]) => id !== recordId))
+    return {
+      ...result,
+      updated: (result.updated ?? []).filter((update) => update.recordId !== recordId),
+      records: (result.records ?? []).filter((record) => record.recordId !== recordId),
+      linkSummaries: others(result.linkSummaries),
+      attachmentSummaries: others(result.attachmentSummaries),
+    }
+  }
+
   function applyPatchResult(result?: PatchResult) {
     if (!result) return
     for (const update of result.updated ?? []) {
@@ -2182,6 +2626,8 @@ export function useMultitableGrid(opts: {
   function clearEditHistory() {
     editHistory.value = []
     historyIndex.value = -1
+    ownVersions.clear()
+    historyId++
   }
 
   function dismissConflict() {
@@ -2347,6 +2793,28 @@ export function useMultitableGrid(opts: {
     return true
   }
 
+  function retireRecordWrites(recordId: string) {
+    // A write already sent can still answer after the row or even its queue is replaced.
+    const turns = recordWriteQueues.get(recordId)
+    if (turns) {
+      recordWriteQueues.delete(recordId)
+      for (const queued of turns.waiting.splice(0)) queued.wake(CELL_WRITE_SUPERSEDED)
+    }
+  }
+
+  function discardDeniedRecord(recordId: string) {
+    retireRecordWrites(recordId)
+    removeRemoteRecord(recordId)
+    replaceRecordLinkSummaries(recordId)
+    replaceRecordPersonSummaries(recordId)
+    replaceRecordAttachmentSummaries(recordId)
+    delete rowActionOverrides.value[recordId]
+    for (let i = editHistory.value.length - 1; i >= 0; i--) {
+      if (editHistory.value[i].recordId === recordId) dropHistoryEntry(i)
+    }
+    if (conflict.value?.recordId === recordId) dismissConflict()
+  }
+
   function removeRemoteRecord(recordId: string): boolean {
     const nextRows = rows.value.filter((row) => row.id !== recordId)
     if (nextRows.length === rows.value.length) return false
@@ -2404,7 +2872,6 @@ export function useMultitableGrid(opts: {
   function setManualRowsOnly(enabled: boolean): Promise<void> {
     if (enabled === manualRowsOnly.value || !opts.sheetId.value) return Promise.resolve()
     resetManualRowsScope(enabled)
-    if (sortFilterDirty.value) discardUnappliedSortFilterEdits()
     return loadViewData(0)
   }
 
@@ -2438,18 +2905,19 @@ export function useMultitableGrid(opts: {
 
   return {
     // State
-    fields, rows, linkSummaries, personSummaries, attachmentSummaries, fieldPermissions, viewPermission, capabilityOrigin, rowActions, rowActionOverrides, loading, error, conflict, lastBatchId, page, hiddenFieldIds, fieldOrder, visibleFields, readOnlyFieldIds,
+    fields, rows, linkSummaries, personSummaries, attachmentSummaries, fieldPermissions, viewPermission, capabilityOrigin, rowActions, rowActionOverrides, loading, error, loadError, conflict, lastBatchId, page, hiddenFieldIds, fieldOrder, visibleFields, readOnlyFieldIds,
     pendingCellWriteCount,
     // A1 infinite-scroll accumulation state
     loadingMore, accumulationCapped,
-    sortRules, filterRules, filterConjunction, nestedFilterNodes, filterGroups, sortFilterDirty,
+    sortRules, filterRules, filterConjunction, nestedFilterNodes, filterGroups, sortFilterDirty, appliedSortRules, appliedFilter,
     viewerFilter, viewerFilterParam, manualRowsOnly,
     groupFieldId, groupFieldIds, groupField, groupFields,
     editHistory, historyIndex, canUndo, canRedo,
-    searchQuery,
+    searchQuery, rowsMatchQuery,
     // Computed
     currentPage, totalPages, canLoadMore, pageSize,
     // Methods
+    captureWriteIdentity: readGridWriteIdentity, isRowsIdentity, isWriteIdentityCurrent,
     loadViewData, loadMore, syncFromView, reloadCurrentPage, goToPage,
     discardUnappliedSortFilterEdits, isViewStateLoadedFor,
     toggleFieldVisibility,
@@ -2462,7 +2930,7 @@ export function useMultitableGrid(opts: {
     // A3: exposed as the single echo-application seam for the AI shortcut
     // run adapter (useAiShortcut synthesizes a PatchResult and feeds it here).
     applyPatchResult,
-    mergeRemoteRecord, applyRemoteRecordPatch, removeRemoteRecord,
+    mergeRemoteRecord, applyRemoteRecordPatch, removeRemoteRecord, discardDeniedRecord,
     undo, redo, clearEditHistory, dismissConflict, retryConflict,
     setGroupField, setGroupFields, setPageSize,
     setSearchQuery, resolveRowActions,

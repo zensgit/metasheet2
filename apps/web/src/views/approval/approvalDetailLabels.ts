@@ -12,6 +12,7 @@
 export const DETAIL_ZH = {
   pageTitleFallback: '审批详情',
   backToList: '返回列表',
+  backToTodo: '返回我的待办',
   copySummary: '复制摘要',
   print: '打印',
   nextPending: '下一条 →',
@@ -149,6 +150,7 @@ export const DETAIL_ZH = {
 export const DETAIL_EN: Record<keyof typeof DETAIL_ZH, string> = {
   pageTitleFallback: 'Approval details',
   backToList: 'Back to list',
+  backToTodo: 'Back to my to-dos',
   copySummary: 'Copy summary',
   print: 'Print',
   nextPending: 'Next →',

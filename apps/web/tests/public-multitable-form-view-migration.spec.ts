@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useLocale } from '../src/composables/useLocale'
 import { createApp, defineComponent, h, nextTick, type App as VueApp } from 'vue'
 
 async function flushUi(cycles = 4): Promise<void> {
@@ -63,6 +64,7 @@ function mountPublicForm(PublicMultitableFormView: any, props: Record<string, un
 
 afterEach(() => {
   while (mounted.length) mounted.pop()!.unmount()
+  useLocale().setLocale('en')
   while (containers.length) containers.pop()!.remove()
   document.body.innerHTML = ''
   loadFormContextSpy.mockReset()
@@ -116,11 +118,16 @@ describe('PublicMultitableFormView — MtButton migration (UI-P2-1c batch5)', ()
     expect(resetBtn.classList.contains('mt-button--primary')).toBe(true)
     expect(resetBtn.textContent).toContain('Submit another response')
 
+    useLocale().setLocale('zh-CN')
+    await nextTick()
+    expect(container.querySelector('h2')?.textContent).toBe('已收到提交')
+    expect(resetBtn.textContent).toContain('再提交一份')
     resetBtn.click()
     await flushUi()
 
     // resetForm() clears submitted/submissionResult and bumps formKey — the live form (stub) is back.
     expect(container.textContent).not.toContain('Submission received')
+    expect(container.querySelector('h2')).toBeNull()
     expect(container.querySelector('.meta-form-view-stub')).not.toBeNull()
   })
 })

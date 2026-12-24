@@ -128,6 +128,13 @@
 # `StockPreparationMembers` — S5b's new spec (the members client, the members page, the switch-gated rail
 # item, SMW-ALIGN), in the same position the required lane gives it. 过滤词唯一: it is a substring of exactly
 # one spec path, and it neither contains nor is contained by any other token here.
+#
+# 物料变更规则 note (#7366 follow-up, 2026-12-24): FOUR tokens added: `materialChangeRules.spec.ts`,
+# `materialRulesHistoryContract.spec.ts`, `MetaMaterialChangeRules.spec.ts` and `StockPreparationRuleMatrix`.
+# vitest matches filters case-insensitively, so the first token already selects MetaMaterialChangeRules.spec.ts
+# too. The third stays explicit because the wiring contract matches roster specs to tokens case-sensitively;
+# vitest still runs that file once. The four .spec.ts files, and MetaMaterialChangeRules.vue (outside the
+# stockPreparation `/**` entries), are in the roster and on.push.paths.
 set -euo pipefail
 
 #
@@ -188,7 +195,10 @@ pnpm --filter @metasheet/web exec vitest run \
   IntegrationWorkbenchView \
   JsonAssist \
   k3-endpoint-vocab-mirror \
+  materialChangeRules.spec.ts \
+  materialRulesHistoryContract.spec.ts \
   MetaIntegrationFieldRuleAuthoring \
+  MetaMaterialChangeRules.spec.ts \
   multitable-resolver-vocab-mirror \
   optionSetsStructured \
   readSourceCompositions.service \
@@ -213,6 +223,7 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationProjectTarget \
   StockPreparationProjectWorkspaceView \
   StockPreparationRouteFailedPlain \
+  StockPreparationRuleMatrix \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \
@@ -220,24 +231,34 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationStageStepper \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
+  StockPreparationYidaConnectionReuse \
+  StockPreparationYidaOptions \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
+  StockPreparationYidaPushHistory \
+  StockPreparationYidaTargets \
   tests/multitable-assistant-follow-up.spec.ts \
   tests/multitable-business-assistant.spec.ts \
+  tests/qian-batch-clarification.spec.ts \
   tests/qian-nlu-board.spec.ts \
   tests/qian-nlu-follow-up.spec.ts \
   tests/qian-purchase-boundaries.spec.ts \
   tests/qian-purchase-query-language.spec.ts \
+  tests/qian-weekly-scenarios.spec.ts \
   tests/stock-prep-board-assistant-answers.spec.ts \
   tests/stock-prep-board-assistant-interpret.spec.ts \
   tests/stock-prep-bom-review.spec.ts \
   tests/stock-prep-change-assistant.spec.ts \
   tests/stock-prep-follow-up-client.spec.ts \
   tests/stock-prep-follow-up-table.spec.ts \
+  tests/stock-prep-general-chat.spec.ts \
+  tests/stock-prep-model-center.spec.ts \
   tests/stock-prep-occurrence-review.spec.ts \
   tests/stock-prep-operations-assistant.spec.ts \
   tests/stock-prep-procurement-assistant.spec.ts \
   tests/StockPreparationBoardAssistant.spec.ts \
   yidaInitializationClient \
+  yidaInitializationRouteContract \
   yidaMappingCheck \
+  yidaTargetSettings \
   --reporter=dot

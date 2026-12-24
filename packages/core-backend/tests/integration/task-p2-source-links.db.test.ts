@@ -26,6 +26,7 @@ import {
   type SeededTaskActor,
 } from '../helpers/task-m4-fixtures'
 import { rawRequest, startTasksListener, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * A task dispatched from a multitable record (POST /api/tasks with `source` and `dispatchKey`), on a
@@ -402,6 +403,7 @@ describe('a create with a source stores the link and answers sourceLinked', () =
     }])
     const detail = await get(`/api/tasks/${taskId}`, me.bearer)
     expect(detail.status, detail.text).toBe(200)
+    assertTaskResponse('GET', '/api/tasks/{id}', detail.status, detail.body)
     expect((detail.body as { source?: unknown }).source).toEqual({
       kind: 'multitable_record', sheetId: SHEET, recordId: REC_1, viewId: null, baseId: null,
     })
@@ -859,7 +861,9 @@ describe('the record list of tasks: who sees what', () => {
     const elsewhere = await dispatched(me, REC_2, newKey())
     const theirs = await dispatched(other, REC_1, newKey())
 
-    const forMe = pageOf(await get(recordTasksPath(REC_1), me.bearer))
+    const reply = await get(recordTasksPath(REC_1), me.bearer)
+    const forMe = pageOf(reply)
+    assertTaskResponse('GET', '/api/multitable/sheets/{sheetId}/records/{recordId}/tasks', reply.status, reply.body)
     expect(idsOfPage(forMe)).toEqual([mine])
     expect(forMe.items[0]).toMatchObject({ id: mine, title: TITLE, status: 'open', createdBy: me.userId, isMine: true })
     expect(forMe.hasMore).toBe(false)

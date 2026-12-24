@@ -582,8 +582,21 @@ export interface ApprovalAssignmentDTO {
   metadata: Record<string, unknown>
 }
 
+export interface BatchPostProgress {
+  nodeKey: string
+  userId: string
+  label: string
+  submittedAt: string | null
+}
+export interface BatchPost {
+  sheetId: string
+  postLabel?: string
+  postProgress: BatchPostProgress[]
+}
+
 export interface UnifiedApprovalDTO {
   id: string
+  batchPost?: BatchPost
   stockPreparationHandoffId?: string
   multitableBatchGroupId?: string
   stockPreparationFlowId?: string

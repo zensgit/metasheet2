@@ -61,7 +61,7 @@ const WRITERS: Readonly<Record<string, WriterEntry>> = {
   '8c530ec786e55a1b': { where: 'routes/univer-meta.ts lossy retype rewrite', klass: 'authoritative' },
   '41e2b805fd83694c': { where: 'routes/univer-meta.ts values of a restored field', klass: 'authoritative' },
   '975206aa804ae3ab': { where: 'routes/univer-meta.ts form submit, edit', klass: 'authoritative' },
-  '4308273b82e84f2d': { where: 'routes/univer-meta.ts attachment removed from a record', klass: 'authoritative' },
+  '3dd7953baf881ebe': { where: 'routes/univer-meta.ts attachment removed from a record', klass: 'authoritative' },
   a9331d6f89c792b0: { where: 'multitable/automation-executor.ts delete_record', klass: 'delete' },
   'd697222039327efb': { where: 'multitable/exact-anchor-recovery-execute.ts reset', klass: 'delete' },
   c68e471b89086952: { where: 'multitable/record-service.ts deleteRecord', klass: 'delete' },
@@ -70,8 +70,10 @@ const WRITERS: Readonly<Record<string, WriterEntry>> = {
   '9492a435c65cf6a6': { where: 'multitable/derived-write-fence.ts recomputed inputs under the sheet fence', klass: 'derived' },
   '4453c32675facefd': { where: 'multitable/derived-write-fence.ts derived values', klass: 'derived' },
   '1a429e6382aced3a': { where: 'multitable/derived-write-fence.ts derived values', klass: 'derived' },
+  b6cfd470ec576ac8: { where: 'multitable/derived-write-fence.ts checked derived values after a single-record patch', klass: 'derived' },
   '972ae67e158b779e': { where: 'multitable/auto-number-service.ts backfill', klass: 'system-field' },
   bd624b8f017b4fc6: { where: 'routes/univer-meta.ts key of a deleted field', klass: 'field-removed' },
+  a057729a0bfb582a: { where: 'services/elearning-assignment-results-snapshot.ts refresh', klass: 'system-sheet' },
   'e426edb96b3ddea6': { where: 'routes/univer-meta.ts people directory sync', klass: 'system-sheet' },
 }
 
@@ -136,9 +138,10 @@ describe('every update and delete of the records table has a class a realtime re
     expect(writerClassProblems(sites, (file) => readSrcFile(SRC, file), WRITERS)).toEqual([])
   })
 
-  it('the writes that leave the version alone are the three derived ones, the number backfill and the key of a deleted field', () => {
+  it('the writes that leave the version alone are derived values, the number backfill and the key of a deleted field', () => {
     const alone = Object.entries(WRITERS).filter(([, entry]) => LEAVES_THE_VERSION_ALONE.includes(entry.klass)).map(([, entry]) => `${entry.klass}: ${entry.where}`).sort()
     expect(alone).toEqual([
+      'derived: multitable/derived-write-fence.ts checked derived values after a single-record patch',
       'derived: multitable/derived-write-fence.ts derived values',
       'derived: multitable/derived-write-fence.ts derived values',
       'derived: multitable/derived-write-fence.ts recomputed inputs under the sheet fence',

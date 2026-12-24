@@ -1,10 +1,12 @@
 <template>
   <section class="sp-yida-setup" data-testid="stock-prep-yida-preview-panel">
-    <h3>宜搭表单配置（不发送）</h3>
+    <h3>宜搭首次接入与维护</h3>
+    <p class="sp-yida-setup__note">首次启用宜搭时在这里完成接入。日常新增连接、配置字段和推送记录，请使用项目的「宜搭推送与配置」。</p>
     <!-- Four operator steps (T-13, owner 2026-11-23). The contract version, the status read and the rule-draft
          archive are done by the page itself and are not steps. -->
     <ol class="sp-yida-setup__steps" data-testid="sp-yida-steps" aria-label="宜搭配置步骤">
-      <li v-for="step in stepGuide" :key="step.number" :data-testid="`sp-yida-step-${step.number}`" :data-state="step.state"
+      <li
+        v-for="step in stepGuide" :key="step.number" :data-testid="`sp-yida-step-${step.number}`" :data-state="step.state"
         :aria-current="step.state === 'current' ? 'step' : undefined">{{ step.number }} {{ step.label }}<span v-if="step.state === 'done'">（已完成）</span><span v-else-if="step.state === 'current'">（当前）</span></li>
     </ol>
     <p data-testid="sp-yida-status">{{ statusText }}</p>
@@ -22,12 +24,17 @@
     <p v-if="draftStatusText" data-testid="sp-yida-draft-status" :data-state="draftState">{{ draftStatusText }}</p>
     <button v-if="draftState === 'conflict'" type="button" data-testid="sp-yida-draft-overwrite" :disabled="draftBusy" @click="overwriteDraft">用本页内容覆盖草稿</button>
 
+    <!-- Keep the second form separate from the first form's preview, grant and draft state. -->
+    <StockPreparationYidaConnectionReuse
+      v-if="state && reuseAvailable" :key="state.commandId" :state="state"
+      :session-client="sessionClient" :locked="ownerSendLocked" />
+
     <!-- ── 第 1 步：表单信息与测试连接 ── -->
     <fieldset class="sp-yida-setup__step" data-testid="sp-yida-form-info" :disabled="formLocked">
-      <legend>1 表单信息与测试连接</legend>
-      <p>凭据只在本页内存里，不保存到文件、不写日志；离开本页即清空。测试连接只换一次令牌、读一次表单字段，不写宜搭。</p>
+      <legend>{{ reuseAvailable ? '1 原表本地预演' : '1 表单信息与测试连接' }}</legend>
+      <p v-if="!reuseAvailable">凭据只在本页内存里，不保存到文件、不写日志；离开本页即清空。测试连接只换一次令牌、读一次表单字段，不写宜搭。</p>
       <!-- Issue #7066: reuse one verified application connection for the next form of the same application. -->
-      <div v-if="savedConnectionsOn" class="sp-yida-setup__connection" data-testid="sp-yida-connection">
+      <div v-if="savedConnectionsOn && !initialized" class="sp-yida-setup__connection" data-testid="sp-yida-connection">
         <label>应用连接
           <select :value="selectedConnectionId" data-testid="sp-yida-connection-select" :disabled="initialized" @change="selectConnection($event)">
             <option value="">不使用已保存连接，本次直接填写凭据</option>
@@ -61,11 +68,11 @@
           <span>formUuid（表单 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
           <input v-model="formUuid" data-testid="sp-yida-form-uuid" autocomplete="off" required aria-required="true">
         </label>
-        <label v-if="!usingConnection">
+        <label v-if="!usingConnection && !reuseAvailable">
           <span>organizationId（钉钉组织 ID，选填）</span>
           <input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" @input="setText('organization', $event)">
         </label>
-        <template v-if="!usingConnection">
+        <template v-if="!usingConnection && !reuseAvailable">
           <label v-for="field in secretFields" :key="field">
             <span>{{ field }}<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
             <input type="password" :value="material[field]" :data-testid="`sp-yida-${field}`" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial(field, $event)" @paste="pasteMaterial(field, $event)">
@@ -76,11 +83,11 @@
           </label>
         </template>
       </div>
-      <p v-if="!usingConnection" class="sp-yida-setup__note">带 * 的六项必填；organizationId 选填，留空即不提供。appKey、appSecret、systemToken 会自动去掉首尾空白和换行；中间含空白或不可见字符时不发送。</p>
-      <p v-else class="sp-yida-setup__note">使用已保存连接时凭据由服务器保管，本页只填表单 ID；字段映射与预演照常。</p>
+      <p v-if="!usingConnection && !reuseAvailable" class="sp-yida-setup__note">带 * 的六项必填；organizationId 选填，留空即不提供。appKey、appSecret、systemToken 会自动去掉首尾空白和换行；中间含空白或不可见字符时不发送。</p>
+      <p v-else-if="usingConnection && !reuseAvailable" class="sp-yida-setup__note">使用已保存连接时凭据由服务器保管，本页只填表单 ID；字段映射与预演照常。</p>
       <p v-if="blockedFields.length > 0" data-testid="sp-yida-material-hint">{{ blockedFields.join('、') }} 去掉首尾空白后仍含空白、换行或不可见字符，本页不会发送；请从原处重新复制。</p>
-      <button type="button" data-testid="sp-yida-connection-test" :disabled="!mayTestConnection" @click="testConnection">测试连接{{ formFieldsReadOn ? '并读取表单字段' : '' }}</button>
-      <p v-if="connectionTestBlockedReason" data-testid="sp-yida-connection-blocked">暂不能测试：{{ connectionTestBlockedReason }}</p>
+      <button v-if="!reuseAvailable" type="button" data-testid="sp-yida-connection-test" :disabled="!mayTestConnection" @click="testConnection">测试连接{{ formFieldsReadOn ? '并读取表单字段' : '' }}</button>
+      <p v-if="!reuseAvailable && connectionTestBlockedReason" data-testid="sp-yida-connection-blocked">暂不能测试：{{ connectionTestBlockedReason }}</p>
       <p v-if="shownOutcome" data-testid="sp-yida-connection-result">{{ outcomeCopy[shownOutcome] }}</p>
       <p v-if="shownFormOutcome" data-testid="sp-yida-form-read-result">{{ formReadCopy }}</p>
       <p v-if="testedPairMismatch" data-testid="sp-yida-connection-mismatch">已测试的 appKey/appSecret 与当前输入不一致，请重新测试。</p>
@@ -103,9 +110,9 @@
         <label v-if="!manualTargets">宜搭字段<select :value="row.target" :data-testid="`sp-yida-map-target-${index}`" @change="targetChanged(row, $event)"><option value="">请选择</option><option v-for="field in targetOptions(index)" :key="field.fieldId" :value="field.fieldId">{{ field.label || field.fieldId }} · {{ componentLabel(field.componentName) }} · {{ field.fieldId }}</option></select></label>
         <template v-else>
           <label>宜搭组件 ID<input v-model="row.target" :data-testid="`sp-yida-map-target-${index}`" autocomplete="off"></label>
-          <label>控件<select v-model="row.control" :data-testid="`sp-yida-map-control-${index}`"><option value="text">文本</option><option value="number">数字</option><option value="select">下拉单选</option><option value="radio">单选</option></select></label>
+          <label>控件<select v-model="row.control" :data-testid="`sp-yida-map-control-${index}`"><option value="text">文本</option><option value="number">数字</option><option value="select">下拉单选</option><option value="radio">单选</option><option value="multiSelect">下拉多选</option><option value="checkbox">多选</option></select></label>
         </template>
-        <label v-if="row.control === 'select' || row.control === 'radio'">选项（一行一项，与宜搭里完全一致）<textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false"></textarea></label>
+        <label v-if="row.control === 'select' || row.control === 'radio' || row.control === 'multiSelect' || row.control === 'checkbox'">选项（一行一项，与宜搭里完全一致）<textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false"></textarea></label>
         <label><input v-model="row.yidaRequired" type="checkbox" :data-testid="`sp-yida-map-required-${index}`">宜搭里是必填</label>
         <button type="button" :data-testid="`sp-yida-map-remove-${index}`" @click="mappingRows.splice(index, 1)">移除</button>
         <div v-if="checkFor(index)" class="sp-yida-setup__map-check" :data-level="checkFor(index)!.level" :data-testid="`sp-yida-map-check-${index}`">
@@ -193,6 +200,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch 
 import { buildYidaStaticPlan, createYidaProtocolExample, parseYidaStaticRows, validateYidaStaticConfig, YidaStaticPlanError, type YidaProtocolConfig, type YidaStaticPlan, type YidaStaticRowIssue } from '../../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { buildYidaProjectAllocationPreview, YidaAllocationError, type YidaProjectAllocationPreview } from '../../../../../../plugins/plugin-integration-core/lib/stock-preparation-yida-allocation.mjs'
 import { exportYidaRuleTemplate } from '../../../../../../plugins/plugin-integration-core/lib/yida-rule-template.mjs'
+import StockPreparationYidaConnectionReuse from './StockPreparationYidaConnectionReuse.vue'
 import StockPreparationYidaOwnerSendPanel from './StockPreparationYidaOwnerSendPanel.vue'
 import { createYidaInitializationClient, YidaInitializationClientError, yidaCredentialHasInnerBlank,
   type YidaConnectionTestOutcome, type YidaConnectionTestForm, type YidaConnectionTestResult, type YidaFormFieldDefinition,
@@ -246,6 +254,7 @@ let client: ReturnType<typeof createYidaInitializationClient> | null = null
 const formFieldsReadOn = computed(() => state.value?.formFieldsReadEnabled === true)
 const savedConnectionsOn = computed(() => state.value?.savedConnectionsEnabled === true)
 const initialized = computed(() => state.value?.status === 'initialized')
+const reuseAvailable = computed(() => initialized.value && savedConnectionsOn.value && !invalidated.value && !uncertain.value)
 const formLocked = computed(() => busy.value || invalidated.value || uncertain.value || ownerSendLocked.value)
 // Steps 2 and 3 are local only (no request, no credential): they stay editable while the status is being read.
 const localLocked = computed(() => ownerSendLocked.value)

@@ -1180,6 +1180,13 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
       reason: 'Reopening a simple workflow restores selected fields from exactly the two writable states.',
     },
     {
+      file: 'packages/core-backend/src/services/approval-inbox-decision.ts',
+      members: ['readonly', 'required'],
+      nearSymbol: "config.fieldPermissions?.some(field => field.access !== 'readonly')",
+      symbolWindow: 8,
+      reason: 'Inbox decisions accept only readonly overrides. The adjacent required property belongs to the signature policy.',
+    },
+    {
       file: 'packages/core-backend/src/services/ApprovalBridgeService.ts',
       members: ['hidden', 'readonly'],
       nearSymbol: 'collectRoutingDriverFieldIds(detailRuntimeGraph',
@@ -1463,6 +1470,7 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
       'packages/core-backend/src/services/ApprovalBridgeService.ts',
       'packages/core-backend/src/services/PluginRbacProvisioningService.ts',
       'packages/core-backend/src/services/approval-form-redaction.ts',
+      'packages/core-backend/src/services/approval-inbox-decision.ts',
       'packages/core-backend/src/types/approval-product.ts',
       'packages/core-backend/src/types/plugin.ts',
       'packages/openapi/src/base.yml',

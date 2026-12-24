@@ -1,6 +1,6 @@
 import { types } from 'node:util'
 import canonical from './gip-canonical-json.cjs'
-import { buildYidaStaticPlan } from './yida-static-plan.mjs'
+import { buildYidaStaticPlan, yidaUsesSourceIdentity } from './yida-static-plan.mjs'
 
 // Pure observation of a supplied known instance. Neither the current plan nor
 // this comparison establishes historical delivery, form ownership or authority.
@@ -95,6 +95,16 @@ function planRow(config, row, expectedInstanceId) {
 
 function emptyKey(value) { return value === undefined || value === null || value === '' }
 
+// Only the validated planner can designate a multi-choice payload. Never
+// coerce a scalar field or a business identifier into a one-element list.
+function matchesValue(actual, expected) {
+  if (!Array.isArray(expected)) return actual === expected
+  if (!Array.isArray(actual) || actual.length !== expected.length || !expected.length || expected.length > 64) return false
+  const remaining = new Set(expected)
+  return remaining.size === expected.length
+    && actual.every(value => typeof value === 'string' && remaining.delete(value))
+}
+
 function result(status, counts, reasonCodes) {
   return Object.freeze({
     kind: 'yida_known_instance_observation', status,
@@ -123,7 +133,9 @@ export function compareYidaReadback(input) {
 
   const emptySources = new Set(config.emptyKeyFields)
   // v2 names key parts by source column; v3 by direct TARGET, whose own entry names the column.
-  const keyTargets = config.version === 3
+  // The server-only identity has no remote component. Only the actual sent fields
+  // can be compared, and only for an already identified instance.
+  const keyTargets = yidaUsesSourceIdentity(config) ? new Map() : config.version === 3
     ? new Map(config.businessKey.map((target) => {
       const source = config.fieldMap.find((entry) => entry.transform === 'direct' && entry.target === target).source
       return [target, { source, allowsEmpty: emptySources.has(target) }]
@@ -149,7 +161,7 @@ export function compareYidaReadback(input) {
       if (key) counts.businessKeyMismatchCount += 1
     } else {
       const expected = localEmpty ? '' : planned.payload[target]
-      if (typeof actual === typeof expected && actual === expected) {
+      if (matchesValue(actual, expected)) {
         counts.matchedFieldCount += 1
       } else {
         counts.mismatchedFieldCount += 1

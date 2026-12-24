@@ -162,6 +162,79 @@ describe('saved application connections (issue #7066)', () => {
     const value = createYidaInitializationClient(); clients.push(value)
     expect((await value.observe()).savedConnectionsEnabled).toBe(false)
   })
+  const fromInitialized = { commandId: ids.command, name: summary.name, confirm: true as const }
+  const anotherForm = { commandId: ids.command, mode: 'saved' as const, connectionId,
+    form: { appType: summary.appType, formUuid: 'FORM-SYN-02' } }
+  const savedRead = { commandId: ids.command, mode: 'saved', outcome: 'ok', tokenIssued: true,
+    tokenRetained: false, externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok', fields: [] } }
+  it('requires an enabled observed first form, the same command, explicit confirmation and a closed #7250 body', async () => {
+    const before = await observed()
+    const off = await observed({ ...initialized(), savedConnectionsEnabled: false })
+    const value = await observed(initialized())
+    const calls = fetchSpy.mock.calls.length
+    for (const client of [before, off]) {
+      await expect(client.saveConnectionFromInitialized(fromInitialized)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+    }
+    await expect(value.saveConnectionFromInitialized({ ...fromInitialized, commandId: ids.other }))
+      .rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+    for (const bad of [{ confirm: false }, { name: ' ' }, { name: 'x'.repeat(65) }, { name: 'bad' + codeUnit(0x200b) },
+      { material }, { appType: 'different' }, { userId: 'SYN' }]) {
+      await expect(value.saveConnectionFromInitialized({ ...fromInitialized, ...bad } as never))
+        .rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT_INVALID' })
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(calls)
+    for (const response of [json(summary, 201), json({ ...summary, material }), json({ ...summary, userId: 'SYN' })]) {
+      fetchSpy.mockResolvedValueOnce(response)
+      await expect(value.saveConnectionFromInitialized(fromInitialized)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+    }
+    fetchSpy.mockResolvedValueOnce(json(summary))
+    await expect(value.saveConnectionFromInitialized(fromInitialized)).resolves.toEqual(summary)
+    expect(JSON.parse(String(fetchSpy.mock.calls.at(-1)![1].body))).toEqual(fromInitialized)
+  })
+  it('allows only saved-mode reads on an enabled initialized slot, with matching command and reply mode', async () => {
+    for (const off of ['savedConnectionsEnabled', 'connectionTestEnabled', 'formFieldsReadEnabled']) {
+      const client = await observed({ ...initialized(), [off]: false })
+      await expect(client.testConnection(anotherForm)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+    }
+    const value = await observed(initialized())
+    const calls = fetchSpy.mock.calls.length
+    await expect(value.testConnection({ ...anotherForm, commandId: ids.other })).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+    await expect(value.testConnection({ commandId: ids.command, mode: 'candidate', material: { appKey: 'SYN', appSecret: 'SYN' } }))
+      .rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+    await expect(value.initialize(payload())).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+    expect(fetchSpy).toHaveBeenCalledTimes(calls)
+    fetchSpy.mockResolvedValueOnce(json({ ...savedRead, mode: 'candidate' }))
+    await expect(value.testConnection(anotherForm)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+    fetchSpy.mockResolvedValueOnce(json(savedRead))
+    await expect(value.testConnection(anotherForm)).resolves.toEqual(savedRead)
+    expect(JSON.parse(String(fetchSpy.mock.calls.at(-1)![1].body))).toEqual(anotherForm)
+    fetchSpy.mockResolvedValueOnce(error('YIDA_INITIALIZATION_UNAVAILABLE'))
+    await expect(value.observe()).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_UNAVAILABLE' })
+    await expect(value.saveConnectionFromInitialized(fromInitialized)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+  })
+  it('requires an initialized command, every connection gate and a named form for a new candidate', async () => {
+    const request = { commandId: ids.command, mode: 'candidate' as const, purpose: 'add-connection' as const,
+      material: { appKey: 'SYN-KEY', appSecret: 'SYN-SECRET' }, form: { ...anotherForm.form, systemToken: 'SYN-TOKEN', userId: 'SYN-USER' } }
+    for (const state of [ready(), ...['savedConnectionsEnabled', 'connectionTestEnabled', 'formFieldsReadEnabled']
+      .map(key => ({ ...initialized(), [key]: false }))]) {
+      const client = await observed(state)
+      const count = fetchSpy.mock.calls.length
+      await expect(client.testConnection(request)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+      expect(fetchSpy).toHaveBeenCalledTimes(count)
+    }
+    const value = await observed(initialized())
+    const count = fetchSpy.mock.calls.length
+    const { form: _form, ...withoutForm } = request
+    for (const bad of [withoutForm, { ...request, purpose: 'other' }, { ...anotherForm, purpose: request.purpose }]) {
+      await expect(value.testConnection(bad as never)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT_INVALID' })
+    }
+    await expect(value.testConnection({ ...request, commandId: ids.other })).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+    expect(fetchSpy).toHaveBeenCalledTimes(count)
+    const response = { ...savedRead, mode: 'candidate' }
+    fetchSpy.mockResolvedValueOnce(json(response))
+    await expect(value.testConnection(request)).resolves.toEqual(response)
+    expect(JSON.parse(String(fetchSpy.mock.calls.at(-1)![1].body))).toEqual(request)
+  })
   it('lists the tenant connections through a closed reply', async () => {
     const value = await observed()
     fetchSpy.mockResolvedValueOnce(json({ connections: [summary] }))
@@ -517,6 +590,16 @@ describe('Yida connection test client: optional form-definition read', () => {
     fetchSpy.mockResolvedValueOnce(json(ready(false, true))); await expect(client().observe()).resolves.toMatchObject({ formFieldsReadEnabled: false })
     fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await expect(client().observe()).resolves.toMatchObject({ formFieldsReadEnabled: true })
     fetchSpy.mockResolvedValueOnce(json({ ...ready(), formFieldsReadEnabled: 'true' })); await expect(client().observe()).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+  })
+  it('accepts only an explicit positive required marker and keeps absence distinct', async () => {
+    const value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
+    const requiredField = { ...fields[0], required: true }
+    fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'ok', fields: [requiredField] })))
+    expect((await value.testConnection(request())).formRead?.fields).toEqual([requiredField])
+    for (const required of [false, 1, 'true', null]) {
+      fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'ok', fields: [{ ...fields[0], required }] })))
+      await expect(value.testConnection(request())).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+    }
   })
   it('sends exactly the named form and parses the closed formRead; the ready command is not consumed', async () => {
     const value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()

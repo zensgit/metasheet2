@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ref, nextTick } from 'vue'
+import { createGatewayInterferenceError } from '../src/utils/networkErrors'
 import { useLocale } from '../src/composables/useLocale'
 import {
   useMultitableGrid,
@@ -15,6 +16,7 @@ import {
   type FilterNode,
   type FilterGroup,
 } from '../src/multitable/composables/useMultitableGrid'
+import type { MetaViewData } from '../src/multitable/types'
 import { MultitableApiClient } from '../src/multitable/api/client'
 
 type PatchRequestBody = {
@@ -1189,6 +1191,17 @@ describe('useMultitableGrid', () => {
     expect(grid.error.value).toBeNull()
   })
 
+  it.each([
+    ['the loaded row\'s version when none is given', undefined, 4],
+    ['the version given, not the newer one of the loaded row', 3, 3],
+  ])('deleteRecord sends %s', async (_label, version, sent) => {
+    const fetchFn = vi.fn(async (_input: string) => new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 }))
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client: new MultitableApiClient({ fetchFn }) })
+    grid.rows.value = [{ id: 'r1', version: 4, data: {} }]
+    await expect(grid.deleteRecord('r1', version)).resolves.toBe(true)
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([`/api/multitable/records/r1?expectedVersion=${sent}`])
+  })
+
   it('reloads and reapplies pending conflict edits', async () => {
     const fetchFn = vi.fn(async (input: string, init?: RequestInit) => {
       if (input.startsWith('/api/multitable/view')) {
@@ -1458,5 +1471,294 @@ describe('FILTER_OPERATORS_BY_TYPE', () => {
     const ops = FILTER_OPERATORS_BY_TYPE.select.map((o) => o.value)
     expect(ops).toContain('is')
     expect(ops).toContain('isEmpty')
+  })
+})
+
+describe('useMultitableGrid view read failures', () => {
+  const results: MetaViewData = {
+    id: 'view-a',
+    fields: [],
+    rows: [{ id: 'record-a', version: 1, data: {} }],
+    page: { offset: 0, limit: 20, total: 100, hasMore: true },
+    linkSummaries: { 'record-a': { link: [{ id: 'related-record', display: 'Related record' }] } },
+    personSummaries: { 'record-a': { person: [{ id: 'person-id', display: 'Member' }] } },
+    attachmentSummaries: {
+      'record-a': {
+        attachment: [{
+          id: 'attachment-id', filename: 'example.txt', mimeType: 'text/plain', size: 10,
+          url: '/example.txt', uploadedAt: '2026-01-01T00:00:00Z',
+        }],
+      },
+    },
+    meta: { permissions: { rowActionOverrides: { 'record-a': { canEdit: false, canDelete: false, canComment: false } } } },
+  }
+  const httpError = (status: number) => Object.assign(new Error('View read error'), { status })
+  const deniedRead = () => Object.assign(httpError(403), { code: 'FORBIDDEN' })
+
+  function setup() {
+    const client = createMockClient()
+    const read = vi.spyOn(client, 'loadView').mockResolvedValue(results)
+    const sheetId = ref('')
+    const viewId = ref('view-a')
+    const grid = useMultitableGrid({ sheetId, viewId, client, pageSize: 20 })
+    return { grid, client, read, sheetId, viewId }
+  }
+
+  async function loadFirst({ grid, sheetId }: ReturnType<typeof setup>) {
+    sheetId.value = 'sheet-a'
+    await nextTick()
+    await vi.waitFor(() => expect(grid.loading.value).toBe(false))
+  }
+
+  function expectOriginalRows(grid: ReturnType<typeof useMultitableGrid>) {
+    expect(grid.rows.value).toEqual(results.rows)
+    expect(grid.page.value).toEqual(results.page)
+    expect(grid.canLoadMore.value).toBe(true)
+    expect(grid.linkSummaries.value).toEqual(results.linkSummaries)
+    expect(grid.personSummaries.value).toEqual(results.personSummaries)
+    expect(grid.attachmentSummaries.value).toEqual(results.attachmentSummaries)
+    expect(grid.rowActionOverrides.value).toEqual(results.meta?.permissions?.rowActionOverrides)
+  }
+
+  function expectClearedRows(grid: ReturnType<typeof useMultitableGrid>) {
+    expect(grid.rows.value).toEqual([])
+    expect(grid.page.value).toEqual({ offset: 0, limit: 20, total: 0, hasMore: false })
+    expect(grid.canLoadMore.value).toBe(false)
+    expect(grid.accumulationCapped.value).toBe(false)
+    expect(grid.linkSummaries.value).toEqual({})
+    expect(grid.personSummaries.value).toEqual({})
+    expect(grid.attachmentSummaries.value).toEqual({})
+    expect(grid.rowActionOverrides.value).toEqual({})
+  }
+
+  function heldRead() {
+    let resolve!: (value: MetaViewData) => void
+    let reject!: (reason: Error) => void
+    const promise = new Promise<MetaViewData>((resolveRead, rejectRead) => {
+      resolve = resolveRead
+      reject = rejectRead
+    })
+    return { promise, resolve, reject }
+  }
+
+  it.each([
+    { error: deniedRead(), kind: 'denied' },
+    { error: httpError(401), kind: 'failed' },
+    { error: httpError(500), kind: 'failed' },
+    { error: new TypeError('Network error'), kind: 'failed' },
+  ])('reports a first read failure as $kind and keeps the existing error', async ({ error, kind }) => {
+    const test = setup()
+    test.read.mockRejectedValueOnce(error)
+    await loadFirst(test)
+    expect(test.grid.loadError.value).toEqual({ kind })
+    expect(test.grid.error.value).toBe(error.message)
+    expectClearedRows(test.grid)
+  })
+
+  it.each([
+    { target: 'view', status: 500, kind: 'failed' },
+    { target: 'view', status: 403, kind: 'denied' },
+    { target: 'sheet', status: 500, kind: 'failed' },
+  ])('clears the previous rows when switching $target fails with $status', async ({ target, status, kind }) => {
+    const test = setup()
+    await loadFirst(test)
+    expectOriginalRows(test.grid)
+    test.grid.accumulationCapped.value = true
+    test.read.mockRejectedValueOnce(kind === 'denied' ? deniedRead() : httpError(status))
+    if (target === 'view') test.viewId.value = 'view-b'
+    else test.sheetId.value = 'sheet-b'
+    await vi.waitFor(() => expect(test.grid.loadError.value).toEqual({ kind }))
+    expectClearedRows(test.grid)
+  })
+
+  it('keeps the last successful rows when the same view temporarily fails', async () => {
+    const test = setup()
+    await loadFirst(test)
+    expectOriginalRows(test.grid)
+    test.read.mockRejectedValueOnce(httpError(500))
+    await test.grid.reloadCurrentPage()
+    expect(test.grid.loadError.value).toEqual({ kind: 'failed' })
+    expectOriginalRows(test.grid)
+  })
+
+  it.each([
+    ['rewritten', createGatewayInterferenceError({ status: 403, reason: 'rewritten-error-page', requestId: 'view-read' })],
+    ['password-change', Object.assign(httpError(403), { code: 'PASSWORD_CHANGE_REQUIRED' })],
+    ['code-less', httpError(403)],
+    ['empty-code', Object.assign(httpError(403), { code: '' })],
+  ] as const)('treats the %s 403 as a failed read and keeps the rows', async (_, error) => {
+    const test = setup()
+    await loadFirst(test)
+    test.read.mockRejectedValueOnce(error)
+    await test.grid.reloadCurrentPage()
+    expect(test.grid.loadError.value).toEqual({ kind: 'failed' })
+    expectOriginalRows(test.grid)
+  })
+
+  async function loadWithHistoryAndConflict() {
+    const test = setup()
+    const { grid, client, read } = test
+    read.mockResolvedValueOnce({
+      id: 'view-a',
+      fields: [{ id: 'title', name: 'Title', type: 'string' }],
+      rows: [{ id: 'record-a', version: 1, data: { title: 'Original' } }],
+    })
+    await loadFirst(test)
+    let version = 1
+    const write = vi.spyOn(client, 'patchRecords').mockImplementation(async () => ({
+      updated: [{ recordId: 'record-a', version: ++version }],
+    }))
+    await grid.patchCell('record-a', 'title', 'First', 1)
+    await grid.patchCell('record-a', 'title', 'Second', 2)
+    await grid.undo()
+    expect(write).toHaveBeenCalledTimes(3)
+    expect(grid.canUndo.value).toBe(true)
+    expect(grid.canRedo.value).toBe(true)
+    const conflict = {
+      recordId: 'record-a', fieldId: 'title', attemptedValue: 'Third',
+      message: 'Row changed elsewhere', serverVersion: 5,
+    }
+    grid.conflict.value = conflict
+    return { grid, read, write, conflict }
+  }
+
+  it('clears the edit history and the conflict when a denied reload clears the rows', async () => {
+    const { grid, read, write } = await loadWithHistoryAndConflict()
+    read.mockRejectedValueOnce(deniedRead())
+    await grid.reloadCurrentPage()
+    expectClearedRows(grid)
+    expect(grid.canUndo.value).toBe(false)
+    expect(grid.canRedo.value).toBe(false)
+    expect(grid.conflict.value).toBeNull()
+    await grid.undo()
+    await grid.redo()
+    expect(write).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the edit history and the conflict when the same view fails temporarily', async () => {
+    const { grid, read, conflict } = await loadWithHistoryAndConflict()
+    read.mockRejectedValueOnce(httpError(500))
+    await grid.reloadCurrentPage()
+    expect(grid.rows.value).toEqual([{ id: 'record-a', version: 4, data: { title: 'First' } }])
+    expect(grid.canUndo.value).toBe(true)
+    expect(grid.canRedo.value).toBe(true)
+    expect(grid.conflict.value).toEqual(conflict)
+  })
+
+  it.each(['reload', 'page size'] as const)('clears rows when the same view denies a %s read', async (action) => {
+    const test = setup()
+    await loadFirst(test)
+    expectOriginalRows(test.grid)
+    test.read.mockRejectedValueOnce(deniedRead())
+    if (action === 'reload') await test.grid.reloadCurrentPage()
+    else await test.grid.setPageSize(50)
+    expect(test.grid.loadError.value).toEqual({ kind: 'denied' })
+    expect(test.grid.pageSize.value).toBe(20)
+    expectClearedRows(test.grid)
+  })
+
+  it('clears the view when the automatic refresh after a successful create is denied', async () => {
+    const test = setup()
+    await loadFirst(test)
+    expectOriginalRows(test.grid)
+    vi.spyOn(test.client, 'createRecord').mockResolvedValue({ record: { id: 'new-record', version: 1, data: {} } })
+    test.read.mockRejectedValueOnce(deniedRead())
+    await expect(test.grid.createRecord()).resolves.toBe('new-record')
+    expect(test.grid.loadError.value).toEqual({ kind: 'denied' })
+    expectClearedRows(test.grid)
+  })
+
+  it('clears the error at the start of a retry and shows the result on success', async () => {
+    const test = setup()
+    test.read.mockRejectedValueOnce(httpError(500))
+    await loadFirst(test)
+    expect(test.grid.loadError.value).toEqual({ kind: 'failed' })
+    const reply = heldRead()
+    test.read.mockReturnValueOnce(reply.promise)
+    const retry = test.grid.reloadCurrentPage()
+    expect(test.grid.loading.value).toBe(true)
+    expect(test.grid.loadError.value).toBeNull()
+    reply.resolve(results)
+    await retry
+    expect(test.grid.loadError.value).toBeNull()
+    expectOriginalRows(test.grid)
+  })
+
+  it('clears the error when no sheet is selected', async () => {
+    const test = setup()
+    test.read.mockRejectedValueOnce(httpError(500))
+    await loadFirst(test)
+    expect(test.grid.loadError.value).toEqual({ kind: 'failed' })
+    test.sheetId.value = ''
+    await nextTick()
+    expect(test.grid.loadError.value).toBeNull()
+  })
+
+  it.each(['sheet', 'view'] as const)('clears the old denial synchronously on a %s switch', async (target) => {
+    const test = setup()
+    test.read.mockRejectedValueOnce(deniedRead())
+    await loadFirst(test)
+    expect(test.grid.loadError.value).toEqual({ kind: 'denied' })
+    if (target === 'sheet') test.sheetId.value = 'sheet-b'
+    else test.viewId.value = 'view-b'
+    expect(test.grid.loadError.value).toBeNull()
+    await nextTick()
+    await vi.waitFor(() => expect(test.grid.rows.value).toEqual(results.rows))
+  })
+
+  it('leaves the load error unset for a successful empty view', async () => {
+    const test = setup()
+    test.read.mockResolvedValueOnce({ id: 'view-a', fields: [], rows: [] })
+    await loadFirst(test)
+    expect(test.grid.rows.value).toEqual([])
+    expect(test.grid.loadError.value).toBeNull()
+  })
+
+  it('ignores an older failure after a newer view has loaded', async () => {
+    const test = setup()
+    await loadFirst(test)
+    expectOriginalRows(test.grid)
+    const oldReply = heldRead()
+    test.read.mockReturnValueOnce(oldReply.promise)
+    test.viewId.value = 'view-b'
+    await nextTick()
+    expect(test.read).toHaveBeenLastCalledWith(expect.objectContaining({ viewId: 'view-b' }))
+    const newRows = [{ id: 'record-c', version: 1, data: {} }]
+    test.read.mockResolvedValueOnce({ ...results, rows: newRows })
+    test.viewId.value = 'view-c'
+    await vi.waitFor(() => expect(test.grid.rows.value).toEqual(newRows))
+    oldReply.reject(deniedRead())
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    expect(test.grid.loadError.value).toBeNull()
+    expect(test.grid.rows.value).toEqual(newRows)
+  })
+
+  it('ignores an older success after a newer view has failed', async () => {
+    const test = setup()
+    await loadFirst(test)
+    expectOriginalRows(test.grid)
+    const oldReply = heldRead()
+    test.read.mockReturnValueOnce(oldReply.promise)
+    test.viewId.value = 'view-b'
+    await nextTick()
+    expect(test.read).toHaveBeenLastCalledWith(expect.objectContaining({ viewId: 'view-b' }))
+    test.read.mockRejectedValueOnce(httpError(500))
+    test.viewId.value = 'view-c'
+    await vi.waitFor(() => expect(test.grid.loadError.value).toEqual({ kind: 'failed' }))
+    oldReply.resolve(results)
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    expect(test.grid.loadError.value).toEqual({ kind: 'failed' })
+    expectClearedRows(test.grid)
+  })
+
+  it('keeps a failed append silent and preserves the existing rows', async () => {
+    const test = setup()
+    await loadFirst(test)
+    expectOriginalRows(test.grid)
+    test.read.mockRejectedValueOnce(deniedRead())
+    await test.grid.loadMore()
+    expect(test.read).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 1 }))
+    expect(test.grid.loadError.value).toBeNull()
+    expectOriginalRows(test.grid)
   })
 })

@@ -8,10 +8,43 @@ import {
 } from '../multitable/permission-service'
 import { resolvePeopleSheetReadBound } from '../multitable/people-sheet-read-bound'
 import {
-  collectLeafConditions, evaluateFilterNode, evaluateMetaFilterCondition, parseMetaFilterInfo, pruneFilterNode,
+  collectLeafConditions, evaluateFilterNode, evaluateMetaFilterCondition, isNumericQueryFieldType,
+  isRollupFilterOperatorCompatible, parseMetaFilterInfo, pruneFilterNode,
   resolveEffectiveFieldType,
 } from '../routes/univer-meta'
-import type { YidaSheetSourceDependencies } from './yida-sheet-source'
+import { YIDA_SHEET_SOURCE_FIELD_TYPES, type YidaSheetSourceDependencies } from './yida-sheet-source'
+
+// evaluateMetaFilterCondition intentionally treats incompatible or incomplete filters as match-all for
+// the grid. A managed send must reject them. Use the grid's own coercion for typed values and bounds.
+const supports: NonNullable<YidaSheetSourceDependencies['filter']['supports']> = (type, leaf) => {
+  const op = leaf.operator?.trim().toLowerCase()
+  if (!op || (!YIDA_SHEET_SOURCE_FIELD_TYPES.has(type) && type !== 'duration' && type !== 'dateTime')) return false
+  if (op === 'isempty' || op === 'isnotempty') return true
+  const raw = leaf.value, scalar = Array.isArray(raw) ? raw[0] : raw
+  const ordered = isNumericQueryFieldType(type) || type === 'date' || type === 'dateTime'
+  const valid = (value: unknown) => value != null && typeof value !== 'object' && evaluateMetaFilterCondition(
+    type as Parameters<typeof evaluateMetaFilterCondition>[0], value, { fieldId: leaf.fieldId, operator: 'is', value })
+  if (type === 'date' && ['istoday', 'isyesterday', 'istomorrow', 'isthisweek', 'isthismonth', 'isoverdue'].includes(op)) return true
+  if (type === 'date' && ['islastndays', 'isnextndays'].includes(op)) return Number.isSafeInteger(Number(raw)) && Number(raw) > 0
+  if (op === 'between') return ordered && Array.isArray(raw) && raw.length === 2 && raw.every(valid)
+  if (op === 'isanyof' || op === 'isnoneof') return !ordered && type !== 'boolean' && Array.isArray(raw) && raw.length > 0 && raw.every(valid)
+  if (op === 'contains' || op === 'doesnotcontain') return (!ordered || type === 'dateTime') && type !== 'boolean'
+    && typeof scalar === 'string' && !!scalar.trim()
+  return isRollupFilterOperatorCompatible(type === 'dateTime' ? 'date' : type, op) && valid(scalar)
+}
+
+// Shared by draft reads and the in-transaction D21 checks. No request, query or pool is captured.
+export const yidaSheetViewFilter: YidaSheetSourceDependencies['filter'] = Object.freeze({
+  supports,
+  parse: (filterInfo: unknown) => parseMetaFilterInfo(filterInfo),
+  prune: (node, keep) => pruneFilterNode(node as Parameters<typeof pruneFilterNode>[0], keep),
+  leaves: node => collectLeafConditions(node as Parameters<typeof collectLeafConditions>[0]),
+  evaluate: (node, leaf) => evaluateFilterNode(node as Parameters<typeof evaluateFilterNode>[0],
+    leaf as Parameters<typeof evaluateFilterNode>[1]),
+  leafMatches: (fieldType, value, leaf) => evaluateMetaFilterCondition(fieldType as Parameters<typeof evaluateMetaFilterCondition>[0],
+    value, leaf as Parameters<typeof evaluateMetaFilterCondition>[2]),
+  effectiveType: field => resolveEffectiveFieldType(field),
+})
 
 /**
  * Host wiring of the YiDa sheet source (Y2) to the actual multitable permission primitives. The caller's
@@ -47,6 +80,14 @@ export function createYidaSheetSourceHostDependencies(): YidaSheetSourceDependen
       const view = await tryResolveView(query, viewId, new Map())
       return view ? Object.freeze({ sheetId: view.sheetId, filterInfo: view.filterInfo }) : null
     },
+    async loadRecord(sheetId: string, recordId: string) {
+      const result = await query('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = $2', [sheetId, recordId])
+      return result.rows as Array<{ id: string; data: unknown }>
+    },
+    async loadSelectedRecords(sheetId: string, ids: readonly string[]) {
+      const result = await query('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, ids])
+      return result.rows as Array<{ id: string; data: unknown }>
+    },
     async loadRecords(sheetId: string, limit: number) {
       const result = await query('SELECT id, data FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC LIMIT $2',
         [sheetId, limit])
@@ -77,15 +118,6 @@ export function createYidaSheetSourceHostDependencies(): YidaSheetSourceDependen
       if (rows.length !== 1 || typeof rows[0].project_no !== 'string' || !rows[0].project_no) return null
       return Object.freeze({ projectNo: rows[0].project_no })
     },
-    filter: Object.freeze({
-      parse: (filterInfo: unknown) => parseMetaFilterInfo(filterInfo),
-      prune: (node, keep) => pruneFilterNode(node as Parameters<typeof pruneFilterNode>[0], keep),
-      leaves: node => collectLeafConditions(node as Parameters<typeof collectLeafConditions>[0]),
-      evaluate: (node, leaf) => evaluateFilterNode(node as Parameters<typeof evaluateFilterNode>[0],
-        leaf as Parameters<typeof evaluateFilterNode>[1]),
-      leafMatches: (fieldType, value, leaf) => evaluateMetaFilterCondition(fieldType as Parameters<typeof evaluateMetaFilterCondition>[0],
-        value, leaf as Parameters<typeof evaluateMetaFilterCondition>[2]),
-      effectiveType: field => resolveEffectiveFieldType(field),
-    }),
+    filter: yidaSheetViewFilter,
   }) as YidaSheetSourceDependencies
 }

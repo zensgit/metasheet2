@@ -63,7 +63,7 @@ const { resolveAttendanceFixedScheduleSelfRouteIdentity } = require('./lib/atten
 const { resolvePunchOrgIdV1, extractRequestedPunchOrgIdV1 } = require('./lib/attendance-punch-org-resolution.cjs')
 const { hasReversedLivePunchOrder } = require('./lib/attendance-live-punch-order.cjs')
 const { CLIENT_TIMESTAMP_CODE, CLIENT_TIMESTAMP_MESSAGE, hasClientPunchTimestamp, getOnlinePunchServerInstant } = require('./lib/attendance-online-punch-clock.cjs')
-const { registerAttendanceTimezonePolicyRoutes } = require('./lib/attendance-timezone-policy-routes.cjs')
+const { registerAttendanceTimezonePolicyRoutes, createAttendanceDisplayTimezonesReader } = require('./lib/attendance-timezone-policy-routes.cjs')
 const { registerAttendanceTimezoneTargetRoutes } = require('./lib/attendance-timezone-target-routes.cjs')
 const { createAttendanceTimezoneReadContext } = require('./lib/attendance-timezone-read-context.cjs')
 const { withTimezoneExportColumns, formatAttendanceTimezoneExportLabel, formatAttendanceTimezoneSourceLabel } = require('./lib/attendance-timezone-export-columns.cjs')
@@ -72,6 +72,7 @@ const { authorizeAttendanceTimezoneManage } = require('./lib/attendance-timezone
 const { createBusinessTripService, getBusinessTripServerInstant } = require('./lib/attendance-business-trip.cjs')
 const { lockAttendanceTimezoneOrg, AttendanceTimezonePolicyError } = require('./lib/attendance-timezone-policy-store.cjs')
 const { createBusinessTripRequestAdapter } = require('./lib/attendance-business-trip-request-adapter.cjs')
+const { attendanceRequestPartySql } = require('./lib/approval-inbox.cjs')
 const {
   parseAttendanceOrgResolutionShadowModeV1,
   SHADOW_MODE_SHADOW,
@@ -19716,7 +19717,14 @@ function normalizeAttendanceComprehensiveHoursCapMinutes(input = {}) {
   for (const value of hourCandidates) {
     const hours = Number(value)
     if (Number.isFinite(hours) && hours > 0) {
-      return { ok: true, capMinutes: Math.floor(hours * 60) }
+      // 4.1 * 60 is 245.99999999999997, so take the nearest minute when
+      // hours * 60 is within 1e-6 of an integer and floor otherwise.
+      const rawMinutes = hours * 60
+      const nearestMinutes = Math.round(rawMinutes)
+      const capMinutes = Math.abs(rawMinutes - nearestMinutes) <= 1e-6
+        ? nearestMinutes
+        : Math.floor(rawMinutes)
+      return { ok: true, capMinutes }
     }
   }
   return buildAttendanceComprehensiveHoursError(
@@ -25836,6 +25844,7 @@ module.exports = {
     loadAttendanceScopeContextMapForUsers,
   },
   __attendanceApprovalCenterForTests: {
+    resolveAttendanceGroupRouteActorContext,
     ATTENDANCE_APPROVAL_WORKFLOW_KEY,
     ATTENDANCE_APPROVAL_QUEUE_PERMISSIONS,
     APPROVAL_CANCEL_ROUND_WORKFLOW_KEY,
@@ -25928,6 +25937,9 @@ module.exports = {
           if (!trip.orgId) return legacySelfService(req)
           return { orgId: trip.orgId, userId: getUserId(req), businessTrip: true }
         },
+        // The request detail reads under the authenticated org of the group routes; any org
+        // selector must name that org.
+        groupRoute: resolveAttendanceGroupRouteActorContext,
         async punch(req, res) {
           const legacy = legacySelfService(req)
           const result = await resolvePunchOrgIdV1(db, req, legacy.orgId)
@@ -30207,13 +30219,26 @@ module.exports = {
 	          && scopeWorkDateList.length <= ATTENDANCE_IMPORT_PREFETCH_MAX_WORK_DATES
 	          && scopeSpanDays <= ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS
 	        )
+	        // Import preview, punch and the effective calendar apply calendarPolicy.overrides, so the import
+	        // commit must too, or what is written differs from what was previewed. resolveWorkContextFromPrefetch
+	        // skips the policy unless the prefetch carries both the overrides and the user's scope context.
+	        // The scope context is only loaded when there are overrides to match.
+	        const calendarOverrides = Array.isArray(settings?.calendarPolicy?.overrides)
+	          ? settings.calendarPolicy.overrides
+	          : []
+	        const rowScopeContextCache = new Map()
 	        const prefetchedWorkContext = {
 	          holidaysByDate: new Map(),
 	          shiftAssignmentsByUser: new Map(),
 	          rotationAssignmentsByUser: new Map(),
 	          rotationShiftsById: new Map(),
+	          calendarPolicy: { overrides: calendarOverrides },
+	          scopeContextByUser: new Map(),
 	        }
 	        if (shouldPrefetchWorkContext) {
+	          if (calendarOverrides.length > 0) {
+	            prefetchedWorkContext.scopeContextByUser = await loadAttendanceScopeContextMapForUsers(trx, orgId, scopeUserIdList)
+	          }
 	          prefetchedWorkContext.holidaysByDate = await loadHolidayMapByDates(trx, orgId, scopeWorkDateList)
 	          prefetchedWorkContext.shiftAssignmentsByUser = await loadShiftAssignmentMapForUsersRange(
 	            trx,
@@ -30222,12 +30247,15 @@ module.exports = {
 	            scopeFromDate,
 	            scopeToDate
 	          )
+	          // Import preview and the per-row resolver require a same-org rotation rule, so the import
+	          // prefetch does too: the same-org rotation filter now matches preview.
 	          const rotationPrefetch = await loadRotationAssignmentMapForUsersRange(
 	            trx,
 	            orgId,
 	            scopeUserIdList,
 	            scopeFromDate,
-	            scopeToDate
+	            scopeToDate,
+	            true
 	          )
 	          prefetchedWorkContext.rotationAssignmentsByUser = rotationPrefetch.assignmentsByUser
 	          prefetchedWorkContext.rotationShiftsById = rotationPrefetch.shiftsById
@@ -30578,12 +30606,40 @@ module.exports = {
 	            }
 	          }
 
+	          // Past the ATTENDANCE_IMPORT_PREFETCH_MAX_* caps the batch maps above stay empty, and an empty
+	          // but present prefetch gives every row the base rule with no holiday, shift or rotation, so the
+	          // segment guard never fires. Load the same maps for this one row instead: the row then goes
+	          // through the same loaders and selector as an import within the caps, so its work context
+	          // does not depend on the size of its import.
+	          let rowPrefetchedWorkContext = prefetchedWorkContext
+	          if (!shouldPrefetchWorkContext) {
+	            const rowHolidaysByDate = await loadHolidayMapByDates(trx, orgId, [workDate])
+	            const rowShiftAssignmentsByUser = await loadShiftAssignmentMapForUsersRange(trx, orgId, [rowUserId], workDate, workDate)
+	            const rowRotationPrefetch = await loadRotationAssignmentMapForUsersRange(trx, orgId, [rowUserId], workDate, workDate, true)
+	            const rowScopeContextByUser = new Map()
+	            if (calendarOverrides.length > 0 && rowUserId) {
+	              if (!rowScopeContextCache.has(rowUserId)) {
+	                const rowScopeContextMap = await loadAttendanceScopeContextMapForUsers(trx, orgId, [rowUserId])
+	                rowScopeContextCache.set(rowUserId, rowScopeContextMap.get(rowUserId) ?? null)
+	              }
+	              const rowScopeContext = rowScopeContextCache.get(rowUserId)
+	              if (rowScopeContext) rowScopeContextByUser.set(rowUserId, rowScopeContext)
+	            }
+	            rowPrefetchedWorkContext = {
+	              holidaysByDate: rowHolidaysByDate,
+	              shiftAssignmentsByUser: rowShiftAssignmentsByUser,
+	              rotationAssignmentsByUser: rowRotationPrefetch.assignmentsByUser,
+	              rotationShiftsById: rowRotationPrefetch.shiftsById,
+	              calendarPolicy: { overrides: calendarOverrides },
+	              scopeContextByUser: rowScopeContextByUser,
+	            }
+	          }
 	          const context = resolveWorkContextFromPrefetch({
 	            orgId,
 	            userId: rowUserId,
 	            workDate,
 	            defaultRule: ruleOverride,
-	            prefetched: prefetchedWorkContext,
+	            prefetched: rowPrefetchedWorkContext,
 	          }) ?? await resolveWorkContext({
 	            db: trx,
 	            orgId,
@@ -36159,10 +36215,22 @@ module.exports = {
       isAdmin: hasAttendanceAdminAccess,
     })
 
+    // Filing a request for another employee needs an operationId in every write posture, including
+    // legacy; filing one's own request may still omit it. Clients that negotiate on this code resend
+    // the same payload with an operationId.
+    function assertRequestCreateForOtherUserHasOperationId(identity, operation) {
+      if (operation.operationId) return
+      if (String(identity.subjectUserId) === String(identity.actorId)) return
+      throw new HttpError(422, 'W4C0_OPERATION_ID_REQUIRED', 'W4C0_OPERATION_ID_REQUIRED')
+    }
+
     const requestCreateAdapter = {
       async prepareIdentity(trx, rawInput, operation) {
-        if (operation.routeVariant === 'business_trip') return businessTripCreateAdapter.prepareIdentity(trx,rawInput)
-        return prepareRequestCreateIdentity(trx, rawInput, operation)
+        const identity = operation.routeVariant === 'business_trip'
+          ? await businessTripCreateAdapter.prepareIdentity(trx,rawInput)
+          : await prepareRequestCreateIdentity(trx, rawInput, operation)
+        assertRequestCreateForOtherUserHasOperationId(identity, operation)
+        return identity
       },
       prepareFreshTimezoneContext:async (trx,identity,rawInput,operation) => {
         if (operation.routeVariant === 'generic') await prepareFreshRequestTimezoneTarget(trx,identity,rawInput)
@@ -36951,10 +37019,28 @@ module.exports = {
       return posture?.effectiveState === 'legacy'
     }
 
+    // Request parties (the employee, the shift-swap counterparty and the person who filed the
+    // request) cannot approve or reject it.
+    async function assertAttendanceDecisionActor(trx, actorId, requestRow) {
+      if (requestRow.user_id === actorId) {
+        throw new HttpError(403, 'FORBIDDEN', 'Not authorized for this approval step')
+      }
+      const rows = await trx.query(
+        `SELECT ${attendanceRequestPartySql('party_request', '$2')} AS request_party
+           FROM attendance_requests party_request
+          WHERE party_request.id = $1::uuid`,
+        [requestRow.id, actorId],
+      )
+      if (rows[0]?.request_party === true) {
+        throw new HttpError(403, 'FORBIDDEN', 'Not authorized for this approval step')
+      }
+    }
+
     async function resolveRequestDecisionActorAccess(trx, route, requestRow, options = {}) {
       if (route.tokenSubjectUserId !== route.actorId) {
         throw new HttpError(403, 'FORBIDDEN', 'Authenticated subject does not match the decision actor')
       }
+      await assertAttendanceDecisionActor(trx, route.actorId, requestRow)
       const orgId = requestRow.org_id ?? DEFAULT_ORG_ID
       const assertSchedulerScopeAllowed = async () => {
         const actorContext = await loadAttendanceScopeContextForUser(trx, orgId, route.actorId)
@@ -37104,6 +37190,7 @@ module.exports = {
         }
       }
 
+      await assertAttendanceDecisionActor(trx, route.actorId, identityRow)
       const expectedApprovalVersion = resolveRequestDecisionExpectedValue(
         route.requestBody,
         'expectedApprovalVersion',
@@ -37123,20 +37210,17 @@ module.exports = {
           'expectedApprovalVersion and expectedApprovalNode are required with operationId',
         )
       }
-      const crossUser = String(identityRow.user_id) !== route.actorId
       const actorPosture = options.actorPosture
-        ?? (crossUser && identityRow.request_type === 'schedule_dispatch'
+        ?? (identityRow.request_type === 'schedule_dispatch'
           ? 'operator'
-          : await resolveStableCrossUserPosture(trx, route.actorId, crossUser ? 'operator' : 'self', identityRow.org_id))
+          : await resolveStableCrossUserPosture(trx, route.actorId, 'operator', identityRow.org_id))
       return {
         orgId: identityRow.org_id,
         actorId: route.actorId,
         actorPosture,
         tokenSubjectUserId: route.tokenSubjectUserId,
         subjectUserId: identityRow.user_id,
-        subjectScope: crossUser
-          ? { kind: 'explicit_users', userIds: [identityRow.user_id] }
-          : { kind: 'self', userId: identityRow.user_id },
+        subjectScope: { kind: 'explicit_users', userIds: [identityRow.user_id] },
         commandPayload: {
           requestId: route.requestId,
           approvalRef: identityRow.approval_instance_id,
@@ -38506,15 +38590,60 @@ module.exports = {
       })
     )
 
+    const { listApprovalInbox, delegateJoin, delegateFields } = require('./lib/approval-inbox.cjs')
+    context.api.http.addRoute('GET', '/api/attendance/approval-inbox', async (req, res) => {
+      const actor = resolveAttendanceGroupRouteActorContext(req, res)
+      if (!actor) return
+      const { tab } = req.query
+      if (tab !== 'mine' && tab !== 'pending' && tab !== 'processed' && tab !== 'dispatch') {
+        res.status(400).json({ ok: false, error: { code: 'INVALID_APPROVAL_INBOX_TAB' } })
+        return
+      }
+      const { pageSize, offset } = parsePagination(req.query)
+      if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(pageSize)) {
+        res.status(400).json({ ok: false, error: { code: 'INVALID_PAGINATION' } })
+        return
+      }
+      try {
+        const getAccess = context.services?.getAttendanceApprovalInboxAccess
+        if (typeof getAccess !== 'function') {
+          res.status(503).json({ ok: false, error: { code: 'APPROVAL_INBOX_ACCESS_UNAVAILABLE' } })
+          return
+        }
+        const access = tab === 'dispatch' ? { fullAdmin: await hasAttendanceAdminAccess(actor.userId) }
+          : await getAccess(actor.userId, tab)
+        if (!access) {
+          res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
+          return
+        }
+        const roles = tab === 'pending' ? await loadAttendanceActorRoleIds(db, actor.userId, logger) : []
+        const permissions = tab === 'pending' ? await loadAttendanceActorPermissionCodes(db, actor.userId, logger) : []
+        let dispatchScopeSql
+        if (tab === 'pending' || tab === 'dispatch') {
+          const dispatch = await loadAttendanceSchedulerScopesForAction(req, res, {
+            action: 'dispatch', actorAccess: { ...actor, fullAdmin: access.fullAdmin },
+          })
+          if (!dispatch) return
+          dispatchScopeSql = params => access.fullAdmin ? '' : buildScheduleDispatchViewSql(dispatch.scopes, params, 'd')
+        }
+        const data = await listApprovalInbox(db, {
+          fullAdmin: access.fullAdmin,
+          orgId: actor.orgId, actorId: actor.userId, roles, permissions, tab, pageSize, offset, dispatchScopeSql,
+        })
+        res.json({ ok: true, data })
+      } catch (error) {
+        logger.error('Attendance approval inbox failed', error)
+        res.status(503).json({ ok: false, error: { code: 'APPROVAL_INBOX_UNAVAILABLE' } })
+      }
+    })
+
     context.api.http.addRoute(
       'GET',
       '/api/attendance/requests/:id',
-      withPermission('attendance:read', async (req, res) => {
-        const requesterId = getUserId(req)
-        if (!requesterId) {
-          res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
-          return
-        }
+      async (req, res) => {
+        const actor = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/requests/:id', 'groupRoute')
+        if (!actor) return
+        const requesterId = actor.userId
 
         const requestId = normalizeUuidString(req.params.id)
         if (!requestId) {
@@ -38523,48 +38652,75 @@ module.exports = {
         }
 
         try {
-          const tripScope = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/requests/:id', 'tripAction')
-          if (!tripScope) return
-          const { orgId } = tripScope
-          if (tripScope.businessTrip) await attendanceBusinessTripService.member(db, orgId, getAuthenticatedUserId(req))
-          const rows = await db.query(
-            'SELECT * FROM attendance_requests WHERE id = $1 AND org_id = $2',
-            [requestId, orgId]
-          )
-          if (rows.length === 0) {
-            res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Request not found' } })
-            return
+          const dispatch = await loadScheduleDispatchDetail(db, actor.orgId, requestId)
+          let canWithdrawDispatch = false
+          if (dispatch?.request_status === 'pending') {
+            try {
+              await assertScheduleDispatchScopeAllowed(db, actor.orgId, {
+                ...actor, fullAdmin: await hasAttendanceAdminAccess(requesterId),
+              }, buildScheduleDispatchSchedulerScopeTarget(dispatch))
+              canWithdrawDispatch = true
+            } catch (error) {
+              if (!(error instanceof HttpError) || error.code !== 'SCHEDULER_SCOPE_FORBIDDEN') throw error
+            }
           }
-          if (attendanceSessionOrgEnforce && rows[0].request_type === 'business_trip') {
-            await attendanceBusinessTripService.member(db, orgId, tripScope.userId)
+          const readDetail = async () => {
+            // Under enforce the session org already scopes every read below; a business trip is then
+            // checked for membership once its row is read.
+            const tripScope = attendanceSessionOrgEnforce
+              ? { orgId: null }
+              : await resolveBusinessTripActionScope(req, res, requestId)
+            if (!tripScope) return
+            const orgId = actor.orgId
+            if (tripScope.orgId) await attendanceBusinessTripService.member(db, orgId, getAuthenticatedUserId(req))
+            const rows = await db.query(
+              `SELECT ar.*, NULLIF(BTRIM(requester_user.name), '') AS user_name, ${delegateFields},
+                      ai.version AS decision_version, ai.current_node_key AS decision_node,
+                      ai.current_step AS decision_step, snap.version AS snapshot_version,
+                      snap.payload_fingerprint AS snapshot_fingerprint
+                 FROM attendance_requests ar LEFT JOIN approval_instances ai
+                   ON ar.status = 'pending' AND ai.id = ar.approval_instance_id AND ai.workflow_key = $3
+                 LEFT JOIN users requester_user ON requester_user.id = ar.user_id AND EXISTS (
+                   SELECT 1 FROM user_orgs requester_org
+                   WHERE requester_org.user_id = requester_user.id AND requester_org.org_id = ar.org_id)
+                 ${delegateJoin}
+                 LEFT JOIN LATERAL (
+                   SELECT version, payload_fingerprint FROM attendance_request_calculation_snapshots
+                    WHERE org_id = ar.org_id AND request_id = ar.id ORDER BY version DESC LIMIT 1
+                 ) snap ON true
+                WHERE ar.id = $1 AND ar.org_id = $2`,
+              [requestId, orgId, ATTENDANCE_APPROVAL_WORKFLOW_KEY]
+            )
+            if (rows.length === 0) {
+              res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Request not found' } })
+              return
+            }
+            const { decision_version, decision_node, decision_step, snapshot_version, snapshot_fingerprint, ...row } = rows[0]
+            if (attendanceSessionOrgEnforce && row.request_type === 'business_trip') {
+              await attendanceBusinessTripService.member(db, orgId, actor.userId)
+            }
+            if (canWithdrawDispatch && (row.request_type !== 'schedule_dispatch' || row.status !== 'pending')) {
+              throw new HttpError(409, 'REQUEST_STATE_CONFLICT', 'Dispatch changed during detail read')
+            }
+            if (!canWithdrawDispatch) await ensureAttendanceRequestAccess(row, requesterId, 'view request')
+            const requests = await applyScheduleDispatchMetadataLabelsToRequests(db, orgId, [mapAttendanceRequestRow(row)])
+            res.json({
+              ok: true,
+              data: {
+                request: requests[0],
+                ...(canWithdrawDispatch ? { canWithdrawDispatch: true } : {}),
+                ...(decision_version != null ? { approvalStep: Number(decision_step ?? 0) + 1, approvalCursor: {
+                  version: Number(decision_version),
+                  node: decision_node || buildAttendanceApprovalNodeKey(decision_step),
+                } } : {}),
+                ...(snapshot_version != null ? { requestSnapshot: {
+                  version: Number(snapshot_version), fingerprint: String(snapshot_fingerprint),
+                } } : {}),
+              },
+            })
           }
-          await ensureAttendanceRequestAccess(rows[0], requesterId, 'view request')
-	          const requests = await applyScheduleDispatchMetadataLabelsToRequests(
-	            db,
-	            orgId,
-	            [mapAttendanceRequestRow(rows[0])]
-	          )
-	          const snapshotRows = await db.query(
-	            `SELECT version, payload_fingerprint
-	               FROM attendance_request_calculation_snapshots
-	              WHERE org_id = $1 AND request_id = $2::uuid
-	              ORDER BY version DESC
-	              LIMIT 1`,
-	            [orgId, requestId]
-	          )
-	          const requestSnapshot = snapshotRows.length === 1
-	            ? {
-	                version: Number(snapshotRows[0].version),
-	                fingerprint: String(snapshotRows[0].payload_fingerprint),
-	              }
-	            : null
-	          res.json({
-	            ok: true,
-	            data: {
-	              request: requests[0],
-	              ...(requestSnapshot ? { requestSnapshot } : {}),
-	            },
-	          })
+          if (canWithdrawDispatch) await readDetail()
+          else await withPermission('attendance:read', readDetail)(req, res)
         } catch (error) {
           if (error instanceof HttpError) {
             res.status(error.status).json({ ok: false, error: { code: error.code, message: error.message } })
@@ -38577,7 +38733,7 @@ module.exports = {
           logger.error('Attendance request item failed', error)
           res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load request' } })
         }
-      })
+      }
     )
 
     // ── Approval change-request lock v5.9, product entry v2 (lock header 「RATIFY 追记」 2026-09-28),
@@ -38894,6 +39050,16 @@ module.exports = {
               respondCancelRoundRequestNotFound(res)
               return
             }
+            // Only the requester starts a cancel round, and the requester cannot approve or reject
+            // it; answered like any other actor without a seat.
+            if (request.userId === viewerId) {
+              respondCancelRoundPortRefusal(res, {
+                status: 403,
+                code: 'APPROVAL_ASSIGNMENT_REQUIRED',
+                message: 'Approval assignment not found for actor',
+              }, 'Failed to act on cancellation')
+              return
+            }
             const result = await cancelRoundEntryPort.decide(
               request.documentInstanceId,
               {
@@ -39058,7 +39224,9 @@ module.exports = {
                 `SELECT ar.id, ar.user_id, ar.status, ar.request_type, ar.approval_instance_id,
                         ar.requested_in_at, ar.requested_out_at, u.name AS requester_name
                    FROM attendance_requests ar
-                   LEFT JOIN users u ON u.id = ar.user_id
+                   LEFT JOIN users u ON u.id = ar.user_id AND EXISTS (
+                     SELECT 1 FROM user_orgs requester_org
+                      WHERE requester_org.user_id = u.id AND requester_org.org_id = ar.org_id)
                   WHERE ar.org_id = $1
                     AND ar.approval_instance_id = ANY($2::text[])
                   ORDER BY ar.id`,
@@ -44929,6 +45097,10 @@ module.exports = {
 	            res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
 	            return
 	          }
+	          if (errorCode === 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED') {
+	            res.status(409).json({ ok: false, error: { code: errorCode, message: errorCode } })
+	            return
+	          }
 	          if (isDatabaseSchemaError(error)) {
 	            res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: 'Attendance tables missing' } })
 	            return
@@ -45621,6 +45793,10 @@ module.exports = {
 	          res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
 	          return
 	        }
+	        if (errorCode === 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED') {
+	          res.status(409).json({ ok: false, error: { code: errorCode, message: errorCode } })
+	          return
+	        }
 	        if (isDatabaseSchemaError(error)) {
 	          res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: 'Attendance tables missing' } })
 	          return
@@ -46123,6 +46299,10 @@ module.exports = {
 	          }
 	          if (errorCode === 'W4C3A_IMPORT_FREEZE_INVALID') {
 	            res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
+	            return
+	          }
+	          if (errorCode === 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED') {
+	            res.status(409).json({ ok: false, error: { code: errorCode, message: errorCode } })
 	            return
 	          }
 	          logger.error('Attendance integration sync failed', error)
@@ -53277,6 +53457,7 @@ module.exports = {
       })
     )
 
+    const readAttendanceDisplayTimezones = createAttendanceDisplayTimezonesReader({ db, logger })
     context.api.http.addRoute(
       'GET',
       '/api/attendance/rules/me',
@@ -53339,7 +53520,9 @@ module.exports = {
               }), source },
             }
           })
-          res.json({ ok: true, data })
+          // Display only. After the transaction, so this read can neither fail nor abort the authoritative answer.
+          const displayTimezones = await readAttendanceDisplayTimezones(orgId)
+          res.json({ ok: true, data: displayTimezones.length > 0 ? { ...data, displayTimezones } : data })
         } catch (error) {
           if (error instanceof HttpError) {
             res.status(error.status).json({ ok: false, error: { code: error.code, message: error.message } })

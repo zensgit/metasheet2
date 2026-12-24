@@ -482,13 +482,151 @@ describe('宜搭表单配置 — four operator steps', () => {
   const connection = { connectionId, name: '备料测试应用', appType: 'APP_SYN01', organizationId: 'SYN-ORG',
     appKeyHint: 'SY**01', executorHint: 'SY**ER', version: 1 }
   const savedReady = () => ({ ...ready(), savedConnectionsEnabled: true })
-  async function mountWithConnections(connections: unknown[] = [connection]) {
-    fetchSpy.mockResolvedValueOnce(json(savedReady()))
+  async function mountWithConnections(connections: unknown[] = [connection], initial: unknown = savedReady()) {
+    fetchSpy.mockResolvedValueOnce(json(initial))
     fetchSpy.mockResolvedValueOnce(json({ connections }))
     root = document.createElement('div'); document.body.appendChild(root)
     app = createApp(StockPreparationYidaPreviewPanel); app.mount(root)
     await flush()
   }
+  describe('#7250 reuse from an enabled first form', () => {
+    const other = { ...connection, name: '第二个连接', connectionId: '88888888-8888-4888-8888-888888888888', appType: 'APP_SYN02' }
+    const status = { ...initialized({ send: true }), savedConnectionsEnabled: true }
+    const read = () => json({ ...probeView('ok', { outcome: 'ok', fields: yidaFields }), mode: 'saved' })
+    async function prepare() {
+      await mountWithConnections([connection, other], status)
+      await choose('reuse-select', connectionId)
+      await type('reuse-form', 'FORM-SYN-02')
+    }
+
+    it('copies with an explicit confirmation and reads only the new form, keeping the old preview and sender intact', async () => {
+      await mountWithConnections([], { ...status, setupDraftsEnabled: true })
+      for (const id of ['save', 'connection', 'connection-test', ...Object.keys(secrets)]) expect(absent(id)).toBe(true)
+      await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01')
+      for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
+      await click('run')
+      expect(q<HTMLButtonElement>('owner-open').disabled).toBe(false)
+      await type('reuse-name', connection.name)
+      expect(q<HTMLButtonElement>('reuse-save').disabled).toBe(true)
+      await check('reuse-confirm'); await type('reuse-name', '改名')
+      expect(q<HTMLInputElement>('reuse-confirm').checked).toBe(false)
+      await type('reuse-name', connection.name); await check('reuse-confirm')
+      let finish!: (response: Response) => void
+      fetchSpy.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+      await click('reuse-save'); await click('reuse-save')
+      expect(fetchSpy).toHaveBeenCalledTimes(3)
+      expect(sentBody(2)).toEqual({ commandId: ids.command, name: connection.name, confirm: true })
+      finish(json(connection)); await flush()
+      expect(q<HTMLSelectElement>('reuse-select').value).toBe(connectionId)
+      expect(q('reuse-summary').textContent).toContain(connection.executorHint)
+      expect(q('reuse-notice').textContent).toContain(connection.name)
+      await type('reuse-name', connection.name)
+      expect(q<HTMLInputElement>('reuse-confirm').disabled).toBe(true)
+      await type('reuse-form', 'FORM-SYN-02')
+      fetchSpy.mockResolvedValueOnce(read()); await click('reuse-read')
+      expect(sentBody(3)).toEqual({ commandId: ids.command, mode: 'saved', connectionId,
+        form: { appType: connection.appType, formUuid: 'FORM-SYN-02' } })
+      expect(q('reuse-catalog').textContent).toContain('10 个字段')
+      expect(q<HTMLSelectElement>('reuse-map-textField_proj').value).toBe('projectNo')
+      await choose('reuse-map-textField_proj', '')
+      expect(absent('reuse-map-dateField_due')).toBe(true)
+      expect(q<HTMLInputElement>('map-target-0').value).toBe('manual-0')
+      expect(q<HTMLInputElement>('form-uuid').value).toBe('FORM-SYN-01')
+      expect(q<HTMLButtonElement>('owner-open').disabled).toBe(false)
+      expect(fetchSpy.mock.calls.map(([url, req]) => [req.method, url])).toEqual([
+        ['GET', endpoint], ['GET', connections], ['POST', connections + '/from-initialized'], ['POST', endpoint + '/connection-test'],
+      ])
+    })
+    it('does not list when the saved connection switch is off', async () => {
+      await mount(json(initialized()))
+      expect(absent('reuse')).toBe(true)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+    })
+    it.each(['connectionTestEnabled', 'formFieldsReadEnabled'])('hides the read button without %s', async bit => {
+      await mountWithConnections([connection], { ...status, [bit]: false })
+      await choose('reuse-select', connectionId)
+      expect(q('reuse-disabled').textContent).toContain('开启')
+      expect(absent('reuse-read')).toBe(true)
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+    })
+    it('clears results on edits, connection switches, refresh and a failed repeat read', async () => {
+      await prepare()
+      fetchSpy.mockResolvedValueOnce(read()); await click('reuse-read')
+      expect(absent('reuse-catalog')).toBe(false)
+      await type('reuse-form', 'FORM-SYN-03')
+      expect(absent('reuse-catalog')).toBe(true)
+      fetchSpy.mockResolvedValueOnce(read()); await click('reuse-read')
+      await choose('reuse-select', other.connectionId)
+      expect(absent('reuse-catalog')).toBe(true)
+      expect(q<HTMLInputElement>('reuse-form').value).toBe('')
+      await type('reuse-form', 'FORM-SYN-04')
+      fetchSpy.mockResolvedValueOnce(read()); await click('reuse-read')
+      expect(sentBody(4)).toMatchObject({ connectionId: other.connectionId, form: { appType: other.appType } })
+      fetchSpy.mockResolvedValueOnce(failure('YIDA_CONNECTION_TEST_APP_MISMATCH', 409)); await click('reuse-read')
+      expect(absent('reuse-catalog')).toBe(true)
+      expect(q('reuse-error').textContent).toContain('应用不匹配')
+      fetchSpy.mockResolvedValueOnce(read()); await click('reuse-read')
+      fetchSpy.mockResolvedValueOnce(json({ connections: [] })); await click('reuse-reload')
+      expect(absent('reuse-catalog')).toBe(true)
+      expect(absent('reuse-summary')).toBe(true)
+    })
+    it.each(['id', 'selection', 'session'])('discards a late read after changing the %s, even after changing back', async action => {
+      await prepare()
+      let finish!: (response: Response) => void
+      fetchSpy.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+      await click('reuse-read')
+      if (action === 'id') { await type('reuse-form', 'FORM-SYN-03'); await type('reuse-form', 'FORM-SYN-02') }
+      if (action === 'selection') { await choose('reuse-select', other.connectionId); await choose('reuse-select', connectionId) }
+      if (action === 'session') { window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' })); await flush() }
+      expect(fetchSpy.mock.calls[2][1].signal.aborted).toBe(true)
+      finish(read()); await flush()
+      expect(absent('reuse-catalog')).toBe(true)
+      expect(absent('reuse-error')).toBe(true)
+      if (action === 'session') expect(absent('reuse')).toBe(true)
+    })
+    it('does not replay an uncertain save, and allows manual list recovery', async () => {
+      await mountWithConnections([], status)
+      await type('reuse-name', connection.name); await check('reuse-confirm')
+      fetchSpy.mockRejectedValueOnce(new Error('do-not-echo'))
+      await click('reuse-save')
+      expect(q('reuse-error').textContent).toContain('未确认')
+      expect(root!.textContent).not.toContain('do-not-echo')
+      expect(q<HTMLInputElement>('reuse-confirm').checked).toBe(false)
+      await click('reuse-save')
+      fetchSpy.mockResolvedValueOnce(json({ connections: [connection] })); await click('reuse-reload')
+      expect(q('reuse-select').textContent).toContain(connection.name)
+      expect(fetchSpy.mock.calls.filter(call => call[1].method === 'POST')).toHaveLength(1)
+    })
+    it.each([['YIDA_CONNECTION_TEST_DISABLED', 403], ['YIDA_CONNECTION_TEST_CONNECTION_REVOKED', 409]] as const)(
+      'drops the selected connection and any prior catalog after %s', async (code, statusCode) => {
+        await prepare()
+        fetchSpy.mockResolvedValueOnce(read()); await click('reuse-read')
+        fetchSpy.mockResolvedValueOnce(failure(code, statusCode)); await click('reuse-read')
+        expect(absent('reuse-summary')).toBe(true)
+        expect(absent('reuse-catalog')).toBe(true)
+        expect(q('reuse-error').textContent).toContain('刷新')
+      })
+    it('drops a late creation reply after a session change', async () => {
+      await mountWithConnections([], status)
+      await type('reuse-name', connection.name); await check('reuse-confirm')
+      let finish!: (response: Response) => void
+      fetchSpy.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+      await click('reuse-save')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' })); await flush()
+      expect(fetchSpy.mock.calls[2][1].signal.aborted).toBe(true)
+      finish(json(connection)); await flush()
+      expect(absent('reuse')).toBe(true)
+      expect(root!.textContent).not.toContain(connection.name)
+    })
+    it('loses the list and fields on a denied read', async () => {
+      await prepare()
+      fetchSpy.mockResolvedValueOnce(read()); await click('reuse-read')
+      fetchSpy.mockResolvedValueOnce(failure('YIDA_CONNECTION_TEST_DENIED', 403)); await click('reuse-read')
+      expect(absent('reuse')).toBe(true)
+      expect(root!.textContent).not.toContain(other.name)
+      expect(q('status').textContent).toContain('没有权限')
+    })
+  })
   it('lists saved connections, and picking one fills appType/organization and hides the credential inputs', async () => {
     await mountWithConnections()
     expect(fetchSpy.mock.calls[1][0]).toBe(connections)

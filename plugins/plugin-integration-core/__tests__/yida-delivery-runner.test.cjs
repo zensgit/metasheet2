@@ -168,6 +168,31 @@ test('actual create composition binds the ledger digest to exactly the submitted
   assert.deepEqual(h.db.rows(AUDIT).map((row) => row.event), ['prepare', 'claim', 'acknowledgement'])
 })
 
+test('#7251: a source-only create requires both matching digests and submits exactly the five configured controls', async t => {
+  const h = await harness(t)
+  const { config, row } = h.snapshot
+  config.businessKey = ['idempotencyKey']
+  config.emptyKeyFields = []
+  config.fieldMap = config.fieldMap.slice(0, 5)
+  config.fieldCatalog = config.fieldCatalog.slice(0, 5)
+  row.idempotencyKey = hash('synthetic-registration')
+  await rejects(h.runner.run(request()), 'SNAPSHOT')
+  h.snapshot.sourceRecordDigest = hash('synthetic-physical-record')
+  h.snapshot.creationIdentityDigest = hash('another-registration')
+  await rejects(h.runner.run(request()), 'SNAPSHOT')
+  assert.deepEqual([h.tokenFetches.length, h.businessFetches.length, h.db.rows().length], [0, 0, 0])
+  h.snapshot.creationIdentityDigest = row.idempotencyKey
+  safeResult(await h.runner.run(request()), 'acknowledged', true)
+  assert.equal(h.businessFetches.length, 1)
+  const body = JSON.parse(h.businessFetches[0][1].body)
+  assert.deepEqual(JSON.parse(body.formDataJson), Object.fromEntries(config.fieldMap.map(field => [field.target, row[field.source]])))
+  assert.equal(JSON.stringify(body).includes(row.idempotencyKey), false)
+  const ledger = h.db.rows()[0]
+  assert.equal(ledger.creation_identity_digest, row.idempotencyKey)
+  assert.equal(ledger.business_key_digest, hash(JSON.stringify(['yida-source-identity-v1', config.target.appType,
+    config.target.formUuid, row.idempotencyKey])))
+})
+
 test('actual update composes a PUT and reports HTTP acknowledgement, never business verification', async (t) => {
   const h = await harness(t)
   h.snapshot.config.intent = 'update'

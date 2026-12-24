@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isPrintableId, isStorableText, isValidMemberId, MEMBER_ID_MAX_LENGTH, resolveCreateAssigneeIds } from '../../src/services/task-create'
+import { fingerprintTaskCreate, isCreateKey, isPrintableId, isStorableText, isValidMemberId, MEMBER_ID_MAX_LENGTH, resolveCreateAssigneeIds } from '../../src/services/task-create'
 import { newTaskEventId } from '../../src/services/task-ids-runtime'
 
 describe('task create assignees', () => {
@@ -98,5 +98,44 @@ describe('printable lookup ids', () => {
 describe('task event ids', () => {
   it('uses the tev_ prefix', () => {
     expect(newTaskEventId().startsWith('tev_')).toBe(true)
+  })
+})
+
+describe('C3 ordinary create keys', () => {
+  it('accepts the existing bounded key shape, including canonical UUIDs, and rejects null or malformed values', () => {
+    for (const key of ['9d4c1b7e-2f3a-4c5d-8e6f-0a1b2c3d4e5f', 'abcdefgh', 'A_b-C_d-', 'k'.repeat(64)]) {
+      expect(isCreateKey(key), key).toBe(true)
+    }
+    for (const key of [null, undefined, '', 'short', 'k'.repeat(65), 'has space', 'abc/defgh', 42, {}]) {
+      expect(isCreateKey(key), JSON.stringify(key)).toBe(false)
+    }
+  })
+
+  it('hashes a stable normalized intent and changes for every create field', () => {
+    const base = {
+      title: '备料复核',
+      assignees: ['usr_b', 'usr_a'],
+      completionMode: 'any' as const,
+      dates: {
+        dueDate: '2031-03-15',
+        dueTime: '08:45:00',
+        startDate: '2031-03-14',
+        startTime: '09:00:00',
+        timeZone: 'Asia/Shanghai',
+      },
+      dueAt: new Date('2031-03-15T00:45:00.000Z'),
+      remindAt: new Date('2031-03-14T00:00:00.000Z'),
+    }
+    const fingerprint = fingerprintTaskCreate(base)
+    expect(fingerprint).toMatch(/^[a-f0-9]{64}$/)
+    expect(fingerprintTaskCreate({ ...base, assignees: ['usr_a', 'usr_b', 'usr_a'] })).toBe(fingerprint)
+    expect(fingerprintTaskCreate({ ...base, remindAt: new Date('2031-03-14T08:00:00+08:00') })).toBe(fingerprint)
+    expect(fingerprintTaskCreate({ ...base, title: 'Another' })).not.toBe(fingerprint)
+    expect(fingerprintTaskCreate({ ...base, assignees: ['usr_a'] })).not.toBe(fingerprint)
+    expect(fingerprintTaskCreate({ ...base, completionMode: 'all' as const })).not.toBe(fingerprint)
+    expect(fingerprintTaskCreate({ ...base, dates: { ...base.dates, dueTime: '08:46:00' } })).not.toBe(fingerprint)
+    expect(fingerprintTaskCreate({ ...base, dueAt: null })).not.toBe(fingerprint)
+    expect(fingerprintTaskCreate({ ...base, remindAt: null })).not.toBe(fingerprint)
+    expect(fingerprintTaskCreate({ ...base, remindAt: undefined })).not.toBe(fingerprint)
   })
 })

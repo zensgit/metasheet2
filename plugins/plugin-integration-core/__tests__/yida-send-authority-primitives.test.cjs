@@ -37,8 +37,8 @@ function prepared(selection, payloadDigest) {
 // Unit raw-driver fixture only. All SQL is emitted by actual db.cjs, and all
 // verification uses actual stores/planners. This object has no transaction or
 // isolation fake: BEGIN/SET/COMMIT are rejected. Atomicity/locks are PG proofs.
-async function fixture(mode = 'original', alternateFactory) {
-  const [{ createYidaSendAuthorityPrimitives }, { compileYidaSendDraft: compileYidaDraft }, { createYidaProtocolExample }] = await modules
+async function fixture(mode = 'original', alternateFactory, registration) {
+  const [{ createYidaSendAuthorityPrimitives }, { compileYidaSendDraft, compileYidaDraft }, { createYidaProtocolExample }] = await modules
   const key = randomBytes(32), calls = [], state = Object.fromEntries([TARGET, MATERIAL, DRAFT, OP, ROWS, LEDGER, AUDIT, DRAFT_AUDIT,
     'integration_stock_prep_project_target', LAYOUT].map(name => [name, []]))
   const faults = { query: null, audit: null, wrapped: true, onQuery: null }
@@ -77,8 +77,8 @@ async function fixture(mode = 'original', alternateFactory) {
     }
     return faults.wrapped ? { rows: structuredClone(result) } : structuredClone(result)
   } }
-  async function addDraft(input) {
-    const compiled = compileYidaDraft(input), targetRef = randomUUID(), operationId = randomUUID()
+  async function addDraft(input, compile = compileYidaSendDraft) {
+    const compiled = compile(input), targetRef = randomUUID(), operationId = randomUUID()
     const scope = { tenant_id: context.tenantId, workspace_id: null, owner_id: context.ownerId }
     const target = { target_ref: targetRef, ...scope, status: 'unverified', locator_digest: compiled.locatorDigest,
       key_definition_digest: compiled.keyDefinitionDigest,
@@ -93,14 +93,14 @@ async function fixture(mode = 'original', alternateFactory) {
     state[DRAFT].push(target); state[OP].push(operation); state[ROWS].push(...members)
     return { compiled, target, operation, members }
   }
-  const example = createYidaProtocolExample(), source = { config: example.config, rowsText: example.text, allocation: { mode: 'original' } }
+  const example = createYidaProtocolExample(), source = registration ?? { config: example.config, rowsText: example.text, allocation: { mode: 'original' } }
   if (mode !== 'original') {
     const parsed = JSON.parse(source.rowsText); parsed[0].quantity = 6; parsed[1].quantity = 3
     source.rowsText = JSON.stringify(parsed)
     source.allocation = { mode, projects: mode === 'equal_integer' ? ['SYN-A', 'SYN-B', 'SYN-C'] : ['SYN-A', 'SYN-B'],
       projectField: 'projectNo', quantityField: 'quantity' }
   }
-  const draft = await addDraft(source), credentialRef = randomUUID(), targetRef = randomUUID()
+  const draft = await addDraft(source, registration ? compileYidaDraft : compileYidaSendDraft), credentialRef = randomUUID(), targetRef = randomUUID()
   state[MATERIAL].push({ credential_ref: credentialRef, tenant_id: context.tenantId, workspace_id: null,
     owner_id: context.ownerId, generation: 1, status: 'current', material_encrypted: await seal({
       purpose: 'yida-credential-material', schemaVersion: 1, ...context, credentialRef, credentialGeneration: 1, material: bundle() }) })
@@ -799,6 +799,52 @@ function boundSource(f, index = 0) {
 function registryRow(patch = {}) {
   return { id: randomUUID(), tenant_id: context.tenantId, project_no: 'DEMO-P1', sheet_id: 'sheet_registered', object_id: 'synthetic-object', status: 'active', ...patch }
 }
+
+test('#7251: the send authority checks binding and recomputes the source-only projection for the draft budget', async () => {
+  const f = await fixture()
+  const { config, allocation, rowsText } = f.source
+  config.businessKey = ['idempotencyKey']
+  config.emptyKeyFields = []
+  config.fieldMap = config.fieldMap.slice(0, 5)
+  config.fieldCatalog = config.fieldCatalog.slice(0, 5)
+  const rows = JSON.parse(rowsText).map((row, index) => ({ ...row, idempotencyKey: 'KEY-' + index, decoy: 'KEY-' + index }))
+  const example = { config, allocation, rowsText: JSON.stringify(rows) }
+  assert.deepEqual(f.port.validateDraftSource(example), { valid: false, code: 'SOURCE_UNBOUND' })
+  assert.throws(() => f.port.draftSendBudget(example), { code: 'YIDA_SEND_AUTHORITY_UNAVAILABLE' })
+  const sourceBinding = { sheetId: 'sheet_registered', keyFieldId: 'fld_key',
+    fieldBindings: { idempotencyKey: 'fld_key', decoy: 'fld_decoy',
+      ...Object.fromEntries(config.fieldMap.map(field => [field.source, 'fld_' + field.source])) },
+    records: rows.map((row, index) => ({ recordId: 'record_' + index, keyValue: row.idempotencyKey, projectNo: 'DEMO-P1' })) }
+  assert.deepEqual(f.port.validateDraftSource({ ...example, sourceBinding: { ...sourceBinding, keyFieldId: 'fld_decoy' } }),
+    { valid: false, code: 'SOURCE_KEY_FIELD_MISMATCH' })
+  const valid = { ...example, sourceBinding }
+  assert.deepEqual(f.port.validateDraftSource(valid), { valid: true })
+  assert.deepEqual(f.port.draftSendBudget(valid), { withinBudget: true })
+  // The old target on this locator retains its existing v2 key definition.
+  await rejected(f.port.prepareDraftInTransaction(f.trx, valid), 'CONFLICT')
+  assert.equal(f.state[OP].length, 1)
+  const b = await fixture('original', undefined, example)
+  await rejected(b.port.previewInTransaction(b.trx, b.selection()), 'CONFLICT')
+  const revision = profileDigest => ({ ...example, sourceBinding: { ...sourceBinding, profileVersion: 1, profileDigest } })
+  const source = revision('a'.repeat(64))
+  const made = await b.port.prepareDraftInTransaction(b.trx, source)
+  const again = await b.port.prepareDraftInTransaction(b.trx, source)
+  const changed = await b.port.prepareDraftInTransaction(b.trx, revision('b'.repeat(64)))
+  assert.equal(again.reused, true)
+  assert.equal(again.operationId, made.operationId)
+  assert.notEqual(changed.operationId, made.operationId)
+  assert.equal(b.state[OP].length, 3)
+  for (const { rowKey, index } of made.rows) {
+    const request = { operationId: made.operationId, rowKey }
+    const selected = await b.port.resolveSelectionInTransaction(b.trx, request)
+    assert.equal(selected.selectedRow.idempotencyKey, selected.creationIdentityDigest)
+    assert.deepEqual(b.port.sendBudget(selected, grant()), { withinBudget: true })
+    const preview = await b.port.previewInTransaction(b.trx, request)
+    assert.deepEqual(preview.payload, Object.fromEntries(config.fieldMap.map(field => [field.target, rows[index][field.source]])))
+    assert.doesNotMatch(JSON.stringify(preview), /idempotencyKey|KEY-|profileDigest|profileVersion/)
+    assert.equal(JSON.stringify(preview).includes(selected.creationIdentityDigest), false)
+  }
+})
 
 test('a bound draft is written with both row digests; its selection carries them and the per-row binding; the digest covers them', async () => {
   const f = await fixture(), [, { compileYidaSendDraft }] = await modules

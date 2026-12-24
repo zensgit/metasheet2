@@ -43,7 +43,8 @@
  */
 import { join } from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import ts from 'typescript'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   checkHelperBeforeFirstWrite,
@@ -55,6 +56,9 @@ import {
   type CensusSource,
   type FenceHolder,
 } from '../utils/fence-holder-census'
+
+// Let Vitest process pending result messages between synchronous full-tree scans.
+afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)))
 
 const SRC = join(__dirname, '..', '..', 'src')
 
@@ -154,6 +158,13 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   VIA(EXEMPT('routes/univer-meta.ts :: POST /sheets/:sheetId/config-restore-execute :: enterFieldLinkRestoreFencePlan', '28', 'undelete of a link field: the field row does not exist under the fence (409 ID_COLLISION otherwise), so no conversion can target it.'), ['recreateFieldFromConfig']),
   VIA(EXEMPT('routes/univer-meta.ts :: DELETE /fields/:fieldId :: enterFieldLinkDropFencePlan', '16', 'field delete cascade: `data - fieldId`, removes the key.'), ['dropFieldCascade']),
   VIA(EXEMPT('routes/univer-meta.ts :: DELETE /fields/:fieldId :: fenceWriterEntry', '16', 'as above, non-link branch.'), ['dropFieldCascade']),
+  VIA(EXEMPT('routes/univer-meta.ts :: DELETE /fields/:fieldId :: enterAttendanceMirrorFieldEditFence', '16', 'AOI-16 field edit fence (under enforcement), same transaction and cascade as above: `data - fieldId`, removes the key.'), ['dropFieldCascade']),
+  VIA(EXEMPT('routes/univer-meta.ts :: DELETE /fields/:fieldId :: enterAttendanceMirrorFieldReadsLockAheadOfPlan', '16', 'AOI-17 the link fence plan\'s sheet fences taken ahead of the plan (under enforcement, with the writer fence on), then the field reads lock; same transaction and cascade as above: `data - fieldId`, removes the key.'), ['dropFieldCascade']),
+  VIA(NONWRITER('routes/univer-meta.ts :: PATCH /fields/:fieldId :: enterAttendanceMirrorFieldEditFence', '27', 'AOI-16 field edit fence (under enforcement), same transaction as the PATCH FIELD fenceWriterEntry row; its only data write is the autoNumber backfill (row 14).'), ['backfillAutoNumberField']),
+  VIA(NONWRITER('routes/univer-meta.ts :: POST /fields :: assertAttendanceMirrorChosenFieldIdAllowed', '27', 'AOI-16 field edit fence (under enforcement, caller-chosen id), same transaction as the CREATE FIELD fenceWriterEntry row; its only data write is the autoNumber backfill (row 14).'), ['backfillAutoNumberField']),
+  VIA(NONWRITER('routes/univer-meta.ts :: POST /fields :: enterAttendanceMirrorFieldEditFence', '27', 'AOI-16 field edit fence (under enforcement) of an autoNumber create, and (AOI-17) of a link, lookup, rollup or formula create, same transaction as the CREATE FIELD fenceWriterEntry row; its only data write is the autoNumber backfill (row 14).', 2), ['backfillAutoNumberField']),
+  VIA(EXEMPT('routes/univer-meta.ts :: POST /sheets/:sheetId/config-restore-execute :: enterAttendanceMirrorFieldEditFence', '16 / 28', 'AOI-16 field edit fence (under enforcement) on the un-create branch (row 16, deletes a key) and the field undelete branch (row 28, the field provably does not exist under the fence).', 2), ['dropFieldCascade', 'recreateFieldFromConfig']),
+  VIA(EXEMPT('routes/univer-meta.ts :: POST /sheets/:sheetId/config-restore-execute :: enterAttendanceMirrorFieldReadsLockAheadOfPlan', '16 / 28', 'AOI-17 the link fence plan\'s sheet fences taken ahead of the plan (under enforcement, with the writer fence on), then the field reads lock, on the un-create branch (row 16, deletes a key) and the field undelete branch (row 28, the field provably does not exist under the fence).', 2), ['dropFieldCascade', 'recreateFieldFromConfig']),
   EXEMPT('routes/univer-meta.ts :: DELETE /attachments/:attachmentId :: fenceWriterEntry', '17', 'strips an attachment id from an attachment cell (FOR UPDATE, then only removes ids); attachment is an excluded retype type.'),
   EXEMPT('multitable/exact-anchor-recovery-execute.ts :: applyExactAnchorRecoveryAttempt :: acquireCanonicalSheetFencesInOrder', '18', 'exact-anchor recovery re-reads the whole sheet schema after the fence and refuses schema-drift against the token hash — stronger than the helper.'),
   ENTRY_VIA(EXEMPT('multitable/recovery-archive-restore-worker.ts :: executeChunk :: executeRecoveryArchiveAsyncRestoreChunk', '18 / 29', 'async archive restore chunk: the chunk seam hands a non-literal apply; writes go through applyExactAnchorRecoveryAttempt (row 18 schema hash). C2-F1: the write sits in the BODY of the entry this site calls — its apply callback calls applyMaterializedExactArchiveRecoveryAsyncChunkInternal, which hands the schema hash of the chunk to applyExactAnchorRecoveryAttempt; a live schema hash that differs refuses the whole chunk (schema-drift).'), ['executeRecoveryArchiveAsyncRestoreChunk>applyMaterializedExactArchiveRecoveryAsyncChunkInternal']),
@@ -162,6 +173,7 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   EXEMPT('multitable/approval-record-projection-service.ts :: ApprovalRecordProjectionService.reconcile :: fenceWriterEntry', '19', 'approval projection: hard-coded values into a system_kind sheet; convert refuses 422 (system_managed_sheet / approval_projection_sheet).'),
   EXEMPT('routes/univer-meta.ts :: ensurePeopleSheetPreset :: fenceWriterEntry', '19', 'People preset: system_kind sheet, convert refuses 422.'),
   EXEMPT('services/elearning-stats-multitable-projection.ts :: projectElearningStatsToMultitable :: fenceWriterEntry', '19', 'learning-stats projection: system_kind sheet, convert refuses 422.'),
+  ENTRY_VIA(EXEMPT('routes/elearning-assignment-results.ts :: createElearningAssignmentResultsRouter :: saveResultSnapshot', 'new', 'Assignment roster projection: verifyObjects locks and validates the fixed system sheet schema after the fence before writeRows.'), ['saveResultSnapshot>writeRows']),
   EXEMPT('routes/univer-meta.ts :: run :: fenceWriterEntry', '20', 'createSeededSheet: every written key is a field id minted in the same transaction.'),
   EXEMPT('multitable/copy-sheet-service.ts :: install :: copyInsideTransaction', '34', 'copy-sheet: writes only the new sheet, created in the same transaction; source fields and records are read after fence(S) (增补 A).'),
   // Slice 3b — the conversion itself and its whole-column undo. They are the transactions the re-check exists to
@@ -173,6 +185,17 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   NONWRITER('index.ts :: refresh :: refreshAttendanceReportProjectionAnchor', '21', 'attendance cleaning authority: locks projection rows, writes attendance_report_projection_anchors only.'),
   VIA(NONWRITER('index.ts :: cleanupProposal :: <no in-tree call>', '21', 'host port the attendance plugin calls with its own transaction; its data write (two keys) goes through the plugin SDK patchRecord — covered by row 2.'), ['cleanupAttendanceCleaningProposal']),
   VIA(NONWRITER('index.ts :: runStockPreparationPersistUnitOfWork :: acquireStockPreparationPersistUnitOfWorkLocks', '22', 'stock-prep unit of work only locks; the writes go through the plugin SDK (rows 2 / 3) on plugin-registered sheets (convert refuses 422).'), ['createRecord','patchRecord']),
+  NONWRITER('multitable/stock-preparation-selected-archive.ts :: runStockPreparationPersistUnitOfWork :: acquireStockPreparationPersistUnitOfWorkLocks', '22',
+    'Selected archive locks all four registered sheets before enabling the persist callback. Its predeclared record ports use the same query through SDK createRecord / patchRecord (rows 3 / 2).'),
+  ENTRY_VIA(NONWRITER('services/integration-selected-append-context.ts :: append :: appendStockPreparationSelectedWithin', 'new',
+    'The adapter returns the receipt. The entry takes the sheet fence in lockTarget, checks mapped fields FOR SHARE in lockFields, then delegates new rows to createRecord on that query (row 3).'),
+    ['appendStockPreparationSelectedWithin>createRecord']),
+  ENTRY_VIA(NONWRITER('services/integration-selected-append-context.ts :: appendAndLink :: appendStockPreparationSelectedWithin', 'new',
+    'The same fenced lockTarget / lockFields checks precede createRecord (row 3). The caller links and verifies a hold receipt only.'),
+    ['appendStockPreparationSelectedWithin>createRecord']),
+  ENTRY_VIA(NONWRITER('services/integration-selected-append-context.ts :: reduceWithin :: reduceStockPreparationSelectedWithin', 'new',
+    'The adapter retains the receipt. After the sheet fence, lockRows checks the quantity field and PLM key FOR SHARE before locking records. Only patchRecord writes quantities on that query (row 2).'),
+    ['reduceStockPreparationSelectedWithin>patchRecord']),
   NONWRITER('index.ts :: ensureObjectInScope :: ensureObject', '26', 'plugin provisioning: writes meta_sheets / meta_fields / meta_views.'),
   NONWRITER('index.ts :: ensureObject :: ensureObject', '26', 'C1-F1: host-API provisioning port — opens its own transaction and calls provisioning ensureObject (meta_sheets / meta_fields / meta_views); no meta_records statement, nothing reached through callees.'),
   NONWRITER('index.ts :: ensureMissingObjectFields :: ensureMissingObjectFields', '26', 'C1-F1: host-API provisioning port (own transaction) → provisioning ensureMissingObjectFields: meta_fields only.'),
@@ -185,9 +208,11 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   NONWRITER('multitable/provisioning.ts :: ensureMissingObjectFields :: ensureMissingObjectFields', '26', 'C1-F1: the repair-transaction surface (buildObjectFieldsRepairSurface) forwards the caller\'s transaction query to ensureMissingObjectFields: meta_fields only.'),
   NONWRITER('multitable/provisioning.ts :: readObjectMaxFieldOrder :: readObjectMaxFieldOrder', '26', 'Y7 review MEDIUM-2: the repair-transaction surface (buildObjectFieldsRepairSurface) forwards the caller\'s transaction query to readObjectMaxFieldOrder, which takes the fence then runs ONE SELECT MAX("order") FROM meta_fields; no write of any table.'),
   NONWRITER('multitable/attachment-orphan-retention.ts :: claimAttachmentBlobPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
-  NONWRITER('multitable/attachment-orphan-retention.ts :: claimOrphanAttachmentForPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
+  NONWRITER('multitable/attachment-orphan-retention.ts :: settleSheetDrafts :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
   NONWRITER('multitable/attachment-purge-claim.ts :: claimDirectAttachmentPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
   NONWRITER('routes/univer-meta.ts :: POST /sheets/:sheetId/trust-checkpoint-activate :: acquireCanonicalSheetFence', '24', 'writes checkpoint / baseline tables.'),
+  VIA(NONWRITER('routes/elearning-assignment-results.ts :: createElearningAssignmentResultsRouter :: lockResultSnapshotTarget', 'new', 'Locks the destination before reading the roster. The projection write is classified under saveResultSnapshot.'), ['saveResultSnapshot']),
+  NONWRITER('routes/elearning-assignment-results.ts :: createElearningAssignmentResultsRouter :: readAssignmentResultsAnalysis', 'new', 'Owner-only read of the assigned learners and stored projection under its fence.'),
   NONWRITER('routes/business-assistant-empty-table.ts :: POST /drafts/:id/commit :: commitEmptyTable', 'new',
     'createStructure fences a fresh sheet ID in the draft transaction before creating the sheet, fields and views. The table starts empty.'),
   NONWRITER('routes/business-assistant-follow-up.ts :: POST /business-assistant/follow-up-drafts/:id/commit :: commitFollowUp', 'new',
@@ -430,10 +455,39 @@ describe('field retype slice 3a — §3.11 fence-holder census (real tree)', () 
 
   it('C2-F1. writes made inside the BODY of the entry / seam a site calls, through a callee, are exactly the ledgered `entryWritesVia` — every verdict', () => {
     expect(entryWritesViaMismatches(REAL, FENCE_HOLDER_LEDGER)).toEqual([])
-    // anti-vacuity: the follow-through finds the one entry of the real tree that does write through a callee
+    // Anti-vacuity: pin every call site whose entry writes through a callee, including both selected append paths.
     expect(REAL.holders.filter((h) => h.entryWritesVia.length > 0).map((h) => h.key)).toEqual([
       'multitable/recovery-archive-restore-worker.ts :: executeChunk :: executeRecoveryArchiveAsyncRestoreChunk',
+      'routes/elearning-assignment-results.ts :: createElearningAssignmentResultsRouter :: saveResultSnapshot',
+      'services/integration-selected-append-context.ts :: append :: appendStockPreparationSelectedWithin',
+      'services/integration-selected-append-context.ts :: appendAndLink :: appendStockPreparationSelectedWithin',
+      'services/integration-selected-append-context.ts :: reduceWithin :: reduceStockPreparationSelectedWithin',
     ])
+  })
+
+  it('C. selected archive declares its record ports before the fence and delegates both writes on the fenced query', () => {
+    // persist receives a frozen object, not a literal handler. Inspect its earlier declarations as well.
+    const holders = REAL.holders.filter((h) => h.rel === 'multitable/stock-preparation-selected-archive.ts')
+    expect(holders).toHaveLength(1)
+    const [holder] = holders
+    const [region] = holder.regions
+    const { source, queryBinding } = region
+    expect(queryBinding).toBe('query')
+    expect(directRecordDataWritesAfterFence({ ...holder, regions: [{ ...region, fn: source, after: 0 }] })).toEqual([])
+    const ports: string[] = []
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && ['createRecord', 'patchRecord'].includes(node.expression.text)) {
+        const [input] = node.arguments
+        if (!ts.isObjectLiteralExpression(input)) throw new Error('Expected an explicit archive record input')
+        const keys = input.properties.map((property) => ts.isShorthandPropertyAssignment(property) ? property.name.text : null)
+        expect(keys).not.toContain(null) // a spread or reassignment could replace the fenced query
+        expect(keys).toContain(queryBinding)
+        ports.push(node.expression.text)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
+    expect(ports.sort()).toEqual(['createRecord', 'patchRecord'])
   })
 
   it('C1-F5. the attachment stage ledger\'s private lockSource (a FOR SHARE row lock, no fence) is not a holder', () => {
@@ -748,6 +802,7 @@ describe('fix round — declaration-keyed census (C1-F1, C1-F2, C1-F4, C1-F5)', 
       ? `import { c1RewriteCells } from '../multitable/c1-rewrite'\n${text.replace(anchor, `${anchor}          await c1RewriteCells(query, sheetId, fieldId)\n`)}`
       : text), helper)
     expect(writesViaMismatches(c, FENCE_HOLDER_LEDGER)).toEqual([
+      'routes/univer-meta.ts :: PATCH /fields/:fieldId :: enterAttendanceMirrorFieldEditFence: writes meta_records.data via [backfillAutoNumberField, c1RewriteCells], ledger names [backfillAutoNumberField]',
       'routes/univer-meta.ts :: PATCH /fields/:fieldId :: fenceWriterEntry: writes meta_records.data via [backfillAutoNumberField, c1RewriteCells], ledger names [backfillAutoNumberField]',
     ])
   })

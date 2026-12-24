@@ -16,6 +16,7 @@ import type { EffectiveNodeOperations } from './approval-effective-node-operatio
 export interface UnifiedApprovalDTO {
   id: string
   multitableBatchGroupId?: string
+  batchPost?: import('../multitable/batch-posts').PostSummary
   stockPreparationHandoffId?: string
   stockPreparationFlowId?: string
   attendanceRequestId?: string | null
@@ -287,6 +288,7 @@ export function isApprovalListTab(value: string): value is ApprovalListTab {
 export const APPROVAL_LIST_DEFAULT_TAB: ApprovalListTab = 'pending'
 
 export interface ApprovalQueryOptions {
+  attendanceOrgId?: string
   sourceSystem?: string
   status?: string
   workflowKey?: string

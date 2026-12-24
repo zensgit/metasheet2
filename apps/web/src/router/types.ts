@@ -75,6 +75,7 @@ export const AppRouteNames = {
   // Attendance routes
   ATTENDANCE: 'attendance',
   MULTITABLE_HOME: 'multitable-home',
+  MULTITABLE_LEARNING_RESULTS: 'multitable-learning-results',
   MULTITABLE_TEMPLATES: 'multitable-templates',
   MULTITABLE_TEMPLATE_DETAIL: 'multitable-template-detail',
   MULTITABLE: 'multitable',
@@ -97,6 +98,7 @@ export const AppRouteNames = {
   ADMIN_SETTINGS: 'admin-settings',
   ADMIN_LOGS: 'admin-logs',
   INTEGRATION_WORKBENCH: 'integration-workbench',
+  INTEGRATION_WORKBENCH_ADVANCED: 'integration-workbench-advanced',
   INTEGRATION_K3_WISE: 'integration-k3-wise',
   INTEGRATION_STOCK_PREPARATION: 'integration-stock-preparation',
 
@@ -157,6 +159,7 @@ export interface AppRouteParams {
   'approval-history': Record<string, never>
   'attendance': Record<string, never>
   'multitable-home': Record<string, never>
+  'multitable-learning-results': { sheetId: string }
   'multitable-templates': Record<string, never>
   'multitable-template-detail': { templateId: string }
   'multitable': { sheetId: string; viewId: string }
@@ -172,6 +175,7 @@ export interface AppRouteParams {
   'admin-settings': Record<string, never>
   'admin-logs': Record<string, never>
   'integration-workbench': Record<string, never>
+  'integration-workbench-advanced': Record<string, never>
   'integration-k3-wise': Record<string, never>
   'integration-stock-preparation': Record<string, never>
   'not-found': Record<string, never>
@@ -456,6 +460,7 @@ export const ROUTE_PATHS = {
   // Attendance
   ATTENDANCE: '/attendance',
   MULTITABLE_HOME: '/multitable',
+  MULTITABLE_LEARNING_RESULTS: '/multitable/learning-results/:sheetId',
   MULTITABLE_TEMPLATES: '/multitable/templates',
   // Static 'templates' segment outranks MULTITABLE's ':sheetId' param in
   // vue-router scoring, so this never shadows /multitable/:sheetId/:viewId.

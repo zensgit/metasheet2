@@ -316,6 +316,17 @@ async function main() {
     seedCompleteBatch(api, { snapshotBatchId: 'orphan_2', snapshotVersion: 2, withRun: false, lines: [{ snapshotLineId: 'x1', snapshotBatchId: 'orphan_2', projectId: BUSINESS_PROJECT_ID, childDrawingNo: 'Z', designUnit: 'kg', designQty: 1 }] })
     const result = await getUnitConversionSummary(baseInput(api, makeProvisioning(), { projectId: BUSINESS_PROJECT_ID }))
     assert.equal(result.pendingUnitLineCount, 1, 'the 1:1 candidate from the COMPLETE batch counts')
+    // A stored but unusable rule stays pending. The same unit cannot silently
+    // turn into another confirmable 1:1 candidate.
+    api.seed(SHEET.rule, { conversionRuleId: 'broken', plmUnit: 'pcs', erpIssueUnit: 'pcs', scopeType: 'generic',
+      conversionFactor: 1, lossRate: -0.2, confirmedBy: OPERATOR, isActive: true })
+    const input = baseInput(api, makeProvisioning(), { projectId: BUSINESS_PROJECT_ID })
+    assert.equal((await getUnitConversionSummary(input)).pendingUnitLineCount, 1)
+    const held = await listUnitConversionCandidates(input)
+    assert.equal(held.status, 'held')
+    assert.deepEqual(held.byReason, { rule_missing: 1 })
+    assert.equal(held.rows[0].hasCandidate, false)
+    assert.equal(held.rows[0].conversionRuleId, undefined)
   })
 
   // ---- (f) R9 unit candidates ----

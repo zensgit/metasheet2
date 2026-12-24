@@ -1113,12 +1113,16 @@ describe('O-8 / F8-1 — approval member-surface source guard (per changed file)
     { file: 'src/approvals/urgeButtonState.ts', ternary: 3 },
     { file: 'src/approvals/useApprovalListFieldSummary.ts' },
     { file: 'src/views/approval/ApprovalCardDecisionView.vue', ternary: 1 },
+    { file: 'src/views/approval/batchPost.ts', ternary: 2 },
     { file: 'src/views/approval/ApprovalCenterDetailPane.vue', ternary: 4 },
-    { file: 'src/views/approval/ApprovalCenterTable.vue', ternary: 2 },
+    // ternary 2 -> 1 (P1): the step-progress ternary moved into attendanceRowDisplay.ts below.
+    { file: 'src/views/approval/ApprovalCenterTable.vue', ternary: 1 },
     // ifZhBlock = `tabEmptyText` (pinned separately above) and the CSV-export `exportCopy`.
     // ternary 14 -> 15 (T1): the export asks the server for its header language with
     // `isZh.value ? 'zh' : 'en'` — a language CODE sent in the request, not UI copy (no CJK on either side).
-    { file: 'src/views/approval/ApprovalCenterView.vue', ternary: 15, ifZhBlock: 2 },
+    // ternary 15 -> 16 (company-zone display, 2026-12-17): attendance rows format their created time
+    // with `isZh.value ? 'zh-CN' : 'en-US'` — a locale CODE for Intl, not UI copy (no CJK on either side).
+    { file: 'src/views/approval/ApprovalCenterView.vue', ternary: 16, ifZhBlock: 2 },
     { file: 'src/views/approval/ApprovalCommentsPanel.vue', ternary: 3 },
     {
       file: 'src/views/approval/ApprovalDetailView.vue',
@@ -1141,9 +1145,11 @@ describe('O-8 / F8-1 — approval member-surface source guard (per changed file)
     },
     { file: 'src/views/approval/MyDelegationView.vue', ternary: 2 },
     { file: 'src/views/approval/approvalCardDecisionLabels.ts', zhTable: 1 },
-    { file: 'src/views/approval/approvalCenterLabels.ts', zhTable: 3 },
+    { file: 'src/views/approval/approvalCenterLabels.ts', zhTable: 4 },
     { file: 'src/views/approval/approvalDetailLabels.ts', zhTable: 3 },
     { file: 'src/views/approval/approvalNewLabels.ts', zhTable: 1 },
+    // P1: the attendance row tag / step-progress text (3 ternaries: tag prefix, raw steps, attendance steps).
+    { file: 'src/views/approval/attendanceRowDisplay.ts', ternary: 3 },
     { file: 'src/views/approval/myDelegationLabels.ts', zhTable: 1 },
   ]
 

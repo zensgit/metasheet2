@@ -72,6 +72,7 @@ export interface UseYjsCellBindingOptions {
   recordId: Ref<string | null>
   /** Field being edited. When null, binding is inert. */
   fieldId: Ref<string | null>
+  canConnect?: () => boolean
   /** Connect-timeout override (tests). */
   connectTimeoutMs?: number
   /**
@@ -80,6 +81,8 @@ export interface UseYjsCellBindingOptions {
    * MUST continue with REST. `disabled` is emitted once if the flag is off.
    */
   onFallback?: (reason: 'timeout' | 'error' | 'disabled') => void
+  onInvalidChange?: () => void
+  hasInvalidInput?: () => boolean
 }
 
 export interface YjsCellBinding {
@@ -237,7 +240,7 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
         import('./useYjsTextField'),
       ])
       if (released) return
-      yjs = useYjsDocument(liveRecordId, { registerUnmount: false })
+      yjs = useYjsDocument(liveRecordId, { ...options, registerUnmount: false })
       useYjsTextFieldRuntime = useYjsTextField
 
       // Presence → per-field collaborators. `getFieldCollaborators` already

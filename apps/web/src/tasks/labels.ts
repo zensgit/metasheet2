@@ -103,6 +103,7 @@ export const TASKS_ZH = {
   // /tasks/:id — detail page chrome
   detailTitle: '任务详情',
   backToList: '返回任务列表',
+  backToTodos: '返回我的待办',
   detailNotFound: '未找到该任务',
   detailForbidden: '您没有权限查看此任务',
   detailLoadFailed: '加载任务详情失败，请稍后重试',
@@ -410,6 +411,8 @@ export const TASKS_ZH = {
   codeIsDefault: '默认分组不能删除',
   codeInvalidGroup: '分组不存在',
   codeInvalidPosition: '位置已变化，请刷新后重试',
+  codeInvalidGroupOrder: '分组顺序无效，请刷新后重试',
+  codeGroupOrderConflict: '分组顺序已被他人更改，已载入最新顺序，请核对后再试',
   // PR-3a contract, list members (S6); `INACTIVE_ORG_MEMBER` also answers the task create and the
   // assignee / follower adds (S9).
   codeInvalidMember: '无效的用户',
@@ -500,6 +503,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
 
   detailTitle: 'Task details',
   backToList: 'Back to task list',
+  backToTodos: 'Back to my to-dos',
   detailNotFound: 'Task not found',
   detailForbidden: 'You do not have permission to view this task',
   detailLoadFailed: 'Could not load the task details. Please try again later.',
@@ -756,6 +760,8 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   codeIsDefault: 'The default group cannot be deleted',
   codeInvalidGroup: 'The group does not exist',
   codeInvalidPosition: 'The position has changed. Please refresh and try again.',
+  codeInvalidGroupOrder: 'The group order is invalid. Please refresh and try again.',
+  codeGroupOrderConflict: 'The group order changed elsewhere. The latest order is loaded; please review it and try again.',
   codeInvalidMember: 'Invalid user',
   codeInvalidRole: 'Invalid role',
   codeInactiveOrgMember: 'This user is not in the current organization or has been deactivated',
@@ -777,6 +783,14 @@ export const TASKS_FMT_ZH = {
   subtaskProgress: (done: number, total: number): string => `子任务已完成 ${done}/${total}`,
   /** Detail page assignee row — `when` is the already-formatted viewer-local instant. */
   completedAt: (when: string): string => `已完成于 ${when}`,
+  /** Accessible name of the assignee remove button using the displayed person label. */
+  assigneeRemoveNamed: (name: string): string => `移除负责人「${name}」`,
+  /** Accessible name of the follower remove button using the displayed person label. */
+  followerRemoveNamed: (name: string): string => `移除关注人「${name}」`,
+  /** Accessible name of the comment edit button using the displayed author label. */
+  commentEditNamed: (name: string): string => `编辑「${name}」的评论`,
+  /** Accessible name of the comment delete button using the displayed author label. */
+  commentDeleteNamed: (name: string): string => `删除「${name}」的评论`,
   /** The nav badge's `aria-label` / `title` — `label` is the nav entry's own label. */
   badgeUnavailable: (label: string): string => `${label}(数据不可用)`,
   badgeLoading: (label: string): string => `${label}加载中`,
@@ -810,6 +824,9 @@ export const TASKS_FMT_ZH = {
   groupsRenameNamed: (name: string): string => `重命名分组「${name}」`,
   groupsDeleteNamed: (name: string): string => `删除分组「${name}」`,
   groupsDeletePrompt: (name: string): string => `确认删除分组「${name}」？其中的任务将回到默认分组`,
+  groupsColumnMoveUpNamed: (name: string): string => `将分组「${name}」上移一位`,
+  groupsColumnMoveDownNamed: (name: string): string => `将分组「${name}」下移一位`,
+  groupsColumnMovedTo: (name: string, place: number): string => `分组「${name}」已移到第 ${place} 位`,
   /** G2-core (design §4.1): placed tasks the status filter leaves out; moves still count them. */
   groupsHiddenByFilter: (count: number): string => `另有 ${count} 项已分组任务不在当前状态筛选中，未显示`,
   groupsHiddenBySearch: (count: number): string => `另有 ${count} 项已分组任务不在当前搜索结果中，未显示`,
@@ -822,6 +839,14 @@ export type TasksFmt = typeof TASKS_FMT_ZH
 export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFmt[K]>) => string } = {
   subtaskProgress: (done, total) => `Subtasks completed ${done}/${total}`,
   completedAt: (when) => `Completed at ${when}`,
+  /** Accessible name of the assignee remove button using the displayed person label. */
+  assigneeRemoveNamed: (name) => `Remove assignee "${name}"`,
+  /** Accessible name of the follower remove button using the displayed person label. */
+  followerRemoveNamed: (name) => `Remove follower "${name}"`,
+  /** Accessible name of the comment edit button using the displayed author label. */
+  commentEditNamed: (name) => `Edit comment by "${name}"`,
+  /** Accessible name of the comment delete button using the displayed author label. */
+  commentDeleteNamed: (name) => `Delete comment by "${name}"`,
   badgeUnavailable: (label) => `${label} (data unavailable)`,
   badgeLoading: (label) => `${label} loading`,
   badgeOff: (label) => `${label} badge off`,
@@ -844,6 +869,9 @@ export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFm
   groupsRenameNamed: (name) => `Rename group "${name}"`,
   groupsDeleteNamed: (name) => `Delete group "${name}"`,
   groupsDeletePrompt: (name) => `Delete group "${name}"? Its tasks go back to the default group.`,
+  groupsColumnMoveUpNamed: (name) => `Move group "${name}" up one place`,
+  groupsColumnMoveDownNamed: (name) => `Move group "${name}" down one place`,
+  groupsColumnMovedTo: (name, place) => `Group "${name}" moved to place ${place}`,
   groupsHiddenBySearch: (count) =>
     count === 1 ? '1 more grouped task is not in the current search results and is not shown' : `${count} more grouped tasks are not in the current search results and are not shown`,
   groupsHiddenByFilter: (count) =>
@@ -885,6 +913,8 @@ export const TASKS_CODE_KEYS = {
   IS_DEFAULT: 'codeIsDefault',
   INVALID_GROUP: 'codeInvalidGroup',
   INVALID_POSITION: 'codeInvalidPosition',
+  INVALID_GROUP_ORDER: 'codeInvalidGroupOrder',
+  GROUP_ORDER_CONFLICT: 'codeGroupOrderConflict',
   INVALID_MEMBER: 'codeInvalidMember',
   INVALID_ROLE: 'codeInvalidRole',
   INACTIVE_ORG_MEMBER: 'codeInactiveOrgMember',

@@ -538,8 +538,8 @@ test('actual in-memory guard downgrades make their direct error/factory/race ass
     security, context: scope,
   }), { code: 'YIDA_DRAFT_UNAVAILABLE' }))
 
-  mutant = await memoryMutant('      const compiled = compileYidaSendDraft(input)\n      try { return await createDraftInTransaction(trx, input, compiled) }',
-    '      try { const compiled = compileYidaSendDraft(input); return await createDraftInTransaction(trx, input, compiled) }')
+  mutant = await memoryMutant('      const compiled = compileYidaStoredDraft(input)\n      try { return await createDraftInTransaction(trx, input, compiled) }',
+    '      try { const compiled = compileYidaStoredDraft(input); return await createDraftInTransaction(trx, input, compiled) }')
   const write = mutant.createInternalYidaDraftTransactionWriter({ security: f.security, context: scope })
   await mutationRed('actual-compiler-before-persistence-closure', () => assert.rejects(write({}, {}), error => {
     assert.equal(error.name, 'YidaDraftPlanError'); assert.equal(error.code, 'YIDA_DRAFT_INPUT'); return true

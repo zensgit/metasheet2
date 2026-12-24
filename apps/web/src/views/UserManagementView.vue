@@ -25,6 +25,7 @@
     <p v-if="status && (!inviteOpen || statusScope !== 'invite')" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">
       {{ status }}
     </p>
+    <p v-if="!inviteOpen && interruptedInviteNotice" role="status" class="user-admin__status">{{ interruptedInviteNotice }}</p>
     <p v-if="foreignAuthorizationReceipt" class="user-admin__status user-admin__status--error" data-testid="authorization-foreign-receipt">
       这次回执不是成员页的角色或准入变更。当前的角色和准入读取不能确认回执里的来源是否仍在。请回到
       <router-link data-testid="authorization-foreign-receipt-link" :to="permissionSourceLocation">权限来源与例外</router-link>
@@ -235,6 +236,7 @@
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'paste' }" type="button" data-testid="paste-emails-tab" :disabled="creating" @click="inviteTab = 'paste'">粘贴邮箱</button>
         </div>
         <p v-if="status && inviteOpen && statusScope === 'invite'" role="status" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">{{ status }}</p>
+        <p v-if="inviteOpen && interruptedInviteNotice" role="status" class="user-admin__status">{{ interruptedInviteNotice }}</p>
         <div v-show="inviteTab === 'single'" class="onboarding-single">
           <div ref="onboardingScroll" class="onboarding-scroll">
             <p v-if="createdTemporaryPassword" class="user-admin__status">
@@ -1930,6 +1932,7 @@ const activeCreate = shallowRef<InviteCreation | null>(null)
 const creating = computed(() => activeCreate.value !== null)
 const busy = computed(() => managementBusy.value || creating.value)
 const status = ref('')
+const interruptedInviteNotice = ref('')
 const statusTone = ref<'info' | 'error'>('info')
 const search = ref('')
 const surface = ref<'members' | 'invites' | 'recycle'>('members')
@@ -3131,15 +3134,22 @@ function releaseMemberBusy(token: MemberToken): void {
 }
 
 let reimportStatusOwned = false
+let inviteFeedbackOwned = false
 let singleInviteEmailStatusOwned = false
 
 function setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
+  inviteFeedbackOwned = false
   status.value = message
   statusTone.value = tone
   statusScope.value = inviteOpen.value ? 'invite' : 'page'
   statusMemberId = ''
   reimportStatusOwned = false
   singleInviteEmailStatusOwned = false
+}
+
+function setInviteFeedback(message: string, tone: 'info' | 'error' = 'info'): void {
+  setStatus(message, tone)
+  inviteFeedbackOwned = true
 }
 
 function setReimportStatus(message: string, tone: 'info' | 'error' = 'info'): void {
@@ -3167,6 +3177,7 @@ function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'er
   if (!memberTokenCurrent(token)) return
   reimportStatusOwned = false
   singleInviteEmailStatusOwned = false
+  inviteFeedbackOwned = false
   status.value = message
   statusTone.value = tone
   statusScope.value = 'member'
@@ -3514,6 +3525,7 @@ function showBatchImportTab(): void {
 function closeInvite(): void {
   if (creating.value) return
   batchCreatePreview.value = null
+  interruptedInviteNotice.value = ''
   inviteOpen.value = false
 }
 
@@ -3799,6 +3811,10 @@ function syncInviteSession(): boolean {
   const pending = activeCreate.value
   profileFeedback.value = null
   inviteSession = current
+  inviteRecords.value = []
+  loadingInvites.value = false
+  inviteReadSerial += 1
+  if (inviteFeedbackOwned) setStatus('')
   templateRevision.value++
   profileOptions.value = { departments: [], positions: [] }
   importInputGeneration.value++
@@ -3826,9 +3842,9 @@ function syncInviteSession(): boolean {
   const hadConfirmation = authorizationDraft.value?.kind === 'create-user'
   if (hadConfirmation) clearAuthorization()
   if (pending?.batch) {
-    setStatus('已停止导入，请在原企业核对已提交的账号。')
+    interruptedInviteNotice.value = '已停止导入，请在原企业核对已提交的账号。'
   } else if (pending) {
-    setStatus(pending.createdUserId ? '已在原企业创建成员，请返回原企业查看。' : '上次邀请已发出，请在原企业核对邀请结果。')
+    interruptedInviteNotice.value = pending.createdUserId ? '已在原企业创建成员，请返回原企业查看。' : '上次邀请已发出，请在原企业核对邀请结果。'
   } else if (hadConfirmation || createForm.value.attendanceGroupId || createForm.value.defaultShiftId) {
     setStatus('会话已变更，请重新核对邀请中的考勤安排。')
   }
@@ -3844,6 +3860,7 @@ function syncInviteSession(): boolean {
   // A different account (or sign-out) starts a fresh invitation.
   if (inviteSession.signature !== 'invalid') {
     if (inviteSession.actor !== inviteActor) {
+      interruptedInviteNotice.value = ''
       createForm.value = emptyCreateForm()
       createAdmissionNamespaces.value = []
     }
@@ -4204,7 +4221,8 @@ async function loadInviteRecords(userId?: string, creation?: InviteCreation): Pr
     : null
   const ownedSerial = ++inviteReadSerial
   const session = inviteSession
-  const current = () => session === inviteSession && ownedSerial === inviteReadSerial && inviteReadbackCurrent(creation)
+  const current = () => session === inviteSession && ownedSerial === inviteReadSerial
+    && sameInviteSession(session, captureInviteSession()) && inviteReadbackCurrent(creation)
   loadingInvites.value = true
   const finish = finishMemberRead(creation, () => releaseOwnedLoading(loadingInvites, ownedSerial, inviteReadSerial, token))
   try {
@@ -4243,6 +4261,7 @@ async function loadInviteRecords(userId?: string, creation?: InviteCreation): Pr
     const message = error instanceof Error ? error.message : '加载邀请记录失败'
     if (token) setMemberStatus(token, message, 'error')
     else setStatus(message, 'error')
+    inviteFeedbackOwned = true
   } finally {
     finish()
   }
@@ -5300,10 +5319,11 @@ async function commitCreateUser(draft: AdminAuthorizationDraft, creation: Invite
 
 async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
   const session = inviteSession
+  if (!inviteStillCurrent(session) || !inviteRecords.value.includes(record)) return
   managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/revoke`, {
-      method: 'POST',
+      method: 'POST', assertSession: checkInviteRequest(session),
     })
     const payload = await readJson(response)
     if (!inviteStillCurrent(session)) return
@@ -5312,9 +5332,9 @@ async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
     }
 
     await loadInviteRecords(selectedUserId.value || undefined)
-    if (inviteStillCurrent(session) && !inviteOpen.value) setStatus(`邀请已撤销：${record.email}`)
+    if (inviteStillCurrent(session) && !inviteOpen.value) setInviteFeedback(`邀请已撤销：${record.email}`)
   } catch (error) {
-    if (inviteStillCurrent(session) && !inviteOpen.value) setStatus(error instanceof Error ? error.message : '撤销邀请失败', 'error')
+    if (inviteStillCurrent(session) && !inviteOpen.value) setInviteFeedback(error instanceof Error ? error.message : '撤销邀请失败', 'error')
   } finally {
     managementBusy.value = false
   }
@@ -5322,10 +5342,11 @@ async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
 
 async function resendInvite(record: InviteLedgerRecord): Promise<void> {
   const session = inviteSession
+  if (!inviteStillCurrent(session) || !inviteRecords.value.includes(record)) return
   managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/resend`, {
-      method: 'POST',
+      method: 'POST', assertSession: checkInviteRequest(session),
     })
     const payload = await readJson(response)
     if (!inviteStillCurrent(session)) return
@@ -5338,9 +5359,9 @@ async function resendInvite(record: InviteLedgerRecord): Promise<void> {
       createdOnboarding.value = (data.onboarding as OnboardingPacket | undefined) || null
     }
     await loadInviteRecords(selectedUserId.value || undefined)
-    if (inviteStillCurrent(session) && !inviteOpen.value) setStatus(`邀请已重发：${record.email}`)
+    if (inviteStillCurrent(session) && !inviteOpen.value) setInviteFeedback(`邀请已重发：${record.email}`)
   } catch (error) {
-    if (inviteStillCurrent(session) && !inviteOpen.value) setStatus(error instanceof Error ? error.message : '重发邀请失败', 'error')
+    if (inviteStillCurrent(session) && !inviteOpen.value) setInviteFeedback(error instanceof Error ? error.message : '重发邀请失败', 'error')
   } finally {
     managementBusy.value = false
   }
@@ -5730,6 +5751,7 @@ async function confirmAuthorization(): Promise<void> {
   if (draft.kind === 'create-user') {
     if (!validateOnboardingDates()) return
     const creation: InviteCreation = { session: inviteSession, readbacks: new AbortController(), createdUserId: null }
+    interruptedInviteNotice.value = ''
     activeCreate.value = creation
     clearAuthorization()
     try {
@@ -6296,6 +6318,7 @@ async function submitBatchCreate(items: Array<Record<string, unknown>>): Promise
   const session = inviteSession
   const assertSession = checkInviteRequest(session)
   const creation: InviteCreation = { session, readbacks: new AbortController(), createdUserId: null, batch: true }
+  interruptedInviteNotice.value = ''
   activeCreate.value = creation
   bulkBusy.value = true
   try {

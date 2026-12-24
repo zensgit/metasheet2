@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
-const { iterateImportCalendarRows } = require('../../../../plugins/plugin-attendance/lib/attendance-import-calendar.cjs')
+const { canonicalizeImportRowWorkDate, iterateImportCalendarRows, normalizeImportCalendarRows } = require('../../../../plugins/plugin-attendance/lib/attendance-import-calendar.cjs')
 
 function source(count: number) {
   const parsed: number[] = []
@@ -60,6 +60,131 @@ describe('streamed import calendar normalization', () => {
     const result = await iterateImportCalendarRows({ iterateRows: source(0).iterateRows, normalizeRows })
     expect(normalizeRows).not.toHaveBeenCalled()
     expect(result).toEqual({ rowCount: 0, warnings: ['synthetic warning'], maxRows: 100000, limitExceeded: false })
+  })
+})
+
+describe('import row work date canonicalization', () => {
+  const canonicalInputs = [
+    '2026-1-5',
+    '2026/1/5',
+    '2026.01.05',
+    ' 2026-01-05 ',
+    '2026-01-05T08:00:00',
+    '2026-01-05 08:00',
+    '20260105',
+    '2026-01-05',
+  ]
+
+  it.each(canonicalInputs)('canonicalizes %j', (value) => {
+    expect(canonicalizeImportRowWorkDate(value)).toBe('2026-01-05')
+  })
+
+  it.each([
+    '2026-02-30',
+    '20260230',
+    'not-a-date',
+    '06-01-2020',
+    '2026-01-05T08:00:00Z',
+  ])('leaves unsupported or invalid input %j unchanged', (value) => {
+    expect(canonicalizeImportRowWorkDate(value)).toBe(value)
+  })
+
+  it.each([undefined, null, 20260105])('returns non-string input %j unchanged', (value) => {
+    expect(canonicalizeImportRowWorkDate(value)).toBe(value)
+  })
+
+  it('canonicalizes each row before non-coalescing calendar normalization', async () => {
+    const unexpectedCall = () => { throw new Error('unexpected calendar helper call') }
+    const result = await normalizeImportCalendarRows({
+      db: {},
+      orgId: 'org',
+      payload: {},
+      rows: [...canonicalInputs, 'not-a-date'].map(workDate => ({ workDate })),
+      coalesce: false,
+    }, {
+      loadDefaultRule: unexpectedCall,
+      loadAttendanceGroupRuleSetMap: unexpectedCall,
+      loadRuleSetConfigById: unexpectedCall,
+      resolveAttendanceGroupKey: unexpectedCall,
+      normalizeRuleOverride: unexpectedCall,
+      toWorkDate: unexpectedCall,
+      normalizeDateOnly: unexpectedCall,
+      resolveRowUserId: unexpectedCall,
+      resolveImportRowUserReference: unexpectedCall,
+      loadAttendanceImportUserIdentifierIndex: unexpectedCall,
+      loadRotationAssignment: unexpectedCall,
+      loadShiftAssignment: unexpectedCall,
+      addDaysToDateKey: unexpectedCall,
+      HttpError: unexpectedCall,
+    })
+
+    expect(result.rows.map((row: { workDate: string }) => row.workDate)).toEqual([
+      ...canonicalInputs.map(() => '2026-01-05'),
+      'not-a-date',
+    ])
+  })
+
+  it('canonicalizes after normalizeDateOnly when coalescing calendar rows', async () => {
+    const unexpectedCall = () => { throw new Error('unexpected calendar helper call') }
+    const result = await normalizeImportCalendarRows({
+      db: {},
+      orgId: 'org',
+      payload: {},
+      rows: [
+        { userId: 'slash', workDate: '2026/1/5' },
+        { userId: 'dash', workDate: '2026-1-5' },
+        { userId: 'day-first', workDate: '06-01-2020' },
+      ],
+      coalesce: true,
+    }, {
+      loadDefaultRule: unexpectedCall,
+      loadAttendanceGroupRuleSetMap: unexpectedCall,
+      loadRuleSetConfigById: unexpectedCall,
+      resolveAttendanceGroupKey: unexpectedCall,
+      normalizeRuleOverride: unexpectedCall,
+      toWorkDate: unexpectedCall,
+      normalizeDateOnly(value: unknown) {
+        if (!value) return null
+        if (value instanceof Date && !Number.isNaN(value.getTime())) {
+          const year = value.getFullYear()
+          const month = String(value.getMonth() + 1).padStart(2, '0')
+          const day = String(value.getDate()).padStart(2, '0')
+          return `${year}-${month}-${day}`
+        }
+        const raw = String(value).trim()
+        if (!raw) return null
+        if (/^\d{10,13}$/.test(raw)) {
+          const ts = Number(raw.length === 10 ? `${raw}000` : raw)
+          if (Number.isFinite(ts)) return new Date(ts).toISOString().slice(0, 10)
+        }
+        const match = raw.match(/(\d{2,4})-(\d{1,2})-(\d{1,2})/)
+        if (match) {
+          let year = match[1]
+          const month = match[2].padStart(2, '0')
+          const day = match[3].padStart(2, '0')
+          if (year.length === 2) year = `20${year}`
+          return `${year.padStart(4, '0')}-${month}-${day}`
+        }
+        if (raw.includes('T')) return raw.slice(0, 10)
+        if (raw.includes(' ')) return raw.split(' ')[0]
+        return raw.slice(0, 10)
+      },
+      resolveRowUserId: unexpectedCall,
+      resolveImportRowUserReference: unexpectedCall,
+      loadAttendanceImportUserIdentifierIndex: unexpectedCall,
+      loadRotationAssignment: unexpectedCall,
+      loadShiftAssignment: unexpectedCall,
+      addDaysToDateKey: unexpectedCall,
+      HttpError: unexpectedCall,
+    })
+
+    expect(result.rows).toHaveLength(3)
+    // Pin normalizeDateOnly's existing day-first behavior, a separate known issue that must stay unchanged.
+    expect(result.rows.map((row: { workDate: string }) => row.workDate)).toEqual([
+      '2026-01-05',
+      '2026-01-05',
+      '2006-01-20',
+    ])
   })
 })
 

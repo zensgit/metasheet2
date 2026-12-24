@@ -1,18 +1,18 @@
 <template>
   <section class="sp-sync" data-testid="stock-prep-project-sync">
-    <header class="sp-sync__head">
+    <header v-if="!homePull" class="sp-sync__head">
       <h3 class="sp-sync__title">{{ bi('项目接入', 'Bring a project in') }}</h3>
       <p class="sp-sync__lede" data-testid="stock-prep-project-sync-lede">
         {{ bi(
-          '填一个项目号,点同步 —— 这个项目的 BOM 就会从 PLM 读过来,写进我们的多维表。碰到拿不准的行,系统会停下来先问您,不会自己猜。',
-          'Type a project number and press sync: this project’s BOM is read from PLM and written into our multitable. Where a row is uncertain the system stops and asks you rather than guessing.',
+          '输入项目号后，先从 PLM 查询物料。新项目找到可拉取的物料后，系统会建立项目备料表并试算，供您确认写入。',
+          'Enter a project number to look up its materials in PLM. For a new project with available materials, the system creates its preparation table and previews the changes for you to confirm.',
         ) }}
       </p>
     </header>
 
     <!-- The one input on this panel. The project number is the OPERATOR'S OWN text and the only
          business string on the surface; everything else the panel shows is a count or a status. -->
-    <div class="sp-sync__form">
+    <div v-if="!homePull" class="sp-sync__form">
       <label class="sp-sync__field">
         <span class="sp-sync__label">{{ bi('项目号', 'Project number') }}</span>
         <input
@@ -40,7 +40,7 @@
         :disabled="!canSubmit"
         @click="onRun"
       >
-        {{ busy && !targetPrompt ? bi(...runningLabel) : bi(...runLabel) }}
+        {{ targetPrompt ? bi('等待确认', 'Awaiting confirmation') : checkingSource ? bi('正在查询 PLM…', 'Checking PLM…') : busy ? bi(...runningLabel) : bi(...runLabel) }}
       </button>
       <!-- R-11: a control the caller cannot exercise is ABSENT, and the reason is said in words.
            R-33 (2026-10-08) moved the pull to the 拉取人员 (`stock-prep:pull`): a floor operator
@@ -53,6 +53,22 @@
           'Pulling data from PLM is done by a pull operator (拉取人员). You can read the results here; to pull, please contact a pull operator — or a platform administrator.',
         ) }}
       </p>
+    </div>
+    <div v-if="canOpenLatestQuantityReview" class="sp-sync__latest-review">
+      <button
+        type="button"
+        class="sp-sync__link"
+        data-testid="stock-prep-sync-open-latest-quantity-review"
+        :disabled="busy || latestQuantityReviewState === 'loading'"
+        @click="openLatestQuantityReview"
+      >{{ bi('查看最近一次数量核对', 'View the latest quantity review') }}</button>
+      <p
+        v-if="latestQuantityReviewStatus"
+        class="sp-sync__hint"
+        data-testid="stock-prep-sync-latest-quantity-review-status"
+        :data-review-state="latestQuantityReviewState"
+        role="status"
+      >{{ latestQuantityReviewStatus }}</p>
     </div>
 
     <!-- 备料分批拉取第一期 step 4 PR-7 — 「核对」 (design §9.2): ONE more preview, nothing written. Rendered only for a
@@ -79,6 +95,22 @@
         {{ checkLine.text }}
         <span v-if="checkLine.next">{{ checkLine.next }}</span>
       </p>
+      <p
+        v-if="archiveSource === 'check' && checkResult?.receivedArchive
+          && (!checkResult.restoredQuantityReviewContext || restoredTrialCurrent)"
+        class="sp-sync__counts"
+        data-testid="stock-prep-project-sync-check-received-archive"
+        :data-archive-status="checkResult.receivedArchive"
+        role="status"
+      >{{ receivedArchiveText(checkResult.receivedArchive, !!checkResult.restoredQuantityReviewContext) }}</p>
+      <button
+        v-if="archiveSource === 'check' && restoredArchiveAvailable"
+        type="button"
+        class="sp-sync__link"
+        data-testid="stock-prep-project-sync-check-open-project-batches"
+        :disabled="busy"
+        @click="openRestoredArchive"
+      >{{ bi('按批次查看', 'View by batch') }}</button>
       <p v-if="checkResult && 'planStatus' in checkResult.detail" class="sp-sync__hint" data-testid="stock-prep-project-sync-check-counts">
         {{ planCountText(checkResult.detail) }}
       </p>
@@ -97,13 +129,14 @@
       {{ dryRunProgressText }}
     </p>
 
-    <!-- 一个项目一张备料表 (S2, R-36) — THE QUESTION THE PROJECT-SHEET FLOW IS WAITING ON. Rendered only
-         while `runStockPreparationProjectPull` (projectTarget.ts) has asked and nobody has answered:
-         create the sheet (absent), pull again (active), or write what the preview showed (a sheet this
-         run just created). With the server's switch off the flow never asks, so this never renders.
-         No 「撤销新建」 anywhere: declining after the create leaves the sheet (「还没拉过」). -->
+    <p v-if="checkingSource && !homePull" class="sp-sync__hint" role="status" data-testid="stock-prep-project-sync-source-status">
+      {{ bi('正在查询 PLM，核对项目和可拉取的物料…', 'Checking the project and its materials in PLM…') }}
+    </p>
     <div
       v-if="targetPrompt"
+      ref="confirmationEl"
+      tabindex="-1"
+      :aria-label="bi('确认项目拉取操作', 'Confirm project pull')"
       class="sp-sync__target-prompt"
       role="group"
       data-testid="stock-prep-project-sync-target-prompt"
@@ -125,29 +158,6 @@
           <button type="button" class="sp-sync__link" data-testid="stock-prep-project-sync-target-prompt-cancel" @click="answerTargetPrompt(false)">
             {{ bi('取消', 'Cancel') }}
           </button>
-        </div>
-      </template>
-      <template v-else-if="targetPrompt.request.kind === 'create'">
-        <p class="sp-sync__target-line">
-          {{ bi(targetPlain('confirm_create').zh, targetPlain('confirm_create').en) }}
-          <strong data-testid="stock-prep-project-sync-target-prompt-project-no">{{ submittedProjectNo }}</strong>
-        </p>
-        <p class="sp-sync__hint">{{ bi(targetPlain('confirm_create').zhNext ?? '', targetPlain('confirm_create').enNext ?? '') }}</p>
-        <div class="sp-sync__target-actions">
-          <!-- The projectTarget.create control (manifest, PULL tier): the flow only asks a caller who
-               passes `canRunStockPrepProjectSync` AND whose sheet the server says `may.create`. -->
-          <button
-            type="button"
-            class="sp-sync__link"
-            data-testid="stock-prep-project-target-create"
-            @click="answerTargetPrompt(true)"
-          >{{ bi(targetPlain('confirm_create_action').zh, targetPlain('confirm_create_action').en) }}</button>
-          <button
-            type="button"
-            class="sp-sync__link"
-            data-testid="stock-prep-project-sync-target-prompt-cancel"
-            @click="answerTargetPrompt(false)"
-          >{{ bi(targetPlain('confirm_create_cancel').zh, targetPlain('confirm_create_cancel').en) }}</button>
         </div>
       </template>
       <template v-else-if="targetPrompt.request.kind === 'repull'">
@@ -172,7 +182,7 @@
       </template>
       <template v-else>
         <p class="sp-sync__target-line" data-testid="stock-prep-project-sync-target-prompt-preview">
-          <strong v-if="sharedRetry?.projectNo === submittedProjectNo">{{ submittedProjectNo }}</strong>
+          <strong data-testid="stock-prep-project-sync-target-prompt-project-no">{{ submittedProjectNo }}</strong>
           {{ promptPreviewText }}
         </p>
         <!-- 批次标识 BI-3 (P-4): whether the create path's write will be recorded as a pull batch. Absent while the switch
@@ -308,11 +318,46 @@
         OK {{ report.okCount }} · SKIP {{ report.skipCount }} · FAIL {{ report.failCount }}
       </span>
     </p>
+    <p v-if="showAlreadyCoveredByDispatch" class="sp-sync__hint" data-testid="stock-prep-sync-already-covered-by-dispatch" role="status">
+      {{ bi('本次变更已下发，无需重复下发。', 'This change was already dispatched. No repeat dispatch is needed.') }}
+    </p>
+    <aside
+      v-if="restoredQuantityReviews.length"
+      class="sp-sync__restored"
+      data-testid="stock-prep-sync-restored-quantity-reviews"
+      :data-review-source="latestQuantityReviewState === 'shown' ? 'latest' : 'trial'"
+    >
+      <h4>{{ latestQuantityReviewState === 'shown'
+        ? bi('最近一次数量核对', 'Latest quantity review')
+        : bi('数量差异待人工核对', 'Quantity differences for manual review') }}</h4>
+      <ul>
+        <li v-for="review in restoredQuantityReviews" :key="review.snapshotLineId">
+          <strong>{{ review.componentCode }} / {{ review.model }}</strong>
+          <span :data-testid="review.independentDemand ? 'stock-prep-restored-original-quantity' : undefined">
+            {{ restoredQuantityReviewText(review) }}
+          </span>
+          <span v-if="review.independentDemand" data-testid="stock-prep-restored-independent-demand">
+            {{ bi(
+              `第 ${review.independentDemand.snapshotVersion} 批独立需求 ${review.independentDemand.model} × ${review.independentDemand.quantity} ${review.designUnit}，单独保留。`,
+              `Batch ${review.independentDemand.snapshotVersion}'s separate demand for ${review.independentDemand.model} × ${review.independentDemand.quantity} ${review.designUnit} stays separate.`,
+            ) }}
+          </span>
+        </li>
+      </ul>
+    </aside>
+    <p
+      v-if="archiveSource === 'sync' && report?.receivedArchive
+        && (!report.restoredQuantityReviewContext || restoredTrialCurrent)"
+      class="sp-sync__counts"
+      data-testid="stock-prep-project-sync-received-archive"
+      :data-archive-status="report.receivedArchive"
+      role="status"
+    >{{ receivedArchiveText(report.receivedArchive, !!report.restoredQuantityReviewContext) }}</p>
 
     <!-- P0-6: the SAME `stockPrepPosture` word the home card and the workspace title use, fed from
          this run's own report — the third of the "三处同词一致" call sites. -->
     <p
-      v-if="report"
+      v-if="report && !report.restoredQuantityReviewContext"
       class="sp-sync__posture"
       :class="`sp-sync__posture--${posture.tone}`"
       data-testid="stock-prep-project-sync-posture"
@@ -493,7 +538,7 @@
       </p>
       <!-- PR-7: a SUSPENDED run's work is the puller's holds — the link goes to 「拉取待确认」, PULL tier only. -->
       <button
-        v-if="report.verdict === 'suspended' && canOpenRefreshQueue"
+        v-if="report.verdict === 'suspended' && !report.restoredQuantityReviewContext && canOpenRefreshQueue"
         type="button"
         class="sp-sync__link"
         data-testid="stock-prep-project-sync-open-refresh-queue"
@@ -524,13 +569,16 @@
         ({{ report.queuedDecisionCount > 0 ? report.queuedDecisionCount : report.pendingConfirmCount }})
       </button>
       <button
-        v-if="report.steps.some((step) => step.id === 'archive' && step.status === 'ok')"
+        v-if="showRestoredRunArchive
+          || report.steps.some((step) => step.id === 'archive' && step.status === 'ok')"
         type="button"
         class="sp-sync__link"
-        data-testid="stock-prep-project-sync-open-diff"
-        @click="emit('navigate-stage', 'bom-snapshot-diff')"
+        :data-testid="canOpenRunProjectBatches || showRestoredRunArchive ? 'stock-prep-project-sync-open-project-batches' : 'stock-prep-project-sync-open-diff'"
+        :disabled="showRestoredRunArchive && busy"
+        @click="openArchive"
       >
-        {{ bi('看这次和上一次的差异', 'See what changed since last time') }}
+        {{ canOpenRunProjectBatches || showRestoredRunArchive
+          ? bi('按批次查看', 'View by batch') : bi('看这次和上一次的差异', 'See what changed since last time') }}
       </button>
     </div>
 
@@ -634,8 +682,8 @@
         </dd>
         <dd>
           {{ bi(
-            '开启「一个项目一张备料表」的部署上,同步前先读这个项目的备料表状态(GET …/projects/:projectNo/target);没有表时经您确认由拉取人员新建(POST 同一路径,拉取人员档)。开关关着时这两步都不发生。',
-            'On a deployment with "one stock-preparation sheet per project" switched on, the run first reads this project’s sheet state (GET …/projects/:projectNo/target); with no sheet yet, a pull operator creates it after confirming (POST, same path, pull tier). With the switch off neither step happens.',
+            '开启「一个项目一张备料表」的部署上,同步前先读这个项目的备料表状态(GET …/projects/:projectNo/target);没有表时先查 PLM，找到可拉取物料后自动建表并试算(POST 同一路径,拉取人员档)。开关关着时这两步都不发生。',
+            'On a deployment with "one stock-preparation sheet per project" switched on, the run first reads this project’s sheet state (GET …/projects/:projectNo/target); without a sheet, it checks PLM for materials before creating the sheet and running a preview (POST, same path, pull tier). With the switch off neither step happens.',
           ) }}
         </dd>
       </dl>
@@ -658,10 +706,8 @@
 // The run control renders only for a platform admin because the widest gate among the four is
 // platform admin, and R-11 forbids showing a control that would 403.
 //
-// VALUES-FREE, with ONE deliberate exception: the project number the operator typed. It is their own
-// text, echoed back into their own input, and it never comes from a response — the projects read
-// route deliberately never serves it. Everything else on this panel is a count, a closed status
-// token, an HTTP status or a reason code.
+// A dry-run report carries counts and closed outcomes. Business values for the quantity review
+// arrive only through the separately authorized private read.
 import { copyText } from '../../../utils/clipboard'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
@@ -674,6 +720,7 @@ import StockPreparationProjectTargetManualRows from './StockPreparationProjectTa
 import {
   STOCK_PREPARATION_DRY_RUN_JOB_POLL_INTERVAL_MS,
   STOCK_PREPARATION_PROJECT_SYNC_STEPS,
+  STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON,
   createStockPreparationProjectSyncApi,
   runStockPreparationProjectSync,
   runStockPreparationSettlementCheck,
@@ -687,9 +734,10 @@ import {
   type StockPreparationProjectSyncStepStatus,
 } from '../../../services/integration/stockPreparation/projectSync'
 import type { StockPreparationLargeBomJobApi, StockPreparationLargeBomPullOptions } from '../../../services/integration/stockPreparation/largeBomPull'
-import { canRunStockPrepProjectSync } from '../../../services/integration/stockPreparation/workbenchAccess'
+import { canOpenStockPrepRefreshQueue, canRunStockPrepProjectSync } from '../../../services/integration/stockPreparation/workbenchAccess'
 import {
   STOCK_PREP_MISSING_COMPONENTS_RESYNC_HINT,
+  STOCK_PREP_PROTECTED_SPEC_REOPENED,
   STOCK_PREP_REFRESH_TOKEN_UNKNOWN,
   STOCK_PREP_TOOLTIP_MISSING_COMPONENTS,
   stockPrepErrorPlain,
@@ -721,6 +769,7 @@ import { downloadCsvFile, escapeTsvCell } from '../../../services/integration/st
 import { stockPrepPosture, type StockPrepPosture } from '../../../services/integration/stockPreparation/projectPosture'
 import type { StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
 import { STOCK_PREP_REFRESH_STATUS_LABELS_EN, STOCK_PREP_REFRESH_STATUS_LABELS_ZH } from '../../../services/integration/stockPreparation/refreshState'
+import { restoredQuantityReviewsForTrial, type RestoredQuantityReview } from '../../../services/integration/stockPreparation/refreshChangePlan'
 import {
   stockPrepPullBatchOutcomeLine,
   stockPrepPullBatchPreviewLine,
@@ -736,6 +785,8 @@ const props = withDefaults(
      * project workspace tab included — exactly as it was.
      */
     runEmphasis?: 'primary' | 'secondary'
+    homePull?: boolean
+    pendingSharedRecreation?: string | null
     scope?: IntegrationScope
     /**
      * Bumped by the parent when a row's 刷新 is pressed. A COUNTER rather than a boolean so pressing
@@ -812,6 +863,10 @@ const props = withDefaults(
     refreshSettled?: boolean
     /** Whether the viewer may open 「拉取待确认」 (PULL tier exactly) — the suspended run's link renders only then. */
     canOpenRefreshQueue?: boolean
+    /** Whether the board can open the batch list for its current project. */
+    canOpenProjectBatches?: boolean
+    /** A replacement means the board has reread the live target; it invalidates an opened latest review. */
+    projectTarget?: StockPrepProjectTargetState | null
   }>(),  {
     runEmphasis: 'primary',
     scope: () => ({}),
@@ -828,6 +883,8 @@ const props = withDefaults(
     refreshStatus: null,
     refreshSettled: false,
     canOpenRefreshQueue: false,
+    canOpenProjectBatches: false,
+    projectTarget: null,
   },
 )
 
@@ -838,6 +895,8 @@ const emit = defineEmits<{
   (e: 'navigate-stage', viewKey: string): void
   /** "Open the multitable" — the parent owns routing; this panel composes no route. */
   (e: 'open-multitable'): void
+  (e: 'open-project-batches'): void
+  (e: 'shared-recreation-retry', projectNo: string, deletionId: string | null): void
   /**
    * Fired after a run settles so the parent can re-read the project overview. P0-3: carries this
    * run's own report so the workspace's "下一步" bar (operatorNextStep.ts) can read
@@ -850,6 +909,7 @@ const emit = defineEmits<{
    * `@synced="load"`) are unaffected: Vue drops an argument a handler declares no parameter for.
    */
   (e: 'synced', report: StockPreparationProjectSyncReport | null): void
+  (e: 'received-archive-available'): void
   /** P0-3: whether a run is in flight right now — lets the workspace title badge show 🔵正在跑. */
   (e: 'busy-changed', busy: boolean): void
   /**
@@ -882,6 +942,173 @@ const busy = ref(false)
 const armedNote = ref(false)
 const results = ref<StockPreparationProjectSyncStepResult[]>([])
 const report = ref<StockPreparationProjectSyncReport | null>(null)
+const restoredQuantityReviews = ref<RestoredQuantityReview[]>([])
+const latestQuantityReviewState = ref<'idle' | 'loading' | 'shown' | 'empty' | 'refused' | 'unavailable'>('idle')
+const reviewAccessGeneration = ref(0)
+const canOpenLatestQuantityReview = computed(() => {
+  void reviewAccessGeneration.value
+  return canOpenStockPrepRefreshQueue(auth.getAccessSnapshot()) && props.canOpenRefreshQueue && props.canOpenProjectBatches
+    && props.refreshStatus === 'executed_pending_settlement'
+    && !!props.fillTarget?.sheetId && stockPrepProjectNumbersMatch(props.projectNo, projectNo.value)
+})
+const latestQuantityReviewStatus = computed(() => {
+  switch (latestQuantityReviewState.value) {
+    case 'loading': return bi('正在读取最近一次数量核对…', 'Reading the latest quantity review…')
+    case 'empty': return bi('当前没有可核实的数量核对结果。', 'No verified quantity review is currently available.')
+    case 'refused': return bi('当前无权查看最近一次数量核对。', 'You do not have access to the latest quantity review.')
+    case 'unavailable': return bi('暂时无法读取最近一次数量核对。', 'The latest quantity review is unavailable.')
+    default: return ''
+  }
+})
+const restoredTrialPlain: StockPrepPlainEntry = {
+  zh: '本次试算待确认 0 项，未写入备料记录。',
+  en: 'This trial had zero items to confirm and wrote no preparation records.',
+}
+const restoredTrialStepReasons = new Map<StockPreparationProjectSyncStepResult['reason'], [string, string]>([
+  ['PLAN_SUSPENDED', ['本次试算已完成。', 'The trial is complete.']],
+  ['RECONCILE_DEFERRED_SUSPENDED', ['本次没有待确认项，无需核对确认队列。', 'This trial has no confirmation items.']],
+  ['WRITE_PULL_SUSPENDED', ['本次未写入备料记录。', 'No preparation records were written.']],
+  ['BATCH_ARCHIVE_NOT_ATTEMPTED', ['已跳过写入后的批次存档。', 'The post-write batch archive was skipped.']],
+])
+let restoredReviewGeneration = 0
+let latestReviewGeneration = 0
+
+function clearLatestQuantityReview(): void {
+  latestReviewGeneration += 1
+  if (latestQuantityReviewState.value === 'shown') restoredQuantityReviews.value = []
+  latestQuantityReviewState.value = 'idle'
+}
+
+function clearRestoredQuantityReview(): void {
+  restoredReviewGeneration += 1
+  restoredQuantityReviews.value = []
+  clearLatestQuantityReview()
+}
+
+function restoredQuantityReviewText(review: RestoredQuantityReview): string {
+  const { receivedQuantity, comparisonQuantity, designUnit } = review
+  const latest = latestQuantityReviewState.value === 'shown'
+  const demand = latest ? bi('最近一次试算 PLM 需求', 'PLM demand in the latest trial') : bi('本次试算 PLM 需求', 'PLM demand in this trial')
+  if (review.independentDemand) return bi(
+    `${demand} ${receivedQuantity} ${designUnit} · 原需求记录合计 ${comparisonQuantity} ${designUnit} · 原需求多出 ${comparisonQuantity - receivedQuantity} ${designUnit}`,
+    `${demand} ${receivedQuantity} ${designUnit} · Original demand records total ${comparisonQuantity} ${designUnit} · Excess in original demand ${comparisonQuantity - receivedQuantity} ${designUnit}`,
+  )
+  return bi(
+    `${demand} ${receivedQuantity} ${designUnit} · 备料记录合计 ${comparisonQuantity} ${designUnit} · 多出 ${comparisonQuantity - receivedQuantity} ${designUnit}`,
+    `${demand} ${receivedQuantity} ${designUnit} · Total in preparation records ${comparisonQuantity} ${designUnit} · Excess ${comparisonQuantity - receivedQuantity} ${designUnit}`,
+  )
+}
+
+async function openLatestQuantityReview(): Promise<void> {
+  const sheetId = props.fillTarget?.sheetId
+  if (!sheetId || !canOpenLatestQuantityReview.value || busy.value || latestQuantityReviewState.value === 'loading') return
+  const target = props.projectNo.trim()
+  const ticket = runGuard.ticket()
+  clearRestoredQuantityReview()
+  const generation = latestReviewGeneration
+  const current = () => generation === latestReviewGeneration && runGuard.isCurrent(ticket)
+    && !busy.value && canOpenLatestQuantityReview.value && props.fillTarget?.sheetId === sheetId
+  latestQuantityReviewState.value = 'loading'
+  try {
+    const api = props.api ?? createStockPreparationProjectSyncApi(props.scope)
+    const rows = await api.readLatestQuantityReview?.(target, sheetId, current)
+    if (!current()) return
+    if (!rows) latestQuantityReviewState.value = 'unavailable'
+    else {
+      restoredQuantityReviews.value = rows
+      latestQuantityReviewState.value = rows.length ? 'shown' : 'empty'
+    }
+  } catch (error) {
+    if (!current()) return
+    const status = error && typeof error === 'object' && 'status' in error ? error.status : null
+    latestQuantityReviewState.value = status === 401 || status === 403 ? 'refused' : 'unavailable'
+  } finally {
+    if (generation === latestReviewGeneration && latestQuantityReviewState.value === 'loading') {
+      reviewAccessGeneration.value += 1
+      clearLatestQuantityReview()
+    }
+  }
+}
+
+async function readRestoredQuantityReview(
+  target: string,
+  context: string | undefined,
+  api: StockPreparationProjectSyncApi,
+  ticket: StockPrepProjectSyncRunTicket,
+): Promise<void> {
+  const sheetId = props.fillTarget?.sheetId
+  const generation = restoredReviewGeneration
+  const current = () => generation === restoredReviewGeneration && runGuard.isCurrent(ticket)
+    && latestQuantityReviewState.value === 'idle'
+    && !busy.value && props.canOpenRefreshQueue && props.canOpenProjectBatches && canRun.value
+    && props.fillTarget?.sheetId === sheetId
+    && stockPrepProjectNumbersMatch(props.projectNo, target) && stockPrepProjectNumbersMatch(projectNo.value, target)
+  if (!context || !sheetId || !current() || !api.readChangePlanForReview) return
+  try {
+    const page = await api.readChangePlanForReview(target)
+    if (current()) restoredQuantityReviews.value = restoredQuantityReviewsForTrial(page, context, target, sheetId)
+  } catch {
+    // The optional private read can be refused or stale. The trial result still stands on its own.
+  }
+}
+// Both result areas can remain mounted. Only the most recent preview speaks for the intake.
+const archiveSource = ref<'sync' | 'check'>('sync')
+
+type RestoredTrialScope = { projectNo: string; sheetId: string; ticket: StockPrepProjectSyncRunTicket; generation: number }
+const restoredTrialScope = ref<RestoredTrialScope | null>(null)
+const restoredTrialSheetId = computed(() => {
+  const target = props.projectTarget
+  if (target) return target.status === 'active' ? target.sheetId : null
+  return props.fillTarget?.sheetId ?? null
+})
+let restoredTrialGeneration = 0
+
+function clearRestoredTrialScope(): void {
+  restoredTrialGeneration += 1
+  restoredTrialScope.value = null
+}
+
+function restoredTrialScopeIsCurrent(scope: RestoredTrialScope): boolean {
+  return scope.generation === restoredTrialGeneration && !!props.canOpenProjectBatches && !!props.canOpenRefreshQueue
+    && canOpenStockPrepRefreshQueue(auth.getAccessSnapshot()) && runGuard.isCurrent(scope.ticket)
+    && restoredTrialSheetId.value === scope.sheetId
+    && stockPrepProjectNumbersMatch(props.projectNo, scope.projectNo)
+    && stockPrepProjectNumbersMatch(projectNo.value, scope.projectNo)
+}
+
+function pinRestoredTrial(projectNo: string, ticket: StockPrepProjectSyncRunTicket): RestoredTrialScope | null {
+  const sheetId = restoredTrialSheetId.value
+  if (!sheetId) return null
+  const scope = { projectNo, sheetId, ticket, generation: restoredTrialGeneration }
+  return restoredTrialScopeIsCurrent(scope) ? scope : null
+}
+
+const restoredTrialCurrent = computed(() => {
+  void reviewAccessGeneration.value
+  const scope = restoredTrialScope.value
+  return !!scope && restoredTrialScopeIsCurrent(scope)
+})
+const showAlreadyCoveredByDispatch = computed(() => restoredTrialCurrent.value
+  && (archiveSource.value === 'sync' ? report.value?.alreadyCoveredByDispatch : checkResult.value?.alreadyCoveredByDispatch) === true)
+const restoredArchiveAvailable = computed(() => restoredTrialCurrent.value
+  && (archiveSource.value === 'sync' ? report.value?.receivedArchive : checkResult.value?.receivedArchive) === 'available')
+const showRestoredRunArchive = computed(() => archiveSource.value === 'sync' && restoredArchiveAvailable.value)
+
+function openRestoredArchive(): void {
+  const scope = restoredTrialScope.value
+  if (!busy.value && scope && restoredArchiveAvailable.value && restoredTrialScopeIsCurrent(scope)) emit('open-project-batches')
+}
+
+function receivedArchiveText(status: NonNullable<StockPreparationProjectSyncReport['receivedArchive']>, restored: boolean): string {
+  if (restored) {
+    return status === 'available'
+      ? bi('本次原始接收已归档。', 'The original intake from this trial is archived.')
+      : bi('本次原始接收归档暂不可用。', 'The original intake archive for this trial is unavailable.')
+  }
+  return status === 'available'
+    ? bi('原始接收已归档，可按批次查看。', 'The original intake is archived. You can view it by batch.')
+    : bi('原始接收归档暂不可用，待确认项仍可处理。', 'The original intake archive is temporarily unavailable. You can still handle pending items.')
+}
 const projectNoEl = ref<HTMLInputElement | null>(null)
 /**
  * The project number a run actually submitted — frozen at the moment 试算 fires, decoupled from the
@@ -890,6 +1117,19 @@ const projectNoEl = ref<HTMLInputElement | null>(null)
  * point the background channel at whatever they typed most recently instead of what this run planned.
  */
 const submittedProjectNo = ref('')
+const runMatchesSeededProject = computed(() => (
+  !props.projectNo.trim() || stockPrepProjectNumbersMatch(props.projectNo, submittedProjectNo.value)
+))
+const canOpenRunProjectBatches = computed(() => props.canOpenProjectBatches && runMatchesSeededProject.value)
+
+function openArchive(): void {
+  if (archiveSource.value === 'sync' && report.value?.restoredQuantityReviewContext) {
+    openRestoredArchive()
+    return
+  }
+  if (canOpenRunProjectBatches.value) emit('open-project-batches')
+  else emit('navigate-stage', 'bom-snapshot-diff')
+}
 
 /**
  * 人工补充行 (R80 verifier F1): which project the manual-rows section is about. On the project board (a `projectNo`
@@ -952,6 +1192,8 @@ interface TargetPrompt {
   ticket: StockPrepProjectSyncRunTicket
 }
 const targetPrompt = ref<TargetPrompt | null>(null)
+const checkingSource = ref(false)
+const pullPhase = computed(() => targetPrompt.value ? 'waiting' : checkingSource.value ? 'checking' : undefined)
 type TargetNotice = Exclude<StockPrepProjectPullOutcome, { kind: 'synced' }>
 const targetNotice = ref<TargetNotice | null>(null)
 /** The sheet as re-read after a project-sheet run (counts for the result line). */
@@ -969,18 +1211,24 @@ function resolveTargetApi(): StockPreparationProjectTargetApi | null {
 }
 
 // A QUESTION BELONGS TO THE RUN THAT ASKED IT, AND SO TO ITS PROJECT, SCOPE AND SESSION (R78 known limitation a).
-// 「新建」, 「重新拉取」 and 「确认写入」 each continue that run's flow — a create, a pull, a write — for the project the
+// Re-pull, recreation and write confirmations each continue the flow for the project the
 // run started on. After the board has moved, a yes would write project A from project B's board, and nothing of it
 // would render there. So: a question asked by a run that is no longer current is answered no and never shown; any
 // invalidation answers an open question no (see `runGuard`); and a click counts as yes only if the run is still
 // current at that moment — another tab replacing the session notifies nobody.
 
 /** Ask, and wait for one of the prompt's two buttons. */
+const confirmationEl = ref<HTMLElement | null>(null)
 function askOperator(request: StockPrepProjectTargetConfirmRequest, ticket: StockPrepProjectSyncRunTicket): Promise<boolean> {
   if (!canRun.value || !runGuard.isCurrent(ticket)) return Promise.resolve(false)
   if (request.kind === 'recreate_shared') results.value = []
   return new Promise<boolean>((resolve) => {
     targetPrompt.value = { request, resolve, ticket }
+    if (props.homePull) void nextTick(() => {
+      if (targetPrompt.value?.resolve !== resolve || !runGuard.isCurrent(ticket)) return
+      confirmationEl.value?.focus()
+      confirmationEl.value?.scrollIntoView?.({ block: 'center' })
+    })
   })
 }
 
@@ -1110,7 +1358,9 @@ async function watchRunningDryRun(): Promise<void> {
   if (!target || busy.value || !canRun.value) return
   const api = props.api ?? createStockPreparationProjectSyncApi(props.scope)
   if (typeof api.dryRunJobStatus !== 'function') return
+  const ticket = runGuard.ticket()
   const epoch = ++dryRunWatchEpoch
+  let observedRunning = false
   for (;;) {
     let job
     try {
@@ -1121,8 +1371,13 @@ async function watchRunningDryRun(): Promise<void> {
     if (epoch !== dryRunWatchEpoch || busy.value) return
     if (!job || job.status !== 'running') {
       if (dryRunProgress.value?.source === 'resumed') dryRunProgress.value = null
+      if (observedRunning && job?.status === 'succeeded' && !job.alreadyCoveredByDispatch) {
+        void readRestoredQuantityReview(target, job.restoredQuantityReviewContext, api, ticket)
+      }
       return
     }
+    if (!observedRunning) clearRestoredQuantityReview()
+    observedRunning = true
     dryRunProgress.value = { elapsedMs: job.elapsedMs, source: 'resumed' }
     await (props.dryRunPollWait
       ? props.dryRunPollWait(STOCK_PREPARATION_DRY_RUN_JOB_POLL_INTERVAL_MS)
@@ -1131,14 +1386,14 @@ async function watchRunningDryRun(): Promise<void> {
   }
 }
 
-onMounted(() => { void watchRunningDryRun() })
+onMounted(() => { if (!props.homePull) void watchRunningDryRun() })
 onUnmounted(() => {
   dryRunWatchEpoch += 1
   dryRunAbort?.abort()
   dryRunAbort = null
 })
 
-function syncRunner(api: StockPreparationProjectSyncApi, target: string, ticket: StockPrepProjectSyncRunTicket) {
+function syncRunner(api: StockPreparationProjectSyncApi, target: string, ticket: StockPrepProjectSyncRunTicket, confirmHomeWrite = false) {
   dryRunWatchEpoch += 1
   return (hooks: Parameters<typeof runStockPreparationProjectSync>[3]) => runStockPreparationProjectSync(api, target, (step) => {
     // A step of a run the board has moved away from is not painted (see `runGuard` below); the run goes on.
@@ -1146,11 +1401,13 @@ function syncRunner(api: StockPreparationProjectSyncApi, target: string, ticket:
     // Render each step AS IT LANDS: a run that stops at the plan must still show the plan's counts.
     if (step.id === 'dry-run') dryRunProgress.value = null
     results.value = [...results.value, step]
-  }, { ...hooks, dryRun: dryRunOptions(() => runGuard.isCurrent(ticket)) })
+  }, { ...hooks, ...(confirmHomeWrite && !hooks?.confirmWrite ? {
+    confirmWrite: (planned, ctx) => askOperator({ kind: 'write', planned, pullBatch: ctx?.pullBatch }, ticket),
+  } : {}), dryRun: dryRunOptions(() => runGuard.isCurrent(ticket)) })
 }
 
 /** One way a run ends, whichever entry (run / repair) started it. */
-function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPrepProjectSyncRunTicket): void {
+function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPrepProjectSyncRunTicket, trialScope: RestoredTrialScope | null): void {
   if (outcome.kind !== 'synced') {
     if (outcome.kind === 'shared_recreation_unavailable') results.value = []
     targetNotice.value = outcome
@@ -1161,20 +1418,41 @@ function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPre
     largeBomChannel.value = {
       projectNo: submittedProjectNo.value,
       context: runContextKey.value,
-      confirmWrite: outcome.mode === 'shared_recreated' ? (planned) => askOperator({ kind: 'write', planned }, ticket) : undefined,
+      confirmWrite: outcome.mode === 'shared_recreated' || props.homePull ? (planned) => askOperator({ kind: 'write', planned }, ticket) : undefined,
     }
   }
   afterState.value = outcome.after
   sharedRecreated.value = outcome.mode === 'shared_recreated'
   lastRunOnProjectSheet.value = outcome.mode !== 'legacy' && !sharedRecreated.value
   armedNote.value = false
+  if (!runMatchesSeededProject.value) {
+    emit('synced', null)
+    return
+  }
+  if (outcome.report.restoredQuantityReviewContext && (outcome.report.receivedArchive || outcome.report.alreadyCoveredByDispatch)
+    && trialScope && restoredTrialScopeIsCurrent(trialScope)
+    && (!outcome.after || (outcome.after.status === 'active' && outcome.after.sheetId === trialScope.sheetId))) {
+    restoredTrialScope.value = trialScope
+  }
   if (lastRunOnProjectSheet.value) emit('project-target-changed', outcome.after)
   emit('synced', report.value)
+  if (outcome.report.registeredIntakeAvailable === true || (outcome.report.receivedArchive === 'available'
+    && (!outcome.report.restoredQuantityReviewContext || restoredTrialCurrent.value))) {
+    emit('received-archive-available')
+  }
+  if (outcome.report.restoredQuantityReviewContext && !outcome.report.alreadyCoveredByDispatch && (!outcome.after
+    || (outcome.after.status === 'active' && outcome.after.sheetId === props.fillTarget?.sheetId))) {
+    const api = props.api ?? createStockPreparationProjectSyncApi(props.scope)
+    void readRestoredQuantityReview(submittedProjectNo.value, outcome.report.restoredQuantityReviewContext, api, ticket)
+  }
 }
 
 function resetRunState(): void {
+  clearRestoredQuantityReview()
+  clearRestoredTrialScope()
   results.value = []
   report.value = null
+  archiveSource.value = 'sync'
   targetNotice.value = null
   afterState.value = null
   lastRunOnProjectSheet.value = false
@@ -1196,6 +1474,7 @@ function resetRunState(): void {
 // That includes a question the run is still waiting on and the trial's progress line: both are about the project
 // the board has left.
 const runGuard = createStockPrepProjectSyncRunGuard((cause) => {
+  checkingSource.value = false
   resetRunState()
   sharedRetry.value = null
   if (targetPrompt.value) answerTargetPrompt(false)
@@ -1226,20 +1505,44 @@ function onLargeBomSynced(): void {
   const channel = largeBomChannel.value
   if (channel?.confirmWrite && channel.context === runContextKey.value && sharedRetry.value?.projectNo === channel.projectNo) {
     sharedRetry.value = null
+    emit('shared-recreation-retry', channel.projectNo, null)
   }
   emit('synced', null)
 }
 watch([() => props.projectNo, () => props.scope.tenantId, () => props.scope.workspaceId], () => runGuard.invalidate(), { flush: 'sync' })
+watch(() => props.homePull, (home, wasHome) => {
+  if (wasHome && !home && busy.value) runGuard.invalidate()
+}, { flush: 'sync' })
+watch([projectNo, canRun, () => props.fillTarget?.sheetId, () => props.canOpenRefreshQueue, () => props.canOpenProjectBatches], () => {
+  clearRestoredQuantityReview()
+  clearRestoredTrialScope()
+}, { flush: 'sync' })
+watch(restoredTrialSheetId, clearRestoredTrialScope, { flush: 'sync' })
+watch(() => props.projectTarget, clearLatestQuantityReview, { flush: 'sync' })
+watch(() => props.refreshStatus, (status) => {
+  if (status !== 'executed_pending_settlement') clearRestoredQuantityReview()
+}, { flush: 'sync' })
+const unsubscribeRestoredReview = onAuthPrincipalChange(() => {
+  reviewAccessGeneration.value += 1
+  clearRestoredQuantityReview()
+  clearRestoredTrialScope()
+})
 onUnmounted(() => runGuard.dispose())
+onUnmounted(unsubscribeRestoredReview)
+onUnmounted(clearLatestQuantityReview)
 
 /** A run lands: its own board renders it; any other board is left as the switch left it (nothing of this run). */
-function landPullOutcome(ticket: StockPrepProjectSyncRunTicket, outcome: StockPrepProjectPullOutcome): void {
+function landPullOutcome(
+  ticket: StockPrepProjectSyncRunTicket,
+  outcome: StockPrepProjectPullOutcome,
+  trialScope: RestoredTrialScope | null,
+): void {
   if (!runGuard.isCurrent(ticket)) {
     // Also covers a session replaced from another tab, which notifies nobody: what was painted mid-run goes too.
     resetRunState()
     return
   }
-  applyPullOutcome(outcome, ticket)
+  applyPullOutcome(outcome, ticket, trialScope)
 }
 
 // ── S4 (R-38) — 「恢复并重新拉取」 ───────────────────────────────────────────────────────────────────
@@ -1289,7 +1592,7 @@ async function onRestoreAndRepull(): Promise<void> {
     return
   }
   closeRestorePrompt()
-  emit('project-target-changed', outcome.state)
+  if (runMatchesSeededProject.value) emit('project-target-changed', outcome.state)
   projectNo.value = target
   await onRun()
 }
@@ -1301,13 +1604,14 @@ const afterRowsText = computed<string>(() => {
   return text ? `${bi(text.zh, text.en)}${bi('。', '.')}` : ''
 })
 
-async function onRun(): Promise<void> {
+async function onRun() {
   if (!canSubmit.value) return
   const target = projectNo.value.trim()
   submittedProjectNo.value = target
   resetRunState()
   largeBomChannel.value = null
   const ticket = runGuard.ticket()
+  const trialScope = pinRestoredTrial(target, ticket)
   busy.value = true
   let outcome: StockPrepProjectPullOutcome
   try {
@@ -1316,21 +1620,58 @@ async function onRun(): Promise<void> {
       targetApi: resolveTargetApi(),
       canPull: canRun.value,
       isCurrent: () => canRun.value && runGuard.isCurrent(ticket),
+      onCheckingSource: () => { if (runGuard.isCurrent(ticket)) checkingSource.value = true },
+      onSourceChecked: () => { if (runGuard.isCurrent(ticket)) checkingSource.value = false },
       sharedRetry: {
-        deletionId: sharedRetry.value?.projectNo === target ? sharedRetry.value.deletionId : null,
+        deletionId: sharedRetry.value?.projectNo === target ? sharedRetry.value.deletionId
+          : props.projectNo === target ? props.pendingSharedRecreation ?? null : null,
         remember: (deletionId) => {
-          if (runGuard.isCurrent(ticket)) sharedRetry.value = deletionId ? { projectNo: target, deletionId } : null
+          if (runGuard.isCurrent(ticket)) {
+            sharedRetry.value = deletionId ? { projectNo: target, deletionId } : null
+            emit('shared-recreation-retry', target, deletionId)
+          }
         },
       },
       confirm: (request) => askOperator(request, ticket),
-      runSync: syncRunner(api, target, ticket),
+      runSync: syncRunner(api, target, ticket, props.homePull),
     }, target)
   } finally {
     targetPrompt.value = null
     dryRunProgress.value = null
     busy.value = false
   }
-  landPullOutcome(ticket, outcome)
+  landPullOutcome(ticket, outcome, trialScope)
+  if (canRun.value && runGuard.isCurrent(ticket)) return outcome
+}
+
+async function runFromHome() {
+  if (!props.homePull || projectNo.value.trim() !== props.projectNo?.trim()) return
+  const outcome = await onRun()
+  if (!outcome) return
+  if (outcome.kind !== 'synced') {
+    return { open: false, cancelled: outcome.kind === 'cancelled', message: bi(targetNoticeText.value.zh, targetNoticeText.value.en) }
+  }
+  const { report } = outcome
+  const plan = report.steps.find(step => step.id === 'dry-run')
+  if (report.verdict === 'not_written') {
+    const message = outcome.mode === 'shared_recreated'
+      ? bi('项目已恢复，已取消本次写入。', 'The project was restored. This write was cancelled.')
+      : outcome.createdSheet ? bi('项目表已建立，已取消本次写入。', 'The project sheet was created. This write was cancelled.')
+        : bi('已取消本次写入。', 'This write was cancelled.')
+    return { open: false, cancelled: true, message }
+  }
+  if ((report.verdict === 'blocked' && !showsLargeBomPull.value) || report.verdict === 'not_run') {
+    const stopped = report.steps.find(step => step.status === 'fail') ?? plan
+    const reason = stopped ? reasonText(stopped) : bi('未完成拉取。', 'Pull did not finish.')
+    const message = outcome.createdSheet ? bi(`项目表已建立。${reason}`, `The project sheet was created. ${reason}`) : reason
+    return { open: false, cancelled: false, message }
+  }
+  if (report.verdict === 'partial' || report.verdict === 'interrupted' || report.verdict === 'write_counts_unavailable') {
+    return { open: false, cancelled: false,
+      message: bi('写入结果需要核对。请先打开这个项目检查已写入的记录，再决定是否重新拉取。',
+        'Check the records already written to this project before pulling again.') }
+  }
+  return { open: true, report }
 }
 
 /** 「修复项目表（重装客户包）」: the create route's replay heals the pack, then the four steps again. */
@@ -1340,6 +1681,7 @@ async function onRepair(): Promise<void> {
   resetRunState()
   largeBomChannel.value = null
   const ticket = runGuard.ticket()
+  const trialScope = pinRestoredTrial(target, ticket)
   busy.value = true
   let outcome: StockPrepProjectPullOutcome
   try {
@@ -1353,7 +1695,7 @@ async function onRepair(): Promise<void> {
     dryRunProgress.value = null
     busy.value = false
   }
-  landPullOutcome(ticket, outcome)
+  landPullOutcome(ticket, outcome, trialScope)
 }
 
 /** P0-3: the workspace title badge's only window into "a run is happening right now". */
@@ -1423,13 +1765,18 @@ async function runSettlementCheck(): Promise<void> {
   const target = (props.projectNo || projectNo.value).trim()
   if (!target) return
   clearCheck()
+  clearRestoredQuantityReview()
+  clearRestoredTrialScope()
+  archiveSource.value = 'check'
   const generation = checkGeneration
+  const ticket = runGuard.ticket()
+  const trialScope = pinRestoredTrial(target, ticket)
   const session = readCheckSessionSignature()
+  const api = props.api ?? createStockPreparationProjectSyncApi(props.scope)
   checkBusy.value = true
   busy.value = true
   let result: StockPreparationSettlementCheckResult | null = null
   try {
-    const api = props.api ?? createStockPreparationProjectSyncApi(props.scope)
     result = await runStockPreparationSettlementCheck(api, target, { dryRun: dryRunOptions(() => checkMounted && generation === checkGeneration) })
   } finally {
     dryRunProgress.value = null
@@ -1438,9 +1785,17 @@ async function runSettlementCheck(): Promise<void> {
   }
   if (!checkMounted || generation !== checkGeneration || session === 'invalid' || session !== readCheckSessionSignature()) return
   checkResult.value = result
+  if (result?.restoredQuantityReviewContext && (result.receivedArchive || result.alreadyCoveredByDispatch)
+    && trialScope && restoredTrialScopeIsCurrent(trialScope)) {
+    restoredTrialScope.value = trialScope
+  }
+  if (result?.receivedArchive === 'available' && (!result.restoredQuantityReviewContext || restoredTrialCurrent.value)) {
+    emit('received-archive-available')
+  }
   checkPhase.value = 'submitted'
   // The board re-reads its stanza; that re-read is the authority (see above).
   emit('synced', null)
+  if (!result?.alreadyCoveredByDispatch) void readRestoredQuantityReview(target, result?.restoredQuantityReviewContext, api, ticket)
 }
 
 const checkLine = computed<{ text: string; next: string } | null>(() => {
@@ -1468,7 +1823,9 @@ const checkLine = computed<{ text: string; next: string } | null>(() => {
     return { text: bi(`核对发现还有 ${n} 处要写入,请再同步一次。`, `The check found ${n} change(s) still to write; sync again.`), next: '' }
   }
   if (result.outcome === 'suspended') {
-    const plain = stockPrepSyncVerdictPlain('suspended')
+    if (result.restoredQuantityReviewContext) return { text: bi(restoredTrialPlain.zh, restoredTrialPlain.en), next: '' }
+    const plain = result.detail.reopenedReason === STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON
+      ? STOCK_PREP_PROTECTED_SPEC_REOPENED : stockPrepSyncVerdictPlain('suspended')
     return { text: plain ? bi(plain.zh, plain.en) : '', next: plain ? bi(plain.zhNext ?? '', plain.enNext ?? '') : '' }
   }
   if (result.outcome === 'awaiting_recovery') {
@@ -1480,8 +1837,8 @@ const checkLine = computed<{ text: string; next: string } | null>(() => {
   if (result.outcome === 'review_pending') {
     return {
       text: bi(
-        '核对已提交;本项目有一次已写入的变更等待复核——复核不代替核对,核对也不代替复核,两样都完成后才能正式导出。',
-        'Check submitted; a written change of this project awaits its review — the review does not replace the check, nor the check the review; the formal export opens once both are done.',
+        '核对已提交。本项目还有变更等待复核。复核不代替核对，两项都完成后才能正式导出。',
+        'Check submitted. A change still awaits review. Both the check and the review must be complete before formal export.',
       ),
       next: bi('拉取人员在「拉取待确认」里完成变更复核;之后以项目备料页为准,显示「已执行待核对」时再点「核对」。', 'The puller completes the change review on “Pull holds”; after that the project page decides — when it shows “written, awaiting check”, press “Check”.'),
     }
@@ -1527,7 +1884,7 @@ const suspendedHoldCount = computed<number | null>(() => {
  * without this the parent would need its own second copy of `onRun`'s logic to drive a resync, and
  * two copies is how the two eventually disagree about what "同步" does. PR-7: and the bar's 「核对」.
  */
-defineExpose({ run: onRun, runSettlementCheck })
+defineExpose({ run: onRun, runFromHome, runSettlementCheck, pullPhase })
 
 /** Every planned step, with its result once it has one. Steps not reached are still listed. */
 const stepRows = computed(() => STOCK_PREPARATION_PROJECT_SYNC_STEPS.map((descriptor) => {
@@ -1583,6 +1940,8 @@ function planCountText(detail: StockPreparationProjectSyncStepResult['detail']):
 }
 
 function reasonText(result: StockPreparationProjectSyncStepResult): string {
+  const trialText = report.value?.restoredQuantityReviewContext && restoredTrialStepReasons.get(result.reason)
+  if (trialText) return bi(...trialText)
   // 批次标识 BI-3 (critic C-5): a pull-batch refusal / run stop reads its own code first (`null` for every other step).
   const pullBatch = stockPrepPullBatchStepPlain(result)
   if (pullBatch) return bi(pullBatch.zh, pullBatch.en)
@@ -1593,6 +1952,14 @@ function reasonText(result: StockPreparationProjectSyncStepResult): string {
 }
 
 function reasonNext(result: StockPreparationProjectSyncStepResult): string {
+  if (report.value?.restoredQuantityReviewContext && restoredTrialStepReasons.has(result.reason)) return ''
+  if (result.id === 'archive' && result.status === 'ok' && canOpenRunProjectBatches.value) {
+    const run = report.value
+    if (!run) return ''
+    return run.registeredIntakeAvailable === true
+      ? bi('本次原始接收可按批次查看。', 'The original intake for this run can be viewed by batch.')
+      : bi('请在「按批次查看」核对本次原始接收是否已列出。', 'Use “View by batch” to check whether the original intake for this run is listed.')
+  }
   if (sharedRecreated.value && result.reason === 'WRITE_NOT_CONFIRMED') return ''
   const pullBatch = stockPrepPullBatchStepPlain(result)
   if (pullBatch) return bi(pullBatch.zhNext ?? '', pullBatch.enNext ?? '')
@@ -1601,14 +1968,21 @@ function reasonNext(result: StockPreparationProjectSyncStepResult): string {
   return bi(plain.zhNext ?? '', plain.enNext ?? '')
 }
 
-const verdictText = computed<string>(() => {
-  const plain = report.value ? stockPrepSyncVerdictPlain(report.value.verdict) : null
-  return plain ? bi(plain.zh, plain.en) : ''
+const verdictPlain = computed(() => {
+  const run = report.value
+  if (!run) return null
+  if (run.restoredQuantityReviewContext) return restoredTrialPlain
+  const preview = run.steps.find(step => step.id === 'dry-run')
+  if (run.verdict === 'suspended' && preview?.reason === 'PLAN_SUSPENDED'
+    && preview.detail.reopenedReason === STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON) return STOCK_PREP_PROTECTED_SPEC_REOPENED
+  return stockPrepSyncVerdictPlain(run.verdict)
 })
+
+const verdictText = computed(() => verdictPlain.value ? bi(verdictPlain.value.zh, verdictPlain.value.en) : '')
 
 const verdictNext = computed<string>(() => {
   if (sharedRecreated.value && report.value?.verdict === 'not_written') return ''
-  const plain = report.value ? stockPrepSyncVerdictPlain(report.value.verdict) : null
+  const plain = verdictPlain.value
   if (!plain) return ''
   return bi(plain.zhNext ?? '', plain.enNext ?? '')
 })
@@ -1897,6 +2271,16 @@ function onExportMissingComponents(): void {
 </script>
 
 <style scoped>
+.sp-sync__latest-review { align-self: flex-start; }
+.sp-sync__latest-review > p { margin: 4px 0 0; }
+.sp-sync__restored {
+  padding: 10px 12px; border-inline-start: 3px solid var(--ms-color-warning, #a75309);
+  background: var(--ms-bg-page); overflow-wrap: anywhere; font-size: 13px; line-height: 1.6;
+}
+.sp-sync__restored h4, .sp-sync__restored ul { margin: 0; }
+.sp-sync__restored h4 { font-size: 14px; }
+.sp-sync__restored ul { padding-inline-start: 18px; }
+.sp-sync__restored span { display: block; }
 .sp-sync {
   display: flex;
   flex-direction: column;

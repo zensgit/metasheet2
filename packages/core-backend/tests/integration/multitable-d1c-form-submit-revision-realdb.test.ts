@@ -54,6 +54,7 @@ const VIEW_ID = `view_d1c1_${TS}`
 const FLD_NAME = `fld_d1c1_name_${TS}`
 const FLD_DESC = `fld_d1c1_desc_${TS}`
 const FLD_LINK = `fld_d1c1_link_${TS}`
+const FLD_DAY = `fld_d1c1_day_${TS}`
 const PUB_TOKEN = `pub_d1c1_${TS}`
 const MEMBER = `u_d1c1_member_${TS}`
 const ADMIN = `u_d1c1_admin_${TS}`
@@ -166,6 +167,10 @@ describeIfDatabase('D-1c slice ① — form-submit CREATE/EDIT write public-form
     await q(
       'INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
       [FLD_LINK, SHEET, 'Link', 'link', JSON.stringify({ foreignSheetId: SHEET }), 3],
+    )
+    await q(
+      'INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
+      [FLD_DAY, SHEET, 'Day', 'date', '{}', 4],
     )
     await q(
       'INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1,$2,$3,$4,$5::jsonb)',
@@ -430,6 +435,151 @@ describeIfDatabase('D-1c slice ① — form-submit CREATE/EDIT write public-form
       const row = await liveRecord(created.id)
       expect(row?.data?.[FLD_NAME]).toBe('concurrent-delete-v1')
       expect(row?.version).toBe(1)
+    })
+  })
+
+  describe('B6 — rejected cell inputs leave records and revisions unchanged', () => {
+    const form = `/api/multitable/views/${VIEW_ID}/submit`
+    const nul = 'Value contains a null character'
+    const invalid = [
+      { label: 'invalid leap day', fieldId: FLD_DAY, value: '2026-02-29', message: 'Invalid date' },
+      { label: 'NUL in text', fieldId: FLD_DESC, value: 'private\u0000text', message: nul },
+      { label: 'NUL in a nested list', fieldId: FLD_DESC, value: [{ items: ['private\u0000item'] }], message: nul },
+      { label: 'NUL in a nested key', fieldId: FLD_DESC, value: [{ 'private\u0000key': true }], message: nul },
+    ]
+    const snapshot = async () => ({
+      records: (await q('SELECT id, data, version FROM meta_records WHERE sheet_id = $1 ORDER BY id', [SHEET])).rows,
+      revisions: (await q('SELECT id FROM meta_record_revisions WHERE sheet_id = $1 ORDER BY id', [SHEET])).rows,
+    })
+
+    test.each(invalid)('REST and anonymous form create reject $label before insertion', async ({ fieldId, value, message }) => {
+      const before = await snapshot()
+      const data = { [FLD_NAME]: 'must-not-create', [fieldId]: value }
+      asUser(MEMBER, ['multitable:read', 'multitable:write'])
+      const created = await request(app).post('/api/multitable/records').send({ sheetId: SHEET, data })
+      expect(created.status).toBe(400)
+      expect(created.body).toEqual({ ok: false, error: { code: 'VALIDATION_ERROR', message } })
+      asAnonymous()
+      const submitted = await request(app).post(form).send({ publicToken: PUB_TOKEN, data })
+      expect(submitted.status).toBe(400)
+      expect(submitted.body).toEqual({
+        ok: false, error: { code: 'VALIDATION_ERROR', message: 'Validation failed', fieldErrors: { [fieldId]: message } },
+      })
+      expect(await snapshot()).toEqual(before)
+    })
+
+    test.each(invalid)('single-record and form edits reject $label without changing a valid sibling', async ({ fieldId, value, message }) => {
+      const { id, version } = await createMemberRecord('edit-original', { [FLD_DAY]: '2024-02-29' })
+      const before = await snapshot()
+      const data = { [FLD_NAME]: 'must-not-edit', [fieldId]: value }
+      const patch = await request(app).patch(`/api/multitable/records/${id}`).send({ sheetId: SHEET, expectedVersion: version, data })
+      const submitted = await request(app).post(form).send({ recordId: id, expectedVersion: version, data })
+      for (const response of [patch, submitted]) {
+        expect(response.status).toBe(400)
+        expect(response.body).toEqual({
+          ok: false, error: { code: 'VALIDATION_ERROR', message: 'Validation failed', fieldErrors: { [fieldId]: message } },
+        })
+      }
+      expect(await snapshot()).toEqual(before)
+    })
+
+    test('form edit keeps an unchanged historical day without rewriting it or bypassing required and version checks', async () => {
+      const recordId = `rec_d1c1_legacy_${TS}`
+      const legacy = '2023-02-29'
+      const original = { [FLD_NAME]: 'before', [FLD_DAY]: legacy }
+      await q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1,$2,$3::jsonb,1)', [recordId, SHEET, JSON.stringify(original)])
+      await recordRecordRevision(q, {
+        sheetId: SHEET, recordId, version: 1, action: 'create', source: 'rest', actorId: MEMBER,
+        changedFieldIds: [], patch: {}, snapshot: original,
+      })
+      asUser(MEMBER, ['multitable:read', 'multitable:write'])
+      const edit = (expectedVersion: number, day: string) => request(app).post(form).send({
+        recordId, expectedVersion, data: { [FLD_NAME]: 'after', [FLD_DAY]: day },
+      })
+      await q('UPDATE meta_fields SET property = $2::jsonb WHERE id = $1', [FLD_DAY, JSON.stringify({ validation: [{ type: 'required' }] })])
+      try {
+        // MetaFormView submits the whole record, including the day the editor never touched.
+        expect((await edit(1, legacy)).status).toBe(200)
+        const kept = { [FLD_NAME]: 'after', [FLD_DAY]: legacy }
+        expect(await liveRecord(recordId)).toEqual({ version: 2, data: kept })
+        const revisions = await revisionsOf(recordId)
+        expect(revisions).toHaveLength(2)
+        expect(revisions[1].patch).toEqual({ [FLD_NAME]: 'after' })
+        expect(revisions[1].snapshot).toEqual(kept)
+        const before = await snapshot()
+        expect((await edit(1, legacy)).status).toBe(409)
+        expect((await edit(2, '')).status).toBe(422)
+        for (const [day, message] of [['2025-02-29', 'Invalid date'], [legacy + '\u0000', nul]]) {
+          const failed = await edit(2, day)
+          expect(failed.status).toBe(400)
+          expect(failed.body).toEqual({
+            ok: false, error: { code: 'VALIDATION_ERROR', message: 'Validation failed', fieldErrors: { [FLD_DAY]: message } },
+          })
+        }
+        expect(await snapshot()).toEqual(before)
+        expect((await edit(2, '2024-02-29')).status).toBe(200)
+        expect(await liveRecord(recordId)).toEqual({ version: 3, data: { ...kept, [FLD_DAY]: '2024-02-29' } })
+      } finally {
+        await q("UPDATE meta_fields SET property = '{}'::jsonb WHERE id = $1", [FLD_DAY])
+      }
+      expect((await edit(3, '')).status).toBe(200)
+      expect(await liveRecord(recordId)).toEqual({ version: 4, data: { [FLD_NAME]: 'after', [FLD_DAY]: '' } })
+    })
+
+    test.each(invalid)('grid rejects $label atomically and respects explicit partial success', async ({ fieldId, value, message }) => {
+      const first = await createMemberRecord('first')
+      const second = await createMemberRecord('second')
+      const before = await snapshot()
+      const changes = [
+        { recordId: first.id, fieldId: FLD_DAY, value: '2024-02-29', expectedVersion: first.version },
+        { recordId: second.id, fieldId: FLD_NAME, value: 'must-not-edit', expectedVersion: second.version },
+        { recordId: second.id, fieldId, value, expectedVersion: second.version },
+      ]
+      const batch = await request(app).post('/api/multitable/patch').send({ sheetId: SHEET, changes })
+      expect(batch.status).toBe(400)
+      expect(batch.body).toEqual({ ok: false, error: { code: 'VALIDATION_ERROR', message } })
+      expect(await snapshot()).toEqual(before)
+      const partial = await request(app).post('/api/multitable/patch').send({ sheetId: SHEET, changes, partialSuccess: true })
+      expect(partial.status).toBe(200)
+      expect(partial.body.data.updated).toEqual([{ recordId: first.id, version: 2 }])
+      expect(partial.body.data.failed).toEqual([{ recordId: second.id, code: 'VALIDATION_ERROR', message }])
+      expect(await liveRecord(first.id)).toEqual({ version: 2, data: { [FLD_NAME]: 'first', [FLD_DAY]: '2024-02-29' } })
+      expect(await liveRecord(second.id)).toEqual({ version: 1, data: { [FLD_NAME]: 'second' } })
+      expect(await revisionsOf(first.id)).toHaveLength(2)
+      expect(await revisionsOf(second.id)).toHaveLength(1)
+    })
+
+    test('a valid leap day leaves the existing REST and form rule errors at 422', async () => {
+      asUser(MEMBER, ['multitable:read', 'multitable:write'])
+      const before = await snapshot()
+      const data = { [FLD_DAY]: '2024-02-29', [FLD_NAME]: 'x'.repeat(10001) }
+      const message = 'Name must have at most 10000 characters'
+      const created = await request(app).post('/api/multitable/records').send({ sheetId: SHEET, data })
+      expect(created.status).toBe(422)
+      expect(created.body).toEqual({
+        ok: false, error: { code: 'VALIDATION_ERROR', message: 'Record validation failed', fieldErrors: { [FLD_NAME]: message } },
+      })
+      const submitted = await request(app).post(form).send({ data })
+      expect(submitted.status).toBe(422)
+      expect(submitted.body).toEqual({
+        error: 'VALIDATION_FAILED', message: 'Record validation failed',
+        fieldErrors: [{ fieldId: FLD_NAME, fieldName: 'Name', rule: 'maxLength', message }],
+      })
+      expect(await snapshot()).toEqual(before)
+    })
+
+    test('preserves date representations, clearing and literal backslash-u text through the wire', async () => {
+      const name = 'literal\\u0000text'
+      const { id } = await createMemberRecord(name, { [FLD_DAY]: '2024-02-29' })
+      let version = 1
+      expect(await liveRecord(id)).toEqual({ version, data: { [FLD_NAME]: name, [FLD_DAY]: '2024-02-29' } })
+      for (const value of ['2024-02-29T08:00:00+08:00', Date.UTC(2024, 1, 29), '', null]) {
+        const response = await request(app).patch(`/api/multitable/records/${id}`)
+          .send({ sheetId: SHEET, expectedVersion: version, data: { [FLD_DAY]: value } })
+        expect(response.status).toBe(200)
+        version++
+        expect(await liveRecord(id)).toEqual({ version, data: { [FLD_NAME]: name, [FLD_DAY]: value } })
+      }
     })
   })
 })

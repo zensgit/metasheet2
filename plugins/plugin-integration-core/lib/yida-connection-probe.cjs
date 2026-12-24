@@ -71,11 +71,11 @@ const FORM_MAX_FIELDS = 256
 const PATH_ID = /^[A-Za-z0-9_-]{1,128}$/
 const FIELD_ID = /^[A-Za-z0-9_-]{1,128}$/
 const COMPONENT = /^[A-Za-z][A-Za-z0-9]{0,63}$/
-const TYPED_CONTROLS = new Set(['TextField', 'TextareaField', 'NumberField', 'SelectField', 'RadioField'])
+const TYPED_CONTROLS = new Set(['TextField', 'TextareaField', 'NumberField', 'SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])
 const LOCALIZED_COMPONENTS = new Map([
   ['单行文本', 'TextField'], ['多行文本', 'TextareaField'],
   ['数值', 'NumberField'], ['数字', 'NumberField'],
-  ['下拉单选', 'SelectField'], ['单选', 'RadioField'],
+  ['下拉单选', 'SelectField'], ['单选', 'RadioField'], ['下拉多选', 'MultiSelectField'], ['多选', 'CheckboxField'],
 ])
 // eslint-disable-next-line no-control-regex -- refuse control characters in the private query values and labels.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
@@ -256,7 +256,9 @@ function definitionFields(text, answer, typed) {
       else if (item.behavior == null || item.behavior === '') componentName = 'MissingBehaviorComponent'
       else if (item.behavior !== 'NORMAL') componentName = 'NonEditableComponent'
     }
-    fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label, typed), componentName, parentId }))
+    // Retain affirmative typed evidence only. Absence does not establish that a control is optional.
+    fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label, typed), componentName, parentId,
+      ...(typed && item.required === true ? { required: true } : {}) }))
   }
   if (parsed.result.length && fields.length === 0) readFail('RESPONSE', answer, seen.size === 0 ? 'field_id_missing' : 'parent_type')
   return Object.freeze(fields)

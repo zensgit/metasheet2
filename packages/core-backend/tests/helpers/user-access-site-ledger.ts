@@ -144,6 +144,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/db/migrations/zzzz20261118090000_admin_grant_actor_inputs.ts': { sites: { rowLock: 1 }, state: 'migration' },
   'packages/core-backend/src/directory/access-graph-mutex.ts': { sites: { rowLock: 1, write: 1, lockHelper: 1, declaration: 1 }, state: 'row-helper', note: 'Row locks and generation writes for callers that have declared the same users at their own entry.' },
   'packages/core-backend/src/directory/connection-disable.ts': { sites: { factWrite: 1 }, state: 'writer-unverified', note: 'Updates directory_integrations config, sync_enabled and updated_at under the source freeze lock.' },
+  'packages/core-backend/src/directory/org-directory-sources.ts': { sites: { factWrite: 1 }, state: 'writer-unverified', note: 'MO-A1b discard: deletes the directory_integrations rows of one never-synced directory source, in the command transaction, after the connections, their runs and the source are locked and every referencing row is counted (none may exist). Touches no users row.' },
   'packages/core-backend/src/directory/controlled-handover.ts': { sites: { rowLock: 1, tableLock: 1, factWrite: 4, lockHelper: 1, declaration: 2 }, state: 'declares', note: 'Declared, as a complete set: apply and finish of a handover. The users linked to an account of either integration, and the operator, are read before the transaction, held against the capacity limit, declared after the settings of the transaction and before the identity maintenance lock, and asked for again before their rows are locked. Not declared: the preview, which locks nothing.' },
   'packages/core-backend/src/directory/deprovision-evidence-api.ts': { sites: { rowLock: 1, write: 3, factWrite: 4, lockHelper: 1, declaration: 2 }, state: 'declares', note: 'Declared: restore and compensation of a deprovision event. The owner of the event, which never changes, is read before the transaction and declared as its first lock.' },
   'packages/core-backend/src/directory/deprovision-ledger.ts': { sites: { rowLock: 1, write: 2, factWrite: 3 }, state: 'inside-complete-set', note: 'Reached only from the synchronization transaction of directory-sync.ts, through applyDirectoryDeprovisionCandidate. The candidate is asked for before its row is locked.' },
@@ -157,6 +158,11 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/integrations/dingtalk/approval-card-config.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/integrations/dingtalk/work-notification-settings.ts': { sites: { factWrite: 1 }, state: 'writer-unverified' },
   'packages/core-backend/src/multitable/api-token-service.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/multitable/batch-workflow-links.ts': {
+    sites: { rowLock: 1 },
+    state: 'reader-unverified',
+    note: 'During batch submission, assertPostTargets takes shared locks on active assignees and their organization memberships in user ID order. It does not write user facts.',
+  },
   'packages/core-backend/src/rbac/authorization-input-lock.ts': { sites: { write: 1, lockHelper: 2, declaration: 1 }, state: 'declares', note: 'Declared: every transaction this module opens, ahead of the world lock: the targets of the plan exclusive, the users named only as witnesses shared. Not declared: a transaction it joins (its owner declares), and users added later in the same transaction through the token.' },
   'packages/core-backend/src/rbac/namespace-admission.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   // The version-row module of the other line. Its two
@@ -168,6 +174,11 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/routes/admin-users.ts': { sites: { rowLock: 1, write: 3, factHelper: 7, lockHelper: 2, declaration: 6 }, state: 'declares', note: 'Declared: single and bulk grant switch, status change (subject exclusive, operator shared), password reset, the delegated role change (subject exclusive, operator shared) and the profile update that locks the user row. Not declared: the profile update of one statement, which locks no row first, and the transactions that lock the operator row and write no table of user facts: scope templates, delegation activation, member groups.' },
   'packages/core-backend/src/routes/attendance-admin.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/routes/auth.ts': { sites: { rowLock: 1, write: 2, declaration: 2 }, state: 'declares', note: 'Declared: forced password change (exclusive) and the ordinary DingTalk session issue (shared, the account is only read). Not declared: the password sign-in session, registered by one statement of its own, and the last sign-in time write.' },
+  'packages/core-backend/src/routes/elearning-assignment-results.ts': {
+    sites: { rowLock: 1, declaration: 1 },
+    state: 'declares',
+    note: 'The results reader and exporter declare the actor shared before locking the account, membership and session.',
+  },
   'packages/core-backend/src/routes/multitable-batch-push.ts': {
     sites: { rowLock: 1 },
     state: 'reader-unverified',
@@ -179,6 +190,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/services/PluginRbacProvisioningService.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/services/approval-instance-readability.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Bound stock-preparation actions lock the active viewer and their project organization membership FOR SHARE while verifying access.' },
   'packages/core-backend/src/services/approval-record-link-txn-auth.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },
+  'packages/core-backend/src/services/elearning-active-member.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Gradebook, grade collaboration and daily report sync check the active account and organization membership with FOR SHARE.' },
   'packages/core-backend/src/services/elearning-admin-access.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-analytics-export.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-audience-resolver.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },
@@ -188,6 +200,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/services/elearning-direct-assignment.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-question-practice-postgres.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-training-plan-assignment.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/services/stock-prep-model-settings.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Model configuration changes verify the active administrator account, role grant and organization membership with FOR SHARE.' },
   'packages/core-backend/src/services/stock-preparation-members.ts': { sites: { factWrite: 5 }, state: 'writer-unverified' },
   'packages/core-backend/vitest.authorization-operation-realdb.config.ts': { sites: { write: 1 }, state: 'test-config', note: 'A build-time source transform used only by a real-database test configuration.' },
   'plugins/plugin-attendance/index.cjs': { sites: { rowLock: 7 }, state: 'plugin' },

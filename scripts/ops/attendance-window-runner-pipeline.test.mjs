@@ -19,6 +19,7 @@
 
 import { test } from 'node:test'
 import './staging-rehearsal-authorization-check.test.mjs'
+import './staging-learning-compose.test.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -2175,6 +2176,31 @@ test('residue-sweep validates the 5-field stamps shape and each stamp against it
 })
 
 // --- persistent runner override lifecycle (#3317; fixes containment run 29398270060) ------
+
+test('staging learning checks the rendered deploy and soak candidates before replacing either live file', () => {
+  for (const [action, file] of [['action_deploy', 'override_tmp'], ['action_soak_flags', 'soak_override_tmp']]) {
+    const body = extractRunnerFunctions([action])
+    const retain = body.indexOf('python3 "$HERE/staging-learning-compose.py" preserve "$' + file + '"')
+    const verify = action === 'action_deploy' ? 'verify-deploy' : 'verify'
+    const guard = body.indexOf('-f "$' + file + '" config --format json 2>/dev/null | python3 "$HERE/staging-learning-compose.py" ' + verify + ')')
+    assert.ok(retain >= 0 && retain < guard && guard < body.indexOf('mv -f "'), action)
+    const validation = body.slice(body.lastIndexOf('  if ! (cd ', guard), body.indexOf('\n  fi', guard) + 5)
+    const blocked = runPipefailBash(`
+HERE=. STAGING_DIR=. STAGING_COMPOSE_FILE=existing STAGING_COMPOSE_CANDIDATE_TMP=candidate
+IMAGE_OWNER=synthetic DEPLOY_SHA=synthetic override_tmp=deploy soak_override_tmp=soak OVERRIDE_FILE=live
+docker() { echo '{}'; }
+rm() { :; }
+fail() { exit 23; }
+python3() { cat >/dev/null; echo "can't open file '/home/synthetic/helper.py'" >&2; echo 'Staging learning configuration could not be preserved (check main:1 > verify:2)' >&2; return 1; }
+${extractRunnerFunctions(['learning_refusal_only'])}
+${validation}
+echo REPLACE_REACHED`)
+    assert.equal(blocked.status, 23, action)
+    assert.doesNotMatch(blocked.stdout, /REPLACE_REACHED/)
+    // Only the helper's own line reaches the log, never a path.
+    assert.equal(blocked.stderr, 'Staging learning configuration could not be preserved (check main:1 > verify:2)\n', action)
+  }
+})
 
 test('persistent override: lives under $HOME/.metasheet2/window-runner, NOT the per-run OUTPUT_DIR (a per-run path is deleted on cleanup, dangling each container docker-compose config_files label)', () => {
   const remote = readFileSync(REMOTE_SH, 'utf8')
@@ -5549,6 +5575,7 @@ test('runner bundle: the workflow tar list ships, flat, every smoke script and c
   )
   for (const runnerFile of [
     'attendance-staging-window-runner-remote.sh',
+    'staging-learning-compose.py',
     'attendance-window-runner-pipeline.lib.sh',
     'attendance-window-runner-mint-token.mjs',
     'attendance-w4w7-soak-load-generator.mjs',

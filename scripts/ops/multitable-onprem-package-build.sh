@@ -43,6 +43,50 @@ METADATA_JSON_TMP_PATH="${TMP_OUTPUT_DIR}/${PACKAGE_NAME}.json"
 CHECKSUM_FILE="${OUTPUT_DIR}/SHA256SUMS"
 checksum_tmp=""
 PACKAGE_RUN_LABEL="${PACKAGE_TAG%%-*}"
+windows_yida_push=true
+r90=false
+windows_yida_policy=""
+# PREP2 candidates must never turn a local stock-preparation upgrade into
+# an opt-in to external delivery. The installer leaves existing site choices alone.
+if [[ "$PACKAGE_RUN_LABEL" =~ ^[rR]88$ || "$PACKAGE_RUN_LABEL" =~ ^[pP][rR][eE][pP]2$ ]]; then
+  windows_yida_push=false
+elif [[ "$PACKAGE_RUN_LABEL" =~ ^[rR]90$ ]]; then
+  r90=true
+  windows_yida_push=false
+  windows_yida_policy='"windowsYidaPolicy": "force-off",'
+fi
+
+function windows_yida_guide() {
+  if [[ "$r90" == true ]]; then
+    cat <<'GUIDE'
+  R90 Windows apply and recovery force all seven YiDa switches off.
+  Plan is read-only. Use the matching R90 sidecar, verified migration plan
+  and recoverable backup. See R90-Windows.md in the verification kit.
+GUIDE
+  elif [[ "$windows_yida_push" == false ]]; then
+    cat <<'GUIDE'
+  This package does not manage YiDa switches. It preserves existing settings.
+  Check they are disabled in the approved configuration before local acceptance.
+  Do not pass -NoYidaPush with this package.
+GUIDE
+  elif [[ "$1" == full ]]; then
+    cat <<'GUIDE'
+R89 and later Windows installs (new sites and upgrades):
+  Apply enables the seven YiDa switches in the selected -EnvFile by default.
+  Pass -NoYidaPush to the matching PS1 sidecar for both calls to set all seven
+  to false. Planning is read-only. A change first saves a verified copy under
+  output/yida-backup and prints a rollback ID. Follow docs/deployment/R89-Windows.zh-CN.md
+  to restore the selected file and re-plan. Installation never sends forms.
+  Authorization and sending are separate actions.
+GUIDE
+  else
+    cat <<'GUIDE'
+  R89+ Windows: new installs and upgrades enable seven YiDa switches by default.
+  Use -NoYidaPush on the PS1 sidecar to disable all seven. See DEPLOYMENT.txt
+  and docs/deployment/R89-Windows.zh-CN.md for backup and rollback.
+GUIDE
+  fi
+}
 
 REQUIRED_PATHS=(
   "apps/web/dist"
@@ -66,6 +110,8 @@ REQUIRED_PATHS=(
   "scripts/ops/attendance-onprem-publish-web-dist.sh"
   "scripts/ops/attendance-onprem-publish-web-dist.ps1"
   "scripts/ops/web-dist-retain-assets.mjs"
+  "scripts/ops/metasheet-r88-test-package.mjs"
+  "scripts/ops/multitable-onprem-yida.mjs"
   "scripts/ops/attendance-onprem-deploy-easy.sh"
   "scripts/ops/attendance-onprem-package-install.sh"
   "scripts/ops/attendance-onprem-package-upgrade.sh"
@@ -210,6 +256,7 @@ REQUIRED_PATHS=(
   "pnpm-workspace.yaml"
   "vendor/xlsx-0.20.3.tgz"
   "docs/deployment/multitable-windows-onprem-easy-start-20260319.md"
+  "docs/deployment/R89-Windows.zh-CN.md"
   "docs/deployment/multitable-onprem-package-layout-20260319.md"
   "docs/deployment/multitable-platform-rc-notes-20260404.md"
   "docs/deployment/tasks-enablement.md"
@@ -383,7 +430,7 @@ EOF
 }
 
 function write_windows_first_hop_bootstrap_assets() {
-  cp "${ROOT_DIR}/scripts/ops/multitable-onprem-deploy-launcher.ps1" "$BOOTSTRAP_PS1_TMP_PATH"
+  cp "${PACKAGE_ROOT}/scripts/ops/multitable-onprem-deploy-launcher.ps1" "$BOOTSTRAP_PS1_TMP_PATH"
 
   cat > "$BOOTSTRAP_BAT_TMP_PATH" <<EOF
 @echo off
@@ -433,14 +480,21 @@ What this archive is not:
   It is not direct-replace-safe for a running installation without the apply
   helper or documented install flow.
 
-Fresh install:
-  Extract the archive into a new deploy root, create docker/app.env from the
-  template, then follow:
-    docs/deployment/multitable-windows-onprem-easy-start-20260319.md
+Fresh Windows install:
+  Extract a reference copy in a separate directory for documentation and the
+  docker/app.env.multitable-onprem.template file. Never extract into RootDir.
+  Create an empty RootDir and copy only the template to RootDir/docker/app.env.
+  Complete the configuration, then follow INSTALL.txt (First-hop bootstrap)
+  and docs/deployment/multitable-windows-onprem-easy-start-20260319.md.
+  Use the original archive with the matching sidecar for BOTH plan and apply.
+  Keep the plan outside RootDir. An existing backend must remain online.
+
+$(windows_yida_guide full)
 
 Upgrade / corrective reroll:
   Generate and confirm a migration plan using the matching bootstrap sidecar.
-  From the existing deploy root, run:
+  Keep the same -EnvFile on both calls. Only for default config and proxy,
+  from an existing root with a plan-aware launcher, you may apply with:
     deploy.bat <downloaded-package.zip> <approved-plan.json>
 
   Windows deploy defaults staging to C:\ms-tmp when no override is supplied, so
@@ -475,6 +529,7 @@ EOF
   "version": "${PACKAGE_VERSION}",
   "tag": "${PACKAGE_TAG}",
   "artifactKind": "deployable-onprem-app-package",
+  "windowsYidaPush": ${windows_yida_push},${windows_yida_policy}
   "deployMode": "fresh-extract-or-existing-root-apply",
   "directReplaceSafe": false,
   "nodeModulesBundled": false,
@@ -483,6 +538,9 @@ EOF
   "dependencyPreflight": "staging-full-install-before-live-overlay",
   "dependencyFailureRollback": true,
   "windowsEntryPoint": "deploy.bat <package.zip|package.tgz>",
+  "windowsApplyCommand": "deploy.bat <package.zip|package.tgz> <approved-plan.json>",
+  "windowsMigrationPlanRequired": true,
+  "windowsFreshInstall": "bootstrap with a configuration-only target; extract reference files separately",
   "windowsFirstHopBootstrap": "release sidecar: ${PACKAGE_NAME}-deploy-bootstrap.ps1",
   "windowsFirstHopBootstrapWrapper": "release sidecar: ${PACKAGE_NAME}-deploy-bootstrap.bat",
   "windowsStagingRootEnv": "METASHEET_ONPREM_STAGING_ROOT",
@@ -644,6 +702,11 @@ fi
 
 trap cleanup EXIT
 
+if [[ "$r90" == true ]]; then
+  r90_kit="${OUTPUT_DIR}/${PACKAGE_NAME}-verification"
+  [[ ! -e "$r90_kit" && ! -L "$r90_kit" ]] || die "Use a new R90 verification output directory"
+fi
+
 for rel in "${REQUIRED_PATHS[@]}"; do
   [[ -e "${ROOT_DIR}/${rel}" ]] || die "Required file missing before packaging: ${rel}"
 done
@@ -652,7 +715,8 @@ run rm -rf "$BUILD_ROOT"
 run mkdir -p "$PACKAGE_ROOT"
 run mkdir -p "$OUTPUT_DIR"
 run mkdir -p "$TMP_OUTPUT_DIR"
-command -v zip >/dev/null 2>&1 || die "zip command is required to build Windows package"
+command -v zip >/dev/null 2>&1 || command -v 7z >/dev/null 2>&1 \
+  || die "zip or 7z is required to build the Windows package"
 
 for rel in "${REQUIRED_PATHS[@]}"; do
   copy_path "$rel"
@@ -667,6 +731,9 @@ stamp_packaged_package_manager
 write_windows_entrypoints
 write_deployment_guides
 write_build_provenance
+if [[ "$r90" == true ]]; then
+  run node "${ROOT_DIR}/scripts/ops/r90/installer-profile.mjs" "$PACKAGE_ROOT"
+fi
 
 cat > "${PACKAGE_ROOT}/INSTALL.txt" <<EOF
 MetaSheet Multitable On-Prem Package
@@ -684,8 +751,12 @@ Important:
   It intentionally preserves workspace-style runtime paths because the backend,
   frontend, plugins, migrations, and ops scripts are resolved from those
   locations. Do not hand-copy selected directories into a running installation.
-  For upgrades, run deploy.bat <package.zip|package.tgz> <approved-plan.json> from the existing
-  deploy root, or use scripts/ops/multitable-onprem-apply-package.ps1.
+  For Windows use the matching bootstrap sidecar for planning and applying.
+  For new sites extract a reference copy in a separate directory. Never extract into RootDir.
+  Create an empty RootDir with only the completed docker/app.env from the template.
+  For upgrades leave the existing backend online. Keep the plan outside RootDir.
+
+$(windows_yida_guide short)
 
 Install quickstart:
   docs/deployment/multitable-windows-onprem-easy-start-20260319.md
@@ -706,18 +777,17 @@ apply helper *from inside the new package*. This avoids the prior
 "first apply uses the stale installed helper" issue on upgrades.
 
 First-hop bootstrap sidecar:
-  If an existing Windows install still has an old deploy.bat / launcher that
-  fails before the new package can take over, download the release sidecar
-  ${PACKAGE_NAME}-deploy-bootstrap.ps1 (or the .bat wrapper) next to the package
-  archive. From the existing install root, use the selected app.env to prepare
-  a read-only plan, confirm its database fingerprint and migrations, then apply:
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\${PACKAGE_NAME}-deploy-bootstrap.ps1 -RootDir . -PackageArchive .\${PACKAGE_NAME}.zip -EnvFile <app.env> -PlanMigrations -MigrationPlan <approved-plan.json>
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\${PACKAGE_NAME}-deploy-bootstrap.ps1 -RootDir . -PackageArchive .\${PACKAGE_NAME}.zip -EnvFile <app.env> -MigrationPlan <approved-plan.json>
-  A no-dependency repair must explicitly disable migrations as the same atomic
-  mode; either of these forms preserves existing node_modules and uses the
-  rollback-protected package overlay:
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\${PACKAGE_NAME}-deploy-bootstrap.ps1 -RootDir . -PackageArchive .\${PACKAGE_NAME}.zip -InstallDeps 0 -RunMigrations 0
-    .\${PACKAGE_NAME}-deploy-bootstrap.bat .\${PACKAGE_NAME}.zip . 0 0
+  In the release directory, replace placeholders with absolute paths and the
+  configured backend port. Keep the original ZIP beside the matching PS1.
+  Generate a new plan, check the target fingerprint, migration list and backups.
+  After approval run the second command with the same ZIP, root, file and plan.
+    powershell -NoProfile -ExecutionPolicy Bypass -File ".\\${PACKAGE_NAME}-deploy-bootstrap.ps1" -RootDir "<install-root>" -PackageArchive ".\\${PACKAGE_NAME}.zip" -EnvFile "<config-file>" -BackendPort <port> -PlanMigrations -MigrationPlan "<plan.json>"
+    powershell -NoProfile -ExecutionPolicy Bypass -File ".\\${PACKAGE_NAME}-deploy-bootstrap.ps1" -RootDir "<install-root>" -PackageArchive ".\\${PACKAGE_NAME}.zip" -EnvFile "<config-file>" -BackendPort <port> -MigrationPlan "<plan.json>"
+  -BackendPort checks /health and /api/plugins directly on the local backend.
+  Omit it only for the default local reverse proxy. The batch wrappers assume
+  that proxy and default configuration. Use PowerShell for a selected -EnvFile.
+  Existing sites only: an approved file-only repair requires both -InstallDeps 0
+  and -RunMigrations 0. Never skip either phase for a new installation.
   The sidecar uses the current launcher logic immediately, defaults staging to
   C:\ms-tmp on Windows, and invokes the staged package's fresh apply helper.
 
@@ -788,20 +858,44 @@ Windows staging root:
   before running deploy.bat:
     mkdir C:\ms-tmp 2>NUL
     set "METASHEET_ONPREM_STAGING_ROOT=C:\ms-tmp"
-    deploy.bat <downloaded-package.zip>
+    deploy.bat <downloaded-package.zip> <approved-plan.json>
 EOF
+
+# Check the rendered instructions, including Bash heredoc expansion of the sidecar name.
+for guide in "${PACKAGE_ROOT}/DEPLOYMENT.txt" "${PACKAGE_ROOT}/INSTALL.txt" \
+  "${PACKAGE_ROOT}/docs/deployment/multitable-windows-onprem-easy-start-20260319.md" \
+  "${PACKAGE_ROOT}/docs/deployment/multitable-onprem-package-layout-20260319.md"; do
+  [[ -s "$guide" ]] || die "Missing Windows guide: $guide"
+  if grep -Fq '${PACKAGE_NAME}' "$guide"; then die "Unexpanded name in $guide"; fi
+  if grep -E 'deploy(-[^ ]+)?[.]bat <[^>]+>' "$guide" | grep -Fv '<approved-plan.json>'; then
+    die "Missing approved plan in $guide"
+  fi
+done
+for guide in "${PACKAGE_ROOT}/DEPLOYMENT.txt" "${PACKAGE_ROOT}/INSTALL.txt"; do
+  grep -Fq 'Never extract into RootDir' "$guide" || die "Missing Windows fresh-install separation in $guide"
+done
+grep -Fq -- '-PlanMigrations -MigrationPlan' "${PACKAGE_ROOT}/INSTALL.txt" || die "Missing Windows plan command"
+grep -Fq -- "${PACKAGE_NAME}-deploy-bootstrap.ps1" "${PACKAGE_ROOT}/INSTALL.txt" || die "Missing Windows sidecar"
 
 run rm -f "$ARCHIVE_TGZ_TMP_PATH" "$ARCHIVE_ZIP_TMP_PATH" "$ARCHIVE_TGZ_SHA_TMP_PATH" "$ARCHIVE_ZIP_SHA_TMP_PATH" "$BOOTSTRAP_PS1_TMP_PATH" "$BOOTSTRAP_BAT_TMP_PATH" "$BOOTSTRAP_PS1_SHA_TMP_PATH" "$BOOTSTRAP_BAT_SHA_TMP_PATH" "$METADATA_JSON_TMP_PATH"
 write_windows_first_hop_bootstrap_assets
 find "$PACKAGE_ROOT" \( -name '._*' -o -name '__MACOSX' \) -prune -exec rm -rf {} +
 run env COPYFILE_DISABLE=1 tar --no-xattrs -czf "$ARCHIVE_TGZ_TMP_PATH" -C "$BUILD_ROOT" "$PACKAGE_NAME"
-run bash -lc "cd \"$BUILD_ROOT\" && COPYFILE_DISABLE=1 zip -X -qr \"$ARCHIVE_ZIP_TMP_PATH\" \"$PACKAGE_NAME\""
+# Git for Windows provides unzip and tar but may only have 7-Zip for writing.
+if command -v zip >/dev/null 2>&1; then
+  (cd "$BUILD_ROOT" && run env COPYFILE_DISABLE=1 zip -X -qr "$ARCHIVE_ZIP_TMP_PATH" "$PACKAGE_NAME")
+else
+  (cd "$BUILD_ROOT" && run 7z a -tzip -mx=5 -bso0 "$ARCHIVE_ZIP_TMP_PATH" "$PACKAGE_NAME")
+fi
 assert_no_macos_metadata_entries "$ARCHIVE_TGZ_TMP_PATH" tgz "tgz package"
 assert_no_macos_metadata_entries "$ARCHIVE_ZIP_TMP_PATH" zip "zip package"
 write_sha_file "$ARCHIVE_TGZ_TMP_PATH"
 write_sha_file "$ARCHIVE_ZIP_TMP_PATH"
 write_sha_file "$BOOTSTRAP_PS1_TMP_PATH"
 write_sha_file "$BOOTSTRAP_BAT_TMP_PATH"
+if [[ "$r90" == true ]]; then
+  run node "${ROOT_DIR}/scripts/ops/r90/build-kit.mjs" "$PACKAGE_ROOT" "$TMP_OUTPUT_DIR"
+fi
 
 checksum_tmp="$(mktemp)"
 if [[ -f "$CHECKSUM_FILE" ]]; then
@@ -826,6 +920,7 @@ cat > "${METADATA_JSON_TMP_PATH}" <<EOF
   "version": "${PACKAGE_VERSION}",
   "tag": "${PACKAGE_TAG}",
   "artifactKind": "deployable-onprem-app-package",
+  "windowsYidaPush": ${windows_yida_push},${windows_yida_policy}
   "deployMode": "fresh-extract-or-existing-root-apply",
   "directReplaceSafe": false,
   "nodeModulesBundled": false,
@@ -833,6 +928,9 @@ cat > "${METADATA_JSON_TMP_PATH}" <<EOF
   "dependencyPreflight": "staging-full-install-before-live-overlay",
   "dependencyFailureRollback": true,
   "windowsEntryPoint": "deploy.bat <package.zip|package.tgz>",
+  "windowsApplyCommand": "deploy.bat <package.zip|package.tgz> <approved-plan.json>",
+  "windowsMigrationPlanRequired": true,
+  "windowsFreshInstall": "bootstrap with a configuration-only target; extract reference files separately",
   "windowsFirstHopBootstrap": "$(basename "$BOOTSTRAP_PS1_PATH")",
   "windowsFirstHopBootstrapWrapper": "$(basename "$BOOTSTRAP_BAT_PATH")",
   "windowsStagingRootEnv": "METASHEET_ONPREM_STAGING_ROOT",
@@ -858,6 +956,10 @@ mv "$BOOTSTRAP_BAT_SHA_TMP_PATH" "${BOOTSTRAP_BAT_PATH}.sha256"
 mv "$checksum_tmp" "$CHECKSUM_FILE"
 checksum_tmp=""
 mv "${METADATA_JSON_TMP_PATH}" "${METADATA_JSON_PATH}"
+if [[ "$r90" == true ]]; then
+  mv "$TMP_OUTPUT_DIR/verification" "$r90_kit"
+  info "  verification_kit: $r90_kit"
+fi
 rm -rf "$TMP_OUTPUT_DIR"
 
 info "Package built:"

@@ -73,7 +73,7 @@
           }"
         >
           <div class="meta-comments-drawer__meta">
-            <span class="meta-comments-drawer__author">{{ thread.authorName ?? thread.authorId }}</span>
+            <span class="meta-comments-drawer__author">{{ userNameLabel(thread.authorName, thread.authorId, isZh) }}</span>
             <span class="meta-comments-drawer__time">{{ formatTime(thread.createdAt) }}</span>
             <span
               v-if="getReplyCount(thread.id) > 0"
@@ -127,7 +127,7 @@
           }"
         >
           <div class="meta-comments-drawer__meta">
-            <span class="meta-comments-drawer__author">{{ reply.authorName ?? reply.authorId }}</span>
+            <span class="meta-comments-drawer__author">{{ userNameLabel(reply.authorName, reply.authorId, isZh) }}</span>
             <span class="meta-comments-drawer__time">{{ formatTime(reply.createdAt) }}</span>
             <button
               v-if="canEditComment(reply)"
@@ -182,7 +182,7 @@
         :mention-search="mentionSearch"
         :initial-mentions="composerInitialMentions"
         :mention-selection="composerMentionSelection"
-        :disabled="!canComment"
+        :disabled="!canComment || composerDisabled"
         :submitting="submitting"
         :placeholder="composerPlaceholder"
         :submit-label="composerSubmitLabel"
@@ -205,6 +205,7 @@ import {
   emptyMessage as commentEmptyMessage,
   replyingBanner,
   replyCount,
+  userNameLabel,
   type MetaCommentLabelKey,
 } from '../utils/meta-comment-labels'
 import MetaCommentComposer from './MetaCommentComposer.vue'
@@ -228,6 +229,8 @@ const props = withDefaults(defineProps<{
   replyToCommentId?: string | null
   editingCommentId?: string | null
   submitting?: boolean
+  /** Closes the composer for a while; the text in it stays. */
+  composerDisabled?: boolean
   error?: string | null
   resolvingIds?: string[]
   updatingIds?: string[]
@@ -264,6 +267,7 @@ const props = withDefaults(defineProps<{
   replyToCommentId: null,
   editingCommentId: null,
   submitting: false,
+  composerDisabled: false,
   error: null,
   resolvingIds: () => [],
   updatingIds: () => [],
@@ -381,12 +385,14 @@ const emptyMessage = computed(() => {
 
 const activeEditingBanner = computed(() => {
   if (!activeEditingComment.value) return ''
-  return editingBanner(activeEditingComment.value.authorName ?? activeEditingComment.value.authorId, isZh.value)
+  const { authorName, authorId } = activeEditingComment.value
+  return editingBanner(userNameLabel(authorName, authorId, isZh.value), isZh.value)
 })
 
 const activeReplyBanner = computed(() => {
   if (!activeReplyComment.value) return ''
-  return replyingBanner(activeReplyComment.value.authorName ?? activeReplyComment.value.authorId, isZh.value)
+  const { authorName, authorId } = activeReplyComment.value
+  return replyingBanner(userNameLabel(authorName, authorId, isZh.value), isZh.value)
 })
 
 const composerSubmitKind = computed<'send' | 'save'>(() => (activeEditingComment.value ? 'save' : 'send'))

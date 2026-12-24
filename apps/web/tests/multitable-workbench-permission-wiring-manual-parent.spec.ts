@@ -72,6 +72,7 @@ vi.mock('../src/multitable/composables/useMultitableCommentRealtime', () => ({ u
 vi.mock('../src/multitable/composables/useMultitableSheetRealtime', () => ({ useMultitableSheetRealtime: vi.fn() }))
 vi.mock('../src/multitable/import/bulk-import', () => ({ bulkImportRecords: vi.fn() }))
 
+vi.mock('../src/multitable/components/MetaNotificationBell.vue', () => ({ default: capturingStub('MetaNotificationBell') }))
 vi.mock('../src/multitable/components/MetaToolbar.vue', () => ({ default: capturingStub('MetaToolbar') }))
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({ default: capturingStub('MetaGridTable') }))
 vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({ default: capturingStub('MetaRecordInspector') }))
@@ -170,8 +171,13 @@ function createWorkbenchMock(viewType: string, capabilities: Record<string, unkn
   }
 }
 
+const WRITE_IDENTITY = { principal: 'account-a', tenant: 'org-a', orgClaim: '' }
+
 function createGridMock() {
   return {
+    captureWriteIdentity: vi.fn(() => WRITE_IDENTITY),
+    isRowsIdentity: vi.fn(() => true),
+    isWriteIdentityCurrent: vi.fn(() => true),
     fields: ref(FIELDS), rows: ref(ROWS()), loading: ref(false), currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 2, hasMore: false }), visibleFields: ref(FIELDS), sortRules: ref([]),
     filterRules: ref([]), filterConjunction: ref('and'), filterGroups: ref([]), canLoadMore: ref(false), canUndo: ref(false), canRedo: ref(false),
@@ -397,6 +403,51 @@ describe('MP-W2 the drawer\'s 「修改父组件」', () => {
     expect(document.body.querySelector('[data-testid="manual-parent-dialog"]')).toBeNull()
   })
 
+  it.each([true, false])('uses the parent refresh only if the view has stayed readable (denied=%s)', async (denied) => {
+    gridMock.loadError = ref(null)
+    await mountParent()
+    const row = { ...PARENT_ROWS()[0], id: 'off-page-manual' }
+    const saved = { ...row, version: 4, data: { ...row.data, [PARENT.code]: null, [PARENT.name]: null } }
+    const latest = { ...row, version: 5, data: { ...row.data, [PARENT.code]: 'SYN-P2' } }
+    let finish!: (value: { record: typeof saved }) => void
+    workbenchMock.client.getRecord
+      .mockResolvedValueOnce({ record: row, rowActions: MANUAL_ACTIONS })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ record: latest, rowActions: MANUAL_ACTIONS })
+    const navigate = captured.MetaNotificationBell!.onNavigate as (target: { sheetId: string; recordId: string }) => Promise<void>
+    const target = { sheetId: 'sheet_wb', recordId: row.id }
+    await navigate(target)
+    await flushUi()
+    expect(captured.MetaRecordInspector!.record).toEqual(row)
+    ;(captured.MetaRecordInspector!.onEditManualParent as () => void)()
+    await flushUi()
+    const modal = document.body.querySelector('[data-testid="manual-parent-dialog"]')!
+    const remove = modal.querySelector<HTMLInputElement>('[data-manual-parent-mode="remove"]')!
+    remove.checked = true; remove.dispatchEvent(new Event('change'))
+    await flushUi()
+    modal.querySelector<HTMLButtonElement>('[data-action="manual-parent-dialog-submit"]')!.click()
+    await flushUi()
+    expect(workbenchMock.client.patchManualRowFields).toHaveBeenCalledWith(row.id, {
+      sheetId: target.sheetId, expectedVersion: 3, data: { [PARENT.code]: null, [PARENT.name]: null },
+    })
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(2)
+    if (denied) {
+      gridMock.loadError.value = { kind: 'denied' }
+      gridMock.rows.value = []
+      await flushUi()
+      expect(captured.MetaRecordInspector!.visible).toBe(false)
+      gridMock.loadError.value = null
+      gridMock.rows.value = PARENT_ROWS()
+      await flushUi()
+      await navigate(target)
+      await flushUi()
+      expect(captured.MetaRecordInspector!.record).toEqual(latest)
+    }
+    finish({ record: saved })
+    await flushUi()
+    expect(captured.MetaRecordInspector!.record).toEqual(denied ? latest : saved)
+  })
+
   it('keeps the dialog open with the server\'s message as is when the save is refused', async () => {
     await mountParent()
     await selectRow('rec_wb_manual')
@@ -436,7 +487,7 @@ describe('MP-W3 §12.7 ①: 图号 change and delete ask when other manual rows 
     expect(gridMock.patchCell).not.toHaveBeenCalled()
     confirmSpy.mockReturnValue(true)
     await onPatchCell()('rec_wb_manual', F.code, 'SYN-OWN-2', 3)
-    expect(gridMock.patchCell).toHaveBeenCalledWith('rec_wb_manual', F.code, 'SYN-OWN-2', 3)
+    expect(gridMock.patchCell).toHaveBeenCalledWith('rec_wb_manual', F.code, 'SYN-OWN-2', 3, { writeIdentity: WRITE_IDENTITY })
   })
 
   it('no question when nobody depends, when the 图号 does not really change, on another column, or on a PLM row', async () => {
@@ -501,7 +552,7 @@ describe('MP-W3 §12.7 ①: 图号 change and delete ask when other manual rows 
     expect(gridMock.deleteRecord).not.toHaveBeenCalled()
     confirmSpy.mockReturnValue(true)
     await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
-    expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_wb_manual')
+    expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_wb_manual', 3)
   })
 
   it('bulk delete: one question over the selected manual rows only (PLM rows are not asked about)', async () => {

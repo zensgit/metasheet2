@@ -1,0 +1,73 @@
+name: Multitable editing end-to-end
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/multitable-editing-e2e.yml'
+      - 'scripts/verify-multitable-editing-e2e.sh'
+      - 'packages/core-backend/tests/e2e/editing-report.mjs'
+      - 'packages/core-backend/tests/e2e/playwright.config.ts'
+      - 'packages/core-backend/tests/e2e/playwright.editing.config.ts'
+      - 'packages/core-backend/tests/e2e/multitable-helpers.ts'
+      - 'packages/core-backend/tests/e2e/multitable-conflict-recovery.e2e.spec.ts'
+      - 'packages/core-backend/tests/e2e/multitable-grid-editing.e2e.spec.ts'
+      - 'packages/core-backend/tests/e2e/multitable-record-drawer.e2e.spec.ts'
+      - 'packages/core-backend/tests/e2e/multitable-attachments.e2e.spec.ts'
+      - 'packages/core-backend/tests/e2e/multitable-session-switch.e2e.spec.ts'
+      - 'packages/core-backend/tests/unit/multitable-e2e-helper-env.test.ts'
+
+permissions:
+  contents: read
+
+jobs:
+  multitable-editing-e2e:
+    name: Multitable grid and drawer editing (${{ matrix.browser }})
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    runs-on: ubuntu-24.04 # pinned: Playwright 1.57 cannot install deps on ubuntu-26.04 (2026-11-16); unpin after a Playwright bump
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: multitable_editing_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/multitable_editing_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Use empty npmrc
+        run: |
+          touch "$RUNNER_TEMP/empty-npmrc"
+          echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/empty-npmrc" >> "$GITHUB_ENV"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install ${{ matrix.browser }} --with-deps
+      - run: bash scripts/verify-multitable-editing-e2e.sh
+        env:
+          EDITING_BROWSER: ${{ matrix.browser }}
+      - name: Upload editing evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: multitable-editing-evidence-${{ matrix.browser }}
+          path: artifacts/multitable-editing/run.*/evidence/
+          if-no-files-found: error
+          retention-days: 7
