@@ -426,8 +426,8 @@ const META_RECORD_LABELS: Record<MetaRecordLabelKey, { en: string; zh: string }>
     zh: '此操作会改写由备料拉取维护的列或物料行，已拒绝，未做任何更改。数量和物料请通过重新拉取或核减流程处理。',
   },
   'record.recoveryErrorStockPrepHandoff': {
-    en: 'This includes materials already handed off or under approval, so nothing was changed. Correct or withdraw them in the stock-preparation process first.',
-    zh: '范围内有已交接或提交审批的物料，未做任何更改。请先在备料业务办理入口更正或撤回这些物料。',
+    en: 'This includes materials already handed off or under approval, so nothing was changed. Withdraw them in the stock-preparation process first, and leave out any that cannot be withdrawn.',
+    zh: '范围内有已交接或提交审批的物料，未做任何更改。请先在备料业务办理入口撤回这些物料；不能撤回的，请不要包含在本次操作中。',
   },
   'record.resetConfirmErrorValueInvalid': {
     en: 'A target value is no longer valid for the current schema — nothing was changed.',

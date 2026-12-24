@@ -66,7 +66,8 @@ describe('bounded internal RR database capture', () => {
     expect(reads).toHaveLength(10)
     for (const [sql, params] of reads) {
       expect(params.slice(0, 3)).toEqual(['sheet', 'base', 'workspace'])
-      expect(sql).toContain('LIMIT 1')
+      expect(sql).toContain('LIMIT 500')
+      expect(sql).toContain('candidate.position=1 OR candidate.running_bytes<=LEAST($5::int,4194304)')
       expect(sql).toContain('CASE WHEN octet_length(candidate.payload)<=$5::int THEN candidate.payload END')
       expect(sql).not.toMatch(/jsonb_agg|pg_advisory.*lock/)
     }

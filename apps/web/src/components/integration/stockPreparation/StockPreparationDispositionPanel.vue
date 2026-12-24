@@ -269,6 +269,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   save: [configuration: Configuration]
+  /** What was entered is given up: nothing is waiting to be saved again. */
+  cancel: []
   preview: [plan: DispositionPlan]
   edited: []
   reloadOrder: []
@@ -531,12 +533,14 @@ function beginCopy() {
   void nextTick(() => copyInput.value?.focus())
 }
 function cancelCopy() {
+  emit('cancel')
   feedback.value = ''
   copyName.value = ''
   naming.value = false
   void nextTick(() => copyButton.value?.focus())
 }
 function cancelEditing() {
+  emit('cancel')
   if (!props.settingsOnly) return closeAndFocus()
   if (naming.value) return cancelCopy()
   select(current.value)
@@ -590,6 +594,7 @@ function apply() {
 }
 function discardDraft() {
   if (!baseline.value || !writable.value || props.saving || props.blocked) return
+  emit('cancel')
   current.value = copy(baseline.value.active)
   saved.value = baseline.value.saved.map(copy)
   closeAndFocus()
