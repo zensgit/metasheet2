@@ -233,17 +233,30 @@ describe('barcode field UI', () => {
     drawer.unmount()
   })
 
-  it('drawer barcode: shows the stored text once it is saved, and compares spaces with what is shown', async () => {
+  it('drawer barcode: the stored text typed again while another one is being saved is sent', async () => {
     const drawer = mountBarcode('OLD')
     await drawer.type(' NEW ')
     await drawer.type(' OLD ')
-    expect(drawer.sent(), 'another text is still being saved').toEqual(['NEW', 'OLD'])
+    expect(drawer.sent()).toEqual(['NEW', 'OLD'])
+    drawer.unmount()
+  })
+
+  it('drawer barcode: after a save is undone in the grid, spaces around the restored text are not a new save', async () => {
+    const drawer = mountBarcode('OLD')
+    await drawer.type(' NEW ')
     await drawer.store('NEW')
     expect(drawer.input.value).toBe('NEW')
-    await drawer.store('OLD') // undone in the grid
+    await drawer.store('OLD')
     await drawer.type(' OLD ')
     expect(drawer.input.value).toBe('OLD')
-    expect(drawer.sent()).toEqual(['NEW', 'OLD'])
+    expect(drawer.sent()).toEqual(['NEW'])
+    drawer.unmount()
+  })
+
+  it('drawer barcode: spaces around a text that was stored with them can be removed', async () => {
+    const drawer = mountBarcode(' OLD ')
+    await drawer.type('OLD')
+    expect(drawer.sent()).toEqual(['OLD'])
     drawer.unmount()
   })
 
