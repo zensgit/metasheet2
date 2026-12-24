@@ -4,5 +4,5 @@
 // yida-draft-compiler.mjs; its never-persisted local recompute (compileYidaLocalDraft) is
 // deliberately not re-exported here.
 // yidaDraftPlanErrorKind is the compiler's own WeakMap reader of its fixed error kinds (slice YE: the send authority
-// tells the four deterministic SOURCE_* refusals apart from every other compile failure through it).
+// tells the deterministic SOURCE_* refusals apart from every other compile failure through it).
 export { YidaDraftPlanError, compileYidaDraft, compileYidaSendDraft, yidaDraftPlanErrorKind } from './yida-draft-compiler.mjs'

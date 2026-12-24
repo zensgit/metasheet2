@@ -250,6 +250,40 @@ describe('IntegrationK3WiseSetupView', () => {
     expect(container.textContent).toContain('WebAPI 连接测试完成')
   })
 
+  it('saves a disabled K3 connection without enabling it, and says it is still disabled', async () => {
+    const system = {
+      id: 'k3_sys_1', tenantId: 'default', workspaceId: null, name: 'K3 WISE WebAPI', kind: 'erp:k3-wise-webapi',
+      role: 'target', status: 'inactive', hasCredentials: true, capabilities: {},
+      config: { version: 'K3 WISE 15.x', baseUrl: 'http://k3.local', authMode: 'authority-code', tokenPath: '/token' },
+    }
+    const saves: Record<string, unknown>[] = []
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.startsWith('/api/integration/external-systems')) {
+        saves.push(JSON.parse(String(init.body)))
+        return jsonResponse(system)
+      }
+      if (url.startsWith('/api/integration/external-systems?kind=erp%3Ak3-wise-webapi')) return jsonResponse([system])
+      if (url.startsWith('/api/integration/external-systems?kind=')) return jsonResponse([])
+      if (url === '/api/integration/staging/descriptors') return jsonResponse([])
+      return jsonResponse({})
+    })
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(View as Component)
+    registerRouterLinkStub(app)
+    app.mount(container)
+    await flushUi()
+
+    const button = Array.from(container.querySelectorAll('button')).find((item) => item.textContent?.trim().startsWith('保存')) as HTMLButtonElement
+    button.click()
+    await flushUi(8)
+
+    expect(saves).toHaveLength(1)
+    expect(saves[0]).toMatchObject({ id: 'k3_sys_1' })
+    expect(saves[0]).not.toHaveProperty('status')
+    expect(container.textContent).toContain('WebAPI 连接仍为停用')
+  })
+
   it('keeps SQL executor diagnostics collapsed behind a concise operator summary', async () => {
     const longDiagnostic = 'x'.repeat(3200)
     const sqlSystem = {

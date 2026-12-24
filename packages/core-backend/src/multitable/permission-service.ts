@@ -40,6 +40,7 @@ import {
   type ResolvedRequestAccess,
 } from './access'
 import {
+  canConfigureSharedView,
   deriveRecordPermissions,
   type FieldPermissionScope,
   type RecordPermissionScope,
@@ -910,6 +911,35 @@ export async function loadViewPermissionScopeMap(
     ) return new Map()
     throw err
   }
+}
+
+/**
+ * Server enforcement of `canConfigureSharedView` (permission-derivation.ts; owner decision 2026-12-24) for ONE
+ * named view: every route that writes a view's shared configuration, deletes the view or edits its grants asks
+ * this where it used to ask `capabilities.canManageViews` alone. Pass the capabilities already resolved for the
+ * view's sheet. A plain read with the caller's `query`: no row lock, no new lock order. No statement at all for an
+ * actor the sheet-level gate refuses, nor for the two administrators the rule always admits.
+ */
+export async function canConfigureSharedViewForAccess(
+  query: QueryFn,
+  viewId: string,
+  access: Pick<ResolvedRequestAccess, 'userId' | 'isAdminRole'>,
+  capabilities: Pick<MultitableCapabilities, 'canManageViews' | 'canManageSheetAccess'>,
+): Promise<boolean> {
+  if (!capabilities.canManageViews) return false
+  if (access.isAdminRole || capabilities.canManageSheetAccess) return true
+  if (!access.userId) {
+    // No actor id, so no grant can match (the scope loader answers "no assignments" for it): fail closed on a
+    // view that has grants.
+    try {
+      return (await query('SELECT 1 FROM meta_view_permissions WHERE view_id = $1 LIMIT 1', [viewId])).rows.length === 0
+    } catch (err) {
+      if (isUndefinedTableError(err, 'meta_view_permissions')) return true
+      throw err
+    }
+  }
+  const scope = (await loadViewPermissionScopeMap(query, [viewId], access.userId)).get(viewId)
+  return canConfigureSharedView(capabilities, scope, access.isAdminRole)
 }
 
 export async function loadFieldPermissionScopeMap(
