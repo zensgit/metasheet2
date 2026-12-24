@@ -47,7 +47,7 @@ export function deliverySize(items: readonly YidaDelivery[]) {
 // The user has to correct that row, so its name stays.
 const rowDataErrors: Readonly<Record<string, string>> = {
   YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。',
-  YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY: '有必填的宜搭字段在备料表中是空的，请填写后重新预览。',
+  YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY: '有必填的字段在备料表中是空的，请填写后重新预览。',
 }
 
 function markFailure(item: YidaDelivery, error: unknown) {

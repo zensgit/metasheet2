@@ -42,8 +42,8 @@ const MAX_KEY_VALUE_LENGTH = 4096
 //                              has no option in its choice field (no map entry, not one of the options). The send entry
 //                              only; every other entry, and any mix with another issue, keeps PLAN. Like the others it
 //                              carries no field, row or cell value.
-//   SOURCE_REQUIRED_EMPTY    - the same for FIELD_REQUIRED, alone or together with FIELD_OPTION_INVALID: a required field has
-//                              no value in some row.
+//   SOURCE_REQUIRED_EMPTY    - the same for FIELD_REQUIRED, or KEY_MISSING of required key columns only, alone or together
+//                              with FIELD_OPTION_INVALID: a required field has no value in some row.
 //   Reachability (YE): parseSourceBinding refuses a binding whose keyValue is not the row's key cell and the structural
 //   SOURCE_KEY_FIELD_MISMATCH rule runs first, so SOURCE_KEY_MISMATCH fires only if the planner's direct string
 //   projection ever stopped copying the key cell verbatim; it stays as the second, per-row check.
@@ -243,13 +243,19 @@ function bindRow(binding, origin, fieldDependencies) {
 // Returns the row problem when rows are refused ONLY for an unmapped option or an empty required field (send entry;
 // null everywhere else; any other issue is PLAN). Those rows are counted as invalid and skipped below; every other row,
 // and the plan around them, must be exactly as valid as before. The caller refuses the draft with it.
-function assertValidPlan(plan, intent, purpose) {
+function assertValidPlan(plan, config, purpose) {
+  const { intent } = config
   if (plan.kind !== 'static_preview' || plan.status !== 'not_applyable'
     || plan.canApply !== false || plan.tokenIssued !== false || plan.lookupExecuted !== false
     || plan.externalWriteAttempted !== false || !Array.isArray(plan.rows) || plan.rows.length === 0) fail('PLAN')
   if (plan.rows.length > 100) fail('LIMIT')
+  // The planner reports an empty key column as KEY_MISSING, never as FIELD_REQUIRED. It also reports an optional key column
+  // that holds only spaces, and a bad server identity (no mapped column), so: only when it names required columns alone.
+  const keyName = config.version === 3 ? 'target' : 'source'
+  const requiredEmpty = issue => issue.code === 'FIELD_REQUIRED' || (issue.code === 'KEY_MISSING'
+    && issue.fields.length !== 0 && !issue.fields.some(field => config.emptyKeyFields.includes(field[keyName])))
   const refused = purpose === 'send' && plan.rows.every(row => Array.isArray(row.issues)
-    && row.issues.every(issue => issue.code === 'FIELD_OPTION_INVALID' || issue.code === 'FIELD_REQUIRED'))
+    && row.issues.every(issue => issue.code === 'FIELD_OPTION_INVALID' || requiredEmpty(issue)))
     ? plan.rows.filter(row => row.issues.length !== 0) : []
   const planned = plan.rows.length - refused.length
   if (plan.evidence.rowCount !== plan.rows.length || plan.evidence.invalid !== refused.length
@@ -268,7 +274,7 @@ function assertValidPlan(plan, intent, purpose) {
       || row.protocolPreview.completeness !== 'data_fields_only') fail('PLAN')
   }
   if (!refused.length) return null
-  return refused.some(row => row.issues.some(issue => issue.code === 'FIELD_REQUIRED'))
+  return refused.some(row => row.issues.some(requiredEmpty))
     ? ROW_PROBLEM.SOURCE_REQUIRED_EMPTY : ROW_PROBLEM.SOURCE_OPTION_UNMAPPED
 }
 
@@ -331,7 +337,7 @@ function compile(input, versions, purpose = 'local') {
     const legacyRounding = allocation.mode !== 'original' && allocation.quantityRounding === 'legacy-1dp'
     const { plan, sourceRows, origins, binding: projectedBinding } = compilePlan(config, owned.rowsText, allocation,
       sourceOnly && hasBinding ? owned.sourceBinding : undefined)
-    const problem = assertValidPlan(plan, config.intent, purpose)
+    const problem = assertValidPlan(plan, config, purpose)
     const binding = projectedBinding ?? (hasBinding ? parseSourceBinding(owned.sourceBinding, sourceRows) : null)
     // The persistent send entry refuses a generated field on an unbound row, whatever its template (addendum
     // 2026-11-06; row problem SOURCE_UNBOUND, its own kind since slice YE). A binding covers every row of a draft or

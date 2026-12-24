@@ -1438,11 +1438,23 @@ test('#7366: a value without a matching option and an empty required cell have t
     await rejected(f.port.prepareDraftInTransaction(f.trx, source))
     assert.throws(() => compileYidaDraft(source), { code: 'YIDA_DRAFT_PLAN' })
   }
+  // The same for each required identity column of the product form (the planner names it KEY_MISSING), also next to an
+  // empty 数量 or a value without an option.
+  const first = patch => ({ ...f.source, rowsText: JSON.stringify(JSON.parse(f.source.rowsText).map((row, index) => index ? row : { ...row, ...patch })) })
+  for (const column of ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version']) {
+    for (const patch of [{ [column]: '' }, { [column]: '  ' }, { [column]: null }, { [column]: undefined },
+      { [column]: '', quantity: null }, { [column]: '', priority: 'SYN-NONE' }]) {
+      assert.deepEqual(f.port.validateDraftSource(first(patch)), { valid: false, code: 'SOURCE_REQUIRED_EMPTY' }, JSON.stringify(patch))
+    }
+    assert.throws(() => compileYidaDraft(first({ [column]: '' })), { code: 'YIDA_DRAFT_PLAN' })
+  }
   // Mixed with any other issue (a wrong type, a repeated key) the answer is the closed one it was.
   const mixed = [single('select_map', 'C'), single('select_map', 'C'), needed('', 7), needed('', 'A')]
   mixed[0].rowsText = mixed[0].rowsText.replace('"col_select_map":"C"', '"col_select_map":7')
   mixed[1].rowsText = JSON.stringify(JSON.parse(mixed[1].rowsText).map((row, _, rows) => ({ ...rows[0], col_select_map: row === rows[0] ? 'C' : 'A' })))
   mixed[3].rowsText = JSON.stringify(JSON.parse(mixed[3].rowsText).map(({ col_select_map }, _, rows) => ({ ...rows[0], col_select_map })))
+  // Only spaces in the optional parent column is not an empty required field.
+  mixed.push(first({ parentCode: ' ' }), first({ parentCode: ' ', specification: '' }), first({ specification: '', quantity: 'x' }))
   const refused = [...mixed, single('checkbox_direct', 7),
     choiceSource(f.source, [{ id: 'twice', column: 'col_twice', control: 'checkbox', selection: { mode: 'fixed', values: ['甲', '甲'] } }]),
     choiceSource(f.source, [{ id: 'none', column: 'col_none', control: 'multiSelect', selection: { mode: 'fixed', values: [] } }]),

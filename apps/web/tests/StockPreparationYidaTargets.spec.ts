@@ -780,7 +780,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
 
     it.each([
       ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。'],
-      ['YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', '有必填的宜搭字段在备料表中是空的，请填写后重新预览。'],
+      ['YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', '有必填的字段在备料表中是空的，请填写后重新预览。'],
     ])('names the row to correct after %s, not an unfinished operation; every other refusal still hides the name', async (code, text) => {
       selectedIds.value = ['record1', 'record2']
       await open()
