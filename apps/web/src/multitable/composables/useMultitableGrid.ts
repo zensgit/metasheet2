@@ -669,6 +669,11 @@ export function useMultitableGrid(opts: {
   // this option set at all (usePersonalViewToggle.isPersonalMode is itself flag-gated), so a disabled
   // session never emits a personal-config request from here (G-FE-4).
   isPersonalMode?: (viewId: string) => boolean
+  // Owner decision 2026-12-24: true while the server would refuse a write to this view's SHARED settings (the member's
+  // grant on the view is read only). Such an edit is not sent; it fails here like the 403 it would get, so every
+  // caller's existing failure path runs (sort/filter: onSortFilterWriteFailed and the stored rules shown again).
+  // A personal-config write is never held back. Absent ⇒ unchanged.
+  isSharedViewConfigLocked?: (viewId: string) => boolean
   // #6075 round 3 (S2): called once for EVERY sort/filter write the server rejected — 403 for a viewer without
   // canManageViews, 400 for a hidden-filter mismatch, a network failure — whichever path sent it (应用, header click,
   // 清除筛选, or any reload that flushes staged edits). The load that sent it goes on to read the view and re-syncs the
@@ -1462,6 +1467,7 @@ export function useMultitableGrid(opts: {
         },
       }, vid, input)
     } else {
+      if (opts.isSharedViewConfigLocked?.(vid) === true) throw new Error('shared view settings are read-only for this member')
       await client.updateView(vid, input)
     }
   }

@@ -325,7 +325,7 @@
       @add-filter-group="grid.addFilterGroup" @update-filter-group="grid.updateFilterGroup" @remove-filter-group="grid.removeFilterGroup"
       :group-field-ids="grid.groupFieldIds.value"
       :search-text="searchText" :total-rows="grid.page.value.total" :row-density="rowDensity"
-      :can-reset-to-shared="canResetToShared"
+      :can-reset-to-shared="canResetToShared" :view-settings-locked-hint="toolbarViewSettingsLockedHint"
       :manual-row-create="manualRowsCreateAvailable" @add-manual-row="openManualRowDialog"
       :create-in-footer="activeViewType === 'grid' && !showDashboardView && !(viewLoadError && grid.rows.value.length === 0)"
       @apply-sort-filter="grid.applySortFilter" @add-record="onAddRecord" @undo="grid.undo" @redo="grid.redo"
@@ -585,6 +585,7 @@
           ref="gridTableRef"
           :capture-realtime-owner="captureRealtimeOwner"
           :rows="grid.rows.value" :visible-fields="scopedGridFields" :sort-rules="appliedSortRules"
+          :sort-locked="toolbarViewSettingsLockedHint !== null" :view-settings-locked-hint="sharedViewSettingsLockedHint"
           :loading="grid.loading.value" :current-page="grid.currentPage.value" :total-pages="grid.totalPages.value"
           :start-index="pageStartIndex" :selected-record-id="selectedRecordId" :can-edit="effectiveRowActions.canEdit"
           :can-delete="gridAllowsAnyDelete" :can-bulk-edit="effectiveRowActions.canEdit" :can-bulk-restore="effectiveRowActions.canEdit" :can-create="canCreateRecordByHand" :frozen-left-column-ids="activeFrozenLeftColumnIds" :frozen-top-row-count="activeFrozenTopRowCount" :aggregation-config="activeAggregationConfig" :aggregates="aggregateValues" :aggregate-too-large="aggregateTooLarge" :aggregate-groups="aggregateGroups" :field-read-only-ids="readOnlyFieldIds" :column-widths="activeColumnWidths" :collapsed-group-keys="activeCollapsedGroupKeys"
@@ -926,6 +927,7 @@
       v-if="showViewManager || workbench.activeSheetId.value"
       :visible="showViewManager" :views="workbench.views.value" :fields="propertyVisibleWorkbenchFields" :sheet-id="workbench.activeSheetId.value"
       :active-view-id="workbench.activeViewId.value" :field-permissions="effectiveFieldPermissions"
+      :view-permissions="effectiveViewPermissions"
       @update:dirty="viewManagerDirty = $event"
       @close="showViewManager = false" @create-view="onCreateView" @update-view="onUpdateView" @delete-view="onDeleteView"
     />
@@ -1486,6 +1488,7 @@ const grid = useMultitableGrid({
   viewId: workbench.activeViewId,
   sessionEpoch: demandDateSessionEpoch,
   isPersonalMode: personalView.isPersonalMode,
+  isSharedViewConfigLocked: (viewId) => isSharedViewSettingsLocked(viewId),
   resolvePageSize: (sheetId) => readGridPageSize(gridPageSizeUserId.value, sheetId),
   // #6075 round 3 (S2): a rejected sort/filter write (403 for a viewer without canManageViews, 400 hidden-filter
   // mismatch, network) — the reload after it shows the view's stored rules again, so the edit would otherwise just
@@ -2625,6 +2628,25 @@ const mentionDisplayFieldId = computed(() =>
   ?? null,
 )
 const canConfigureCurrentView = computed(() => currentViewPermission.value?.canConfigure ?? true)
+// Owner decision 2026-12-24: the server now refuses a write to a view's SHARED settings from a member whose grant on
+// that view is read only, so the client stops offering those edits as if they were saved. "Locked" is exactly that
+// member: view management on the sheet (`canManageViews`) but `canConfigure === false` on the view. A viewer without
+// `canManageViews` was refused before this change too and keeps the behaviour they had (the "not saved" toast).
+// GET /view takes no ad-hoc sort and only a three-condition equality viewer filter, so there is no temporary
+// filter/sort to offer instead: the controls stay visible, read-only, under one hint.
+function isSharedViewSettingsLocked(viewId: string | null | undefined): boolean {
+  return Boolean(viewId) && caps.canManageViews.value && effectiveViewPermissions.value[viewId as string]?.canConfigure === false
+}
+// Frozen columns / rows and the footer aggregation live only in the shared config, in personal mode too.
+const sharedViewSettingsLockedHint = computed(() => (
+  isSharedViewSettingsLocked(workbench.activeViewId.value) ? metaCoreLabel('view.settingsLocked', isZh.value) : null
+))
+// Filter / sort / group / hidden columns go to the member's own overlay in personal mode, so they are not locked there;
+// where personal views are on, the hint points to 「个人视图」.
+const toolbarViewSettingsLockedHint = computed(() => {
+  if (!sharedViewSettingsLockedHint.value || canResetToShared.value) return null
+  return metaCoreLabel(personalViewsEnabled.value ? 'view.settingsLockedPersonal' : 'view.settingsLocked', isZh.value)
+})
 const assistantCanReadSheet = computed(() =>
   Boolean(workbench.activeSheetId.value) && !capabilitiesStale.value && workbench.capabilities.value?.canRead === true,
 )
@@ -3804,6 +3826,7 @@ async function onMentionPopoverSelect(payload: { rowId: string; fieldId: string 
 }
 
 function onToggleSort(fieldId: string) {
+  if (toolbarViewSettingsLockedHint.value) return
   // The next step from the arrow the header shows.
   const ex = appliedSortRules.value.find((r) => r.fieldId === fieldId)
   if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
@@ -5695,6 +5718,8 @@ function onSetFrozenRows(frozenTopRowCount: number) {
 async function persistDisplayPref(config: Record<string, unknown>) {
   const viewId = workbench.activeViewId.value
   if (!viewId) return
+  // A locked view (see isSharedViewSettingsLocked): width / density / collapse stay local, the PATCH is not sent.
+  if (isSharedViewSettingsLocked(viewId)) return
   try {
     await workbench.client.updateView(viewId, { config })
     await workbench.loadSheetMeta(workbench.activeSheetId.value)
@@ -5967,6 +5992,8 @@ async function updateViewInternal(
   notify: boolean,
   options: { discardToolbarEdits?: boolean } = {},
 ) {
+  // A locked view (see isSharedViewSettingsLocked): say why instead of sending a PATCH the server refuses.
+  if (isSharedViewSettingsLocked(viewId)) return showError(metaCoreLabel('view.settingsLocked', isZh.value))
   // 客户反馈 2026-09-24 #5 / #6075 round 2: a 视图管理 save of the current view's sort/filter rewrites them behind the
   // toolbar. Staged, unapplied toolbar edits were made against the old rules — drop them, so the reload below
   // re-syncs the toolbar from the saved view instead of PATCHing them over it. Dropped BEFORE the PATCH is sent
@@ -5996,6 +6023,7 @@ async function onDeleteView(viewId: string) {
   // falls back to views[0] once the deleted view is gone), so checking `activeViewId.value ===
   // viewId` AFTER the reload never matches — the exit (and the fallback selectView) silently never
   // ran. Capture whether the deleted view was active BEFORE the reload.
+  if (isSharedViewSettingsLocked(viewId)) return showError(metaCoreLabel('view.settingsLocked', isZh.value))
   const wasActive = workbench.activeViewId.value === viewId
   if (wasActive && !canLeaveHandoff()) return
   try {

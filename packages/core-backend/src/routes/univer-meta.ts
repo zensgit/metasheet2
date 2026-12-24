@@ -75,6 +75,7 @@ import {
   loadSheetMemberUserIdSet,
   loadSheetPermissionScopeMap,
   loadViewPermissionScopeMap,
+  canConfigureSharedViewForAccess,
   requiresOwnWriteRowPolicy,
   resolveBaseReadable,
   resolveBaseReadableForAccess,
@@ -11458,7 +11459,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // #2052 (b): allowed-field set for redacting filter literals — BOTH inputs keyed to effectiveSheetId
       // (activeFields above + this fieldScopeMap), so the redaction matches the sheet whose views ship.
       const allowedFieldIds = computeAllowedFieldIds(activeFields, capabilities, fieldScopeMap)
-      const viewPermissions = deriveViewPermissions(effectiveViews, capabilities, viewScopeMap)
+      const viewPermissions = deriveViewPermissions(effectiveViews, capabilities, viewScopeMap, access.isAdminRole)
       const followUpGrid = capabilities.canRead && effectiveSheetId && assistantSessionUser(req)
         ? await findAssistantFollowUpGrid(pool.query.bind(pool), effectiveSheetId, access) : undefined
 
@@ -12485,8 +12486,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View not found: ${viewId}` } })
       }
       const sheetId = String((viewRow.rows[0] as any).sheet_id)
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageViews) return sendForbidden(res)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      // Owner decision 2026-12-24: on a view that has grants, only a write/admin grantee (or a platform / sheet-access
+      // administrator) edits them — a read grantee could otherwise hand itself write here.
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       if (subjectType === 'user') {
@@ -13416,7 +13419,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const cap = rev.entity_type === 'field' ? capabilities.canManageFields
-        : rev.entity_type === 'view' ? capabilities.canManageViews
+        // A view revision restores that view's shared config (or drops / recreates the view): the per-view rule of
+        // PATCH and DELETE /views/:viewId (owner decision 2026-12-24).
+        : rev.entity_type === 'view' ? await canConfigureSharedViewForAccess(pool.query.bind(pool), rev.entity_id, access, capabilities)
         : rev.entity_type === 'sheet_config' ? capabilities.canManageSheetAccess
         : rev.entity_type === 'permission' ? capabilities.canManageSheetAccess
         : (capabilities.canManageFields || capabilities.canManageViews || capabilities.canManageSheetAccess)
@@ -13630,7 +13635,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const cap = rev.entity_type === 'field' ? capabilities.canManageFields
-        : rev.entity_type === 'view' ? capabilities.canManageViews
+        // A view revision restores that view's shared config (or drops / recreates the view): the per-view rule of
+        // PATCH and DELETE /views/:viewId (owner decision 2026-12-24).
+        : rev.entity_type === 'view' ? await canConfigureSharedViewForAccess(pool.query.bind(pool), rev.entity_id, access, capabilities)
         : rev.entity_type === 'sheet_config' ? capabilities.canManageSheetAccess
         : rev.entity_type === 'permission' ? capabilities.canManageSheetAccess
         : (capabilities.canManageFields || capabilities.canManageViews || capabilities.canManageSheetAccess)
@@ -17827,8 +17834,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const sheetId = String((current.rows[0] as any).sheet_id)
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageViews) return sendForbidden(res)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      // Owner decision 2026-12-24: a read grant on the view does not change its shared settings (canConfigureSharedView).
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // #2068 re-save guard: the writer's allowed-field set, as it was when the request was accepted. A field that
       // becomes visible while the save waits below must not turn a redacted (value-less) condition into an erased one.
@@ -18044,8 +18052,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View ${viewId} does not belong to sheet ${sheetId}` } })
       }
 
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res)
+      // The share settings live in the view's shared config: same per-view rule as PATCH /views/:viewId.
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const beforeView = viewConfigSnapshotFromRow(row)
@@ -18252,8 +18262,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View ${viewId} does not belong to sheet ${sheetId}` } })
       }
 
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res)
+      // The share settings live in the view's shared config: same per-view rule as PATCH /views/:viewId.
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const beforeView = viewConfigSnapshotFromRow(row)
@@ -18444,8 +18456,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       const row: any = current.rows[0]
       const sheetId = String(row.sheet_id ?? '')
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageViews) return sendForbidden(res)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      // Owner decision 2026-12-24: same per-view rule as PATCH /views/:viewId (a write grant is enough, as before).
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       await pool.transaction(async ({ query }) => {
         // D-H1: view delete is a config/view source deleter. Fence-before-check, then dropViewCascade.
@@ -20704,7 +20717,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }),
         rowActions: defaultRowActions,
         ...(rowActionOverrides ? { rowActionOverrides } : {}),
-        ...(viewConfig ? { viewPermissions: deriveViewPermissions([viewConfig], capabilities, viewScopeMap) } : {}),
+        ...(viewConfig ? { viewPermissions: deriveViewPermissions([viewConfig], capabilities, viewScopeMap, access.isAdminRole) } : {}),
       }
 
       const meta = warnings.length > 0 || hasFilterOrSort
@@ -20861,7 +20874,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
         await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, readableFieldIds)
       }
-      const viewPermissions = resolved.view ? deriveViewPermissions([resolved.view], effectiveCapabilities, viewScopeMap) : {}
+      const viewPermissions = resolved.view ? deriveViewPermissions([resolved.view], effectiveCapabilities, viewScopeMap, effectiveAccess.isAdminRole) : {}
       // R-66 ① (plm-row-delete-guard.ts): an existing PLM row the actor could otherwise delete answers canDelete=false
       // + deleteBlockedReason, like GET /view. `record.data` is still unfiltered here. Public forms never delete. The
       // record carries its row identity (`id` and `createdBy`, read above), which lets the amended ① exempt a
@@ -22240,7 +22253,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         hiddenFieldIds: viewConfig?.hiddenFieldIds ?? [],
         fieldScopeMap,
       })
-      const viewPermissions = viewConfig ? deriveViewPermissions([viewConfig], capabilities, viewScopeMap) : {}
+      const viewPermissions = viewConfig ? deriveViewPermissions([viewConfig], capabilities, viewScopeMap, access.isAdminRole) : {}
       // R-66 ① (plm-row-delete-guard.ts): same per-row PLM block as GET /view, from the row's UNFILTERED stored data
       // (`record.data` was field-masked above), with the row identity (ADR adr-stock-prep-manual-rows-20261030 §3.5);
       // a manual row also carries `manualSupplement: true` for every actor who can read it (§3.7, OQ3). An actor who

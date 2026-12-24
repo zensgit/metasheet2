@@ -210,14 +210,21 @@ function mountHarness(
   initialViewId = 'view_all',
   isPersonalMode?: () => boolean,
   onSortFilterWriteFailed?: (viewId: string) => void,
+  // Owner decision 2026-12-24: non-null ⇒ wired the way the workbench wires a view whose shared settings this member
+  // may not change (the hint to the toolbar and the grid, the lock to the composable, no header-click sort).
+  lockedHint: Ref<string | null> = ref(null),
 ) {
   const viewId = ref(initialViewId)
   let grid!: ReturnType<typeof useMultitableGrid>
   const Harness = defineComponent({
     setup() {
-      grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed })
+      grid = useMultitableGrid({
+        sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed,
+        isSharedViewConfigLocked: () => lockedHint.value !== null,
+      })
       // Same call sequence as MultitableWorkbench.vue onToggleSort (header click) / onUpdateSort / onClearFilters.
       function onToggleSort(fieldId: string) {
+        if (lockedHint.value) return
         const ex = grid.appliedSortRules.value.find((r) => r.fieldId === fieldId)
         if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
         else if (ex.direction === 'asc') grid.addSortRule({ fieldId, direction: 'desc' })
@@ -238,11 +245,14 @@ function mountHarness(
           onAddSort: grid.addSortRule, onRemoveSort: grid.removeSortRule, onUpdateSort,
           onAddFilter: grid.addFilterRule, onUpdateFilter: grid.updateFilterRule, onRemoveFilter: grid.removeFilterRule,
           onClearFilters, onApplySortFilter: grid.applySortFilter,
+          groupFieldIds: grid.groupFieldIds.value, onToggleField: grid.toggleFieldVisibility, onSetGroupFields: grid.setGroupFields,
+          viewSettingsLockedHint: lockedHint.value,
         }),
         h(MetaGridTable, {
           rows: grid.rows.value, visibleFields: FIELDS, sortRules: grid.appliedSortRules.value, loading: false,
           currentPage: 1, totalPages: 1, startIndex: 0, canEdit: true, searchText: '', rowDensity: 'normal',
           enableMultiSelect: false,
+          sortLocked: lockedHint.value !== null, viewSettingsLockedHint: lockedHint.value,
           onToggleSort,
         }),
       ])
@@ -1525,5 +1535,175 @@ describe('MetaViewManager: the add-view row explains that a new view starts blan
     await flush()
     const hint = root.querySelector('.meta-view-mgr__add-section [data-new-view-blank-hint]')
     expect(hint?.textContent?.trim()).toBe('New views start blank: all columns shown, in entry order, no filter.')
+  })
+})
+
+// Owner decision 2026-12-24: a member whose grant on a view is read only may not change its shared settings. The
+// server refuses the write (PATCH /views/:viewId → 403); the client stops offering it as if it were saved.
+describe('view settings locked: a read-only member sends no PATCH and sees why (owner decision 2026-12-24)', () => {
+  const HINT = 'Only people with edit rights on this view can change its settings.'
+  const panelOf = (name: 'field' | 'sort' | 'filter' | 'group') => document.querySelector(`.meta-toolbar__${name}-panel`) as HTMLElement
+  const controlsOf = (panel: HTMLElement) => Array.from(panel.querySelectorAll('button, select, input')) as Array<HTMLButtonElement | HTMLSelectElement | HTMLInputElement>
+  async function openPanel(root: HTMLElement, title: 'Fields' | 'Sort' | 'Filter' | 'Group') {
+    ;(root.querySelector(`button[title="${title}"]`) as HTMLButtonElement).click()
+    await flush()
+  }
+
+  it('toolbar: fields / sort / filter / group open read-only under the hint, and no click reaches the server', async () => {
+    const server = makeServer()
+    const { container, grid } = mountHarness(server, 'view_all', undefined, undefined, ref(HINT))
+    await flush()
+    // The stored rules stay visible: the badges and the header arrows are the view's own.
+    expect(badgeOf(sortTrigger(container))).toBe('3')
+    expect(badgeOf(filterTrigger(container))).toBe('1')
+
+    for (const [title, name] of [['Fields', 'field'], ['Sort', 'sort'], ['Filter', 'filter'], ['Group', 'group']] as const) {
+      await openPanel(container, title)
+      const panel = panelOf(name)
+      expect(panel.tagName).toBe('FIELDSET')
+      expect((panel as HTMLFieldSetElement).disabled).toBe(true)
+      expect(panel.querySelector('[data-testid="meta-toolbar-view-locked"]')?.textContent).toBe(HINT)
+      const controls = controlsOf(panel)
+      expect(controls.length).toBeGreaterThan(0)
+      // Natively disabled through the <fieldset>: a click on any of them does nothing.
+      expect(controls.every((control) => control.matches(':disabled'))).toBe(true)
+      for (const control of controls) control.click()
+      await flush()
+      await openPanel(container, title) // close it again
+    }
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(grid().hiddenFieldIds.value).toEqual([])
+    expect(grid().groupFieldIds.value).toEqual([])
+    expect(grid().sortRules.value).toHaveLength(3)
+    expect(grid().sortFilterDirty.value).toBe(false)
+    expect(server.store.view_all).toEqual(viewA())
+  })
+
+  it('grid: a header click does not sort, and the column pin is disabled with the reason', async () => {
+    const server = makeServer()
+    const { container } = mountHarness(server, 'view_all', undefined, undefined, ref(HINT))
+    await flush()
+    const header = headerByName(container, '数量')
+    expect(header.classList.contains('meta-field-header--sortable')).toBe(false)
+    header.click()
+    await flush()
+    expect(headerArrows(container)).toEqual(['▼', '▲', '▲'])
+    const pin = header.querySelector('.meta-field-header__pin') as HTMLButtonElement
+    expect(pin.disabled).toBe(true)
+    expect(pin.title).toBe(HINT)
+    expect(server.updateView).not.toHaveBeenCalled()
+  })
+
+  it('an edit that reaches the composable anyway is not sent: the "not saved" callback fires and the stored rules are shown again', async () => {
+    const server = makeServer()
+    const onFailed = vi.fn()
+    const { container, grid } = mountHarness(server, 'view_all', undefined, onFailed, ref(HINT))
+    await flush()
+    grid().removeSortRule('fld_key')
+    grid().applySortFilter()
+    await flush()
+    grid().toggleFieldVisibility('fld_qty')
+    await grid().setGroupFields(['fld_proj'])
+    await flush()
+
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(onFailed.mock.calls).toEqual([['view_all']])
+    expect(badgeOf(sortTrigger(container))).toBe('3')
+    expect(headerArrows(container)).toEqual(['▼', '▲', '▲'])
+    expect(server.store.view_all).toEqual(viewA())
+  })
+
+  it('personal mode is not locked: the same edit goes to the member\'s own config, never to the shared view', async () => {
+    const server = makeServer()
+    vi.spyOn(server.client, 'getPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
+    const putPersonal = vi.spyOn(server.client, 'putPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
+    // The workbench passes no toolbar hint in personal mode; the composable's lock stays on for shared writes.
+    const lockedHint = ref<string | null>(null)
+    const { grid } = mountHarness(server, 'view_all', () => true, undefined, lockedHint)
+    await flush()
+    lockedHint.value = HINT
+    grid().removeSortRule('fld_key')
+    grid().applySortFilter()
+    await flush()
+    expect(putPersonal).toHaveBeenCalledTimes(1)
+    expect(server.updateView).not.toHaveBeenCalled()
+  })
+
+  it('everyone else is unchanged: without the hint the panels are the same <div>s and a header click is saved', async () => {
+    const server = makeServer()
+    const { container } = mountHarness(server)
+    await flush()
+    await openPanel(container, 'Sort')
+    const panel = panelOf('sort')
+    expect(panel.tagName).toBe('DIV')
+    expect(panel.hasAttribute('disabled')).toBe(false)
+    expect(document.querySelector('[data-testid="meta-toolbar-view-locked"]')).toBeNull()
+    expect(controlsOf(panel).some((control) => control.matches(':disabled'))).toBe(false)
+    const header = headerByName(container, '数量')
+    expect(header.classList.contains('meta-field-header--sortable')).toBe(true)
+    expect((header.querySelector('.meta-field-header__pin') as HTMLButtonElement).disabled).toBe(false)
+    header.click()
+    await flush()
+    expect(server.updateView).toHaveBeenCalledTimes(1)
+  })
+
+  describe('MetaViewManager lists every view of the sheet, so it reads the annotation per view', () => {
+    function mountManager(viewPermissions?: Record<string, { canAccess: boolean; canConfigure: boolean; canDelete: boolean }>) {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const emitted: string[] = []
+      const record = (name: string) => () => { emitted.push(name) }
+      const app = createApp({
+        render: () => h(MetaViewManager, {
+          visible: true, sheetId: 'sheet_1', activeViewId: 'view_new', fields: FIELDS,
+          views: [
+            { id: 'view_all', sheetId: 'sheet_1', name: 'All Records', type: 'grid' },
+            { id: 'view_new', sheetId: 'sheet_1', name: 'Mine', type: 'grid' },
+          ],
+          viewPermissions,
+          onUpdateView: record('update-view'), onDeleteView: record('delete-view'),
+        }),
+      })
+      app.mount(container)
+      mounts.push({ app, container })
+      const actions = (viewName: string) => Array.from(
+        (Array.from(container.querySelectorAll('.meta-view-mgr__row')).find((row) => row.querySelector('.meta-view-mgr__name')?.textContent === viewName) as HTMLElement)
+          .querySelectorAll('.meta-view-mgr__action'),
+      ) as HTMLButtonElement[]
+      return { container, actions, emitted }
+    }
+    const READ_ONLY = { canAccess: true, canConfigure: false, canDelete: false }
+    const FULL = { canAccess: true, canConfigure: true, canDelete: true }
+
+    it('a view the member may not configure keeps its row with every action disabled, and the note says why (en + zh)', async () => {
+      const { container, actions, emitted } = mountManager({ view_all: READ_ONLY, view_new: FULL })
+      await flush()
+      expect(actions('All Records')).toHaveLength(5)
+      expect(actions('All Records').every((button) => button.disabled)).toBe(true)
+      for (const button of actions('All Records')) button.click()
+      await flush()
+      expect(container.querySelector('.meta-view-mgr__config')).toBeNull()
+      expect(container.querySelector('.meta-view-mgr__rename')).toBeNull()
+      expect(emitted).toEqual([])
+      expect(container.querySelector('[data-view-locked="true"]')?.textContent).toBe('Read only')
+      expect(container.querySelector('[data-testid="view-mgr-locked-note"]')?.textContent).toBe(HINT)
+      // The other view is untouched.
+      expect(actions('Mine').every((button) => !button.disabled)).toBe(true)
+
+      useLocale().setLocale('zh-CN')
+      await flush()
+      expect(container.querySelector('[data-view-locked="true"]')?.textContent).toBe('只读')
+      expect(container.querySelector('[data-testid="view-mgr-locked-note"]')?.textContent).toBe('此视图的设置只能由对它有编辑权限的人修改。')
+    })
+
+    it('without the annotation (or with canConfigure true) nothing changes', async () => {
+      for (const permissions of [undefined, { view_all: FULL, view_new: FULL }]) {
+        const { container, actions } = mountManager(permissions)
+        await flush()
+        expect(actions('All Records').every((button) => !button.disabled)).toBe(true)
+        expect(container.querySelector('[data-view-locked="true"]')).toBeNull()
+        expect(container.querySelector('[data-testid="view-mgr-locked-note"]')).toBeNull()
+      }
+    })
   })
 })

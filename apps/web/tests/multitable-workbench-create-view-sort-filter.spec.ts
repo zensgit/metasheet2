@@ -108,16 +108,28 @@ vi.mock('../src/multitable/import/bulk-import', () => ({
 
 // NOT mocked on purpose: useMultitableGrid, MetaToolbar.vue, MetaViewManager.vue.
 vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: stubComponent('MetaSheetViewRail') }))
-// MetaGridTable stub that renders the sortRules the workbench hands it and can emit reorder-field.
-const gridTableProbe = vi.hoisted(() => ({ emitReorder: null as null | ((fromId: string, toId: string) => void) }))
+// MetaGridTable stub that renders the sortRules (and the view-settings lock) the workbench hands it and can emit
+// reorder-field and the header / footer events that write view settings.
+const gridTableProbe = vi.hoisted(() => ({
+  emitReorder: null as null | ((fromId: string, toId: string) => void),
+  emit: null as null | ((event: 'toggle-sort' | 'set-frozen' | 'set-frozen-rows' | 'set-aggregation' | 'resize-column', ...args: unknown[]) => void),
+}))
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
   default: defineComponent({
     name: 'MetaGridTable',
-    props: { sortRules: { type: Array, default: () => [] } },
-    emits: ['reorder-field'],
+    props: {
+      sortRules: { type: Array, default: () => [] },
+      sortLocked: { type: Boolean, default: false },
+      viewSettingsLockedHint: { type: String, default: null },
+    },
+    emits: ['reorder-field', 'toggle-sort', 'set-frozen', 'set-frozen-rows', 'set-aggregation', 'resize-column'],
     setup(props, { emit }) {
       gridTableProbe.emitReorder = (fromId: string, toId: string) => emit('reorder-field', fromId, toId)
-      return () => h('div', { 'data-stub-MetaGridTable': 'true', 'data-sort-rules': JSON.stringify(props.sortRules) })
+      gridTableProbe.emit = (event, ...args) => emit(event, ...args)
+      return () => h('div', {
+        'data-stub-MetaGridTable': 'true', 'data-sort-rules': JSON.stringify(props.sortRules),
+        'data-sort-locked': String(props.sortLocked), 'data-view-locked-hint': props.viewSettingsLockedHint ?? '',
+      })
     },
   }),
 }))
@@ -147,6 +159,7 @@ vi.mock('../src/multitable/components/MetaToast.vue', () => ({
 import MultitableWorkbench from '../src/multitable/views/MultitableWorkbench.vue'
 import { multitableClient } from '../src/multitable/api/client'
 import { useMultitableSheetRealtime } from '../src/multitable/composables/useMultitableSheetRealtime'
+import { useLocale } from '../src/composables/useLocale'
 
 type StoredView = {
   id: string
@@ -198,7 +211,9 @@ function otherView(): StoredView {
   }
 }
 
-function setup(opts: { personal?: boolean; extraView?: boolean } = {}) {
+// `readOnlyViews` (owner decision 2026-12-24): the server annotated these views `canConfigure: false` for this member —
+// a read grant on a view of a sheet where they hold view management.
+function setup(opts: { personal?: boolean; extraView?: boolean; readOnlyViews?: string[] } = {}) {
   // In-memory view store behind the grid's client (POST /views stores `{}` facets for a blank create).
   const store: Record<string, StoredView> = opts.personal || opts.extraView
     ? { view_grid: allRecords(), view_other: otherView() }
@@ -296,6 +311,7 @@ function setup(opts: { personal?: boolean; extraView?: boolean } = {}) {
     else apply()
     return {}
   })
+  const deleteView = vi.fn(async () => ({}))
   // Personal column order (only reached in the personal-mode setup).
   const getPersonalViewConfig = vi.fn(async () => ({ viewId: 'view_other', config: null, updatedAt: null }))
   const putPersonalViewConfig = vi.fn(async () => ({ viewId: 'view_other', config: {}, updatedAt: null }))
@@ -317,7 +333,7 @@ function setup(opts: { personal?: boolean; extraView?: boolean } = {}) {
       updateField: vi.fn(),
       deleteField: vi.fn(),
       createView,
-      deleteView: vi.fn(),
+      deleteView,
       patchRecords: vi.fn(),
       submitForm: vi.fn(),
     },
@@ -336,7 +352,7 @@ function setup(opts: { personal?: boolean; extraView?: boolean } = {}) {
     ...(opts.personal ? { personalOverrideViewIds: ref(['view_other']) } : {}),
     capabilityOrigin: ref(null),
     fieldPermissions: ref({}),
-    viewPermissions: ref({}),
+    viewPermissions: ref(Object.fromEntries((opts.readOnlyViews ?? []).map((id) => [id, { canAccess: true, canConfigure: false, canDelete: false }]))),
     activeView: computed(() => views.value.find((view) => view.id === activeViewId.value) ?? null),
     loading: ref(false),
     error: ref<string | null>(null),
@@ -354,7 +370,7 @@ function setup(opts: { personal?: boolean; extraView?: boolean } = {}) {
     selectView: vi.fn((viewId: string) => { activeViewId.value = viewId }),
   }
   return {
-    store, loadView, updateView, workbenchUpdateView, createView, activeViewId, holdLoadsFor, revertedSort,
+    store, loadView, updateView, workbenchUpdateView, createView, deleteView, activeViewId, holdLoadsFor, revertedSort,
     getConfigHistory, getConfigRestorePreview, executeConfigRestore, getPersonalViewConfig, putPersonalViewConfig,
     forbiddenUpdates, control, landParked, parkedCount: () => parked.length,
   }
@@ -819,5 +835,165 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
 
     expect(env.workbenchUpdateView.mock.calls).toEqual([['view_other', { name: 'Ops view 2' }]])
     expect(gridSortRules(container!)).toEqual([])
+  })
+})
+
+// Owner decision 2026-12-24: the server refuses a change to a view's shared settings from a member whose grant on that
+// view is read only (PATCH / DELETE /views/:viewId → 403). The workbench stops offering those changes as if they were
+// saved: nothing is sent, the controls are read-only, and one hint says why. Everyone else is covered by the suites
+// above, which all run without the annotation (and so with every control live).
+describe('MultitableWorkbench: a view whose shared settings this member may not change (owner decision 2026-12-24)', () => {
+  const HINT_EN = 'Only people with edit rights on this view can change its settings.'
+  const HINT_ZH = '此视图的设置只能由对它有编辑权限的人修改。'
+  let app: VueApp<Element> | null = null
+  let container: HTMLDivElement | null = null
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+  })
+
+  afterEach(() => {
+    if (app) app.unmount()
+    if (container) container.remove()
+    app = null
+    container = null
+    document.body.innerHTML = ''
+    showErrorSpy.mockReset()
+    useLocale().setLocale('en')
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  async function mountWorkbench(opts: Parameters<typeof setup>[0] = {}) {
+    const env = setup(opts)
+    app = createApp(defineComponent({ setup: () => () => h(MultitableWorkbench as Component) }))
+    app.mount(container!)
+    await flushUi()
+    return env
+  }
+  const gridStub = (root: HTMLElement) => root.querySelector('[data-stub-MetaGridTable]') as HTMLElement
+  const toolbarHint = () => document.querySelector('[data-testid="meta-toolbar-view-locked"]')?.textContent ?? null
+
+  it('read-only member: the toolbar panels are read-only under the hint, the grid is told, and nothing is PATCHed', async () => {
+    const env = await mountWorkbench({ readOnlyViews: ['view_grid'] })
+    // The stored rules are still shown.
+    expect(badgeOf(sortTrigger(container!))).toBe('3')
+    expect(badgeOf(filterTrigger(container!))).toBe('1')
+    expect(gridStub(container!).dataset.sortLocked).toBe('true')
+    expect(gridStub(container!).dataset.viewLockedHint).toBe(HINT_EN)
+
+    sortTrigger(container!).click()
+    await flushUi()
+    const panel = document.querySelector('.meta-toolbar__sort-panel') as HTMLFieldSetElement
+    expect(panel.tagName).toBe('FIELDSET')
+    expect(panel.disabled).toBe(true)
+    expect(toolbarHint()).toBe(HINT_EN)
+    for (const control of Array.from(panel.querySelectorAll('button, select')) as HTMLElement[]) {
+      expect(control.matches(':disabled')).toBe(true)
+      control.click()
+    }
+    await flushUi()
+
+    // A header click that reaches the workbench anyway is dropped; so are the pin, the footer aggregation and a resize.
+    vi.useFakeTimers()
+    gridTableProbe.emit!('toggle-sort', 'fld_owner')
+    gridTableProbe.emit!('resize-column', 'fld_title', 240)
+    vi.advanceTimersByTime(1000)
+    vi.useRealTimers()
+    await flushUi()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    gridTableProbe.emit!('set-frozen', ['fld_title'])
+    gridTableProbe.emit!('set-frozen-rows', 1)
+    gridTableProbe.emit!('set-aggregation', { fieldId: 'fld_title', fn: 'count' })
+    await flushUi()
+
+    expect(env.updateView).not.toHaveBeenCalled()
+    expect(env.workbenchUpdateView).not.toHaveBeenCalled()
+    expect(env.store.view_grid).toEqual(allRecords())
+    expect(gridSortRules(container!)).toHaveLength(3)
+    // The three settings edits each say why, with the fixed text only.
+    expect(showErrorSpy.mock.calls).toEqual([[HINT_EN], [HINT_EN], [HINT_EN]])
+  })
+
+  it('read-only member, zh: the hint is in Chinese', async () => {
+    useLocale().setLocale('zh-CN')
+    await mountWorkbench({ readOnlyViews: ['view_grid'] })
+    expect(gridStub(container!).dataset.viewLockedHint).toBe(HINT_ZH)
+    ;(container!.querySelector('.meta-toolbar button[title="排序"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(toolbarHint()).toBe(HINT_ZH)
+  })
+
+  it('where personal views are on, the hint points to 「个人视图」; in personal mode the toolbar is not locked', async () => {
+    // The grid reads / writes the personal config through the shared client.
+    vi.spyOn(multitableClient, 'getPersonalViewConfig').mockResolvedValue({ viewId: 'view_other', config: {} as never, updatedAt: null })
+    const putPersonal = vi.spyOn(multitableClient, 'putPersonalViewConfig').mockResolvedValue({ viewId: 'view_other', config: {} as never, updatedAt: null })
+    const env = await mountWorkbench({ personal: true, readOnlyViews: ['view_grid', 'view_other'] })
+    // view_grid: personal views are on for the sheet, this member has not turned theirs on for this view.
+    sortTrigger(container!).click()
+    await flushUi()
+    expect(toolbarHint()).toBe(`${HINT_EN} To filter, sort, group or hide columns for yourself, turn on "My view".`)
+    expect(gridStub(container!).dataset.sortLocked).toBe('true')
+    sortTrigger(container!).click()
+    await flushUi()
+
+    // view_other: this member's personal view is ON — filter / sort / group / hidden columns are their own.
+    env.activeViewId.value = 'view_other'
+    await flushUi()
+    expect(gridStub(container!).dataset.sortLocked).toBe('false')
+    sortTrigger(container!).click()
+    await flushUi()
+    expect((document.querySelector('.meta-toolbar__sort-panel') as HTMLElement).tagName).toBe('DIV')
+    expect(toolbarHint()).toBeNull()
+    gridTableProbe.emit!('toggle-sort', 'fld_owner')
+    await flushUi()
+    expect(putPersonal.mock.calls.map(([viewId]) => viewId)).toEqual(['view_other'])
+    // Frozen columns live only in the shared config, so the pin stays locked in personal mode too.
+    expect(gridStub(container!).dataset.viewLockedHint).toBe(HINT_EN)
+    gridTableProbe.emit!('set-frozen', ['fld_title'])
+    await flushUi()
+    expect(env.updateView).not.toHaveBeenCalled()
+    expect(env.workbenchUpdateView).not.toHaveBeenCalled()
+  })
+
+  it('视图管理 opened from another view: the read-only view\'s row is locked, the member\'s own view still saves', async () => {
+    const env = await mountWorkbench({ extraView: true, readOnlyViews: ['view_grid'] })
+    env.activeViewId.value = 'view_other'
+    await flushUi()
+    expect(gridStub(container!).dataset.sortLocked).toBe('false')
+    expect(gridStub(container!).dataset.viewLockedHint).toBe('')
+
+    await openViewManager(container!)
+    const lockedActions = Array.from(managerRow('All Records').querySelectorAll('.meta-view-mgr__action')) as HTMLButtonElement[]
+    expect(lockedActions).toHaveLength(5)
+    expect(lockedActions.every((button) => button.disabled)).toBe(true)
+    for (const button of lockedActions) button.click()
+    await flushUi()
+    expect(document.querySelector('.meta-view-mgr__config')).toBeNull()
+    expect(document.querySelector('[data-testid="view-mgr-locked-note"]')?.textContent).toBe(HINT_EN)
+    expect(env.workbenchUpdateView).not.toHaveBeenCalled()
+    expect(env.deleteView).not.toHaveBeenCalled()
+
+    await renameView(container!, 'Ops view', 'Ops view 2')
+    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_other', { name: 'Ops view 2' }]])
+  })
+
+  it('everyone else is unchanged: with canConfigure true nothing is locked and the same edits are sent', async () => {
+    const env = await mountWorkbench()
+    expect(gridStub(container!).dataset.sortLocked).toBe('false')
+    expect(gridStub(container!).dataset.viewLockedHint).toBe('')
+    sortTrigger(container!).click()
+    await flushUi()
+    expect((document.querySelector('.meta-toolbar__sort-panel') as HTMLElement).tagName).toBe('DIV')
+    expect(toolbarHint()).toBeNull()
+
+    gridTableProbe.emit!('toggle-sort', 'fld_owner')
+    await flushUi()
+    expect(env.updateView).toHaveBeenCalledTimes(1)
+    gridTableProbe.emit!('set-frozen', ['fld_title'])
+    await flushUi()
+    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { config: { frozenLeftColumnIds: ['fld_title'] } }]])
+    expect(showErrorSpy).not.toHaveBeenCalled()
   })
 })
