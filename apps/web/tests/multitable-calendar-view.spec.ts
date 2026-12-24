@@ -799,6 +799,21 @@ describe('MetaCalendarView: in-place settings belong to one view and to a write 
 
   afterEach(() => { document.body.innerHTML = '' })
 
+  it.each([[false, 1], [true, 0]])('a drag in progress when the settings are reset (refused: %s) writes %i change', async (refused, writes) => {
+    const onPatchCell = vi.fn()
+    const rows = [{ id: 'rec_1', version: 1, data: { title: 'Pilot', when: businessTodayKey() } }]
+    const view = mountViewWithSettings(MetaCalendarView, { ...base, rows, canEdit: true, onPatchCell }, { viewConfig: { ...config('when', 'month'), endDateFieldId: null } })
+    await nextTick()
+    const event = view.container.querySelector('.meta-calendar__event')!
+    event.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    if (refused) view.state.viewConfigRefusals += 1
+    await nextTick()
+    Array.from(view.container.querySelectorAll('.meta-calendar__cell:not(.meta-calendar__cell--outside)'))
+      .find((cell) => !cell.querySelector('.meta-calendar__event'))!.dispatchEvent(new Event('drop', { bubbles: true }))
+    expect(onPatchCell).toHaveBeenCalledTimes(writes)
+    view.unmount()
+  })
+
   it('locked member: the date field cannot be changed (hint); month / week / day is a local choice that is never sent', async () => {
     const view = mountViewWithSettings(MetaCalendarView, base, { viewConfig: config('when', 'month'), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
     await nextTick()

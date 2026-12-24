@@ -5708,16 +5708,24 @@ async function onPersistActiveViewConfig(input: {
 }) {
   const viewId = workbench.activeViewId.value
   if (!viewId) return
-  const edit = ++viewConfigEdits
-  if (await updateViewInternal(viewId, input, false)) return
-  if (edit === viewConfigEdits && viewId === workbench.activeViewId.value) viewConfigRefusals.value += 1
+  const edits = viewConfigEdits.get(viewId) ?? { newest: 0, open: 0, refused: false }
+  viewConfigEdits.set(viewId, edits)
+  const edit = ++edits.newest
+  edits.open++
+  edits.refused = false
+  const saved = await updateViewInternal(viewId, input, false)
+  edits.open--
+  if (!saved && edit === edits.newest) edits.refused = true
+  if (!edits.refused || edits.open > 0 || viewId !== workbench.activeViewId.value) return
+  edits.refused = false
+  viewConfigRefusals.value += 1
 }
 // Counts the active view's settings writes that were refused or failed: the view components (gallery, kanban, …) show
-// the stored settings again instead of the value that was not saved (useViewConfigDraftGuard). Only the LATEST write
-// counts, and only while its view is shown: a newer edit (of this view or the one switched to) has its own draft,
-// which sends the whole config, and a late refusal of an older write must not drop it.
+// the stored settings again instead of the value that was not saved (useViewConfigDraftGuard). Only a view's NEWEST
+// write counts, only while that view is shown, and only once its older writes are answered: every edit sends the whole
+// draft, so dropping it earlier would lose an edit still on its way.
 const viewConfigRefusals = ref(0)
-let viewConfigEdits = 0
+const viewConfigEdits = new Map<string, { newest: number; open: number; refused: boolean }>()
 
 // frozen columns (left-prefix) — read via narrow helper; persist merges into view.config
 const activeFrozenLeftColumnIds = computed(() => parseFrozenIds(workbench.activeView.value?.config))

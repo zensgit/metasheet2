@@ -1803,6 +1803,29 @@ describe('hidden columns / grouping: a write that was not saved is undone and re
     expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields']])
   })
 
+  it('a toggle made while an older one is still on its way contains it, also after the one between them was refused', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    grid().toggleFieldVisibility('fld_proj')
+    await flush()
+    server.failUpdate(1)
+    await flush()
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields']])
+    grid().toggleFieldVisibility('fld_qty')
+    await flush()
+    server.landUpdate()
+    await flush()
+    server.landUpdate()
+    await flush()
+    // The whole list went out again, the refused column included — as before this change.
+    expect(server.store.view_cols_a.hiddenFieldIds).toEqual(['fld_key', 'fld_proj'])
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_key', 'fld_proj'])
+    expect(onFailed).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['saved', 'refused'])('a view read again before the answer: a late answer (%s) leaves what was read on screen', async (answer) => {
     const server = makeServer()
     const { grid, onFailed } = mountCols(server, asManager)

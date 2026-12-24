@@ -1104,6 +1104,23 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     expect(galleryStub(container!).dataset.refusals).toBe('1')
   })
 
+  it('a refusal while an older edit is still on its way resets the draft only once that one is answered, to what it saved', async () => {
+    const env = await mountWorkbench({ galleries: true })
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    env.control.parkWorkbenchUpdates = true
+    galleryProbe.emitConfig!({ columns: 3 })
+    env.control.parkWorkbenchUpdates = false
+    env.workbenchUpdateView.mockImplementationOnce(async () => { throw new Error('Forbidden') })
+    galleryProbe.emitConfig!({ columns: 3, cardSize: 'large' })
+    await flushUi()
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+    expect(galleryStub(container!).dataset).toMatchObject({ refusals: '0', viewConfig: '{"columns":2}' })
+    env.landParked()
+    await flushUi()
+    expect(galleryStub(container!).dataset).toMatchObject({ refusals: '1', viewConfig: '{"columns":3}' })
+  })
+
   it('on a view switch the lock follows the ACTIVE view at once, not the view whose data is still on screen', async () => {
     const FULL = { canAccess: true, canConfigure: true, canDelete: true }
     const READ = { canAccess: true, canConfigure: false, canDelete: false }

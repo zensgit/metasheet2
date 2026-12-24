@@ -295,6 +295,7 @@ watch(
 const { settingsLocked, settingsLockedTitle } = useViewConfigDraftGuard(props, (viewChanged) => {
   pendingConfigKey.value = null
   if (viewChanged) localZoom.value = null
+  onDragEnd()
   showTimelineConfig(normalizeTimelineConfig(timelineConfig.value))
 })
 

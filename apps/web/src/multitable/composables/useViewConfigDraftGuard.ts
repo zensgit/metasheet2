@@ -8,6 +8,8 @@ import { computed, watch } from 'vue'
  * - `viewId` changes ⇒ `resetDraft(true)`: the next view's stored config is shown, never the previous view's draft.
  * - `viewConfigRefusals` changes (the parent counts every settings write that was refused or failed) ⇒
  *   `resetDraft(false)`: the stored config is shown again instead of the value that was not saved.
+ * - Either reset can change the field a drag or resize writes to, so `resetDraft` also cancels one in progress: it was
+ *   started on the other field's dates.
  * - `viewSettingsLockedHint` (owner decision 2026-12-24, non-empty): this member may not change the view's shared
  *   settings — the component disables those controls with the hint as title and emits nothing.
  */

@@ -477,6 +477,7 @@ watch(
 const { settingsLocked, settingsLockedTitle } = useViewConfigDraftGuard(props, (viewChanged) => {
   pendingConfigKey.value = null
   if (viewChanged) localViewMode.value = null
+  resetDrag()
   dateFieldId.value = calendarConfig.value.dateFieldId ?? null
   viewMode.value = localViewMode.value ?? normalizeCalendarConfig(calendarConfig.value).defaultView
 })

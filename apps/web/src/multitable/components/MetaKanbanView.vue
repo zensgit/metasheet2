@@ -225,6 +225,7 @@ watch(
 )
 const { settingsLocked, settingsLockedTitle } = useViewConfigDraftGuard(props, () => {
   pendingConfigKey.value = null
+  dragRecordId = null
   Object.assign(kanbanDraft, normalizeKanbanConfig(kanbanConfig.value))
 })
 

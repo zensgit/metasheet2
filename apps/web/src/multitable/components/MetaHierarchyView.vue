@@ -175,6 +175,7 @@ watch(
 )
 const { settingsLocked, settingsLockedTitle } = useViewConfigDraftGuard(props, () => {
   pendingConfigKey.value = null
+  onDragEndRecord()
   Object.assign(hierarchyDraft, normalizeHierarchyConfig(hierarchyConfig.value))
 })
 

@@ -296,6 +296,20 @@ describe('MetaKanbanView: in-place settings belong to one view and to a write th
     view.unmount()
   })
 
+  it.each([[false, 1], [true, 0]])('a drag in progress when the settings are reset (refused: %s) writes %i change', async (refused, writes) => {
+    const onPatchCell = vi.fn()
+    const rows = [{ id: 'rec_1', version: 1, data: { fld_title: 'One', fld_status: 'Doing' } }]
+    const view = mountViewWithSettings(MetaKanbanView, { ...base, rows, onPatchCell }, { viewConfig: viewA() })
+    await nextTick()
+    const card = view.container.querySelector('[draggable="true"]')!
+    card.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    if (refused) view.state.viewConfigRefusals += 1
+    await nextTick()
+    view.container.querySelector('[draggable="true"]')!.dispatchEvent(new Event('drop', { bubbles: true }))
+    expect(onPatchCell).toHaveBeenCalledTimes(writes)
+    view.unmount()
+  })
+
   it('locked member: group, swimlane, card fields and clear are disabled under the hint, and nothing is emitted', async () => {
     const view = mountViewWithSettings(MetaKanbanView, base, { viewConfig: viewA(), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
     await nextTick()

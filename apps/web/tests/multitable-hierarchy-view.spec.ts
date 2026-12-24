@@ -437,6 +437,21 @@ describe('MetaHierarchyView: in-place settings belong to one view and to a write
     view.unmount()
   })
 
+  it.each([[false, 1], [true, 0]])('a drag in progress when the settings are reset (refused: %s) writes %i change', async (refused, writes) => {
+    const onReparentRecord = vi.fn()
+    const rows = [{ id: 'rec_a', version: 1, data: { fld_title: 'A' } }, { id: 'rec_b', version: 1, data: { fld_title: 'B' } }]
+    const view = mountViewWithSettings(MetaHierarchyView, { ...base, rows, onReparentRecord }, { viewConfig: viewA() })
+    await nextTick()
+    const [a, b] = Array.from(view.container.querySelectorAll('.meta-hierarchy__row'))
+    a.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    await nextTick()
+    if (refused) view.state.viewConfigRefusals += 1
+    await nextTick()
+    b.dispatchEvent(new Event('drop', { bubbles: true }))
+    expect(onReparentRecord).toHaveBeenCalledTimes(writes)
+    view.unmount()
+  })
+
   it('locked member: parent, title, depth and orphan mode are disabled under the hint, and nothing is emitted', async () => {
     const view = mountViewWithSettings(MetaHierarchyView, base, { viewConfig: viewA(), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
     await nextTick()

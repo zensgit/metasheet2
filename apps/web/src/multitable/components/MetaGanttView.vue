@@ -251,6 +251,7 @@ watch(
 const { settingsLocked, settingsLockedTitle } = useViewConfigDraftGuard(props, (viewChanged) => {
   pendingConfigKey.value = null
   if (viewChanged) localZoom.value = null
+  cleanupResize()
   showGanttConfig(resolvedConfig.value)
 })
 

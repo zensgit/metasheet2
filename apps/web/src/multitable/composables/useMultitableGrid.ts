@@ -950,12 +950,13 @@ export function useMultitableGrid(opts: {
   // What the view named here stores, as last read or last accepted by the server: a hide-column / grouping edit that
   // was not saved goes back to it (canSaveViewState). Every load installs a NEW object, so an answer that arrives after
   // one (another view, another account, personal mode, a plain reload) finds its own gone and leaves the screen alone.
-  // `hiddenEdit`: the number of the newest hide-column edit `hiddenFieldIds` contains.
-  let storedViewState: { viewId: string; hiddenFieldIds: string[]; groupFieldIds: string[]; hiddenEdit: number } | null = null
+  // `hiddenEdit`: the number of the newest accepted hide-column edit. `hiddenOpen`: how many are not answered yet.
+  // `hiddenRefused`: the newest one was refused.
+  let storedViewState: { viewId: string; hiddenFieldIds: string[]; groupFieldIds: string[]; hiddenEdit: number; hiddenOpen: number; hiddenRefused: boolean } | null = null
   // The latest grouping / hide-column edit sent for each view: an older one that fails is not reported, because the
   // newer one sends the whole list again. Per view, so an edit made after a switch is not taken for it.
   const latestGroupEdits = new Map<string, string[]>()
-  const latestHiddenEdits = new Map<string, { failed: boolean }>()
+  const latestHiddenEdits = new Map<string, number>()
   let hiddenEdits = 0
   const groupFieldId = computed<string | null>(() => groupFieldIds.value[0] ?? null)
   // Ordered, de-referenced group fields (drops ids that no longer resolve to a loaded field).
@@ -1466,7 +1467,7 @@ export function useMultitableGrid(opts: {
     // …and the column / grouping state now IS that view's too (the gate persistHiddenFields / setGroupFields use).
     viewStateLoadedFor = loadedViewId || null
     storedViewState = loadedViewId
-      ? { viewId: loadedViewId, hiddenFieldIds: [...hiddenFieldIds.value], groupFieldIds: [...groupFieldIds.value], hiddenEdit: 0 }
+      ? { viewId: loadedViewId, hiddenFieldIds: [...hiddenFieldIds.value], groupFieldIds: [...groupFieldIds.value], hiddenEdit: 0, hiddenOpen: 0, hiddenRefused: false }
       : null
   }
 
@@ -1689,30 +1690,31 @@ export function useMultitableGrid(opts: {
     // column while the view's load is in flight or has failed would replace its stored hidden columns.
     if (viewStateLoadedFor !== vid) return
     const sent = [...hiddenFieldIds.value]
-    const number = ++hiddenEdits
-    const edit = { failed: false }
+    const edit = ++hiddenEdits
     latestHiddenEdits.set(vid, edit)
     const reportsFailure = opts.canSaveViewState?.() === true
     const stored = storedViewState
-    const showStored = () => {
-      if (stored && storedViewState === stored && opts.viewId.value === vid && viewStateLoadedFor === vid) hiddenFieldIds.value = [...stored.hiddenFieldIds]
-    }
+    if (stored) { stored.hiddenOpen++; stored.hiddenRefused = false }
     try {
       await persistViewConfig(vid, { hiddenFieldIds: sent }, checkSession)
-      if (stored && number > stored.hiddenEdit) {
-        stored.hiddenEdit = number
+      if (stored && edit > stored.hiddenEdit) {
+        stored.hiddenEdit = edit
         stored.hiddenFieldIds = sent
-        // The newest edit was refused before this older one was answered: this is what the view stores now.
-        if (latestHiddenEdits.get(vid)?.failed) showStored()
       }
     } catch (e) {
-      // Not saved. A viewer without view management keeps the local list (silent — will retry on next toggle).
-      if ((e as { code?: string })?.code === 'SESSION_CHANGED' || !reportsFailure) return
-      // A newer toggle sends the whole list again, this one included: nothing to undo or report here.
-      if (latestHiddenEdits.get(vid) !== edit) return
-      edit.failed = true
-      opts.onSortFilterWriteFailed?.(vid, 'hiddenFields')
-      showStored()
+      // Not saved. A viewer without view management keeps the local list (silent — will retry on next toggle), and a
+      // newer toggle sends the whole list again, this one included: nothing to undo or report for either.
+      if ((e as { code?: string })?.code !== 'SESSION_CHANGED' && reportsFailure && latestHiddenEdits.get(vid) === edit) {
+        if (stored) stored.hiddenRefused = true
+        opts.onSortFilterWriteFailed?.(vid, 'hiddenFields')
+      }
+    }
+    if (!stored) return
+    stored.hiddenOpen--
+    // The newest edit was refused. An older one may still be on its way, and the next toggle has to contain it, so the
+    // screen goes back only once every answer is in and the accepted list is known.
+    if (stored.hiddenRefused && stored.hiddenOpen === 0 && storedViewState === stored && opts.viewId.value === vid && viewStateLoadedFor === vid) {
+      hiddenFieldIds.value = [...stored.hiddenFieldIds]
     }
   }
 

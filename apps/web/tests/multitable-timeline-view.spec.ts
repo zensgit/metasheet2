@@ -256,6 +256,20 @@ describe('MetaTimelineView: in-place settings belong to one view and to a write 
     view.unmount()
   })
 
+  it.each([[false, 1], [true, 0]])('a drag in progress when the settings are reset (refused: %s) writes %i change', async (refused, writes) => {
+    const onPatchDates = vi.fn()
+    const view = mountViewWithSettings(MetaTimelineView, { ...base, canEdit: true, onPatchDates }, { viewConfig: viewA() })
+    await nextTick()
+    const area = view.container.querySelector('.meta-timeline__bar-area') as HTMLElement
+    Object.defineProperty(area, 'getBoundingClientRect', { value: () => ({ left: 0, width: 200, top: 0, height: 24, right: 200, bottom: 24 }) })
+    view.container.querySelector('.meta-timeline__bar')!.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    if (refused) view.state.viewConfigRefusals += 1
+    await nextTick()
+    area.dispatchEvent(new MouseEvent('drop', { bubbles: true, clientX: 100 }))
+    expect(onPatchDates).toHaveBeenCalledTimes(writes)
+    view.unmount()
+  })
+
   it('locked member: the field pickers are disabled under the hint; zoom is a local choice that is never sent', async () => {
     const view = mountViewWithSettings(MetaTimelineView, base, { viewConfig: viewA(), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
     await nextTick()

@@ -1032,6 +1032,21 @@ describe('MetaGanttView: in-place settings belong to one view and to a write tha
     view.unmount()
   })
 
+  it.each([[false, 1], [true, 0]])('a resize in progress when the settings are reset (refused: %s) writes %i change', async (refused, writes) => {
+    const onPatchDates = vi.fn()
+    const view = mountViewWithSettings(MetaGanttView, { ...base, canEdit: true, onPatchDates }, { viewConfig: config('fld_end', 'month') })
+    await nextTick()
+    const area = view.container.querySelector('.meta-gantt__bar-area') as HTMLElement
+    Object.defineProperty(area, 'getBoundingClientRect', { value: () => ({ left: 0, width: 300, top: 0, height: 40, right: 300, bottom: 40 }) })
+    view.container.querySelector('.meta-gantt__resize-handle--end')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 150 }))
+    if (refused) view.state.viewConfigRefusals += 1
+    await nextTick()
+    window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 300 }))
+    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 300 }))
+    expect(onPatchDates).toHaveBeenCalledTimes(writes)
+    view.unmount()
+  })
+
   it('locked member: the field pickers are disabled under the hint; zoom is a local choice that is never sent', async () => {
     const view = mountViewWithSettings(MetaGanttView, base, { viewConfig: config('fld_end', 'month'), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
     await nextTick()
