@@ -22948,10 +22948,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           return sendForbidden(res, fieldNotWritable)
         }
       }
-      // No record named means the record the file belongs to. While another record lists the file as well (a
-      // copied row), that may not be the row the caller is looking at, and its cell would be emptied: the caller
-      // has to say which. The web client always names the record.
-      if (!namedRecordId && attachmentRow.recordId) {
+      // No record named means the record the file belongs to. While a record it does not belong to lists it (a
+      // copied row; any record, for a file that belongs to none), the request would empty the cell of another row
+      // than the one the caller is looking at, or no cell at all: the caller has to say which record. The web
+      // client always names the record.
+      if (!namedRecordId) {
         const elsewhere = await findAttachmentListingsShared({
           query: pool.query.bind(pool),
           sheetId: attachmentRow.sheetId,
@@ -22965,7 +22966,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (listedBy.some((recordId) => !hiddenListers.has(recordId))) {
           return res.status(400).json({
             ok: false,
-            error: { code: 'VALIDATION_ERROR', message: 'recordId is required: more than one record lists this attachment' },
+            error: { code: 'VALIDATION_ERROR', message: 'recordId is required: a record this attachment does not belong to lists it' },
           })
         }
       }

@@ -411,6 +411,33 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       expect(await onDisk(file)).toBe(false)
     })
 
+    test('a request that names no record, for a file that belongs to none: refused while a record lists it, carried out when none does', async () => {
+      asUser(MEMBER)
+      const record = await createRecord({ [FLD_NAME]: 'deleted and restored' })
+      const file = await uploadTo(record, 'belongs-to-none.txt')
+      await setFiles(record, [file])
+      // Deleting the row unbinds its file, and the restore lists it again without binding it.
+      expect((await request(app).delete(`/api/multitable/records/${record}`)).status).toBe(200)
+      expect((await request(app).post(`/api/multitable/records/${record}/restore`).send({})).status).toBe(200)
+      expect(await attachmentRow(file)).toMatchObject({ record_id: null, deleted_at: null })
+
+      // No cell would be emptied and the file would stay: the answer is not a 200.
+      const refused = await remove(file)
+      expect(refused.status, JSON.stringify(refused.body)).toBe(400)
+      expect((refused.body as { error?: { code?: string } }).error?.code).toBe('VALIDATION_ERROR')
+      expect((await stored(record)).files).toEqual([file])
+      expect(await attachmentRow(file)).toMatchObject({ record_id: null, deleted_at: null })
+
+      expect((await remove(file, record)).status).toBe(200)
+      expect((await stored(record)).files).toEqual([])
+      expect(await onDisk(file)).toBe(false)
+
+      // A file uploaded in a create form and never saved is listed by no record.
+      const draft = await uploadDraft('never-saved-then-removed.txt')
+      expect((await remove(draft)).status).toBe(200)
+      expect((await attachmentRow(draft))?.deleted_at).not.toBeNull()
+    })
+
     test('the record named must be one the caller may edit, in this sheet, and not locked; the original\'s lock does not hold the copy', async () => {
       const { original, copy, files: [file] } = await originalAndCopy()
       const unchanged = async () => {
