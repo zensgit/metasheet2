@@ -564,7 +564,7 @@ describe('MetaFormShareManager', () => {
 describe('MetaFormShareManager: a view this member may not configure', () => {
   const HINT = 'Only people with edit rights on this view can change its settings.'
   const writeControls = () => [
-    '[data-form-share-toggle]', '[data-form-share-access-mode]', '[data-form-share-allowlist-search]',
+    '[data-form-share-toggle]', '[data-form-share-access-mode]',
     '[data-form-share-remove-user]', '[data-form-share-regenerate]', '[data-form-share-expiry]', '[data-form-share-clear-expiry]',
   ].map((selector) => document.querySelector(selector) as HTMLInputElement | null)
   const sharedConfig = () => fakeConfig({
@@ -590,8 +590,10 @@ describe('MetaFormShareManager: a view this member may not configure', () => {
     await flushPromises()
     expect(writes(fetchFn)).toEqual([])
     // Nobody can be added, so nothing asks to type a search.
-    expect(document.querySelector('[data-form-share-candidates-search-required], [data-form-share-add-subject]')).toBeNull()
+    expect(document.querySelector('[data-form-share-allowlist-search], [data-form-share-candidates-search-required], [data-form-share-add-subject]')).toBeNull()
     expect(document.body.textContent).not.toContain('Add from eligible people and groups')
+    expect(document.body.textContent).toContain('No member groups listed.')
+    expect(document.body.textContent).not.toContain('Add a local member group')
 
     // Inspecting and copying the link stay.
     const copy = document.querySelector('[data-form-share-copy]') as HTMLButtonElement
@@ -606,6 +608,7 @@ describe('MetaFormShareManager: a view this member may not configure', () => {
     await flushPromises()
     expect(document.querySelector('[data-form-share-locked]')).toBeNull()
     expect(writeControls().every((control) => control?.disabled === false)).toBe(true)
+    expect((document.querySelector('[data-form-share-allowlist-search]') as HTMLInputElement).disabled).toBe(false)
     ;(document.querySelector('[data-form-share-regenerate]') as HTMLButtonElement).click()
     await flushPromises()
     expect(writes(fetchFn).map(([url, init]) => [init?.method, String(url).endsWith('/form-share/regenerate')])).toEqual([['POST', true]])

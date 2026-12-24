@@ -1792,6 +1792,7 @@ describe('hidden columns / grouping: a write that was not saved is undone and re
     grid().toggleFieldVisibility('fld_key')
     grid().toggleFieldVisibility('fld_proj')
     await flush()
+    expect(server.parkedCount()).toBe(1) // sent together, the newer one could fail before the older one is stored
     server.landUpdate()
     await flush()
     server.failUpdate()
@@ -1799,6 +1800,86 @@ describe('hidden columns / grouping: a write that was not saved is undone and re
     expect(server.store.view_cols_a.hiddenFieldIds).toEqual(['fld_qty', 'fld_key'])
     expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key'])
     expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields']])
+  })
+
+  it.each(['saved', 'refused'])('a reload that reads between two hide-column edits keeps the newer one on screen (then %s)', async (answer) => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    await flush()
+    const reads = server.loadView.mock.calls.length
+    const reload = grid().loadViewData(0) // waits for the first edit
+    grid().toggleFieldVisibility('fld_proj') // and so does this one
+    await flush()
+    server.landUpdate()
+    await reload
+    expect(server.loadView.mock.calls.length).toBe(reads + 1)
+    expect(server.store.view_cols_a.hiddenFieldIds).toEqual(['fld_qty', 'fld_key']) // what the reload was told
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key', 'fld_proj'])
+    if (answer === 'saved') server.landUpdate()
+    else server.failUpdate()
+    await flush()
+    const stored = answer === 'saved' ? ['fld_qty', 'fld_key', 'fld_proj'] : ['fld_qty', 'fld_key']
+    expect(server.store.view_cols_a.hiddenFieldIds).toEqual(stored)
+    expect(grid().hiddenFieldIds.value).toEqual(stored)
+    expect(onFailed).toHaveBeenCalledTimes(answer === 'saved' ? 0 : 1)
+    // The next toggle builds on it, and a later reload follows the server again.
+    server.heldUpdateViews.clear()
+    grid().toggleFieldVisibility('fld_qty')
+    await flush()
+    expect(server.store.view_cols_a.hiddenFieldIds).toEqual(stored.slice(1))
+    server.store.view_cols_a.hiddenFieldIds = ['fld_proj']
+    await grid().loadViewData(0)
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_proj'])
+  })
+
+  it('a hide-column edit made and saved while a read is on its way is not undone by that older read', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    const before = JSON.parse(JSON.stringify(server.store.view_cols_a))
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    server.loadView.mockImplementationOnce(async () => {
+      await gate
+      return { fields: FIELDS, rows: [], view: before, page: { offset: 0, limit: 50, total: 0, hasMore: false } } as never
+    })
+    const reload = grid().loadViewData(0)
+    await flush()
+    grid().toggleFieldVisibility('fld_key')
+    await flush()
+    release()
+    await reload
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key'])
+    server.forbiddenUpdates.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_proj')
+    await flush()
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key']) // back to what was accepted, not to what was read
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields']])
+  })
+
+  it('a slow hide-column write, the view left and opened again before its answer: once saved, the list on screen is the saved one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const server = makeServer()
+      const { grid, viewId } = mountCols(server, asManager)
+      await flush()
+      server.heldUpdateViews.add('view_cols_a')
+      grid().toggleFieldVisibility('fld_key')
+      await flush()
+      viewId.value = 'view_cols_b'
+      await flush()
+      viewId.value = 'view_cols_a'
+      await flush()
+      await vi.advanceTimersByTimeAsync(SORT_FILTER_WRITE_WAIT_MS)
+      await flush()
+      expect(grid().hiddenFieldIds.value).toEqual(['fld_qty']) // read without waiting any longer
+      server.landUpdate()
+      await flush()
+      expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key'])
+    } finally { vi.useRealTimers() }
   })
 
   it('the same settings edited in the next view do not replace the first view\'s edits: its failures are reported, the next view\'s edits stay', async () => {

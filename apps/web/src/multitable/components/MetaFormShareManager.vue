@@ -61,7 +61,7 @@
             <div v-if="showAllowlistSection" class="meta-form-share__allowlist-section">
               <div class="meta-form-share__allowlist-header">
                 <div>
-                  <label class="meta-form-share__label" for="meta-form-share-allowlist-search">{{ f('allowlist.label') }}</label>
+                  <label class="meta-form-share__label" :for="lockedHint ? undefined : 'meta-form-share-allowlist-search'">{{ f('allowlist.label') }}</label>
                   <p class="meta-form-share__hint">
                     {{ f('allowlist.hint') }}
                   </p>
@@ -77,13 +77,14 @@
               </div>
 
               <input
+                v-if="!lockedHint"
                 id="meta-form-share-allowlist-search"
                 v-model.trim="candidateQuery"
                 class="meta-form-share__input"
                 type="search"
                 :placeholder="f('allowlist.searchPlaceholder')"
                 data-form-share-allowlist-search="true"
-                :disabled="writeBlocked"
+                :disabled="busy"
               />
 
               <div class="meta-form-share__allowlist-subsection">
@@ -119,7 +120,7 @@
                   </span>
                 </div>
                 <div v-else class="meta-form-share__empty">
-                  {{ f('allowlist.userEmpty') }}
+                  {{ f(lockedHint ? 'allowlist.userEmptyLocked' : 'allowlist.userEmpty') }}
                 </div>
               </div>
 
@@ -155,7 +156,7 @@
                   </span>
                 </div>
                 <div v-else class="meta-form-share__empty">
-                  {{ f('allowlist.groupEmpty') }}
+                  {{ f(lockedHint ? 'allowlist.groupEmptyLocked' : 'allowlist.groupEmpty') }}
                 </div>
               </div>
 
