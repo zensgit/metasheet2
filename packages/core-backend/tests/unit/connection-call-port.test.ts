@@ -42,13 +42,27 @@ describe('what the plugin returns is re-checked', () => {
   const good = { reason: 'ok', capReached: false, complete: true, durationMs: 3.7, data: { columns: ['a'], rows: [{ a: 1 }] } }
 
   it('describeRead: drops unknown keys, refuses malformed shapes and unknown reasons', () => {
-    expect(sanitizeConnectionCallDescription({ ...described, secret: 'x' })).toEqual(described)
+    expect(sanitizeConnectionCallDescription({ ...described, secret: 'x' })).toEqual({ ...described, share: null })
     expect(sanitizeConnectionCallDescription({ ok: false, reason: 'system_inactive', text: 'x' })).toEqual({ ok: false, reason: 'system_inactive' })
     for (const bad of [
       null, 'x', { ok: false, reason: 'free text' }, { ok: false, reason: 'ok' }, { ...described, mode: 'resolver_lookup' },
       { ...described, columns: ['a.b'] }, { ...described, columns: ['a', 'a'] }, { ...described, columns: ['constructor'] },
       { ...described, contentKey: '' }, { ...described, requiredNamedInputs: ['url'] },
     ]) expect(sanitizeConnectionCallDescription(bad)).toEqual({ ok: false, reason: 'source_error' })
+  })
+
+  const share = { grantId: 'grant_1', ownerId: 'u_source' }
+  it('keeps a valid share for the membership and grant checks', () => {
+    expect(sanitizeConnectionCallDescription({ ...described, share })).toEqual({ ...described, share })
+    expect(sanitizeConnectionCallDescription({ ...described, share: null })).toEqual({ ...described, share: null })
+  })
+
+  it.each([
+    false, [], {}, { grantId: 'g' }, { ownerId: 'u' },
+    { ...share, grantId: 1 }, { ...share, grantId: ' g' }, { ...share, ownerId: '' },
+    { ...share, ownerId: 'a\nb' }, { ...share, ownerId: 'a'.repeat(256) }, { ...share, extra: true },
+  ].map((value) => [value]))('refuses malformed share #%#', (value) => {
+    expect(sanitizeConnectionCallDescription({ ...described, share: value })).toEqual({ ok: false, reason: 'source_error' })
   })
 
   it('callRead: publishes only a complete scalar row set over the declared columns', () => {
