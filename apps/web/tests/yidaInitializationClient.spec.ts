@@ -212,6 +212,29 @@ describe('saved application connections (issue #7066)', () => {
     await expect(value.observe()).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_UNAVAILABLE' })
     await expect(value.saveConnectionFromInitialized(fromInitialized)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
   })
+  it('requires an initialized command, every connection gate and a named form for a new candidate', async () => {
+    const request = { commandId: ids.command, mode: 'candidate' as const, purpose: 'add-connection' as const,
+      material: { appKey: 'SYN-KEY', appSecret: 'SYN-SECRET' }, form: { ...anotherForm.form, systemToken: 'SYN-TOKEN', userId: 'SYN-USER' } }
+    for (const state of [ready(), ...['savedConnectionsEnabled', 'connectionTestEnabled', 'formFieldsReadEnabled']
+      .map(key => ({ ...initialized(), [key]: false }))]) {
+      const client = await observed(state)
+      const count = fetchSpy.mock.calls.length
+      await expect(client.testConnection(request)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+      expect(fetchSpy).toHaveBeenCalledTimes(count)
+    }
+    const value = await observed(initialized())
+    const count = fetchSpy.mock.calls.length
+    const { form: _form, ...withoutForm } = request
+    for (const bad of [withoutForm, { ...request, purpose: 'other' }, { ...anotherForm, purpose: request.purpose }]) {
+      await expect(value.testConnection(bad as never)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT_INVALID' })
+    }
+    await expect(value.testConnection({ ...request, commandId: ids.other })).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+    expect(fetchSpy).toHaveBeenCalledTimes(count)
+    const response = { ...savedRead, mode: 'candidate' }
+    fetchSpy.mockResolvedValueOnce(json(response))
+    await expect(value.testConnection(request)).resolves.toEqual(response)
+    expect(JSON.parse(String(fetchSpy.mock.calls.at(-1)![1].body))).toEqual(request)
+  })
   it('lists the tenant connections through a closed reply', async () => {
     const value = await observed()
     fetchSpy.mockResolvedValueOnce(json({ connections: [summary] }))

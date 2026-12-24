@@ -112,6 +112,9 @@ export function useGridRangeSelection(options: Options) {
     select(point, event.shiftKey)
     options.focus(point)
     options.root.value?.focus({ preventScroll: true })
+    // The browser would have moved its caret to the cell. Left where it was, such as on a row's checkbox, the next
+    // paste is dispatched there.
+    window.getSelection()?.removeAllRanges()
     if (selection.value) drag = { kind: 'select', signature: signature.value }
   }
   function startFill(event: MouseEvent) {
