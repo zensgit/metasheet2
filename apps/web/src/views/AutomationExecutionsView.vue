@@ -202,7 +202,7 @@ import type { AutomationActionType, AutomationRunView, AutomationRunStepView, Wo
 import { automationActionTypeLabel, automationLabel, automationStatusLabel, automationStepErrorText, automationStepOutputView, type AutomationLabelKey, type AutomationStepOutputView } from '../multitable/utils/meta-automation-labels'
 import { redactString, redactValue, summarizeStepError, summarizeStepOutput } from '../multitable/utils/automation-log-redact'
 import { formatBusinessTimestamp } from '../multitable/utils/business-timezone'
-import { CALL_CONNECTION_ACTION_TYPE, callConnectionStepText, looksLikeCallConnectionOutput } from '../multitable/callConnectionStepView'
+import { CALL_CONNECTION_ACTION_TYPE, callConnectionStepText, isConnectionStepType, looksLikeCallConnectionOutput } from '../multitable/callConnectionStepView'
 import { RUN_INTEGRATION_JOB_ACTION_TYPE, runIntegrationJobStepView, type RunIntegrationJobStepView } from '../multitable/runIntegrationJobAuthoring'
 import StatusTag from '../components/status/StatusTag.vue'
 import EmptyState from '../components/status/EmptyState.vue'
@@ -314,7 +314,7 @@ function snapshotActionType(step: AutomationRunStepView): unknown {
 }
 /** iPaaS S3-b2: also top-level only, with the same floor for a missing snapshot. */
 function isCallConnectionStep(step: AutomationRunStepView): boolean {
-  return snapshotActionType(step) === CALL_CONNECTION_ACTION_TYPE || looksLikeCallConnectionOutput(step.result)
+  return isConnectionStepType(snapshotActionType(step)) || looksLikeCallConnectionOutput(step.result)
 }
 function rijStepView(step: AutomationRunStepView): RunIntegrationJobStepView | null {
   if (!isRunIntegrationJobStep(step)) return null
