@@ -1071,6 +1071,39 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     expect(galleryStub(container!).dataset).toMatchObject({ refusals: '2', viewConfig: '{"columns":3}' })
   })
 
+  it('a late refusal does not reset a newer edit: of the view switched to, or of the same view', async () => {
+    const env = await mountWorkbench({ galleries: true })
+    const refuse: Array<() => void> = []
+    const park = () => env.workbenchUpdateView.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+      refuse.push(() => reject(new Error('Forbidden')))
+    }))
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    park(); galleryProbe.emitConfig!({ columns: 1 })
+    env.activeViewId.value = 'view_gal_b'
+    await flushUi()
+    park(); galleryProbe.emitConfig!({ columns: 3 })
+    refuse[0]()
+    await flushUi()
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+    expect(galleryStub(container!).dataset.refusals).toBe('0') // gallery B keeps its draft
+    park(); galleryProbe.emitConfig!({ columns: 3, cardSize: 'large' })
+    refuse[1]()
+    await flushUi()
+    expect(galleryStub(container!).dataset.refusals).toBe('0') // replaced by the newer edit, which sends the whole config
+    refuse[2]()
+    await flushUi()
+    expect(galleryStub(container!).dataset.refusals).toBe('1')
+    expect(showErrorSpy).toHaveBeenCalledTimes(3)
+    // Refused after its view was left: nothing on screen belongs to it.
+    park(); galleryProbe.emitConfig!({ columns: 1 })
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    refuse[3]()
+    await flushUi()
+    expect(galleryStub(container!).dataset.refusals).toBe('1')
+  })
+
   it('on a view switch the lock follows the ACTIVE view at once, not the view whose data is still on screen', async () => {
     const FULL = { canAccess: true, canConfigure: true, canDelete: true }
     const READ = { canAccess: true, canConfigure: false, canDelete: false }
@@ -1128,6 +1161,15 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
   it('the hint names 「个人视图」 only where the rail offers that toggle for the active view', async () => {
     // Personal views are on, but this view is left out of the rail (no access annotation): the short hint.
     await mountWorkbench({ personal: true, viewPermissions: { view_grid: { canAccess: false, canConfigure: false, canDelete: false } } })
+    sortTrigger(container!).click()
+    await flushUi()
+    expect(toolbarHint()).toBe(HINT_EN)
+  })
+
+  it('a gallery takes no grouping from the toolbar, so the hint does not promise it there', async () => {
+    const env = await mountWorkbench({ personal: true, galleries: true, readOnlyViews: ['view_gal_a'] })
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
     sortTrigger(container!).click()
     await flushUi()
     expect(toolbarHint()).toBe(HINT_EN)

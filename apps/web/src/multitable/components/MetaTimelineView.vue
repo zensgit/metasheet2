@@ -42,7 +42,7 @@
       </div>
 
       <div v-if="!startFieldId || !endFieldId" class="meta-timeline__placeholder">
-        {{ viewRenderLabel('timeline.selectStartEnd', isZh) }}
+        {{ settingsLocked ? viewSettingsLockedHint : viewRenderLabel('timeline.selectStartEnd', isZh) }}
         <MtButton v-if="canCreate" variant="plain" class="meta-timeline__placeholder-action" @click="onQuickCreate">{{ viewRenderLabel('common.createRecord', isZh) }}</MtButton>
       </div>
 

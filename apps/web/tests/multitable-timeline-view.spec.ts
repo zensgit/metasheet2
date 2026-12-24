@@ -249,6 +249,13 @@ describe('MetaTimelineView: in-place settings belong to one view and to a write 
   const selects = (root: HTMLElement) => Array.from(root.querySelectorAll('.meta-timeline__config-select')) as HTMLSelectElement[]
   const zoomBadge = (root: HTMLElement) => root.querySelector('.meta-timeline__zoom-badge')?.textContent
 
+  it('locked member, nothing configured yet: the hint instead of a request to choose fields', async () => {
+    const view = mountViewWithSettings(MetaTimelineView, { ...base, fields: [] }, { viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
+    await nextTick()
+    expect(view.container.querySelector('.meta-timeline__placeholder')?.textContent?.trim()).toBe(VIEW_SETTINGS_LOCKED_HINT)
+    view.unmount()
+  })
+
   it('locked member: the field pickers are disabled under the hint; zoom is a local choice that is never sent', async () => {
     const view = mountViewWithSettings(MetaTimelineView, base, { viewConfig: viewA(), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
     await nextTick()

@@ -39,7 +39,7 @@
 
     <div v-if="!parentField" class="meta-hierarchy__placeholder">
       <strong>{{ viewRenderLabel('hierarchy.noParentConfigured', isZh) }}</strong>
-      <span>{{ viewRenderLabel('hierarchy.parentHelp', isZh) }}</span>
+      <span>{{ settingsLocked ? viewSettingsLockedHint : viewRenderLabel('hierarchy.parentHelp', isZh) }}</span>
     </div>
 
     <div v-else class="meta-hierarchy__body">

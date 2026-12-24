@@ -2,7 +2,7 @@
   <div class="meta-calendar">
     <div v-if="!dateField" class="meta-calendar__picker">
       <div class="meta-calendar__picker-icon">&#x1F4C5;</div>
-      <p>{{ viewRenderLabel('calendar.selectDateField', isZh) }}</p>
+      <p>{{ settingsLocked ? viewSettingsLockedHint : viewRenderLabel('calendar.selectDateField', isZh) }}</p>
       <select class="meta-calendar__field-select" :disabled="settingsLocked" :title="settingsLockedTitle" @change="onPickDateField($event)">
         <option value="">{{ viewRenderLabel('common.chooseField', isZh) }}</option>
         <option v-for="f in dateFields" :key="f.id" :value="f.id">{{ f.name }}</option>

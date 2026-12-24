@@ -57,7 +57,7 @@
       </div>
 
       <div v-if="!startFieldId || !endFieldId" class="meta-gantt__placeholder">
-        {{ viewRenderLabel('gantt.selectStartEnd', isZh) }}
+        {{ settingsLocked ? viewSettingsLockedHint : viewRenderLabel('gantt.selectStartEnd', isZh) }}
       </div>
 
       <template v-else>

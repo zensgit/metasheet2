@@ -1745,7 +1745,7 @@ describe('hidden columns / grouping: a write that was not saved is undone and re
     grid().toggleFieldVisibility('fld_key')
     grid().toggleFieldVisibility('fld_proj')
     await flush()
-    expect(server.parkedCount()).toBe(2)
+    expect(server.parkedCount()).toBe(1) // one at a time: the newer one waits for the older one's answer
     server.failUpdate() // the older one
     await flush()
     expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key', 'fld_proj'])
@@ -1782,6 +1782,49 @@ describe('hidden columns / grouping: a write that was not saved is undone and re
     expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields'], ['view_cols_a', 'group']])
     expect(server.store.view_cols_a).toEqual(viewColsA())
     expect(server.store.view_cols_b).toEqual(viewColsB())
+  })
+
+  it('two overlapping toggles, the older one saved and the newer one failed: the screen shows what the server stores', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    grid().toggleFieldVisibility('fld_proj')
+    await flush()
+    server.landUpdate()
+    await flush()
+    server.failUpdate()
+    await flush()
+    expect(server.store.view_cols_a.hiddenFieldIds).toEqual(['fld_qty', 'fld_key'])
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key'])
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields']])
+  })
+
+  it('the same settings edited in the next view do not replace the first view\'s edits: its failures are reported, the next view\'s edits stay', async () => {
+    const server = makeServer()
+    let canSave = true
+    const { grid, viewId, onFailed } = mountCols(server, () => canSave)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    void grid().setGroupFields(['fld_key'])
+    await flush()
+    viewId.value = 'view_cols_b'
+    await flush()
+    grid().toggleFieldVisibility('fld_proj')
+    await grid().setGroupFields(['fld_proj'])
+    await flush()
+    canSave = false // decided when the edit was made, not when its answer arrives
+    server.failUpdate()
+    await flush()
+    server.failUpdate()
+    await flush()
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields'], ['view_cols_a', 'group']])
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_key', 'fld_proj'])
+    expect(grid().groupFieldIds.value).toEqual(['fld_proj'])
+    expect(server.store.view_cols_a).toEqual(viewColsA())
+    expect(server.store.view_cols_b).toMatchObject({ hiddenFieldIds: ['fld_key', 'fld_proj'], groupInfo: { fieldIds: ['fld_proj'] } })
   })
 
   it('a viewer without view management is unchanged: the PATCH is still sent and refused, the edit stays local, nothing is reported', async () => {

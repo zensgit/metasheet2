@@ -288,6 +288,14 @@ describe('MetaKanbanView: in-place settings belong to one view and to a write th
   const selects = (root: HTMLElement) => Array.from(root.querySelectorAll('.meta-kanban__field-select')) as HTMLSelectElement[]
   const groupedBy = (root: HTMLElement) => root.querySelector('.meta-kanban__group-label strong')?.textContent
 
+  it('locked member, nothing configured yet: the hint instead of a request to choose fields', async () => {
+    const view = mountViewWithSettings(MetaKanbanView, { ...base, fields: [fields[0]] }, { viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
+    await nextTick()
+    expect(view.container.querySelector('.meta-kanban__empty')?.textContent).toContain(VIEW_SETTINGS_LOCKED_HINT)
+    expect(view.container.querySelectorAll('.meta-kanban__empty p')).toHaveLength(1)
+    view.unmount()
+  })
+
   it('locked member: group, swimlane, card fields and clear are disabled under the hint, and nothing is emitted', async () => {
     const view = mountViewWithSettings(MetaKanbanView, base, { viewConfig: viewA(), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
     await nextTick()

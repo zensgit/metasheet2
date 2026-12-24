@@ -950,7 +950,9 @@ export function useMultitableGrid(opts: {
   // What the view named here stores, as last read or last accepted by the server: a hide-column / grouping edit that
   // was not saved goes back to it (canSaveViewState).
   let storedViewState: { viewId: string; hiddenFieldIds: string[]; groupFieldIds: string[] } | null = null
-  let hiddenEdits = 0
+  // The latest hide-column / grouping edit sent for each view (`<facet>:<view id>`): an older one that fails is not
+  // reported, because the newer one sends the whole list again. Per view, so an edit made after a switch is not taken for it.
+  const latestViewStateEdits = new Map<string, unknown>()
   const groupFieldId = computed<string | null>(() => groupFieldIds.value[0] ?? null)
   // Ordered, de-referenced group fields (drops ids that no longer resolve to a loaded field).
   const groupFields = computed(() =>
@@ -1628,6 +1630,8 @@ export function useMultitableGrid(opts: {
     // failed, `next` is built on the reset (or another view's) levels and would replace the view's own grouping.
     if (viewStateLoadedFor !== vid) return
     const contextId = rangeContextId
+    const reportsFailure = opts.canSaveViewState?.() === true
+    latestViewStateEdits.set(`group:${vid}`, next)
     // Queued behind the view's other writes in flight (enqueueSortFilterWrite): overlapping edits must reach the
     // server in the order they were made, or an older one committing last leaves stored != screen. Reads of this
     // view (loadViewData) wait for the queue, so a page-1 reload sees the last of them.
@@ -1641,9 +1645,9 @@ export function useMultitableGrid(opts: {
       if ((e as { code?: string })?.code === 'SESSION_CHANGED') return
       // Not saved, and no newer edit is on its way: say so, and while this view is still shown go back to the stored
       // grouping on the rows already held (they were read under it).
-      if (opts.canSaveViewState?.() === true && newestGroupEdit === next) {
+      if (reportsFailure && latestViewStateEdits.get(`group:${vid}`) === next) {
         opts.onSortFilterWriteFailed?.(vid, 'group')
-        if (contextId === rangeContextId && opts.viewId.value === vid && storedViewState?.viewId === vid) {
+        if (contextId === rangeContextId && opts.viewId.value === vid && storedViewState?.viewId === vid && newestGroupEdit === next) {
           newestGroupEdit = [...storedViewState.groupFieldIds]
           groupFieldIds.value = newestGroupEdit
           return
@@ -1680,16 +1684,20 @@ export function useMultitableGrid(opts: {
     // Only into the view this hidden list was loaded from (#6075 round 2): the WHOLE list is sent, so toggling a
     // column while the view's load is in flight or has failed would replace its stored hidden columns.
     if (viewStateLoadedFor !== vid) return
-    const edit = ++hiddenEdits
     const sent = [...hiddenFieldIds.value]
+    const reportsFailure = opts.canSaveViewState?.() === true
+    latestViewStateEdits.set(`hiddenFields:${vid}`, sent)
     try {
-      await persistViewConfig(vid, { hiddenFieldIds: sent }, checkSession)
+      // Queued behind the view's other writes in flight, like grouping: each edit sends the whole list, so they must
+      // reach the server, and answer, in the order they were made.
+      const personal = isPersonalConfig(vid)
+      await enqueueSortFilterWrite(vid, () => persistViewConfig(vid, { hiddenFieldIds: sent }, checkSession, personal))
       if (storedViewState?.viewId === vid) storedViewState.hiddenFieldIds = sent
     } catch (e) {
       // Not saved. A viewer without view management keeps the local list (silent — will retry on next toggle).
-      if ((e as { code?: string })?.code === 'SESSION_CHANGED' || opts.canSaveViewState?.() !== true) return
+      if ((e as { code?: string })?.code === 'SESSION_CHANGED' || !reportsFailure) return
       // A newer toggle sends the whole list again, this one included: nothing to undo or report here.
-      if (edit !== hiddenEdits) return
+      if (latestViewStateEdits.get(`hiddenFields:${vid}`) !== sent) return
       opts.onSortFilterWriteFailed?.(vid, 'hiddenFields')
       if (opts.viewId.value === vid && viewStateLoadedFor === vid && storedViewState?.viewId === vid) {
         hiddenFieldIds.value = [...storedViewState.hiddenFieldIds]

@@ -2660,8 +2660,9 @@ const sharedViewSettingsLockedHint = computed(() => (
 // where personal views are on, the hint points to 「个人视图」.
 const toolbarViewSettingsLockedHint = computed(() => {
   if (!sharedViewSettingsLockedHint.value || canResetToShared.value) return null
-  // 「个人视图」 is only named where the rail really offers its toggle for this view (it leaves out a view without access).
-  const personalToggleOffered = personalViewsEnabled.value
+  // 「个人视图」 is only named where the rail really offers its toggle for this view (it leaves out a view without access),
+  // and on a grid: the hint promises grouping, which the other view types do not take from the toolbar.
+  const personalToggleOffered = personalViewsEnabled.value && activeViewType.value === 'grid'
     && visibleWorkbenchViews.value.some((view) => view.id === workbench.activeViewId.value)
   return metaCoreLabel(personalToggleOffered ? 'view.settingsLockedPersonal' : 'view.settingsLocked', isZh.value)
 })
@@ -5707,11 +5708,16 @@ async function onPersistActiveViewConfig(input: {
 }) {
   const viewId = workbench.activeViewId.value
   if (!viewId) return
-  if (!(await updateViewInternal(viewId, input, false))) viewConfigRefusals.value += 1
+  const edit = ++viewConfigEdits
+  if (await updateViewInternal(viewId, input, false)) return
+  if (edit === viewConfigEdits && viewId === workbench.activeViewId.value) viewConfigRefusals.value += 1
 }
 // Counts the active view's settings writes that were refused or failed: the view components (gallery, kanban, …) show
-// the stored settings again instead of the value that was not saved (useViewConfigDraftGuard).
+// the stored settings again instead of the value that was not saved (useViewConfigDraftGuard). Only the LATEST write
+// counts, and only while its view is shown: a newer edit (of this view or the one switched to) has its own draft,
+// which sends the whole config, and a late refusal of an older write must not drop it.
 const viewConfigRefusals = ref(0)
+let viewConfigEdits = 0
 
 // frozen columns (left-prefix) — read via narrow helper; persist merges into view.config
 const activeFrozenLeftColumnIds = computed(() => parseFrozenIds(workbench.activeView.value?.config))

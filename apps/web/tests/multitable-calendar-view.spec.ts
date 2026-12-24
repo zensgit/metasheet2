@@ -824,6 +824,7 @@ describe('MetaCalendarView: in-place settings belong to one view and to a write 
     await nextTick()
     const picker = view.container.querySelector('.meta-calendar__field-select') as HTMLSelectElement
     expect(isLockedWith(picker, VIEW_SETTINGS_LOCKED_HINT)).toBe(true)
+    expect(view.container.querySelector('.meta-calendar__picker p')?.textContent).toBe(VIEW_SETTINGS_LOCKED_HINT)
     await changeControl(picker, '')
     expect(view.emitted).toEqual([])
     view.unmount()

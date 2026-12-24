@@ -2,12 +2,13 @@
   <div class="meta-kanban">
     <div v-if="!groupField" class="meta-kanban__empty">
       <div class="meta-kanban__empty-icon">&#x1F4CA;</div>
-      <p>{{ viewRenderLabel('kanban.selectFieldPromptPrefix', isZh) }}<strong>{{ fieldTypeLabel('select', isZh) }}</strong>{{ viewRenderLabel('kanban.selectFieldPromptSuffix', isZh) }}</p>
+      <p v-if="settingsLocked">{{ viewSettingsLockedHint }}</p>
+      <p v-else>{{ viewRenderLabel('kanban.selectFieldPromptPrefix', isZh) }}<strong>{{ fieldTypeLabel('select', isZh) }}</strong>{{ viewRenderLabel('kanban.selectFieldPromptSuffix', isZh) }}</p>
       <select class="meta-kanban__field-select" :disabled="settingsLocked" :title="settingsLockedTitle" :value="kanbanDraft.groupFieldId ?? ''" @change="onPickGroupField($event)">
         <option value="">{{ viewRenderLabel('common.chooseField', isZh) }}</option>
         <option v-for="f in selectFields" :key="f.id" :value="f.id">{{ f.name }}</option>
       </select>
-      <p v-if="!selectFields.length" class="meta-kanban__empty-hint">{{ viewRenderLabel('kanban.noSelectFields', isZh) }}</p>
+      <p v-if="!settingsLocked && !selectFields.length" class="meta-kanban__empty-hint">{{ viewRenderLabel('kanban.noSelectFields', isZh) }}</p>
       <MtButton v-if="canCreate" variant="plain" class="meta-kanban__header-add" @click="emit('create-record', {})">{{ viewRenderLabel('common.addRecord', isZh) }}</MtButton>
     </div>
 

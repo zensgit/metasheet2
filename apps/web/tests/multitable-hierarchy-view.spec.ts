@@ -430,6 +430,13 @@ describe('MetaHierarchyView: in-place settings belong to one view and to a write
   const viewB = () => ({ parentFieldId: 'fld_parent', titleFieldId: 'fld_title', defaultExpandDepth: 3, orphanMode: 'hidden' })
   const controls = (root: HTMLElement) => Array.from(root.querySelectorAll('.meta-hierarchy__control select, .meta-hierarchy__control input')) as HTMLInputElement[]
 
+  it('locked member, nothing configured yet: the hint instead of a request to choose fields', async () => {
+    const view = mountViewWithSettings(MetaHierarchyView, { ...base, fields: [fields[0]] }, { viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
+    await nextTick()
+    expect(view.container.querySelector('.meta-hierarchy__placeholder span')?.textContent?.trim()).toBe(VIEW_SETTINGS_LOCKED_HINT)
+    view.unmount()
+  })
+
   it('locked member: parent, title, depth and orphan mode are disabled under the hint, and nothing is emitted', async () => {
     const view = mountViewWithSettings(MetaHierarchyView, base, { viewConfig: viewA(), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
     await nextTick()

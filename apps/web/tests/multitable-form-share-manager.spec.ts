@@ -589,6 +589,9 @@ describe('MetaFormShareManager: a view this member may not configure', () => {
     }
     await flushPromises()
     expect(writes(fetchFn)).toEqual([])
+    // Nobody can be added, so nothing asks to type a search.
+    expect(document.querySelector('[data-form-share-candidates-search-required], [data-form-share-add-subject]')).toBeNull()
+    expect(document.body.textContent).not.toContain('Add from eligible people and groups')
 
     // Inspecting and copying the link stay.
     const copy = document.querySelector('[data-form-share-copy]') as HTMLButtonElement

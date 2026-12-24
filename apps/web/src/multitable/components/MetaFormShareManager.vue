@@ -159,7 +159,8 @@
                 </div>
               </div>
 
-              <div class="meta-form-share__allowlist-subsection">
+              <!-- Read-only (lockedHint): nobody can be added, so no search result and no request to type one. -->
+              <div v-if="!lockedHint" class="meta-form-share__allowlist-subsection">
                 <label class="meta-form-share__label">{{ f('candidate.addSection') }}</label>
                 <div v-if="candidatesLoading" class="meta-form-share__empty">{{ f('candidate.loading') }}</div>
                 <!-- #5795: a term-less candidate call answers `requiresQuery` + no items (the endpoint no

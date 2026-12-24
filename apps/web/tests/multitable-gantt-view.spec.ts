@@ -1025,6 +1025,13 @@ describe('MetaGanttView: in-place settings belong to one view and to a write tha
   const selects = (root: HTMLElement) => Array.from(root.querySelectorAll('.meta-gantt__toolbar select')) as HTMLSelectElement[]
   const ticks = (root: HTMLElement) => root.querySelectorAll('.meta-gantt__tick').length
 
+  it('locked member, nothing configured yet: the hint instead of a request to choose fields', async () => {
+    const view = mountViewWithSettings(MetaGanttView, { ...base, fields: [] }, { viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
+    await nextTick()
+    expect(view.container.querySelector('.meta-gantt__placeholder')?.textContent?.trim()).toBe(VIEW_SETTINGS_LOCKED_HINT)
+    view.unmount()
+  })
+
   it('locked member: the field pickers are disabled under the hint; zoom is a local choice that is never sent', async () => {
     const view = mountViewWithSettings(MetaGanttView, base, { viewConfig: config('fld_end', 'month'), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
     await nextTick()
