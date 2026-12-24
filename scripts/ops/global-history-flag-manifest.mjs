@@ -1592,6 +1592,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
       "MO-A1b (multi-organization ADR v5 C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). On: platform administrators may unbind, rebind and discard directory sources and switch the persisted `directory_sources` rule between shadow and enforcing (POST /api/admin/directory/sources/:sourceId/unbind, /rebind, DELETE /sources/:sourceId, POST /sources/enforcement). Off: those four routes answer 409 MULTI_ORG_DISABLED before any read. The variable never relaxes the database: a database already switched to enforcing stays enforcing when it is turned off, and returning to shadow needs the variable on (and is refused once multi-organization data is latched). Turning it on, and each switch to enforcing, are separate owner decisions.",
     source: 'packages/core-backend/src/directory/org-directory-sources.ts#isDirectorySourceCommandsEnabled',
   },
+  {
+    key: 'MULTI_ORG_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "MO-A2b (multi-organization ADR v5 A.2, C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). Strict multi-organization mode needs it AND the build seal MULTI_ORG_ISOLATION_BUILD_COMPLETE, which stays false until MO-S3, so on builds before MO-S3 it never makes a process strict. On: the platform administrator may close the organization registry (POST /api/admin/orgs/registry/close, one way); off, that command answers 409 MULTI_ORG_DISABLED before any read. It never relaxes the database and never reopens a fenced process: once the persisted multi_org_data latch is down, a process that is not strict serves only health, session and platform-organization endpoints and starts no consumer, whatever this variable says. Every process must carry the same value. Turning it on, and closing the registry, are separate owner decisions.",
+    source: 'packages/core-backend/src/org/multi-org-mode.ts#isMultiOrgEnabled',
+  },
 ])
 
 /** Flat lookup by key, built once. */

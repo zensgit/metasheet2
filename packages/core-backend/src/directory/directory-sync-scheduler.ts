@@ -11,6 +11,8 @@ type DirectoryScheduleRow = {
   name: string
   status: string
   connection_disabled?: boolean
+  /** MO-A2b: the integration's organization is suspended or closed (false where the registry is not installed). */
+  org_inactive?: boolean
   sync_enabled: boolean
   schedule_cron: string | null
   // Roadmap §7.8: NULL for every integration created before this landed (and for any
@@ -37,28 +39,42 @@ function normalizeText(value: unknown): string {
 
 function shouldSchedule(row: DirectoryScheduleRow | null): row is DirectoryScheduleRow {
   if (!row) return false
-  return row.connection_disabled !== true && row.status === 'active' && row.sync_enabled === true && normalizeText(row.schedule_cron).length > 0
+  return row.connection_disabled !== true && row.org_inactive !== true && row.status === 'active' && row.sync_enabled === true && normalizeText(row.schedule_cron).length > 0
+}
+
+// MO-A2b: an integration of an organization that is suspended or closed is not scheduled (the organization commands
+// refresh the schedules of its integrations). The registry (MO-A2a) may not exist yet on a database an older migration
+// left (an image ahead of its migration, 42P01); there nothing is inactive, as before.
+function scheduleColumns(withRegistry: boolean): string {
+  const orgInactive = withRegistry
+    ? `EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = directory_integrations.org_id AND o.status <> 'active')`
+    : 'false'
+  return `id, name, status, sync_enabled, schedule_cron, schedule_timezone,
+            config->'connectionDisabled' = 'true'::jsonb AS connection_disabled,
+            ${orgInactive} AS org_inactive`
+}
+
+async function scheduleQuery(where: string, params?: unknown[]): Promise<DirectoryScheduleRow[]> {
+  const run = (withRegistry: boolean) => {
+    const sql = `SELECT ${scheduleColumns(withRegistry)}
+     FROM directory_integrations
+     WHERE ${where}`
+    return params === undefined ? query<DirectoryScheduleRow>(sql) : query<DirectoryScheduleRow>(sql, params)
+  }
+  try {
+    return (await run(true)).rows
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== '42P01') throw error
+    return (await run(false)).rows
+  }
 }
 
 async function listScheduleRows(): Promise<DirectoryScheduleRow[]> {
-  const result = await query<DirectoryScheduleRow>(
-    `SELECT id, name, status, sync_enabled, schedule_cron, schedule_timezone,
-            config->'connectionDisabled' = 'true'::jsonb AS connection_disabled
-     FROM directory_integrations
-     WHERE provider = 'dingtalk'`,
-  )
-  return result.rows
+  return scheduleQuery(`provider = 'dingtalk'`)
 }
 
 async function getScheduleRow(integrationId: string): Promise<DirectoryScheduleRow | null> {
-  const result = await query<DirectoryScheduleRow>(
-    `SELECT id, name, status, sync_enabled, schedule_cron, schedule_timezone,
-            config->'connectionDisabled' = 'true'::jsonb AS connection_disabled
-     FROM directory_integrations
-     WHERE id = $1 AND provider = 'dingtalk'`,
-    [integrationId],
-  )
-  return result.rows[0] ?? null
+  return (await scheduleQuery(`id = $1 AND provider = 'dingtalk'`, [integrationId]))[0] ?? null
 }
 
 // P3-2 (#4057's gate): the schedule callback used to close over the mutable `row.name`
@@ -69,12 +85,16 @@ async function getScheduleRow(integrationId: string): Promise<DirectoryScheduleR
 // the immutable `row.id` in the closure — fixes that without changing reschedule-in-place
 // semantics (job stats/runCount survive a rename, matching every other cron-only edit).
 // Mirrors the existing `readIntegrationNameForAlert` fallback convention in directory-sync.ts.
-async function resolveScheduledIntegrationName(integrationId: string): Promise<string> {
+// MO-A2b (review round 6): the same fire-time read also carries the organization's status. Every replica holds its own
+// job, and the organization commands refresh only the schedules of the replica that ran them, so a job that fires on
+// another replica reads the row and skips — dropping its own job — once the integration's organization is suspended or
+// closed. A read that fails decides nothing: the tick is skipped (fail closed; the next tick reads again), since the
+// status it could not read may be a suspension (review round 7).
+async function readScheduledRow(integrationId: string): Promise<{ ok: true; row: DirectoryScheduleRow | null } | { ok: false }> {
   try {
-    const currentRow = await getScheduleRow(integrationId)
-    return currentRow?.name || integrationId
+    return { ok: true, row: await getScheduleRow(integrationId) }
   } catch {
-    return integrationId
+    return { ok: false }
   }
 }
 
@@ -152,7 +172,18 @@ async function applySchedule(row: DirectoryScheduleRow | null, options: ApplySch
   // pre-§7.8 hardcoded literal every existing integration schedules under today.
   const timezone = resolveDirectoryScheduleTimezone(row.schedule_timezone)
   const scheduleHandler = async () => {
-    await runScheduledSync(row.id, await resolveScheduledIntegrationName(row.id))
+    const read = await readScheduledRow(row.id)
+    if (!read.ok) {
+      logger.warn(`Skipped scheduled directory sync for ${row.id}: its organization status could not be read`)
+      return
+    }
+    const currentRow = read.row
+    if (currentRow?.org_inactive === true) {
+      logger.info(`Skipped scheduled directory sync for ${row.id}: its organization is not active`)
+      await applySchedule(currentRow)
+      return
+    }
+    await runScheduledSync(row.id, currentRow?.name || row.id)
   }
   try {
     // `SchedulerServiceImpl.reschedule()` only swaps the cron expression — it keeps the
@@ -162,7 +193,7 @@ async function applySchedule(row: DirectoryScheduleRow | null, options: ApplySch
     // process restarts. Detect that and fall through to unschedule+schedule (a fresh job,
     // fresh options) instead of reschedule-in-place; an unchanged timezone keeps the
     // existing reschedule-in-place path (job stats/runCount survive, matching every other
-    // cron-only edit — see the P3-2 comment on `resolveScheduledIntegrationName`).
+    // cron-only edit — see the P3-2 comment on `readScheduledRow`).
     const existingTimezone = resolveDirectoryScheduleTimezone(existingJob?.options?.timezone)
     if (existingJob && existingTimezone === timezone) {
       await scheduler.reschedule(jobName, cronExpression)
