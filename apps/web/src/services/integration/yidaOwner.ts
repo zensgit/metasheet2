@@ -118,6 +118,8 @@ export interface YidaHistoryItem {
   readonly changes: readonly Readonly<{ fieldId: string; before: HistoryCell; after: HistoryCell }>[]
   readonly reviewToken: string | null
   readonly reviewedAt: string | null
+  /** Only on a prepared delivery. Locates its authorization; never proves that a retry is allowed. */
+  readonly grantId?: string
 }
 export interface YidaOwnerObservation {
   /** Present only when the server has proof that a prepared delivery failed before creation. */
@@ -259,12 +261,13 @@ function historyCell(value: unknown): HistoryCell {
 }
 function historyItem(value: unknown, version: number): YidaHistoryItem {
   const row = object(value, ['recordId', 'sourceKind', 'ledgerId', 'status', 'updatedAt', 'settingVersion', 'comparison',
-    'changes', 'reviewToken', 'reviewedAt'])
+    'changes', 'reviewToken', 'reviewedAt'], ['grantId'])
+  const located = Object.prototype.hasOwnProperty.call(row, 'grantId')
   const { status, comparison, sourceKind } = row
   if (sourceKind !== 'sheet' && (sourceKind !== 'plm' || status === 'filtered')) invalid()
   if (typeof status !== 'string' || ![...deliveryStates, 'reconciled_existing', 'unsubmitted', 'filtered'].includes(status)
     || typeof comparison !== 'string' || !['none', 'unchanged', 'changed', 'reviewed', 'unavailable'].includes(comparison)
-    || !Array.isArray(row.changes) || row.changes.length > 64) invalid()
+    || !Array.isArray(row.changes) || row.changes.length > 64 || (located && status !== 'prepared')) invalid()
   const noDelivery = status === 'unsubmitted' || status === 'filtered'
   const reviewed = comparison === 'reviewed'
   const reviewable = status === 'acknowledged' && comparison === 'changed'
@@ -281,7 +284,7 @@ function historyItem(value: unknown, version: number): YidaHistoryItem {
     status: status as YidaHistoryItem['status'], updatedAt: noDelivery ? null : historyTime(row.updatedAt),
     settingVersion: integer(row.settingVersion, 1, version), comparison: comparison as YidaHistoryItem['comparison'],
     changes: Object.freeze(changes), reviewToken: reviewable ? digest(row.reviewToken) : null,
-    reviewedAt: reviewed ? historyTime(row.reviewedAt) : null })
+    reviewedAt: reviewed ? historyTime(row.reviewedAt) : null, ...(located ? { grantId: uuid(row.grantId) } : {}) })
 }
 function sheetSource(value: unknown): YidaOwnerSheetSource {
   const row = object(value, ['kind', 'sheetId', 'columns'], ['viewId'])

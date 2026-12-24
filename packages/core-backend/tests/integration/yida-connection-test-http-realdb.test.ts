@@ -734,6 +734,37 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(delivered).toHaveLength(1)
   }, 30000)
 
+  it('#7251/#7279: a reloaded page finds the authorization of a failed delivery and keeps its single retry', async () => {
+    const { targetRef, post, save } = await managedTarget(true)
+    data(await post('save', save), 200)
+    const scope = { sheetId, targetRef, version: 1 }
+    const history = async () => (data(await post('history', { ...scope, recordIds: ['shown'] }), 200).items as Row[])
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const { grantId } = data(await http('POST', '/approvals', command), 201)
+    // An authorization alone is not a delivery and must not be listed.
+    expect(await history()).toEqual([expect.objectContaining({ ledgerId: null, status: 'unsubmitted' })])
+    tokenOutcome = 'reject'
+    expect(data(await http('POST', '/submissions', { grantId, submissionId: randomUUID() }), 200))
+      .toMatchObject({ status: 'prepared', retryAvailable: true })
+    tokenOutcome = 'ok'
+    const before = await counts()
+    const [item] = await history()
+    expect(item).toEqual({ recordId: 'shown', sourceKind: 'plm', ledgerId: expect.any(String), status: 'prepared',
+      updatedAt: expect.any(String), settingVersion: 1, comparison: 'none', changes: [], reviewToken: null, reviewedAt: null, grantId })
+    expect(await counts()).toEqual(before)
+    // Nothing from the previous page is needed: the listed number alone leads to the server's decision.
+    expect(data(await http('GET', '/approvals/' + String(item.grantId)), 200))
+      .toMatchObject({ retryAvailable: true, delivery: { id: item.ledgerId } })
+    const retry = (submissionId: string) => http('POST', '/submissions/retry', { grantId: item.grantId, submissionId, acknowledgeOnce: true })
+    expect(data(await retry(randomUUID()), 200)).toMatchObject({ status: 'acknowledged', externalWriteAttempted: true })
+    // The one retry is used up. Submission refusals are masked by the route; what matters is that nothing is sent.
+    expect((await retry(randomUUID())).status).toBeGreaterThanOrEqual(400)
+    const [sent] = await history()
+    expect(sent).toMatchObject({ ledgerId: item.ledgerId, status: 'acknowledged' })
+    expect(sent).not.toHaveProperty('grantId')
+    expect(delivered).toHaveLength(1)
+  }, 30000)
+
   it('#7279: two rows and two targets get independent, replay-safe approvals and only send on explicit submission', async () => {
     const { targetRef, post, save, addTarget } = await managedTarget()
     data(await post('save', save), 200)
