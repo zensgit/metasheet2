@@ -28,3 +28,8 @@ function containsNull(value: unknown, type: string): boolean {
     return false
   }
 }
+
+/** The NUL rule alone (no date rule), for writers that check a value just before it is stored. */
+export function cellHasNull(type: string, value: unknown): boolean {
+  return containsNull(value, type)
+}

@@ -78,6 +78,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { MetaSheetServer } from '../../src/index'
+import { MultitableRecordValidationError } from '../../src/multitable/records'
 import { reconstructRecordsAtT } from '../../src/multitable/record-reconstructor'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { activateCheckpoint, type QueryFn } from '../../src/multitable/history-trust-checkpoint'
@@ -794,5 +795,31 @@ describeIfDatabase('D-1c slice ② — plugin-SDK createRecord/patchRecord write
       expect(pv.status).toBe(200) // NOT 409 content_mismatch — the exclusion holds even though the values match here
       expect(pv.body?.data?.summary?.visibleRevertCount).toBe(0) // live == state at the sealed create endpoint — nothing to revert
     })
+  })
+
+  // ── #6866 — a NUL never reaches PostgreSQL through the plugin SDK ──────────────────────────────────
+  test('rejects a NUL in a plugin-SDK record value before it reaches PostgreSQL', async () => {
+    const bad = `a${String.fromCharCode(0)}b`
+    const literal = `a${String.fromCharCode(92)}u0000b`
+    const existing = await sdk.createRecord({ sheetId: SHEET_MAIN, data: { [FLD_TITLE]: 'before' } })
+    const state = async () => ({
+      records: (await q('SELECT id, version, data FROM meta_records WHERE sheet_id = $1 ORDER BY id', [SHEET_MAIN])).rows,
+      revisions: (await q('SELECT count(*)::int AS c FROM meta_record_revisions WHERE sheet_id = $1', [SHEET_MAIN])).rows,
+    })
+    const before = await state()
+
+    for (const attempt of [
+      () => sdk.createRecord({ sheetId: SHEET_MAIN, data: { [FLD_TITLE]: bad } }),
+      () => sdk.patchRecord({ sheetId: SHEET_MAIN, recordId: existing.id, changes: { [FLD_TITLE]: bad } }),
+    ]) {
+      const error = await attempt().catch((err: unknown) => err)
+      expect(error).toBeInstanceOf(MultitableRecordValidationError)
+      expect((error as { code?: string }).code).toBe('VALIDATION_ERROR')
+      expect(await state()).toEqual(before)
+    }
+
+    const kept = await sdk.createRecord({ sheetId: SHEET_MAIN, data: { [FLD_TITLE]: literal } })
+    const stored = await q('SELECT data FROM meta_records WHERE id = $1', [kept.id])
+    expect((stored.rows[0] as { data: Record<string, unknown> }).data[FLD_TITLE]).toBe(literal)
   })
 })

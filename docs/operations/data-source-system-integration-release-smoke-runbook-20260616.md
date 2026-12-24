@@ -372,7 +372,11 @@ Current #2720 checkpoint as of 2026-06-17:
   further Apply/write validation. The C6 test-only keys are retired when they
   are absent from `app.env`; the PM2 helper recreates the app if a previous PM2
   definition still contains those keys, and it also recreates the app if PM2
-  `jlist` cannot inspect the app while `describe` still proves the app exists.
+  `jlist` exits non-zero or omits the app while `describe` still proves the app
+  exists. If `jlist` succeeds but its list cannot be parsed, or holds conflicting
+  settings, the helper stops with `PACKAGE_PM2_CONFIG_UNVERIFIED` and changes
+  nothing. The message gives recovery steps for conflicting settings; for an
+  unreadable list, inspect it under the same account before any deletion.
   Restart-only reuse is not a valid cleanup path when the retired keys are
   absent from `app.env`. Required values-free evidence:
   `appEnvFailureInjectionMarkersPresent=false`,

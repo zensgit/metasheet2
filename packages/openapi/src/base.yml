@@ -5823,21 +5823,23 @@ components:
           items: { $ref: '#/components/schemas/MultitableBatchGroup' }
     MultitableBatchGroup:
       type: object
-      required: [id, position, values, records, instanceId, status, errorCode, hasRequest, ownerIds]
+      required: [id, position, values, revision, records, instanceId, status, errorCode, hasRequest, ownerIds]
       properties:
         id: { type: string, format: uuid }
         position: { type: integer, minimum: 0 }
         values: { type: array, items: {}, description: Normalized values in grouping-field order. }
+        revision: { type: string, description: 'Identifies the saved record versions of this group and the record data returned with it. Pass it back on send to refuse a group that was refreshed, or whose returned data changed, after it was reviewed.' }
         records:
           type: array
           items:
             type: object
-            required: [id, label, data, changed]
+            required: [id, label, data, changed, missing]
             properties:
               id: { type: string }
               label: { type: string }
               data: { type: object, additionalProperties: true, description: Current data masked to readable fields. }
-              changed: { type: boolean, description: Current record version differs from the saved snapshot. }
+              changed: { type: boolean, description: Current record version differs from the saved snapshot. Also true for a missing record. }
+              missing: { type: boolean, description: The record was deleted. Its data is empty and an unsent group that contains it cannot be sent or refreshed. }
         instanceId: { type: string, format: uuid, nullable: true }
         status: { type: string, description: Bound approval status or draft/failed for an unsent group. }
         errorCode: { type: string, nullable: true }
@@ -5871,6 +5873,7 @@ components:
           type: object
           additionalProperties: true
           description: Request form values, treated as empty when omitted. With owner routing, batch_handler_users is server-managed.
+        revision: { type: string, minLength: 1, maxLength: 200, description: Group revision that was reviewed. A mismatch on an unsent group returns 409. When omitted the saved record versions are still checked. }
     MultitableBatchRoutePreviewRequest:
       type: object
       additionalProperties: false

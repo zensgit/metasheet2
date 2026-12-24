@@ -1394,8 +1394,30 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "iPaaS S1-b — an automation step may read an external system through an APPROVED configured read. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ by plugin-integration-core before every outbound call of the ConnectionCallPort (lib/connection-call-service.cjs) and by the adapter listing, which reports automationCallable=false while it is OFF. Off: callRead answers action_disabled before any lookup. On: reads only (kind data-source:sql-readonly, modes single_record and list_page, at most 99 rows per call), never a write. DORMANT in S1-b: no rule action calls the port yet; the core save and trigger read points arrive with S3. It implies no other switch. danger=high: ON lets a saved rule read a bound external system.",
+      "iPaaS S1-b — an automation step may read an external system through an APPROVED configured read. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ by plugin-integration-core before every outbound call of the ConnectionCallPort (lib/connection-call-service.cjs) and by the adapter listing, which reports automationCallable=false while it is OFF; and by core whenever a rule carrying a call_connection action is saved, left enabled or retried, and on every run of the step (packages/core-backend/src/multitable/automation-call-connection.ts, action CHECK zzzz20261223120000). Off: callRead answers action_disabled before any lookup, and such a save is refused 403 CALL_CONNECTION_DISABLED. On: reads only (kind data-source:sql-readonly, modes single_record and list_page, at most 99 rows per call), never a write. A run while OFF is skipped(action_disabled), which stops the rule. It implies no other switch. danger=high: ON lets a saved rule read a bound external system.",
     source: 'plugins/plugin-integration-core/lib/connection-call-admission.cjs#isCallConnectionEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS — an automation step WRITING to an external system (ADR adr-ipaas-steps-s1-s4-20261116 §4.3; owner layer O ②/③). REGISTERED, NOT READ: operation.kind write_target_config is refused at save (400) WHATEVER this switch says, and the port has no write method. Default OFF; exact literal 'true' only. A later, owner-approved slice adds the read points. danger=high: once read, ON lets an automation rule write an external system unattended.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#CALL_CONNECTION_FLAGS_NOT_READ',
+  },
+  {
+    key: 'AUTOMATION_STEP_OUTPUTS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "iPaaS S3-a1 — a step of a rule may publish named output columns and a later step may use them as {{steps.<name>.output…}} (packages/core-backend/src/multitable/automation-call-connection.ts). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at save: OFF refuses a rule with a stepKey or a steps.* value (403 STEP_OUTPUTS_DISABLED); ON also refuses a steps.* value in an action that cannot use one. READ on every run of a step that uses either: OFF is skipped(action_disabled). It implies no other switch. danger=medium: ON lets one step's result choose what a later read asks for.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isAutomationStepOutputsEnabled',
   },
   {
     key: 'ENABLE_SCHEDULER_LEADER_LOCK',
