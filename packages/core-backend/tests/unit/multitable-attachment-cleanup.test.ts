@@ -280,7 +280,7 @@ describe('cleanupOrphanMultitableAttachments', () => {
       queryFn,
       storage,
       logger: new Logger('AttachmentCleanupTest'),
-    })).resolves.toEqual({ inspected: 0, deleted: 1, skipped: 1 })
+    })).resolves.toEqual({ inspected: 2, deleted: 1, skipped: 1 })
 
     const pending = queryFn.mock.calls[0]
     expect(String(pending?.[0])).toContain('record_id IS NULL')

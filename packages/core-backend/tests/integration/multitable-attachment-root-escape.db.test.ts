@@ -158,7 +158,7 @@ describeDb('F10 multitable-attachments default-deleter root-escape containment (
     expect(state.blobPurgedAt).toBeNull()
 
     // The next run comes back to the tombstone and is refused the same way.
-    expect(await cleanupOrphanMultitableAttachments({ queryFn, retentionHours: 24 })).toEqual({ inspected: 0, deleted: 0, skipped: 1 })
+    expect(await cleanupOrphanMultitableAttachments({ queryFn, retentionHours: 24 })).toEqual({ inspected: 1, deleted: 0, skipped: 1 })
     expect(await pathExists(victim2)).toBe(true)
     expect((await attachmentRowState('esc-draft-1')).blobPurgedAt).toBeNull()
   })

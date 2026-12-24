@@ -284,6 +284,7 @@ export async function cleanupOrphanMultitableAttachments(
   try {
     let deleted = 0
     let skipped = 0
+    let retried = 0
     // The tombstones of earlier runs whose stored file is still there (its removal failed, or the run ended
     // before it): the purge claim marks them. The one not tried for longest first. With the source-pin guard
     // they are the blob purge sweep's, which takes the sheet fence again.
@@ -299,6 +300,7 @@ export async function cleanupOrphanMultitableAttachments(
           LIMIT $1`,
         [batchSize],
       )
+      retried = pending.rows.length
       for (const claimed of pending.rows) {
         if (await purgeClaimedDraft({ queryFn, storage, logger, sourcePinGuard, claimed })) {
           deleted += 1
@@ -355,11 +357,11 @@ export async function cleanupOrphanMultitableAttachments(
     }
 
     if (deleted > 0 || skipped > 0) {
-      logger.info(`Multitable attachment cleanup processed ${rows.rows.length} row(s), deleted=${deleted}, skipped=${skipped}`)
+      logger.info(`Multitable attachment cleanup processed ${retried + rows.rows.length} row(s), deleted=${deleted}, skipped=${skipped}`)
     }
 
     return {
-      inspected: rows.rows.length,
+      inspected: retried + rows.rows.length,
       deleted,
       skipped,
     }
