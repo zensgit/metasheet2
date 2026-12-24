@@ -303,19 +303,20 @@ watch(dialogElement, (dialog) => {
   if (!dialog) {
     const origin = prefillFocusOrigin
     prefillFocusOrigin = null
-    // Only an explicit dismissal can return focus, after the modal has released it.
+    // Focus goes back only after the modal has released it, and never away from another control.
     if (origin?.restoreOnClose && origin.trigger.isConnected && document.activeElement === document.body
       && (origin.isCurrent?.() ?? true)) {
       origin.trigger.focus({ preventScroll: true })
     }
     return
   }
-  if (!props.prefillStatus) return
   const trigger = document.activeElement
   if (trigger instanceof HTMLElement && trigger !== document.body) {
-    prefillFocusOrigin = { trigger, isCurrent: props.canRestorePrefillFocus, restoreOnClose: false }
+    // A prefilled dialog returns the focus on an explicit dismissal only (onCancel); the plain one also after a save,
+    // else Ctrl+Z reaches no grid.
+    prefillFocusOrigin = { trigger, isCurrent: props.canRestorePrefillFocus, restoreOnClose: !props.prefillStatus }
   }
-  dialog.focus({ preventScroll: true })
+  if (props.prefillStatus) dialog.focus({ preventScroll: true })
 }, { flush: 'post' })
 watch(() => props.submitting, (submitting) => {
   if (!submitting || !props.visible || !props.prefillStatus) return
