@@ -2,12 +2,13 @@
   <div class="meta-kanban">
     <div v-if="!groupField" class="meta-kanban__empty">
       <div class="meta-kanban__empty-icon">&#x1F4CA;</div>
-      <p>{{ viewRenderLabel('kanban.selectFieldPromptPrefix', isZh) }}<strong>{{ fieldTypeLabel('select', isZh) }}</strong>{{ viewRenderLabel('kanban.selectFieldPromptSuffix', isZh) }}</p>
-      <select class="meta-kanban__field-select" :value="kanbanDraft.groupFieldId ?? ''" @change="onPickGroupField($event)">
+      <p v-if="settingsLocked">{{ viewSettingsLockedHint }}</p>
+      <p v-else>{{ viewRenderLabel('kanban.selectFieldPromptPrefix', isZh) }}<strong>{{ fieldTypeLabel('select', isZh) }}</strong>{{ viewRenderLabel('kanban.selectFieldPromptSuffix', isZh) }}</p>
+      <select class="meta-kanban__field-select" :disabled="settingsLocked" :title="settingsLockedTitle" :value="kanbanDraft.groupFieldId ?? ''" @change="onPickGroupField($event)">
         <option value="">{{ viewRenderLabel('common.chooseField', isZh) }}</option>
         <option v-for="f in selectFields" :key="f.id" :value="f.id">{{ f.name }}</option>
       </select>
-      <p v-if="!selectFields.length" class="meta-kanban__empty-hint">{{ viewRenderLabel('kanban.noSelectFields', isZh) }}</p>
+      <p v-if="!settingsLocked && !selectFields.length" class="meta-kanban__empty-hint">{{ viewRenderLabel('kanban.noSelectFields', isZh) }}</p>
       <MtButton v-if="canCreate" variant="plain" class="meta-kanban__header-add" @click="emit('create-record', {})">{{ viewRenderLabel('common.addRecord', isZh) }}</MtButton>
     </div>
 
@@ -15,14 +16,14 @@
       <div class="meta-kanban__header">
         <label class="meta-kanban__header-field">
           <span>{{ viewRenderLabel('gantt.group', isZh) }}</span>
-          <select class="meta-kanban__field-select" :value="kanbanDraft.groupFieldId ?? ''" @change="onPickGroupField($event)">
+          <select class="meta-kanban__field-select" :disabled="settingsLocked" :title="settingsLockedTitle" :value="kanbanDraft.groupFieldId ?? ''" @change="onPickGroupField($event)">
             <option value="">{{ viewRenderLabel('common.none', isZh) }}</option>
             <option v-for="field in selectFields" :key="field.id" :value="field.id">{{ field.name }}</option>
           </select>
         </label>
         <label v-if="swimlaneFieldCandidates.length" class="meta-kanban__header-field">
           <span>{{ viewRenderLabel('kanban.swimlane', isZh) }}</span>
-          <select class="meta-kanban__field-select" :value="kanbanDraft.swimlaneFieldId ?? ''" @change="onPickSwimlaneField($event)">
+          <select class="meta-kanban__field-select" :disabled="settingsLocked" :title="settingsLockedTitle" :value="kanbanDraft.swimlaneFieldId ?? ''" @change="onPickSwimlaneField($event)">
             <option value="">{{ viewRenderLabel('common.none', isZh) }}</option>
             <option v-for="field in swimlaneFieldCandidates" :key="field.id" :value="field.id">{{ field.name }}</option>
           </select>
@@ -35,6 +36,7 @@
               <input
                 type="checkbox"
                 :checked="kanbanDraft.cardFieldIds.includes(field.id)"
+                :disabled="settingsLocked" :title="settingsLockedTitle"
                 @change="toggleCardField(field.id)"
               />
               <span>{{ field.name }}</span>
@@ -42,7 +44,7 @@
           </div>
         </details>
         <MtButton v-if="canCreate" variant="plain" class="meta-kanban__header-add" @click="emit('create-record', {})">{{ viewRenderLabel('common.addRecord', isZh) }}</MtButton>
-        <MtButton variant="ghost" class="meta-kanban__change-btn" @click="onClearGroupField">{{ viewRenderLabel('kanban.clear', isZh) }}</MtButton>
+        <MtButton variant="ghost" class="meta-kanban__change-btn" :disabled="settingsLocked" :title="settingsLockedTitle" @click="onClearGroupField">{{ viewRenderLabel('kanban.clear', isZh) }}</MtButton>
       </div>
 
       <div class="meta-kanban__board" :class="{ 'meta-kanban__board--swimlaned': !!swimlaneField }">
@@ -135,6 +137,7 @@ import type { LinkedRecordSummary, MetaAttachment, MetaField, MetaKanbanViewConf
 import { resolveKanbanViewConfig } from '../utils/view-config'
 import { formatFieldDisplay } from '../utils/field-display'
 import { useLocale } from '../../composables/useLocale'
+import { useViewConfigDraftGuard } from '../composables/useViewConfigDraftGuard'
 import MetaCommentActionChip from './MetaCommentActionChip.vue'
 import MetaCommentAffordance from './MetaCommentAffordance.vue'
 import { MtButton } from '../ui'
@@ -166,6 +169,11 @@ const props = defineProps<{
   personSummaries?: Record<string, Record<string, PersonSummary[]>>
   attachmentSummaries?: Record<string, Record<string, MetaAttachment[]>>
   commentPresence?: Record<string, MultitableCommentPresenceSummary | undefined>
+  // The active view's id, the count of its settings writes that were refused or failed, and (non-empty) the reason this
+  // member may not change its shared settings — see useViewConfigDraftGuard.
+  viewId?: string | null
+  viewConfigRefusals?: number
+  viewSettingsLockedHint?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -210,13 +218,16 @@ watch(
     const normalized = normalizeKanbanConfig(config)
     const configKey = JSON.stringify(normalized)
     if (pendingConfigKey.value && pendingConfigKey.value !== configKey) return
-    kanbanDraft.groupFieldId = normalized.groupFieldId
-    kanbanDraft.swimlaneFieldId = normalized.swimlaneFieldId
-    kanbanDraft.cardFieldIds = normalized.cardFieldIds
+    Object.assign(kanbanDraft, normalized)
     if (pendingConfigKey.value === configKey) pendingConfigKey.value = null
   },
   { immediate: true },
 )
+const { settingsLocked, settingsLockedTitle } = useViewConfigDraftGuard(props, () => {
+  pendingConfigKey.value = null
+  dragRecordId = null
+  Object.assign(kanbanDraft, normalizeKanbanConfig(kanbanConfig.value))
+})
 
 const selectFields = computed(() => props.fields.filter((f) => f.type === 'select'))
 
@@ -372,6 +383,7 @@ function onClearGroupField() {
 }
 
 function emitConfigUpdate(next: Partial<Required<MetaKanbanViewConfig>>) {
+  if (settingsLocked.value) return
   const normalized = normalizeKanbanConfig({
     groupFieldId: kanbanDraft.groupFieldId,
     swimlaneFieldId: kanbanDraft.swimlaneFieldId,

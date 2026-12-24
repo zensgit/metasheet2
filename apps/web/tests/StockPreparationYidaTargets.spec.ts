@@ -755,6 +755,24 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await send([a1])
     })
 
+    it('names a sheet value without a matching YiDa option as something to correct, not as an unfinished operation', async () => {
+      selectedIds.value = ['record1', 'record2']
+      await open()
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      matched(a1)
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', 422))
+      matched(b1)
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_UNAVAILABLE', 503))
+      await click('sp-target-preview')
+      expect(sent('/target-settings/draft')).toHaveLength(4)
+      expect(a2.card().textContent).toContain('来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。')
+      expect(a2.card().textContent).not.toContain('YIDA_')
+      expect(a2.card().querySelector('dl')).toBeNull()
+      // Every other refusal keeps its text.
+      expect(b2.card().textContent).toContain('操作未完成（YIDA_SEND_APPROVAL_UNAVAILABLE），请核对后重新预览。')
+      expect(q('sp-batch-counts').textContent).toContain('可授权 2 · 已过滤 0 · 重复 0 · 无权 0 · 待核对 2')
+    })
+
     it('continues independent grants after drift, shows only successes and never retries successful or unknown submissions', async () => {
       await arrange()
       await click('sp-batch-all'); await click('sp-batch-review')
