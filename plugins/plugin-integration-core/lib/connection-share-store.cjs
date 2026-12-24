@@ -19,6 +19,12 @@ function shareTarget(system) {
   return ownerId && typeof connectionId === 'string' && connectionId.trim() ? { ownerId, connectionId } : null
 }
 
+/** Would `open` accept this person for this system? Only decides what a screen offers; `open` checks again. */
+function canShare(system, requesterId) {
+  const target = shareTarget(system)
+  return Boolean(target && requesterId && target.ownerId === requesterId)
+}
+
 function activeWhere(tenantId) {
   return { tenant_id: tenantId, scope: 'tenant', revoked_at: null }
 }
@@ -89,6 +95,7 @@ function createConnectionShareStore({ db, env = process.env }) {
 
   return Object.freeze({
     enabled,
+    canShare,
     getActive,
     sharedSystemIds,
     open: (input) => change(input, true),

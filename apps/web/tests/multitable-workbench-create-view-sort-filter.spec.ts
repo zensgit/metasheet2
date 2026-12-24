@@ -107,20 +107,33 @@ vi.mock('../src/multitable/import/bulk-import', () => ({
 
 // NOT mocked on purpose: useMultitableGrid, MetaToolbar.vue, MetaViewManager.vue.
 vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: stubComponent('MetaSheetViewRail') }))
-// MetaGridTable stub that renders the sortRules the workbench hands it and can emit reorder-field.
+// MetaGridTable stub that renders the sortRules (and the view-settings lock) the workbench hands it and can emit
+// reorder-field and the header / footer events that write view settings.
 const gridTableProbe = vi.hoisted(() => ({
   emitReorder: null as null | ((fromId: string, toId: string) => void),
   goToPage: null as null | ((page: number) => void),
+  emit: null as null | ((event: 'toggle-sort' | 'set-frozen' | 'set-frozen-rows' | 'set-aggregation' | 'resize-column' | 'toggle-group', ...args: unknown[]) => void),
 }))
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
   default: defineComponent({
     name: 'MetaGridTable',
-    props: { sortRules: { type: Array, default: () => [] } },
-    emits: ['reorder-field', 'go-to-page'],
+    props: {
+      sortRules: { type: Array, default: () => [] },
+      sortLocked: { type: Boolean, default: false },
+      viewSettingsLockedHint: { type: String, default: null },
+      rowDensity: { type: String, default: '' },
+      collapsedGroupKeys: { type: Array, default: () => [] },
+    },
+    emits: ['reorder-field', 'go-to-page', 'toggle-sort', 'set-frozen', 'set-frozen-rows', 'set-aggregation', 'resize-column', 'toggle-group'],
     setup(props, { emit }) {
       gridTableProbe.goToPage = (page) => emit('go-to-page', page)
       gridTableProbe.emitReorder = (fromId: string, toId: string) => emit('reorder-field', fromId, toId)
-      return () => h('div', { 'data-stub-MetaGridTable': 'true', 'data-sort-rules': JSON.stringify(props.sortRules) })
+      gridTableProbe.emit = (event, ...args) => emit(event, ...args)
+      return () => h('div', {
+        'data-stub-MetaGridTable': 'true', 'data-sort-rules': JSON.stringify(props.sortRules),
+        'data-sort-locked': String(props.sortLocked), 'data-view-locked-hint': props.viewSettingsLockedHint ?? '',
+        'data-row-density': props.rowDensity, 'data-collapsed': JSON.stringify(props.collapsedGroupKeys),
+      })
     },
   }),
 }))
@@ -130,7 +143,28 @@ vi.mock('../src/multitable/components/MetaCommentsDrawer.vue', () => ({ default:
 vi.mock('../src/multitable/components/MetaLinkPicker.vue', () => ({ default: stubComponent('MetaLinkPicker') }))
 vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({ default: stubComponent('MetaFieldManager') }))
 vi.mock('../src/multitable/components/MetaKanbanView.vue', () => ({ default: stubComponent('MetaKanbanView') }))
-vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({ default: stubComponent('MetaGalleryView') }))
+// MetaGalleryView stub that renders what the workbench hands every in-place-settings view (the active view's id and
+// stored config, the lock hint, the refused-write count) and can emit update-view-config.
+const galleryProbe = vi.hoisted(() => ({ emitConfig: null as null | ((config: Record<string, unknown>) => void) }))
+vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({
+  default: defineComponent({
+    name: 'MetaGalleryView',
+    props: {
+      viewId: { type: String, default: '' },
+      viewConfig: { type: Object, default: null },
+      viewSettingsLockedHint: { type: String, default: null },
+      viewConfigRefusals: { type: Number, default: -1 },
+    },
+    emits: ['update-view-config'],
+    setup(props, { emit }) {
+      galleryProbe.emitConfig = (config) => emit('update-view-config', { config })
+      return () => h('div', {
+        'data-stub-MetaGalleryView': 'true', 'data-view-id': props.viewId, 'data-view-config': JSON.stringify(props.viewConfig),
+        'data-view-locked-hint': props.viewSettingsLockedHint ?? '', 'data-refusals': String(props.viewConfigRefusals),
+      })
+    },
+  }),
+}))
 vi.mock('../src/multitable/components/MetaCalendarView.vue', () => ({ default: stubComponent('MetaCalendarView') }))
 vi.mock('../src/multitable/components/MetaTimelineView.vue', () => ({ default: stubComponent('MetaTimelineView') }))
 vi.mock('../src/multitable/components/MetaImportModal.vue', () => ({ default: stubComponent('MetaImportModal') }))
@@ -161,6 +195,7 @@ vi.mock('../src/multitable/components/MetaToast.vue', () => ({
 import MultitableWorkbench from '../src/multitable/views/MultitableWorkbench.vue'
 import { multitableClient } from '../src/multitable/api/client'
 import { useMultitableSheetRealtime } from '../src/multitable/composables/useMultitableSheetRealtime'
+import { useLocale } from '../src/composables/useLocale'
 
 type StoredView = {
   id: string
@@ -171,6 +206,7 @@ type StoredView = {
   filterInfo: Record<string, unknown>
   groupInfo: Record<string, unknown>
   hiddenFieldIds: string[]
+  config?: Record<string, unknown>
 }
 
 const FIELDS = [
@@ -212,11 +248,23 @@ function otherView(): StoredView {
   }
 }
 
-function setup(opts: { personal?: boolean; extraView?: boolean; paged?: boolean } = {}) {
+// `readOnlyViews` (owner decision 2026-12-24): the server annotated these views `canConfigure: false` for this member —
+// a read grant on a view of a sheet where they hold view management.
+// `galleries`: two more views, both galleries with their own stored config. `viewPermissions`: the sheet context's
+// annotation, as given. `loadedViewPermissions`: what GET /view answers for a view once its data arrives.
+type ViewPermission = { canAccess: boolean; canConfigure: boolean; canDelete: boolean }
+function setup(opts: {
+  personal?: boolean; extraView?: boolean; paged?: boolean; readOnlyViews?: string[]; galleries?: boolean
+  viewPermissions?: Record<string, ViewPermission>; loadedViewPermissions?: Record<string, ViewPermission>
+} = {}) {
   // In-memory view store behind the grid's client (POST /views stores `{}` facets for a blank create).
   const store: Record<string, StoredView> = opts.personal || opts.extraView
     ? { view_grid: allRecords(), view_other: otherView() }
     : { view_grid: allRecords() }
+  if (opts.galleries) {
+    store.view_gal_a = { ...otherView(), id: 'view_gal_a', name: 'Gallery A', type: 'gallery', hiddenFieldIds: [], config: { columns: 2 } }
+    store.view_gal_b = { ...otherView(), id: 'view_gal_b', name: 'Gallery B', type: 'gallery', hiddenFieldIds: [], config: { columns: 4 } }
+  }
   // #6075 round 3 knobs. `forbiddenUpdates`: a view id here answers the grid's AND the workbench's PATCHes with a 403
   // (a viewer without canManageViews), shaped like the MultitableApiError client.ts throws. `parkWorkbenchUpdates` /
   // `parkRestore`: the workbench's own PATCH (视图管理 save) / the config-restore execute is parked until the test lands
@@ -249,6 +297,7 @@ function setup(opts: { personal?: boolean; extraView?: boolean; paged?: boolean 
       page: opts.paged
         ? { offset: params.offset, limit: params.limit, total: 125, hasMore: false }
         : { offset: 0, limit: 50, total: 0, hasMore: false },
+      ...(opts.loadedViewPermissions?.[vid] ? { meta: { permissions: { viewPermissions: { [vid]: opts.loadedViewPermissions[vid] } } } } : {}),
     } as never
   })
   // Mimics PATCH /views/:id: JSON drops `undefined`, and a key absent from the body KEEPS the stored value.
@@ -260,6 +309,7 @@ function setup(opts: { personal?: boolean; extraView?: boolean; paged?: boolean 
       if (body.filterInfo !== undefined) current.filterInfo = body.filterInfo
       if (body.groupInfo !== undefined) current.groupInfo = body.groupInfo
       if (body.hiddenFieldIds !== undefined) current.hiddenFieldIds = body.hiddenFieldIds
+      if (body.config !== undefined) current.config = body.config
     }
   }
   // The GRID's writes (toolbar / header click / hidden columns) go through the shared multitableClient…
@@ -312,6 +362,7 @@ function setup(opts: { personal?: boolean; extraView?: boolean; paged?: boolean 
     else apply()
     return {}
   })
+  const deleteView = vi.fn(async () => ({}))
   // Personal column order (only reached in the personal-mode setup).
   const getPersonalViewConfig = vi.fn(async () => ({ viewId: 'view_other', config: null, updatedAt: null }))
   const putPersonalViewConfig = vi.fn(async () => ({ viewId: 'view_other', config: {}, updatedAt: null }))
@@ -333,7 +384,7 @@ function setup(opts: { personal?: boolean; extraView?: boolean; paged?: boolean 
       updateField: vi.fn(),
       deleteField: vi.fn(),
       createView,
-      deleteView: vi.fn(),
+      deleteView,
       patchRecords: vi.fn(),
       submitForm: vi.fn(),
     },
@@ -352,7 +403,10 @@ function setup(opts: { personal?: boolean; extraView?: boolean; paged?: boolean 
     ...(opts.personal ? { personalOverrideViewIds: ref(['view_other']) } : {}),
     capabilityOrigin: ref(null),
     fieldPermissions: ref({}),
-    viewPermissions: ref({}),
+    viewPermissions: ref({
+      ...Object.fromEntries((opts.readOnlyViews ?? []).map((id) => [id, { canAccess: true, canConfigure: false, canDelete: false }])),
+      ...opts.viewPermissions,
+    }),
     activeView: computed(() => views.value.find((view) => view.id === activeViewId.value) ?? null),
     loading: ref(false),
     error: ref<string | null>(null),
@@ -370,7 +424,7 @@ function setup(opts: { personal?: boolean; extraView?: boolean; paged?: boolean 
     selectView: vi.fn((viewId: string) => { activeViewId.value = viewId }),
   }
   return {
-    store, loadView, updateView, workbenchUpdateView, createView, activeSheetId, activeViewId, holdLoadsFor, revertedSort,
+    store, loadView, updateView, workbenchUpdateView, createView, deleteView, activeSheetId, activeViewId, holdLoadsFor, revertedSort,
     getConfigHistory, getConfigRestorePreview, executeConfigRestore, getPersonalViewConfig, putPersonalViewConfig,
     forbiddenUpdates, control, landParked, parkedCount: () => parked.length,
   }
@@ -937,5 +991,341 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
 
     expect(env.workbenchUpdateView.mock.calls).toEqual([['view_other', { name: 'Ops view 2' }]])
     expect(gridSortRules(container!)).toEqual([])
+  })
+})
+
+// Owner decision 2026-12-24: the server refuses a change to a view's shared settings from a member whose grant on that
+// view is read only (PATCH / DELETE /views/:viewId → 403). The workbench stops offering those changes as if they were
+// saved: nothing is sent, the controls are read-only, and one hint says why. Everyone else is covered by the suites
+// above, which all run without the annotation (and so with every control live).
+describe('MultitableWorkbench: a view whose shared settings this member may not change (owner decision 2026-12-24)', () => {
+  const HINT_EN = 'Only people with edit rights on this view can change its settings.'
+  const HINT_ZH = '此视图的设置只能由对它有编辑权限的人修改。'
+  let app: VueApp<Element> | null = null
+  let container: HTMLDivElement | null = null
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+  })
+
+  afterEach(() => {
+    if (app) app.unmount()
+    if (container) container.remove()
+    app = null
+    container = null
+    document.body.innerHTML = ''
+    showErrorSpy.mockReset()
+    useLocale().setLocale('en')
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  async function mountWorkbench(opts: Parameters<typeof setup>[0] = {}) {
+    const env = setup(opts)
+    app = createApp(defineComponent({ setup: () => () => h(MultitableWorkbench as Component) }))
+    app.mount(container!)
+    await flushUi()
+    return env
+  }
+  const gridStub = (root: HTMLElement) => root.querySelector('[data-stub-MetaGridTable]') as HTMLElement
+  const toolbarHint = () => document.querySelector('[data-testid="meta-toolbar-view-locked"]')?.textContent ?? null
+
+  it('read-only member: the toolbar panels are read-only under the hint, the grid is told, and nothing is PATCHed', async () => {
+    const env = await mountWorkbench({ readOnlyViews: ['view_grid'] })
+    // The stored rules are still shown.
+    expect(badgeOf(sortTrigger(container!))).toBe('3')
+    expect(badgeOf(filterTrigger(container!))).toBe('1')
+    expect(gridStub(container!).dataset.sortLocked).toBe('true')
+    expect(gridStub(container!).dataset.viewLockedHint).toBe(HINT_EN)
+
+    sortTrigger(container!).click()
+    await flushUi()
+    const panel = document.querySelector('.meta-toolbar__sort-panel') as HTMLFieldSetElement
+    expect(panel.tagName).toBe('FIELDSET')
+    expect(panel.disabled).toBe(true)
+    expect(toolbarHint()).toBe(HINT_EN)
+    for (const control of Array.from(panel.querySelectorAll('button, select')) as HTMLElement[]) {
+      expect(control.matches(':disabled')).toBe(true)
+      control.click()
+    }
+    await flushUi()
+
+    // A header click that reaches the workbench anyway is dropped; so are the pin, the footer aggregation and a resize.
+    vi.useFakeTimers()
+    gridTableProbe.emit!('toggle-sort', 'fld_owner')
+    gridTableProbe.emit!('resize-column', 'fld_title', 240)
+    vi.advanceTimersByTime(1000)
+    vi.useRealTimers()
+    await flushUi()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    gridTableProbe.emit!('set-frozen', ['fld_title'])
+    gridTableProbe.emit!('set-frozen-rows', 1)
+    gridTableProbe.emit!('set-aggregation', { fieldId: 'fld_title', fn: 'count' })
+    await flushUi()
+
+    expect(env.updateView).not.toHaveBeenCalled()
+    expect(env.workbenchUpdateView).not.toHaveBeenCalled()
+    expect(env.store.view_grid).toEqual(allRecords())
+    expect(gridSortRules(container!)).toHaveLength(3)
+    // The three settings edits each say why, with the fixed text only.
+    expect(showErrorSpy.mock.calls).toEqual([[HINT_EN], [HINT_EN], [HINT_EN]])
+  })
+
+  it('read-only member, zh: the hint is in Chinese', async () => {
+    useLocale().setLocale('zh-CN')
+    await mountWorkbench({ readOnlyViews: ['view_grid'] })
+    expect(gridStub(container!).dataset.viewLockedHint).toBe(HINT_ZH)
+    ;(container!.querySelector('.meta-toolbar button[title="排序"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(toolbarHint()).toBe(HINT_ZH)
+  })
+
+  it('where personal views are on, the hint points to 「个人视图」; in personal mode the toolbar is not locked', async () => {
+    // The grid reads / writes the personal config through the shared client.
+    vi.spyOn(multitableClient, 'getPersonalViewConfig').mockResolvedValue({ viewId: 'view_other', config: {} as never, updatedAt: null })
+    const putPersonal = vi.spyOn(multitableClient, 'putPersonalViewConfig').mockResolvedValue({ viewId: 'view_other', config: {} as never, updatedAt: null })
+    const env = await mountWorkbench({ personal: true, readOnlyViews: ['view_grid', 'view_other'] })
+    // view_grid: personal views are on for the sheet, this member has not turned theirs on for this view.
+    sortTrigger(container!).click()
+    await flushUi()
+    expect(toolbarHint()).toBe(`${HINT_EN} To filter, sort, group or hide columns for yourself, turn on "My view".`)
+    expect(gridStub(container!).dataset.sortLocked).toBe('true')
+    sortTrigger(container!).click()
+    await flushUi()
+
+    // view_other: this member's personal view is ON — filter / sort / group / hidden columns are their own.
+    env.activeViewId.value = 'view_other'
+    await flushUi()
+    expect(gridStub(container!).dataset.sortLocked).toBe('false')
+    sortTrigger(container!).click()
+    await flushUi()
+    expect((document.querySelector('.meta-toolbar__sort-panel') as HTMLElement).tagName).toBe('DIV')
+    expect(toolbarHint()).toBeNull()
+    gridTableProbe.emit!('toggle-sort', 'fld_owner')
+    await flushUi()
+    expect(putPersonal.mock.calls.map(([viewId]) => viewId)).toEqual(['view_other'])
+    // Frozen columns live only in the shared config, so the pin stays locked in personal mode too.
+    expect(gridStub(container!).dataset.viewLockedHint).toBe(HINT_EN)
+    gridTableProbe.emit!('set-frozen', ['fld_title'])
+    await flushUi()
+    expect(env.updateView).not.toHaveBeenCalled()
+    expect(env.workbenchUpdateView).not.toHaveBeenCalled()
+  })
+
+  it('视图管理 opened from another view: the read-only view\'s row is locked, the member\'s own view still saves', async () => {
+    const env = await mountWorkbench({ extraView: true, readOnlyViews: ['view_grid'] })
+    env.activeViewId.value = 'view_other'
+    await flushUi()
+    expect(gridStub(container!).dataset.sortLocked).toBe('false')
+    expect(gridStub(container!).dataset.viewLockedHint).toBe('')
+
+    await openViewManager(container!)
+    const lockedActions = Array.from(managerRow('All Records').querySelectorAll('.meta-view-mgr__action')) as HTMLButtonElement[]
+    expect(lockedActions).toHaveLength(5)
+    expect(lockedActions.every((button) => button.disabled)).toBe(true)
+    for (const button of lockedActions) button.click()
+    await flushUi()
+    expect(document.querySelector('.meta-view-mgr__config')).toBeNull()
+    expect(document.querySelector('[data-testid="view-mgr-locked-note"]')?.textContent).toBe(HINT_EN)
+    expect(env.workbenchUpdateView).not.toHaveBeenCalled()
+    expect(env.deleteView).not.toHaveBeenCalled()
+
+    await renameView(container!, 'Ops view', 'Ops view 2')
+    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_other', { name: 'Ops view 2' }]])
+  })
+
+  it('everyone else is unchanged: with canConfigure true nothing is locked and the same edits are sent', async () => {
+    const env = await mountWorkbench()
+    expect(gridStub(container!).dataset.sortLocked).toBe('false')
+    expect(gridStub(container!).dataset.viewLockedHint).toBe('')
+    sortTrigger(container!).click()
+    await flushUi()
+    expect((document.querySelector('.meta-toolbar__sort-panel') as HTMLElement).tagName).toBe('DIV')
+    expect(toolbarHint()).toBeNull()
+
+    gridTableProbe.emit!('toggle-sort', 'fld_owner')
+    await flushUi()
+    expect(env.updateView).toHaveBeenCalledTimes(1)
+    gridTableProbe.emit!('set-frozen', ['fld_title'])
+    await flushUi()
+    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { config: { frozenLeftColumnIds: ['fld_title'] } }]])
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  // ---- Follow-up (review of the change above) ----
+  const galleryStub = (root: HTMLElement) => root.querySelector('[data-stub-MetaGalleryView]') as HTMLElement
+  const toolbarEmit = (root: HTMLElement, event: string, ...args: unknown[]) =>
+    (root.querySelector('.meta-toolbar') as HTMLElement & { __vueParentComponent: { emit: (event: string, ...args: unknown[]) => void } })
+      .__vueParentComponent.emit(event, ...args)
+
+  it('a view that edits its settings in place (gallery) is told the view, the lock and every refused write', async () => {
+    const env = await mountWorkbench({ galleries: true, readOnlyViews: ['view_gal_a'] })
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    expect(galleryStub(container!).dataset).toMatchObject({ viewId: 'view_gal_a', viewLockedHint: HINT_EN, refusals: '0', viewConfig: '{"columns":2}' })
+    // An edit that reaches the workbench anyway: refused here, said why, and the view is told so it drops its draft.
+    galleryProbe.emitConfig!({ columns: 1 })
+    await flushUi()
+    expect(env.workbenchUpdateView).not.toHaveBeenCalled()
+    expect(showErrorSpy.mock.calls).toEqual([[HINT_EN]])
+    expect(galleryStub(container!).dataset.refusals).toBe('1')
+
+    // Straight to a gallery this member may configure: its own id and config, no lock, and its edit is saved.
+    env.activeViewId.value = 'view_gal_b'
+    await flushUi()
+    expect(galleryStub(container!).dataset).toMatchObject({ viewId: 'view_gal_b', viewLockedHint: '', refusals: '1', viewConfig: '{"columns":4}' })
+    galleryProbe.emitConfig!({ columns: 3 })
+    await flushUi()
+    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_gal_b', { config: { columns: 3 } }]])
+    expect(galleryStub(container!).dataset).toMatchObject({ refusals: '1', viewConfig: '{"columns":3}' })
+
+    // A write the server refuses for any other reason counts too.
+    env.forbiddenUpdates.add('view_gal_b')
+    galleryProbe.emitConfig!({ columns: 1 })
+    await flushUi()
+    expect(galleryStub(container!).dataset).toMatchObject({ refusals: '2', viewConfig: '{"columns":3}' })
+  })
+
+  it('a late refusal does not reset a newer edit: of the view switched to, or of the same view', async () => {
+    const env = await mountWorkbench({ galleries: true })
+    const refuse: Array<() => void> = []
+    const park = () => env.workbenchUpdateView.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+      refuse.push(() => reject(new Error('Forbidden')))
+    }))
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    park(); galleryProbe.emitConfig!({ columns: 1 })
+    env.activeViewId.value = 'view_gal_b'
+    await flushUi()
+    park(); galleryProbe.emitConfig!({ columns: 3 })
+    refuse[0]()
+    await flushUi()
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+    expect(galleryStub(container!).dataset.refusals).toBe('0') // gallery B keeps its draft
+    park(); galleryProbe.emitConfig!({ columns: 3, cardSize: 'large' })
+    refuse[1]()
+    await flushUi()
+    expect(galleryStub(container!).dataset.refusals).toBe('0') // replaced by the newer edit, which sends the whole config
+    refuse[2]()
+    await flushUi()
+    expect(galleryStub(container!).dataset.refusals).toBe('1')
+    expect(showErrorSpy).toHaveBeenCalledTimes(3)
+    // Refused after its view was left: nothing on screen belongs to it.
+    park(); galleryProbe.emitConfig!({ columns: 1 })
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    refuse[3]()
+    await flushUi()
+    expect(galleryStub(container!).dataset.refusals).toBe('1')
+  })
+
+  it('a refusal while an older edit is still on its way resets the draft only once that one is answered, to what it saved', async () => {
+    const env = await mountWorkbench({ galleries: true })
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    env.control.parkWorkbenchUpdates = true
+    galleryProbe.emitConfig!({ columns: 3 })
+    env.control.parkWorkbenchUpdates = false
+    env.workbenchUpdateView.mockImplementationOnce(async () => { throw new Error('Forbidden') })
+    galleryProbe.emitConfig!({ columns: 3, cardSize: 'large' })
+    await flushUi()
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+    expect(galleryStub(container!).dataset).toMatchObject({ refusals: '0', viewConfig: '{"columns":2}' })
+    env.landParked()
+    await flushUi()
+    expect(galleryStub(container!).dataset).toMatchObject({ refusals: '1', viewConfig: '{"columns":3}' })
+  })
+
+  it('an accepted edit that could not be read back: a refusal keeps the draft, the settings shown here are older than the stored ones', async () => {
+    const env = await mountWorkbench({ galleries: true })
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    workbenchMock.loadSheetMeta.mockResolvedValueOnce(false)
+    galleryProbe.emitConfig!({ columns: 3 })
+    await flushUi()
+    env.workbenchUpdateView.mockImplementationOnce(async () => { throw new Error('Forbidden') })
+    galleryProbe.emitConfig!({ columns: 3, cardSize: 'large' })
+    await flushUi()
+    expect(env.store.view_gal_a.config).toEqual({ columns: 3 })
+    expect(galleryStub(container!).dataset).toMatchObject({ refusals: '0', viewConfig: '{"columns":2}' })
+    // Read back again: the next refusal shows the stored settings.
+    galleryProbe.emitConfig!({ columns: 4 })
+    await flushUi()
+    env.workbenchUpdateView.mockImplementationOnce(async () => { throw new Error('Forbidden') })
+    galleryProbe.emitConfig!({ columns: 1 })
+    await flushUi()
+    expect(galleryStub(container!).dataset).toMatchObject({ refusals: '1', viewConfig: '{"columns":4}' })
+  })
+
+  it('on a view switch the lock follows the ACTIVE view at once, not the view whose data is still on screen', async () => {
+    const FULL = { canAccess: true, canConfigure: true, canDelete: true }
+    const READ = { canAccess: true, canConfigure: false, canDelete: false }
+    const env = await mountWorkbench({
+      extraView: true, readOnlyViews: ['view_other'], loadedViewPermissions: { view_grid: FULL, view_other: READ },
+    })
+    expect(gridStub(container!).dataset.viewLockedHint).toBe('')
+
+    // Writable → read-only, the read-only view's data not here yet: already locked, and nothing is PATCHed into it.
+    let release = env.holdLoadsFor('view_other')
+    env.activeViewId.value = 'view_other'
+    await flushUi()
+    expect(gridStub(container!).dataset.viewLockedHint).toBe(HINT_EN)
+    expect(gridStub(container!).dataset.sortLocked).toBe('true')
+    gridTableProbe.emit!('set-frozen', ['fld_title'])
+    await flushUi()
+    expect(env.workbenchUpdateView).not.toHaveBeenCalled()
+    release()
+    await flushUi()
+    expect(gridStub(container!).dataset.viewLockedHint).toBe(HINT_EN)
+
+    // Read-only → writable, the writable view's data not here yet: not locked by the previous view's answer.
+    showErrorSpy.mockReset()
+    release = env.holdLoadsFor('view_grid')
+    env.activeViewId.value = 'view_grid'
+    await flushUi()
+    expect(gridStub(container!).dataset.viewLockedHint).toBe('')
+    expect(gridStub(container!).dataset.sortLocked).toBe('false')
+    gridTableProbe.emit!('set-frozen', ['fld_title'])
+    await flushUi()
+    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { config: { frozenLeftColumnIds: ['fld_title'] } }]])
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    release()
+    await flushUi()
+  })
+
+  it('read-only member: row density and collapsed groups are local and survive a reload of the same view', async () => {
+    const env = await mountWorkbench({ extraView: true, readOnlyViews: ['view_grid'] })
+    toolbarEmit(container!, 'set-row-density', 'compact')
+    gridTableProbe.emit!('toggle-group', 'group_a')
+    await flushUi()
+    expect(gridStub(container!).dataset).toMatchObject({ rowDensity: 'compact', collapsed: '["group_a"]' })
+    const loads = env.loadView.mock.calls.length
+    await realtimeReload()
+    await flushUi()
+    expect(env.loadView.mock.calls.length).toBeGreaterThan(loads)
+    expect(gridStub(container!).dataset).toMatchObject({ rowDensity: 'compact', collapsed: '["group_a"]' })
+    expect(env.workbenchUpdateView).not.toHaveBeenCalled()
+    // Another view starts from its own stored prefs.
+    env.activeViewId.value = 'view_other'
+    await flushUi()
+    expect(gridStub(container!).dataset).toMatchObject({ rowDensity: 'normal', collapsed: '[]' })
+  })
+
+  it('the hint names 「个人视图」 only where the rail offers that toggle for the active view', async () => {
+    // Personal views are on, but this view is left out of the rail (no access annotation): the short hint.
+    await mountWorkbench({ personal: true, viewPermissions: { view_grid: { canAccess: false, canConfigure: false, canDelete: false } } })
+    sortTrigger(container!).click()
+    await flushUi()
+    expect(toolbarHint()).toBe(HINT_EN)
+  })
+
+  it('a gallery takes no grouping from the toolbar, so the hint does not promise it there', async () => {
+    const env = await mountWorkbench({ personal: true, galleries: true, readOnlyViews: ['view_gal_a'] })
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    sortTrigger(container!).click()
+    await flushUi()
+    expect(toolbarHint()).toBe(HINT_EN)
   })
 })

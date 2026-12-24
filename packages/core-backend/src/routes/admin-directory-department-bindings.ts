@@ -1,4 +1,6 @@
 import type { Request, Response } from 'express'
+import { requireDirectoryActingOrg } from '../org/directory-acting-org'
+import type { MultiOrgModeOptions } from '../org/multi-org-mode'
 import { Router } from 'express'
 import { auditLog } from '../audit/audit'
 import { Logger } from '../core/logger'
@@ -14,9 +16,12 @@ const logger = new Logger('AdminDirectoryDepartmentBindingRoutes')
 
 // Same single-tenant org resolution convention as admin-directory-local.ts / the routing-policy
 // routes: org identity is NEVER read from the request.
-const DEFAULT_ORG_ID = 'default'
-function resolveOrgId(_req: Request): string {
-  return DEFAULT_ORG_ID
+// The compatibility-mode organization ('default') is COMPAT_DIRECTORY_ORG_ID in src/org/directory-acting-org.ts.
+// MO-A2b: compatibility mode keeps `default` (the request is not read); strict mode takes the verified session
+// organization only, and answers 403 SESSION_ORG_REQUIRED without one (src/org/directory-acting-org.ts).
+function resolveOrgId(req: Request, res: Response, options: MultiOrgModeOptions): string | null {
+  const acting = requireDirectoryActingOrg(req, res, options)
+  return acting ? acting.orgId : null
 }
 
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -35,14 +40,15 @@ const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * All admin-only; org server-resolved. Applying a suggestion (creating a binding) remains a
  * follow-up decision-workflow surface (§9 outcomes) — deliberately not a blind POST here.
  */
-export function adminDirectoryDepartmentBindingsRouter(): Router {
+export function adminDirectoryDepartmentBindingsRouter(options: MultiOrgModeOptions = {}): Router {
   const router = Router()
 
   router.get('/', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     try {
-      const orgId = resolveOrgId(req)
+      const orgId = resolveOrgId(req, res, options)
+      if (orgId === null) return
       const rows = await query(
         `SELECT b.id::text                    AS id,
                 b.status                      AS status,
@@ -73,7 +79,8 @@ export function adminDirectoryDepartmentBindingsRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     try {
-      const orgId = resolveOrgId(req)
+      const orgId = resolveOrgId(req, res, options)
+      if (orgId === null) return
       const result = await suggestDepartmentBindings(orgId)
       jsonOk(res, { orgId, ...result })
     } catch (error) {
@@ -101,7 +108,8 @@ export function adminDirectoryDepartmentBindingsRouter(): Router {
     }
 
     try {
-      const orgId = resolveOrgId(req)
+      const orgId = resolveOrgId(req, res, options)
+      if (orgId === null) return
       if (typeof remoteIntegrationId === 'string') {
         const owned = await query<{ id: string }>(
           `SELECT id::text AS id FROM directory_integrations WHERE id = $1::uuid AND org_id = $2`,
