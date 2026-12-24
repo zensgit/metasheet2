@@ -1405,7 +1405,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "iPaaS C2a — tenant sharing of approved automation reads. Default OFF, exact literal 'true' only. When OFF the plugin refuses new grants with 403 and ignores existing grants. The owner or an integration admin can still revoke them. When ON only the connection owner can grant access. An authorized caller must opt in and supply the current grant ID to read as the owner. Existing core callers do not opt in. The automation call switch remains independent.",
+      "iPaaS C2 — tenant sharing of approved SQL automation reads. Default OFF, exact literal 'true' only. When OFF the plugin refuses new grants with 403 and ignores existing grants. The owner or an integration admin can still revoke them. When ON only the connection owner can grant access. Core opts in for call_connection, pins the grant ID at save and rechecks the grant and owner membership on each run. The automation call switch remains independent.",
     source: 'plugins/plugin-integration-core/lib/connection-share-store.cjs#isConnectionSharingEnabled',
   },
   {
