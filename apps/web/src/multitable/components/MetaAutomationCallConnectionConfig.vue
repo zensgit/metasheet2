@@ -186,8 +186,8 @@ async function load(): Promise<void> {
   // The workspace the integration workbench is on, so that both show the same reads.
   const { workspaceId } = getDefaultIntegrationScope()
   const [readsResult, systemsResult] = await Promise.allSettled([
-    listReadSourceConfigs({ workspaceId }, { status: 'approved' }),
-    listWorkbenchExternalSystems({ workspaceId }),
+    listReadSourceConfigs({ workspaceId }, { status: 'approved', all: true }),
+    listWorkbenchExternalSystems({ workspaceId }, { all: true }),
   ])
   if (ticket !== loadTicket) return
   if (readsResult.status === 'rejected') {
@@ -383,6 +383,15 @@ onMounted(() => {
       <div v-if="stepOutputsOn && !readOnly" class="ms-cc__hint" data-field="callConnectionStepNameHint">
         {{ automationLabel('callConnection.stepNameHint', isZh) }}
       </div>
+      <button
+        v-else-if="!controlsDisabled && cfg.ccStepKey !== ''"
+        type="button"
+        class="ms-cc__retry"
+        data-field="callConnectionStepNameRemove"
+        @click="cfg.ccStepKey = ''"
+      >
+        {{ automationLabel('callConnection.stepNameRemove', isZh) }}
+      </button>
     </template>
 
     <div v-if="isFirstRead && !readOnly && !scheduledReadsOn && !showRowPreview" class="ms-cc__note" role="status" data-field="callConnectionScheduleOff">
