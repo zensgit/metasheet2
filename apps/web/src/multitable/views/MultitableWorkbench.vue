@@ -695,7 +695,7 @@
         :comment-editing-id="selectedEditingCommentId"
         :comment-unread-count="commentInboxState.unreadCount.value"
         :comment-submitting="commentsState.submitting.value"
-        :comment-composer-disabled="contextMoves > 0"
+        :comment-composer-disabled="commentComposerClosed"
         :comments-error="commentsState.error.value"
         :comment-resolving-ids="commentsState.resolvingIds.value"
         :comment-updating-ids="commentsState.updatingIds.value"
@@ -3948,16 +3948,6 @@ async function onKanbanCreateRecord(data: Record<string, unknown>) {
   if (!ensureCanCreateRecord()) return
   await grid.createRecord(data)
 }
-/** A page the user has asked for meanwhile is not replaced, and rows added by scrolling stay: the refused ones are read again. */
-async function refreshRefusedRows(recordIds: string[]) {
-  if (grid.loading.value) return
-  if (grid.loadingMore.value || grid.rows.value.length > grid.page.value.limit) {
-    const read = await Promise.all(recordIds.map(recordId => mergeRemoteRecordContext(recordId)))
-    // One that cannot be read may be gone.
-    if (read.every(Boolean) || grid.loading.value || grid.loadingMore.value) return
-  }
-  await grid.reloadCurrentPage()
-}
 async function onDeleteRecord() {
   const writeIdentity = beginRowEdit()
   if (!writeIdentity) return
@@ -3988,7 +3978,7 @@ async function onDeleteRecord() {
   if (grid.error.value) showError(grid.error.value)
   // Left at the version just refused, the record would be refused on every further try.
   // A page the user has asked for meanwhile is not replaced.
-  if (pageRowFor(deletingId)) await refreshRefusedRows([deletingId])
+  if (pageRowFor(deletingId)) { if (!grid.loading.value) await grid.reloadCurrentPage() }
   else if (deepLinkedRecord.value?.id === deletingId) await refreshSelectedCopy(deletingId)
 }
 
@@ -4122,7 +4112,7 @@ watch(() => workbench.activeSheetId.value, (_sheetId, previous) => {
   if (!previous) return
   sheetsLeft++
   rowsLeft = grid.rows.value
-  endContextMoves()
+  contextMove.value = null
   standaloneFormLoadVersion++
   selectedRecordId.value = null
   clearDeepLinkedRecordState()
@@ -6055,7 +6045,7 @@ async function onCreateSheet(name: string) {
   }
   if (!confirmDiscardContextChanges()) return
   try {
-    const res = await moveContext(() => workbench.client.createSheet({ name, baseId: workbench.activeBaseId.value || undefined, seed: true }))
+    const res = await sheetOperation(() => workbench.client.createSheet({ name, baseId: workbench.activeBaseId.value || undefined, seed: true }))
     const ok = await moveContext(() => workbench.syncExternalContext({
       baseId: (res.sheet.baseId ?? workbench.activeBaseId.value) || undefined,
       sheetId: res.sheet.id,
@@ -6101,7 +6091,7 @@ async function onDeleteSheet(sheetId: string) {
   const target = workbench.sheets.value.find((s) => s.id === sheetId)
   if (!window.confirm(fmtSheetDeleteConfirm(target?.name ?? sheetId, isZh.value))) return
   try {
-    await moveContext(() => workbench.client.deleteSheet(sheetId))
+    await sheetOperation(() => workbench.client.deleteSheet(sheetId))
   } catch (e: any) {
     showError(fmtSheetDeleteErrorMessage(e, isZh.value))
     if (e?.code === 'SHEET_DELETED') await workbench.loadSheetMeta(workbench.activeSheetId.value)
@@ -6216,10 +6206,14 @@ async function onSelectBase(baseId: string) {
   if (!alreadyActive && !confirmDiscardContextChanges()) return
   const selection = ++baseSelection
   exitDashboard()
+  if (alreadyActive) {
+    // Choosing the open base again cancels a pending switch.
+    await workbench.switchBase(baseId)
+    if (!workbench.loading.value) contextMove.value = null
+    return
+  }
   const ok = await moveContext(() => workbench.switchBase(baseId))
-  // Choosing the open base again cancels a pending switch.
-  if (alreadyActive && !workbench.loading.value) endContextMoves()
-  if (!isCurrent() || selection !== baseSelection || alreadyActive) return
+  if (!isCurrent() || selection !== baseSelection) return
   if (!ok) {
     showError(workbench.error.value ?? wb('toast.baseLoadFailed', isZh.value))
     return
@@ -6405,22 +6399,28 @@ function canLeaveHandoff() {
     : 'This handoff is not submitted. Switch and discard your changes?')
 }
 
-/** The composer is closed while a move to another sheet is under way: a comment begun then would be dropped unasked. */
-const contextMoves = ref(0)
-let contextMovesGeneration = 0
+// The composer is closed while a move to another sheet is under way: a comment begun then would be dropped unasked.
+// `sheetOperations`: requests after which the workbench moves by itself, each until it is answered.
+// `contextMove`: the move itself. A newer one replaces it, and an unanswered one that was replaced closes nothing.
+const sheetOperations = ref(0)
+const contextMove = shallowRef<symbol | null>(null)
+const commentComposerClosed = computed(() => sheetOperations.value > 0 || contextMove.value !== null)
+async function sheetOperation<T>(operation: () => Promise<T>): Promise<T> {
+  sheetOperations.value++
+  try {
+    return await operation()
+  } finally {
+    sheetOperations.value--
+  }
+}
 async function moveContext<T>(move: () => Promise<T>): Promise<T> {
-  const generation = contextMovesGeneration
-  contextMoves.value++
+  const own = Symbol('move')
+  contextMove.value = own
   try {
     return await move()
   } finally {
-    if (generation === contextMovesGeneration) contextMoves.value--
+    if (contextMove.value === own) contextMove.value = null
   }
-}
-/** The moves under way have been cancelled, or another sheet has been reached: an unanswered one closes nothing any more. */
-function endContextMoves() {
-  contextMovesGeneration++
-  contextMoves.value = 0
 }
 
 function confirmDiscardContextChanges() {
@@ -6947,7 +6947,7 @@ async function onInstallTemplate(template: MetaTemplate) {
   if (!confirmDiscardContextChanges()) return
   installingTemplateId.value = template.id
   try {
-    const result = await moveContext(() => workbench.client.installTemplate(template.id))
+    const result = await sheetOperation(() => workbench.client.installTemplate(template.id))
     if (!isCurrent()) return
     if (!bases.value.some((base) => base.id === result.base.id)) {
       bases.value.push(result.base)
@@ -7800,7 +7800,7 @@ async function onBulkDelete(recordIds: string[]) {
   if (deletedIds.length > 0) showSuccess(fmtRecordsDeleted(deletedIds.length, isZh.value))
   if (failedIds.length > 0) {
     showError(grid.error.value || wb('toast.bulkDeleteFailed', isZh.value))
-    await refreshRefusedRows(failedIds)
+    if (!grid.loading.value) await grid.reloadCurrentPage()
   }
 }
 
@@ -8454,6 +8454,8 @@ watch(
 
 // The move to the route's sheet that is under way, for the record the same route names.
 let routeContextSync: Promise<ExternalContextSyncResult> | null = null
+// What the route changed while the first sheet was loading; followed once that is done.
+const routeWhileLoading = { context: false, record: false }
 async function syncRouteContext(): Promise<ExternalContextSyncResult> {
   const sync = requestExternalContextSync({ baseId: props.baseId, sheetId: props.sheetId, viewId: props.viewId })
   routeContextSync = sync
@@ -8467,7 +8469,10 @@ watch(
   () => [props.baseId ?? '', props.sheetId ?? '', props.viewId ?? '',
     handoffLink.value.kind === 'notification' ? handoffLink.value.batchId : ''] as const,
   async ([baseId, sheetId, viewId, batchId], [prevBaseId, prevSheetId, prevViewId, prevBatchId]) => {
-    if (!workbenchReady.value) return
+    if (!workbenchReady.value) {
+      if (baseId !== prevBaseId || sheetId !== prevSheetId || viewId !== prevViewId) routeWhileLoading.context = true
+      return
+    }
     if (baseId === prevBaseId && sheetId === prevSheetId && viewId === prevViewId) {
       if (!batchId || batchId === prevBatchId) return
       // Query-only navigation can arrive while the dashboard covers the grid, or after
@@ -8481,46 +8486,45 @@ watch(
   },
 )
 
+let routeRecordGeneration = 0
+async function openRouteRecord() {
+  const generation = ++routeRecordGeneration
+  const isCurrent = () => generation === routeRecordGeneration
+  const recordId = props.recordId
+  if (!recordId) return
+  const anchor = {
+    commentId: props.commentId || null,
+    fieldId: props.fieldId || null,
+    openComments: props.openComments === true,
+  }
+  const routeDeferral = () => {
+    const deferred = pendingExternalContext.value ?? replayingExternalContext?.request
+    return deferred && deferred.requestId == null
+      && serializeExternalContext(deferred.context) === serializeExternalContext(normalizeExternalContext(props)) ? deferred : null
+  }
+  // The rail changes the sheet without the route: the route's next record is still on the route's sheet.
+  if (!routeDeferral() && !routeContextSync && props.sheetId && props.sheetId !== workbench.activeSheetId.value) void syncRouteContext()
+  const deferred = routeDeferral()
+  if (deferred) {
+    // The route's record belongs to its destination, even when the anchor changes again during replay.
+    const isCurrentSession = captureBaseSession()
+    deferred.openRouteRecord = (applied) => {
+      const isCurrentOpen = () => isCurrent() && isCurrentSession() && externalContextMatchesWorkbench(applied)
+        && serializeExternalContext(deferred.context) === serializeExternalContext(normalizeExternalContext(props))
+      if (isCurrentOpen()) void applyCommentDeepLink(recordId, { ...anchor, isCurrentOpen })
+    }
+    return
+  }
+  if (routeContextSync && (await routeContextSync.catch(() => null))?.status !== 'applied') return
+  await applyCommentDeepLink(recordId, { ...anchor, isCurrentOpen: isCurrent })
+}
+
 watch(
   () => [props.recordId ?? '', props.commentId ?? '', props.fieldId ?? '', props.openComments === true ? '1' : '0'] as const,
-  async ([recordId, commentId, fieldId, openComments], [prevRecordId, prevCommentId, prevFieldId, prevOpenComments], onCleanup) => {
-    if (!workbenchReady.value) return
-    if (
-      recordId === prevRecordId &&
-      commentId === prevCommentId &&
-      fieldId === prevFieldId &&
-      openComments === prevOpenComments
-    ) {
-      return
-    }
-    if (!recordId) return
-    const anchor = {
-      commentId: commentId || null,
-      fieldId: fieldId || null,
-      openComments: openComments === '1',
-    }
-    let current = true
-    onCleanup(() => { current = false })
-    const routeDeferral = () => {
-      const deferred = pendingExternalContext.value ?? replayingExternalContext?.request
-      return deferred && deferred.requestId == null
-        && serializeExternalContext(deferred.context) === serializeExternalContext(normalizeExternalContext(props)) ? deferred : null
-    }
-    // The rail changes the sheet without the route: the route's next record is still on the route's sheet.
-    if (!routeDeferral() && !routeContextSync && props.sheetId && props.sheetId !== workbench.activeSheetId.value) void syncRouteContext()
-    const deferred = routeDeferral()
-    if (deferred) {
-      // The route's record belongs to its destination, even when the anchor changes again during replay.
-      const isCurrentSession = captureBaseSession()
-      deferred.openRouteRecord = (applied) => {
-        const isCurrentOpen = () => current && isCurrentSession() && externalContextMatchesWorkbench(applied)
-          && serializeExternalContext(deferred.context) === serializeExternalContext(normalizeExternalContext(props))
-        if (isCurrentOpen()) void applyCommentDeepLink(recordId, { ...anchor, isCurrentOpen })
-      }
-      return
-    }
-    if (routeContextSync && (await routeContextSync.catch(() => null))?.status !== 'applied') return
-    await applyCommentDeepLink(recordId, { ...anchor, isCurrentOpen: () => current })
+  async (next, previous) => {
+    if (next.every((value, index) => value === previous[index])) return
+    if (workbenchReady.value) await openRouteRecord()
+    else routeWhileLoading.record = true
   },
 )
 
@@ -8560,7 +8564,6 @@ onMounted(async () => {
     // is anchored or a base is active). Anchored opens run it in parallel so an
     // uncached, sheet-irrelevant list stops serializing ahead of the grid.
     const isCurrent = captureBaseSession()
-    const routeSheetId = props.sheetId
     const basesLoaded = loadBases()
     let contextLoaded = false
     if (workbench.activeBaseId.value) {
@@ -8594,15 +8597,14 @@ onMounted(async () => {
       rememberWorkbenchBaseOpen(workbench.activeBaseId.value)
     }
     // Ambient unread badge — deferred off the critical path (see finally).
-    // The route may have moved to another sheet while the first one was loading.
-    const moved = props.sheetId && props.sheetId !== routeSheetId ? await syncRouteContext() : null
-    if (!isCurrent()) return
+    const routeUnchanged = () => !routeWhileLoading.context && !routeWhileLoading.record
     const deepRecordId = props.recordId ?? parseDeepLink()
-    if (deepRecordId && (!moved || moved.status === 'applied')) {
+    if (deepRecordId && routeUnchanged()) {
       await applyCommentDeepLink(deepRecordId, {
         commentId: props.commentId ?? null,
         fieldId: props.fieldId ?? null,
         openComments: props.openComments === true,
+        isCurrentOpen: routeUnchanged,
       })
     }
     if (activeViewType.value === 'form') {
@@ -8617,6 +8619,10 @@ onMounted(async () => {
       sheetId: workbench.activeSheetId.value ?? '',
       viewId: workbench.activeViewId.value ?? '',
     })
+    if (workbenchAlive && (routeWhileLoading.context || routeWhileLoading.record)) {
+      if (routeWhileLoading.context) void syncRouteContext()
+      void openRouteRecord()
+    }
     // Ambient comment unread badge: idle-deferred so it never adds a round
     // trip to the sheet-open critical path. Defensive: this runs OUTSIDE the
     // mount try/catch (idle callback), so a mocked/non-promise return must not
