@@ -18,6 +18,8 @@ export type WorkbenchLabelKey =
   | 'viewLoad.denied' | 'viewLoad.failed' | 'viewLoad.staleRows' | 'viewLoad.retry'
   | 'access.sharedTitle'
   | 'access.sharedMessage'
+  | 'access.adminTitle' | 'access.adminMessage' | 'access.roleTitle' | 'access.roleMessage'
+  | 'access.limitedTitle'
   // §3.2 toolbar
   | 'toolbar.commentInbox' | 'toolbar.fields' | 'toolbar.access' | 'toolbar.views'
   | 'toolbar.workflow' | 'toolbar.automations' | 'toolbar.templates'
@@ -144,6 +146,17 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
     en: 'This sheet is available through a direct sheet share, not just your workspace role.',
     zh: '您可以通过直接共享访问此数据表，权限不只取决于您的工作区角色。',
   },
+  'access.adminTitle': { en: 'Admin access', zh: '管理员权限' },
+  'access.adminMessage': {
+    en: 'This sheet is available through your administrator role.',
+    zh: '您以管理员身份访问此数据表。',
+  },
+  'access.roleTitle': { en: 'Workspace role access', zh: '工作区角色权限' },
+  'access.roleMessage': {
+    en: 'This sheet follows your workspace multitable permissions.',
+    zh: '您在此数据表的权限由工作区角色决定。',
+  },
+  'access.limitedTitle': { en: 'Restricted sheet access', zh: '此数据表的权限受限' },
 
   'toolbar.commentInbox': { en: 'Comment Inbox', zh: '评论收件箱' },
   'toolbar.fields': { en: 'Fields', zh: '字段' },
@@ -616,12 +629,39 @@ export function pasteRowsLimit(limit: number, isZh: boolean): string {
 export function rowsPasted(n: number, isZh: boolean): string {
   return isZh ? `已新增 ${n} 行` : `Added ${n} row${n === 1 ? '' : 's'}`
 }
+/** Goes before the result of a paste that ended after the user moved to another sheet. */
+export function rowsPastedElsewhere(sheetName: string, isZh: boolean): string {
+  return isZh ? `「${sheetName}」：` : `"${sheetName}": `
+}
 export function rowsPastePartial(done: number, left: number, unknown: number, reason: string | null, isZh: boolean): string {
   const parts = isZh
     ? [`已新增 ${done} 行`, left ? `${left} 行未新增` : '', unknown ? `${unknown} 行结果不明，请先在表中核对，避免重复` : '']
     : [`Added ${done}`, left ? `${left} not added` : '', unknown ? `${unknown} unconfirmed: check the sheet before adding it again` : '']
   const text = parts.filter(Boolean).join(isZh ? '，' : '; ') + (isZh ? '。' : '.')
   return reason ? `${text}${isZh ? '原因：' : ' Reason: '}${reason}` : text
+}
+/** What this sheet takes away from the caller's workspace permissions, in the order the notice lists it. */
+export type LimitedSheetAction = 'create' | 'edit' | 'delete' | 'fields' | 'access' | 'views'
+const LIMITED_SHEET_ACTIONS: Record<LimitedSheetAction, { en: string; zh: string }> = {
+  create: { en: 'record creation', zh: '新增记录' },
+  edit: { en: 'editing', zh: '编辑' },
+  delete: { en: 'deletion', zh: '删除' },
+  fields: { en: 'field changes', zh: '修改字段' },
+  access: { en: 'sheet access changes', zh: '修改数据表权限' },
+  views: { en: 'view configuration', zh: '配置视图' },
+}
+export function limitedSheetAccessMessage(actions: LimitedSheetAction[], isZh: boolean): string {
+  if (isZh) {
+    return actions.length
+      ? `此数据表限制了您的工作区权限，不能使用：${actions.map((action) => LIMITED_SHEET_ACTIONS[action].zh).join('、')}。`
+      : '此数据表限制了您的工作区权限，部分操作不能使用。'
+  }
+  const names = actions.map((action) => LIMITED_SHEET_ACTIONS[action].en)
+  const listed = names.length > 2 ? `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}` : names.join(' and ')
+  const scope = names.length
+    ? `${listed} ${names.length === 1 ? 'is' : 'are'} limited on this sheet.`
+    : 'Some actions are intentionally limited on this sheet.'
+  return `This sheet narrows your workspace permissions. ${scope}`
 }
 export function deleteRowsConfirm(n: number, isZh: boolean, selected = n): string {
   if (selected > n) {

@@ -208,6 +208,7 @@ const B2A_PURPOSE_STOCK_PREPARATION_LARGE_BOM = 'stock-preparation.large-bom-exp
 const B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN = 'c6.external-write.dry-run'
 const B2A_PURPOSE_PIPELINE_RUNNER_READ = 'pipeline-runner.source-read'
 const B2A_PURPOSE_SEALED_SNAPSHOT_SQLSERVER = 'sealed-snapshot.sqlserver-session'
+const B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ = 'automation.call-connection.read'
 
 const B2A_PURPOSES = Object.freeze([
   B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
@@ -216,6 +217,7 @@ const B2A_PURPOSES = Object.freeze([
   B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN,
   B2A_PURPOSE_PIPELINE_RUNNER_READ,
   B2A_PURPOSE_SEALED_SNAPSHOT_SQLSERVER,
+  B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ,
 ])
 
 // HOW EACH INVENTORIED ENTRY POINT FILLS THE KEY — and where the fill is weaker than the others.
@@ -1988,6 +1990,7 @@ async function assertB2aSourceUnchangedAfterRead({ authorization, contract, sour
 }
 
 module.exports = {
+  B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ,
   B2A_REGISTRY_CONFIG_KEY,
   B2A_PURPOSES,
   B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
