@@ -3842,9 +3842,13 @@ function draftFromTemplateSeed(seed: AutomationRuleTemplateSeed): Draft {
 
 const draft = ref<Draft>(emptyDraft())
 const conditionBranchHintKey = computed<AutomationLabelKey>(() => {
-  const readTrigger = draft.value.triggerType === 'schedule.cron' || draft.value.triggerType === 'schedule.interval'
-  const waits = draftSteps.value.some((action) => action.type === 'wait_for_callback')
-  if (!branchStepsEnabled.value || !callConnectionEnabled.value || !readTrigger || waits) return 'conditionBranch.hint'
+  const readable = isCallConnectionSelectable({
+    switchOn: branchStepsEnabled.value && callConnectionEnabled.value,
+    triggerType: draft.value.triggerType,
+    currentType: '',
+    siblingTypes: draftSteps.value.map(({ type }) => type),
+  })
+  if (!readable) return 'conditionBranch.hint'
   return stepOutputsEnabled.value ? 'conditionBranch.hintReadAndTransform' : 'conditionBranch.hintRead'
 })
 // B1-07: serialized snapshot taken when the editor opens — the dirty check for close-path

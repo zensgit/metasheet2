@@ -733,12 +733,12 @@ describe('MetaAutomationLogViewer — condition branch steps', () => {
     const execution = conditionBranchExecution('exec-branch-busy', {
       matched: true,
       selectedBranchKey: 'few',
-      branchSteps: [{ actionType: 'call_connection', status: 'skipped', output: { outcome: 'skipped', reason: 'busy' } }],
+      branchSteps: [{ actionType: 'call_connection', status: 'failed', output: { outcome: 'skipped', reason: 'busy' } }],
     }, 'skipped(busy)')
     mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client: makeMockClient({ logs: [execution] }) })
     await flushPromises()
     const item = await expandLog(mounted.container, 'exec-branch-busy')
-    expect(item.querySelector('[data-field="condition-branch-step-reason"]')?.textContent).toBeTruthy()
+    expect(item.querySelector('[data-field="condition-branch-step-reason"]')?.textContent).toContain('the same connection is already being read')
     expect(item.querySelector('[data-field="step-error"]')).toBeNull()
     expect(item.textContent ?? '').not.toContain('skipped(busy)')
   })
@@ -747,6 +747,7 @@ describe('MetaAutomationLogViewer — condition branch steps', () => {
     const { summary } = conditionBranchStepView({ matched: true, selectedBranchKey: 'few', selectedBranchLabel: 'someone@example.com' }, false)
     expect(summary).toContain('Took branch')
     expect(summary).not.toContain('someone@example.com')
+    expect(conditionBranchStepView({ matched: true, selectedBranchKey: 'few', selectedBranchLabel: 'a\n```\nb' }, false).summary).toBe('Took branch "a ``` b".')
   })
 
   it('malformed output and nested entries fall back safely without showing unknown content', async () => {

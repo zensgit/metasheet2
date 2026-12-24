@@ -27,8 +27,8 @@ export function conditionBranchStepView(output: unknown, isZh: boolean): Conditi
 
   let summary: string
   if (key) {
-    // Text a person typed: masked like the raw output it replaces.
-    const label = redactString(nonEmptyString(output.selectedBranchLabel) ? output.selectedBranchLabel : key)
+    // Text a person typed: masked like the raw output it replaces, and kept on one line for the support packet.
+    const label = redactString(nonEmptyString(output.selectedBranchLabel) ? output.selectedBranchLabel : key).replace(/\s+/g, ' ')
     if (output.matched === false) {
       summary = isZh ? `没有条件符合，走默认分支「${label}」。` : `No condition matched; took the default branch "${label}".`
     } else {

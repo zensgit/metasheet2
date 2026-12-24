@@ -582,9 +582,15 @@ describe('a rule', () => {
     })
 
     it('the branch entry leaves out what another kind of step put out', async () => {
-      const result = await run([branch([action(stamped()), click])])
-      const { branchSteps } = result.execution.steps[0].output as { branchSteps: Array<Record<string, unknown>> }
-      expect(branchSteps[1]).toEqual({ actionType: click.type, status: 'success' })
+      const settled: Config[] = []
+      const lifecycle = { onStart: async () => {}, onSkipped: async () => {}, onSettled: async (_index: number, _action: unknown, result: Config) => { settled.push(result) } }
+      const execution = await executor().execute(
+        workflow([branch([action(stamped()), { type: 'send_webhook', config: { url: 'https://example.com/SENTINEL' } }])]),
+        { _triggeredBy: 'manual_test' }, (() => lifecycle) as never, undefined, 'simulate',
+      )
+      const { branchSteps } = execution.steps[0].output as { branchSteps: Array<Record<string, unknown>> }
+      expect(settled[1].output, 'the step itself does put something out').toBeTruthy()
+      expect(branchSteps[1]).toEqual({ actionType: 'send_webhook', status: 'success' })
       expect(Object.keys(branchSteps[0])).toEqual(['actionType', 'status', 'output'])
     })
 
