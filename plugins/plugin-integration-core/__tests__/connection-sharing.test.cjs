@@ -225,6 +225,26 @@ const tests = [
     assert.deepEqual(m.db.calls, [])
   }],
 
+  ['The automation view says whose connection a rule would read through, and nothing else', async () => {
+    const m = mount()
+    m.db.rowsOf(SYSTEMS).push(
+      { ...m.system, id: 'mine', config: { dataSourceOwnerId: reader.id } },
+      { ...m.system, id: 'http', kind: 'http', config: { connectionOwnerId: reader.id } },
+    )
+    const list = async (user) => {
+      const res = await m.route('GET', '/api/integration/external-systems', user, { query: { workspaceId, view: 'automation' } })
+      return res.body.data
+    }
+    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }])
+    await m.open()
+    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'shared' }, { id: 'mine', access: 'own' }])
+    assert.equal((await list(owner))[0].access, 'own')
+    const noAutomation = { ...reader, permissions: ['integration:read'] }
+    assert.deepEqual(await list(noAutomation), [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }])
+    delete m.env.INTEGRATION_CONNECTION_SHARING_ENABLED
+    assert.equal((await list(reader))[0].access, 'none')
+  }],
+
   ['An owner who can only read may still revoke, but not open', async () => {
     const m = mount()
     await m.open()
