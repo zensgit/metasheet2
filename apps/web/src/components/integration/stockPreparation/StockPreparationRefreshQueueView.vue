@@ -1,5 +1,5 @@
 <template>
-  <p v-if="expired" role="alert" data-testid="stock-prep-refresh-session-expired">
+  <p v-if="expired" class="sp-refresh__expired" role="alert" data-testid="stock-prep-refresh-session-expired">
     {{ bi('登录状态已变化，请从备料工作台重新打开项目。', 'Session changed. Reopen the project from the workbench.') }}
   </p>
   <section
@@ -19,13 +19,36 @@
          `needs_reconfirmation`, so a `relationship_content_change` hold (an ACTIVE relationship) shows no end control.
          PR-7b (review N2 / N8): every server token on this page is shown in words (plainLanguage.ts
          STOCK_PREP_REFRESH_*_PLAIN); an unrecognised token reads 「未识别」 with the token apart from the sentence. -->
-    <p v-if="rendering === 'no_project'" class="sp-refresh__state" data-testid="stock-prep-refresh-state">
-      {{ bi(plainFor('no_project').zh, plainFor('no_project').en) }}
-      <span class="sp-refresh__hint">{{ bi('先在「项目列表」里打开一个项目。', 'Open a project from Projects first.') }}</span>
-    </p>
+    <header class="sp-refresh__header">
+      <h2>{{ bi('拉取待确认', 'Pull Holds') }}</h2>
+      <p class="sp-refresh__lead" data-testid="stock-prep-refresh-lead">
+        {{ bi('拉取时有物料和上次对不上，整次拉取就会停住，等您在这里逐项确认。没处理完之前，新数据不会写进项目表。', 'When materials no longer match the last pull, the whole pull stops and waits for you to confirm each one here. Until they are settled, nothing new is written to the project sheet.') }}
+      </p>
+      <p class="sp-refresh__other" data-testid="stock-prep-refresh-other-page">
+        {{ bi('同一个物料出现好几行、系统拿不准的，到另一页处理：', 'If the system is unsure because one material appears several times, use the other page:') }}
+        <button
+          type="button" class="sp-refresh__link" data-testid="stock-prep-refresh-go-confirmation"
+          @click="goConfirmationQueue"
+        >{{ bi('去「确认队列」', 'Open Confirmation Queue') }}</button>
+      </p>
+    </header>
+
+    <div v-if="rendering === 'no_project'" class="sp-refresh__state sp-refresh__state--empty">
+      <p data-testid="stock-prep-refresh-state">
+        {{ bi(plainFor('no_project').zh, plainFor('no_project').en) }}
+        <span class="sp-refresh__hint">{{ bi('先在「项目列表」里打开一个项目。有项目在等时，点列表上方的「只看拉取待确认」就能只看它们。', 'Open a project from Projects first. When some are waiting, Pull confirmations only above the list shows just those.') }}</span>
+      </p>
+      <button
+        type="button" class="sp-refresh__button sp-refresh__button--primary"
+        data-testid="stock-prep-refresh-go-projects" @click="emit('navigate-stage', 'home')"
+      >{{ bi('去项目列表看哪些项目在等', 'See which projects are waiting') }}</button>
+    </div>
     <template v-else>
       <div class="sp-refresh__head">
         <span class="sp-refresh__project" data-testid="stock-prep-refresh-project">{{ openedProjectNo }}</span>
+        <span v-if="rendering === 'holds' && !deferredView" class="sp-refresh__count" data-testid="stock-prep-refresh-count">{{ nextCursor
+          ? bi(`等您处理 · 已读出 ${holds.length} 项，还有更多`, `Waiting for you · ${holds.length} loaded, more to come`)
+          : bi(`等您处理 ${holds.length} 项`, `${holds.length} waiting for you`) }}</span>
         <button
           type="button"
           class="sp-refresh__button"
@@ -42,18 +65,6 @@
         </template>
       </div>
 
-      <StockPreparationExecutionHistory
-        v-if="historyAvailable"
-        :key="recoveryGeneration"
-        :api="api"
-        :project-no="openedProjectNo"
-        @access-lost="onReadRefused"
-      />
-
-      <StockPreparationReductionHistory
-        v-if="historyAvailable" :key="'reductions:' + recoveryGeneration"
-        :project-no="openedProjectNo" :scope="scope" :is-current="sessionCurrent" @access-lost="onReadRefused"
-      />
       <div
         v-for="check in reductionChecks" :key="check.operationId" class="sp-refresh__notice"
         data-testid="stock-prep-reduction-recovery" role="status"
@@ -242,42 +253,46 @@
             </p>
 
             <!-- The comparison (values, PULL tier only). -->
-            <table v-if="comparisonRows(hold).length > 0" class="sp-refresh__table" data-testid="stock-prep-refresh-comparison">
-              <thead>
-                <tr>
-                  <th>{{ bi('位置', 'Position') }}</th>
-                  <th>{{ bi('字段', 'Field') }}</th>
-                  <th>{{ bi('原来', 'Before') }}</th>
-                  <th>{{ bi('现在', 'Now') }}</th>
-                  <th>{{ bi('对照', 'Check') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(row, index) in comparisonRows(hold)" :key="index">
-                  <td>{{ row.path }}</td>
-                  <td>{{ row.field }}<code v-if="row.fieldId" class="sp-refresh__token" data-testid="stock-prep-refresh-field-id">{{ row.fieldId }}</code></td>
-                  <td>{{ row.before }}</td>
-                  <td>{{ row.after }}</td>
-                  <td :data-comparison-status="row.status">{{ row.statusText }}</td>
-                </tr>
-              </tbody>
-            </table>
-            <table v-if="contentRows(hold).length > 0" class="sp-refresh__table" data-testid="stock-prep-refresh-content-change">
-              <thead>
-                <tr>
-                  <th>{{ bi('字段', 'Field') }}</th>
-                  <th>{{ bi('变化', 'Change') }}</th>
-                  <th>{{ bi('原因', 'Why') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(row, index) in contentRows(hold)" :key="index">
-                  <td>{{ row.field }}<code v-if="row.fieldId" class="sp-refresh__token" data-testid="stock-prep-refresh-field-id">{{ row.fieldId }}</code></td>
-                  <td>{{ row.change }}</td>
-                  <td :data-content-reason="row.reasonToken">{{ row.reason }}<code v-if="row.reasonUnknown" class="sp-refresh__token" data-testid="stock-prep-refresh-unknown-token">{{ row.reasonToken }}</code></td>
-                </tr>
-              </tbody>
-            </table>
+            <div v-if="comparisonRows(hold).length > 0" class="sp-refresh__scroll">
+              <table class="sp-refresh__table" data-testid="stock-prep-refresh-comparison">
+                <thead>
+                  <tr>
+                    <th>{{ bi('位置', 'Position') }}</th>
+                    <th>{{ bi('字段', 'Field') }}</th>
+                    <th>{{ bi('原来', 'Before') }}</th>
+                    <th>{{ bi('现在', 'Now') }}</th>
+                    <th>{{ bi('对照', 'Check') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(row, index) in comparisonRows(hold)" :key="index">
+                    <td :data-label="bi('位置', 'Position')">{{ row.path }}</td>
+                    <td :data-label="bi('字段', 'Field')">{{ row.field }}<code v-if="row.fieldId" class="sp-refresh__token" data-testid="stock-prep-refresh-field-id">{{ row.fieldId }}</code></td>
+                    <td :data-label="bi('原来', 'Before')">{{ row.before }}</td>
+                    <td :data-label="bi('现在', 'Now')">{{ row.after }}</td>
+                    <td :data-label="bi('对照', 'Check')" :data-comparison-status="row.status">{{ row.statusText }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-if="contentRows(hold).length > 0" class="sp-refresh__scroll">
+              <table class="sp-refresh__table" data-testid="stock-prep-refresh-content-change">
+                <thead>
+                  <tr>
+                    <th>{{ bi('字段', 'Field') }}</th>
+                    <th>{{ bi('变化', 'Change') }}</th>
+                    <th>{{ bi('原因', 'Why') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(row, index) in contentRows(hold)" :key="index">
+                    <td :data-label="bi('字段', 'Field')">{{ row.field }}<code v-if="row.fieldId" class="sp-refresh__token" data-testid="stock-prep-refresh-field-id">{{ row.fieldId }}</code></td>
+                    <td :data-label="bi('变化', 'Change')">{{ row.change }}</td>
+                    <td :data-label="bi('原因', 'Why')" :data-content-reason="row.reasonToken">{{ row.reason }}<code v-if="row.reasonUnknown" class="sp-refresh__token" data-testid="stock-prep-refresh-unknown-token">{{ row.reasonToken }}</code></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
 
             <!-- Evidence and the relationship detail: read on demand (each read is audited server-side). -->
             <div class="sp-refresh__actions">
@@ -346,7 +361,7 @@
               <button
                 v-if="stockPrepRefreshHoldConfirmMode(hold)"
                 type="button"
-                class="sp-refresh__button sp-refresh__button--primary"
+                class="sp-refresh__button sp-refresh__button--tinted"
                 data-testid="stock-prep-refresh-confirm"
                 :disabled="busy || !confirmBodyFor(hold)"
                 @click="confirm(hold)"
@@ -457,12 +472,39 @@
         <p v-if="previewAgain === 'recovered' && recoveredBumped === false" class="sp-refresh__hint" data-testid="stock-prep-refresh-recovery-not-bumped">{{ bi(recoveryNotBumped.zh, recoveryNotBumped.en) }}</p>
         <button
           type="button"
-          class="sp-refresh__button sp-refresh__button--primary"
+          class="sp-refresh__button sp-refresh__button--primary sp-refresh__next"
           data-testid="stock-prep-refresh-go-preview"
           @click="goPreview"
         >{{ previewAgain === 'reviewed' ? bi('去项目备料页', 'Open the project page') : bi('去重新试算', 'Preview again') }}</button>
       </div>
+
+      <section v-if="historyAvailable" class="sp-refresh__records" :aria-label="bi('以前的记录', 'Past records')">
+        <StockPreparationExecutionHistory
+            :key="recoveryGeneration"
+          :api="api"
+          :project-no="openedProjectNo"
+          @access-lost="onReadRefused"
+        />
+
+        <StockPreparationReductionHistory
+          :key="'reductions:' + recoveryGeneration"
+          :project-no="openedProjectNo" :scope="scope" :is-current="sessionCurrent" @access-lost="onReadRefused"
+        />
+      </section>
     </template>
+
+    <details class="sp-refresh__notes" data-testid="stock-prep-refresh-notes">
+      <summary>{{ bi('说明', 'About this page') }}</summary>
+      <div>
+        <p>{{ bi(
+          '整次停住的拉取在这里逐项看清新旧对照和需求依据。您可以确认沿用、确认内容变更计划、完成变更复核、暂不处理，或结束沿用关系；处理完要重新试算。',
+          'A pull that stopped as a whole lists each item here with its old-versus-new comparison and demand evidence. You can confirm a relationship, confirm the content change plan, complete the change review, keep an item for now, or end a relationship, then preview again.',
+        ) }}</p>
+        <p>{{ bi('「暂不处理」只是先记下，这一项还在等，拉取仍然停住。符合条件的物料可以在「变更计划」里单独下发。', 'Keep for now only makes a note: the item is still waiting and the pull is still stopped. Eligible materials can be dispatched separately from the change plan.') }}</p>
+        <p>{{ bi('重新试算后如果还有系统拿不准的行，会到「确认队列」里等人来定。', 'After the new preview, any rows the system is still unsure about wait in Confirmation Queue.') }}</p>
+        <p>{{ bi('在这里确认的结果只写进本系统自己的表，不会写到 ERP/K3。', 'What you confirm here is saved only in this system\'s own tables, never in ERP/K3.') }}</p>
+      </div>
+    </details>
   </section>
 </template>
 
@@ -1434,6 +1476,11 @@ async function goChangePlan(): Promise<void> {
   }
 }
 
+function goConfirmationQueue(): void {
+  if (openedProjectNo.value) emit('navigate-stage', 'confirmation-queue', openedProjectNo.value)
+  else emit('navigate-stage', 'confirmation-queue')
+}
+
 function goPreview(): void {
   emit('navigate-stage', 'project-board', openedProjectNo.value)
 }
@@ -1618,176 +1665,139 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* Type sizes, spacing and card treatment follow StockPreparationOperatorHome. */
 .sp-refresh {
+  --ms-border-1: var(--ms-border-light, #e3e9f1);
+  --control: color-mix(in srgb, var(--ms-text-2) 30%, var(--ms-border-1));
+  --blue: var(--sp-accent, var(--ms-color-primary, #245dce));
+  --wash: color-mix(in srgb, var(--blue) 6%, var(--ms-bg-card));
   display: flex;
   flex-direction: column;
-  gap: var(--ms-space-3);
+  gap: 14px;
+  min-width: 0;
+  color: var(--ms-text-1);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
+.sp-refresh :is(h2, h4, p, ul, ol) { margin: 0; }
+
+.sp-refresh__header { display: grid; gap: 6px; margin-bottom: 4px; }
+.sp-refresh__header h2 { font-size: clamp(22px, 2.1vw, 29px); font-weight: 700; line-height: 1.35; }
+.sp-refresh__lead { max-width: 52em; font-size: 16px; }
+.sp-refresh__other { color: var(--ms-text-2); }
+
+.sp-refresh__expired,
+.sp-refresh__state,
+.sp-refresh__hold,
+.sp-refresh__deferred,
+.sp-refresh__preview-again {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 18px clamp(14px, 2vw, 24px);
+  border: 1px solid var(--ms-border-1);
+  border-radius: 12px;
+  background: var(--ms-bg-card);
+}
+.sp-refresh__state { font-size: 15px; }
+.sp-refresh__state--empty { padding-block: 34px; text-align: center; }
+.sp-refresh__state--empty .sp-refresh__button { margin-top: 16px; }
 
 .sp-refresh__head,
-.sp-refresh__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ms-space-2);
-}
+.sp-refresh__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.sp-refresh__project { font-size: 17px; font-weight: 650; }
+.sp-refresh__count { color: light-dark(#985300, #f8c36c); font-weight: 600; }
 
-.sp-refresh__project {
-  font-weight: 600;
-  color: var(--ms-text-1);
-}
-
-.sp-refresh__part { overflow-wrap: anywhere; }
-.sp-refresh__inline-keep {
-  display: block;
-  padding: 3px 0;
-  border: 0;
-  background: transparent;
-  color: var(--ms-color-primary);
-  font-size: 13px;
-  cursor: pointer;
-}
-.sp-refresh__inline-keep:disabled { color: var(--ms-text-2); cursor: default; }
-.sp-refresh__inline-keep:enabled:hover { text-decoration: underline; }
-
-.sp-refresh__state,
 .sp-refresh__note,
-.sp-refresh__notice,
 .sp-refresh__pages,
-.sp-refresh__evidence {
-  margin: 0;
-  color: var(--ms-text-2);
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.sp-refresh__error,
-.sp-refresh__warning {
-  margin: 0;
-  color: var(--ms-color-danger);
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.sp-refresh__hint {
-  display: block;
-  color: var(--ms-text-2);
-  font-size: 12px;
-}
-
-.sp-refresh__token {
-  font-family: var(--ms-font-mono, monospace);
-  font-size: 12px;
-  margin: 0 var(--ms-space-1);
-}
-
-.sp-refresh__holds {
-  margin: 0;
-  padding-left: var(--ms-space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--ms-space-4);
-}
-
-.sp-refresh__deferred {
-  border: 1px solid var(--ms-border-1, currentColor);
-  border-radius: 6px;
-  padding: var(--ms-space-3);
-  color: var(--ms-text-1);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.sp-refresh__deferred p,
-.sp-refresh__deferred ul {
-  margin: var(--ms-space-1) 0 0;
-  padding: 0;
-}
-
-.sp-refresh__deferred li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ms-space-2);
-  flex-wrap: wrap;
-  overflow-wrap: anywhere;
-  padding-block: var(--ms-space-1);
-}
-
-.sp-refresh__deferred-badge {
-  display: inline-block;
-  margin-inline-start: var(--ms-space-2);
-  font-size: 12px;
-  color: var(--ms-text-1);
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  padding: 1px 6px;
-}
-
-.sp-refresh__deferred-detail {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.sp-refresh__hold:focus {
-  outline: 2px solid var(--ms-color-primary, #2563eb);
-  outline-offset: 3px;
-  scroll-margin-block-start: var(--ms-space-4);
-}
-
-.sp-refresh__hold-title {
-  margin: 0 0 var(--ms-space-2);
-  font-size: 14px;
-  color: var(--ms-text-1);
-}
-
-.sp-refresh__table {
-  border-collapse: collapse;
-  font-size: 12px;
-}
-
-.sp-refresh__table th,
-.sp-refresh__table td {
-  border: 1px solid var(--ms-border-1, currentColor);
-  padding: 2px var(--ms-space-2);
-  text-align: left;
-}
+.sp-refresh__evidence { color: var(--ms-text-2); }
+.sp-refresh__notice { padding: 10px 14px; border-radius: 8px; background: var(--wash); }
+.sp-refresh__error { padding: 11px 14px; border-radius: 8px; background: color-mix(in srgb, var(--ms-color-danger, #c45656) 9%, var(--ms-bg-card)); color: var(--ms-color-danger, #c45656); }
+.sp-refresh__error .sp-refresh__hint { color: var(--ms-text-1); }
+.sp-refresh__warning { color: var(--ms-color-danger, #c45656); }
+.sp-refresh__hint { display: block; color: var(--ms-text-2); font-size: 13px; }
+.sp-refresh__token { margin-inline: 4px; color: var(--ms-text-2); font-family: var(--ms-font-mono, monospace); font-size: 12px; word-break: break-all; }
+.sp-refresh__part { font-weight: 500; }
 
 .sp-refresh__button {
-  padding: 4px 12px;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.sp-refresh__button--primary {
+  min-height: 38px;
+  padding: 6px 15px;
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  background: var(--ms-bg-card);
+  color: var(--ms-text-1);
+  font: inherit;
   font-weight: 600;
-}
-
-.sp-refresh__link {
-  border: none;
-  background: none;
-  padding: 0;
-  color: var(--ms-color-primary);
   cursor: pointer;
-  font-size: 13px;
+}
+.sp-refresh__button:enabled:hover { border-color: var(--blue); color: var(--blue); }
+.sp-refresh__button--tinted:enabled { border-color: transparent; background: color-mix(in srgb, var(--blue) 10%, var(--ms-bg-card)); color: var(--blue); }
+.sp-refresh__button--primary:enabled,
+.sp-refresh__button--primary:enabled:hover { border-color: var(--ms-color-primary, #245dce); background: var(--ms-color-primary, #245dce); color: #fff; }
+/* A decision that is ready to send further up keeps the one solid button. */
+.sp-refresh:has(:is(.sp-plan__button--primary, .sp-recovery__button--primary):enabled) .sp-refresh__next:enabled {
+  border-color: transparent; background: color-mix(in srgb, var(--blue) 10%, var(--ms-bg-card)); color: var(--blue);
+}
+.sp-refresh__link,
+.sp-refresh__inline-keep { padding: 3px 0; border: 0; background: transparent; color: var(--blue); font: inherit; text-align: start; cursor: pointer; }
+.sp-refresh__inline-keep { display: block; font-size: 13px; }
+.sp-refresh :is(.sp-refresh__link, .sp-refresh__inline-keep):enabled:hover { text-decoration: underline; }
+.sp-refresh__button:disabled, .sp-refresh__link:disabled { opacity: .55; cursor: not-allowed; }
+.sp-refresh__inline-keep:disabled { color: var(--ms-text-2); cursor: default; }
+.sp-refresh :is(button, summary):focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+.sp-refresh__holds { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 0; list-style: none; }
+.sp-refresh__hold { display: flex; flex-direction: column; gap: 10px; }
+.sp-refresh__hold:focus { outline: 2px solid var(--blue); outline-offset: 3px; scroll-margin-block-start: 16px; }
+.sp-refresh__hold-title { font-size: 16px; font-weight: 650; }
+.sp-refresh__hold > .sp-refresh__actions + .sp-refresh__actions { padding-top: 12px; border-top: 1px solid var(--ms-border-1); }
+
+.sp-refresh__scroll { container: hold-table / inline-size; min-width: 0; overflow-x: auto; border: 1px solid var(--ms-border-1); border-radius: 8px; }
+.sp-refresh__table { width: 100%; border-collapse: collapse; }
+.sp-refresh__table :is(th, td) { padding: 9px 12px; border-top: 1px solid var(--ms-border-1); text-align: start; vertical-align: top; }
+.sp-refresh__table th { border-top: 0; background: var(--ms-bg-page); color: var(--ms-text-2); font-weight: 500; white-space: nowrap; }
+.sp-refresh__table td { min-width: 5em; }
+.sp-refresh__table td[data-comparison-status='differs'] { color: light-dark(#985300, #f8c36c); font-weight: 600; }
+/* Before and now stay side by side on a phone instead of scrolling out of view. */
+@container hold-table (max-width: 560px) {
+  .sp-refresh__table, .sp-refresh__table tbody { display: block; }
+  .sp-refresh__table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .sp-refresh__table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 12px; border-top: 1px solid var(--ms-border-1); }
+  .sp-refresh__table tr:first-child { border-top: 0; }
+  .sp-refresh__table td { min-width: 0; padding: 0; border: 0; }
+  .sp-refresh__table td::before { content: attr(data-label); display: block; color: var(--ms-text-2); font-size: 12px; font-weight: 400; }
 }
 
-.sp-refresh__end {
-  margin: var(--ms-space-2) 0 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--ms-space-1);
-}
+.sp-refresh__deferred { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.sp-refresh__deferred > .sp-refresh__button { justify-self: start; }
+.sp-refresh__deferred ul { padding: 0; list-style: none; }
+.sp-refresh__deferred li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-block: 8px; border-top: 1px solid var(--ms-border-1); }
+.sp-refresh__deferred-badge { display: inline-block; margin-inline-start: 8px; padding: 2px 8px; border-radius: 8px; background: color-mix(in srgb, #eb9b18 14%, var(--ms-bg-card)); font-size: 13px; font-weight: 500; }
+.sp-refresh__deferred-detail { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: 600; }
 
+.sp-refresh__preview-again { display: grid; justify-items: start; gap: 8px; border-color: var(--blue); }
+
+.sp-refresh__end { display: grid; justify-items: start; gap: 6px; min-width: 0; margin: 4px 0 0; padding: 12px 14px; border: 1px solid var(--ms-border-1); border-radius: 10px; }
+.sp-refresh__end legend { padding-inline: 6px; color: var(--ms-text-2); }
 .sp-refresh__typed,
-.sp-refresh__ack {
-  display: flex;
-  align-items: center;
-  gap: var(--ms-space-2);
-  font-size: 13px;
+.sp-refresh__ack { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sp-refresh__typed input {
+  box-sizing: border-box;
+  width: 230px;
+  max-width: 100%;
+  min-height: 38px;
+  padding: 6px 12px;
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  background: var(--ms-bg-card);
+  color: var(--ms-text-1);
+  font: inherit;
 }
+
+.sp-refresh__records { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 14px; }
+.sp-refresh__records > :has(.panel) { flex-basis: 100%; }
+.sp-refresh__notes { color: var(--ms-text-2); }
+.sp-refresh__notes > summary { width: fit-content; padding: 6px 0; cursor: pointer; }
+.sp-refresh__notes > summary:hover { color: var(--blue); }
+.sp-refresh__notes > div { display: grid; gap: 10px; margin-top: 6px; padding: 14px 16px; border: 1px solid var(--ms-border-1); border-radius: 10px; background: var(--ms-bg-card); }
 </style>

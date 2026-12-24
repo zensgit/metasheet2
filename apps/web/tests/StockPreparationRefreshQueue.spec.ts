@@ -1857,6 +1857,64 @@ const ALIGN_ACTORS: Array<{ name: string; roles: string[]; permissions: string[]
   { name: 'stock-prep:* wildcard', roles: [], permissions: ['stock-prep:*'] },
 ]
 
+describe('拉取待确认 says what it is for, what happens otherwise, and where the other queue is', () => {
+  beforeEach(setup)
+  afterEach(teardown)
+
+  const text = (root: HTMLElement, id: string): string =>
+    root.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+
+  it('opens with one title and the consequence, in both languages and in every state', async () => {
+    for (const [state, project] of [[serverState(), ''], [serverState({ status: 'complete', holds: [] }), PROJECT], [serverState(), PROJECT]] as const) {
+      const root = await mountView(state, project)
+      expect([...root.querySelectorAll('h2')].map(node => node.textContent)).toEqual(['拉取待确认'])
+      expect(text(root, 'stock-prep-refresh-lead')).toBe('拉取时有物料和上次对不上，整次拉取就会停住，等您在这里逐项确认。没处理完之前，新数据不会写进项目表。')
+      teardown(); setup()
+    }
+    h.locale = 'en-US'
+    const root = await mountView(serverState(), '')
+    expect(text(root, 'stock-prep-refresh-lead')).toContain('nothing new is written to the project sheet')
+    expect(text(root, 'stock-prep-refresh-lead')).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it('without a project, offers the project list and says how to see only the waiting ones', async () => {
+    const root = await mountView(serverState(), '')
+    expect(text(root, 'stock-prep-refresh-state')).toContain('只看拉取待确认')
+    await click(control(root, 'stock-prep-refresh-go-projects'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['home'] }])
+  })
+
+  it('points to 确认队列, keeping the open project', async () => {
+    let root = await mountView(serverState())
+    emitted.length = 0
+    await click(control(root, 'stock-prep-refresh-go-confirmation'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['confirmation-queue', PROJECT] }])
+    teardown(); setup()
+    root = await mountView(serverState(), '')
+    await click(control(root, 'stock-prep-refresh-go-confirmation'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['confirmation-queue'] }])
+  })
+
+  it('counts what is waiting, and puts past records after the work', async () => {
+    let root = await mountView(serverState())
+    expect(text(root, 'stock-prep-refresh-count')).toBe('等您处理 2 项')
+    const hold = root.querySelector('[data-testid="stock-prep-refresh-hold"]')!
+    const history = root.querySelector('[data-testid="stock-prep-execution-history-toggle"]')!
+    expect(hold.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    teardown(); setup()
+    root = await mountView(serverState({ status: 'complete', holds: [] }))
+    expect(root.querySelector('[data-testid="stock-prep-refresh-count"]')).toBeNull()
+  })
+
+  it('the longer notes stay on the page, closed', async () => {
+    const root = await mountView(serverState())
+    const notes = root.querySelector('[data-testid="stock-prep-refresh-notes"]') as HTMLDetailsElement
+    expect(notes.open).toBe(false)
+    expect(notes.textContent).toContain('处理完要重新试算')
+    expect(notes.textContent).toContain('不会写到 ERP/K3')
+  })
+})
+
 describe('RQ-ALIGN — the six refresh controls render for exactly the actors the manifest grants', () => {
   beforeEach(setup)
   afterEach(teardown)
