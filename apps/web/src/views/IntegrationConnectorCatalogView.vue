@@ -46,6 +46,7 @@
           :system="system"
           :operations="operationsBySystemId[system.id] || []"
           :flow-callable="flowCallable(system.kind)"
+          :read-setup="adapterReadSetup(system.kind)"
           :operations-status="approvedConfigsState"
           :write-block-reason="writeBlockReason(system)"
           :testing="testingId === system.id"
@@ -235,6 +236,12 @@ function flowCallable(kind: string): boolean {
   const listed = adapters.value
   if (!listed) return false
   return listed.some((item) => item.kind === kind && item.automationCallable === true)
+}
+
+function adapterReadSetup(kind: string): IntegrationAdapterMetadata['readSetup'] {
+  const listed = adapters.value
+  if (!listed) return undefined
+  return listed.find((item) => item.kind === kind)?.readSetup
 }
 
 function systemWorkspace(system: IntegrationHubSystem): string | null {
