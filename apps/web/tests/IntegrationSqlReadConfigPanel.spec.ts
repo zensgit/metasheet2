@@ -630,6 +630,18 @@ describe('IntegrationSqlReadConfigPanel', () => {
     expect(maybe(root, 'sql-objects-retry')).not.toBeNull()
   })
 
+  it('starts over when the workspace changes, so an earlier test read cannot be saved into the new one', async () => {
+    const { root, props } = mountPanel()
+    await prepareProbed(root)
+    expect(q<HTMLButtonElement>(root, 'sql-save').disabled).toBe(false)
+    props.workspaceId = 'workspace_2'
+    await flushUi()
+    expect(q<HTMLSelectElement>(root, 'sql-object').value).toBe('')
+    const save = maybe(root, 'sql-save') as HTMLButtonElement | null
+    expect(!save || save.disabled).toBe(true)
+    expect(String(apiFetchMock.mock.calls.at(-1)?.[0])).toContain('workspace_2')
+  })
+
   it('R10: provides Chinese and English copy, with no technical jargon in Chinese', async () => {
     const { root, closed } = mountPanel()
     await prepareSingle(root)

@@ -203,10 +203,10 @@ function stubClipboard(ok = true) {
   vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
   return writeText
 }
-function pasteText(root: HTMLElement, text: string) {
+function pasteText(root: HTMLElement, text: string, at: Element = root.querySelector('.meta-grid')!) {
   const event = new Event('paste', { bubbles: true, cancelable: true })
   Object.defineProperty(event, 'clipboardData', { value: { getData: () => text } })
-  root.querySelector('.meta-grid')!.dispatchEvent(event)
+  at.dispatchEvent(event)
 }
 
 describe('row commands act on the row under the pointer (owner 2026-12-22)', () => {
@@ -618,6 +618,89 @@ describe('row clipboard', () => {
     pasteText(root, 'Other')
     expect(onPatchCell).toHaveBeenCalledWith('r2', 'kind', 'Other', 1)
     expect(onPasteRows).toHaveBeenCalledTimes(pastes)
+  })
+
+  // Real browsers dispatch the paste where the caret is: on the checkbox, after a right-click in its column.
+  it.each([false, true])('Ctrl+V right after copying a row by its checkbox asks for new rows (range mode: %s)', async (enabled) => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', String(enabled))
+    const writeText = stubClipboard()
+    const on = { onPasteRows: vi.fn(), onPatchCell: vi.fn(), commitRange: vi.fn(async () => undefined) }
+    const root = mountGrid({ contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, pasteRowCount: 1, ...on })
+    const checkbox = dataRows(root)[0].querySelector<HTMLInputElement>('.meta-grid__check-col input')!
+    await openRowMenu(checkbox)
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    const text = (writeText.mock.calls as unknown as string[][])[0][0]
+    root.querySelector<HTMLElement>('.meta-grid')!.focus()
+    pasteText(root, text, checkbox)
+    expect(on.onPasteRows.mock.calls).toEqual([['keyboard']])
+
+    // A box that has the focus itself is not the grid's: nothing is pasted from there.
+    checkbox.focus()
+    pasteText(root, text, checkbox)
+    expect(on.onPasteRows).toHaveBeenCalledTimes(1)
+    expect(on.onPatchCell).not.toHaveBeenCalled()
+    expect(on.commitRange).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('at the checkbox only the copied rows are pasted: older clipboard text goes to no cell (range mode: %s)', async (enabled) => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', String(enabled))
+    let refuse!: () => void
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: () => new Promise<void>((_, reject) => { refuse = () => reject(new Error('denied')) }) } })
+    const on = { onPasteRows: vi.fn(), onPatchCell: vi.fn(), commitRange: vi.fn(async () => undefined) }
+    const root = mountGrid({ contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, pasteRowCount: 1, ...on })
+    const grid = root.querySelector<HTMLElement>('.meta-grid')!
+    cellOf(dataRows(root)[1]).click()
+    await nextTick()
+    const checkbox = dataRows(root)[0].querySelector<HTMLInputElement>('.meta-grid__check-col input')!
+    await openRowMenu(checkbox)
+    await choose('Copy row')
+    // The menu is opened and closed again before the browser refuses the copy.
+    await openRowMenu(checkbox)
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await nextTick()
+    refuse()
+    await new Promise(resolve => setTimeout(resolve))
+    grid.focus()
+    pasteText(root, 'OLD', checkbox)
+    await new Promise(resolve => setTimeout(resolve))
+    expect(on.onPatchCell).not.toHaveBeenCalled()
+    expect(on.commitRange).not.toHaveBeenCalled()
+    expect(on.onPasteRows).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('at the checkbox a row whose later copy was refused is not pasted, and the chosen cell stays (range mode: %s)', async (enabled) => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', String(enabled))
+    const writeText = vi.fn(async (_text: string) => undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } }) // no readText: Paste waits for Ctrl+V
+    const on = { onPasteRows: vi.fn(), onPatchCell: vi.fn(), commitRange: vi.fn(async () => undefined) }
+    const root = mountGrid({ contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, pasteRowCount: 1, ...on })
+    const grid = root.querySelector<HTMLElement>('.meta-grid')!
+    const checkbox = (row: number) => dataRows(root)[row].querySelector<HTMLInputElement>('.meta-grid__check-col input')!
+    await openRowMenu(checkbox(0))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    const first = writeText.mock.calls[0][0]
+    const cell = cellOf(dataRows(root)[1])
+    cell.click()
+    await nextTick()
+    cell.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await nextTick()
+    await choose('Paste')
+    writeText.mockRejectedValue(new Error('denied'))
+    await openRowMenu(checkbox(1))
+    await choose('Copy row')
+    await new Promise(resolve => setTimeout(resolve))
+    grid.focus()
+    const chosen = () => [...root.querySelectorAll('.meta-grid__cell--focused')].map(el => el.textContent)
+    const before = chosen()
+    expect(before).toHaveLength(1)
+    pasteText(root, first, checkbox(1))
+    await new Promise(resolve => setTimeout(resolve))
+    expect(chosen()).toEqual(before)
+    expect(on.onPatchCell).not.toHaveBeenCalled()
+    expect(on.commitRange).not.toHaveBeenCalled()
+    expect(on.onPasteRows).not.toHaveBeenCalled()
   })
 
   // The on-prem package is built with range fill on: the same text used to overwrite the focused row and those below it.

@@ -449,7 +449,7 @@ function closePanel(): void {
   if (alive) emit('close')
 }
 
-watch(() => props.systemId, () => {
+watch(() => [props.systemId, props.workspaceId ?? null], () => {
   revision += 1
   fieldsRequest += 1
   loadingFields.value = false
