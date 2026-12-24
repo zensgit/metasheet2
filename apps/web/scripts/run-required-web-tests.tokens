@@ -181,12 +181,14 @@ attendanceApprovalWorkspace
 attendanceAudienceChipField.spec.ts
 attendanceBusinessTripRequestCard
 attendanceCapabilityUnavailable
+attendanceCompanyZoneDisplay.spec.ts
 attendanceCurrentTimeContext
 attendanceDayTimeContext
 attendanceDefaultRulePreflight.spec.ts
 attendanceDefaultRulePreflightNotice.spec.ts
 attendanceDefaultRulePreflightSave.spec.ts
 attendanceDefaultRuleTimezonePrefill.spec.ts
+attendanceDisplayTimezonesPanel.spec.ts
 attendanceEmployeeLeaveRequestCard
 attendanceEmployeeMakeupRequestCard
 attendanceEmployeeQuickActionIcons
@@ -243,9 +245,11 @@ categoryCandidateInput
 clipboard-no-bare-navigator-clipboard
 comment-affordance-color-consistency
 conditional-formatting-dialog-i18n
+connectorWizard.test.ts
 data-sources-api-preview
 data-sources-ui
 dataSourcesLoadFailedReseal
+dataSourcesRouteRedirect
 deferredSummary.spec.ts
 dingtalk-auth-callback
 dingtalk-internal-view-link-warnings
@@ -266,11 +270,15 @@ formViewValidation
 fwb-rule-authoring
 fwb-rule-authoring-helpers
 guardPolicy.managementScope.spec.ts
+IntegrationConnectorCatalogView
+IntegrationConnectorWizard
 integrationErrorCodeLabels
 IntegrationK3WiseSetupView
 IntegrationPipelineRunSection
 IntegrationRunDetail
+IntegrationSqlReadConfigPanel.spec.ts
 IntegrationStockPrepPanel
+integrationWorkbenchSectionLanding
 IntegrationWorkbenchView
 lineDerivation
 localePreference.spec.ts
@@ -632,6 +640,7 @@ StockPreparationRefreshRecovery
 StockPreparationRefreshState
 StockPreparationReviewOriginContract.spec.ts
 StockPreparationRouteFailedPlain
+StockPreparationRuleMatrix
 StockPreparationScenarioBAcceptance
 StockPreparationSnapshotDiffView
 StockPreparationSourceBinding
@@ -641,6 +650,8 @@ StockPreparationStageStepper
 StockPreparationUnconfirmableHold
 StockPreparationUnitConfirmView
 StockPreparationWorkspace
+StockPreparationYidaConnectionReuse
+StockPreparationYidaOptions
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview
 StockPreparationYidaPushHistory
@@ -773,6 +784,7 @@ useAttendanceAdminImportWorkflow.spec.ts
 useAttendanceAdminProvisioning
 useAttendanceAdminRailNavigation
 useAttendanceAdminUsers
+useAttendanceCompanyTimezone.spec.ts
 useAttendanceRequestTimezone
 useAutoSumTotal
 useDingTalkPersonRecipientStatus

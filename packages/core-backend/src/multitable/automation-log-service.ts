@@ -190,14 +190,15 @@ export class AutomationLogService {
 
   /**
    * iPaaS S4-d: one values-free row for a manual step preview. A step's output is the closed structure of
-   * buildStepOutput (codes and counts). trigger_event and rule_snapshot stay NULL, so no retry gate accepts the row.
+   * buildStepOutput (codes and counts). trigger_event and rule_snapshot are not written and
+   * stay NULL, so no retry gate accepts the row.
    */
   async recordStepsPreviewSummary(query: ExecutionLogQueryFn, entry: StepsPreviewLogEntry): Promise<void> {
     await query(
       `INSERT INTO multitable_automation_executions (
          id, rule_id, triggered_by, triggered_at, status, steps, error, duration,
-         sheet_id, trigger_event, rule_snapshot, finished_at, schema_version, initiated_by
-       ) VALUES ($1, $2, 'steps_preview', $3, $4, $5::jsonb, $6, $7, $8, NULL, NULL, $9, $10, $11)`,
+         sheet_id, finished_at, schema_version, initiated_by
+       ) VALUES ($1, $2, 'steps_preview', $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)`,
       [
         entry.executionId, entry.ruleId, entry.triggeredAt, entry.error === null ? 'success' : 'failed',
         JSON.stringify(entry.steps.map(({ type, output }) => ({
@@ -239,13 +240,15 @@ export class AutomationLogService {
   }
 
   /**
-   * Get executions for a specific rule, newest first.
+   * Get executions for a specific rule, newest first. The newest one is shown as the rule's last run, so a
+   * steps preview (iPaaS S4-d) is left out.
    */
   async getByRule(ruleId: string, limit = 50): Promise<AutomationExecution[]> {
     const rows = await db
       .selectFrom('multitable_automation_executions')
       .selectAll()
       .where('rule_id', '=', ruleId)
+      .where('triggered_by', '!=', 'steps_preview')
       .orderBy('created_at', 'desc')
       .limit(limit)
       .execute()

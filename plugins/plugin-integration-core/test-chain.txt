@@ -36,6 +36,7 @@ node __tests__/credential-store.test.cjs
 node __tests__/db.test.cjs
 node __tests__/external-systems.test.cjs
 node __tests__/external-systems-write-rules.test.cjs
+node __tests__/external-system-rebind.test.cjs
 node __tests__/external-systems-list-workspace-fallback.test.cjs
 node __tests__/external-systems-delete-dependent-references.test.cjs
 node __tests__/external-systems-delete-bind-lock-protocol.test.cjs
@@ -228,6 +229,7 @@ node __tests__/reference-mapping-resolver.test.cjs
 node __tests__/reference-mapping-source.test.cjs
 node __tests__/http-adapter.test.cjs
 node __tests__/outbound-http-write-gate.test.cjs
+node __tests__/strict-read-transport.test.cjs
 node __tests__/bridge-agent-readonly-adapter.test.cjs
 node __tests__/metasheet-staging-source-adapter.test.cjs
 node __tests__/metasheet-multitable-target-adapter.test.cjs
@@ -381,6 +383,9 @@ node __tests__/yida-send-budget.test.cjs
 node __tests__/yida-static-plan.test.cjs
 node __tests__/yida-token-client.test.cjs
 node __tests__/yida-token-exchange.test.cjs
+node __tests__/app-token-cache.test.cjs
+node __tests__/app-token-exchange.test.cjs
+node __tests__/app-token-parity.test.cjs
 node __tests__/stock-preparation-manual-rows.test.cjs
 node __tests__/stock-preparation-manual-rows-pull.test.cjs
 node __tests__/stock-preparation-manual-rows-export.test.cjs

@@ -175,14 +175,19 @@ describe('StockPreparationHomeQueryLabels — 今天要处理 / 项目查询 共
     }
   }
 
-  /** VALUES-FREE: the two project numbers below are synthetic fixtures, not customer data. */
+  /** Keep both contextual filters visible with real blocked and not-yet-pulled registry counts. */
   const DIRECTORY = {
     tenantId: 'tenant-a',
     directoryReady: true,
     ledgerReady: true,
-    projectCount: 2,
+    projectCount: 4,
     pendingProjectCount: 1,
-    projects: [project('LBL-0001'), project('LBL-0002', { pendingDecisionCount: 3 })],
+    projects: [
+      project('LBL-0001', { archived: false, pulledRowCount: 2 }),
+      project('LBL-0002', { pendingDecisionCount: 3 }),
+      project('LBL-0003', { archived: false, missingComponentsCount: 1 }),
+      project('LBL-0004', { archived: false, pulledRowCount: 0 }),
+    ],
     pullTargetReady: true,
     directoryMayBeIncomplete: false,
     pullTargetScanCapped: false,

@@ -43,6 +43,25 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     const mounted = Date.now()
     await vi.waitUntil(() => Date.now() > mounted, { interval: 1, timeout: 500 })
   }
+  it('opens the shared settings from a project without drafting, approving or sending anything', async () => {
+    fetchSpy.mockResolvedValueOnce(ok(initialized)).mockResolvedValueOnce(ok(list([1])))
+      .mockResolvedValueOnce(ok({ settings: [setting(1)] }))
+    const onSettingsEntry = vi.fn()
+    app = createApp(() => h(StockPreparationYidaTargets, {
+      sheetId: 'sheet1', fields, views: [], availableRows: [], selectedIds: [], labels: {},
+      openSettingsOnEntry: true, onSettingsEntry,
+    }))
+    app.mount(root)
+    await flush()
+    expect(onSettingsEntry).toHaveBeenCalledWith(true)
+    expect(q('sp-target-dialog').textContent).toContain('宜搭推送与配置')
+    expect(q('sp-target-edit-1').textContent).toContain('编辑')
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
+    expect(sent('/target-settings/draft')).toEqual([])
+    expect(sent('/approvals')).toEqual([])
+    expect(sent('/submissions')).toEqual([])
+  })
+
   async function open(slots = [1, 2, 3], configured = slots, options = {}) {
     await mount(options)
     fetchSpy.mockResolvedValueOnce(ok(list(slots))).mockResolvedValueOnce(ok({ settings: configured.map(slot => setting(slot)) }))
@@ -74,6 +93,57 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(find('sp-target-open')).toBeNull()
     expect(find('sp-push-open')).toBeNull()
     expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+  it('maximizes and restores the same editor, preserving the draft, scroll and keyboard controls', async () => {
+    await open([1], [])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-edit-1')
+    await type('sp-target-name', '合成映射草稿')
+    const editor = q('sp-yida-target-editor')
+    const panel = q('sp-target-dialog')
+    const body = editor.parentElement!
+    const toggle = q('sp-target-resize')
+    const close = q('sp-target-close')
+    const calls = fetchSpy.mock.calls.length
+    const expanded = () => panel.parentElement!.classList.contains('sp-yida-targets__overlay--maximized')
+    // jsdom has no layout. Model the smaller maximum scrollTop of a taller viewport.
+    let offset = 360
+    Object.defineProperty(body, 'scrollTop', {
+      get: () => {
+        offset = Math.min(offset, expanded() ? 100 : 360)
+        return offset
+      },
+      set: (value: number) => { offset = value },
+    })
+
+    expect(toggle.textContent).toBe('最大化')
+    toggle.focus()
+    await click('sp-target-resize')
+    expect(expanded()).toBe(true)
+    expect(toggle.textContent).toBe('还原')
+    expect(document.activeElement).toBe(toggle)
+    expect(body.scrollTop).toBe(100)
+    await click('sp-target-resize')
+    expect(expanded()).toBe(false)
+    expect(toggle.textContent).toBe('最大化')
+    expect(body.scrollTop).toBe(360)
+    expect(document.activeElement).toBe(toggle)
+
+    await click('sp-target-resize')
+    body.scrollTop = 45
+    await click('sp-target-resize')
+    expect(body.scrollTop).toBe(45)
+    expect(q('sp-yida-target-editor')).toBe(editor)
+    expect(q('sp-target-name').value).toBe('合成映射草稿')
+    expect(fetchSpy).toHaveBeenCalledTimes(calls)
+
+    await click('sp-target-resize')
+    expect(close.disabled).toBe(false)
+    toggle.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
+    await flush()
+    expect(panel.parentElement!.style.display).toBe('none')
+    expect(document.activeElement).toBe(q('sp-push-open'))
+    expect(expanded()).toBe(false)
   })
   describe('stock-preparation push menu', () => {
     async function menu(settings = [setting(1), setting(2), setting(3)]) {
@@ -339,6 +409,52 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(find('sp-source-toggle')).toBeNull()
     expect(q('sp-target-dialog').textContent).not.toContain('物料乙')
   })
+  it('maps the product form without a second set of selectors and preserves the complete saved business key', async () => {
+    await open([1], [])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-edit-1')
+    await readForm(1)
+    expect(q('sp-yida-target-editor').textContent).toContain('当前备料表字段')
+    expect(find('sp-target-meaning-component0')).toBeNull()
+    const calls = fetchSpy.mock.calls.length
+    await click('sp-target-preview-example')
+    expect(q('sp-target-example-panel').textContent).toContain('传动轴')
+    await click('sp-target-confirm')
+    expect(q('sp-target-save').disabled).toBe(false)
+    await type('sp-target-column-component6', '')
+    expect(find('sp-target-example-panel')).toBeNull()
+    expect(q('sp-target-confirm').checked).toBe(false)
+    expect(q('sp-target-save').disabled).toBe(true)
+    await click('sp-target-auto-match')
+    expect(q('sp-target-column-component6').value).toBe('column6')
+    expect(fetchSpy).toHaveBeenCalledTimes(calls)
+    await click('sp-target-confirm')
+    fetchSpy.mockResolvedValueOnce(ok(setting(1)))
+    await click('sp-target-save')
+    expect(sent('/target-settings/save')[0]).toMatchObject({
+      columns: setting(1).columns, config: setting(1).config, targetRef: id(1), expectedVersion: 0,
+    })
+    expect(sent('/target-settings/draft')).toEqual([])
+    expect(sent('/approvals')).toEqual([])
+    expect(sent('/submissions')).toEqual([])
+  })
+
+  it('requires a manual meaning for conflicting primary fields and never overwrites the chosen column', async () => {
+    await open([1])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-edit-1')
+    await readForm(1)
+    await type('sp-target-column-component1', '')
+    await type('sp-target-column-component2', 'column1')
+    expect(q('sp-target-meaning-component2').value).toBe('')
+    await click('sp-target-auto-match')
+    expect(q('sp-target-column-component2').value).toBe('column1')
+    expect(q('sp-target-meaning-component2').value).toBe('')
+    expect(q('sp-target-preview-example').disabled).toBe(true)
+    expect(q('sp-target-save').disabled).toBe(true)
+    expect(sent('/target-settings/save')).toEqual([])
+  })
+
   it('registers B with a synthetic sample and saves the selected mapping only after explicit review', async () => {
     await open([1], [1])
     fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))

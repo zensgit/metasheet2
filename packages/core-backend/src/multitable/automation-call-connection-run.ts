@@ -45,6 +45,7 @@ import {
   parsePersistedTransformRecordsConfig,
   TRANSFORM_RECORDS_ACTION_TYPE,
   transformRows,
+  transformTooLarge,
   transformSourceColumns,
   type TransformRecordFn,
 } from './automation-transform-records'
@@ -376,6 +377,7 @@ export async function runTransformRecordsStep(
   }
   if (row) rows = rows.map((source) => ({ ...row, ...source }))
   try {
+    if (transformTooLarge(rows, config)) throw new Stop('output_too_large')
     const result = transformRows(rows, config, await loadTransformRecord())
     if (result.ok === false) return { output: settle('transform_failed'), failed: { rows: result.failedRows, fields: result.failedFields } }
     const counts = publish(config, result.rows, store, published)

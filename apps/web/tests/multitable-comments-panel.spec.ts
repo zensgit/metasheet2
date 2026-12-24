@@ -113,6 +113,16 @@ describe('MetaCommentsPanel (W2 S4 extraction)', () => {
       expect(bannerText(editing)).toBe('正在编辑 未知用户')
     })
 
+    it('keeps the text of a composer that is closed for a while, and does not say that it is being sent', async () => {
+      const container = mount({ ...baseProps(), draft: 'half a comment', composerDisabled: true })
+      await flushUi()
+      expect(container.querySelector('textarea')!.disabled).toBe(true)
+      expect(container.querySelector('textarea')!.value).toBe('half a comment')
+      const send = container.querySelector<HTMLButtonElement>('.meta-comment-composer__submit')!
+      expect(send.disabled).toBe(true)
+      expect(send.textContent).not.toContain('Sending')
+    })
+
     it('shows the loading state and the empty state', async () => {
       const loadingContainer = mount({ ...baseProps(), loading: true })
       await flushUi()

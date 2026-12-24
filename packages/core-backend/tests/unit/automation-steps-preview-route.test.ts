@@ -9,6 +9,8 @@ import { usePinnedServer } from '../utils/pinned-server'
 
 const resolveSheetCapabilities = vi.hoisted(() => vi.fn())
 vi.mock('../../src/multitable/permission-service', async (importOriginal) => ({ ...await importOriginal<object>(), resolveSheetCapabilities }))
+const readPickedRow = vi.hoisted(() => vi.fn())
+vi.mock('../../src/integration/automation-picked-row', async (importOriginal) => ({ ...await importOriginal<object>(), readPickedRow }))
 vi.mock('../../src/integration/db/connection-pool', () => {
   const client = { query: vi.fn(), getInternalPool: () => null }
   return { poolManager: { get: () => client } }
@@ -44,6 +46,12 @@ describe('POST steps-preview', () => {
     expect(scope).toEqual({ actorId: 'actor_1', tenantId: 'tenant_1', sheetId: 'sheet_a', ruleId: 'rule_a' })
     expect(body).toEqual({ recordId: 'rec_1' })
     expect(options.clientSignal).toBeInstanceOf(AbortSignal)
+    // The row is read as this request's person, from the sheet in the path.
+    readPickedRow.mockResolvedValue({ item: 'x' })
+    expect(await options.readRow('rec_1', { item: 'fld_1' })).toEqual({ item: 'x' })
+    const [req, asked] = readPickedRow.mock.calls[0]
+    expect(req.user).toEqual({ id: 'actor_1' })
+    expect(asked).toEqual({ sheetId: 'sheet_a', recordId: 'rec_1', columns: { item: 'fld_1' } })
   })
 
   it.each<[string, () => void, number]>([
