@@ -2389,6 +2389,9 @@ function scopeMismatchWriteBlockFromError(error: unknown): string {
 function connectionWriteErrorText(error: unknown, action: string): string {
   const blocked = scopeMismatchWriteBlockFromError(error)
   if (blocked) return `无法${action}：${blocked}`
+  if (integrationApiErrorCode(error) === 'EXTERNAL_SYSTEM_CREDENTIAL_REBIND_REQUIRED') {
+    return `无法${action}：地址换到了另一个站点，原来的认证信息不会跟过去。这个表单不能填写认证信息，请改回原来的地址，或为新地址新建一条连接。`
+  }
   return error instanceof Error ? error.message : String(error)
 }
 
