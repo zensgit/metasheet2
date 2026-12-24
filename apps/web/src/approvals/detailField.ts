@@ -707,6 +707,15 @@ export interface BuildDisplayFieldsOptions {
    * has no template schema. Every other schema-less key keeps rendering `String(value)` as before.
    */
   schemaLessInstantKeys?: readonly string[]
+  /**
+   * Company-zone display (owner ruling 2026-12-17): the formatter for `schemaLessInstantKeys`
+   * values. The attendance-sourced detail page passes one that shows the company zone with an
+   * offset-first label (`(+08:00 · 北京)`, never `GMT+8`). Returning null keeps the raw text.
+   * Absent, the shared `formatApprovalInstant` is used as before.
+   */
+  schemaLessInstantFormat?: (value: unknown) => string | null
+  /** Readable labels for `schemaLessInstantKeys`; a key without one keeps the raw key as label. */
+  schemaLessInstantLabels?: Readonly<Record<string, string>>
 }
 
 export function buildDisplayFields(
@@ -756,8 +765,9 @@ export function buildDisplayFields(
     if (knownFieldIds.has(key)) continue
     if (instantKeys.has(key)) {
       const empty = value === null || value === undefined || value === ''
-      const formatted = empty ? '-' : formatApprovalInstant(value, displayLocale(isZh)) ?? String(value)
-      result.push({ key, label: key, value: formatted })
+      const format = options.schemaLessInstantFormat ?? ((raw: unknown) => formatApprovalInstant(raw, displayLocale(isZh)))
+      const formatted = empty ? '-' : format(value) ?? String(value)
+      result.push({ key, label: options.schemaLessInstantLabels?.[key] ?? key, value: formatted })
       continue
     }
     result.push({ key, label: key, value: String(value) })

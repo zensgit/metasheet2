@@ -184,7 +184,7 @@
                 <!-- Show the supplied update time and optional due information. All-day tasks
                      use their stored date so the viewer's time zone cannot shift the day. -->
                 <span class="todo-center__item-meta" data-testid="todo-center-item-meta">
-                  <span data-testid="todo-center-item-updated-at">{{ updatedAtLabel(item.updatedAt) }}</span>
+                  <span data-testid="todo-center-item-updated-at">{{ updatedAtLabel(item.updatedAt, item) }}</span>
                   <span v-if="hasDueLabel(item)" data-testid="todo-center-item-due-at">{{ dueAtLabel(item) }}</span>
                 </span>
               </span>
@@ -308,7 +308,7 @@ import { loadAdditionalTasks, PAGE_SIZE } from '../todoPages'
 import { getTodoItems, getTodoTaskPage, type PendingItem, type PendingSourceStatus, type TodoItemsResponse } from '../api'
 import { useLocale } from '../../composables/useLocale'
 import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
-import { onTodoSessionChange } from '../session'
+import { onTodoSessionChange, todoSessionGuard } from '../session'
 import { useTodoCountsRealtime, type TodoCountsUpdatedPayload } from '../useTodoCountsRealtime'
 import { isCancelRoundWorkflow } from '../../approvals/cancelRound'
 import QuickApproval from '../QuickApproval.vue'
@@ -317,6 +317,11 @@ import { useAuth } from '../../composables/useAuth'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { canDispatchTasks } from '../../tasks/tasksAccess'
 import { useQuickTask } from '../useQuickTask'
+import { apiFetch } from '../../utils/api'
+import { listApprovals } from '../../approvals/api'
+import { ATTENDANCE_WORKFLOW_KEY } from '../../views/approval/attendanceRowDisplay'
+import { formatAttendanceRowInstant, readDeviceTimezone } from '../../views/attendance/attendanceCompanyZoneDisplay'
+import { useAttendanceCompanyTimezone } from '../../views/attendance/useAttendanceCompanyTimezone'
 
 interface RenderableItem extends PendingItem {
   normalizedTitle: string
@@ -372,8 +377,9 @@ function formatItemTimestamp(value: string, locale: string): string {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString(locale)
 }
 
-function updatedAtLabel(value: string): string {
-  const stamp = formatItemTimestamp(value, isZh.value ? 'zh-CN' : 'en-US')
+function updatedAtLabel(value: string, item?: PendingItem): string {
+  const stamp = (item && isAttendanceTodoItem(item) ? attendanceTodoTimestamps.value.get(item.id) : null)
+    ?? formatItemTimestamp(value, isZh.value ? 'zh-CN' : 'en-US')
   if (stamp === '') return ''
   return isZh.value ? `更新于 ${stamp}` : `Updated ${stamp}`
 }
@@ -410,6 +416,7 @@ function hasSession(): boolean {
 
 const { isZh } = useLocale()
 const auth = useAuth()
+
 const features = useFeatureFlags()
 const { activeId, confirmId, notice, complete, reset, retireUnlessEligible } = useQuickTask(refresh)
 let listSession = readAuthSessionSignature()
@@ -467,6 +474,85 @@ const dueDateBlocked = computed(() => due.value === 'date' && !selectedDay.value
 function dueAllows(item: PendingItem): boolean {
   return due.value === 'all' || matchesTodoDue(item, due.value, now.value, selectedDay.value)
 }
+
+// Company-zone display (owner ruling 2026-12-17): an attendance approval's 更新于 is shown in the
+// company zone (the org's default attendance-rule zone). The todo item carries no organization, so
+// the page reads the viewer's pending attendance approvals (`formSnapshot.orgId` per instance) and
+// the company zone (rules/me), only for a viewer who may read attendance and only while the page
+// holds an attendance item; a list refresh repeats only a read that failed. An item whose
+// organization matches the zone's gets the company zone; any other gets the device zone with the
+// attendance offset label. Other items are unchanged.
+// Both reads carry the page's own session check, so a late 401 from a retired session cannot sign
+// out the new account.
+function isAttendanceTodoItem(item: PendingItem): boolean {
+  return item.source === 'approval' && item.workflowKey === ATTENDANCE_WORKFLOW_KEY
+}
+const attendanceTodoIds = computed(() => groups.value
+  .flatMap(group => group.status === 'ok' ? group.items : [])
+  .filter(isAttendanceTodoItem)
+  .map(item => item.id))
+// `hasPermission` reads stored data and is not reactive, so the list is read first: a grant takes
+// effect when the list is replaced, and the page replaces it on a permission change (todo/session.ts).
+const attendanceTodoEnabled = computed(() => attendanceTodoIds.value.length > 0 && auth.hasPermission('attendance:read'))
+const attendanceCompany = useAttendanceCompanyTimezone({
+  send: (path, options) => apiFetch(path, { ...options, assertSession: todoSessionGuard() }),
+  enabled: () => attendanceTodoEnabled.value,
+})
+// Per item id: its organization; '' when the list did not return it (not asked for again); null when
+// the lookup failed (asked for again by the next list refresh). No entry: the first lookup is
+// running, and only that item waits for it.
+const attendanceTodoOrgs = ref(new Map<string, string | null>())
+const attendanceTodoOrgsRetry = ref(0)
+let attendanceTodoOrgsReading = false
+let attendanceTodoOrgsGeneration = 0
+watch([
+  () => attendanceTodoEnabled.value ? attendanceTodoIds.value.filter(id => attendanceTodoOrgs.value.get(id) == null).join(',') : null,
+  attendanceTodoOrgsRetry,
+] as const, async ([missing]) => {
+  const seq = ++attendanceTodoOrgsGeneration
+  attendanceTodoOrgsReading = Boolean(missing)
+  if (missing === null) attendanceTodoOrgs.value = new Map()
+  if (!missing) return
+  try {
+    const result = await listApprovals({ tab: 'pending', workflowKey: ATTENDANCE_WORKFLOW_KEY, page: 1, pageSize: 100 }, todoSessionGuard())
+    if (seq !== attendanceTodoOrgsGeneration) return
+    const next = new Map(attendanceTodoOrgs.value)
+    for (const row of result.data) {
+      const orgId = row.formSnapshot?.orgId
+      if (typeof orgId === 'string' && orgId.trim()) next.set(row.id, orgId.trim())
+    }
+    // Ids the list does not return stay unmatched (device zone), and are not asked for again.
+    for (const id of missing.split(',')) if (next.get(id) == null) next.set(id, '')
+    attendanceTodoOrgs.value = next
+  } catch {
+    // No organization known: those items use the labeled device zone until a later refresh.
+    if (seq === attendanceTodoOrgsGeneration) {
+      attendanceTodoOrgs.value = new Map([...attendanceTodoOrgs.value, ...missing.split(',').map(id => [id, null] as const)])
+    }
+  } finally {
+    if (seq === attendanceTodoOrgsGeneration) attendanceTodoOrgsReading = false
+  }
+}, { immediate: true })
+/** The page's own refresh asks again for what failed last time, and for nothing else. */
+function retryAttendanceTodoZone(): void {
+  attendanceCompany.retryIfUnavailable()
+  if (!attendanceTodoOrgsReading && attendanceTodoIds.value.some(id => attendanceTodoOrgs.value.get(id) === null)) {
+    attendanceTodoOrgsRetry.value += 1
+  }
+}
+// Built when the list, the zone or the organizations change, not on each render: typing in the
+// search box re-renders every row. The device zone is read once per page.
+const attendanceDeviceZone = readDeviceTimezone()
+const attendanceTodoTimestamps = computed(() => {
+  const company = { zone: attendanceCompany.zone.value, orgId: attendanceCompany.serverOrgId.value, state: attendanceCompany.state.value }
+  const items = groups.value.flatMap(group => group.status === 'ok' ? group.items : []).filter(isAttendanceTodoItem)
+  return new Map(items.map((item) => {
+    const orgId = attendanceTodoOrgs.value.get(item.id)
+    const waiting = orgId === undefined && company.state === 'ready'
+    return [item.id, formatAttendanceRowInstant(item.updatedAt, isZh.value ? 'zh-CN' : 'en-US', orgId ?? null,
+      waiting ? { ...company, state: 'loading' as const } : company, attendanceDeviceZone)]
+  }))
+})
 
 function sourceLabel(source: string): string {
   if (source === 'all') return isZh.value ? '全部' : 'All'
@@ -696,6 +782,7 @@ async function refresh(): Promise<void> {
     if (!filters.value.includes(source.value)) chooseSource('all')
     // Only the final unfiltered list can establish that a later-page task has disappeared.
     if (!incomplete.value) retireIneligibleQuickTask()
+    retryAttendanceTodoZone()
     page.value = Math.min(restore?.page ?? page.value, totalPages.value)
     loading.value = false
     if (restore && countFor(source.value) !== null) {

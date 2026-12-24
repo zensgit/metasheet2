@@ -1197,4 +1197,71 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     expect(await state()).toEqual(before)
   })
 
+  describe('additional display timezones in rules/me', () => {
+    const route = '/api/attendance/rules/me'
+    async function company(timezone: string) {
+      const orgId = randomUUID()
+      const owner = await live.user(true, orgId)
+      const rule = await live.request('/api/attendance/rules/default', owner.token,
+        { orgId, timezone, workStartTime: '09:00', workEndTime: '18:00', workingDays: [1, 2, 3, 4, 5] }, 'PUT')
+      expect(rule.status, rule.body.error?.code).toBe(200)
+      return { orgId, owner, member: await live.user(false, orgId) }
+    }
+    const store = (orgId: string, timezones: string[]) => live.pool.query(
+      `INSERT INTO attendance_display_timezones(org_id,timezones,updated_by) VALUES($1,$2::text[],'synthetic-admin')
+       ON CONFLICT (org_id) DO UPDATE SET timezones=EXCLUDED.timezones`, [orgId, timezones])
+    async function rules(token: string) {
+      const response = await get(route, token)
+      expect(response.status, response.body.error?.code).toBe(200)
+      return response.body.data
+    }
+
+    it('adds the saved order beside an unchanged answer, on both sides of the New York clock change', async () => {
+      const newYork = await company('America/New_York')
+      for (const [at, localDate] of [['2027-03-14T06:30:00.000Z', '2027-03-14'], ['2027-03-14T07:30:00.000Z', '2027-03-14'], ['2027-03-15T03:59:00.000Z', '2027-03-14']]) {
+        punchClock.setOnlinePunchInstantForTests(at)
+        await live.pool.query('DELETE FROM attendance_display_timezones WHERE org_id=$1', [newYork.orgId])
+        const plain = await rules(newYork.member.token)
+        expect(plain).not.toHaveProperty('displayTimezones')
+        expect(plain.attendanceTimeContext).toMatchObject({ effectiveTimezone: 'America/New_York', currentLocalDate: localDate })
+        expect(Object.keys(plain.attendanceTimeContext)).toHaveLength(9)
+        await store(newYork.orgId, [])
+        expect(await rules(newYork.member.token)).toEqual(plain)
+        await store(newYork.orgId, ['Europe/London', 'Asia/Kolkata', 'America/Sao_Paulo'])
+        expect(await rules(newYork.member.token)).toEqual({
+          ...plain, displayTimezones: ['Europe/London', 'Asia/Kolkata', 'America/Sao_Paulo'],
+        })
+      }
+    })
+    it('shows only the list of the own organization, and none to a revoked member', async () => {
+      const newYork = await company('America/New_York')
+      const shanghai = await company('Asia/Shanghai')
+      await store(newYork.orgId, ['Europe/London'])
+      expect(await rules(shanghai.member.token)).not.toHaveProperty('displayTimezones')
+      await store(shanghai.orgId, ['America/New_York'])
+      expect((await rules(shanghai.member.token)).displayTimezones).toEqual(['America/New_York'])
+      expect((await rules(newYork.member.token)).displayTimezones).toEqual(['Europe/London'])
+      await live.pool.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1', [newYork.member.userId])
+      const revoked = await get(route, newYork.member.token)
+      expect(revoked.status).toBe(403)
+      expect(revoked.raw).not.toContain('Europe/London')
+    })
+    it('answers with the company timezone while the list cannot be read, and shows it again without a restart', async () => {
+      const newYork = await company('America/New_York')
+      const plain = await rules(newYork.member.token)
+      await store(newYork.orgId, ['Europe/London'])
+      const shown = { ...plain, displayTimezones: ['Europe/London'] }
+      expect(await rules(newYork.member.token)).toEqual(shown)
+      await live.pool.query('ALTER TABLE attendance_display_timezones RENAME TO attendance_read_test_unavailable_display')
+      try {
+        // First the statement itself fails; then the table check answers without a database error.
+        expect(await rules(newYork.member.token)).toEqual(plain)
+        expect(await rules(newYork.member.token)).toEqual(plain)
+      } finally {
+        await live.pool.query('ALTER TABLE attendance_read_test_unavailable_display RENAME TO attendance_display_timezones')
+      }
+      expect(await rules(newYork.member.token)).toEqual(shown)
+    })
+  })
+
 })
