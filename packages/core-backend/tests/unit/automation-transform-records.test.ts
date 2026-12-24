@@ -78,6 +78,7 @@ describe('the functions, through the real engine', () => {
     ['a long separator', Array.from({ length: 64 }, (_, i) => ({ targetField: `b${i}`, transform: Array(8).fill({ fn: 'concat', args: { separator: 'x'.repeat(1000), fields: Array(200).fill('a') } }) })), { a: '1' }, true],
     ['many copies of a long cell', Array.from({ length: 64 }, (_, i) => ({ sourceField: 'a', targetField: `b${i}` })), { a: 'x'.repeat(1_000_000) }, true],
     ['a full-size cell through all eight functions', [{ sourceField: 'a', targetField: 'b', transform: Array(8).fill({ fn: 'trim' }) }], { a: 'x'.repeat(1024 * 1024) }, false],
+    ['a long separator between blanks', Array.from({ length: 64 }, (_, i) => ({ targetField: `b${i}`, transform: Array(8).fill({ fn: 'concat', args: { separator: 'x'.repeat(1000), fields: Array(200).fill('a') } }) })), { a: ' ' }, false],
     ['ordinary rows', [{ sourceField: 'a', targetField: 'b', transform: [{ fn: 'concat', args: { fields: ['c'], separator: ' / ' } }] }], { a: 'x', c: 'y' }, false],
   ])('knows from the lengths alone whether the work is too large: %s', (_name, mappings, row, expected) => {
     expect(transformTooLarge([row], parse(mappings))).toBe(expected)
