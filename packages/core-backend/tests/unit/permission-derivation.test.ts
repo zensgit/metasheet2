@@ -3,6 +3,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  canConfigureSharedView,
   deriveFieldPermissions,
   deriveViewPermissions,
   type FieldPermissionScope,
@@ -74,6 +75,43 @@ describe('deriveViewPermissions', () => {
     const result = deriveViewPermissions([{ id: 'v1' }, { id: 'v2' }], baseCaps, scopeMap)
     expect(result.v1.canAccess).toBe(false)
     expect(result.v2.canAccess).toBe(true) // no assignment -> fallback to global
+  })
+})
+
+// Owner decision 2026-12-24: the one rule the view-config routes enforce and deriveViewPermissions annotates.
+describe('canConfigureSharedView (view configuration is enforced)', () => {
+  const scope = (canRead: boolean, canWrite: boolean, canAdmin = false): ViewPermissionScope => ({ hasAssignments: true, canRead, canWrite, canAdmin })
+  const manager = { canRead: true, canManageViews: true }
+
+  it('a view without grants keeps the sheet-level rule', () => {
+    expect(canConfigureSharedView(manager, undefined)).toBe(true)
+    expect(canConfigureSharedView({ canManageViews: false }, undefined)).toBe(false)
+  })
+
+  it('a view with grants needs a write or admin grant', () => {
+    expect(canConfigureSharedView(manager, scope(true, false))).toBe(false) // read grant
+    expect(canConfigureSharedView(manager, scope(false, false))).toBe(false) // no grant of its own
+    expect(canConfigureSharedView(manager, scope(true, true))).toBe(true)
+    expect(canConfigureSharedView(manager, scope(true, true, true))).toBe(true)
+  })
+
+  it('a platform administrator and a sheet-access manager always pass, so a view is never locked for everyone', () => {
+    expect(canConfigureSharedView(manager, scope(false, false), true)).toBe(true)
+    expect(canConfigureSharedView({ ...manager, canManageSheetAccess: true }, scope(true, false))).toBe(true)
+  })
+
+  it('never admits an actor the sheet-level gate refuses', () => {
+    expect(canConfigureSharedView({ canManageViews: false, canManageSheetAccess: true }, scope(true, true, true), true)).toBe(false)
+  })
+
+  it('deriveViewPermissions annotates the same decision for the two administrators without changing canAccess', () => {
+    const scopeMap = new Map([['v1', scope(false, false)]])
+    const plain = { canAccess: false, canConfigure: false, canDelete: false }
+    const administrator = { canAccess: false, canConfigure: true, canDelete: true }
+    expect(deriveViewPermissions([{ id: 'v1' }], manager, scopeMap).v1).toEqual(plain)
+    expect(deriveViewPermissions([{ id: 'v1' }], manager, scopeMap, true).v1).toEqual(administrator)
+    expect(deriveViewPermissions([{ id: 'v1' }], { ...manager, canManageSheetAccess: true }, scopeMap).v1).toEqual(administrator)
+    expect(deriveViewPermissions([{ id: 'v1' }], { canRead: true, canManageViews: false, canManageSheetAccess: true }, scopeMap, true).v1).toEqual(plain)
   })
 })
 

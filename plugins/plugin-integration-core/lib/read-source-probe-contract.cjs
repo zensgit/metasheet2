@@ -196,6 +196,8 @@ function normalizeReadSourceProbeContract(input, { authoring = false } = {}) {
   if (config.keyField) plan.keyField = config.keyField
   if (config.keyEncoding) plan.keyEncoding = config.keyEncoding
   if (config.multiplicityRuleField) plan.multiplicityRuleField = config.multiplicityRuleField
+  if (config.nextCursorPath !== undefined) plan.nextCursorPath = config.nextCursorPath
+  if (config.donePath !== undefined) plan.donePath = config.donePath
   return Object.freeze(plan)
 }
 
