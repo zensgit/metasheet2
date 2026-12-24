@@ -24,6 +24,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import { isGatewayInterferenceMessage } from '../../utils/networkErrors'
 
 export interface ToastAction {
   label: string
@@ -62,7 +63,16 @@ function runAction(toast: ToastItem) {
   dismiss(toast.id)
 }
 
-function showError(message: string) { show(message, 'error', 5000) }
+function showError(message: string) {
+  if (!isGatewayInterferenceMessage(message)) {
+    show(message, 'error', 5000)
+    return
+  }
+  // The user has to copy the time and request id for the network administrator (#6867), so this one
+  // stays until closed. Only the latest is kept: a gateway that blocks every save must not fill the screen.
+  toasts.value = toasts.value.filter((t) => !isGatewayInterferenceMessage(t.message))
+  show(message, 'error', 0)
+}
 function showSuccess(message: string, action?: ToastAction) { show(message, 'success', action ? 6000 : 3000, action) }
 
 defineExpose({ show, showError, showSuccess, dismiss })

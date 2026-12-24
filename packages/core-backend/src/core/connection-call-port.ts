@@ -9,7 +9,7 @@
  * Exactly two methods, both reads. What comes back is re-checked here into closed shapes, so a plugin fault
  * cannot put free text, an unknown column or a partial page into a step.
  *
- * DORMANT: S1-b has no production caller; the first is the `call_connection` action (S3).
+ * Core's one caller is the `call_connection` action (multitable/automation-call-connection-run.ts).
  */
 import type { IntegrationRunPrincipalContext } from './integration-run-port'
 import {
@@ -87,7 +87,7 @@ export interface ConnectionCallPort {
 const PORT_METHODS = ['callRead', 'describeRead'] as const
 const COLUMN_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const RESERVED_COLUMN_NAMES = new Set(['__proto__', 'prototype', 'constructor'])
-const ERROR_CLASS = /^[A-Z][A-Z0-9_]{0,79}$/
+const ERROR_CLASS = /^[A-Z][A-Z0-9_]{0,63}$/
 const MODES = new Set<unknown>(['single_record', 'list_page'])
 const ROW_SOURCES = new Set<unknown>(['raw_containers', 'adapter_records'])
 

@@ -544,6 +544,49 @@ describe('view switch: the loaded view is authoritative for sort + filter (客�
     expect(server.store.view_all.sortInfo).toEqual(viewA().sortInfo)
   })
 
+  it('+ 添加排序 adds the next unsorted column and leaves the rules already there alone', async () => {
+    const server = makeServer()
+    server.store.view_all.sortInfo = {}
+    const { container, grid } = mountHarness(server)
+    await flush()
+    sortTrigger(container).click()
+    await flush()
+    const add = () => document.querySelector('.meta-toolbar__sort-panel .meta-toolbar__add') as HTMLButtonElement | null
+    const selects = () => Array.from(document.querySelectorAll('.meta-toolbar__sort-rule select')) as HTMLSelectElement[]
+    add()!.click()
+    await flush()
+    selects()[1].value = 'desc'
+    selects()[1].dispatchEvent(new Event('change'))
+    await flush()
+    add()!.click()
+    await flush()
+    const rules = [{ fieldId: 'fld_key', direction: 'desc' }, { fieldId: 'fld_proj', direction: 'asc' }]
+    expect(grid().sortRules.value).toEqual(rules)
+
+    // A column another rule sorts by cannot be picked twice.
+    const disabledIn = (select: HTMLSelectElement) => Array.from(select.options).filter((option) => option.disabled).map((option) => option.value)
+    expect(disabledIn(selects()[0])).toEqual(['fld_proj'])
+    expect(disabledIn(selects()[2])).toEqual(['fld_key'])
+
+    // Once every column is sorted there is nothing left to add.
+    add()!.click()
+    await flush()
+    expect(grid().sortRules.value).toEqual([...rules, { fieldId: 'fld_qty', direction: 'asc' }])
+    expect(add()).toBeNull()
+  })
+
+  it('× removes one rule of a view stored with the same column twice, not both', async () => {
+    const server = makeServer()
+    server.store.view_all.sortInfo = { rules: [{ fieldId: 'fld_key', desc: true }, { fieldId: 'fld_key', desc: false }] }
+    const { container, grid } = mountHarness(server)
+    await flush()
+    sortTrigger(container).click()
+    await flush()
+    ;(document.querySelectorAll('.meta-toolbar__sort-rule .meta-toolbar__remove')[1] as HTMLButtonElement).click()
+    await flush()
+    expect(grid().sortRules.value).toEqual([{ fieldId: 'fld_key', direction: 'desc' }])
+  })
+
   it('removing the LAST filter condition (×) then 应用 saves an explicit empty filter', async () => {
     const server = makeServer()
     const { container, grid } = mountHarness(server)
