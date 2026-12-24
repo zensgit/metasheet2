@@ -345,8 +345,10 @@ function compile(input, versions, purpose = 'local') {
     // the binding are draft-wide. G1 already makes rowIdOf a string direct target, so the primary exists.
     if (binding && presetParts.some(part => config.fieldMap.find(entry => entry.transform === 'direct' && entry.target === part.rowIdOf)?.source
       !== binding.keyAlias)) fail(ROW_PROBLEM.SOURCE_KEY_FIELD_MISMATCH)
-    // After every draft-wide check above (each keeps its own answer), before any row payload is read.
-    if (unmapped) fail(ROW_PROBLEM.SOURCE_OPTION_UNMAPPED)
+    // After every draft-wide check above (each keeps its own answer), before any row payload is read. With a preset the
+    // rows' project and key cells are compared only below, in payloads that the refused rows do not have: whether the
+    // option is their only problem is not known then, and the answer stays PLAN.
+    if (unmapped) fail(binding && presetParts.length ? 'PLAN' : ROW_PROBLEM.SOURCE_OPTION_UNMAPPED)
     const source = { config, rowsText: owned.rowsText, allocation, ...(hasBinding ? { sourceBinding: owned.sourceBinding } : {}) }
     const { locator, locatorDigest, keyDefinition, keyDefinitionDigest } = targetDefinition(config)
     // A bound row adds its two digests and its per-row binding (§7.2); an unbound row's spec is byte-identical
