@@ -5,7 +5,7 @@ import express from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { registerProjectDeleteRetentionCases } from './stock-preparation-project-delete-retention-realdb.cases'
-import { exerciseProjectDeleteDelivery } from './stock-preparation-project-delete-delivery-realdb.cases'
+import { exerciseProjectDeleteDelivery, exerciseSameApplyTwice, exerciseTwoFirstCreates } from './stock-preparation-project-delete-delivery-realdb.cases'
 import { exerciseSharedRecreation } from './stock-preparation-shared-recreation-realdb.cases'
 import { exerciseSharedTrashCleanup } from './stock-preparation-project-delete-shared-trash-realdb.cases'
 import { usePinnedServer } from '../utils/pinned-server'
@@ -393,6 +393,19 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
     test('delivery rehearsal pulls through the scheduler, fills a manual row over HTTP, deletes both sources and exercises the unchanged schedule', async () => {
       await exerciseProjectDeleteDelivery(pinned, fixture, project(tenant(), 'delivery'))
     }, 120000)
+
+    test.each([{ archive: false }, { archive: true }])('two first creates of one project at once (the first sheet archived in between: $archive): one sheet, the second answers that it already exists and changes nothing on it', async ({ archive }) => {
+      const scope = newScope('two-first-creates')
+      await exerciseTwoFirstCreates(pinned, fixture, scope, { archive, facts: async sheetId => [
+        await snapshot(scope, sheetId, []),
+        // Every column or option write moves this one, even a write of the same value.
+        (await q('SELECT * FROM sheet_permission_versions WHERE sheet_id = $1', [sheetId])).rows,
+      ] })
+    }, 60000)
+
+    test('the same apply sent twice: the refused second copy leaves the recorded outcome of the pull', async () => {
+      await exerciseSameApplyTwice(pinned, fixture, newScope('same-apply-twice'))
+    }, 60000)
 
     test('cleans a shared pull-only project with only recycle-bin records and leaves its schedule paused', async () => {
       const scope = newScope('shared-trash-only')
