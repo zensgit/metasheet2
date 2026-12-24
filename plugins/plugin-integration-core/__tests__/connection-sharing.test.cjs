@@ -7,14 +7,18 @@ const { createExternalSystemRegistry } = require('../lib/external-systems.cjs')
 const { createConnectionResolver } = require('../lib/connection-resolver.cjs')
 const { createReadSourceConfigStore } = require('../lib/read-source-config-store.cjs')
 const { createDataSourceSqlReadonlySourceAdapterFactory } = require('../lib/adapters/data-source-sql-readonly-source-adapter.cjs')
+const { createMetaSheetStagingSourceAdapterFactory } = require('../lib/adapters/metasheet-staging-source-adapter.cjs')
 const { registerIntegrationRoutes } = require('../lib/http-routes.cjs')
+const { validateReadSourceConfig } = require('../lib/read-source-config.cjs')
 const { baseServices, call, makeMemoryDb } = require('./support/stock-preparation-project-sheet-harness.cjs')
 const { runFailClosedSuite } = require('./support/fail-closed-suite-runner.cjs')
+const { sheetReadPort, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
 
 const FLAG = 'INTEGRATION_CONNECTION_SHARING_ENABLED'
 const SHARES = 'integration_connection_shares'
 const SYSTEMS = 'integration_external_systems'
 const SQL = 'data-source:sql-readonly'
+const SHEET = 'metasheet:staging'
 const SYSTEM = '/api/integration/external-systems/:id'
 const SHARE = SYSTEM + '/share'
 const READ = '/api/integration/read-source-configs/:id/read'
@@ -87,6 +91,17 @@ function mount() {
     connectionResolver: createConnectionResolver({ facade }),
   })
   const sqlAdapter = createDataSourceSqlReadonlySourceAdapterFactory({ context: { api: { dataSources: facade } } })
+  // The real sheet source: `sheetReaders` may read the whole sheet, nobody else.
+  const adapterDeps = []
+  const sheetReaders = []
+  const sheetQueries = []
+  const sheetPort = sheetReadPort(({ userId }) => (sheetReaders.includes(userId) ? { readableFieldIds: ['code'] } : null))
+  const sheetAdapter = createMetaSheetStagingSourceAdapterFactory({
+    context: withSheetReadPort({ api: { multitable: { records: { async queryRecords(input) {
+      sheetQueries.push(input)
+      return [{ id: 'rec_1', sheetId: input.sheetId, version: 1, data: { code: 'item' } }]
+    } } } } }, sheetPort),
+  })
   const store = createConnectionShareStore({ db, env })
   const services = {
     ...baseServices(),
@@ -101,8 +116,11 @@ function mount() {
     connectionShareStore: store,
     readSourceConfigStore: createReadSourceConfigStore({ db }),
     adapterRegistry: {
-      createAdapter: (system, deps) => sqlAdapter({ system, ...deps }),
-      listAdapterKinds: () => [SQL],
+      createAdapter(system, deps) {
+        adapterDeps.push(deps)
+        return (system.kind === SHEET ? sheetAdapter : sqlAdapter)({ system, ...deps })
+      },
+      listAdapterKinds: () => [SQL, SHEET],
     },
   }
   const routes = new Map()
@@ -120,11 +138,30 @@ function mount() {
   }
   const m = {
     isolation, env, db, shares, system, approved, store, loads, selects, route, open, context, governedEntries,
+    adapterDeps, sheetReaders, sheetQueries, sheetPort,
     describe: (extra, user = reader) => port.describeRead({ context: context(user), operation, ...extra }),
     run: (extra, user = reader) => port.callRead({
       context: context(user), operation, inputs: {}, rowSource: 'adapter_records',
       automation: { executionId: 'execution', stepPath: 'step', origin: 'schedule' }, ...extra,
     }),
+    // The automation read as the port makes it, without the port's own admission in front.
+    entry: (user, extra) => governedEntries.runGovernedConfiguredRead(context(user),
+      { configId: approved.id, workspaceId, rowSource: 'adapter_records' },
+      { readPurpose: 'automation.call-connection.read', readRun: { runId: 'run', attended: false }, rowCap: 100, ...extra }),
+    // The approved read now names a sheet of this installation; its stored config claims an owner under both keys.
+    overSheet() {
+      system.kind = SHEET
+      system.config = {
+        dataSourceOwnerId: owner.id, connectionOwnerId: owner.id, objects: { items: { sheetId: 'sheet_1', fields: ['code'] } },
+      }
+      const checked = validateReadSourceConfig({
+        version: 1, systemId: system.id, requiredKind: SHEET, object: 'items', mode: 'list_page', operations: ['read'],
+        readPath: '/items', readMethod: 'GET', containerPaths: ['Data'], fieldMap: [{ source: 'code', target: 'code' }],
+      })
+      assert.equal(checked.valid, true, JSON.stringify(checked.errors))
+      approved.config = checked.normalized
+      approved.object = 'items'
+    },
   }
   return m
 }
@@ -352,6 +389,55 @@ const tests = [
     assert.equal((await m.run(optIn, owner)).reason, 'ok')
     assert.deepEqual(m.loads, [{ principal: owner.id, runAs: 'owner' }, { principal: owner.id, runAs: 'user' }])
     assert.deepEqual(m.selects, [owner.id, owner.id])
+  }],
+
+  ['The adapter of a shared read is told two people: whose connection it is, and who asked', async () => {
+    const m = mount()
+    const grantId = await m.open()
+    assert.equal((await m.run({ ...optIn, grantId })).reason, 'ok')
+    assert.equal((await m.run({ ...optIn, grantId, automation: { executionId: 'click', stepPath: 'step', origin: 'steps_preview' } }, writer)).reason, 'ok')
+    assert.equal((await m.run(optIn, owner)).reason, 'ok')
+    assert.equal((await m.route('POST', READ, owner)).statusCode, 200)
+    assert.deepEqual(m.adapterDeps, [
+      { principal: owner.id, operatorId: reader.id },
+      { principal: owner.id, operatorId: writer.id },
+      { principal: owner.id, operatorId: owner.id },
+      { principal: owner.id, operatorId: owner.id },
+    ])
+  }],
+
+  ['A sheet of this installation cannot be shared, and an automation reads none, also with a grant row for it', async () => {
+    const m = mount()
+    const grantId = await m.open()
+    m.overSheet()
+    m.sheetReaders.push(owner.id, reader.id)
+    assert.equal(await m.store.getActive(tenantId, m.system), null)
+    assert.equal((await m.route('POST', SHARE, owner)).statusCode, 403)
+    for (const user of [owner, reader]) {
+      assert.deepEqual(await m.describe(optIn, user), { ok: false, reason: 'kind_not_admitted' })
+      for (const extra of [{}, optIn, { ...optIn, grantId }]) {
+        assert.equal((await m.run(extra, user)).reason, 'kind_not_admitted')
+      }
+      await assert.rejects(m.entry(user, { grantId }), { code: 'CONFIGURED_READ_SHARE_UNAVAILABLE' })
+    }
+    assert.deepEqual([m.loads, m.adapterDeps, m.sheetPort.calls, m.sheetQueries], [[], [], [], []])
+  }],
+
+  ['Behind the admission the sheet source still asks for the person of the call, never for the owner', async () => {
+    const m = mount()
+    m.overSheet()
+    m.sheetReaders.push(owner.id)
+    for (const read of [() => m.entry(reader), async () => (await m.route('POST', READ, reader)).body.data]) {
+      const { evidence, data } = await read()
+      assert.deepEqual([evidence.ok, evidence.errorCode, data], [false, 'READ_SOURCE_PROBE_AUTH_FAILED', null])
+    }
+    assert.deepEqual(m.sheetPort.calls, [{ userId: reader.id, sheetId: 'sheet_1' }, { userId: reader.id, sheetId: 'sheet_1' }])
+    assert.deepEqual(m.sheetQueries, [])
+    m.sheetReaders.push(reader.id)
+    const { evidence, data } = await m.entry(reader)
+    assert.equal(evidence.ok, true, JSON.stringify(evidence))
+    assert.deepEqual(data.containers.primary.records, [{ code: 'item' }])
+    assert.equal(m.sheetQueries.length, 1)
   }],
 
   ['Revocation stops the next read. Reopening invalidates old ids. A changed owner invalidates the new grant', async () => {
