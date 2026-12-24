@@ -125,6 +125,46 @@ for (const named of [false, true]) test(`standard MVP draft, repeat preview, his
   assert.equal(await f.read({ snapshotBatchId: receipt.sourceBatchId }), null)
 })
 
+test('receipt rules follow the physical intake and exact scope, including across retries and later rule edits', async () => {
+  const f = fixture()
+  const active = { preset: 'custom', name: 'private intake', overrides: {}, actions: { added: 'append' }, manual: { owner: 'reassign' } }
+  const registry = { material_change_rules_version: 4, material_change_rules: { active, saved: [] } }
+  Object.assign(f.registry, registry)
+  const first = await f.capture()
+  assert.ok(first)
+  assert.equal(first.materialRulesAtReceipt, undefined)
+  const read = (extra = {}) => f.runtime.readWithin(f.trx, { ...f.binding, ...extra }, f.action, { includeReceiptRules: true })
+  assert.deepEqual((await read()).materialRulesAtReceipt, { version: 4, active })
+  const runtime = require('../lib/stock-preparation-selected-runtime-dispatch.cjs').createSelectedRuntimeDispatch({
+    db: { transaction: work => work(f.trx) }, currentArchive: f.runtime, originalArchive: { readWithin: assert.fail },
+    host: { resolveWriteFence: assert.fail, readProjectWithin: assert.fail, readScopes: assert.fail },
+  })
+  const ctx = { scope: f.scope, registrationId: f.scope.registrationId, actorId: 'actor', action: f.action,
+    consult: { state: rowToState(f.state), holds: [f.hold] } }
+  const proposal = { blocked: null, sourceContentDigest: f.binding.sourceContentDigest, holdSetFingerprint: f.binding.holdSetFingerprint, holdIds: [f.hold.id] }
+  const page = { proposal, current: {}, refresh: { decisionVersion: 0 } }
+  assert.deepEqual(await runtime.readReceiptRules(ctx, page), { version: 4, active })
+  for (const moved of [{ holdIds: ['other'] }, { sourceContentDigest: 'other' }, { holdSetFingerprint: 'other' }, { blocked: 'stale' }]) {
+    assert.equal(await runtime.readReceiptRules(ctx, { ...page, proposal: { ...proposal, ...moved } }), null)
+  }
+  assert.equal((await f.read()).materialRulesAtReceipt, undefined)
+  assert.doesNotMatch(f.rows[0].payload, /private intake|reassign/)
+  const immutable = structuredClone(f.rows[0])
+  Object.assign(f.registry, { material_change_rules_version: 5, material_change_rules: { active: { ...active, name: 'next rules' }, saved: [] } })
+  assert.ok(await f.capture())
+  assert.deepEqual(f.rows[0], immutable)
+  for (const change of [{ registrationId: 'other' }, { tenantId: 'other' }, { projectNo: 'OTHER' }, { sheetId: 'other' }]) {
+    assert.equal(await read(change), null)
+  }
+  for (const damage of [null, { ...immutable.material_rules_at_receipt, saved: [] }, { version: 0, active }]) {
+    f.rows[0].material_rules_at_receipt = damage
+    assert.equal((await read()).materialRulesAtReceipt, null)
+  }
+  f.hold.id = 'next-intake'
+  assert.equal((await f.capture()).snapshotBatch.snapshotVersion, 2)
+  assert.deepEqual((await read()).materialRulesAtReceipt, { version: 5, active: f.registry.material_change_rules.active })
+})
+
 test('verifying a suspended empty computation requires the exact current registration, state and idle generation', async () => {
   const f = fixture()
   f.holdRows.length = 0
@@ -311,16 +351,19 @@ async function returnIntakeFixture(setPredecessor = f => setSpecIntake(f, f.hold
 
 test('a holdless return uses a separate immutable archive, never a dispatch source or hold lifetime', async () => {
   const f = await returnIntakeFixture()
+  Object.assign(f.registry, { material_change_rules_version: 0, material_change_rules: null })
   const saved = structuredClone(f.members)
   const first = await f.captureReturn()
   assert.equal(first?.snapshotBatch.snapshotVersion, 3)
   const received = structuredClone(f.rows[2])
+  assert.deepEqual(received.material_rules_at_receipt, { version: 0, active: { preset: 'std', name: '标准设备', overrides: {} } })
   assert.equal(received.verified_preview_state_version, f.state.version)
   assert.deepEqual(f.members, saved)
   assert.equal(await f.runtime.readHistoryWithin(f.trx, f.scope, {
     sourceBatchId: received.source_batch_id, sourceVersion: 3, sourceLineId: first.snapshotLines[1].snapshotLineId,
   }, f.action), null)
   f.repeat()
+  f.registry.material_change_rules_version = 7
   assert.deepEqual((await f.captureReturn())?.snapshotBatch, first.snapshotBatch)
   assert.deepEqual(f.rows[2], { ...received, verified_preview_state_version: f.state.version })
   assert.equal(f.stored(BATCH_OBJECT_ID).length, 3)

@@ -208,7 +208,7 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   NONWRITER('multitable/provisioning.ts :: ensureMissingObjectFields :: ensureMissingObjectFields', '26', 'C1-F1: the repair-transaction surface (buildObjectFieldsRepairSurface) forwards the caller\'s transaction query to ensureMissingObjectFields: meta_fields only.'),
   NONWRITER('multitable/provisioning.ts :: readObjectMaxFieldOrder :: readObjectMaxFieldOrder', '26', 'Y7 review MEDIUM-2: the repair-transaction surface (buildObjectFieldsRepairSurface) forwards the caller\'s transaction query to readObjectMaxFieldOrder, which takes the fence then runs ONE SELECT MAX("order") FROM meta_fields; no write of any table.'),
   NONWRITER('multitable/attachment-orphan-retention.ts :: claimAttachmentBlobPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
-  NONWRITER('multitable/attachment-orphan-retention.ts :: claimOrphanAttachmentForPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
+  NONWRITER('multitable/attachment-orphan-retention.ts :: settleSheetDrafts :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
   NONWRITER('multitable/attachment-purge-claim.ts :: claimDirectAttachmentPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
   NONWRITER('routes/univer-meta.ts :: POST /sheets/:sheetId/trust-checkpoint-activate :: acquireCanonicalSheetFence', '24', 'writes checkpoint / baseline tables.'),
   VIA(NONWRITER('routes/elearning-assignment-results.ts :: createElearningAssignmentResultsRouter :: lockResultSnapshotTarget', 'new', 'Locks the destination before reading the roster. The projection write is classified under saveResultSnapshot.'), ['saveResultSnapshot']),
