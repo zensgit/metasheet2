@@ -37,7 +37,7 @@
 const crypto = require('node:crypto')
 const { isDeepStrictEqual } = require('node:util')
 const {
-  defaultMaterialChangeRules,
+  readRegisteredMaterialChangeRules,
   parseMaterialChangeRules,
   parseMaterialChangeRulesHistory,
   MATERIAL_CHANGE_RULES_HISTORY_LIMIT,
@@ -374,9 +374,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     if (version === undefined || row.material_change_rules === undefined) {
       throw new StockPreparationProjectTargetStoreError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'the project settings migration is required')
     }
-    const rules = version === 0 && row.material_change_rules === null
-      ? defaultMaterialChangeRules()
-      : Number.isInteger(version) && version > 0 && parseMaterialChangeRules(row.material_change_rules)
+    const rules = readRegisteredMaterialChangeRules(row)
     if (!rules || !optionalString(row.id) || !optionalString(row.sheet_id) || !PROJECT_TARGET_STATUSES.includes(row.status)) {
       throw new StockPreparationProjectTargetStoreError(500, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT', 'the registered material change settings are invalid')
     }

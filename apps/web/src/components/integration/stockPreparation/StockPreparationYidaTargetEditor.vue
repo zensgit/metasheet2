@@ -1,86 +1,65 @@
 <template>
   <section class="target-edit" data-testid="sp-yida-target-editor">
     <header>
-      <strong>{{ target ? '配置目标 ' + target.slot + ' · ' + target.formUuid : '添加宜搭目标' }}</strong>
+      <strong>{{ !target ? '添加宜搭目标' : previous ? '编辑推送配置' : '关联本表' }}</strong>
       <button type="button" :disabled="saving" data-testid="sp-target-cancel" @click="emit('close')">返回列表</button>
     </header>
     <div class="target-edit__info">
-      <label>目标名称<input v-model.trim="name" data-testid="sp-target-name" maxlength="64" :disabled="saving"></label>
-      <label>来源范围
+      <label>目标名称<input v-model.trim="name" data-testid="sp-target-name" placeholder="如 备料测试表" maxlength="64" :disabled="saving"></label>
+      <label>推送范围
         <select v-model="viewId" data-testid="sp-target-view" :disabled="saving">
-          <option value="">来源表所选记录</option>
+          <option value="">本表所选记录</option>
           <option v-if="unknownView" :value="viewId" disabled>原视图不可用，请重新选择</option>
           <option v-for="view in views" :key="view.id" :value="view.id">仅限视图 · {{ view.name }}</option>
         </select>
       </label>
       <label><input v-model="enabled" type="checkbox" :disabled="saving" data-testid="sp-target-enabled"> 启用此配置</label>
     </div>
+
+    <div v-if="catalog" class="target-edit__destination">
+      <span>接收表单 <strong>{{ catalog.formUuid }}</strong> · {{ catalog.appType }}</span>
+      <button
+type="button" :disabled="saving" data-testid="sp-target-connection-toggle"
+        :aria-expanded="showConnection" @click="showConnection = !showConnection">
+        {{ showConnection ? '收起连接' : '查看连接' }}
+      </button>
+    </div>
     <StockPreparationYidaConnectionReuse
+      v-show="!catalog || showConnection"
       :state="state" :session-client="sessionClient" :locked="saving" for-target
       :preset="target ? { ...target, connectionId: previous?.connectionId } : undefined"
       @catalog-change="readCatalog"
     />
     <template v-if="catalog">
-      <p v-if="primary">产品资料表沿用七项身份字段和数量。请核对备料字段、来源列和宜搭组件。</p>
-      <p v-else>选择要发送的来源列，留空的字段不发送。服务端独立保存去重标识，无需给宜搭增加接收列。</p>
-      <p v-if="catalog.fields.length !== rows.length">{{ catalog.fields.length - rows.length }} 个子表或不支持的组件无法映射。</p>
-      <div class="target-edit__scroll">
-        <table>
-          <thead><tr><th>宜搭字段</th><th v-if="primary">备料字段</th><th>来源列</th><th>宜搭必填</th></tr></thead>
-          <tbody>
-            <tr v-for="row in rows" :key="row.target">
-              <td>
-                {{ row.label }} <small>{{ row.target }} <span>· {{ controls[row.control] }}</span></small>
-                <textarea
-                  v-if="row.control === 'select' || row.control === 'radio'" v-model="row.optionsText" rows="2"
-                  :aria-label="row.label + ' 可选值'" placeholder="可选值，每行一项" :disabled="saving"
-                />
-              </td>
-              <td v-if="primary">
-                <select v-model="row.source" :disabled="saving" :aria-label="row.label + ' 备料字段'">
-                  <option value="">请选择</option>
-                  <option v-for="field in standardFields(row)" :key="field.source" :value="field.source">{{ field.label }}</option>
-                </select>
-              </td>
-              <td>
-                <select
-                  v-model="row.fieldId" :data-testid="`sp-target-column-${row.target}`" :disabled="saving"
-                  :aria-label="row.label + ' 来源列'"
-                >
-                  <option value="">不发送</option>
-                  <option v-if="row.fieldId && !columns(row).some(f => f.id === row.fieldId)" :value="row.fieldId" disabled>原列不可用</option>
-                  <option v-for="field in columns(row)" :key="field.id" :value="field.id">{{ field.name }}</option>
-                </select>
-              </td>
-              <td>
-                <input
-                  v-model="row.yidaRequired" type="checkbox" :aria-label="row.label + ' 宜搭必填'"
-                  :data-testid="`sp-target-required-${row.target}`" :disabled="saving || row.requiredByForm"
-                >
-                <small v-if="row.requiredByForm">表单要求</small>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p v-if="mapping.issue" role="status">{{ mapping.issue }}</p>
-      <p v-if="duplicate" role="alert">此应用下的表单已登记，请返回列表编辑对应目标。</p>
-      <p v-if="unavailable" role="alert">原映射包含已删除或不支持的宜搭字段，请按当前目录重新配置。</p>
-      <label class="target-edit__check">
-        <input v-model="confirmed" type="checkbox" data-testid="sp-target-confirm" :disabled="saving">
-        我已对照宜搭核实目录未注明的必填项，确认所有必填项均已映射，选项和列类型一致。
-      </label>
-      <template v-if="!target">
-        <label>人工审核编号<input v-model.trim="reviewRef" data-testid="sp-target-review" maxlength="128" :disabled="saving"></label>
+      <p v-if="duplicate" role="alert">此应用下的表单已登记，请返回列表，选择「关联本表」或「编辑」。</p>
+      <p v-if="unavailable" role="alert">原配置中有已删除或不支持的宜搭字段，请按当前表单重新核对。</p>
+      <StockPreparationYidaFieldMap
+        v-model="rows" :fields="visible" :primary="primary" :saved="!!previous" :disabled="saving"
+        :issue="mapping.issue" :unsupported="catalog.fields.length - rows.length"
+      />
+      <div class="target-edit__checks">
+        <template v-if="!target">
+          <label>人工审核编号 <input
+v-model.trim="reviewRef" data-testid="sp-target-review"
+            placeholder="填写本次审核的编号" maxlength="128" :disabled="saving"></label>
+          <small>新表单登记后会占用一个目标名额，停用后仍保留。已有目标请直接关联。</small>
+        </template>
         <label class="target-edit__check">
-          <input v-model="register" type="checkbox" data-testid="sp-target-register-confirm" :disabled="saving">
-          我确认登记此应用和表单，永久占用一个新目标槽位。停用配置不会释放槽位。
+          <input v-model="confirmed" type="checkbox" data-testid="sp-target-confirm" :disabled="saving">
+          我已对照宜搭表单，确认必填项都已对应，字段类型和选项一致。
         </label>
-      </template>
-      <button class="primary" type="button" data-testid="sp-target-save" :disabled="!maySave" @click="save">
-        {{ saving ? '正在保存…' : target ? '保存此目标配置' : '登记并保存此目标' }}
-      </button>
-      <small>登记与保存不会向宜搭发送业务记录。</small>
+        <label v-if="!target" class="target-edit__check">
+          <input v-model="register" type="checkbox" data-testid="sp-target-register-confirm" :disabled="saving">
+          我确认登记此应用和表单，永久占用一个新目标名额。
+        </label>
+      </div>
+      <div class="target-edit__actions">
+        <small>{{ saveHint || '仅保存配置，不会向宜搭发送记录。' }}</small>
+        <button type="button" :disabled="saving" @click="emit('close')">取消</button>
+        <button class="primary" type="button" data-testid="sp-target-save" :disabled="!maySave" @click="save">
+          {{ saving ? '正在保存…' : target ? '保存配置' : '登记并保存配置' }}
+        </button>
+      </div>
     </template>
     <p v-if="error" role="alert">{{ error }}</p>
   </section>
@@ -91,8 +70,8 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { randomUuid } from '../../../utils/uuid'
 import { YidaOwnerClientError, type YidaOwnerClient, type YidaOwnerTarget } from '../../../services/integration/yidaOwner'
 import { validYidaConnectionName, type createYidaInitializationClient, type YidaInitializationState } from '../../../services/integration/yidaInitialization'
-import { STOCK_PREP_YIDA_SOURCE_FIELDS } from '../../../services/integration/yidaSetupMapping'
-import { buildTargetMapping, sourceColumnType, targetMappingRows, type YidaSheetMapping, type YidaTargetCatalog, type YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
+import StockPreparationYidaFieldMap from './StockPreparationYidaFieldMap.vue'
+import { buildTargetMapping, targetMappingRows, type YidaSheetMapping, type YidaTargetCatalog, type YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaField, MetaView } from '../../../multitable/types'
 import StockPreparationYidaConnectionReuse from './StockPreparationYidaConnectionReuse.vue'
 
@@ -115,7 +94,7 @@ const emit = defineEmits<{
 }>()
 const target = shallowRef(props.existing)
 const primary = computed(() => target.value?.slot === 1)
-const controls = { text: '文本', number: '数字', select: '下拉单选', radio: '单选' }
+const showConnection = ref(false)
 const name = ref(props.previous?.name ?? (primary.value ? '产品资料表' : ''))
 const viewId = ref(props.previous?.viewId ?? ''), enabled = ref(props.previous?.enabled ?? true)
 const reviewRef = ref(''), confirmed = ref(false), register = ref(false), saving = ref(false), error = ref('')
@@ -128,13 +107,8 @@ const visible = computed(() => {
   const hidden = props.views.find(view => view.id === viewId.value)?.hiddenFieldIds ?? []
   return props.fields.filter(field => !hidden.includes(field.id))
 })
-function columns(row: YidaSheetMapping) {
-  return visible.value.filter(field => sourceColumnType(field) === (row.control === 'number' ? 'number' : 'string'))
-}
-function standardFields(row: YidaSheetMapping) {
-  return STOCK_PREP_YIDA_SOURCE_FIELDS.filter(item => item.type === (row.control === 'number' ? 'number' : 'string'))
-}
 function readCatalog(value: YidaTargetCatalog | null) {
+  showConnection.value = false
   catalog.value = value
   rows.value = value ? targetMappingRows(value, visible.value, primary.value, props.previous) : []
 }
@@ -143,9 +117,16 @@ const mapping = computed(() => {
   try { return { issue: '', value: buildTargetMapping(catalog.value, rows.value, visible.value, primary.value) } }
   catch (reason) { return { issue: reason instanceof Error ? reason.message : '请核对字段映射。', value: null } }
 })
-const maySave = computed(() => !saving.value && !!mapping.value.value && validYidaConnectionName(name.value)
-  && !unknownView.value && !duplicate.value && confirmed.value
-  && (!!target.value || (register.value && reviewRef.value.length > 0)))
+const saveHint = computed(() => {
+  if (!validYidaConnectionName(name.value)) return '请填写有效的目标名称。'
+  if (unknownView.value) return '请选择可用的推送范围。'
+  if (duplicate.value) return '此表单已登记，请返回列表关联。'
+  if (!mapping.value.value) return '请先完成上方的字段对应。'
+  if (!target.value && !reviewRef.value) return '请填写人工审核编号。'
+  if (!confirmed.value || (!target.value && !register.value)) return '核对后请勾选确认。保存不会发送记录。'
+  return ''
+})
+const maySave = computed(() => !saving.value && !saveHint.value)
 watch([name, viewId, enabled, reviewRef, catalog, rows], () => {
   confirmed.value = false; register.value = false; error.value = ''
 }, { deep: true, flush: 'sync' })
@@ -196,26 +177,21 @@ async function save() {
 </script>
 
 <style scoped>
-.target-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.target-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .target-edit p { margin: 0; }
-.target-edit header, .target-edit__info, .target-edit__check { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.target-edit header { justify-content: space-between; }
-.target-edit__info label { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
-.target-edit__check { flex-wrap: nowrap; align-items: flex-start; gap: 6px; }
-.target-edit__check input { align-self: flex-start; transform: translateY(2px); }
-.target-edit__scroll { overflow-x: auto; }
-.target-edit table { width: 100%; table-layout: fixed; border-collapse: collapse; }
-.target-edit th, .target-edit td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--ms-border-light); }
-.target-edit th { background: var(--ms-bg-page); }
-.target-edit th:last-child, .target-edit td:last-child { width: 18%; text-align: center; }
-.target-edit td select { width: 100%; }
-.target-edit small { display: block; color: var(--ms-text-2); font-size: 12px; }
-.target-edit small span { white-space: nowrap; }
-.target-edit textarea { display: block; width: 100%; }
-.target-edit button.primary { justify-self: start; }
-@media (max-width: 600px) {
-  .target-edit th, .target-edit td { padding: 5px 4px; }
-  .target-edit th:last-child, .target-edit td:last-child { width: 60px; }
-  .target-edit td select { padding-inline: 4px; }
+.target-edit header, .target-edit__info, .target-edit__check, .target-edit__destination, .target-edit__actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
 }
+.target-edit header, .target-edit__destination { justify-content: space-between; }
+.target-edit header strong { font-size: 16px; }
+.target-edit__info label { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
+.target-edit__info label:not(:last-child) { flex: 1 1 235px; }
+.target-edit__info select, .target-edit__info input:not([type="checkbox"]) { flex: 1; width: 0; }
+.target-edit__destination { padding: 8px 12px; border-radius: 8px; background: var(--ms-bg-page); font-size: 13px; }
+.target-edit__checks { display: grid; gap: 8px; }
+.target-edit__check { flex-wrap: nowrap; align-items: flex-start; gap: 7px; }
+.target-edit__check input { transform: translateY(2px); }
+.target-edit__actions { border-top: 1px solid var(--ms-border-light); padding-top: 12px; justify-content: flex-end; }
+.target-edit small { color: var(--ms-text-2); font-size: 13px; }
+.target-edit__actions small { margin-right: auto; }
 </style>

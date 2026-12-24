@@ -46,6 +46,10 @@
       <button v-if="caps.canManageViews.value && canConfigureCurrentView" class="mt-workbench__mgr-btn" @click="showViewManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.views" /></el-icon> {{ wb('toolbar.views', isZh) }}</button>
       <button v-if="canOpenWorkflowDesigner" class="mt-workbench__mgr-btn" @click="openWorkflowDesigner()"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon> {{ wb('toolbar.workflow', isZh) }}</button>
       <button v-if="caps.canManageAutomation.value" class="mt-workbench__mgr-btn" @click="showAutomationManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.automations" /></el-icon> {{ wb('toolbar.automations', isZh) }}</button>
+      <MetaMaterialChangeRules
+        v-if="assistantCanReadSheet && workbench.activeSheetId.value"
+        :key="workbench.activeSheetId.value" :sheet-id="workbench.activeSheetId.value" :is-zh="isZh"
+      />
       <button v-if="canConfigureWorkflowLinks" class="mt-workbench__mgr-btn" data-testid="workflow-links-open" @click="showWorkflowLinks = true">
         <el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon>
         {{ isZh ? '表设置 · 关联流程' : 'Sheet settings · Linked workflows' }}
@@ -331,10 +335,11 @@
     >
       <template #view-actions>
         <StockPreparationYidaTargets
-          v-if="workbench.activeSheetId.value && !showDashboardView && !recordViewDenied && canOpenYidaTargets"
+          v-if="showYidaTargets"
           class="meta-toolbar__view-action"
           :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
           :sheet-id="workbench.activeSheetId.value" :fields="visiblePageFields" :views="visibleWorkbenchViews"
+          :open-settings-on-entry="yidaSettingsRequested" @settings-entry="consumeYidaSettingsEntry"
           :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels"
         />
         <div
@@ -1244,6 +1249,7 @@ import MetaBulkEditDialog from '../components/MetaBulkEditDialog.vue'
 import MetaBulkFillDialog from '../components/MetaBulkFillDialog.vue'
 import MetaBatchPush from '../components/MetaBatchPush.vue'
 import MetaWorkflowLinks from '../components/MetaWorkflowLinks.vue'
+import MetaMaterialChangeRules from '../components/MetaMaterialChangeRules.vue'
 import MetaLinkedWorkflowStart from '../components/MetaLinkedWorkflowStart.vue'
 import MetaMentionPopover from '../components/MetaMentionPopover.vue'
 import MetaDashboardView from '../components/MetaDashboardView.vue'
@@ -1488,6 +1494,7 @@ const grid = useMultitableGrid({
   // An undo or redo that was not applied (someone else saved the cell since, the server refused it, the session
   // changed): undo and redo return nothing, so this toast is the only way the user learns of it.
   onHistoryReplayFailed: (message) => showError(message),
+  onHistoryReplayStored: (recordId, fieldId, value, version) => copyTakesReplay(recordId, fieldId, value, version),
   // 人工补充行 B3 (ADR §3.4, N12): the six fillable cells of a manual row write through PATCH …/manual-fields — edit,
   // undo, redo and the conflict retry alike (see `resolveManualCellWrite` below; gated on the /context block).
   resolveManualCellWrite: (recordId, fieldId) => resolveManualCellWrite(recordId, fieldId),
@@ -2516,6 +2523,22 @@ const handoffLinkNotice = computed(() => {
   }
   return ''
 })
+// A project link is valid only for that exact sheet and grid. The existing
+// toolbar capability check and the owner's initialization check still apply.
+const yidaSettingsRequested = computed(() => {
+  const route = router?.currentRoute?.value
+  return route?.query?.stockPrepYida === 'settings'
+    && !!props.sheetId && !!props.viewId && route.params?.sheetId === props.sheetId && route.params?.viewId === props.viewId
+    && workbench.activeSheetId.value === props.sheetId && workbench.activeViewId.value === props.viewId
+})
+function consumeYidaSettingsEntry(opened: boolean) {
+  if (!yidaSettingsRequested.value) return
+  const { path, query, hash } = router.currentRoute.value
+  void router.replace({ path, query: { ...query, stockPrepYida: undefined }, hash })
+  if (!opened) showError(isZh.value
+    ? '暂时无法打开宜搭推送与配置，请在项目的「接入工具」核对首次接入和权限。'
+    : 'Yida settings unavailable. Check first-time setup and permissions in the project setup tools.')
+}
 const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && caps.canExport.value
   && workbench.capabilities.value?.canRead === true && workbench.capabilities.value.canExport === true
   && !gridExportClosed.value && !capabilitiesStale.value
@@ -2525,6 +2548,13 @@ const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && cap
 const recordViewDenied = computed(() =>
   viewLoadError.value?.kind === 'denied' && !showDashboardView.value && activeViewType.value !== 'form',
 )
+const showYidaTargets = computed(() => !!workbench.activeSheetId.value && !showDashboardView.value
+  && !recordViewDenied.value && canOpenYidaTargets.value)
+// A denied toolbar never mounts the dialog, so it cannot acknowledge the route itself.
+watch(() => yidaSettingsRequested.value && workbenchReady.value && !workbench.loading.value
+  && !grid.loading.value && !capabilitiesStale.value && !showYidaTargets.value, denied => {
+  if (denied) consumeYidaSettingsEntry(false)
+}, { flush: 'post' })
 const canConfigureWorkflowLinks = computed(() => workbench.activeSheetId.value && !capabilitiesStale.value
   && !showDashboardView.value && !assistantFollowUpActive.value && !recordViewDenied.value && caps.canManageAutomation.value)
 let inspectorDenialGeneration = 0
@@ -3555,7 +3585,7 @@ const drawerDeleteAttachmentFn: MetaAttachmentDeleteFn = (attachmentId: string, 
   reportingLateDrawerFailure(context?.recordId, 'cell.removeFailed', () => deleteAttachmentFn(attachmentId, context))
 
 async function deleteAttachment(attachmentId: string, context?: MetaAttachmentUploadContext) {
-  await workbench.client.deleteAttachment(attachmentId)
+  await workbench.client.deleteAttachment(attachmentId, context?.recordId)
   // The page's rows are reloaded at once: a save made meanwhile goes from the row the delete left.
   const reload = Promise.resolve(grid.loadViewData(grid.page.value.offset))
   reload.catch(() => undefined)
@@ -3563,8 +3593,8 @@ async function deleteAttachment(attachmentId: string, context?: MetaAttachmentUp
   // version before it: the copy takes them (at their answers) before it takes the delete, which then moves it one
   // version on from theirs.
   await Promise.allSettled(context?.recordId ? drawerSavesOutOf(context.recordId) : [])
-  // The deep-linked copy (the reload refreshes the page's rows only) takes the delete as the server does for an
-  // attachment bound to that record (the id out of its list, version + 1), also when the drawer has moved on: a
+  // The deep-linked copy (the reload refreshes the page's rows only) takes the delete as the server does for the
+  // record the delete names (the id out of its list, version + 1), also when the drawer has moved on: a
   // later patch of that record starts from it. The server moves the record only when its stored list holds the
   // attachment; one the copy's list does not hold (uploaded in a form and removed again before Save) leaves the copy
   // as it is, as the server leaves the record.
@@ -5109,6 +5139,18 @@ async function runManualDrawerPatch(recordId: string, fieldId: string, value: un
     await step
   } finally {
     if (manualDrawerWriteTails.get(recordId) === tail) manualDrawerWriteTails.delete(recordId)
+  }
+}
+
+// An undo or redo of the record the drawer holds a copy of: the copy takes the stored value, and its version by the rule
+// of a drawer save (see the end of `commitDrawerPatch`): only as the step after its own. Behind another change it keeps
+// its version, so the next save on it conflicts. A copy already past the step holds it, or more. A form keeps its own
+// record (a replaced one drops what was typed).
+function copyTakesReplay(recordId: string, fieldId: string, value: unknown, version: number) {
+  const copy = deepLinkedRecord.value
+  if (copy?.id !== recordId || version <= copy.version || activeViewType.value === 'form') return
+  deepLinkedRecord.value = {
+    ...copy, version: version === copy.version + 1 ? version : copy.version, data: { ...copy.data, [fieldId]: value },
   }
 }
 

@@ -10,6 +10,7 @@
 import { buildIntegrationRunPrincipalContext, type IntegrationRunPrincipalResolution } from '../integration/automation-run-authority'
 import { sanitizeConnectionCallDescription, type ConnectionCallDescription, type ConnectionCallPort } from '../core/connection-call-port'
 import type { AutomationAction } from './automation-actions'
+import { parseTransformRecordsConfig, TRANSFORM_RECORDS_ACTION_TYPE, transformSourceColumns, type TransformRecordsConfig } from './automation-transform-records'
 import {
   CALL_CONNECTION_ACTION_TYPE,
   deriveCallConnectionPlan,
@@ -18,6 +19,7 @@ import {
   parseCallConnectionRequest,
   parsePersistedCallConnectionConfig,
   ruleCarriesCallConnection,
+  ruleCarriesTransformRecords,
   stampCallConnectionConfig,
   topLevelSteps,
   usesStepOutput,
@@ -76,11 +78,12 @@ const RULE_SHEET_MESSAGES: Readonly<Record<Exclude<RunIntegrationJobRuleSheetVer
 })
 
 const PLAN_MESSAGES: Partial<Record<RunValueStoreErrorCode, string>> = {
-  RUN_VALUE_STEP_KEY_INVALID: 'only a call_connection step can carry a stepKey',
+  RUN_VALUE_STEP_KEY_INVALID: 'only a call_connection or transform_records step can carry a stepKey',
   RUN_VALUE_STEP_KEY_DUPLICATE: 'two steps of the rule use the same stepKey',
   RUN_VALUE_REF_UNKNOWN: 'a steps.* value names a step or a column that does not exist',
   RUN_VALUE_REF_SELF: 'a step cannot use its own output',
   RUN_VALUE_FORWARD_REF: 'a step can only use the output of an earlier step',
+  RUN_VALUE_PLAN_TOO_LARGE: 'a rule can have at most 8 named steps',
 }
 
 const invalid = (message: string): CallConnectionRefusal => ({ code: 'VALIDATION_ERROR', message })
@@ -130,6 +133,7 @@ export async function gateCallConnectionSave(
 ): Promise<StampedCallConnectionShape | { refusal: CallConnectionRefusal } | null> {
   const steps = topLevelSteps(input)
   if (!ruleCarriesCallConnection(input)) {
+    if (ruleCarriesTransformRecords(input)) return { refusal: invalid('transform_records needs an earlier call_connection step in the same rule') }
     // Where step outputs exist at all, a leftover reference would silently render as blank text.
     return isAutomationStepOutputsEnabled() && steps.some((step) => usesStepOutput(step.config))
       ? { refusal: invalid('only call_connection inputs can use a steps.* value; remove it from the other actions of the rule') }
@@ -140,14 +144,20 @@ export async function gateCallConnectionSave(
   if (placementError) return { refusal: invalid(placementError) }
 
   const requests = new Map<number, { path: string; request: CallConnectionRequest }>()
+  const transforms = new Map<number, { path: string; config: TransformRecordsConfig }>()
   for (const [index, step] of steps.entries()) {
-    if (step.type !== CALL_CONNECTION_ACTION_TYPE) continue
     const path = input.actions?.length ? `actions[${index}].config` : 'actionConfig'
+    if (step.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+      const parsed = parseTransformRecordsConfig(step.config, path)
+      if ('error' in parsed) return { refusal: invalid(parsed.error) }
+      transforms.set(index, { path, config: parsed.config })
+    }
+    if (step.type !== CALL_CONNECTION_ACTION_TYPE) continue
     const parsed = parseCallConnectionRequest(step.config, path)
     if ('error' in parsed) return { refusal: invalid(parsed.error) }
     requests.set(index, { path, request: parsed.request })
   }
-  if (!isAutomationStepOutputsEnabled() && [...requests.values()].some(({ request }) => usesStepOutputs(request))) return { refusal: STEP_OUTPUTS_DISABLED }
+  if (!isAutomationStepOutputsEnabled() && (transforms.size > 0 || [...requests.values()].some(({ request }) => usesStepOutputs(request)))) return { refusal: STEP_OUTPUTS_DISABLED }
 
   const binding = await deps.resolveBinding()
   const sheet = await checkRunIntegrationJobRuleSheet(deps.query, { sheetId: input.sheetId, tenantId: binding.tenantId })
@@ -164,11 +174,18 @@ export async function gateCallConnectionSave(
     if (!parsePersistedCallConnectionConfig(result.config)) return { refusal: unavailable(path, 'config_invalid') }
     stamped[index] = { type: CALL_CONNECTION_ACTION_TYPE, config: result.config }
   }
+  for (const [index, { config }] of transforms) stamped[index] = { type: TRANSFORM_RECORDS_ACTION_TYPE, config }
+  let plan
   try {
-    deriveCallConnectionPlan(stamped)
+    plan = deriveCallConnectionPlan(stamped)
   } catch (error) {
     if (!isRunValueStoreError(error)) throw error
     return { refusal: invalid(`call_connection: ${PLAN_MESSAGES[error.code] ?? error.code}`) }
+  }
+  for (const { path, config } of transforms.values()) {
+    const source = plan.producers.find(({ stepKey }) => stepKey === config.source.fromStep)
+    const unknown = transformSourceColumns(config).find(({ column }) => !source?.columns.includes(column))
+    if (unknown) return { refusal: invalid(`${path}${unknown.at} names a column the source step does not have`) }
   }
 
   const listed = Boolean(input.actions?.length)
@@ -177,7 +194,7 @@ export async function gateCallConnectionSave(
     // The pair mirrors the first step, so both columns always say the same.
     actionConfig: pairIsCall ? stamped[0].config as Record<string, unknown> : input.actionConfig,
     actions: listed
-      ? input.actions!.map((action, index) => (requests.has(index) ? { ...action, config: stamped[index].config as Record<string, unknown> } : action))
+      ? input.actions!.map((action, index) => (requests.has(index) || transforms.has(index) ? { ...action, config: stamped[index].config as Record<string, unknown> } : action))
       : input.actions,
     stampedTopLevel: pairIsCall,
     stampedActions: listed,

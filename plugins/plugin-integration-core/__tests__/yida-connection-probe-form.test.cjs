@@ -68,6 +68,7 @@ test('localized component names survive a field read without making unknown comp
     { fieldId: 'D', componentName: '数值' }, { fieldId: 'E', componentName: '下拉单选' },
     { fieldId: 'F', componentName: '单选' }, { fieldId: 'G', componentName: '数字' },
     { fieldId: 'textField_custom', componentName: '只读·计算结果' },
+    { fieldId: 'tags', componentName: '下拉多选' }, { fieldId: 'boxes', componentName: '多选' },
   ]
   const child = { fieldId: 'H', componentName: '数值', parentId: 'custom.container' }
   const h = harness(() => Response.json({ result: [...rows, child] }))
@@ -76,6 +77,7 @@ test('localized component names survive a field read without making unknown comp
   assert.deepEqual(result.form.fields.map(field => field.fieldId), rows.map(row => row.fieldId))
   assert.deepEqual(result.form.fields.map(field => field.componentName), [
     'UnsupportedComponent', 'TextField', 'TextareaField', 'NumberField', 'SelectField', 'RadioField', 'NumberField', 'UnsupportedComponent',
+    'MultiSelectField', 'CheckboxField',
   ])
   assert.equal(result.form.fields[0].parentId, 'tableField_example')
 })
@@ -144,6 +146,23 @@ test('the typed schema uses one GET with four query parameters and returns only 
   assert.equal(h.calls[1].init.method, 'GET')
   assert.equal(h.calls[1].init.headers['x-acs-dingtalk-access-token'], TOKEN)
   assert.doesNotMatch(JSON.stringify(result), /ignored-expression|children|props/)
+})
+
+test('typed multi-choice fields require an explicit editable machine control and do not expose private props', async () => {
+  const rows = [
+    { fieldId: 'tags', componentName: 'MultiSelectField', behavior: 'NORMAL', required: true, props: { private: 'not projected' } },
+    { fieldId: 'boxes', componentName: 'CheckboxField', behavior: 'NORMAL' },
+    { fieldId: 'locked', componentName: 'MultiSelectField', behavior: 'READONLY' },
+    { fieldId: 'unknown', componentName: 'CheckboxField' },
+    { fieldId: 'localized', componentName: '多选', behavior: 'NORMAL' },
+  ]
+  const h = harness(() => Response.json({ success: true, result: rows }))
+  const result = await h.probe.probeForm(credentials(), form(), { signal: signal(), schema: 'formFields' })
+  assert.deepEqual(result.form.fields.map(field => field.componentName), [
+    'MultiSelectField', 'CheckboxField', 'NonEditableComponent', 'MissingBehaviorComponent', 'UnsupportedComponent',
+  ])
+  assert.equal(result.form.fields[0].required, true)
+  assert.doesNotMatch(JSON.stringify(result), /not projected|props/)
 })
 
 test('typed fields exclude a flattened child even if it precedes its table; ordinary layout children do not exclude main fields', async () => {

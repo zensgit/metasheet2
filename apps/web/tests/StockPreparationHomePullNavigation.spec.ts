@@ -307,8 +307,9 @@ describe('operator home project-card navigation', () => {
     expect(root.querySelector(pullButton)).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-tab-refresh-queue"]')).toBeNull()
     // With only pull holds outstanding, the primary action must never route this operator to the ledger.
-    expect(clicked.querySelector(cardOpen)).toBeNull()
-    click(clicked, cardAction)
+    expect(clicked.querySelector(cardAction)).toBeNull()
+    expect(clicked.querySelector(cardOpen)?.textContent).toContain('Sheet settings')
+    click(clicked, cardOpen)
     await vi.waitFor(() => {
       expect(activePanel()).toBe('project-board')
       expect(router.currentRoute.value.query.projectNo).toBe(pullOnly)

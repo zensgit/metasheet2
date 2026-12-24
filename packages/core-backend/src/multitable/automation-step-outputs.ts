@@ -68,6 +68,11 @@ function isStepKey(value: unknown): value is string {
   return typeof value === 'string' && STEP_KEY_SHAPE.test(value) && !RESERVED_NAMES.has(value)
 }
 
+/** A flat, non-reserved column name: the only kind an output may have. */
+export function isUsableColumnName(value: unknown): value is string {
+  return isColumnName(value)
+}
+
 function isColumnName(value: unknown): value is string {
   return typeof value === 'string' && COLUMN_SHAPE.test(value) && !RESERVED_NAMES.has(value)
 }
@@ -517,7 +522,8 @@ export type StepOutputOperationKind = (typeof STEP_OUTPUT_OPERATION_KINDS)[numbe
 export type StepOutput = Readonly<{
   outcome: StepOutputOutcome
   reason: StepOutputReason
-  operation: Readonly<{ kind: StepOutputOperationKind; configId: string }>
+  /** Absent on a transform: it calls nothing. */
+  operation?: Readonly<{ kind: StepOutputOperationKind; configId: string }>
   counts: Readonly<{ rows: number; columns: number; bytes: number }>
   capReached: boolean
   complete: boolean
@@ -549,7 +555,7 @@ export type RunValueErrorReasonMap = ReasonMap<{
 }>
 
 const STEP_OUTPUT_KEYS = Object.freeze(['outcome', 'reason', 'operation', 'counts', 'capReached', 'complete', 'durationMs', 'errorClass'])
-const STEP_OUTPUT_REQUIRED = Object.freeze(['outcome', 'reason', 'operation', 'counts', 'capReached', 'complete', 'durationMs'])
+const STEP_OUTPUT_REQUIRED = Object.freeze(['outcome', 'reason', 'counts', 'capReached', 'complete', 'durationMs'])
 const CONFIG_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
 const ERROR_CLASS_SHAPE = /^[A-Z][A-Z0-9_]{0,63}$/
 
@@ -560,13 +566,21 @@ function isCount(value: unknown): value is number {
 export type StepOutputInput = Readonly<{
   outcome: StepOutputOutcome
   reason: StepOutputReason
-  operation: Readonly<{ kind: StepOutputOperationKind; configId: string }>
+  operation?: Readonly<{ kind: StepOutputOperationKind; configId: string }>
   counts: Readonly<{ rows: number; columns: number; bytes: number }>
   capReached: boolean
   complete: boolean
   durationMs: number
   errorClass?: string
 }>
+
+function parseOperation(value: unknown): NonNullable<StepOutput['operation']> {
+  const operation = plainRecord(value, ['kind', 'configId'])
+  if (!operation || !has(operation, 'kind') || !has(operation, 'configId')) fail('RUN_VALUE_INPUT')
+  if (typeof operation.kind !== 'string' || !(STEP_OUTPUT_OPERATION_KINDS as readonly string[]).includes(operation.kind)) fail('RUN_VALUE_INPUT')
+  if (typeof operation.configId !== 'string' || !CONFIG_ID_SHAPE.test(operation.configId)) fail('RUN_VALUE_INPUT')
+  return Object.freeze({ kind: operation.kind as StepOutputOperationKind, configId: operation.configId })
+}
 
 /**
  * The only constructor of `step.output`. Every field is named, checked and copied; one extra key anywhere
@@ -581,10 +595,7 @@ export function buildStepOutput(input: StepOutputInput): StepOutput {
   if (typeof outcome !== 'string' || !(STEP_OUTPUT_OUTCOMES as readonly string[]).includes(outcome)) fail('RUN_VALUE_INPUT')
   if (STEP_OUTPUT_REASON_OUTCOME[reason as StepOutputReason] !== outcome) fail('RUN_VALUE_INPUT')
 
-  const operation = plainRecord(top.operation, ['kind', 'configId'])
-  if (!operation || !has(operation, 'kind') || !has(operation, 'configId')) fail('RUN_VALUE_INPUT')
-  if (typeof operation.kind !== 'string' || !(STEP_OUTPUT_OPERATION_KINDS as readonly string[]).includes(operation.kind)) fail('RUN_VALUE_INPUT')
-  if (typeof operation.configId !== 'string' || !CONFIG_ID_SHAPE.test(operation.configId)) fail('RUN_VALUE_INPUT')
+  const operation = has(top, 'operation') ? parseOperation(top.operation) : null
 
   const counts = plainRecord(top.counts, ['rows', 'columns', 'bytes'])
   if (!counts || !isCount(counts.rows) || !isCount(counts.columns) || !isCount(counts.bytes)) fail('RUN_VALUE_INPUT')
@@ -595,7 +606,7 @@ export function buildStepOutput(input: StepOutputInput): StepOutput {
   } = {
     outcome: outcome as StepOutputOutcome,
     reason: reason as StepOutputReason,
-    operation: Object.freeze({ kind: operation.kind as StepOutputOperationKind, configId: operation.configId }),
+    ...(operation ? { operation } : {}),
     counts: Object.freeze({ rows: counts.rows, columns: counts.columns, bytes: counts.bytes }),
     capReached: top.capReached,
     complete: top.complete,

@@ -205,7 +205,27 @@ test('credential and target lengths/types are bounded; token whitespace and cont
   assert.equal(calls, 1)
 })
 
-test('inner JSON must have1..32 flat finite scalar fields with valid planner field IDs', async () => {
+test('only create accepts bounded, distinct multi-choice strings and preserves the exact array', async () => {
+  const sent = []
+  const sender = transport(async (_, init) => {
+    sent.push(JSON.parse(JSON.parse(init.body).formDataJson))
+    return receipt()
+  })
+  const send = formDataJson => sender.send(createRequest({ data: { ...createRequest().data, formDataJson } }), { signal: signal() })
+  const data = { multiSelectField_a: ['装配', '调试,复核'], checkboxField_b: ['编号 A'] }
+  await send(JSON.stringify(data))
+  assert.deepEqual(sent, [data])
+  for (const values of [[], [''], [' '], [' A'], ['a', 'a'], [true], [null], [0], [['A']], [{}], ['a\nb'], ['a\u200bb'],
+    ['a'.repeat(129)], Array.from({ length: 65 }, (_, i) => String(i))]) {
+    await assert.rejects(send(JSON.stringify({ field: values })), code('INPUT'))
+  }
+  await assert.rejects(send('{"a":["ok"],"\\u0061":["other"]}'), code('INPUT'))
+  await assert.rejects(sender.send(updateRequest({ data: { ...updateRequest().data,
+    updateFormDataJson: JSON.stringify(data) } }), { signal: signal() }), code('INPUT'))
+  assert.equal(sent.length, 1)
+})
+
+test('inner JSON requires 1..32 fields with valid planner field IDs', async () => {
   let calls = 0
   const sender = transport(async () => { calls += 1; return receipt() })
   const invalid = ['', '{}', '[]', 'null', 'true', '{bad', '{"field":null}', '{"field":{}}', '{"field":[]}',
