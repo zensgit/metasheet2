@@ -120,7 +120,9 @@ describe('#7251 sheet mappings', () => {
     expect(() => buildTargetMapping(form, rows, sheet, false)).toThrow('不可用')
   })
 
-  it.each(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])('maps a project number to %s without replacing its business identity', componentName => {
+  // The form knows a record that is already there by these seven values, so the server refuses every push of a row whose
+  // identity field is changed on the way or sent as a list. Such a setting is refused when it is saved, not at each push.
+  it.each(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])('slot 1 sends a project number to %s only as it is', componentName => {
     const form = catalog(1)
     Object.assign(form.fields[0], { label: '设备编号', componentName })
     const rows = targetMappingRows(form, fields, true)
@@ -128,24 +130,55 @@ describe('#7251 sheet mappings', () => {
     rows[0].fieldId = fields[0].id
     rows[0].source = inferYidaSource(rows[0], fields)
     expect(rows[0].source).toBe('projectNo')
-    rows[0].optionsText = '设备甲\n设备乙'
+    rows[0].optionsText = 'SYN-01\n设备乙'
     const multi = ['MultiSelectField', 'CheckboxField'].includes(componentName)
-    const values = multi ? ['设备乙', '设备甲'] : ['设备乙']
-    rows[0].selection = { mode: 'map', entries: [{ from: 'SYN-01', values }] }
+    const reason = '「设备编号」身份字段必须原样发送，不能改成其他选项，也不能用多选。'
+    const same = { mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['SYN-01'] }] }
+    for (const selection of [{ mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['设备乙'] }] },
+      { mode: 'map' as const, entries: [...same.entries, { from: 'SYN-02', values: ['设备乙'] }] },
+      { mode: 'fixed' as const, values: ['SYN-01'] }]) {
+      rows[0].selection = selection
+      expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(reason)
+    }
+    rows[0].selection = same
+    if (multi) {
+      expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(reason)
+      delete rows[0].selection
+      expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(reason)
+      return
+    }
     const data = buildTargetMapping(form, rows, fields, true)
     const saved = setting(1, data)
     const restored = targetMappingRows(form, fields, true, saved)
-    expect(restored[0].selection).toEqual(rows[0].selection)
+    expect(restored[0].selection).toEqual(same)
     if (restored[0].selection?.mode === 'map') restored[0].selection.entries[0].from = 'SYN-02'
-    expect(data.config.fieldCatalog[0].selection).toEqual(rows[0].selection)
+    expect(data.config.fieldCatalog[0].selection).toEqual(same)
     const raw = { projectNo: 'SYN-01', componentCode: 'D', componentName: '零件', specification: 'S',
       material: 'M', version: 'V1', quantity: 2, parentCode: 'P' }
     const planned = buildYidaStaticPlan({ config: data.config, rows: [raw] }).rows[0]
-    expect(planned.payload?.component0).toEqual(multi ? values : values[0])
+    expect(planned.payload?.component0).toBe('SYN-01')
     expect(planned.localBusinessKey).toContain('SYN-01')
     const bad = buildYidaStaticPlan({ config: data.config, rows: [{ ...raw, projectNo: 'SYN-02' }] }).rows[0]
     expect(bad.issues.map(issue => issue.code)).toContain('FIELD_OPTION_INVALID')
     expect(bad.payload).toBeUndefined()
+    // Without a rule the options themselves are the allowed values: also sent as it is.
+    delete rows[0].selection
+    expect(buildTargetMapping(form, rows, fields, true).config.fieldCatalog[0]).toEqual({ id: 'component0', control: data.config.fieldCatalog[0].control,
+      required: data.config.fieldCatalog[0].required, options: ['SYN-01', '设备乙'] })
+  })
+
+  it('a managed target has no identity field of its own: the same columns take a changed option, a fixed one or a list', () => {
+    for (const componentName of ['SelectField', 'CheckboxField']) {
+      const form = catalog(2)
+      form.fields[0].componentName = componentName
+      const rows = targetMappingRows(form, fields, false)
+      expect(rows[0].fieldId).toBe(fields[0].id)
+      rows[0].optionsText = 'SYN-01\n设备乙'
+      for (const selection of [{ mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['设备乙'] }] }, { mode: 'fixed' as const, values: ['设备乙'] }]) {
+        rows[0].selection = selection
+        expect(buildTargetMapping(form, rows, fields, false).config.fieldCatalog[0].selection).toEqual(selection)
+      }
+    }
   })
 
   it('keeps the selected option rules specific to the sheet and validates before registration', () => {

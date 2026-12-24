@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 import MetaTimelineView from '../src/multitable/components/MetaTimelineView.vue'
 import { useLocale } from '../src/composables/useLocale'
+import { VIEW_SETTINGS_LOCKED_HINT, changeControl, isLockedWith, mountViewWithSettings } from './helpers/multitableViewSettingsHarness'
 import { resetBusinessTimezone } from '../src/multitable/utils/business-timezone'
 
 describe('MetaTimelineView', () => {
@@ -228,5 +229,88 @@ describe('MetaTimelineView', () => {
     expect(bars[0]!.getAttribute('style')).toBe(bars[1]!.getAttribute('style'))
 
     app.unmount()
+  })
+})
+
+// Owner decision 2026-12-24 follow-up: the settings a view component edits in place are the view's SHARED settings.
+describe('MetaTimelineView: in-place settings belong to one view and to a write that was accepted', () => {
+  const base = {
+    rows: [{ id: 'rec_1', version: 1, data: { fld_name: 'Roadmap', fld_start: '2026-03-01', fld_end: '2026-03-05', fld_due: '2026-03-09' } }],
+    fields: [
+      { id: 'fld_name', name: 'Name', type: 'string' },
+      { id: 'fld_start', name: 'Start', type: 'date' },
+      { id: 'fld_end', name: 'End', type: 'date' },
+      { id: 'fld_due', name: 'Due', type: 'date' },
+    ],
+    loading: false,
+  }
+  const viewA = () => ({ startFieldId: 'fld_start', endFieldId: 'fld_end', labelFieldId: 'fld_name', zoom: 'month' })
+  const viewB = () => ({ startFieldId: 'fld_start', endFieldId: 'fld_due', labelFieldId: null, zoom: 'day' })
+  const selects = (root: HTMLElement) => Array.from(root.querySelectorAll('.meta-timeline__config-select')) as HTMLSelectElement[]
+  const zoomBadge = (root: HTMLElement) => root.querySelector('.meta-timeline__zoom-badge')?.textContent
+
+  it('locked member, nothing configured yet: the hint instead of a request to choose fields', async () => {
+    const view = mountViewWithSettings(MetaTimelineView, { ...base, fields: [] }, { viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
+    await nextTick()
+    expect(view.container.querySelector('.meta-timeline__placeholder')?.textContent?.trim()).toBe(VIEW_SETTINGS_LOCKED_HINT)
+    view.unmount()
+  })
+
+  it.each([[false, 1], [true, 0]])('a drag in progress when the settings are reset (refused: %s) writes %i change', async (refused, writes) => {
+    const onPatchDates = vi.fn()
+    const view = mountViewWithSettings(MetaTimelineView, { ...base, canEdit: true, onPatchDates }, { viewConfig: viewA() })
+    await nextTick()
+    const area = view.container.querySelector('.meta-timeline__bar-area') as HTMLElement
+    Object.defineProperty(area, 'getBoundingClientRect', { value: () => ({ left: 0, width: 200, top: 0, height: 24, right: 200, bottom: 24 }) })
+    view.container.querySelector('.meta-timeline__bar')!.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    if (refused) view.state.viewConfigRefusals += 1
+    await nextTick()
+    area.dispatchEvent(new MouseEvent('drop', { bubbles: true, clientX: 100 }))
+    expect(onPatchDates).toHaveBeenCalledTimes(writes)
+    view.unmount()
+  })
+
+  it('locked member: the field pickers are disabled under the hint; zoom is a local choice that is never sent', async () => {
+    const view = mountViewWithSettings(MetaTimelineView, base, { viewConfig: viewA(), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
+    await nextTick()
+    const [start, end, label, zoom] = selects(view.container)
+    expect([start, end, label].every((control) => isLockedWith(control, VIEW_SETTINGS_LOCKED_HINT))).toBe(true)
+    expect(zoom.disabled).toBe(false)
+    await changeControl(end, 'fld_due')
+    await changeControl(zoom, 'day')
+    expect(view.emitted).toEqual([])
+    expect(selects(view.container)[1].value).toBe('fld_end')
+    expect(zoomBadge(view.container)).toBe('Zoom: Day')
+    // A reload hands the same stored config again: the local zoom stays for this view…
+    view.state.viewConfig = viewA()
+    await nextTick()
+    expect(zoomBadge(view.container)).toBe('Zoom: Day')
+    // …and is gone with the view.
+    view.state.viewId = 'view_b'
+    view.state.viewConfig = { ...viewB(), zoom: 'week' }
+    await nextTick()
+    expect(zoomBadge(view.container)).toBe('Zoom: Week')
+    view.unmount()
+  })
+
+  it('a refused write shows the stored settings again; the next view shows and saves its OWN settings', async () => {
+    const view = mountViewWithSettings(MetaTimelineView, base, { viewConfig: viewA() })
+    await nextTick()
+    expect(selects(view.container).some((control) => control.disabled || control.hasAttribute('title'))).toBe(false)
+    await changeControl(selects(view.container)[3], 'week')
+    expect(view.emitted).toEqual([{ config: { ...viewA(), zoom: 'week' } }])
+    expect(zoomBadge(view.container)).toBe('Zoom: Week')
+    view.state.viewConfigRefusals += 1
+    await nextTick()
+    expect(zoomBadge(view.container)).toBe('Zoom: Month')
+
+    await changeControl(selects(view.container)[3], 'week') // refused again, not reported yet
+    view.state.viewId = 'view_b'
+    view.state.viewConfig = viewB()
+    await nextTick()
+    expect(zoomBadge(view.container)).toBe('Zoom: Day')
+    await changeControl(selects(view.container)[2], 'fld_name')
+    expect(view.emitted[2]).toEqual({ config: { ...viewB(), labelFieldId: 'fld_name' } })
+    view.unmount()
   })
 })

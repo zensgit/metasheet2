@@ -165,7 +165,7 @@
         <button
           type="button"
           data-testid="sql-approve"
-          :disabled="!canWrite || approving"
+          :disabled="!canWrite || approving || saving"
           :title="!canWrite ? bi('只有查看权限，不能批准', 'View-only access cannot approve') : undefined"
           @click="approveConfig"
         >{{ approving ? bi('批准中…', 'Approving…') : bi('批准', 'Approve') }}</button>
@@ -200,6 +200,8 @@ const props = defineProps<{
   systemName: string
   canWrite: boolean
   workspaceId?: string | null
+  /** Called after every approval that went through, also when this panel has moved on or is closed by then. */
+  afterApprove?: () => void
 }>()
 
 const emit = defineEmits<{
@@ -427,12 +429,14 @@ async function saveConfig(): Promise<void> {
 
 async function approveConfig(): Promise<void> {
   const row = savedRow.value
-  if (!row || !props.canWrite || approving.value || row.status === 'approved') return
+  if (!row || !props.canWrite || approving.value || saving.value || row.status === 'approved') return
   const ticket = revision
+  const { afterApprove } = props
   approving.value = true
   clearActionError()
   try {
     const result = await approveSqlReadConfig(row, scope.value)
+    afterApprove?.()
     if (!alive || ticket !== revision) return
     savedRow.value = result
     emit('approved', result)

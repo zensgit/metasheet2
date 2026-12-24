@@ -170,6 +170,7 @@ function statefulFakeDb() {
       // W7-B: removeDataSource runs its check + write inside `db.transaction().execute(cb)`;
       // the trx handed to the callback is the same builder set over the same rows.
       transaction: () => ({
+        setIsolationLevel() { return this },
         execute: async <T>(cb: (trx: typeof executor) => Promise<T>): Promise<T> => cb(executor),
       }),
     },
