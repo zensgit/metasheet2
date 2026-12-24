@@ -327,8 +327,9 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // count actually needed.
     // 15 -> 16 是 备料分批拉取第一期 step 4 PR-7 的 拉取待确认(R-62 ①),【工作】的最后一项,PULL 档 —— 平台管理员经梯子满足。
     // 16 -> 13:旧「仪表盘」/「备料行」/「异常队列」 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
-    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(14)
-    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
+    // 14 -> 13:「项目备料」只在打开项目后出现,这里没有打开项目。
+    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(13)
+    for (const key of ['home', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(page.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveAttribute('role', 'tab')
     }
     // ...and the tablist witness element itself now owns ONLY the 10 non-folded items directly — the
@@ -336,8 +337,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // ARIA-correct rather than merely convenient, and it is asserted (both states) by
     // StockPreparationRail.spec.ts's 「aria-controls / aria-expanded ... and aria-owns follows the
     // fold」 case.
-    // 物料变更规则与拉取待确认同属 PULL 权限，常驻项增至 10。
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(10)
+    // 物料变更规则与拉取待确认同属 PULL 权限；没打开项目时常驻项是 9。
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
 
     // ---- 这条只有真浏览器能答:`hidden` 的全部效力来自 UA 的 `[hidden]{display:none}`,而面板自己
     //      的 `.sp-rail__advanced-panel{display:flex}` 是作者来源、还带 scope 属性,两项都赢它。仓库里
@@ -403,9 +404,6 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     //      StockPreparationRail.vue): moving focus selects NOTHING, so the panel must not budge for
     //      the whole roam — asserted after every key, not only at the end. ----
     await page.keyboard.press('ArrowDown')
-    await expect(page.locator('[data-testid="stock-prep-tab-project-board"]')).toBeFocused()
-    await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', landing)
-    await page.keyboard.press('ArrowDown')
     await expect(page.locator('[data-testid="stock-prep-tab-project-query"]')).toBeFocused()
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', landing)
     // ArrowRight is a SUPERSET, not a width-gated alternative to ArrowDown (F-KB in
@@ -423,7 +421,6 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     //      keydown selection of their own, they are native `<button>`s whose default activation
     //      behaviour turns Enter into the very same click a pointer makes. jsdom does not implement
     //      that behaviour at all, so its mirror case (R-05) can only assert the click path. ----
-    await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ArrowDown')
     await expect(page.locator('[data-testid="stock-prep-tab-project-query"]')).toBeFocused()
     await page.keyboard.press('Enter')
@@ -794,7 +791,7 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     expectNoUnmockedRoutes(log)
   })
 
-  test('落地 · 一线(operate ∧ read)→ 今天要处理,rail 是 五项(P2-1 把 项目查询 加进这一层)', async ({ page }) => {
+  test('落地 · 一线(operate ∧ read)→ 项目列表,rail 是 四项,打开项目后多出 项目备料', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'operator', scenario: 'ready' })
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'home')
     await expect(page.locator('[data-testid="stock-prep-operator-home"]')).toBeVisible()
@@ -803,8 +800,8 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     // 「operator 应看到几项」,而 P2-1 恰恰是往这一层里加了一项。数目 + 集合都断言:只数个数,换掉
     // 其中一项也照样绿。
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(5)
-    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'help']) {
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(4)
+    for (const key of ['home', 'project-query', 'confirmation-queue', 'help']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)
     }
     // 反面:部署与接入整组、深度工具整组都不属于这一层。
@@ -812,6 +809,22 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
       await expect(rail.locator(`[data-testid="stock-prep-tab-${hidden}"]`)).toHaveCount(0)
     }
     await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)
+
+    // 打开项目后「项目备料」出现并高亮,回到列表后消失;导航按钮写当前页名。
+    const toggle = page.getByTestId('stock-prep-navigation-toggle')
+    const board = page.getByTestId('stock-prep-tab-project-board')
+    await expect(toggle).toHaveText('项目列表')
+    await page.getByTestId('stock-prep-operator-home-search').fill(SYN_PROJECT_A)
+    await page.getByTestId('stock-prep-operator-home-card-open').click()
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
+    await expect(toggle).toHaveText('项目备料')
+    await openStockPrepNavigation(page)
+    await expect(board).toBeVisible()
+    await expect(board).toHaveAttribute('aria-selected', 'true')
+    await page.getByTestId('stock-prep-tab-home').click()
+    await expect(page.getByTestId('stock-prep-operator-home')).toBeVisible()
+    await expect(toggle).toHaveText('项目列表')
+    await expect(board).toHaveCount(0)
     expectNoUnmockedRoutes(log)
   })
 
@@ -848,9 +861,9 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'ops')
 
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
-    // 常驻项含物料变更规则 —— `stock-prep:admin` 经梯子满足 PULL,所以 拉取待确认 随码而来。
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(10)
-    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
+    // 没打开项目,所以没有「项目备料」。常驻项含物料变更规则 —— `stock-prep:admin` 经梯子满足 PULL,所以 拉取待确认 随码而来。
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
+    for (const key of ['home', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)
     }
     await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)

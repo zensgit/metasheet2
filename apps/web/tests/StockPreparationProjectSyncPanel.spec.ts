@@ -1088,10 +1088,10 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(archive.textContent).toContain('没说清')
     expect(archive.textContent).toContain('到「BOM 快照批次与差异」')
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
-    const diff = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-open-diff"]')!
-    expect(diff.textContent?.trim()).toBe('看这次和上一次的差异')
-    diff.click()
-    expect(onNavigateStage).toHaveBeenCalledWith('bom-snapshot-diff')
+    // Nothing here leads to the older snapshot page: no button, under any test id or label.
+    expect([...root.querySelectorAll('.sp-sync__next button')].map((button) => button.textContent?.trim()))
+      .toEqual(['打开多维表首页'])
+    expect(onNavigateStage).not.toHaveBeenCalled()
   })
 
   // ---- L-BOM: the audit's second dead-end ---------------------------------------------------
@@ -2112,7 +2112,8 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(double.archive).toHaveBeenCalledWith(PROJECT_B)
       expect(root.querySelector('[data-step="archive"]')?.getAttribute('data-status')).toBe('ok')
       expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
-      expect(root.querySelector('[data-testid="stock-prep-project-sync-open-diff"]')).not.toBeNull()
+      expect([...root.querySelectorAll('.sp-sync__next button')].map((button) => button.textContent?.trim()))
+        .toEqual(['打开多维表首页'])
       expect(onSynced.mock.calls).toEqual([[null]])
       expect(onProjectTargetChanged).not.toHaveBeenCalled()
       expect(onReceivedArchiveAvailable).not.toHaveBeenCalled()
