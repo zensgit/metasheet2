@@ -11,10 +11,13 @@
  *   - pages that list times say which zone they use (`以下时间为公司时区 +08:00 · 北京`). A page can
  *     list times from both sides of a clock change, so a zone whose offset changes during the year
  *     is named without one (`以下时间为公司时区 纽约`); each time carries the offset at its own instant;
+ *   - an organization can choose up to three more zones for its main times (the live clock and a
+ *     request's requested times), listed by city: `其他时区：东京 10:05 · 纽约 20:05`;
  *   - labels never carry the letters UTC/GMT: an id without a place shows the offset alone.
  *
  * "Differs" compares offsets at the instant shown, not zone ids: Taipei and Shanghai show the same
- * wall time, so no secondary line appears for them.
+ * wall time, so no secondary line appears for them. The zones an organization chose are the one
+ * exception: only the company zone itself is left out, because a missing city would look like a fault.
  *
  * Pure helpers only; reading the zone from the server lives in `useAttendanceCompanyTimezone`.
  */
@@ -27,7 +30,8 @@ import { classifyAttendanceDefaultRule, isAttendanceDefaultRulePlaceholderTimezo
 import { formatAttendanceDecisionInstant } from './attendanceRequestDecisionTime'
 import { timezoneCityLabel } from '../../utils/timezoneCityLabels'
 import {
-  attendanceZoneDisplayId, attendanceZoneHasNoPlace, attendanceZonePlaceName, formatAttendanceOffsetMinutes, formatTimezoneOptionLabel,
+  attendanceZoneDisplayId, attendanceZoneHasNoPlace, attendanceZonePlaceName, canonicalAttendanceZoneId, formatAttendanceOffsetMinutes,
+  formatTimezoneOptionLabel,
 } from './attendanceTimezones'
 
 /**
@@ -175,18 +179,21 @@ export function zoneSecondaryRangeLine(
  * The viewer's device-local line: `当地 09:05（东京）`, `Local 09:05 (Asia/Tokyo)`; a zone without
  * a place shows its offset (`当地 09:05（+09:00）`). When the device date differs from the company
  * date the month and day are added (`当地 12-18 01:05（东京）`). Null when the offsets match or
- * either zone is unknown.
+ * either zone is unknown, and when one of the organization's `listed` zones already shows the
+ * device's wall time in the line below the clock.
  */
 export function deviceLocalLine(
   now: Date | null | undefined,
   companyZone: string | null | undefined,
   deviceZone: string | null | undefined,
   isZh: boolean,
+  listed: readonly string[] = [],
 ): string | null {
   if (!now || !Number.isFinite(now.getTime())) return null
   const device = normalizeAttendanceTimeZone(deviceZone)
   const company = normalizeAttendanceTimeZone(companyZone)
   if (!device || !company || !offsetsDiffer(device, company, now)) return null
+  if (shownOtherZones(listed, company).some(zone => !offsetsDiffer(zone, device, now))) return null
   const clock = formatAttendanceClockTime(now, device)
   if (!clock) return null
   const deviceDate = formatAttendanceDateKey(now, device)
@@ -199,6 +206,100 @@ export function deviceLocalLine(
     : attendanceZonePlaceName(device, false))
     || formatAttendanceOffsetMinutes(getTimezoneOffsetMinutes(device, now))
   return isZh ? `当地 ${time}（${place}）` : `Local ${time} (${place})`
+}
+
+/** An organization can list this many additional display zones. */
+export const ATTENDANCE_DISPLAY_TIMEZONES_MAX = 3
+
+/** One id per zone, whichever alias is stored: `Asia/Calcutta` and `Asia/Kolkata` are one zone. */
+const zoneIdentity = (zone: string): string => attendanceZoneDisplayId(canonicalAttendanceZoneId(zone))
+
+/** True when both ids are given and name the same zone. */
+export function sameAttendanceZone(a: string | null | undefined, b: string | null | undefined): boolean {
+  const left = zoneIdentity(a ?? '')
+  return left !== '' && left === zoneIdentity(b ?? '')
+}
+
+/** The organization's additional display zones from a raw rules/me body `data`, in saved order. */
+export function displayTimezonesFromRulesMe(data: unknown): string[] {
+  const listed = data && typeof data === 'object' ? (data as { displayTimezones?: unknown }).displayTimezones : null
+  return Array.isArray(listed)
+    ? listed.filter((zone): zone is string => typeof zone === 'string').slice(0, ATTENDANCE_DISPLAY_TIMEZONES_MAX)
+    : []
+}
+
+/**
+ * The listed zones a page shows, in saved order. Left out: the company zone itself, a second id of
+ * a zone already listed, an id this browser does not know, and an id without a place. A zone that
+ * only has the company offset stays. Empty without a company zone, so nothing stands beside a time
+ * that is not the company time.
+ */
+export function shownOtherZones(listed: readonly string[], companyZone: string | null | undefined): string[] {
+  const company = normalizeAttendanceTimeZone(companyZone)
+  if (!company) return []
+  const seen = new Set([zoneIdentity(company)])
+  const shown: string[] = []
+  for (const id of listed) {
+    const zone = normalizeAttendanceTimeZone(id)
+    if (!zone || attendanceZoneHasNoPlace(zone) || seen.has(zoneIdentity(zone))) continue
+    seen.add(zoneIdentity(zone))
+    shown.push(zone)
+  }
+  return shown
+}
+
+/** One zone of the other-zones line: the city, then its time, or its start and end. */
+export interface AttendanceOtherZoneItem { place: string; ends: string[] }
+
+/** The city alone, because in a list only the name tells the zones apart: `纽约`, `New York`. */
+function otherZonePlace(zone: string, isZh: boolean): string {
+  const id = zoneIdentity(zone)
+  return (isZh && timezoneCityLabel(id)) || id.slice(id.lastIndexOf('/') + 1).replace(/_/g, ' ')
+}
+
+/**
+ * The items of the line `其他时区：东京 12/21 10:00 – 19:00 · 纽约 12/20 20:00 – 12/21 05:00`.
+ * `values` is the live clock instant, or the requested start and end (a missing one is skipped).
+ *
+ * Dates are decided once for the whole line: when every end has the same calendar date in the
+ * company zone and in every zone shown, only times appear. Otherwise every item starts with a date,
+ * and its end gets one only when it is another day in that zone. Each end is converted at its own
+ * instant; when a zone's clock changes between the two, both carry their offset, as in
+ * `zoneSecondaryRangeLine`. Null when there is nothing to show.
+ */
+export function otherZoneItems(
+  values: ReadonlyArray<string | Date | null | undefined>,
+  listed: readonly string[],
+  companyZone: string | null | undefined,
+  isZh: boolean,
+  style: 'clock' | 'request',
+): AttendanceOtherZoneItem[] | null {
+  const zones = shownOtherZones(listed, companyZone)
+  const instants = values.map(parseInstant).filter((at): at is Date => at !== null)
+  if (zones.length === 0 || instants.length === 0) return null
+  const datesIn = (zone: string | null | undefined) => instants.map(at => formatAttendanceDateKey(at, zone))
+  const zoneDates = zones.map(datesIn)
+  const dated = new Set([...datesIn(companyZone), ...zoneDates.flat()]).size > 1
+  return zones.map((zone, row) => {
+    const dates = zoneDates[row]!
+    const offsets = instants.map(at => getTimezoneOffsetMinutes(zone, at))
+    const clockChanges = offsets.some(offset => offset !== offsets[0])
+    const ends = instants.map((at, index) => {
+      const withDate = dated && (index === 0 || dates[index] !== dates[0])
+      const time = style === 'clock'
+        ? `${withDate ? `${dates[index]?.slice(5)} ` : ''}${formatAttendanceClockTime(at, zone)}`
+        : at.toLocaleString(companyZoneDisplayLocale(isZh), {
+            timeZone: zone,
+            hour: isZh ? '2-digit' : 'numeric',
+            minute: '2-digit',
+            ...(withDate ? { month: '2-digit', day: '2-digit' } : {}),
+          })
+      if (!clockChanges) return time
+      const offset = formatAttendanceOffsetMinutes(offsets[index]!)
+      return isZh ? `${time}（${offset}）` : `${time} (${offset})`
+    })
+    return { place: otherZonePlace(zone, isZh), ends }
+  })
 }
 
 const changingOffsetZones = new Map<string, boolean>()

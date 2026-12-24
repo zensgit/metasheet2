@@ -8,6 +8,7 @@ import * as sectionCausalityMigration from '../../src/db/migrations/zzzz20260826
 import * as snapshotReservationMigration from '../../src/db/migrations/zzzz20260828120000_add_recovery_archive_snapshot_reservations'
 import * as keyRegistryMigration from '../../src/db/migrations/zzzz20260828121000_add_recovery_archive_key_registry'
 import * as checkpointMigration from '../../src/db/migrations/zzzz20260918120000_add_recovery_archive_section_checkpoints'
+import * as claimScopeMigration from '../../src/db/migrations/zzzz20261224121000_stock_prep_archive_claim_scope'
 import { OperationLedger, sealOperation } from '../../src/multitable/operation-ledger'
 import {
   allocateRecoveryArchiveSnapshotIdentities,
@@ -87,6 +88,7 @@ let schemaIsUp = false
 let keyRegistryIsUp = false
 let initialFingerprint = ''
 let restoreCheckpointSchema = false
+let restoreClaimScopeSchema = false
 
 const q = (text: string, values?: unknown[]) => pool.query(text, values)
 
@@ -510,6 +512,13 @@ describeIfRealDbStep('Phase D2c section-causality substrate (real DB)', () => {
         AND pg_catalog.pg_get_constraintdef(oid) LIKE '%section_checkpoint%'
     ) AS present`.execute(db)
     if (checkpoint.rows[0]?.present) {
+      // The checkpoint amendment audits the original archive trigger, so the claim-scope split comes off first.
+      const claimScope = await sql<{ present: boolean }>`SELECT pg_catalog.to_regprocedure(
+        'stock_prep_archive_scope.guard_archive_claim()') IS NOT NULL AS present`.execute(db)
+      if (claimScope.rows[0]?.present) {
+        await db.transaction().execute(claimScopeMigration.down)
+        restoreClaimScopeSchema = true
+      }
       await db.transaction().execute(checkpointMigration.down)
       restoreCheckpointSchema = true
     }
@@ -867,6 +876,7 @@ describeIfRealDbStep('Phase D2c section-causality substrate (real DB)', () => {
     } finally {
       try {
         if (restoreCheckpointSchema) await db.transaction().execute(checkpointMigration.up)
+        if (restoreClaimScopeSchema) await db.transaction().execute(claimScopeMigration.up)
       } finally {
         await db.destroy()
       }

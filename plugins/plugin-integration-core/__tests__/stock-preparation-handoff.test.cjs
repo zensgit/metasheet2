@@ -3193,13 +3193,21 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
     routes.indexOf('async stockPreparationRefreshExecutionRecover('))
   assert.match(confirmationRead, /await ctx\.audit\.append\([\s\S]*await recheckOperatorAccess\([\s\S]*return sendOk\(/,
     'G9: the confirmation read rechecks access between the audit and returning private fields')
-  assert.equal((routes.match(/recheckDeferredAccess\(req, ctx\)/g) || []).length, 4,
-    'G9: the shared recheck, both deferred reads and the selected dispatch offer')
+  assert.equal((routes.match(/recheckDeferredAccess\(req, ctx\)/g) || []).length, 5,
+    'G9: the shared recheck, both deferred reads, receipt rules and the selected dispatch offer')
   assertRouteSteps('stockPreparationRefreshChangePlanCurrent', [
+    'let materialRulesAtReceipt = null',
+    'materialRulesAtReceipt = parseRulesAtReceipt(await selectedDispatch.readReceiptRules(ctx, page))',
+    'await recheckDeferredAccess(req, ctx)',
+    'assertCurrentChangeDecisionPrincipal(req, ctx)',
+    'if (!selectedDispatchArchiveAvailable(ctx)) materialRulesAtReceipt = null',
     'await selectedDispatch.describe(ctx, page)',
     'await recheckDeferredAccess(req, ctx)',
+    'assertCurrentChangeDecisionPrincipal(req, ctx)',
+    'if (!selectedDispatchArchiveAvailable(ctx)) materialRulesAtReceipt = null',
     'const selectedDispatch = { holds: offer.holds',
-    'return sendOk(res, { ...page, materialRulesBinding: pinned, selectedDispatch })',
+    'return sendOk(res, { ...page, materialRulesBinding: pinned, materialRulesAtReceipt, selectedDispatch })',
+    'return sendOk(res, { ...page, materialRulesBinding: pinned, materialRulesAtReceipt })',
   ])
   // Registered snapshot projections share the tenant, registration and late read checks.
   const snapshotRead = routes.slice(routes.indexOf('async function readRegisteredSnapshot('),

@@ -251,6 +251,63 @@ describe('useAttendanceCompanyTimezone', () => {
     })
   })
 
+  describe('the organization\'s other display zones', () => {
+    const listed = (displayTimezones: unknown, zone = 'America/New_York', orgId = 'org-a') =>
+      ok({ orgId, attendanceTimeContext: context(zone), displayTimezones })
+
+    it('come with the company zone from the same body, in saved order, without another request', async () => {
+      const send = vi.fn(async () => listed(['Europe/London', 'Asia/Kolkata']))
+      const result = use(send, { expectedOrgId: () => 'org-a' })
+      expect(result.displayTimezones.value).toEqual([])
+      await settle()
+      expect(result.zone.value).toBe('America/New_York')
+      expect(result.displayTimezones.value).toEqual(['Europe/London', 'Asia/Kolkata'])
+      expect(send.mock.calls).toEqual([['/api/attendance/rules/me', { omitHeaders: ATTENDANCE_RULES_ME_OMIT_HEADERS }]])
+    })
+
+    it('are empty when the body has no such key, and the read is the same', async () => {
+      const send = vi.fn(async () => ok({ orgId: 'org-a', attendanceTimeContext: context('America/New_York') }))
+      const result = use(send, { expectedOrgId: () => 'org-a' })
+      await settle()
+      expect(result.state.value).toBe('ready')
+      expect(result.displayTimezones.value).toEqual([])
+      expect(send.mock.calls).toEqual([['/api/attendance/rules/me', { omitHeaders: ATTENDANCE_RULES_ME_OMIT_HEADERS }]])
+    })
+
+    it.each([
+      ['another organization answered', () => listed(['Europe/London'], 'America/New_York', 'org-b'), 'unavailable'],
+      ['the read is refused', () => fail(403), 'unavailable'],
+      ['the company zone is not set', () => listed(['Europe/London'], 'UTC'), 'unset'],
+      ['the context cannot be read', () => ok({ orgId: 'org-a', attendanceTimeContext: null, displayTimezones: ['Europe/London'] }), 'unavailable'],
+    ])('are empty when %s', async (_name, answer, state) => {
+      const result = use(vi.fn(async () => answer()), { expectedOrgId: () => 'org-a' })
+      await settle()
+      expect(result.state.value).toBe(state)
+      expect(result.displayTimezones.value).toEqual([])
+    })
+
+    it('are cleared at the start of a refresh, with the company zone', async () => {
+      const send = vi.fn().mockResolvedValueOnce(listed(['Europe/London'])).mockReturnValueOnce(new Promise<Response>(() => {}))
+      const result = use(send)
+      await settle()
+      expect(result.displayTimezones.value).toEqual(['Europe/London'])
+      void result.refresh()
+      expect(result.state.value).toBe('loading')
+      expect(result.zone.value).toBeNull()
+      expect(result.displayTimezones.value).toEqual([])
+    })
+
+    it('appear after a retry of a failed read', async () => {
+      const send = vi.fn().mockResolvedValueOnce(fail(503)).mockResolvedValueOnce(listed(['Asia/Kolkata']))
+      const result = use(send)
+      await settle()
+      expect(result.displayTimezones.value).toEqual([])
+      result.retryIfUnavailable()
+      await settle()
+      expect(result.displayTimezones.value).toEqual(['Asia/Kolkata'])
+    })
+  })
+
   it('drops a stale answer when the expected organization changes mid-read', async () => {
     const org = ref('org-a')
     let release: (() => void) | null = null

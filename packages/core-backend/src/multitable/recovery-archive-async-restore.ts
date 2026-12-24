@@ -206,6 +206,11 @@ export async function executeRecoveryArchiveAsyncRestoreChunk(
         if (result.reason === 'forbidden') {
           throw new RecoveryArchiveRestoreJobError('RECOVERY_ARCHIVE_RESTORE_JOB_AUTHORITY_DENIED')
         }
+        if (result.reason === 'stock-prep-row-protected') {
+          // Handed off after the preview: withdrawing it makes the chunk applicable again. The database's own code is
+          // not a permanent one, so the worker pauses the job for its owner to resume.
+          throw Object.assign(new Error('STOCK_PREP_ROW_PROTECTED'), { code: 'SPH01' })
+        }
         throw new RecoveryArchiveRestoreJobError('RECOVERY_ARCHIVE_RESTORE_JOB_CHUNK_APPLY_INVALID')
       }
       return result.receipt

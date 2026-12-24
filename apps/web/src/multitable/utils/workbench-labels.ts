@@ -18,6 +18,8 @@ export type WorkbenchLabelKey =
   | 'viewLoad.denied' | 'viewLoad.failed' | 'viewLoad.staleRows' | 'viewLoad.retry'
   | 'access.sharedTitle'
   | 'access.sharedMessage'
+  | 'access.adminTitle' | 'access.adminMessage' | 'access.roleTitle' | 'access.roleMessage'
+  | 'access.limitedTitle'
   // §3.2 toolbar
   | 'toolbar.commentInbox' | 'toolbar.fields' | 'toolbar.access' | 'toolbar.views'
   | 'toolbar.workflow' | 'toolbar.automations' | 'toolbar.templates'
@@ -144,6 +146,17 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
     en: 'This sheet is available through a direct sheet share, not just your workspace role.',
     zh: '您可以通过直接共享访问此数据表，权限不只取决于您的工作区角色。',
   },
+  'access.adminTitle': { en: 'Admin access', zh: '管理员权限' },
+  'access.adminMessage': {
+    en: 'This sheet is available through your administrator role.',
+    zh: '您以管理员身份访问此数据表。',
+  },
+  'access.roleTitle': { en: 'Workspace role access', zh: '工作区角色权限' },
+  'access.roleMessage': {
+    en: 'This sheet follows your workspace multitable permissions.',
+    zh: '您在此数据表的权限由工作区角色决定。',
+  },
+  'access.limitedTitle': { en: 'Restricted sheet access', zh: '此数据表的权限受限' },
 
   'toolbar.commentInbox': { en: 'Comment Inbox', zh: '评论收件箱' },
   'toolbar.fields': { en: 'Fields', zh: '字段' },
@@ -606,9 +619,15 @@ export function duplicateRowsSkipped(n: number, isZh: boolean): string {
 }
 
 // Row clipboard (右键「复制此行」/「粘贴为新行」).
-export function pasteRowsConfirm(n: number, keepsParents: boolean, isZh: boolean): string {
-  const parents = keepsParents ? (isZh ? '，并沿用各行的父组件' : ', each under the parent component of its source row') : ''
-  return isZh ? `将在本表新增 ${n} 行，内容与复制的行相同${parents}。确定吗？` : `Add ${n} new row${n === 1 ? '' : 's'} to this sheet from the copied rows${parents}?`
+/** `manual`: 备料 manual rows, which take over only part of the source row. */
+export function pasteRowsConfirm(n: number, manual: boolean, isZh: boolean): string {
+  const rows = `${n} new row${n === 1 ? '' : 's'}`
+  if (manual) {
+    return isZh
+      ? `将在本表新增 ${n} 行，带入可以复制的内容（进度与回复、PLM 身份列不复制），父组件能带上的一并带上。确定吗？`
+      : `Add ${rows} to this sheet with the values that can be copied (not progress, replies or PLM identity), and the parent component where it can be kept?`
+  }
+  return isZh ? `将根据复制的行在本表新增 ${n} 行，带入可以复制的内容。确定吗？` : `Add ${rows} to this sheet from the copied rows?`
 }
 export function pasteRowsLimit(limit: number, isZh: boolean): string {
   return isZh ? `一次最多新增 ${limit} 行，请减少勾选后重试。` : `Add at most ${limit} rows at a time. Tick fewer rows and try again.`
@@ -626,6 +645,29 @@ export function rowsPastePartial(done: number, left: number, unknown: number, re
     : [`Added ${done}`, left ? `${left} not added` : '', unknown ? `${unknown} unconfirmed: check the sheet before adding it again` : '']
   const text = parts.filter(Boolean).join(isZh ? '，' : '; ') + (isZh ? '。' : '.')
   return reason ? `${text}${isZh ? '原因：' : ' Reason: '}${reason}` : text
+}
+/** What this sheet takes away from the caller's workspace permissions, in the order the notice lists it. */
+export type LimitedSheetAction = 'create' | 'edit' | 'delete' | 'fields' | 'access' | 'views'
+const LIMITED_SHEET_ACTIONS: Record<LimitedSheetAction, { en: string; zh: string }> = {
+  create: { en: 'record creation', zh: '新增记录' },
+  edit: { en: 'editing', zh: '编辑' },
+  delete: { en: 'deletion', zh: '删除' },
+  fields: { en: 'field changes', zh: '修改字段' },
+  access: { en: 'sheet access changes', zh: '修改数据表权限' },
+  views: { en: 'view configuration', zh: '配置视图' },
+}
+export function limitedSheetAccessMessage(actions: LimitedSheetAction[], isZh: boolean): string {
+  if (isZh) {
+    return actions.length
+      ? `此数据表限制了您的工作区权限，不能使用：${actions.map((action) => LIMITED_SHEET_ACTIONS[action].zh).join('、')}。`
+      : '此数据表限制了您的工作区权限，部分操作不能使用。'
+  }
+  const names = actions.map((action) => LIMITED_SHEET_ACTIONS[action].en)
+  const listed = names.length > 2 ? `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}` : names.join(' and ')
+  const scope = names.length
+    ? `${listed} ${names.length === 1 ? 'is' : 'are'} limited on this sheet.`
+    : 'Some actions are intentionally limited on this sheet.'
+  return `This sheet narrows your workspace permissions. ${scope}`
 }
 export function deleteRowsConfirm(n: number, isZh: boolean, selected = n): string {
   if (selected > n) {

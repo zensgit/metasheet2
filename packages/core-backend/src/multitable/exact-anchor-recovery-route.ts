@@ -56,6 +56,11 @@ import { isWriterFenceEnabled } from './canonical-sheet-fence'
 import { isFieldAlwaysReadOnly } from './permission-derivation'
 import { projectRestorableOntoLive } from './record-restore-diff'
 import {
+  explainSystemOwnedRefusal,
+  findHandoffProtectedBlock,
+  type RecoverySystemOwnedBlock,
+} from './recovery-system-owned-block'
+import {
   hydrateLiveLinkProjection,
   LiveLinkProjectionDataError,
 } from './live-link-projection-integrity'
@@ -425,6 +430,7 @@ export async function previewExactAnchorRecovery(
   | { ok: false; reason: 'too-large'; recordCount: number; maxRecords: number }
   | { ok: false; reason: 'history-incomplete' }
   | { ok: false; reason: 'recovery-trust-required' }
+  | { ok: false; reason: 'system-owned'; block: RecoverySystemOwnedBlock }
 > {
   // 1. Exact shape — wall-clock never reaches here via parseRecoveryAnchorRequest, but refuse
   //    fail-closed if a caller constructs a wall-clock request directly (no integrity oracle).
@@ -525,6 +531,8 @@ export async function previewExactAnchorRecovery(
     deleteRecordIds: details.deleteRecordIds,
   }
   if (!(await input.evaluatePlanAuthorization(query, previewAuth))) {
+    const block = await explainSystemOwnedRefusal(query, previewAuth, authoritativeLiveById, input.evaluatePlanAuthorization)
+    if (block) return { ok: false as const, reason: 'system-owned' as const, block }
     return { ok: false as const, reason: 'forbidden' as const }
   }
 
@@ -540,7 +548,12 @@ export async function previewExactAnchorRecovery(
   }
 
   // 7. Finalize: executable-only previewIdentity (doomed/no-op never expose a destructive token).
-  return finalizePreviewSuccess(resolved, summary)
+  const success = finalizePreviewSuccess(resolved, summary)
+  if (success.executable) {
+    const block = await findHandoffProtectedBlock(query, previewAuth)
+    if (block) return { ok: false as const, reason: 'system-owned' as const, block }
+  }
+  return success
 }
 
 export type PreviewExactAnchorResult = Awaited<ReturnType<typeof previewExactAnchorRecovery>>
@@ -726,6 +739,12 @@ export function mapApplyRefusal(reason: ExactAnchorApplyRefusal): { status: numb
         message:
           'A target record is locked; exact-anchor recovery is all-or-nothing and nothing was written. Unlock and re-preview.',
       }
+    case 'stock-prep-row-protected':
+      return {
+        status: 409,
+        code: 'STOCK_PREP_ROW_PROTECTED',
+        message: '物料已交接或提交审批，恢复未写入任何数据；请从业务办理入口处理',
+      }
     case 'scope-too-large':
       return {
         status: 413,
@@ -760,6 +779,14 @@ export function httpForPreviewFailure(
   }
   if (failure.reason === 'history-incomplete') {
     return mapHistoryIncompleteRefusal()
+  }
+  if (failure.reason === 'system-owned') {
+    if (failure.block === 'handoff_protected') return mapApplyRefusal('stock-prep-row-protected')
+    return {
+      status: 409,
+      code: 'STOCK_PREP_SYSTEM_MANAGED',
+      message: '恢复范围包含由备料拉取维护的列或物料行，恢复未写入任何数据',
+    }
   }
   return mapResolveRefusal(failure.reason)
 }

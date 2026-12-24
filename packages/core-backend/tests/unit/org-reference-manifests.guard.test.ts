@@ -289,6 +289,35 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     expect(targets).toEqual(expect.arrayContaining(['integration_stock_prep_refresh_hold', 'integration_stock_prep_project_target']))
   })
 
+  // The digest check only covers the writers a row still names, so a dropped reference or writer needs its own check.
+  it.each([
+    {
+      field: 'allocations',
+      refs: ['$[*].recordId'],
+      writers: [
+        'function packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts#reduceStockPreparationSelectedWithin',
+        'function packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts#snapshot',
+        'type packages/core-backend/src/multitable/stock-preparation-selected-reduction-receipts.ts#ReductionAllocation',
+      ],
+    },
+    {
+      field: 'execution_proofs',
+      refs: ['$[*].recordId', '$[*].determinationId'],
+      writers: [
+        'function packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts#reduceStockPreparationSelectedWithin',
+        'function packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts#verifyEvidence',
+      ],
+    },
+  ])('keeps reduction receipt $field references and required writers registered', ({ field, refs, writers }) => {
+    const key = `integration_stock_prep_selected_reduction_receipt.${field}`
+    const row = PERSISTED_REFERENCES[key]
+    expect(row, key).toBeDefined()
+    expect(new Set(row.refs)).toEqual(new Set(refs))
+    // More writers may be added; none of these may be dropped.
+    const registered = bindingsOf({ [key]: row }).map(binding => `${binding.kind} ${binding.file}#${binding.symbol}`)
+    expect(registered).toEqual(expect.arrayContaining(writers))
+  })
+
   it('E11: registered deferrals and delegated audit events contribute to the detail digest', () => {
     const row = PERSISTED_REFERENCES['integration_stock_prep_audit.detail']
     const file = 'plugins/plugin-integration-core/lib/stock-preparation-refresh-decisions.cjs'

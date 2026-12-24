@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createApp, type App } from 'vue'
 import {
   attendanceSnapshotInstantLabels,
   companyZoneCountHint,
@@ -12,14 +13,21 @@ import {
   companyZoneUnsetHint,
   deviceLocalLine,
   deviceZonePageHint,
+  displayTimezonesFromRulesMe,
   formatAttendanceRowInstant,
   formatCompanyInstant,
   formatDeviceInstant,
   offsetsDiffer,
+  otherZoneItems,
+  sameAttendanceZone,
+  shownOtherZones,
   splitZoneLabel,
   zoneSecondaryLine,
   zoneSecondaryRangeLine,
+  type AttendanceOtherZoneItem,
 } from '../src/views/attendance/attendanceCompanyZoneDisplay'
+import AttendanceOtherZonesLine from '../src/views/attendance/AttendanceOtherZonesLine.vue'
+import { formatAttendanceClockTime, formatAttendanceDateKey } from '../src/views/attendance/attendanceDateTimePresentation'
 import { parseAttendanceCurrentTimeContext } from '../src/views/attendance/attendanceCurrentTimeContext'
 
 const FORBIDDEN = /utc|gmt/i
@@ -369,5 +377,184 @@ describe('no UTC or GMT letters', () => {
     expect(outputs.filter(text => FORBIDDEN.test(text))).toEqual([])
     expect(outputs.some(text => text.includes('当地'))).toBe(true)
     expect(outputs.some(text => text.includes('Local'))).toBe(true)
+  })
+})
+
+// Owner ruling 2026-12-22: the zones an organization chose to show besides its own. Every string is
+// read from the rendered line, for a Beijing and for a New York company.
+describe('other display zones of an organization', () => {
+  const BEIJING = 'Asia/Shanghai'
+  const NEW_YORK = 'America/New_York'
+  const TOKYO = 'Asia/Tokyo'
+  const LONDON = 'Europe/London'
+  const KOLKATA = 'Asia/Kolkata'
+
+  const mounted: App[] = []
+  afterEach(() => { for (const app of mounted.splice(0)) app.unmount() })
+  function render(items: AttendanceOtherZoneItem[] | null, isZh: boolean): HTMLElement {
+    const host = document.createElement('div')
+    const app = createApp(AttendanceOtherZonesLine, { items, isZh })
+    app.mount(host)
+    mounted.push(app)
+    return host
+  }
+  // Some runtimes print U+202F before AM/PM.
+  const plain = (text: string | null | undefined) => text?.replace(/\s/g, ' ') ?? null
+  const line = (items: AttendanceOtherZoneItem[] | null, isZh: boolean) =>
+    plain(render(items, isZh).querySelector('[data-attendance-other-zones]')?.textContent)
+  const wall = (value: string | null, zone: string) => value && `${formatAttendanceDateKey(new Date(value), zone)} ${formatAttendanceClockTime(value, zone)}`
+
+  // name, company, style, listed, values, the same values on the company's clock, zh line, en line
+  type Row = [string, string, 'clock' | 'request', string[], Array<string | null>, Array<string | null>, string, string]
+  const rows: Row[] = [
+    ['Beijing clock, one zone', BEIJING, 'clock', [TOKYO], ['2026-12-22T01:05:00Z'], ['2026-12-22 09:05'],
+      '其他时区：东京 10:05', 'Other zones: Tokyo 10:05'],
+    ['Beijing request, one zone', BEIJING, 'request', [TOKYO], ['2026-12-21T01:00:00Z', '2026-12-21T10:00:00Z'], ['2026-12-21 09:00', '2026-12-21 18:00'],
+      '其他时区：东京 10:00 – 19:00', 'Other zones: Tokyo 10:00 AM – 7:00 PM'],
+    ['Beijing clock, three zones', BEIJING, 'clock', [TOKYO, NEW_YORK, LONDON], ['2026-12-22T01:05:00Z'], ['2026-12-22 09:05'],
+      '其他时区：东京 12-22 10:05 · 纽约 12-21 20:05 · 伦敦 12-22 01:05',
+      'Other zones: Tokyo 12-22 10:05 · New York 12-21 20:05 · London 12-22 01:05'],
+    ['Beijing request, three zones', BEIJING, 'request', [TOKYO, NEW_YORK, LONDON], ['2026-12-21T01:00:00Z', '2026-12-21T10:00:00Z'], ['2026-12-21 09:00', '2026-12-21 18:00'],
+      '其他时区：东京 12/21 10:00 – 19:00 · 纽约 12/20 20:00 – 12/21 05:00 · 伦敦 12/21 01:00 – 10:00',
+      'Other zones: Tokyo 12/21, 10:00 AM – 7:00 PM · New York 12/20, 8:00 PM – 12/21, 5:00 AM · London 12/21, 1:00 AM – 10:00 AM'],
+    ['Beijing clock, one date everywhere', BEIJING, 'clock', [TOKYO, NEW_YORK, LONDON], ['2026-12-22T07:30:00Z'], ['2026-12-22 15:30'],
+      '其他时区：东京 16:30 · 纽约 02:30 · 伦敦 07:30', 'Other zones: Tokyo 16:30 · New York 02:30 · London 07:30'],
+    ['Beijing, trip of several days', BEIJING, 'request', [TOKYO], ['2026-12-21T01:00:00Z', '2026-12-24T10:00:00Z'], ['2026-12-21 09:00', '2026-12-24 18:00'],
+      '其他时区：东京 12/21 10:00 – 12/24 19:00', 'Other zones: Tokyo 12/21, 10:00 AM – 12/24, 7:00 PM'],
+    ['Beijing, check-in only', BEIJING, 'request', [TOKYO, NEW_YORK, LONDON], ['2026-12-21T01:00:00Z', null], ['2026-12-21 09:00', null],
+      '其他时区：东京 12/21 10:00 · 纽约 12/20 20:00 · 伦敦 12/21 01:00',
+      'Other zones: Tokyo 12/21, 10:00 AM · New York 12/20, 8:00 PM · London 12/21, 1:00 AM'],
+    ['Beijing, check-out only', BEIJING, 'request', [TOKYO], [null, '2026-12-21T10:00:00Z'], [null, '2026-12-21 18:00'],
+      '其他时区：东京 19:00', 'Other zones: Tokyo 7:00 PM'],
+    ['Beijing, midnight in Tokyo', BEIJING, 'request', [TOKYO], ['2026-12-21T15:00:00Z', '2026-12-21T18:00:00Z'], ['2026-12-21 23:00', '2026-12-22 02:00'],
+      '其他时区：东京 12/22 00:00 – 03:00', 'Other zones: Tokyo 12/22, 12:00 AM – 3:00 AM'],
+    ['Beijing, New York clock goes back inside the range', BEIJING, 'request', [NEW_YORK], ['2026-11-01T05:45:00Z', '2026-11-01T06:15:00Z'], ['2026-11-01 13:45', '2026-11-01 14:15'],
+      '其他时区：纽约 01:45（-04:00） – 01:15（-05:00）', 'Other zones: New York 1:45 AM (-04:00) – 1:15 AM (-05:00)'],
+    ['Beijing, days across the New York change', BEIJING, 'request', [NEW_YORK], ['2026-10-31T01:00:00Z', '2026-11-02T10:00:00Z'], ['2026-10-31 09:00', '2026-11-02 18:00'],
+      '其他时区：纽约 10/30 21:00（-04:00） – 11/02 05:00（-05:00）', 'Other zones: New York 10/30, 9:00 PM (-04:00) – 11/02, 5:00 AM (-05:00)'],
+    ['New York clock, winter', NEW_YORK, 'clock', [LONDON, KOLKATA], ['2026-12-22T14:05:00Z'], ['2026-12-22 09:05'],
+      '其他时区：伦敦 14:05 · 加尔各答 19:35', 'Other zones: London 14:05 · Kolkata 19:35'],
+    ['New York clock, Kolkata already next day', NEW_YORK, 'clock', [LONDON, KOLKATA], ['2026-12-22T23:30:00Z'], ['2026-12-22 18:30'],
+      '其他时区：伦敦 12-22 23:30 · 加尔各答 12-23 05:00', 'Other zones: London 12-22 23:30 · Kolkata 12-23 05:00'],
+    ['New York request, one zone', NEW_YORK, 'request', [KOLKATA], ['2026-12-21T14:00:00Z', '2026-12-21T18:00:00Z'], ['2026-12-21 09:00', '2026-12-21 13:00'],
+      '其他时区：加尔各答 19:30 – 23:30', 'Other zones: Kolkata 7:30 PM – 11:30 PM'],
+    ['New York request, winter', NEW_YORK, 'request', [LONDON, KOLKATA], ['2026-12-21T14:00:00Z', '2026-12-21T23:00:00Z'], ['2026-12-21 09:00', '2026-12-21 18:00'],
+      '其他时区：伦敦 12/21 14:00 – 23:00 · 加尔各答 12/21 19:30 – 12/22 04:30',
+      'Other zones: London 12/21, 2:00 PM – 11:00 PM · Kolkata 12/21, 7:30 PM – 12/22, 4:30 AM'],
+    ['New York request, short, one date', NEW_YORK, 'request', [LONDON, KOLKATA], ['2026-12-21T14:00:00Z', '2026-12-21T18:00:00Z'], ['2026-12-21 09:00', '2026-12-21 13:00'],
+      '其他时区：伦敦 14:00 – 18:00 · 加尔各答 19:30 – 23:30', 'Other zones: London 2:00 PM – 6:00 PM · Kolkata 7:30 PM – 11:30 PM'],
+    ['New York request, three zones', NEW_YORK, 'request', [LONDON, KOLKATA, TOKYO], ['2026-12-21T14:00:00Z', '2026-12-21T23:00:00Z'], ['2026-12-21 09:00', '2026-12-21 18:00'],
+      '其他时区：伦敦 12/21 14:00 – 23:00 · 加尔各答 12/21 19:30 – 12/22 04:30 · 东京 12/21 23:00 – 12/22 08:00',
+      'Other zones: London 12/21, 2:00 PM – 11:00 PM · Kolkata 12/21, 7:30 PM – 12/22, 4:30 AM · Tokyo 12/21, 11:00 PM – 12/22, 8:00 AM'],
+    ['New York request, summer', NEW_YORK, 'request', [LONDON, KOLKATA], ['2026-07-06T13:00:00Z', '2026-07-06T22:00:00Z'], ['2026-07-06 09:00', '2026-07-06 18:00'],
+      '其他时区：伦敦 07/06 14:00 – 23:00 · 加尔各答 07/06 18:30 – 07/07 03:30',
+      'Other zones: London 07/06, 2:00 PM – 11:00 PM · Kolkata 07/06, 6:30 PM – 07/07, 3:30 AM'],
+    ['New York on summer time, London not yet', NEW_YORK, 'request', [LONDON, KOLKATA], ['2026-03-16T13:00:00Z', '2026-03-16T22:00:00Z'], ['2026-03-16 09:00', '2026-03-16 18:00'],
+      '其他时区：伦敦 03/16 13:00 – 22:00 · 加尔各答 03/16 18:30 – 03/17 03:30',
+      'Other zones: London 03/16, 1:00 PM – 10:00 PM · Kolkata 03/16, 6:30 PM – 03/17, 3:30 AM'],
+    ['London back on winter time, New York not yet', NEW_YORK, 'request', [LONDON, KOLKATA], ['2026-10-28T13:00:00Z', '2026-10-28T22:00:00Z'], ['2026-10-28 09:00', '2026-10-28 18:00'],
+      '其他时区：伦敦 10/28 13:00 – 22:00 · 加尔各答 10/28 18:30 – 10/29 03:30',
+      'Other zones: London 10/28, 1:00 PM – 10:00 PM · Kolkata 10/28, 6:30 PM – 10/29, 3:30 AM'],
+    ['New York night shift across the spring change', NEW_YORK, 'request', [LONDON, KOLKATA], ['2026-03-08T03:00:00Z', '2026-03-08T10:00:00Z'], ['2026-03-07 22:00', '2026-03-08 06:00'],
+      '其他时区：伦敦 03/08 03:00 – 10:00 · 加尔各答 03/08 08:30 – 15:30',
+      'Other zones: London 03/08, 3:00 AM – 10:00 AM · Kolkata 03/08, 8:30 AM – 3:30 PM'],
+    ['New York night shift across the autumn change', NEW_YORK, 'request', [LONDON, KOLKATA], ['2026-11-01T02:00:00Z', '2026-11-01T11:00:00Z'], ['2026-10-31 22:00', '2026-11-01 06:00'],
+      '其他时区：伦敦 11/01 02:00 – 11:00 · 加尔各答 11/01 07:30 – 16:30',
+      'Other zones: London 11/01, 2:00 AM – 11:00 AM · Kolkata 11/01, 7:30 AM – 4:30 PM'],
+    // Only the zone whose clock changes inside the range carries offsets.
+    ['New York evening, London clock goes forward inside the range', NEW_YORK, 'request', [LONDON, KOLKATA], ['2026-03-29T00:00:00Z', '2026-03-29T04:00:00Z'], ['2026-03-28 20:00', '2026-03-29 00:00'],
+      '其他时区：伦敦 03/29 00:00（+00:00） – 05:00（+01:00） · 加尔各答 03/29 05:30 – 09:30',
+      'Other zones: London 03/29, 12:00 AM (+00:00) – 5:00 AM (+01:00) · Kolkata 03/29, 5:30 AM – 9:30 AM'],
+  ]
+  it.each(rows)('%s', (_name, company, style, listed, values, onCompanyClock, zh, en) => {
+    expect(values.map(value => wall(value, company))).toEqual(onCompanyClock)
+    expect(line(otherZoneItems(values, listed, company, true, style), true)).toBe(zh)
+    expect(line(otherZoneItems(values, listed, company, false, style), false)).toBe(en)
+  })
+
+  it('renders no element for an empty list', () => {
+    for (const company of [BEIJING, NEW_YORK]) {
+      for (const style of ['clock', 'request'] as const) {
+        const items = otherZoneItems(['2026-12-21T01:00:00Z'], [], company, true, style)
+        expect(items).toBeNull()
+        expect(render(items, true).childElementCount).toBe(0)
+      }
+    }
+    expect(render([], false).childElementCount).toBe(0)
+  })
+
+  it('may break between zones, and inside one only after the dash', () => {
+    const items = otherZoneItems(['2026-12-21T01:00:00Z', '2026-12-21T10:00:00Z'], [TOKYO, NEW_YORK], BEIJING, true, 'request')
+    const pieces = Array.from(render(items, true).querySelectorAll('.attendance-other-zones__item'))
+      .map(item => Array.from(item.querySelectorAll('.attendance-other-zones__time')).map(piece => piece.textContent))
+    expect(pieces).toEqual([['东京 12/21 10:00 –', '19:00 ·'], ['纽约 12/20 20:00 –', '12/21 05:00']])
+  })
+
+  it('leaves out only the company zone itself, whichever alias either side uses', () => {
+    expect(shownOtherZones([BEIJING, 'Asia/Taipei', TOKYO], BEIJING)).toEqual(['Asia/Taipei', TOKYO])
+    expect(shownOtherZones(['US/Eastern', LONDON], NEW_YORK)).toEqual([LONDON])
+    expect(shownOtherZones(['Asia/Calcutta'], KOLKATA)).toEqual([])
+    expect(line(otherZoneItems(['2026-12-22T01:05:00Z'], ['Asia/Taipei'], BEIJING, true, 'clock'), true)).toBe('其他时区：台北 09:05')
+    // Toronto keeps New York time, but it is another city.
+    expect(line(otherZoneItems(['2026-12-22T14:05:00Z'], ['America/Toronto'], NEW_YORK, false, 'clock'), false)).toBe('Other zones: Toronto 09:05')
+  })
+
+  it('shows one zone once, in saved order, under one city name', () => {
+    expect(shownOtherZones(['Asia/Calcutta', LONDON, KOLKATA], NEW_YORK)).toEqual(['Asia/Calcutta', LONDON])
+    for (const stored of ['Asia/Calcutta', KOLKATA, 'Asia/KOLKATA']) {
+      expect(otherZoneItems(['2026-12-22T14:05:00Z'], [stored], NEW_YORK, true, 'clock')).toEqual([{ place: '加尔各答', ends: ['19:35'] }])
+      expect(otherZoneItems(['2026-12-22T14:05:00Z'], [stored], NEW_YORK, false, 'clock')).toEqual([{ place: 'Kolkata', ends: ['19:35'] }])
+    }
+    expect(shownOtherZones(['Asia/Seoul', TOKYO], BEIJING)).toEqual(['Asia/Seoul', TOKYO])
+  })
+
+  it('skips an id the browser does not know and an id without a place', () => {
+    expect(shownOtherZones(['Nowhere/City', 'UTC', 'Etc/GMT-7', '', TOKYO], BEIJING)).toEqual([TOKYO])
+    expect(otherZoneItems(['2026-12-22T01:05:00Z'], ['Nowhere/City', 'UTC'], BEIJING, true, 'clock')).toBeNull()
+  })
+
+  it('names a city the dictionary does not have by the last part of its id', () => {
+    expect(otherZoneItems(['2026-12-22T01:05:00Z'], ['Asia/Kathmandu', 'America/Argentina/Buenos_Aires'], BEIJING, true, 'clock')?.map(item => item.place))
+      .toEqual(['Kathmandu', '布宜诺斯艾利斯'])
+    expect(otherZoneItems(['2026-12-22T01:05:00Z'], ['Asia/Kathmandu', 'America/Argentina/Buenos_Aires'], BEIJING, false, 'clock')?.map(item => item.place))
+      .toEqual(['Kathmandu', 'Buenos Aires'])
+  })
+
+  it('shows nothing without a company zone or without a valid instant', () => {
+    expect(shownOtherZones([TOKYO], null)).toEqual([])
+    expect(otherZoneItems(['2026-12-22T01:05:00Z'], [TOKYO], null, true, 'clock')).toBeNull()
+    expect(otherZoneItems(['2026-12-22T01:05:00Z'], [TOKYO], 'not/a-zone', true, 'clock')).toBeNull()
+    expect(otherZoneItems([null, undefined, '', 'not-a-date'], [TOKYO], BEIJING, true, 'request')).toBeNull()
+  })
+
+  it('compares two ids as zones, not as text', () => {
+    expect(sameAttendanceZone('Asia/Calcutta', KOLKATA)).toBe(true)
+    expect(sameAttendanceZone('US/Eastern', NEW_YORK)).toBe(true)
+    expect(sameAttendanceZone(' Asia/Tokyo ', TOKYO)).toBe(true)
+    expect(sameAttendanceZone('Asia/Taipei', BEIJING)).toBe(false)
+    expect(sameAttendanceZone('', '')).toBe(false)
+    expect(sameAttendanceZone(null, null)).toBe(false)
+  })
+
+  it('reads the list from a rules/me body: strings only, at most three', () => {
+    expect(displayTimezonesFromRulesMe({ displayTimezones: [LONDON, KOLKATA] })).toEqual([LONDON, KOLKATA])
+    expect(displayTimezonesFromRulesMe({ displayTimezones: [LONDON, 5, null, KOLKATA, TOKYO, BEIJING] })).toEqual([LONDON, KOLKATA, TOKYO])
+    for (const data of [null, undefined, 'x', [], {}, { displayTimezones: null }, { displayTimezones: LONDON }, { displayTimezones: { 0: LONDON } }]) {
+      expect(displayTimezonesFromRulesMe(data)).toEqual([])
+    }
+  })
+
+  it('drops the device line only when a zone that is shown has the same wall time', () => {
+    const now = new Date('2026-12-22T01:05:00Z')
+    expect(deviceLocalLine(now, BEIJING, 'Asia/Seoul', true, [TOKYO])).toBeNull()
+    expect(deviceLocalLine(now, BEIJING, 'Asia/Seoul', true, [NEW_YORK])).toBe('当地 10:05（首尔）')
+    expect(deviceLocalLine(now, BEIJING, 'Asia/Seoul', true, [])).toBe('当地 10:05（首尔）')
+    expect(deviceLocalLine(now, BEIJING, 'Asia/Seoul', true)).toBe('当地 10:05（首尔）')
+    // Neither is shown, so neither can stand in for the device line.
+    expect(deviceLocalLine(now, BEIJING, 'Asia/Seoul', true, ['Nowhere/City'])).toBe('当地 10:05（首尔）')
+    expect(deviceLocalLine(now, BEIJING, 'Asia/Seoul', true, ['Etc/GMT-9'])).toBe('当地 10:05（首尔）')
+    // Lagos keeps +01:00: London's wall time in summer only.
+    expect(deviceLocalLine(new Date('2026-07-06T13:00:00Z'), NEW_YORK, 'Africa/Lagos', true, [LONDON])).toBeNull()
+    expect(deviceLocalLine(new Date('2026-12-21T14:00:00Z'), NEW_YORK, 'Africa/Lagos', true, [LONDON])).toBe('当地 15:00（拉各斯）')
   })
 })

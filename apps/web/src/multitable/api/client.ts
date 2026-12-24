@@ -11,6 +11,8 @@ import { setBusinessTimezone } from '../utils/business-timezone'
 import { executionChecksPath, type ExecutionCheck, type ExecutionCheckRecord, type ExecutionCheckUpdate } from './stock-prep-execution-checks'
 import { handoffPath, type HandoffBatch, type HandoffFlowContext, type HandoffFlowPhase, type HandoffList, type HandoffUpdate, type StockPrepFillProgress } from './stock-prep-row-handoffs'
 export type { RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
+import { requireRecoveryArchiveSheetScopeState, type RecoveryArchiveSheetScopeState } from './recovery-archive-sheet-scope'
+export type { RecoveryArchiveSheetScopeState } from './recovery-archive-sheet-scope'
 
 import type {
   MetaBase,
@@ -265,7 +267,7 @@ async function parseJson<T>(res: Response, isZh = false): Promise<T> {
   const body = raw ? safeParseJson(raw) : null
   if (!res.ok) {
     const payload = normalizeApiErrorPayload(body, isZh)
-    // A code the client owns the copy for (today: FIELD_SCHEMA_CHANGED) is shown in the user's language even when
+    // A code the client owns the copy for (FIELD_SCHEMA_CHANGED, the two batch push refusals) is shown in the user's language even when
     // the server sent its own sentence; every other code keeps the server's message, as before.
     const error = new Error(firstFieldError(payload.fieldErrors) ?? apiCodeOwnedErrorMessage(payload.code, isZh) ?? payload.message ?? apiDefaultErrorMessage(payload.code, res.status, isZh)) as Error & {
       status?: number
@@ -1643,7 +1645,8 @@ export interface RecoveryArchivePreview {
   scopeKind: RecoveryArchiveScope['kind']
   executionKind: 'sync' | 'async'
   executable: boolean
-  blockedReason: 'no_changes' | 'unsupported_attachments' | 'schema_drift' | 'inbound_unprovable' | 'async_plan_required' | null
+  blockedReason: 'no_changes' | 'unsupported_attachments' | 'schema_drift' | 'inbound_unprovable' | 'async_plan_required'
+    | 'system_managed_fields' | 'system_managed_rows' | 'handoff_protected' | null
   previewIdentity: string | null
   summary: {
     reverts: Array<{ recordId: string; fieldIds: string[] }>
@@ -1753,6 +1756,9 @@ const RECOVERY_ARCHIVE_PREVIEW_BLOCKED_REASONS: ReadonlySet<unknown> = new Set([
   'schema_drift',
   'inbound_unprovable',
   'async_plan_required',
+  'system_managed_fields',
+  'system_managed_rows',
+  'handoff_protected',
 ])
 
 function isRecoveryArchiveUuid(value: unknown): value is string {
@@ -2636,8 +2642,8 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}`))
   }
 
-  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest): Promise<import('./batch-push').BatchPushPlan> {
-    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }))
+  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest, revision?: string): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, revision }) }))
   }
 
   async refreshBatchPushGroup(pushId: string, groupId: string): Promise<import('./batch-push').BatchPushPlan> {
@@ -3932,6 +3938,19 @@ export class MultitableApiClient implements CommentsApiClient {
     return requireRecoveryArchiveCaptureStatus(await this.parseJson<unknown>(res), requestId)
   }
 
+  // Platform administrators only. The server derives the tenant from the sheet's registration.
+  async readRecoveryArchiveSheetScope(sheetId: string): Promise<RecoveryArchiveSheetScopeState> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/recovery-archive/scope`)
+    return requireRecoveryArchiveSheetScopeState(await this.parseJson<unknown>(res))
+  }
+
+  async enableRecoveryArchiveSheetScope(sheetId: string): Promise<RecoveryArchiveSheetScopeState> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/recovery-archive/scope`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmSheetId: sheetId }),
+    })
+    return requireRecoveryArchiveSheetScopeState(await this.parseJson<unknown>(res))
+  }
+
   async listRecoveryArchiveCatalog(
     sheetId: string,
     params?: { cursor?: string; limit?: number },
@@ -4496,8 +4515,9 @@ export class MultitableApiClient implements CommentsApiClient {
     return 'attachment' in data ? data.attachment : data
   }
 
-  async deleteAttachment(attachmentId: string): Promise<{ deleted: string }> {
-    const res = await this.fetch(`/api/multitable/attachments/${attachmentId}`, { method: 'DELETE' })
+  /** `recordId`: the record the file is taken out of. A copied row lists the original's files, which keeps them. */
+  async deleteAttachment(attachmentId: string, recordId?: string): Promise<{ deleted: string }> {
+    const res = await this.fetch(`/api/multitable/attachments/${attachmentId}${qs({ recordId })}`, { method: 'DELETE' })
     return this.parseJson(res)
   }
 

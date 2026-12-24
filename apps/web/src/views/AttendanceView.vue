@@ -192,6 +192,7 @@
         :hero-clock-date="heroClockDate"
         :hero-clock-timezone="heroClockTimezone"
         :hero-local-time="heroLocalTime"
+        :hero-other-zones="heroOtherZones"
         :punching="punching"
         :refreshing-after-punch="refreshingAfterPunch"
         :hero-timeline="heroTodayTimeline"
@@ -469,6 +470,13 @@
             {{ tr('Clear filters', '清除筛选') }}
           </button>
         </div>
+        <p
+          v-if="!reportsUnavailable"
+          class="attendance__field-hint"
+          data-reports-kpi-note
+        >
+          {{ tr('Flagged and Early leave count only the records on this page, not the whole date range. Early leave counts only records whose final status is Early leave; Adjusted and Late + Early records are not included, even when they have early-leave minutes. In the table, the Early leave column shows early-leave minutes, and the Early leave count column counts one whenever a record has early-leave minutes.', '「异常」「早退」只统计本页记录，不是整段日期的汇总。「早退」只数最终状态为「早退」的记录，「已调整」「迟到+早退」的记录即使有早退分钟也不计入。表格的「早退」列是早退分钟，「早退次数」列有早退分钟就记一次。') }}
+        </p>
         <details class="attendance__reports-caliber" data-reports-insight="caliber-guide" data-attendance-caliber-guide>
           <summary>{{ tr('Caliber guide', '口径说明') }}</summary>
           <p class="attendance__field-hint">
@@ -932,6 +940,7 @@
                   <span data-attendance-request-out>{{ tr('Out', '出') }}: {{ formatRequestInstant(item.requested_out_at) }}</span>
                 </div>
                 <div v-if="requestZoneSecondaryLine(item)" class="attendance__request-meta" data-attendance-request-zone>{{ requestZoneSecondaryLine(item) }}</div>
+                <AttendanceOtherZonesLine class="attendance__request-other-zones" :items="requestOtherZones.get(item.id) ?? null" :is-zh="isZh" />
                 <div
                   v-if="attendanceRequestDecisionTimes(item).length"
                   class="attendance__request-meta"
@@ -4464,6 +4473,11 @@
                 :counts="defaultRulePreflightNotice"
                 @recheck="recheckDefaultRulePreflight"
                 @dismiss="dismissDefaultRulePreflight"
+              />
+              <AttendanceDisplayTimezonesPanel
+                :tr="tr"
+                :active="shouldShowAdminSection(ATTENDANCE_ADMIN_SECTION_IDS.defaultRule)"
+                :company-timezone="ruleSavedState?.source === 'stored' ? ruleSavedState.timezone : null"
               />
             </div>
 
@@ -10624,7 +10638,9 @@ import AttendanceSetupTemplatePrefillDialog from './attendance/AttendanceSetupTe
 // an ops env gate. Pure modules + one display component; no behaviour change (see the module headers).
 import AttendanceScheduledFeatureStatus from './attendance/AttendanceScheduledFeatureStatus.vue'
 import AttendanceTimezonePolicyPanel from './attendance/AttendanceTimezonePolicyPanel.vue'
+import AttendanceOtherZonesLine from './attendance/AttendanceOtherZonesLine.vue'
 import AttendanceDefaultRulePreflightNotice from './attendance/AttendanceDefaultRulePreflightNotice.vue'
+import AttendanceDisplayTimezonesPanel from './attendance/AttendanceDisplayTimezonesPanel.vue'
 import { useAttendanceDefaultRulePreflight } from './attendance/useAttendanceDefaultRulePreflight'
 import { attendanceTimezoneErrorMessage } from './attendance/attendanceTimezoneError'
 import {
@@ -10959,6 +10975,9 @@ import {
   companyZonePageHint,
   companyZoneStatusHint,
   deviceLocalLine,
+  displayTimezonesFromRulesMe,
+  otherZoneItems,
+  type AttendanceOtherZoneItem,
   readDeviceTimezone,
   zoneSecondaryRangeLine,
 } from './attendance/attendanceCompanyZoneDisplay'
@@ -11317,6 +11336,7 @@ interface MissedPunchReminderCandidate {
 
 interface AttendanceRequest {
   id: string
+  org_id?: string | null
   work_date: string
   request_type: string
   requested_in_at: string | null
@@ -18285,6 +18305,7 @@ function selfServiceRequestSubtitle(item: AttendanceRequest): string {
     item.requested_out_at ? `${tr('Out', '出')}: ${formatRequestInstant(item.requested_out_at)}` : '',
   ].filter(Boolean)
   // Owner ruling 2026-12-17: the compact card states a differing request zone, like the full list.
+  // It is one long joined string, so it does not repeat the organization's other display zones.
   const zoneLine = requestZoneSecondaryLine(item)
   if (pieces.length > 0) return [...pieces, ...(zoneLine ? [zoneLine] : [])].join(' · ')
   return tr('No explicit time range', '没有显式时间段')
@@ -26831,6 +26852,8 @@ interface AttendanceSelfRulesData {
   resolvedForDate?: string
   resolvedAt?: string
   attendanceTimeContext?: unknown
+  /** The organization's additional display zones; absent when none are set. Never a rule input. */
+  displayTimezones?: unknown
   assignment?: {
     attendanceGroups?: AttendanceSelfRulesGroupSummary[]
     scheduleGroups?: AttendanceSelfRulesGroupSummary[]
@@ -26895,9 +26918,42 @@ const overviewCompanyZoneHint = computed(() => {
 })
 const overviewCompanyZoneCountHint = computed(() =>
   companyZoneCountHint(overviewNamedCompanyTimezone.value, heroClockNow.value ?? new Date(), isZh.value))
-// The viewer's device time as a secondary line under the hero clock, only when its offset differs.
+// The zones the organization chose to show besides the company zone, from the same rules/me body.
+// The previous array is kept while the list is the same, so the resample every minute does not
+// format every request again.
+const displayTimezones = computed<string[]>((previous) => {
+  const next = displayTimezonesFromRulesMe(selfRulesSnapshot.value)
+  return previous && previous.join('\n') === next.join('\n') ? previous : next
+})
+// The other-zones lines need a zone the company chose: with a default rule still saved as UTC
+// there is none, as on the approval pages, so no line and no zone list for the device line.
+const shownDisplayTimezones = computed(() => overviewNamedCompanyTimezone.value ? displayTimezones.value : [])
+// The viewer's device time as a secondary line under the hero clock, only when its offset differs
+// and none of those zones already shows the same wall time.
 const heroLocalTime = computed(() =>
-  deviceLocalLine(heroClockNow.value, overviewCompanyTimezone.value, readDeviceTimezone(), isZh.value) ?? '')
+  deviceLocalLine(heroClockNow.value, overviewCompanyTimezone.value, readDeviceTimezone(), isZh.value, shownDisplayTimezones.value) ?? '')
+// The other-zones line shows minutes, so it follows the minute, not the ticking second.
+const heroClockMinute = computed(() => {
+  const now = heroClockNow.value?.getTime() ?? Number.NaN
+  return Number.isFinite(now) ? Math.floor(now / 60_000) : null
+})
+const heroOtherZones = computed(() => heroClockMinute.value === null ? null
+  : otherZoneItems([new Date(heroClockMinute.value * 60_000)], shownDisplayTimezones.value, overviewNamedCompanyTimezone.value, isZh.value, 'clock'))
+// Per request id, its requested times in those zones. A map instead of a call in the template,
+// because the template renders again with every tick of the clock. The Org ID filter can list requests
+// of another organization of this user; the zones are not that organization's choice, so no line there.
+const displayTimezonesOrgId = computed(() => selfRulesSnapshot.value?.orgId)
+const requestOtherZones = computed(() => {
+  const lines = new Map<string, AttendanceOtherZoneItem[]>()
+  const company = overviewNamedCompanyTimezone.value
+  if (!company || shownDisplayTimezones.value.length === 0) return lines
+  for (const item of requests.value) {
+    if (item.org_id && item.org_id !== displayTimezonesOrgId.value) continue
+    const items = otherZoneItems([item.requested_in_at, item.requested_out_at], shownDisplayTimezones.value, company, isZh.value, 'request')
+    if (items) lines.set(item.id, items)
+  }
+  return lines
+})
 const lastAlignedRuleZone = ref<string | null>(null)
 let selfRulesRoundVersion = 0
 const selfRulesData = computed(() => {
@@ -32937,6 +32993,11 @@ defineExpose({
 .attendance__request-meta {
   display: flex;
   gap: 12px;
+  font-size: 12px;
+  color: #666;
+}
+
+.attendance__request-other-zones {
   font-size: 12px;
   color: #666;
 }

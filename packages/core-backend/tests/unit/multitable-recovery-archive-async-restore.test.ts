@@ -608,6 +608,16 @@ describe('Time Machine async archive restore facade', () => {
     expect(dependencies.applyChunk).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['stock-prep-row-protected', { code: 'SPH01' }],
+    ['forbidden', { code: 'RECOVERY_ARCHIVE_RESTORE_JOB_AUTHORITY_DENIED' }],
+    ['preview-drift', { code: 'RECOVERY_ARCHIVE_RESTORE_JOB_CHUNK_APPLY_INVALID' }],
+  ])('reports a chunk refused as %s with the code the worker acts on', async (reason, expected) => {
+    mockIdentityPipeline([binding])
+    dependencies.applyChunk.mockResolvedValue({ ok: false, reason })
+    await expect(executeRecoveryArchiveAsyncRestoreChunk(makeInput([]))).rejects.toMatchObject(expected)
+  })
+
   it('maps the materialization authority refusal before opening the destructive transaction', async () => {
     const order: string[] = []
     dependencies.readWorkerBinding.mockResolvedValue(binding)
