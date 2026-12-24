@@ -701,6 +701,11 @@ describe('where the action may stand', () => {
       const keyed = { type: 'call_connection', config: stamped('cfg_keyed', { inputs: { key: 'A' } }) }
       h.seed({ enabled: false, execution_mode: 'workflow_job_v1', actions: [read, split([notify()], [keyed])] })
       port.denyKeyedFor = denied
+      const outdated = { ...read, config: stamped('cfg_list', { output: { columns: ['old'] } }) }
+      h.seed({ enabled: false, execution_mode: 'workflow_job_v1', actions: [outdated, split([notify()], [keyed])] })
+      expect(await refusal(h, h.patch({ enabled: true }, COLLEAGUE)), 'a missing right comes before an outdated read').toContain('CALL_CONNECTION_USER_UNAUTHORIZED')
+      port.described.length = 0
+      h.seed({ enabled: false, execution_mode: 'workflow_job_v1', actions: [read, split([notify()], [keyed])] })
       expect(await refusal(h, h.patch({ enabled: true }, COLLEAGUE))).toContain('CALL_CONNECTION_USER_UNAUTHORIZED')
       expect(port.described.filter(({ user }) => user === denied).map(({ configId }) => configId)).toEqual(['cfg_list', 'cfg_keyed'])
       expect(await refusal(h, h.patch({ actions: [read, split([notify()], [keyed])] }, COLLEAGUE))).toMatch(/UNAUTHORIZED|OPERATION_UNAVAILABLE/)
