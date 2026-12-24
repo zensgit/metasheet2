@@ -138,6 +138,9 @@ export const approvalPendingSource: PendingSource = {
         updatedAt: row.updatedAt,
         actionable,
         workflowKey: row.workflowKey,
+        // `readInboxDecision` refuses any metadata beyond the template key. A batch approval carries its
+        // group id there, so its quick approval could only answer 404.
+        ...(row.metadata?.multitableBatchGroupId ? { detailsOnly: true } : {}),
       }
     })
   },

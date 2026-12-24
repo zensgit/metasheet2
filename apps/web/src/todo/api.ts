@@ -44,6 +44,10 @@ export interface PendingItem {
    *  a sub-type is picked by key, never by title prefix — 撤销锁增补 P-11 (b), landed on the todo-center
    *  lock's §3 `PendingItem` (RATIFY 追记 2026-09-28). Absent for a source that has no such notion. */
   workflowKey?: string | null
+  /** Domain-specific: true when this item can only be handled on its details page, because the in-place
+   *  decision endpoint refuses it (approval source: an approval started for a batch of table records).
+   *  Absent otherwise. */
+  detailsOnly?: boolean
 }
 
 export interface TodoItemsResponse {

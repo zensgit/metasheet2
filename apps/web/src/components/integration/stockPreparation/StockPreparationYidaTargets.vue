@@ -145,6 +145,10 @@
       </div>
     </Teleport>
   </div>
+  <div v-else-if="closedReason" class="sp-yida-targets sp-yida-targets__closed" role="alert" data-testid="sp-target-closed">
+    <span>{{ closedReason }}</span>
+    <button type="button" data-testid="sp-target-closed-dismiss" @click="closedReason = ''">知道了</button>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -228,6 +232,15 @@ const managementEntries = computed(() => panel.value === 'settings' ? entries.va
 const enabledEntries = computed(() => entries.value.flatMap(({ target, setting }) => setting?.enabled ? [{ target, setting }] : []))
 const selectedSettings = computed(() => loaded.value && state.value?.sendEnabled && panel.value !== 'history'
   ? settings.value.filter(s => s.enabled && picked.value.includes(s.targetRef)) : [])
+const closedReason = ref('')
+// A refusal ends this session's access at once. Say so where the window was, or it only seems to vanish.
+function invalidated(code?: string) {
+  const wasOpen = visible.value || menuOpen.value
+  clear()
+  if (wasOpen && code?.endsWith('_DENIED')) {
+    closedReason.value = '服务器拒绝了这次操作，窗口已关闭。可能的原因：当前账号没有此表的读取、导出或宜搭配置权限；此表已启用分批拉取试点或已归档；已配置的列已被删除。请核对后刷新页面。'
+  }
+}
 function clear() {
   lifetime.abort()
   initialization?.dispose(); client.value?.dispose()
@@ -251,7 +264,7 @@ function honorSettingsEntry() {
 watch(() => props.openSettingsOnEntry, honorSettingsEntry)
 onMounted(async () => {
   try {
-    initialization = createYidaInitializationClient({ onInvalidated: clear })
+    initialization = createYidaInitializationClient({ onInvalidated: invalidated })
     const observed = await initialization.observe(signal)
     if (signal.aborted) return
     if (observed.status !== 'initialized' || !observed.multiTargetEnabled) {
@@ -259,7 +272,7 @@ onMounted(async () => {
       clear()
       return
     }
-    client.value = createYidaOwnerClient({ onInvalidated: clear })
+    client.value = createYidaOwnerClient({ onInvalidated: invalidated })
     state.value = observed
     honorSettingsEntry()
   } catch {
@@ -396,6 +409,8 @@ async function toggle(setting: YidaTargetSetting) {
 
 <style scoped>
 .sp-yida-targets { display: inline-flex; }
+.sp-yida-targets__closed { align-items: center; gap: 8px; max-width: min(520px, 92vw); font-size: 13px; color: var(--ms-color-danger, #b42318); white-space: normal; }
+.sp-yida-targets__closed button { flex: none; font: inherit; }
 .sp-yida-targets__menu { box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; width: min(320px, 92vw); max-height: 55vh; overflow: auto; overscroll-behavior: contain; font-size: 14px; padding: 10px 14px; color: var(--ms-text-1); overflow-wrap: anywhere; }
 .sp-yida-targets__choices { display: grid; gap: 6px; min-height: 32px; overflow: auto; overscroll-behavior: contain; }
 .sp-yida-targets__menu p { margin: 0; color: var(--ms-text-2); }

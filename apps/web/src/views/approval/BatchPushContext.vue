@@ -10,7 +10,7 @@
       <div class="batch-context-scroll"><table><thead><tr><th>#</th><th v-for="field in context.fields" :key="field.id">{{ field.name }}</th></tr></thead>
         <tbody><tr v-for="(row, index) in context.rows" :key="row.id"><td>{{ index + 1 }}</td><td v-for="field in context.fields" :key="field.id">{{ valueText(row.data[field.id], field.type) }}</td></tr></tbody>
       </table></div>
-      <a :href="`/multitable/${encodeURIComponent(context.sheetId)}`" target="_blank" rel="noopener">{{ tr('打开来源表', 'Open source table') }}</a>
+      <a v-if="context.viewId" data-testid="batch-open-source" :href="`/multitable/${encodeURIComponent(context.sheetId)}/${encodeURIComponent(context.viewId)}`" target="_blank" rel="noopener">{{ tr('打开来源表', 'Open source table') }}</a>
       <section v-if="reports.length" class="batch-context-results" data-testid="batch-independent-results">
         <h4>{{ tr('已完成的逐条办理结果', 'Completed results by record') }}</h4>
         <details v-for="report in reports" :key="report.key" class="batch-context-report">

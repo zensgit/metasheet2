@@ -13,6 +13,7 @@
 
 import type { AutomationActionType } from './types'
 import { CALL_CONNECTION_ACTION_TYPE } from './callConnectionAuthoring'
+import { TRANSFORM_RECORDS_ACTION_TYPE } from './transformRecordsAuthoring'
 import { FWB_ACTION_TYPE } from './fwbRuleAuthoring'
 import { RUN_INTEGRATION_JOB_ACTION_TYPE, RUN_INTEGRATION_JOB_TRIGGER_TYPE } from './runIntegrationJobAuthoring'
 import { INTEGRATION_RUN_FINISHED_TRIGGER_TYPE } from './integrationRunFinishedAuthoring'
@@ -48,6 +49,7 @@ const DESCRIPTION_KEYS: Readonly<Partial<Record<string, AutomationLabelKey>>> = 
   write_approval_form_values: 'editor.libraryDescFwb',
   run_integration_job: 'editor.libraryDescRunIntegrationJob',
   call_connection: 'editor.libraryDescCallConnection',
+  transform_records: 'editor.libraryDescTransformRecords',
 })
 
 export interface FlowLibraryEntry {
@@ -136,6 +138,8 @@ export interface FlowLibraryLockContext {
   runIntegrationJob: { switchOn: boolean; triggerType: string; actionCount: number }
   /** The inputs isCallConnectionSelectable already reads for a row that would be appended. */
   callConnection: { switchOn: boolean; triggerType: string; blockedBySuspending: boolean }
+  /** Both switches, and whether an earlier named read or reshape step already exists. */
+  transformRecords: { callOn: boolean; stepOutputsOn: boolean; hasEarlierNamed: boolean }
 }
 
 /**
@@ -165,6 +169,12 @@ export function flowLibraryLockReason(type: AutomationActionType, ctx: FlowLibra
       return automationLabel('editor.libraryLockCallConnectionTrigger', isZh)
     }
     if (ctx.callConnection.blockedBySuspending) return automationLabel('editor.libraryLockCallConnectionSuspending', isZh)
+    return automationLabel('editor.libraryLockUnavailable', isZh)
+  }
+  if (type === TRANSFORM_RECORDS_ACTION_TYPE) {
+    if (!ctx.transformRecords.callOn) return automationLabel('editor.libraryLockTransformSwitchOff', isZh)
+    if (!ctx.transformRecords.stepOutputsOn) return automationLabel('editor.libraryLockTransformStepOutputsOff', isZh)
+    if (!ctx.transformRecords.hasEarlierNamed) return automationLabel('editor.libraryLockTransformNeedsEarlier', isZh)
     return automationLabel('editor.libraryLockUnavailable', isZh)
   }
   return automationLabel('editor.libraryLockUnavailable', isZh)
