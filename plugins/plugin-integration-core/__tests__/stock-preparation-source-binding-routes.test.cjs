@@ -796,6 +796,19 @@ async function main() {
     // The picker still works — this is a repairable state, and the repair is exactly this screen.
     assert.ok(res.body.data.eligibleSources.length > 0, 'the admin can still pick a working source')
 
+    // A failed last test does not stop the reads, so it is not named as a problem — but it is still no candidate.
+    const retest = mount({
+      systems: [...DEFAULT_SYSTEMS, system({ id: 'sys_failed_test', status: 'error', config: {} })],
+      actions: [{
+        actionId: ACTION_ID,
+        source: { externalSystemId: 'sys_failed_test' },
+        target: { sheetId: 'sheet_stock_prep', objectId: STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.objectId },
+      }],
+    })
+    const failed = await call(retest.routes, 'GET', GET_ROUTE, { user: ADMIN })
+    assert.equal(failed.body.data.effectiveSourceProblem, null)
+    assert.ok(!JSON.stringify(failed.body.data.eligibleSources).includes('sys_failed_test'))
+
     // A healthy deployment keeps the claim.
     const healthy = mount()
     const ok = await call(healthy.routes, 'GET', GET_ROUTE, { user: ADMIN })
