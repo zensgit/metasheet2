@@ -1488,7 +1488,7 @@ const grid = useMultitableGrid({
   // An undo or redo that was not applied (someone else saved the cell since, the server refused it, the session
   // changed): undo and redo return nothing, so this toast is the only way the user learns of it.
   onHistoryReplayFailed: (message) => showError(message),
-  onHistoryReplaySettled: (recordId, stored) => void bringCopyPastReplay(recordId, stored),
+  onHistoryReplayStored: (recordId, fieldId, value, version) => copyTakesReplay(recordId, fieldId, value, version),
   // 人工补充行 B3 (ADR §3.4, N12): the six fillable cells of a manual row write through PATCH …/manual-fields — edit,
   // undo, redo and the conflict retry alike (see `resolveManualCellWrite` below; gated on the /context block).
   resolveManualCellWrite: (recordId, fieldId) => resolveManualCellWrite(recordId, fieldId),
@@ -5113,6 +5113,18 @@ async function runManualDrawerPatch(recordId: string, fieldId: string, value: un
   }
 }
 
+// An undo or redo of the record the drawer holds a copy of: the copy takes the stored value, and its version by the rule
+// of a drawer save (see the end of `commitDrawerPatch`): only as the step after its own. Behind another change it keeps
+// its version, so the next save on it conflicts. A copy already past the step holds it, or more. A form keeps its own
+// record (a replaced one drops what was typed).
+function copyTakesReplay(recordId: string, fieldId: string, value: unknown, version: number) {
+  const copy = deepLinkedRecord.value
+  if (copy?.id !== recordId || version <= copy.version || activeViewType.value === 'form') return
+  deepLinkedRecord.value = {
+    ...copy, version: version === copy.version + 1 ? version : copy.version, data: { ...copy.data, [fieldId]: value },
+  }
+}
+
 async function commitDrawerPatch(record: MetaRecord, fieldId: string, value: unknown, writeIdentity: ReturnType<typeof grid.captureWriteIdentity>, onCommitted?: () => void) {
   const patchOwner = {}
   // The owners and the field alerts are the shown record's (keyed by field): a patch for a record the drawer no
@@ -8146,19 +8158,6 @@ async function refreshSelectedRecordContext(recordId: string) {
   const inPage = grid.rows.value.some((row) => row.id === recordId)
   if (inPage) return
   await refreshSelectedCopy(recordId)
-}
-
-// An undo or redo of a record the drawer shows as a copy (it is not on the page, so the grid has no row to show it on):
-// the copy takes the stored value and version at once, by the rule of a drawer save (`commitDrawerPatch`), so the next
-// edit is not refused as a conflict. It is then read again, for what the answer did not name (link summaries,
-// formulas) and after a step that was not applied; a read older than the copy is left out.
-async function bringCopyPastReplay(recordId: string, stored: { fieldId: string; value: unknown; version: number } | null) {
-  const copy = deepLinkedRecord.value
-  if (copy?.id !== recordId || activeViewType.value === 'form' || pageRowFor(recordId)) return
-  if (stored && stored.version === copy.version + 1) {
-    deepLinkedRecord.value = { ...copy, version: stored.version, data: { ...copy.data, [stored.fieldId]: stored.value } }
-  }
-  await refreshSelectedCopy(recordId, (record) => deepLinkedRecord.value?.id === recordId && record.version >= deepLinkedRecord.value.version)
 }
 
 async function refreshSelectedCopy(recordId: string, accept?: (record: MetaRecord) => boolean) {

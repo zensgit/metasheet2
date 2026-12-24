@@ -2495,38 +2495,41 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
     expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
-  it('a record off the page: the undone value is shown before the record is read again, and an older read does not replace it', async () => {
+  it('a record off the page: an undo stored after someone else saved another field shows its value, and the next edit is refused, not written over theirs', async () => {
     await savedTwiceOffThePage()
-    const older = { record: { id: 'rec_wb_far', version: 10, data: { ...server.stored.get('rec_wb_far')!.data } }, rowActions: { canEdit: true } }
-    let answer = (_value: unknown) => {}
-    workbenchMock.client.getRecord.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+    const record = server.stored.get('rec_wb_far')!
+    record.version = 11
+    record.data[F.name] = 'theirs'
+    realGridClient!.listRecordHistory = vi.fn(async () => [{ version: 11, action: 'update', changedFieldIds: [F.name] }])
     await pressed('undo')
-    expect(shown()).toMatchObject({ version: 11, data: { [F.notes]: 'a' } })
-    answer(older)
+    expect(record).toMatchObject({ version: 12, data: { [F.notes]: 'a', [F.name]: 'theirs' } })
+    expect(shown()).toMatchObject({ version: 10, data: { [F.notes]: 'a' } })
+    const later = onPatch()(F.name, 'mine')
     await step()
-    expect(shown()).toMatchObject({ version: 11, data: { [F.notes]: 'a' } })
+    await server.answerAll()
+    await later
+    expect(writes().at(-1)).toEqual([F.name, 'mine', 10, 'VERSION_CONFLICT'])
+    expect(record.data[F.name]).toBe('theirs')
   })
 
-  it('a record off the page: after an undo refused because someone else saved the cell, the drawer shows what is stored', async () => {
+  it('a record off the page: a refused undo is told, and leaves the copy at its version', async () => {
     await savedTwiceOffThePage()
     const record = server.stored.get('rec_wb_far')!
     record.version = 11
     record.data[F.notes] = 'theirs'
     await pressed('undo')
     expect(showErrorSpy).toHaveBeenCalledTimes(1)
-    expect(shown()).toMatchObject({ version: 11, data: { [F.notes]: 'theirs' } })
+    expect(shown()).toMatchObject({ version: 10, data: { [F.notes]: 'b' } })
+    expect(record).toMatchObject({ version: 11, data: { [F.notes]: 'theirs' } })
   })
 
-  it('a record on the page: undo reads no copy of it', async () => {
-    await onTheRow('rec_wb_plm')
-    const save = onPatch()(F.notes, 'a')
-    await step()
-    await server.answerAll()
-    await save
+  it('an undo asks for no record: a read answered late could bring the copy past a save still waiting', async () => {
+    await savedTwiceOffThePage()
     workbenchMock.client.getRecord.mockClear()
     await pressed('undo')
+    await pressed('redo')
     expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
-    expect(shown()).toBe(row('rec_wb_plm'))
+    expect(shown()).toMatchObject({ version: 12, data: { [F.notes]: 'b' } })
   })
 
   it.each([['in the grid'], ['in the drawer']])('a record on the page: a save is stored (its answer on the way), and an attachment removal is stored and answered: the page is reloaded at once, so a save of 规格 made %s meanwhile goes from the reloaded row and is stored', async (where) => {
