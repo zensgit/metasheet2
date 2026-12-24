@@ -14,7 +14,7 @@
  *   O7 — the date-field timer delay is always far below the bound (no hop needed).
  *   O8 — REAL timers: registering two yearly crons and a 30-day interval emits no TimeoutOverflowWarning.
  *   O9 — a timer that fires before its target by the wall clock runs nothing; the rule runs once, at the target.
- *   O10, O11 — a clock set back neither silences a cron until the old target comes round again nor runs it twice.
+ *   O10, O11, O12 — a clock set back neither silences a cron until the old target comes round again nor runs it twice.
  * Each case starts with a few-ms advance so a 1 ms-loop mutant fails fast instead of hanging the run.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -577,6 +577,25 @@ describe('AutomationScheduler — waits longer than the 2^31-1 ms timer limit (f
       vi.setSystemTime(new Date('2026-01-01T02:18:30.000Z'))
       await vi.advanceTimersByTimeAsync(3 * MIN)
       expect(calls.map(({ at }) => new Date(at).toISOString())).toEqual(['2026-01-01T02:19:01.000Z', '2026-01-01T02:20:00.000Z', '2026-01-01T02:21:00.000Z'])
+    } finally {
+      s.destroy()
+    }
+  })
+
+  it.each([
+    ['a day less a millisecond, onto its own minute', '19 3 * * *', DAY - 1, '2026-01-01T03:19'],
+    ['a minute, for a rule that runs every minute', '* * * * *', MIN, '2026-01-01T03:18'],
+  ])('O12: set back by %s, the minute the new time is in still counts', async (_name, expression, back, first) => {
+    vi.useFakeTimers()
+    const start = Date.parse(back === MIN ? '2026-01-01T03:18:30.000Z' : '2026-01-02T03:18:30.000Z')
+    vi.setSystemTime(start)
+    const { cb, calls } = recordingCallback()
+    const s = new AutomationScheduler(cb)
+    try {
+      s.register(cronRule('r', expression))
+      vi.setSystemTime(start - back)
+      await vi.advanceTimersByTimeAsync(32_000)
+      expect(calls.map(({ at }) => new Date(at).toISOString().slice(0, 16))).toEqual([first])
     } finally {
       s.destroy()
     }

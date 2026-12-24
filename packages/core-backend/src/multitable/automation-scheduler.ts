@@ -614,9 +614,10 @@ export class AutomationScheduler {
     const targetMs = nowMs + Math.max(1_000, nextMs - nowMs)
     this.armRuleTimer(rule.id, targetMs, (clockSetBack) => {
       if (clockSetBack) {
-        // Not this rule's minute by the new time: nothing runs, and the next one is looked for from now, now included.
+        // Not the minute it waited for: nothing runs here, and the next one is looked for from now on, the minute the
+        // new time is in included (the scan starts after the instant it is given).
         this.timers.delete(rule.id)
-        if (this.isLeader && !this.destroyed) this.registerCron(rule, expression, timeZone, Date.now() - 1)
+        if (this.isLeader && !this.destroyed) this.registerCron(rule, expression, timeZone, Date.now() - 60_000)
         return
       }
       this.runScheduledRule(rule)
