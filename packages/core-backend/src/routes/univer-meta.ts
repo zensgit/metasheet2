@@ -226,7 +226,7 @@ import {
   type ManualRowsContextBlock,
   type ManualRowsSheet,
 } from '../multitable/stock-preparation-manual-rows-gate'
-import { readStockPreparationChildParentName } from '../multitable/stock-preparation-date-projection'
+import { readStockPreparationChildParent } from '../multitable/stock-preparation-date-projection'
 import {
   MANUAL_ROW_PARENT_DEPENDENTS_SQL,
   MANUAL_ROW_PARENT_OPTIONS_SQL,
@@ -23472,8 +23472,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   // 人工补充行 — 父组件候选 (ADR §12.6). Session requests only; a READ (nothing is written, no fence is taken).
   //   GET …/sheets/:sheetId/manual-rows/parent-options?q=<text, optional, ≤200>&limit=<1–50, default 20>
-  //   200 { ok, data: { items: [{ code, name, kind: 'parent' | 'component', childCount? }], truncated, childParentName? } }
-  // `&component=<record id>` (「在此组件下新增子件」) adds `childParentName` when the date projection is sure of it; the
+  //   200 { ok, data: { items: [{ code, name, kind: 'parent' | 'component', childCount? }], truncated, childParent?: { code, name } } }
+  // `&component=<record id>` (「在此组件下新增子件」) adds `childParent` when the date projection is sure of it; the
   // same gates, read set and row policy apply, and an unknown, unreadable or unsure row answers as if it were not asked.
   // Gates, in order: canRead (403) → canCreateRecord or canEditRecord (403) → the sheet is live (404) → the parent
   // pair's gate, i.e. the EDIT gate for a request that names the pair (409 / 503: not_project_sheet, lock_missing,
@@ -23513,8 +23513,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const sheet = assertManualRowsAllowed(await loadManualRowParentPairVerdict(query, sheetId, fields))
       const { readableFieldIds, deniedRecordIds } = await loadManualRowParentReadScope(req, query, sheetId, fields, access, capabilities)
       const { derived } = sheet
-      const childParentName = component && sheet.projectNo !== null
-        ? await readStockPreparationChildParentName(query, {
+      const childParent = component && sheet.projectNo !== null
+        ? await readStockPreparationChildParent(query, {
           sheet: sheetId, project: sheet.projectNo, objectId: sheet.hostObjectId, ids: derived, actor, auth: { access },
         }, readableFieldIds, component)
         : null
@@ -23548,7 +23548,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const item = manualRowParentOptionOf(row, masked[ids.code], masked[ids.name])
         if (item) items.push(item)
       }
-      return res.json({ ok: true, data: { items, truncated: page.truncated, ...(childParentName === null ? {} : { childParentName }) } })
+      return res.json({ ok: true, data: { items, truncated: page.truncated, ...(childParent === null ? {} : { childParent }) } })
     } catch (err) {
       const refusal = sendManualRowWriteError(res, err)
       if (refusal) return refusal

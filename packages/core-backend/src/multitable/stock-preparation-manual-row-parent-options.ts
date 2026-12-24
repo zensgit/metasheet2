@@ -14,9 +14,9 @@
  *                       'parent' — then only the 'parent' entry is listed, with ITS name. A PLM child stores its parent's
  *                       UNSPLIT 「名称及规格」 while the parent's own row stores the split first segment; listing the
  *                       'parent' text keeps a manual child's 父组件名称 equal to its PLM siblings'.
- *   With `component=<record id>` the answer may also carry `childParentName`: the 父组件名称 a new manual child of that
- *   PLM component takes, said by the date projection (stock-preparation-date-projection.ts) and absent whenever it is
- *   not sure. It does not depend on `q`, `limit` or the candidates.
+ *   With `component=<record id>` the answer may also carry `childParent` { code, name }: the parent text a new manual
+ *   child of that PLM component takes, said by the date projection (stock-preparation-date-projection.ts) and absent
+ *   whenever it is not sure. It does not depend on `q`, `limit` or the candidates.
  *   A blank 图号 is never listed. Values are returned exactly as stored (never trimmed): the fill view groups by the
  *   raw text, so the picked value must equal the PLM text byte for byte.
  *
@@ -72,7 +72,7 @@ export type ManualRowParentOptionsQuery = Readonly<{ q: string; limit: number; c
 /**
  * `q`: optional text, trimmed; longer than 200 characters is a 400. `limit`: optional integer, default 20, clamped to
  * 1 – 50; anything that is not an integer falls back to the default (the list routes' convention). `component`: optional
- * record id (≤ 255 characters) of the row 「在此组件下新增子件」 was asked on; the answer then may carry `childParentName`.
+ * record id (≤ 255 characters) of the row 「在此组件下新增子件」 was asked on; the answer then may carry `childParent`.
  */
 export function parseManualRowParentOptionsQuery(query: { q?: unknown; limit?: unknown; component?: unknown } | null | undefined):
   | Readonly<{ kind: 'ok'; value: ManualRowParentOptionsQuery }>

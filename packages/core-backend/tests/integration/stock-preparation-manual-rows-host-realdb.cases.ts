@@ -59,8 +59,8 @@
  *   MR3-RD-13 the demand date of a manual row under a PLM component whose name has a space: a copied PLM child and a row
  *             added with the picker's entry carry the unsplit name and are dated like the PLM child, with and without the
  *             sheet's parent setting, and before that setting was ever written. So is a row added by 「在此组件下新增子件」
- *             with the name the candidates route says for that component (`component=<record id>` → `childParentName`).
- *   MR3-RD-14 `childParentName` is the date projection's own answer for the row asked about, never a candidate: a manual
+ *             with the name the candidates route says for that component (`component=<record id>` → `childParent`).
+ *   MR3-RD-14 `childParent` is the date projection's own answer for the row asked about, never a candidate: a manual
  *             component with the same 图号, a longer name and more children does not change it; nothing is said for a
  *             component without PLM children, with two names among them, for unreadable rows or columns; `q` and
  *             `limit` do not matter.
@@ -1492,11 +1492,11 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
     }
     const addUnder = async (stack: Stack, code: string, name: string | null) =>
       idFromCreate(await create(stack, minimal(stack, { ...parent(stack, code, name), [phys(stack, 'leadTimeDays')]: 5 })))
-    /** What 「在此组件下新增子件」 on this row is told (the web sends the record id and reads only `childParentName`). */
+    /** What 「在此组件下新增子件」 on this row is told (the web sends the record id and reads only `childParent`). */
     const childParentAnswer = async (stack: Stack, component: string, query: Record<string, string> = {}) => {
       const res = await options(stack, { component, limit: '1', ...query })
       expect(res.status, JSON.stringify(res.body)).toBe(200)
-      return res.body.data as { items: Array<{ code: string; name: string | null }>; childParentName?: string }
+      return res.body.data as { items: Array<{ code: string; name: string | null }>; childParent?: { code: string; name: string } }
     }
     /** The dates route asks for a member of the sheet's tenant. */
     async function asTenantMember(run: () => Promise<void>): Promise<void> {
@@ -1533,10 +1533,10 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
           expect(await dated(stack, copy)).toEqual(calculated)
           const offered = (await options(stack, { q: code, limit: '50' })).body.data
           expect(offered.items[0]).toMatchObject({ code, name: full, kind: 'parent' })
-          expect(offered, 'nothing is named unless a component is asked about').not.toHaveProperty('childParentName')
+          expect(offered, 'nothing is named unless a component is asked about').not.toHaveProperty('childParent')
           expect(await dated(stack, await add(offered.items[0].name))).toEqual(calculated)
           // 「在此组件下新增子件」 on the PLM component's row, after the server answered and before
-          const { childParentName } = await childParentAnswer(stack, plmParent)
+          const childParentName = (await childParentAnswer(stack, plmParent)).childParent?.name
           expect(childParentName).toBe(full)
           expect(await dated(stack, await add(childParentName!))).toEqual(calculated)
           expect(await dated(stack, await add(own))).toEqual(calculated)
@@ -1553,7 +1553,7 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       const manual = (suffix: string, cells: Record<string, unknown>) => insertRow(stack, id(suffix),
         { projectNo: stack.projectNo, idempotencyKey: `manual:v1:${id(suffix)}`, totalQuantity: 1, active: true, ...cells }, WRITER.id)
       const under = (code: string, name: string) => ({ parentComponentCode: code, parentComponentName: name, leadTimeDays: 5 })
-      const said = async (suffix: string, query?: Record<string, string>) => (await childParentAnswer(stack, id(suffix), query)).childParentName
+      const said = async (suffix: string, query?: Record<string, string>) => (await childParentAnswer(stack, id(suffix), query)).childParent?.name
       // MOTOR: the PLM component, and a manual component with the same 图号, a longer name and more children.
       await plm('motor', ['A', 'M'], { componentCode: 'SYN-M', componentName: 'MOTOR', demandDate: '2027-03-31' })
       await plm('motor_c', ['A', 'M', 'C'], under('SYN-M', 'MOTOR Y2-90'))
@@ -1593,14 +1593,14 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         expect(await dated(stack, await addUnder(stack, 'SYN-M', (await said('motor'))!))).toEqual([['2027-03-26', 'calculated']])
         // Neither the search nor the cap decides it: nothing is listed here, and the name is the same.
         const unlisted = await childParentAnswer(stack, id('motor'), { q: 'no candidate has this text', limit: '1' })
-        expect(unlisted).toMatchObject({ items: [], childParentName: 'MOTOR Y2-90' })
-        expect((await childParentAnswer(stack, id('motor'), { q: 'SYN-U' })).childParentName).toBe('MOTOR Y2-90')
+        expect(unlisted).toMatchObject({ items: [], childParent: { code: 'SYN-M', name: 'MOTOR Y2-90' } })
+        expect((await childParentAnswer(stack, id('motor'), { q: 'SYN-U' })).childParent?.name).toBe('MOTOR Y2-90')
 
         expect((await options(stack, { q: 'SYN-U' })).body.data.items[0]).toMatchObject({ code: 'SYN-U', name: 'PUMP X1' })
         expect(await said('gear')).toBe('GEAR Z20')
         expect(await said('frame')).toBe('FRAME')
         for (const suffix of ['pump', 'valve', 'retired', 'hook', 'hook_other', 'motor_c', 'motor_long', 'motor_long_c1', 'absent']) {
-          expect(await childParentAnswer(stack, id(suffix)), suffix).not.toHaveProperty('childParentName')
+          expect(await childParentAnswer(stack, id(suffix)), suffix).not.toHaveProperty('childParent')
         }
         for (const component of [['a', 'b'], '', ' ', 'x'.repeat(256)]) {
           expect((await http().get(`/api/multitable/sheets/${stack.sheetId}/manual-rows/parent-options`).query({ component })).status, JSON.stringify(component)).toBe(400)
@@ -1621,7 +1621,8 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
           expect(await said('motor'), 'the row policy does not bind an admin').toBe('MOTOR Y2-90')
           actor = WRITER
           await q('DELETE FROM record_permissions WHERE sheet_id = $1', [stack.sheetId])
-          for (const column of ['path', 'parentComponentName', 'componentCode']) {
+          // 有效 decides which children count, so an answer would tell it.
+          for (const column of ['path', 'parentComponentName', 'componentCode', 'active']) {
             await hide(column)
             expect(await said('motor'), `${column} is hidden`).toBeUndefined()
             await q('DELETE FROM field_permissions WHERE sheet_id = $1', [stack.sheetId])

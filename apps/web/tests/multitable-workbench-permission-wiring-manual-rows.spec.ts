@@ -2885,7 +2885,7 @@ describe('manual sibling and child commands of the row menu', () => {
     const destination = () => document.body.querySelector('[data-testid="manual-row-destination"]')?.textContent
     const plmParent = (name: string | null, extra: Record<string, unknown> = {}) => ({ code: 'B-2', name, kind: 'parent', childCount: 2, ...extra })
     /** The server names the component it was asked about; the candidates beside it are never searched. */
-    const named = (childParentName: unknown, ...items: unknown[]) => ({ items, truncated: false, childParentName })
+    const named = (name: unknown, ...items: unknown[]) => ({ items, truncated: false, childParent: { code: 'B-2', name } })
     /** The server answers when the test lets it. */
     async function startMotor(caps = withBlock(block)) {
       await start(caps)
@@ -2928,6 +2928,7 @@ describe('manual sibling and child commands of the row menu', () => {
       ['the answer is blank', named(' ')],
       ['the answer is no text', named(['MOTOR Y2-90'])],
       ['the answer is empty', null],
+      ['the server says it for another 图号 than this page still shows', { items: [], truncated: false, childParent: { code: 'B-3', name: 'MOTOR Y2-90' } }],
     ])('keeps the component’s own name when %s', async (_label, page) => {
       const answers = await startMotor()
       addChild()
@@ -2985,7 +2986,8 @@ describe('manual sibling and child commands of the row menu', () => {
       const before = gridMock.isWriteIdentityCurrent
       gridMock.isWriteIdentityCurrent = () => false
       try {
-        await answer(answers[0], named('MOTOR Y2-90'))
+        // The name is in the candidates too, so only the identity decides.
+        await answer(answers[0], named('MOTOR Y2-90', plmParent('MOTOR Y2-90')))
         expect(destination()).toBe('将添加到：MOTOR (B-2)')
       } finally {
         gridMock.isWriteIdentityCurrent = before
@@ -2993,6 +2995,23 @@ describe('manual sibling and child commands of the row menu', () => {
       // The same user again: nothing arrives a second time, and the save still names the component as its row does.
       await saveChild()
       expect(workbenchMock.client.createManualRow.mock.calls).toEqual([sent('MOTOR')])
+    })
+
+    it('closes when the rows get another owner: the name already shown was read for the user before', async () => {
+      const answers = await startMotor()
+      addChild()
+      await answer(answers[0], named('MOTOR Y2-90'))
+      expect(destination()).toBe('将添加到：MOTOR Y2-90 (B-2)')
+      capturedGridOptions!.onRowsOwnerChanged!()
+      await flushUi()
+      expect(destination()).toBeUndefined()
+      // An ordinary new row shows nothing of the sheet and stays open.
+      await openFromToolbarEntry()
+      const open = () => document.body.querySelector('[data-action="manual-row-dialog-cancel"]')
+      expect(open()).not.toBeNull()
+      capturedGridOptions!.onRowsOwnerChanged!()
+      await flushUi()
+      expect(open()).not.toBeNull()
     })
 
     it.each([true, false])('never renames a manual component (linked parents: %s): its name is not split', async (linked) => {

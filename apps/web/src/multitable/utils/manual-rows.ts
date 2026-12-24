@@ -320,12 +320,13 @@ export function groupManualRowParentOptions(raw: unknown, ownCode?: unknown): Ma
 /**
  * The 父组件名称 for a new child of a PLM `component` (its own 图号 + 名称). The component's row keeps only the first segment
  * of its PLM name and its PLM children carry the unsplit text (ADR §12.2). Only the server says that text, for the row
- * it was asked about (`childParentName`, the code that later dates the new row); the candidates are never searched
- * for it. Without it (an older server, nothing sure) the component's own name stays.
+ * it was asked about (`childParent`, the code that later dates the new row); the candidates are never searched for it.
+ * Without it (an older server, nothing sure), or when it is said for another 图号 than this page still shows, the
+ * component's own name stays.
  */
 export function manualChildParentName(raw: unknown, component: ManualRowDestination): string | null {
-  const name = (raw as { childParentName?: unknown } | null | undefined)?.childParentName
-  return typeof name === 'string' && name.trim() ? name : component.name
+  const said = (raw as { childParent?: { code?: unknown; name?: unknown } | null } | null | undefined)?.childParent
+  return typeof said?.name === 'string' && said.name.trim() && said.code === component.code?.trim() ? said.name : component.name
 }
 
 /**

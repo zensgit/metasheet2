@@ -134,14 +134,17 @@ async function readProjectTree(q: QueryFn, scope: DateSheet, fields: ReadonlySet
  * The 父组件名称 a new manual child of the PLM component `componentId` carries (「在此组件下新增子件」): the unsplit name its
  * PLM children store, said by the code that later dates the row. Null unless the component is an active PLM row the
  * actor may read, its active readable PLM children (by PLM path) carry ONE name under its 图号, byte for byte, and the
- * label map reads that pair back as this component. The caller then keeps the component's own name.
+ * label map reads that pair back as this component. The caller then keeps the component's own name. Null too when the
+ * actor may not read 有效: the answer depends on it and would tell it. The 图号 is returned with the name, since the name
+ * is only true for it: a caller that still shows an older 图号 must not combine the two.
  */
-export async function readStockPreparationChildParentName(
+export async function readStockPreparationChildParent(
   q: QueryFn,
   scope: DateSheet,
   fields: ReadonlySet<string>,
   componentId: string,
-): Promise<string | null> {
+): Promise<{ code: string; name: string } | null> {
+  if (!fields.has(scope.ids.active)) return null
   const { source, plm, rows, byLabel, denied } = await readProjectTree(q, scope, fields)
   const at = source.findIndex(row => row.id === componentId)
   const code = source[at]?.code?.trim()
@@ -152,7 +155,7 @@ export async function readStockPreparationChildParentName(
     if (row.parent_code?.trim() === code && row.parent_name?.trim()) names.add(row.parent_name)
   })
   const [name] = names
-  return names.size === 1 && byLabel.get(componentPair(code, name) ?? '') === componentId ? name : null
+  return names.size === 1 && byLabel.get(componentPair(code, name) ?? '') === componentId ? { code, name } : null
 }
 
 // Calculate over the committed project tree, including ancestors outside the displayed page.

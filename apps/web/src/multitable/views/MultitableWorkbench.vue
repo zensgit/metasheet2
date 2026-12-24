@@ -2584,6 +2584,8 @@ function resetRecordCopies() {
   if (manualParentDialog.value.visible) {
     manualParentDialog.value = { visible: false, submitting: false, error: null, recordId: null, current: { code: null, name: null }, ownCode: null }
   }
+  // 「在此组件下新增子件」 shows a row's 图号 and 名称, read for the user before.
+  if (manualRowDialog.value.parent) resetManualRowDialog()
 }
 const manualRowsFilterAvailable = computed(() => (
   activeViewType.value === 'grid' && !capabilitiesStale.value && capabilitySource.value?.stockPreparationManualRowsFilter === true

@@ -417,7 +417,7 @@ export interface MetaManualRowParentOptionsPage {
   items: MetaManualRowParentOption[]
   truncated: boolean
   /** Only for a request that names a `component`, and only when the server is sure of it. */
-  childParentName?: string
+  childParent?: { code: string; name: string }
 }
 
 /**
