@@ -384,6 +384,15 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
       expect(await source(first.sourceId)).toMatchObject({ state: 'unbound', slot: null })
     })
 
+    it('rebinding a source that is already bound changes nothing: changed false, same revision, no audit row', async () => {
+      const seeded = await seedDirectorySource(fq, `o-${uid()}`, `corp-${uid()}`)
+      const answer = await rebind(seeded.sourceId, seeded.revision)
+      expect(answer.status).toBe(200)
+      expect(answer.body.data).toMatchObject({ changed: false, source: { state: 'bound', slot: 0, revision: seeded.revision } })
+      expect(await source(seeded.sourceId)).toMatchObject({ state: 'bound', revision: String(seeded.revision) })
+      expect(await q(`SELECT 1 FROM audit_logs WHERE action = 'rebind' AND resource_id = $1`, [seeded.sourceId])).toEqual([])
+    })
+
     it('E9: once every source of a provider is unbound, a new enterprise takes slot 0; the old one cannot come back', async () => {
       const org = `o-${uid()}`
       const old = await seedDirectorySource(fq, org, `corp-old-${uid()}`)
@@ -711,6 +720,30 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
       } finally {
         await stopDirectorySyncScheduler()
       }
+    })
+  })
+
+  describe('the switch command locks the switch rows before it reads them (B.0)', () => {
+    it('a switch that waits for a concurrent change of the row reads the committed mode after it: changed false, no second revision', async () => {
+      expect(await directorySourcesMode(fq)).toBe('shadow')
+      const holder = await client()
+      try {
+        await holder.query('BEGIN')
+        const [held] = (await holder.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'directory_sources'
+          RETURNING revision`)).rows
+        const waiting = enforce('enforcing')
+        await waitForLockWait()
+        await holder.query('COMMIT')
+        const answer = await waiting
+        // Read under the lock, after the commit: the mode already is enforcing. Read without it, the command would see the
+        // old `shadow`, write, and report a change that did not happen.
+        expect(answer.status).toBe(200)
+        expect(answer.body.data).toMatchObject({ mode: 'enforcing', changed: false, revision: Number(held.revision) })
+        expect(await ruleRevision()).toBe(Number(held.revision))
+      } finally {
+        await holder.end()
+      }
+      expect((await enforce('shadow')).status).toBe(200)
     })
   })
 
