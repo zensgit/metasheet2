@@ -48,7 +48,7 @@ native('genuine archive source attachment deletion family', () => {
   function assertRefusal(kind: DeletionKind, outcome: unknown) {
     if (kind === 'http') expect(outcome).toEqual({ status: 409, body: blocked })
     if (kind === 'direct') expect(outcome).toBeUndefined()
-    if (kind === 'orphan') expect(outcome).toEqual({ inspected: 0, deleted: 0, skipped: 0 })
+    if (kind === 'orphan') expect(outcome).toEqual({ inspected: 1, deleted: 0, skipped: 1 })
     if (kind === 'blob') expect(outcome).toEqual({ inspected: 0, purged: 0, skipped: 0 })
   }
   async function assertDeleted(kind: DeletionKind, outcome: unknown, before: State, after: State) {

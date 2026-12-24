@@ -82,10 +82,11 @@ function fixture(options: { enablement?: unknown; allowed?: boolean; verified?: 
   const security = { encrypt: vi.fn(async (value: string) => `enc:${Buffer.from(value, 'utf8').toString('base64')}`),
     decrypt: vi.fn(async (value: string) => Buffer.from(value.slice(4), 'base64').toString('utf8')) }
   let verified = options.verified ?? true
+  const verify = vi.fn(() => verified)
   const runtime = createYidaSavedConnectionRuntime({ database, security,
     readEnablement: () => enablement,
-    hasVerifiedConnection: () => verified })
-  return { runtime, security, sql, table, query,
+    hasVerifiedConnection: verify })
+  return { runtime, security, sql, table, query, verify,
     get transactions() { return transactions }, set enablement(value: unknown) { enablement = value }, set allowed(value: boolean) { allowed = value },
     set verified(value: boolean) { verified = value } }
 }
@@ -181,6 +182,15 @@ describe('YiDa saved connections — runtime', () => {
     await rejected(f.runtime.save(actor, saved()), 'VERIFY_REQUIRED')
     expect(f.table.size).toBe(0)
     expect(f.security.encrypt).not.toHaveBeenCalled()
+  })
+  it('binds the host-only verification to the current anchor and the actual save or replace operation', async () => {
+    const f = fixture()
+    const first = await f.runtime.save(actor, saved())
+    expect(f.verify).toHaveBeenLastCalledWith(actor, { operation: 'save', commandId, appType: first.appType, material: material() })
+    f.verified = false
+    await rejected(f.runtime.replace(actor, first.connectionId, { material: material(), expectedVersion: first.version }), 'VERIFY_REQUIRED')
+    expect(f.verify).toHaveBeenLastCalledWith(actor, { operation: 'replace', commandId, appType: first.appType, material: material() })
+    expect([...f.table.values()][0].version).toBe(1)
   })
   it('saves one active connection: masked hints only, the material sealed under the row binding', async () => {
     const f = fixture()
@@ -369,6 +379,34 @@ describe('YiDa saved connections — HTTP contract (actual router, fake ports)',
     expect(f.calls[2]).toEqual({ method: 'replace', args: [actor, connectionId, { expectedVersion: 1, material: material() }] })
     expect(await dispatch('POST', `/connections/${connectionId}/revoke`, { expectedVersion: 1 }, f.value))
       .toEqual({ status: 200, result: { ok: true, data: { connectionId, revoked: true } } })
+  })
+  it('permits explicit add-connection candidates with a form only when all three capabilities are enabled', async () => {
+    const f = port()
+    const { appKey, appSecret, systemToken, userId } = material()
+    const body = { commandId, mode: 'candidate', purpose: 'add-connection', material: { appKey, appSecret },
+      form: { appType: summary.appType, formUuid: 'FORM-SYNTHETIC', systemToken, userId } }
+    const data = { commandId, mode: 'candidate', outcome: 'ok', tokenIssued: true, tokenRetained: false,
+      externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok', fields: [
+        { fieldId: 'textField_one', label: '项目', componentName: 'TextField', parentId: null },
+      ] } }
+    const test = vi.fn(async () => data)
+    const post = (payload: unknown, overrides: Partial<YidaConnectionTestHttpPort> = {}, enabled = true) =>
+      dispatch('POST', '/initialization/connection-test', payload, enabled ? f.value : port({ enabled: false }).value,
+        { probe: { ...probe, test, ...overrides } })
+    const { form: _form, ...missingForm } = body
+    for (const invalid of [missingForm, { ...body, purpose: 'replace' }, { ...body, purpose: null },
+      { ...body, form: { ...body.form, tenantId: 'other' } }, { ...body, connectionId },
+      { commandId, mode: 'saved', connectionId, purpose: body.purpose, form: { appType: summary.appType, formUuid: body.form.formUuid } }]) {
+      expect((await post(invalid)).status).toBe(400)
+    }
+    expect((await post(body, { formFieldsReadEnabled: () => false })).status).toBe(400)
+    expect((await post(body, { savedConnectionsEnabled: () => false })).status).toBe(400)
+    expect((await post(body, {}, false)).status).toBe(400)
+    expect((await post(body, { connectionTestEnabled: () => false })).status).toBe(403)
+    expect(test).not.toHaveBeenCalled()
+    expect(await post(body)).toEqual({ status: 200, result: { ok: true, data } })
+    expect(test).toHaveBeenCalledWith(actor, body, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(f.calls).toHaveLength(0)
   })
   it('accepts only explicit confirmation for the initialized command and returns a masked connection', async () => {
     const f = port()

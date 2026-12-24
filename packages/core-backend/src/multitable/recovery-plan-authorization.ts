@@ -16,6 +16,7 @@ import {
   loadPlmRowSheetProfile,
   normalizePlmRowData,
   plmRowDeleteRefusalReason,
+  resolvePullMaintainedFieldIds,
 } from './plm-row-delete-guard'
 import { acquireRecoveryAuthorityLease, type RecoverySheetAuthority } from './recovery-authorization-stability'
 
@@ -113,10 +114,11 @@ export const createRecoveryPlanAuthorization = (
     if (changedFieldIds.size > 0) {
       const scopeMap = await loadFieldPermissionScopeMap(query, sheetId, access.userId)
       const fieldPermissions = deriveFieldPermissions(fields, capabilities, { fieldScopeMap: scopeMap })
+      const pullMaintained = resolvePullMaintainedFieldIds(fields)
       for (const fid of changedFieldIds) {
         const field = fieldByIdFull.get(fid)
         if (!field) return false
-        if (isFieldAlwaysReadOnly(field)) return false
+        if (isFieldAlwaysReadOnly(field) || pullMaintained.has(fid)) return false
         if (isFieldWriteForbidden(fieldPermissions[fid])) return false
       }
     }

@@ -571,6 +571,77 @@ describe('Time Machine recovery archive preview authority', () => {
     )).rejects.toMatchObject({ code: 'RECOVERY_ARCHIVE_PREVIEW_AUTHORITY_DENIED' })
   })
 
+  describe('data the stock-preparation system owns', () => {
+    const LOCKED_ID = 'field-quantity'
+    const PACK_ID = 'ext_spec' // written by the pull, but the pack installer sets no lock
+    const NOTE_ID = 'field-note'
+    const KEY_ID_FIELD = 'field-key'
+    const handoffQuery = (rows: unknown[] = []) => {
+      const fixture = queryFixture()
+      const mock = vi.fn(async (sql: string, params?: unknown[]) => {
+        if (sql.includes('SELECT id, property FROM meta_fields') || sql.includes('SELECT id, type, property FROM meta_fields')) return { rows: [
+          { id: KEY_ID_FIELD, type: 'string', property: { humanWriteLock: 'plm_system', stockPreparation: { key: true } } },
+          { id: LOCKED_ID, type: 'number', property: { humanWriteLock: 'plm_system', stockPreparation: { key: false } } },
+          { id: PACK_ID, type: 'string', property: { stockPreparation: { ownership: 'plm_system', preserveOnRefresh: false, extension: true } } },
+          { id: NOTE_ID, type: 'string', property: {} },
+        ] }
+        // Checked first: this statement also names the registry.
+        if (sql.includes('stock_prep_row_handoff_items')) return { rows }
+        if (sql.includes('plugin_multitable_object_registry')) return { rows: [{ plugin_name: 'plugin-integration-core', object_id: 'synthetic' }] }
+        return fixture.query(sql, params)
+      })
+      return { mock, query: mock as unknown as RecoveryArchivePreviewQuery }
+    }
+    const planOf = (changedFieldIds: string[], deleteRecordIds: string[] = []) => {
+      dependencies.loadLiveByIdForPreview.mockResolvedValue({ ok: true, liveById: new Map([
+        [RECORD_ID, { data: { [KEY_ID_FIELD]: 'synthetic-key', [LOCKED_ID]: 7, [NOTE_ID]: 'live' }, version: 7 }],
+      ]) })
+      dependencies.buildPreviewPlanDetails.mockReturnValue({
+        summary: summary({ deleteIds: deleteRecordIds }),
+        plan: { reverts: [], resurrects: [], createdAfterAnchor: [], deletedAtAnchorLiveNow: [] },
+        revertWrites: changedFieldIds.length ? [{ recordId: RECORD_ID, liveVersion: 7, changedFieldIds, patch: {}, projectedData: {}, linkUpdates: [] }] : [],
+        deleteRecordIds,
+      })
+    }
+    // The shape of the real gate: it answers only yes or no.
+    const gate = (otherwise = true) => vi.fn<RecoveryArchivePreviewInput['evaluatePlanAuthorization']>(async (_query, context) =>
+      otherwise && context.deleteRecordIds.length === 0
+      && !context.revertWrites.some(write => write.changedFieldIds.some(id => id === LOCKED_ID || id === PACK_ID)))
+    const run = (fixture: ReturnType<typeof handoffQuery>, evaluatePlanAuthorization = gate()) => previewRecoveryArchive(
+      makeTransaction(fixture.query, { inTransaction: false }), fixture.query, runtime, makeInput({ evaluatePlanAuthorization }),
+    )
+
+    it.each([
+      [[LOCKED_ID, NOTE_ID], [], 'system_managed_fields'],
+      [[PACK_ID, NOTE_ID], [], 'system_managed_fields'],
+      [[], [RECORD_ID], 'system_managed_rows'],
+      [[LOCKED_ID], [RECORD_ID], 'system_managed_rows'],
+    ])('names the reason when only system-owned data stops the plan (fields=%j, deletes=%j)', async (fields, deletes, blockedReason) => {
+      planOf(fields, deletes)
+      expect(await run(handoffQuery())).toMatchObject({ executable: false, blockedReason, previewIdentity: null })
+      expect(dependencies.prepareRecoveryArchiveRestorePlan).not.toHaveBeenCalled()
+    })
+
+    it('keeps the uniform denial when the actor is also refused for another reason', async () => {
+      planOf([LOCKED_ID, NOTE_ID])
+      await expect(run(handoffQuery(), gate(false))).rejects.toMatchObject({ code: 'RECOVERY_ARCHIVE_PREVIEW_AUTHORITY_DENIED' })
+    })
+
+    it('blocks a handed-off row before minting, and only for an authorized actor', async () => {
+      planOf([NOTE_ID])
+      const protectedRows = handoffQuery([{ '?column?': 1 }])
+      expect(await run(protectedRows)).toMatchObject({ executable: false, blockedReason: 'handoff_protected', previewIdentity: null })
+      const denied = handoffQuery([{ '?column?': 1 }])
+      await expect(run(denied, gate(false))).rejects.toMatchObject({ code: 'RECOVERY_ARCHIVE_PREVIEW_AUTHORITY_DENIED' })
+      expect(denied.mock.mock.calls.some(([sql]) => sql.includes('stock_prep_row_handoff_items'))).toBe(false)
+    })
+
+    it('still previews manual columns of a row that is not handed off', async () => {
+      planOf([NOTE_ID])
+      expect(await run(handoffQuery())).toMatchObject({ executable: true, blockedReason: null, previewIdentity: expect.any(String) })
+    })
+  })
+
   it('freezes and registers over-threshold effective writes before returning an executable async token', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(EXPIRES_AT).getTime() - 60_000)
     const largeTarget = new Map(

@@ -34,6 +34,7 @@ export const OWNED_CLAIM_MIGRATIONS = [
   'zzzz20260918120000_add_recovery_archive_section_checkpoints',
   'zzzz20260918140000_create_recovery_archive_manual_requests',
   'zzzz20260919120000_add_attachment_blob_purge_claim',
+  'zzzz20261224120000_stock_prep_archive_sheet_scopes',
 ] as const
 
 export async function createOwnedClaimFixture(admin: Pool) {

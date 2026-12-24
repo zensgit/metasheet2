@@ -34,7 +34,7 @@ const BINDING_SQL = `/* owned-capture:binding */ WITH binding AS (SELECT $1::jso
     JOIN public.meta_recovery_archive_keys k ON k.key_id=a.key_id
     JOIN public.meta_history_trust_checkpoints t ON t.id=a.checkpoint_id
     JOIN public.meta_recovery_archive_manual_requests r ON r.generation_id=a.generation_id
-    WHERE s.base_id=c#>>'{identity,baseId}' AND base.workspace_id=c#>>'{identity,workspaceId}'
+    WHERE s.base_id=c#>>'{identity,baseId}' AND stock_prep_archive_scope.sheet_workspace(s.id)=c#>>'{identity,workspaceId}'
       AND s.deleted_at IS NULL AND base.deleted_at IS NULL
       AND s.recovery_writer_state='archiving'
       AND s.recovery_writer_owner_kind=c#>>'{writerBlock,ownerKind}'

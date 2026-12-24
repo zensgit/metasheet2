@@ -61,7 +61,7 @@ export interface YidaOwnerPreview extends YidaOwnerSelection {
     appType: string
     formUuid: string
   }>
-  readonly payload: Readonly<Record<string, string | number | boolean>>
+  readonly payload: Readonly<Record<string, string | number | boolean | readonly string[]>>
   readonly policy: Readonly<{
     intent: 'create'
     maxAttempts: 1
@@ -320,9 +320,16 @@ function preview(value: unknown, selected: YidaOwnerSelection): YidaOwnerPreview
   if (!row.payload || typeof row.payload !== 'object' || Array.isArray(row.payload)) invalid()
   const fields = Object.entries(row.payload)
   if (!fields.length || fields.length > 100) invalid()
-  const payload: Record<string, string | number | boolean> = Object.create(null)
+  const payload: Record<string, string | number | boolean | readonly string[]> = Object.create(null)
   for (const [key, value] of fields) {
     canonical(key)
+    if (Array.isArray(value)) {
+      if (!value.length || value.length > 64 || new Set(value).size !== value.length
+        || value.some(item => typeof item !== 'string' || !item || item.length > 128
+          || item.trim() !== item || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(item))) invalid()
+      payload[key] = Object.freeze([...value])
+      continue
+    }
     if (!(typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)))) invalid()
     payload[key] = value
   }

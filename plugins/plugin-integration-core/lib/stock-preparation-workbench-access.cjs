@@ -246,14 +246,12 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: 'stock-prep-project-target-status',
   }),
   Object.freeze({
-    // CREATE the project's sheet — the named R-11 exception (R-35): PULL tier, frozen template, empty
-    // body. Its control is the 「新建备料表并拉取」 confirmation on the pull panel, which is itself
-    // rendered only for the PULL tier (`canRunStockPrepProjectSync`).
+    // First pull checks PLM before provisioning the frozen template. Same pull permission.
     capability: 'projectTarget.create',
     code: STOCK_PREP_PULL,
     method: 'POST',
     path: '/api/integration/stock-preparation/projects/:projectNo/target',
-    control: 'stock-prep-project-target-create',
+    control: 'stock-prep-project-sync-run',
   }),
   Object.freeze({
     capability: 'projectTarget.sharedRecreationStatus',
@@ -1062,7 +1060,7 @@ function stockPrepGateTokensInSource(source) {
 const STOCK_PREP_RAIL_GATE_ROUTE = 'route'
 /** The operator VALUE tier (operate AND read) — 今天要处理 / 项目备料. */
 const STOCK_PREP_RAIL_GATE_OPERATOR_BOARD = 'operator-board'
-/** The workbench-scoped ceiling (stock-prep:admin and above) — the whole 【部署与接入】 group. */
+/** The workbench-scoped ceiling for deployment and membership administration. */
 const STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN = 'workbench-admin'
 /** Platform admin — the legacy MVP tabs, folded into 深度工具 but NOT re-tiered. */
 const STOCK_PREP_RAIL_GATE_PLATFORM_ADMIN = 'platform-admin'
@@ -1108,6 +1106,7 @@ const STOCK_PREP_RAIL_GROUPS = Object.freeze([
       Object.freeze({ key: 'getting-started', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
       Object.freeze({ key: 'install', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
       Object.freeze({ key: 'ops', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
+      Object.freeze({ key: 'material-rules', gate: STOCK_PREP_RAIL_GATE_PULL }),
       // 成员与权限 (S5b, R-39). The rail gate is the permission half only; the shell additionally hides
       // the item until the members read has answered (switch on, caller admitted by the host port), so
       // with STOCK_PREP_MEMBERS_PAGE_ENABLED off nobody sees it.

@@ -597,6 +597,7 @@ describe('HTTP mapping — every current ExactAnchorApplyRefusal is values-free'
     'link-integrity',
     'value-invalid',
     'record-locked',
+    'stock-prep-row-protected',
     'history-incomplete',
     'recovery-trust-required',
   ]
@@ -622,6 +623,8 @@ describe('HTTP mapping — every current ExactAnchorApplyRefusal is values-free'
   test('database deadlock/serialization failures become retryable typed refusals; FK-shaped errors are not classified', () => {
     expect(classifyExactAnchorDatabaseConflict({ code: '40P01' })).toBe('preview-drift')
     expect(classifyExactAnchorDatabaseConflict({ code: '40001' })).toBe('preview-drift')
+    expect(classifyExactAnchorDatabaseConflict({ code: 'SPH01' })).toBe('stock-prep-row-protected')
+    expect(mapApplyRefusal('stock-prep-row-protected')).toMatchObject({ status: 409, code: 'STOCK_PREP_ROW_PROTECTED' })
     expect(classifyExactAnchorDatabaseConflict({ code: '23503', constraint: 'some_other_fk' })).toBeNull()
     expect(classifyExactAnchorDatabaseConflict(new Error('not postgres'))).toBeNull()
   })

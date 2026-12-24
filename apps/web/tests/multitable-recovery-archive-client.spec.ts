@@ -131,6 +131,26 @@ describe('MultitableApiClient recovery archive routes', () => {
       .rejects.toThrow('Invalid recovery archive capture response')
   })
 
+  it('reads and enables one sheet scope, sending only the confirmed sheet id', async () => {
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(response({ ok: true, data: { state: 'available' } }))
+      .mockResolvedValueOnce(response({ ok: true, data: { state: 'enabled', created: true } }, 201))
+    const client = new MultitableApiClient({ fetchFn })
+    await expect(client.readRecoveryArchiveSheetScope('sheet/a')).resolves.toBe('available')
+    await expect(client.enableRecoveryArchiveSheetScope('sheet/a')).resolves.toBe('enabled')
+    expect(fetchFn.mock.calls).toEqual([
+      ['/api/multitable/sheets/sheet%2Fa/recovery-archive/scope'],
+      ['/api/multitable/sheets/sheet%2Fa/recovery-archive/scope', expect.objectContaining({
+        method: 'POST', body: JSON.stringify({ confirmSheetId: 'sheet/a' }),
+      })],
+    ])
+  })
+
+  it.each([null, {}, { state: 'ready' }, { state: ['enabled'] }])('rejects a malformed sheet scope: %#', async (data) => {
+    const client = new MultitableApiClient({ fetchFn: vi.fn(async () => response({ ok: true, data })) })
+    await expect(client.enableRecoveryArchiveSheetScope('sheet/a')).rejects.toThrow('Invalid recovery archive sheet scope response')
+  })
+
   it.each(['', '../other', '11111111-1111-4111-8111-11111111111Z'])('rejects malformed manual request before IO: %s', async (requestId) => {
     const fetchFn = vi.fn()
     const client = new MultitableApiClient({ fetchFn })
@@ -147,8 +167,10 @@ describe('MultitableApiClient recovery archive routes', () => {
     await expect(client.readRecoveryArchiveCapture('sheet/a', manualRequestId)).rejects.toMatchObject({ status })
   })
 
-  it('accepts the explicit unsupported attachment reason without an execution identity', async () => {
-    const data = { ...validPreview, executable: false, previewIdentity: null, blockedReason: 'unsupported_attachments' }
+  it.each([
+    'unsupported_attachments', 'system_managed_fields', 'system_managed_rows', 'handoff_protected',
+  ])('accepts the explicit %s reason without an execution identity', async (blockedReason) => {
+    const data = { ...validPreview, executable: false, previewIdentity: null, blockedReason }
     const client = new MultitableApiClient({ fetchFn: vi.fn(async () => response({ ok: true, data })) })
     await expect(client.previewRecoveryArchive('sheet/a', {
       generationId: catalogEntry.generationId, mode: 'revert', scope: { kind: 'whole_sheet' },

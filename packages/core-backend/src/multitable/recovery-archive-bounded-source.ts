@@ -29,7 +29,7 @@ export class RecoveryArchiveBoundedSourceError extends Error {
 
 const SCOPE_SQL = `SELECT s.id FROM public.meta_sheets s
   JOIN public.meta_bases b ON b.id=s.base_id
-  WHERE s.id=$1 AND s.base_id=$2 AND b.workspace_id=$3
+  WHERE s.id=$1 AND s.base_id=$2 AND stock_prep_archive_scope.sheet_workspace(s.id)=$3
     AND s.deleted_at IS NULL AND b.deleted_at IS NULL`
 
 // Static SQL only. A single row is returned at a time; no section-wide JSON aggregate is built.
