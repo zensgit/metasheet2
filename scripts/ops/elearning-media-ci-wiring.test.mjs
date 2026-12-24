@@ -351,7 +351,7 @@ test('elearning media focused suites exist and are not excluded from the no-DB v
 test('plugin-tests.yml keeps the core-backend test job and an explicit unit canary', () => {
   assert.ok(SUITES.length > 0, 'at least one elearning unit file must exist on disk')
   const wf = readFileSync(WORKFLOW, 'utf8')
-  assert.match(wf, /pnpm --filter @metasheet\/core-backend test/)
+  assert.match(wf, /^ +pnpm --filter @metasheet\/core-backend run test --shard=/m)
   assert.match(wf, /id: elearning-v01-unit-canaries/)
   const canaryAt = wf.indexOf('Run elearning V0.1 unit canaries')
   assert.ok(canaryAt >= 0, 'unit canary step must exist')

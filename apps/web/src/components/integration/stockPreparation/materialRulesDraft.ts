@@ -1,6 +1,7 @@
 import { computed, shallowRef, type InjectionKey } from 'vue'
 import { isGatewayInterferenceError, isNetworkUnavailableError } from '../../../utils/networkErrors'
 import { StockPreparationConfirmApiError } from '../../../services/integration/stockPreparation/confirmApi'
+import { StockPreparationProjectTargetCallError } from '../../../services/integration/stockPreparation/projectTarget'
 import type { DispositionPlan } from '../../../services/integration/stockPreparation/materialDisposition'
 import type { MaterialChangeRules } from '../../../services/integration/stockPreparation/materialChangeRules'
 import type { StockPrepMaterialRulesBinding } from '../../../services/integration/stockPreparation/refreshChangePlan'
@@ -44,6 +45,14 @@ export function rulesAccessLost(error: unknown, operation: 'order' | 'decision' 
   )
 }
 
+/** A failure that says nothing about the order or the access to it: the same request can succeed a moment later. */
+export function rulesReadInterrupted(error: unknown) {
+  return error instanceof TypeError || isNetworkUnavailableError(error)
+    || (isGatewayInterferenceError(error) && error.status === 0 && error.reason === 'connection-reset')
+    || ((error instanceof StockPreparationConfirmApiError || error instanceof StockPreparationProjectTargetCallError)
+      && [408, 429, 500, 502, 503, 504].includes(error.status))
+}
+
 // One owner per mounted queue. No storage, global registry, event payloads, source
 // rows, access grants or approval choices. Keep edits only while the editor is unavailable.
 export function createRuleDraftSession(current: () => boolean) {
@@ -72,10 +81,7 @@ export function createRuleDraftSession(current: () => boolean) {
       revoke()
       return
     }
-    const recoverable = error instanceof TypeError || isNetworkUnavailableError(error)
-      || (isGatewayInterferenceError(error) && error.status === 0 && error.reason === 'connection-reset')
-      || (error instanceof StockPreparationConfirmApiError && [408, 429, 500, 502, 503, 504].includes(error.status))
-    if (recoverable) suspend()
+    if (rulesReadInterrupted(error)) suspend()
     else clear()
   }
   function check(binding: StockPrepMaterialRulesBinding | null) {

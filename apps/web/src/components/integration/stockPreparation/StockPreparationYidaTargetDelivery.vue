@@ -72,7 +72,7 @@
               <summary>实际发送字段和值</summary>
               <dl>
                 <template v-for="(value, key) in item.preview.payload" :key="key">
-                  <dt>{{ columnLabel(item, String(key)) }}</dt><dd>{{ Array.isArray(value) ? value.join('、') : value === '' ? '（空文本）' : value }}</dd>
+                  <dt>{{ columnLabel(item, String(key)) }}</dt><dd><YidaFieldValue :value="value" /></dd>
                 </template>
               </dl>
             </details>
@@ -112,6 +112,7 @@ import type { YidaOwnerClient } from '../../../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaField } from '../../../multitable/types'
 import YidaDeliveryManifest from './StockPreparationYidaDeliveryManifest.vue'
+import YidaFieldValue from './StockPreparationYidaFieldValue.vue'
 
 const props = defineProps<{
   client: YidaOwnerClient
