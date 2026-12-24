@@ -195,6 +195,7 @@ export type AutomationLabelKey =
   | 'callConnection.keyModeReference'
   | 'callConnection.stepNameLabel'
   | 'callConnection.stepNameHint'
+  | 'callConnection.stepNameRemove'
   | 'callConnection.intervalHint'
   | 'callConnection.cronHint'
   | 'callConnection.modeSingle'
@@ -795,6 +796,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.keyModeReference',
   'callConnection.stepNameLabel',
   'callConnection.stepNameHint',
+  'callConnection.stepNameRemove',
   'callConnection.intervalHint',
   'callConnection.cronHint',
   'callConnection.modeSingle',
@@ -1413,6 +1415,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.keyModeReference': { en: 'Use an earlier step\'s result', zh: '用前面步骤的结果' },
   'callConnection.stepNameLabel': { en: 'Step name', zh: '步骤名' },
   'callConnection.stepNameHint': { en: 'Later steps can use this name to take this step\'s result. Start with a letter; at most 32 letters, digits or underscores.', zh: '后面的步骤可以用这个名字取这一步的结果。以字母开头，最长 32 位，只含字母、数字和下划线。' },
+  'callConnection.stepNameRemove': { en: 'Remove the name', zh: '去掉名称' },
   'callConnection.intervalHint': { en: 'Read an external connection waits at least 15 minutes between runs. A shorter gap cannot be saved.', zh: '读取外部连接两次运行至少隔 15 分钟。间隔更短时不能保存。' },
   'callConnection.cronHint': { en: 'On a clock schedule, runs must be at least 15 minutes apart. Once an hour is fine; every 5 minutes is not.', zh: '按钟点运行时，相邻两次至少隔 15 分钟。例如每小时一次可以，每 5 分钟一次不行。' },
   'callConnection.modeSingle': { en: 'One record', zh: '单条' },
