@@ -381,6 +381,9 @@ node __tests__/yida-send-budget.test.cjs
 node __tests__/yida-static-plan.test.cjs
 node __tests__/yida-token-client.test.cjs
 node __tests__/yida-token-exchange.test.cjs
+node __tests__/app-token-cache.test.cjs
+node __tests__/app-token-exchange.test.cjs
+node __tests__/app-token-parity.test.cjs
 node __tests__/stock-preparation-manual-rows.test.cjs
 node __tests__/stock-preparation-manual-rows-pull.test.cjs
 node __tests__/stock-preparation-manual-rows-export.test.cjs
