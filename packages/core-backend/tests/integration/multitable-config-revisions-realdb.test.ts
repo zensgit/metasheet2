@@ -4,11 +4,12 @@
  * only with DATABASE_URL.
  */
 import express, { type Express } from 'express'
-import request from 'supertest'
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
+import request, { type Response } from 'supertest'
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { holdViewRow, tracked, useWriterFencePinnedOff, withWriterFenceOn } from '../utils/field-row-race-harness'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 const TS = Date.now()
@@ -300,6 +301,127 @@ describeIfDatabase('multitable config-revisions recording — T9-R1 (real DB)', 
     expect(revs[0]).toMatchObject({ action: 'delete' })
     expect(revs[0].before).toMatchObject({ name: 'Roadmap v2', type: 'grid' })
     expect(revs[0].after).toBeNull()
+  })
+
+  describe('saves of one view that overlap', () => {
+    useWriterFencePinnedOff()
+    const FILTER = { conjunction: 'and', conditions: [{ fieldId: 'fld_overlap_a', operator: 'is', value: 'open' }] }
+    const SORT = { rules: [{ fieldId: 'fld_overlap_b', desc: false }] }
+    const storedView = async (viewId: string) =>
+      (await q('SELECT name, type, filter_info, sort_info, config FROM meta_views WHERE id = $1', [viewId])).rows[0] as
+        { name: string; type: string; filter_info: unknown; sort_info: unknown; config: unknown } | undefined
+    const seedView = async (name: string): Promise<string> => {
+      const viewId = (await createView({ name })).body?.data?.view?.id
+      await q('DELETE FROM meta_config_revisions WHERE sheet_id = $1', [SHEET])
+      return viewId
+    }
+    /** Both requests have read the view and queue for its row, `first` ahead of `second`, before either can write. */
+    const overlap = async (viewId: string, first: Record<string, unknown>, second: Record<string, unknown>) => {
+      const hold = await holdViewRow(viewId)
+      try {
+        const a = tracked<Response>(() => updateView(viewId, first))
+        await hold.waiting(1)
+        const b = tracked<Response>(() => updateView(viewId, second))
+        await hold.waiting(2)
+        await hold.release()
+        return [await a.promise, await b.promise] as const
+      } finally {
+        await hold.release()
+      }
+    }
+
+    test.each(['off', 'on'])('different settings: both are kept, answered, served and recorded (writer fence %s)', async (fence) => {
+      const viewId = await seedView('Overlap')
+      const run = () => overlap(viewId, { filterInfo: FILTER }, { sortInfo: SORT })
+      const [first, second] = fence === 'on' ? await withWriterFenceOn(run) : await run()
+      expect([first.status, second.status]).toEqual([200, 200])
+
+      expect(await storedView(viewId)).toMatchObject({ filter_info: FILTER, sort_info: SORT })
+      expect(second.body.data.view).toMatchObject({ sortInfo: SORT, filterInfo: { conditions: [{ fieldId: 'fld_overlap_a' }] } })
+      const served = await request(app).get('/api/multitable/view').query({ sheetId: SHEET, viewId })
+      expect(served.status).toBe(200)
+      expect(served.body.data.view).toMatchObject({ sortInfo: SORT, filterInfo: { conditions: [{ fieldId: 'fld_overlap_a' }] } })
+
+      const revs = await configRevs(viewId)
+      expect(revs.map((r) => r.changed_keys).sort()).toEqual([['filterInfo'], ['sortInfo']])
+    })
+
+    test('a save that finishes answering after a newer one does not put its older view back into service', async () => {
+      const viewId = await seedView('Late answer')
+      const pool = poolManager.get()
+      const transaction = pool.transaction.bind(pool)
+      let committed!: () => void
+      const firstCommitted = new Promise<void>((resolve) => { committed = resolve })
+      let answer!: () => void
+      const mayAnswer = new Promise<void>((resolve) => { answer = resolve })
+      const spy = vi.spyOn(pool, 'transaction').mockImplementationOnce(async (handler) => {
+        const result = await transaction(handler)
+        committed()
+        await mayAnswer
+        return result
+      })
+      try {
+        const first = tracked<Response>(() => updateView(viewId, { filterInfo: FILTER }))
+        await firstCommitted
+        expect((await updateView(viewId, { sortInfo: SORT })).status).toBe(200)
+        answer()
+        expect((await first.promise).status).toBe(200)
+      } finally {
+        answer()
+        spy.mockRestore()
+      }
+      const served = await request(app).get('/api/multitable/view').query({ sheetId: SHEET, viewId })
+      expect(served.body.data.view).toMatchObject({ sortInfo: SORT, filterInfo: { conditions: [{ fieldId: 'fld_overlap_a' }] } })
+    })
+
+    test('the same setting: the later save wins and its history starts from what the earlier one stored', async () => {
+      const viewId = await seedView('Original')
+      const [first, second] = await overlap(viewId, { name: 'First' }, { name: 'Second' })
+      expect([first.status, second.status]).toEqual([200, 200])
+      expect((await storedView(viewId))?.name).toBe('Second')
+      const steps = (await configRevs(viewId)).map((r) => [r.before?.name, r.after?.name])
+      expect(steps).toHaveLength(2)
+      expect(steps).toEqual(expect.arrayContaining([['Original', 'First'], ['First', 'Second']]))
+    })
+
+    test('a save is checked against the view as it is when written: a 400 leaves view and history alone', async () => {
+      const viewId = await seedView('Checked')
+      const textFieldId = (await createField({ name: 'Plain', type: 'string' })).body?.data?.field?.id
+      const hold = await holdViewRow(viewId)
+      try {
+        await hold.query("UPDATE meta_views SET type = 'hierarchy' WHERE id = $1", [viewId])
+        const save = tracked<Response>(() => updateView(viewId, { config: { parentFieldId: textFieldId } }))
+        await hold.waiting(1)
+        await hold.release()
+        const res = await save.promise
+        expect(res.status).toBe(400)
+        expect(res.body.error).toEqual({
+          code: 'VALIDATION_ERROR',
+          message: `Hierarchy parent field must be a single-value link field: ${textFieldId}`,
+        })
+      } finally {
+        await hold.release()
+      }
+      expect(await storedView(viewId)).toMatchObject({ type: 'hierarchy', config: {} })
+      expect(await configRevs(viewId)).toEqual([])
+    })
+
+    test('a view deleted while the save waited: 404 and no history entry for a change that never happened', async () => {
+      const viewId = await seedView('Doomed')
+      const hold = await holdViewRow(viewId)
+      try {
+        await hold.query('DELETE FROM meta_views WHERE id = $1', [viewId])
+        const save = tracked<Response>(() => updateView(viewId, { name: 'Too late' }))
+        await hold.waiting(1)
+        await hold.release()
+        const res = await save.promise
+        expect(res.status).toBe(404)
+        expect(res.body.error).toEqual({ code: 'NOT_FOUND', message: `View not found: ${viewId}` })
+      } finally {
+        await hold.release()
+      }
+      expect(await configRevs(viewId)).toEqual([])
+    })
   })
 
   test('field delete view-config cascade records a view update under the field-delete batch', async () => {

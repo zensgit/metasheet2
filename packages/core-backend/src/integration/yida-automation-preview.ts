@@ -161,7 +161,7 @@ export function resolveYidaDraftCompilerPath(cwd = process.cwd()): string | null
 // eslint-disable-next-line @typescript-eslint/no-implied-eval
 const nativeImportFn = new Function('specifier', 'return import(specifier)') as (specifier: string) => Promise<Record<string, unknown>>
 
-async function importCompilerModule(specifier: string): Promise<Record<string, unknown>> {
+export async function importCompilerModule(specifier: string): Promise<Record<string, unknown>> {
   try {
     return await nativeImportFn(specifier)
   } catch (error) {

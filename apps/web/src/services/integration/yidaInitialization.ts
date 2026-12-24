@@ -52,6 +52,7 @@ export interface YidaConnectionTestForm {
 export interface YidaConnectionTestCandidateRequest {
   readonly commandId: string
   readonly mode: 'candidate'
+  readonly purpose?: 'add-connection'
   readonly material: Readonly<{ appKey: string; appSecret: string }>
   /** Only while the server reports formFieldsReadEnabled: read this form's component definitions once. */
   readonly form?: YidaConnectionTestForm
@@ -176,6 +177,7 @@ function object(value: unknown, keys: readonly string[], optional: readonly stri
   return row
 }
 function canonical(value: unknown): string {
+  // eslint-disable-next-line no-control-regex -- reject ASCII control characters in identifiers
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value || /[\u0000-\u001f\u007f]/u.test(value)) invalid()
   return value
 }
@@ -304,7 +306,9 @@ function connectionTestInput(value: unknown): YidaConnectionTestRequest {
         form: { appType: form.appType, formUuid: form.formUuid } })) as YidaConnectionTestSavedRequest
     }
     const withForm = !!value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'form')
-    const row = object(value, withForm ? ['commandId', 'mode', 'material', 'form'] : ['commandId', 'mode', 'material'])
+    const row = object(value, withForm ? ['commandId', 'mode', 'material', 'form'] : ['commandId', 'mode', 'material'], ['purpose'])
+    const addConnection = Object.prototype.hasOwnProperty.call(row, 'purpose')
+    if (addConnection && (row.purpose !== 'add-connection' || !withForm)) invalid()
     const material = object(row.material, ['appKey', 'appSecret'])
     if (row.mode !== 'candidate') invalid()
     for (const key of ['appKey', 'appSecret']) credential(material[key], 4096)
@@ -318,7 +322,8 @@ function connectionTestInput(value: unknown): YidaConnectionTestRequest {
     }
     // Detach, never trim or normalize: the server tests exactly these bytes.
     return JSON.parse(JSON.stringify({ commandId: uuid(row.commandId), mode: 'candidate',
-      material: { appKey: material.appKey, appSecret: material.appSecret }, ...(form ? { form } : {}) })) as YidaConnectionTestRequest
+      material: { appKey: material.appKey, appSecret: material.appSecret }, ...(form ? { form } : {}),
+      ...(addConnection ? { purpose: 'add-connection' } : {}) })) as YidaConnectionTestRequest
   } catch { throw new YidaInitializationClientError('YIDA_INITIALIZATION_INPUT_INVALID') }
 }
 /** Saved-connection helpers (issue #7066). A reply may carry the id, the name and masked hints only. */
@@ -394,6 +399,7 @@ function draftLine(value: unknown, maximum: number): string {
 }
 function draftText(value: unknown, maximumBytes: number): string {
   if (typeof value !== 'string' || new TextEncoder().encode(value).length > maximumBytes
+    // eslint-disable-next-line no-control-regex -- permit tabs and newlines only in multiline draft text
     || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\p{Cs}]/u.test(value)) invalid()
   return value
 }
@@ -645,13 +651,14 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       await request('POST', `${endpoint}/draft/discard`, 200, { commandId: expected }, signal,
         data => { const row = object(data, ['commandId', 'discarded']); if (uuid(row.commandId) !== expected || row.discarded !== true) invalid() }, false, true)
     },
-    /** Candidate tests require a ready slot. A saved connection can read another form after initialization. */
+    /** After initialization, candidate form reads require the explicit add-connection purpose. */
     async testConnection(value: YidaConnectionTestRequest, signal?: AbortSignal): Promise<YidaConnectionTestResult> {
       assertCurrentSession()
       const body = connectionTestInput(value)
-      const reuse = body.mode === 'saved' && initialized?.savedConnectionsEnabled
-        && initialized.connectionTestEnabled && initialized.formFieldsReadEnabled
-      if (commandId === null || body.commandId !== commandId || (!ready && !reuse)) {
+      const initializedConnectionAccess = initialized?.savedConnectionsEnabled && initialized.connectionTestEnabled && initialized.formFieldsReadEnabled
+      const addConnection = body.mode === 'candidate' && body.purpose === 'add-connection'
+      const allowed = addConnection ? initializedConnectionAccess : ready || (body.mode === 'saved' && initializedConnectionAccess)
+      if (commandId === null || body.commandId !== commandId || !allowed) {
         throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
       }
       const formRequested = body.form !== undefined

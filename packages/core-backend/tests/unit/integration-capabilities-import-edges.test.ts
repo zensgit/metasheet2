@@ -197,9 +197,11 @@ describe('source files that name a capability table', () => {
     'packages/core-backend/src/integrations/directory-integration-capabilities-write-service.ts',
     'packages/core-backend/src/integrations/integration-capability-evaluate.ts',
     'packages/core-backend/src/integrations/integration-capability-resolve-core.ts',
+    // R90 kit test fixture: a frozen list of migration file names. It runs no SQL.
+    'scripts/ops/r90/fixtures/migration-names.txt',
   ]
 
-  it('are exactly the audited readers, the one writer, the two migrations, and the runner help text', () => {
+  it('are exactly the audited readers, the one writer, the two migrations, the runner help text, and the R90 name list', () => {
     const named: string[] = []
     for (const root of ROOTS) {
       expect(existsSync(root), root).toBe(true)

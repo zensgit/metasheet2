@@ -306,6 +306,86 @@ describe('attendance comprehensive working-hours control helpers', () => {
     expect(db.queries.map(({ sql }) => sql).join('\n')).not.toMatch(/\b(INSERT|UPDATE|DELETE|PATCH)\b/i)
   })
 
+  it('snaps an hour cap to the nearest minute only within floating-point error', () => {
+    const cases = [
+      [4.1, 246],
+      [8.2, 492],
+      [1.1, 66],
+      [0.1, 6],
+      [160, 9600],
+      [4.11, 246],
+      [4.119, 247],
+      [4.125, 247],
+      [4.1166, 246],
+    ] as const
+
+    for (const [capHours, capMinutes] of cases) {
+      expect(helpers.normalizeAttendanceComprehensiveHoursPreviewInput({
+        userId: 'user-a',
+        policyDraft: { capHours, enforcement: 'block' },
+      })).toMatchObject({
+        ok: true,
+        input: { capMinutes },
+      })
+    }
+  })
+
+  it('treats a 4.1 hour cap and a 246 minute cap the same at exactly 246 minutes', () => {
+    for (const metric of ['planned', 'actual']) {
+      const fromHours = helpers.normalizeAttendanceComprehensiveHoursPreviewInput({
+        userId: 'user-a',
+        metric,
+        enforcement: 'block',
+        policyDraft: { capHours: 4.1 },
+      })
+      const fromMinutes = helpers.normalizeAttendanceComprehensiveHoursPreviewInput({
+        userId: 'user-a',
+        metric,
+        enforcement: 'block',
+        capMinutes: 246,
+      })
+      expect(fromHours).toMatchObject({ ok: true, input: { metric, enforcement: 'block', capMinutes: 246 } })
+      expect(fromMinutes).toMatchObject({ ok: true, input: { metric, enforcement: 'block', capMinutes: 246 } })
+
+      const atCapFromHours = helpers.buildAttendanceComprehensiveHoursComparison({
+        userId: 'user-a',
+        metric,
+        enforcement: 'block',
+        capMinutes: fromHours.input.capMinutes,
+        minutes: 246,
+      })
+      const atCapFromMinutes = helpers.buildAttendanceComprehensiveHoursComparison({
+        userId: 'user-a',
+        metric,
+        enforcement: 'block',
+        capMinutes: fromMinutes.input.capMinutes,
+        minutes: 246,
+      })
+      expect(atCapFromHours).toMatchObject({
+        metric,
+        capMinutes: 246,
+        minutes: 246,
+        excessMinutes: 0,
+        status: 'ok',
+      })
+      expect(atCapFromMinutes).toEqual(atCapFromHours)
+
+      expect(helpers.buildAttendanceComprehensiveHoursComparison({
+        userId: 'user-a',
+        metric,
+        enforcement: 'block',
+        capMinutes: fromHours.input.capMinutes,
+        minutes: 247,
+      })).toMatchObject({
+        metric,
+        capMinutes: 246,
+        minutes: 247,
+        excessMinutes: 1,
+        status: 'violation',
+      })
+    }
+  })
+
   it('previews actual comprehensive hours from attendance summary without planned producers', async () => {
     const db = createPreviewDb((sql) => {
       if (sql.includes('SELECT 1 FROM')) return [{ ok: 1 }]

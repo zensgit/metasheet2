@@ -144,6 +144,53 @@ test('history is an explicit read of this registration only, with no old copies 
   assert.doesNotMatch(JSON.stringify(await h.projectTargetStore.get({ tenantId, projectNo })), /Synthetic active|material_change_rules_history/)
 })
 
+test('operator suggestions round-trip for this registration and its earlier active version', async ({ h, body, get, set }) => {
+  const actions = {
+    quantity_increase: 'supplement', quantity_decrease: 'choose', added: 'append',
+    spec_changed: 'independent', material_changed: 'update',
+    designer_changed: 'log', remark_changed: 'must',
+  }
+  const manual = {
+    lead_days: 'reconfirm', purchase_reply: 'clear', arrival_date: 'recalculate',
+    warehouse_status: 'initialize', owner: 'reassign',
+  }
+  const extended = {
+    active: { ...rules.active, actions, manual },
+    saved: [{ ...rules.saved[0], actions: { added: 'choose' }, manual: { owner: 'keep' } }],
+  }
+  assert.deepEqual((await get({})).body.data.rules, defaultRules)
+  assert.equal((await set({ body: { ...body, rules: extended } })).body.data.version, 1)
+  assert.deepEqual((await get({})).body.data.rules, extended)
+  assert.equal((await set({ body: { ...body, expectedVersion: 1, rules: extended } })).body.data.written, false)
+  refusal(await set({ body: { ...body, rules: defaultRules } }), 409, conflict)
+  const next = { ...extended, active: { ...extended.active, manual: { ...manual, owner: 'keep' } } }
+  assert.equal((await set({ body: { ...body, expectedVersion: 1, rules: next } })).body.data.version, 2)
+  assert.deepEqual((await get({ query: { history: 'previous' } })).body.data.history, [{ version: 1, active: extended.active }])
+  assert.deepEqual((await get({})).body.data.rules, next)
+  assert.doesNotMatch(JSON.stringify(h.auditAppends), /quantity_increase|purchase_reply|reassign|recalculate/)
+})
+
+test('empty, unknown or unsafe choices anywhere in a plan reject the whole save', async ({ h, body, get, set }) => {
+  const fragments = [
+    { manual: {} }, { actions: {} }, { actions: null }, { manual: [] }, { unknown: {} },
+    { actions: { quantity_decrease: 'supplement' } }, { actions: { quantity_increase: 'append' } },
+    { actions: { spec_changed: 'log' } }, { actions: { remark_changed: 'auto' } },
+    { actions: { parent_changed: 'must' } }, { actions: { version_changed: 'warn' } },
+    { actions: { unrecognized: 'choose' } }, { actions: { constructor: 'choose' } },
+    { manual: { owner: 'clear' } }, { manual: { arrival_date: 'initialize' } },
+    { manual: { warehouse_status: 'recalculate' } }, { manual: { unrecognized: 'keep' } },
+    { overrides: { quantity_changed: 'auto' }, actions: { quantity_decrease: 'update' } },
+  ]
+  for (const fragment of fragments) {
+    for (const candidate of [
+      { ...rules, active: { ...rules.active, ...fragment } },
+      { ...rules, saved: [{ ...rules.saved[0], ...fragment }] },
+    ]) refusal(await set({ body: { ...body, rules: candidate } }), 400, invalid)
+  }
+  assert.equal((await get({})).body.data.version, 0)
+  assert.deepEqual(h.auditAppends, [])
+})
+
 test('history respects project, tier, tenant and query boundaries and is never writable directly', async ({ h, body, get, set }) => {
   const query = { history: 'previous' }
   refusal(await get({ query, user: { ...puller, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] } }), 403)

@@ -2726,22 +2726,12 @@ function mayReopenProtectedSpecification(consult) {
       || UNFINISHED_EXECUTION_STATUSES.includes(item.status)))
 }
 
-async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, plannedAt, runId, runOnlyReview, tableScopeReview, installedFieldProperties, extFieldMapping, confirmationDecisionResolver, b2aTrialRegistration, b2aClaimStore, b2aSourceObjects, b2aNow, targetFieldExistence, refreshGovernance, governedEntry = null, pullBatchLane = null, projectSelectedDispatchReview, prepareProtectedSpecReopen }) {
-  assertExtFieldMappingAgreesWithAction(action, extFieldMapping)
-  // 目标表字段存在性 — BEFORE the B2a contract, before the first source row, before any plan. A target
-  // whose template/ext columns are gone refuses here (422 TARGET_SCHEMA_INCOMPLETE), so no source read,
-  // no records read and no plan ever happens on a schema the writer could not address. Every entry
-  // point that plans (dry-run, reconcile, mvp-persist, apply) comes through this one line.
-  // 批次标识 BI-1b: while the switch is on, the two band ids ride the same round trip as OPTIONAL ids (never refusing).
-  const pullBatch = pullBatchLanes.pullBatchProbeStanza(pullBatchLane, await assertTargetFieldsExist(action, targetFieldExistence, pullBatchLanes.pullBatchProbeOptions(pullBatchLane)))
-  // THE GOVERNANCE CONSULT (PR-3a, P3-G1): before the B2a pre-read pin below (it can read the source schema
-  // when B2a is armed), so before every source read.
-  const refresh = refreshGovernance === undefined ? null : await consultForPlanning(refreshGovernance, { action, parameters })
-  if (refresh && refresh.governed) {
-    installedFieldProperties = refresh.planningInputs.installedFieldProperties
-    extFieldMapping = refresh.planningInputs.extFieldMapping
-    assertExtFieldMappingAgreesWithAction(action, extFieldMapping)
-  }
+// The pre-create check and actual preview must agree on the source, root selection, bounds and
+// read hardening. Only the latter has a sheet, a refresh ledger and a write plan.
+async function readProjectExpansion({
+  action, parameters, sourceAdapter, extFieldMapping, b2aTrialRegistration, b2aClaimStore,
+  b2aSourceObjects, b2aNow, governedEntry = null, refresh = null, requireCompleteBatch = false,
+}) {
   // R-69 1b-i — CHECKPOINT 1, BEFORE THE SOURCE READ: the signal, then `await checkpoint()`, ahead of the
   // first call that can touch the source (the armed B2a schema pin just below reads its schema). No-op
   // unless a governed entry passed a signal or a checkpoint.
@@ -2782,9 +2772,10 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     // reconcile all come through here), so this lane's expansion always carries `readPhase`.
     // The walk's output does not depend on it; only how many reads are in flight does.
     readConcurrency: actionReadConcurrency(action),
-    // E3-02's 断游标 half. Armed only: a page that claims `done: false` and offers no cursor stops
-    // being a silent truncation and becomes a refusal.
-    requireCompleteBatch: Boolean(b2aTrialRegistration),
+    // E3-02's 断游标 half: a page that claims `done: false` and offers no cursor stops being a silent
+    // truncation and becomes a refusal. Armed only, and for the first pull's source check, which says whether an
+    // assembly has components: a batch that broke off cannot.
+    requireCompleteBatch: requireCompleteBatch || Boolean(b2aTrialRegistration),
     // PR-3a: the #6502 demand-evidence recorder opens on THIS key, for a governed project only (a conditional
     // spread, never `demandEvidence: undefined`): a not-governed expansion stays byte-identical.
     ...(refresh && refresh.governed ? { demandEvidence: refresh.evidenceOptions } : {}),
@@ -2803,6 +2794,59 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     sourceAdapter,
     sourceObjects: b2aSourceObjects,
     extFieldMapping,
+  })
+  return { expansion, b2aSchemaContract }
+}
+
+// Only a verdict leaves this read. Never return source rows or mint a write token for a missing target.
+async function checkStockPreparationProjectSource(input) {
+  const action = normalizeStockPreparationActionConfig(input.action)
+  const parameters = normalizeActionParameters(input.parameters)
+  assertExtFieldMappingAgreesWithAction(action, input.extFieldMapping)
+  const b2aSourceObjects = stockPreparationB2aSourceObjects({
+    registry: input.b2aTrialRegistry, action, resolvedSourceObjects: input.b2aSourceObjects,
+  })
+  const b2aTrialRegistration = await assertB2aTrialForStockPreparationRead({
+    registry: input.b2aTrialRegistry, store: input.b2aClaimStore, operationClaim: input.b2aOperationClaim,
+    tenantId: input.tenantId, action, parameters, runId: input.b2aRunId,
+    purpose: B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION, now: input.now, sourceObjects: b2aSourceObjects,
+  })
+  const { expansion } = await readProjectExpansion({
+    action, parameters, sourceAdapter: input.sourceAdapter, extFieldMapping: input.extFieldMapping,
+    b2aTrialRegistration, b2aSourceObjects, b2aClaimStore: input.b2aClaimStore, b2aNow: input.now,
+    requireCompleteBatch: true,
+  })
+  if (expansion.status === 'not_found' && !expansion.errors.length) return 'not_found'
+  if (!(expansion.summary.rootMatches > 0)) return 'failed'
+  // The regular preview can route a large BOM to background processing, or refer individual
+  // rows for review. Neither is permission to write. A read fault or timeout is never a match.
+  if (expansion.errors.length && (!isLargeBomBoundedExpansion(expansion)
+    || expansion.errors.some(error => error.type === 'read_time_limit_exceeded'))) return 'failed'
+  // PLM answered, and an active BOM in it has no component rows: trying again changes nothing until PLM is completed.
+  if (hasHardApplyBlockingRowErrors(expansion)) return 'incomplete'
+  if (expansion.rows.length > 0) return 'ready'
+  return expansion.status === 'expanded' ? 'empty' : 'failed'
+}
+
+async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, plannedAt, runId, runOnlyReview, tableScopeReview, installedFieldProperties, extFieldMapping, confirmationDecisionResolver, b2aTrialRegistration, b2aClaimStore, b2aSourceObjects, b2aNow, targetFieldExistence, refreshGovernance, governedEntry = null, pullBatchLane = null, projectSelectedDispatchReview, prepareProtectedSpecReopen }) {
+  assertExtFieldMappingAgreesWithAction(action, extFieldMapping)
+  // 目标表字段存在性 — BEFORE the B2a contract, before the first source row, before any plan. A target
+  // whose template/ext columns are gone refuses here (422 TARGET_SCHEMA_INCOMPLETE), so no source read,
+  // no records read and no plan ever happens on a schema the writer could not address. Every entry
+  // point that plans (dry-run, reconcile, mvp-persist, apply) comes through this one line.
+  // 批次标识 BI-1b: while the switch is on, the two band ids ride the same round trip as OPTIONAL ids (never refusing).
+  const pullBatch = pullBatchLanes.pullBatchProbeStanza(pullBatchLane, await assertTargetFieldsExist(action, targetFieldExistence, pullBatchLanes.pullBatchProbeOptions(pullBatchLane)))
+  // THE GOVERNANCE CONSULT (PR-3a, P3-G1): before the B2a pre-read pin below (it can read the source schema
+  // when B2a is armed), so before every source read.
+  const refresh = refreshGovernance === undefined ? null : await consultForPlanning(refreshGovernance, { action, parameters })
+  if (refresh && refresh.governed) {
+    installedFieldProperties = refresh.planningInputs.installedFieldProperties
+    extFieldMapping = refresh.planningInputs.extFieldMapping
+    assertExtFieldMappingAgreesWithAction(action, extFieldMapping)
+  }
+  const { expansion, b2aSchemaContract } = await readProjectExpansion({
+    action, parameters, sourceAdapter, extFieldMapping, b2aTrialRegistration, b2aClaimStore,
+    b2aSourceObjects, b2aNow, governedEntry, refresh,
   })
   const hasGlobalErrors = Array.isArray(expansion.errors) && expansion.errors.length > 0
   const hasHardRowErrors = hasHardApplyBlockingRowErrors(expansion)
@@ -4298,6 +4342,7 @@ module.exports = {
   resolveTargetFieldIds,
   createTargetScopedRecordsApi,
   dryRunStockPreparationAction,
+  checkStockPreparationProjectSource,
   observeSelectedDispatchFromArchive,
   largeBomBackgroundExpansionCaps,
   prepareStockPreparationConfirmationDecisions,

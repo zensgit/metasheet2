@@ -252,6 +252,8 @@ export default defineConfig({
       'tests/integration/org-directory-sources-regression.db.test.ts',
       // MO-A1a repair, negative test round 5: the reds and the green regression (own scratch database); approval-db lane.
       'tests/integration/org-directory-sources-attacks-round5.db.test.ts',
+      // MO-A1b enforcing mode and the source commands: own scratch database; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-directory-sources-enforcing.db.test.ts',
       // MO-S2b manifests vs the migrated schema: own scratch database; approval-db lane of plugin-tests.yml.
       'tests/integration/org-reference-manifests.db.test.ts',
       // MO-S2b attack round 4: the reds and the recovered regressions; approval-db lane.
@@ -262,6 +264,13 @@ export default defineConfig({
       'tests/integration/org-reference-manifests-regression-round5.db.test.ts',
       // MO-A2a organization registry: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/org-registry.db.test.ts',
+      // MO-A2b organization lifecycle: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-lifecycle.db.test.ts',
+      // MO-A2b review round 6: directory administration by acting organization and compatibility responses (real
+      // database), and the fallback acceptance (its own scratch database, latched); approval-db lane of plugin-tests.yml.
+      'tests/integration/directory-acting-org.db.test.ts',
+      'tests/integration/directory-compat-responses.db.test.ts',
+      'tests/integration/multi-org-latch-fallback.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.
@@ -1672,6 +1681,9 @@ export default defineConfig({
       // tables): real Postgres only — excluded HERE so it cannot skip-green, whole-file wired into
       // `Run multitable real-DB integration` in plugin-tests.yml. Two-point wiring.
       'tests/integration/multitable-automation-run-integration-job-realdb.test.ts',
+      // iPaaS S3-a1 call_connection saves (action CHECK, concurrent PATCH, retry refusal): real Postgres only,
+      // whole-file wired into `Run multitable real-DB integration` in plugin-tests.yml.
+      'tests/integration/multitable-automation-call-connection-realdb.test.ts',
       // Delivery-result truthfulness: the real EmailNotificationChannel driven through the executor's two-phase
       // send_email path against the REAL outbound-intent ledger + AutomationLogService.getStats — real Postgres
       // only (EXPECT_DB sentinel throws at import without it), excluded HERE so it cannot skip-green in the

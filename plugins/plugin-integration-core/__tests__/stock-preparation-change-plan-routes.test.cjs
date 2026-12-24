@@ -1856,6 +1856,49 @@ function manualProposal(proposal) {
   return { ...proposal, records: proposal.records.map(record => ({ ...record, dispositionCheck: 'manual' })) }
 }
 
+test('only an authorized private proposal can read the registered receipt rules, independently of the current settings', async () => {
+  const flag = 'MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED'
+  const previous = process.env[flag]
+  const plan = { version: 1, active: { preset: 'custom', name: 'private archived name', overrides: {}, manual: { owner: 'reassign' } } }
+  let snapshot = plan
+  let reads = 0
+  const service = { sandboxOnly: true, execute: assert.fail, async readReceiptRules() { reads++; return snapshot } }
+  const st = await suspendedWorld({ stockPreparationSelectedDispatch: service })
+  try {
+    process.env[flag] = 'true'
+    st.h.context.config.stockPrepApplySandbox.captureSelectedDispatchPreviews = true
+    st.registryRow().material_change_rules_version = 8
+    const response = await current(st)
+    assert.equal(response.headers['Cache-Control'], 'private, no-store')
+    assert.deepEqual(dataOf(response).materialRulesAtReceipt, plan)
+    assert.equal(dataOf(response).materialRulesBinding.version, 8)
+    assert.equal(reads, 1)
+    const holds = dataOf(await listHolds(st))
+    assert.doesNotMatch(JSON.stringify(holds), /private archived name|reassign|materialRulesAtReceipt/)
+    for (const recordCursor of [0, 1]) {
+      const page = dataOf(await current(st, { receipt: holds.readReceipt.id, recordLimit: 1, recordCursor }))
+      assert.equal(page.proposal.recordPage.index, recordCursor)
+      assert.deepEqual(page.materialRulesAtReceipt, plan)
+    }
+    for (const user of [READER, OPERATOR]) {
+      const denied = await current(st, { receipt: holds.readReceipt.id }, { user })
+      assert.equal(denied.statusCode, 403)
+      assert.doesNotMatch(JSON.stringify(denied.body), /private archived name|reassign/)
+    }
+    assert.equal(reads, 3)
+    snapshot = { ...plan, saved: [plan.active] }
+    assert.equal(dataOf(await current(st)).materialRulesAtReceipt, null)
+    st.h.context.config.stockPrepApplySandbox.captureSelectedDispatchPreviews = false
+    assert.equal(dataOf(await current(st)).materialRulesAtReceipt, null)
+    assert.equal(reads, 4)
+    assert.doesNotMatch(JSON.stringify(st.audits()), /private archived name|reassign|materialRulesAtReceipt/)
+  } finally {
+    if (previous === undefined) delete process.env[flag]
+    else process.env[flag] = previous
+    st.restore()
+  }
+})
+
 test('CR-RULES the private plan pins its original registration without exposing any settings or changing review gates', async () => {
   const st = await suspendedWorld()
   try {

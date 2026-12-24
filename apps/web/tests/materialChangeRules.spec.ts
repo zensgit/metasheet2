@@ -3,12 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '../src/utils/api'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import {
-  createMaterialRulesApi, MaterialRulesHistoryChangedError, parseMaterialChangeRules, type MaterialChangeRules,
+  createMaterialRulesApi, MaterialRulesHistoryChangedError, parseMaterialChangeRules, sameRules, type MaterialChangeRules,
 } from '../src/services/integration/stockPreparation/materialChangeRules'
 import {
   allowedLevels, defaultPlan, dispositionChangeTypes, levels, presetIds,
 } from '../src/services/integration/stockPreparation/materialDisposition'
 
+import { actionChoices, manualChoices } from '../src/services/integration/stockPreparation/materialRuleOptions'
 vi.mock('../src/utils/api', () => ({ apiFetch: vi.fn() }))
 const fetch = vi.mocked(apiFetch)
 const require = createRequire(import.meta.url)
@@ -23,6 +24,22 @@ const revision = (): MaterialChangeRules => ({
   active: { ...defaultPlan('spare'), overrides: { version_changed: 'must' } },
   saved: [{ ...defaultPlan('custom'), name: 'Version check', overrides: { version_changed: 'warn' } }],
 })
+it('preserves each allowed action and manual instruction across both readers and rejects unknown choices', () => {
+  for (const [group, choices] of Object.entries({ actions: actionChoices, manual: manualChoices })) {
+    for (const [key, values] of Object.entries(choices)) {
+      for (const value of [...values, 'invalid']) {
+        const rules = { active: { ...defaultPlan('std'), [group]: { [key]: value } }, saved: [] }
+        const accepted = value !== 'invalid'
+        expect(plugin.parseMaterialChangeRules(rules)).toEqual(accepted ? rules : null)
+        if (accepted) {
+          expect(parseMaterialChangeRules(rules)).toEqual(rules)
+          expect(sameRules(empty(), rules)).toBe(false)
+        } else expect(() => parseMaterialChangeRules(rules)).toThrow('Invalid material change rules')
+      }
+    }
+  }
+})
+
 const data = () => ({
   projectNo: project, targetId: 'target-a', sheetId: 'sheet-a', status: 'active',
   may: { set: true }, version: 7, rules: empty(),
@@ -36,6 +53,42 @@ function fail(status: number, code: string) {
 beforeEach(() => { fetch.mockReset() })
 
 describe('project material change rules validation', () => {
+  it('validates each named built-in slot and reserves its original names in both languages', () => {
+    const std = { ...defaultPlan('std'), name: 'Workshop' }
+    const custom = { ...defaultPlan('custom'), name: 'Assembly' }
+    const rules = { ...empty(), builtinOverrides: { std } }
+    for (const input of [
+      rules,
+      { ...rules, builtinOverrides: { std, custom, spare: defaultPlan('spare') } },
+      { ...rules, builtinOverrides: { std: { ...std, name: 'STANDARD EQUIPMENT' } } },
+    ]) {
+      expect(plugin.parseMaterialChangeRules(input)).toEqual(input)
+      expect(parseMaterialChangeRules(input)).toEqual(input)
+    }
+    for (const slots of [null, [], undefined, new Date(), { std: custom }, { extra: std },
+      { constructor: std }, { std: { ...std, revision: 1 } },
+      { std: { ...std, overrides: { removed: 'log' } } },
+      { std, custom: { ...custom, name: ' workshop ' } },
+      { std: { ...std, name: ' 非标设备 ' } }, { std: { ...std, name: 'CUSTOM EQUIPMENT' } },
+    ]) {
+      const input = { ...empty(), builtinOverrides: slots }
+      expect(plugin.parseMaterialChangeRules(input)).toBeNull()
+      expect(() => parseMaterialChangeRules(input)).toThrow()
+    }
+    for (const name of [' workshop ', '标准设备', 'STANDARD EQUIPMENT']) {
+      const conflict = { ...rules, saved: [{ ...std, name }] }
+      expect(plugin.parseMaterialChangeRules(conflict)).toBeNull()
+      expect(() => parseMaterialChangeRules(conflict)).toThrow()
+    }
+    const noSlots = { ...empty(), builtinOverrides: {} }
+    expect(plugin.parseMaterialChangeRules(noSlots)).toEqual(empty())
+    expect(parseMaterialChangeRules(noSlots)).toEqual(empty())
+    expect(sameRules(noSlots, empty())).toBe(true)
+    expect(sameRules(empty(), rules)).toBe(false)
+    expect(sameRules(rules, parseMaterialChangeRules(rules))).toBe(true)
+    expect(sameRules(rules, { ...rules, builtinOverrides: { std: { ...std, manual: { owner: 'reassign' } } } })).toBe(false)
+  })
+
   it.each(presetIds)('matches the real plugin for every field/level in active and saved %s plans', preset => {
     for (const type of dispositionChangeTypes) {
       for (const level of levels) {

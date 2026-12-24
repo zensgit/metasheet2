@@ -30,6 +30,7 @@ import {
   evaluateFilterNode,
   evaluateMetaFilterCondition,
   collectLeafConditions,
+  findAttendanceMirrorTracedShortcutSource,
   type RecordPatchRouteContext,
   type MetaFilterCondition,
 } from './univer-meta'
@@ -404,7 +405,7 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
         if (!patchContext.readableEchoFieldIds.has(parsed.data.fieldId!)) {
           return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Field not found: ${parsed.data.fieldId}` } })
         }
-        const resolved = resolvePersistedShortcutConfig(patchContext, parsed.data.fieldId!)
+        const resolved = await resolvePersistedShortcutConfig(req, query, sheetId, patchContext, parsed.data.fieldId!)
         if ('error' in resolved) {
           return res.status(resolved.httpStatus).json({ ok: false, error: { code: resolved.code, message: resolved.error } })
         }
@@ -513,7 +514,7 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
         return res.status(403).json({ ok: false, error: { code: 'FIELD_FORBIDDEN', message: `AI shortcut target field is not editable: ${fieldId}` } })
       }
 
-      const resolved = resolvePersistedShortcutConfig(patchContext, fieldId)
+      const resolved = await resolvePersistedShortcutConfig(req, query, sheetId, patchContext, fieldId)
       if ('error' in resolved) {
         return res.status(resolved.httpStatus).json({ ok: false, error: { code: resolved.code, message: resolved.error } })
       }
@@ -741,7 +742,7 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
         return res.status(403).json({ ok: false, error: { code: 'FIELD_FORBIDDEN', message: `AI shortcut target field is not editable: ${fieldId}` } })
       }
 
-      const resolved = resolvePersistedShortcutConfig(patchContext, fieldId)
+      const resolved = await resolvePersistedShortcutConfig(req, query, sheetId, patchContext, fieldId)
       if ('error' in resolved) {
         return res.status(resolved.httpStatus).json({ ok: false, error: { code: resolved.code, message: resolved.error } })
       }
@@ -1841,12 +1842,15 @@ async function commitOneRecord(args: {
   }
 }
 
-function resolvePersistedShortcutConfig(
+async function resolvePersistedShortcutConfig(
+  req: Request,
+  query: QueryFn,
+  sheetId: string,
   patchContext: RecordPatchRouteContext,
   fieldId: string,
-):
+): Promise<
   | { config: AiShortcutConfig }
-  | { error: string; httpStatus: number; code: string } {
+  | { error: string; httpStatus: number; code: string }> {
   const field = patchContext.fields.find((candidate) => candidate.id === fieldId)
   if (!field) {
     return { error: `Field not found: ${fieldId}`, httpStatus: 404, code: 'NOT_FOUND' }
@@ -1859,6 +1863,11 @@ function resolvePersistedShortcutConfig(
   if ('error' in parsed) {
     return { error: `Persisted aiShortcut config is invalid: ${parsed.error}`, httpStatus: 400, code: 'VALIDATION_ERROR' }
   }
+  // AOI-17: under enforcement, a saved config whose source field now traces to an attendance mirror (a field re-typed
+  // since it was saved) is refused for every organization (findAttendanceMirrorTracedShortcutSource); a source deleted
+  // since is skipped and any other source answers as with the switch off. Switch off: no statement.
+  const traced = await findAttendanceMirrorTracedShortcutSource(req, query, sheetId, patchContext.fields, parsed.config.sourceFieldIds)
+  if (traced) return { error: `aiShortcut source field is not available to this shortcut: ${traced}`, httpStatus: 400, code: 'VALIDATION_ERROR' }
   return { config: parsed.config }
 }
 
