@@ -27,6 +27,7 @@ const { sheetWriteScopeKey, PROJECT_WRITE_LOCK_TABLE } = require('./stock-prepar
 const { __internals: { queryAllRecords, recordData, READ_MAX_PAGES } } = require('./stock-preparation-snapshot-reads.cjs')
 const { createTargetScopedRecordsApi } = require('./stock-preparation-table-actions.cjs')
 const { originalArchivePayloadDigest } = require('./stock-preparation-selected-original-archive.cjs')
+const { rulesAtReceipt, parseRulesAtReceipt } = require('./stock-preparation-material-change-rules.cjs')
 
 const TABLE = 'integration_stock_prep_selected_source'
 const MEMBERS = 'integration_stock_prep_selected_source_member'
@@ -969,7 +970,7 @@ function createSelectedRuntimeSource({ db, recordsApi, provisioning, permission,
           const before = await verifiedDualSpec(scope, action, receipt, api)
           if (!onlySpecificationChanged(before, draft, key, from, to)) return null
         }
-        await persistStockPreparationSyncRun({ permission, recordsApi: api, provisioning,
+        const persisted = await persistStockPreparationSyncRun({ permission, recordsApi: api, provisioning,
           targetProjectId: `${scope.tenantId}:integration-core`, lockTenantId: scope.tenantId,
           ...ids, allocateSnapshotVersion: true, sourceSystem: action.source.kind,
           sourceProjectNo: scope.projectNo, expansionResult: draft.expansionResult, readPlan: action.source.readPlan })
@@ -983,7 +984,8 @@ function createSelectedRuntimeSource({ db, recordsApi, provisioning, permission,
         if (!bundle) throw new Error('STOCK_PREP_SELECTED_ARCHIVE_CONFLICT')
         stored.verified_preview_state_version = !found.protectedReopen && !found.restoration
           && witnessedPreview(locked, input, true, bundle) ? anchor.stateVersion : 0
-        await trx.insertOne(TABLE, stored)
+        await trx.insertOne(TABLE, { ...stored, material_rules_at_receipt:
+          persisted?.persisted === true && persisted.mode === 'created' ? rulesAtReceipt(locked.registry) : null })
         for (const member of anchor.members) {
           await trx.insertOne(MEMBERS, { ...lookup, hold_id: member.id, occurrence_digest: stored.occurrence_digest })
         }
@@ -1112,7 +1114,12 @@ function createSelectedRuntimeSource({ db, recordsApi, provisioning, permission,
       if (persisted?.persisted !== true || persisted.mode !== 'created') throw new Error('STOCK_PREP_SELECTED_ARCHIVE_CONFLICT')
       const bundle = await verified(scope, stored, action, api, true)
       if (!bundle) throw new Error('STOCK_PREP_SELECTED_ARCHIVE_CONFLICT')
-      await trx.insertOne(TABLE, stored)
+      const { registration_id, ...target } = keys
+      const registry = await trx.selectOneForUpdate('integration_stock_prep_project_target', target)
+      if (registry?.id !== registration_id || registry.status !== 'active' || Object.entries(target).some(([k, v]) => registry[k] !== v)) {
+        throw new Error('STOCK_PREP_SELECTED_ARCHIVE_CONFLICT')
+      }
+      await trx.insertOne(TABLE, { ...stored, material_rules_at_receipt: rulesAtReceipt(registry) })
       const retained = await trx.selectOne(TABLE, membershipOf(stored))
       if (!retained || Object.entries(stored).some(([key, expected]) =>
         (key === 'source_version' || key === 'verified_preview_state_version' ? parseStrictVersion(retained[key]) : retained[key]) !== expected)) {
@@ -1140,7 +1147,7 @@ function createSelectedRuntimeSource({ db, recordsApi, provisioning, permission,
       || (binding.snapshotVersion !== undefined && binding.snapshotVersion !== link.sourceVersion)) return null
     return resume(trx, binding, links, locked.anchor, row, action)
   }
-  async function readWithin(trx, binding, action = binding?.action, { allowCompleted = false } = {}) {
+  async function readWithin(trx, binding, action = binding?.action, { allowCompleted = false, includeReceiptRules = false } = {}) {
     const locked = await current(trx, binding, binding, allowCompleted)
     if (!locked || !action) return null
     if (!locked.anchor.members.length) return readCompleted(trx, binding, locked, action)
@@ -1150,7 +1157,8 @@ function createSelectedRuntimeSource({ db, recordsApi, provisioning, permission,
       || (binding.snapshotVersion !== undefined && parseStrictVersion(row.source_version) !== binding.snapshotVersion)) return null
     const prior = await priorLinks(trx, binding, binding.actorId, locked, row)
     const bundle = prior && await resume(trx, binding, prior, locked.anchor, row, action, recordsApi)
-    return bundle && { ...bundle, readInterveningHeldLines: (hold, link) =>
+    return bundle && { ...bundle, ...(includeReceiptRules ? { materialRulesAtReceipt: parseRulesAtReceipt(row.material_rules_at_receipt) } : {}),
+      readInterveningHeldLines: (hold, link) =>
       interveningLines(trx, binding, action, row, locked.anchor, hold, link) }
   }
   async function readHistoryWithin(trx, scope, receipt, action = scope?.action) {

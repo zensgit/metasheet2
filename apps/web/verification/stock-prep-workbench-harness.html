@@ -4,6 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>备料工作台 browser acceptance harness</title>
+    <style>
+      /* The standalone router has no App.vue shell to establish the available height. */
+      html, body, #app { height: 100%; margin: 0; }
+    </style>
     <!-- Only this document's embed host uses the harness grid. API fixtures never intercept source modules. -->
     <script type="importmap">
       {

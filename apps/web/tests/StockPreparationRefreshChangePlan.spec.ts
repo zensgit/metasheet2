@@ -199,6 +199,7 @@ interface ServerState {
   myReductionsAnswer?: () => Response
   pendingReviews: number
   rulesBinding?: Record<string, unknown>
+  receiptRules?: unknown
   rulesResponse?: (method: string, body: Record<string, unknown> | null) => Response | Promise<Response>
   originalResponse?: () => Response | Promise<Response>
   requests: Array<{ url: string; method: string; body: Record<string, unknown> | null }>
@@ -359,6 +360,7 @@ function router(state: ServerState) {
           data: {
             refresh: summaryOf(state),
             materialRulesBinding: state.rulesBinding,
+            materialRulesAtReceipt: state.receiptRules,
             selectedDispatch: state.selectedDispatch,
             proposal: { ...state.proposal, recordPage: proposalPage.page, records: proposalPage.slice },
             current: { confirmed, written },
@@ -643,6 +645,25 @@ describe('Single-row dispatch from the current change plan', () => {
   function offered(candidates: unknown[], allowedModes = ['supplement', 'independent']) {
     return { holds: [{ ...selectedDispatch.holds[0], candidates, allowedModes }] }
   }
+
+  it('projects exactly the selected addition while preserving the original quantity and dispatch confirmation', async () => {
+    const state = serverState({ selectedDispatch: offered(labeledCandidates) })
+    const root = await mountView(state)
+    const preview = () => control(root, 'stock-prep-plan-sheet-preview')
+    const rows = () => [...preview().querySelectorAll<HTMLTableRowElement>('tbody tr')]
+    expect(rows()).toHaveLength(1)
+    await click(control(root, 'stock-prep-selected-dispatch-open'))
+    await choose(root, 'supplement-1')
+    expect(rows().map(row => [row.cells[2].textContent, row.cells[4].textContent])).toEqual([['1', '1'], ['—', '1']])
+    expect(rows()[1].dataset.effect).toBe('append')
+    await choose(root, 'independent')
+    expect(rows()[1].cells[4].textContent).toBe('6')
+    expect(rows()[1].textContent).toContain('独立需求')
+    expect(control(root, 'stock-prep-selected-dispatch-submit').disabled).toBe(true)
+    await click(control(root, 'stock-prep-selected-dispatch-open'))
+    expect(rows()).toHaveLength(1)
+    expect(state.requests.every(request => request.method === 'GET')).toBe(true)
+  })
 
   it.each([false, true])('requires a fresh dispatch decision only if field levels changed (%s)', async changedLevel => {
     const record = planRecord(1, { fields: {
@@ -1503,6 +1524,10 @@ describe('Single-row dispatch from the current change plan', () => {
         treatment: 'keep', fingerprint: preflight.fingerprint, allocations },
     }])
     expect(q(root, 'stock-prep-reduction-verified')?.textContent).toContain('仅本次核对通过，未更改备料数量')
+    const projected = [...control(root, 'stock-prep-plan-sheet-preview').querySelectorAll<HTMLTableRowElement>('tbody tr')]
+    expect(projected.map(row => [row.cells[1].textContent?.trim(), row.cells[4].textContent])).toEqual([['M1', '4'], ['M2', '1']])
+    expect(projected[1].cells[0].textContent).toBe('关联备料记录')
+    expect(projected.every(row => row.textContent?.includes('单独确认扣减'))).toBe(true)
     expect(q(root, 'stock-prep-selected-reduction-apply')).toBeNull()
     expect(submit.disabled).toBe(true)
     await fillReduction(root, 1, '0')
@@ -2919,6 +2944,72 @@ describe('Material change dispositions within the governed plan', () => {
       return comparison as HTMLTableElement
     }
 
+    it('keeps earlier batch priorities and manual instructions when the editable order plan changes', async () => {
+      const state = fieldPlan([material(1, { sourceVersion: revision }), material(2, { totalQuantity: richFields.totalQuantity })])
+      state.receiptRules = { version: 2, active: { preset: 'spare', name: '备件留档', overrides: {}, manual: { purchase_reply: 'reconfirm' } } }
+      state.rulesResponse = (method, body) => orderRules({
+        may: { set: true }, ...(method === 'POST' ? { written: true, version: 4, rules: body?.rules } : {}),
+      })
+      const root = await mountView(state)
+      const receipt = q(root, 'stock-prep-receipt-rules')!
+      expect(receipt.textContent).toContain('备件留档')
+      expect(receipt.textContent).toContain('v2')
+      expect(receipt.querySelectorAll('dd')[1].textContent).toBe('重新确认')
+      expect(q(table(root), 'stock-prep-material-suggestion')?.textContent).toContain('仅记录')
+      await click(control(root, 'stock-prep-material-filter-log'))
+      expect(table(root).tBodies[0].rows).toHaveLength(1)
+      await click(control(root, 'stock-prep-material-filter-all'))
+      const settings = root.querySelector<HTMLDetailsElement>('details.sp-plan__order-rules')!
+      expect(settings.open).toBe(false)
+      settings.querySelector('summary')!.click()
+      expect(settings.open).toBe(true)
+      await press(root, '非标设备')
+      expect(state.requests.every(request => request.method === 'GET')).toBe(true)
+      await press(settings, '保存')
+      expect(settings.textContent).toContain('订单方案 v4')
+      expect(q(table(root), 'stock-prep-material-suggestion')?.textContent).toContain('仅记录')
+      expect(q(root, 'stock-prep-receipt-rules')?.textContent).toContain('备件留档')
+      expect(state.requests.filter(request => request.method === 'POST')).toEqual([
+        expect.objectContaining({ body: expect.objectContaining({ expectedVersion: 3, rules: expect.objectContaining({
+          active: expect.objectContaining({ preset: 'custom' }),
+        }) }) }),
+      ])
+    })
+
+    it.each([null, { version: 4, active: { preset: 'std', name: '标准设备', overrides: {} } },
+      { version: 0, active: { preset: 'custom', name: '非标设备', overrides: {} } },
+      { version: 1, active: { preset: 'std', name: '标准设备', overrides: {}, manual: { owner: 'clear' } } },
+    ])('does not present today’s rules as an unverifiable batch snapshot %#', async receipt => {
+      const state = fieldPlan([material(1, { sourceVersion: revision })])
+      state.receiptRules = receipt
+      const root = await mountView(state)
+      expect(q(root, 'stock-prep-receipt-rules')).toBeNull()
+      expect(q(root, 'stock-prep-receipt-rules-unavailable')).not.toBeNull()
+      expect(q(table(root), 'stock-prep-material-suggestion')?.textContent).toContain('人工核对')
+    })
+
+    it.each([
+      ['supplement', '建议补差额 +4'], ['independent', '建议新增独立需求 +6'], ['choose', '每次人工选择'],
+    ])('suggests %s only for a single verified quantity basis, without selecting it', async (action, text) => {
+      const state = fieldPlan([material(1, { totalQuantity: { before: 2, after: 6 } })])
+      state.receiptRules = { version: 1, active: { preset: 'std', name: '数量核对', overrides: {}, actions: { quantity_increase: action } } }
+      const candidate = { basis: 2, delta: 4, modelTreatmentRequired: false, selection: {
+        candidateSetFingerprint: '2'.repeat(64), snapshotBatchId: 'batch-3', snapshotLineId: 'line-3',
+        snapshotVersion: 3, demandId: 'demand-2', references: [{ recordId: 'rec_syn_1', recordVersion: 1 }],
+      } }
+      const hold = { holdId: 'hold_syn_c1', sourceQuantity: 6, allowedModes: ['supplement', 'independent'], candidates: [candidate] }
+      state.selectedDispatch = { holds: [hold] }
+      const root = await mountView(state)
+      expect(q(root, 'stock-prep-rule-advice')?.textContent).toContain(text)
+      expect(q(root, 'stock-prep-selected-dispatch')).toBeNull()
+      expect(control(root, 'stock-prep-refresh-change-plan-confirm').disabled).toBe(true)
+      state.selectedDispatch = { holds: [{ ...hold, candidates: [candidate, { ...candidate, basis: 5, delta: 1,
+        selection: { ...candidate.selection, demandId: 'demand-5' } }] }] }
+      await click(control(root, 'stock-prep-refresh-change-plan'))
+      expect(q(root, 'stock-prep-rule-advice')).toBeNull()
+      expect(state.requests.every(request => request.method === 'GET')).toBe(true)
+    })
+
     function levelForValue(root: HTMLElement, value: string) {
       const row = [...table(root).tBodies[0].rows].find(item => item.textContent?.includes(value))
       return row?.querySelector(fieldSelector)?.getAttribute('data-level')
@@ -2940,6 +3031,21 @@ describe('Material change dispositions within the governed plan', () => {
       expect(control(root, 'stock-prep-refresh-defer-record').disabled).toBe(false)
       expect(q(root, 'stock-prep-selected-dispatch-open')).toBeNull()
       expect(control(root, 'stock-prep-refresh-change-plan-confirm').disabled).toBe(true)
+      expect(state.requests.every(request => request.method === 'GET')).toBe(true)
+    })
+
+    it('projects the selected original row without acknowledging the whole plan or updating a negative quantity', async () => {
+      const state = fieldPlan([material(1, { totalQuantity: { before: 2, after: 5 } }), material(2, { totalQuantity: { before: 6, after: 3 } })])
+      const root = await mountView(state)
+      const preview = () => control(root, 'stock-prep-plan-sheet-preview')
+      const rows = () => [...preview().querySelectorAll<HTMLTableRowElement>('tbody tr')]
+      expect(root.querySelectorAll('[data-testid="stock-prep-preview-original"]')).toHaveLength(1)
+      await click(control(root, 'stock-prep-preview-original'))
+      expect(rows().map(row => [row.dataset.effect, row.cells[4].textContent])).toEqual([['update', '5'], ['review', '6']])
+      expect(root.querySelector<HTMLInputElement>(ackSelector)?.checked).toBe(false)
+      expect(control(root, 'stock-prep-refresh-change-plan-confirm').disabled).toBe(true)
+      await click(control(root, 'stock-prep-refresh-change-plan'))
+      expect(rows()[0].cells[4].textContent).toBe('2')
       expect(state.requests.every(request => request.method === 'GET')).toBe(true)
     })
 
@@ -3059,6 +3165,7 @@ describe('Material change dispositions within the governed plan', () => {
       expect(note()).not.toContain('可等下次拉取')
       await click(defer()[1])
       expect(note()).toContain('2 项已暂缓')
+      expect(root.querySelectorAll('[data-testid="stock-prep-plan-sheet-row"][data-effect="defer"]')).toHaveLength(2)
       expect(note()).toContain('可等下次拉取再核对')
       expect(note()).toContain('未解决的同一项仍会显示，内容改变后需重新核对')
       expect(q(root, 'stock-prep-refresh-change-plan-confirm-why')?.textContent).toContain('保持未勾选即可')
