@@ -6,10 +6,12 @@
  * - unknown body keys and any query parameter are refused before any write;
  * - a refusal of the database is answered by its constraint name; anything else is one fixed 500 sentence with no
  *   driver text;
- * - a successful command writes one audit record after its transaction.
+ * - a successful command writes one audit record after its transaction;
+ * - closing the registry needs MULTI_ORG_ENABLED exactly 'true': otherwise 409 MULTI_ORG_DISABLED right after the
+ *   administrator check, before any input check, read, write or audit (final review of 1d6223dd4, item 3).
  */
 import type { Request, Response } from 'express'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const pgMocks = vi.hoisted(() => ({ query: vi.fn(), transaction: vi.fn() }))
 vi.mock('../../src/db/pg', () => ({ pool: null, query: pgMocks.query, transaction: pgMocks.transaction, getPoolStats: vi.fn() }))
@@ -18,7 +20,7 @@ vi.mock('../../src/audit/audit', () => ({ auditLog: auditMocks.auditLog }))
 const rbacMocks = vi.hoisted(() => ({ isAdmin: vi.fn() }))
 vi.mock('../../src/rbac/service', async (importOriginal) => ({ ...(await importOriginal<object>()), isAdmin: rbacMocks.isAdmin }))
 
-import { adminOrgsRouter } from '../../src/routes/admin-orgs'
+import { REGISTRY_CLOSE_DISABLED_MESSAGE, adminOrgsRouter } from '../../src/routes/admin-orgs'
 import { API_ORGANIZATION_ID, CLOSE_REGISTRY_CONFIRMATION, CREATE_ORGANIZATION_CONFIRMATION } from '../../src/org/org-registry'
 
 type Stub = { statusCode: number; body: unknown; status(code: number): Stub; json(body: unknown): Stub; setHeader(): Stub; headersSent: boolean }
@@ -69,7 +71,9 @@ describe('MO-A2b /api/admin/orgs', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     rbacMocks.isAdmin.mockImplementation(async (userId: string) => userId === 'rbac-platform-admin')
+    vi.stubEnv('MULTI_ORG_ENABLED', 'true')
   })
+  afterEach(() => { vi.unstubAllEnvs() })
 
   const routes: Array<['get' | 'post', string, Record<string, string>?]> = [
     ['get', '/'], ['post', '/'], ['post', '/registry/close'],
@@ -191,6 +195,34 @@ describe('MO-A2b /api/admin/orgs', () => {
     const list = await call('get', '/', { user: PLATFORM_ADMIN })
     expect(list.statusCode).toBe(500)
     expect(JSON.stringify(list.body)).not.toContain('MARKER_x7q_9')
+  })
+
+  it('refuses closing the registry unless MULTI_ORG_ENABLED is exactly \'true\', before any input check, read, write or audit', async () => {
+    const { statements } = fakeTransaction()
+    for (const value of [undefined, '', 'false', 'TRUE', 'True', ' true', 'true ', '1', 'yes']) {
+      vi.stubEnv('MULTI_ORG_ENABLED', value ?? '')
+      if (value === undefined) delete process.env.MULTI_ORG_ENABLED
+      for (const body of [{ confirmation: CLOSE_REGISTRY_CONFIRMATION }, { confirmation: 'yes' }, { confirmation: CLOSE_REGISTRY_CONFIRMATION, force: true }]) {
+        const res = await call('post', '/registry/close', { user: PLATFORM_ADMIN, body })
+        expect({ value, status: res.statusCode, body: res.body }).toEqual({
+          value, status: 409, body: { ok: false, error: { code: 'MULTI_ORG_DISABLED', message: REGISTRY_CLOSE_DISABLED_MESSAGE } },
+        })
+      }
+    }
+    expect(statements).toEqual([])
+    expect(pgMocks.query).not.toHaveBeenCalled()
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
+    // The administrator check still comes first: no session is 401, an organization administrator 403.
+    expect((await call('post', '/registry/close', { body: { confirmation: CLOSE_REGISTRY_CONFIRMATION } })).statusCode).toBe(401)
+    expect((await call('post', '/registry/close', { user: ORG_ADMIN, body: { confirmation: CLOSE_REGISTRY_CONFIRMATION } })).statusCode).toBe(403)
+    // The other organization commands do not read the switch (the database decides them).
+    const created = await call('post', '/', { user: PLATFORM_ADMIN, body: validCreate })
+    expect(created.statusCode).toBe(201)
+    // Exactly 'true': the command runs.
+    vi.stubEnv('MULTI_ORG_ENABLED', 'true')
+    const closed = await call('post', '/registry/close', { user: PLATFORM_ADMIN, body: { confirmation: CLOSE_REGISTRY_CONFIRMATION } })
+    expect(closed.body).toMatchObject({ ok: true, data: { registry: { mode: 'closed' } } })
   })
 
   it('suspends and closes the registry, auditing each change once', async () => {

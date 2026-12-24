@@ -3,12 +3,15 @@
  *
  * 1. startOnce (src/index.ts) reads the multi-organization latch before anything that takes work starts, and a fenced
  *    process returns from that branch: every consumer start below must come after it. The starts are pinned in order
- *    (CONSUMER_STARTS): a new consumer changes the list and must be added here deliberately; one placed before the
- *    branch is refused outright.
+ *    (CONSUMER_STARTS): a new consumer changes the list and must be added here deliberately. What runs before the
+ *    branch is pinned statement by statement (BEFORE_LATCH_CHECK), not by a name pattern: the final review of
+ *    1d6223dd4 placed a polling loop and a LISTEN there under names the pattern did not know, and both passed.
  * 2. Every source file that runs a recurring timer (setInterval, a cron schedule) is classified (TIMER_FILES): started by
  *    startOnce after the branch, stopped by the fenced branch, housekeeping that touches no business data, or scoped to a
  *    request or run a fenced process never accepts. A new file with a timer is unclassified until added here.
- * tests/unit/multi-org-fenced-startup.test.ts proves the branch at runtime (no consumer starts when fenced).
+ * tests/unit/multi-org-fenced-startup.test.ts proves the branch at runtime (no consumer starts when fenced), and
+ * tests/integration/multi-org-latch-fallback.db.test.ts records every statement a real fenced replica sends to its
+ * database (none but the latch read, with the BPMN runtime and its poller on and recurring timers sped up).
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -20,6 +23,7 @@ const INDEX = path.join(SRC, 'index.ts')
 /** The consumer starts in startOnce, in source order, all after the latch check. */
 const CONSUMER_STARTS: readonly string[] = [
   'this.listenHttp(', // the fenced branch's own listen (serves health, session and platform-organization paths only)
+  'startWorkflowEngine(', // the BPMN runtime, initialized here since MO-A2b (it used to start when routes/workflow.ts loaded)
   'initializeEventBusService(', 'pendingAutomationService.init(', 'projectionService.subscribe(',
   'startApprovalProjectionSweepScheduler(', 'setInterval(', 'initializeDataSourceManager(', 'startHandoffNoticeRecovery(',
   'startHandoffFlowRecovery(', 'startDirectorySyncScheduler(', 'startApprovalSlaScheduler(', 'startAttendanceScheduler(',
@@ -90,7 +94,33 @@ const TIMER_FILES: Readonly<Record<string, TimerClass>> = {
   'services/elearning-media-runtime.ts': S('startElearningMediaWorkers'),
   'services/files-orphan-blob-retention.ts': S('startFilesOrphanBlobRetention'),
   'services/task-scheduler.ts': S('startTaskScheduler'),
-  'workflow/BPMNWorkflowEngine.ts': { kind: 'stopped-when-fenced', via: 'routes/workflow.ts initializes it on load; the fenced branch calls shutdownWorkflowEngine()' },
+  'workflow/BPMNWorkflowEngine.ts': S('startWorkflowEngine (routes/workflow.ts; the designer engine starts on a designer request a fenced process never serves)'),
+}
+
+/**
+ * Everything startOnce runs before the latch check — comments and white space aside — in order. Nothing that sends a
+ * statement, subscribes or schedules may join it: a new statement here fails this file whatever it is called.
+ */
+const BEFORE_LATCH_CHECK = [
+  'private async startOnce(): Promise<void> {',
+  'this.assertStartupNotCancelled()',
+  'if (!this.portLocked) {',
+  'try {',
+  'const configService = this.injector.get(IConfigService)',
+  "const configPort = await configService.get<number>('app.port')",
+  "if (typeof configPort === 'number') {",
+  'this.port = configPort',
+  'this.logger.info(`Port configured via ConfigService: ${this.port}`)',
+  '}',
+  '} catch (e) {',
+  'this.logger.warn(`Failed to load config from IoC container, using default/env port: ${this.port}`, e as Error)',
+  '}',
+  '}',
+].join(' ')
+
+/** Line comments dropped, white space collapsed (the region holds no string with `//` in it). */
+function normalized(code: string): string {
+  return code.replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ').trim()
 }
 
 function startOnceBody(): { body: string; branch: number } {
@@ -127,8 +157,11 @@ describe('MO-A2b fenced consumers (X.8 E1 closed list)', () => {
     expect(branch).toBeGreaterThan(0)
     const before = startCalls(body.slice(0, branch)).filter(name => name !== 'startOnce(')
     expect(before, 'a consumer starts before the latch check').toEqual([])
+    // Positional and closed: exactly these statements run before the check.
+    expect(normalized(body.slice(0, branch))).toBe(BEFORE_LATCH_CHECK)
     const fenced = body.slice(branch, body.indexOf('\n    }\n', branch))
-    expect(fenced).toContain('await shutdownWorkflowEngine()')
+    // The fenced branch starts nothing but its own listen (and, when provisional, the latch re-read).
+    expect(startCalls(fenced)).toEqual(['this.listenHttp('])
     expect(fenced).toContain('await this.listenHttp()')
     expect(fenced.trimEnd().endsWith('return')).toBe(true)
     // Inside the fenced branch the latch is re-read only by a provisional fence (round 6 A2B-1b); the unfenced path
@@ -156,5 +189,21 @@ describe('MO-A2b fenced consumers (X.8 E1 closed list)', () => {
       const names = entry.via.split(/ \/ | \(/)[0].split(' / ').map(name => name.trim())
       expect(CONSUMER_STARTS.some(start => names.some(name => start.startsWith(name.replace(/\(.*$/, '')))), file).toBe(true)
     }
+  })
+
+  it('initializes the BPMN engine only through startWorkflowEngine, which only startOnce calls, after the check', () => {
+    const route = readFileSync(path.join(SRC, 'routes/workflow.ts'), 'utf8')
+    const fn = route.indexOf('export function startWorkflowEngine(): void {')
+    expect(fn).toBeGreaterThan(0)
+    const fnBody = route.slice(fn, route.indexOf('\n}\n', fn))
+    expect(route.match(/workflowEngine\.initialize\(/g)).toHaveLength(1)
+    expect(fnBody).toContain('workflowEngine.initialize(')
+    const callers = filesBelow(SRC).filter(file => /\bstartWorkflowEngine\(/.test(readFileSync(file, 'utf8')))
+      .map(file => path.relative(SRC, file).split(path.sep).join('/')).sort()
+    expect(callers).toEqual(['index.ts', 'routes/workflow.ts'])
+    const index = readFileSync(INDEX, 'utf8')
+    expect(index.match(/\bstartWorkflowEngine\(\)/g)).toHaveLength(1)
+    const { body, branch } = startOnceBody()
+    expect(body.indexOf('startWorkflowEngine()')).toBeGreaterThan(body.indexOf('\n    }\n', branch))
   })
 })

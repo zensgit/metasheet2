@@ -3,7 +3,7 @@
  * mounted the way production mounts it (no options) on a database of its own (so the list holds only this file's
  * rows), and the create, update and list responses are compared byte for byte — the raw response text as it came over
  * the wire, not a parsed body serialized again — with a snapshot taken on the tree before MO-A2b (main 579d2792b,
- * MO-A2a merged) with this same file.
+ * MO-A2a merged) with this same file, and unchanged on main d8f790869 (MO-A1b merged; re-run before the rebase onto it).
  * Only what differs between two runs by construction is replaced before the comparison: the generated integration id
  * (and any other uuid) and timestamps.
  * This file imports nothing MO-A2b added, so it runs unchanged on the tree before it.
@@ -104,7 +104,7 @@ suite('MO-A2b directory compatibility responses, byte for byte (real database, p
   })
 })
 
-// Taken on main 579d2792b (MO-A2a merged, before MO-A2b) with this file; see the header.
+// Taken on main 579d2792b (MO-A2a merged, before MO-A2b) with this file, and the same on main d8f790869; see the header.
 const EXPECTED: Record<string, string> = {
   created: "{\"ok\":true,\"data\":{\"integration\":{\"id\":\"<uuid>\",\"orgId\":\"default\",\"provider\":\"dingtalk\",\"name\":\"compat-integration\",\"status\":\"active\",\"corpId\":\"corp-compat\",\"syncEnabled\":false,\"scheduleCron\":null,\"scheduleTimezone\":null,\"defaultDeprovisionPolicy\":\"mark_inactive\",\"lastSyncAt\":null,\"lastSuccessAt\":null,\"lastError\":null,\"createdAt\":\"<timestamp>\",\"updatedAt\":\"<timestamp>\",\"config\":{\"corpName\":null,\"appName\":null,\"identityVerification\":null,\"identityStatus\":\"unverified\",\"appKey\":\"compat-key\",\"appSecretConfigured\":true,\"workNotificationAgentIdConfigured\":false,\"approvalCardLinkSecretConfigured\":false,\"approvalCardPublicAppUrl\":null,\"rootDepartmentId\":\"1\",\"baseUrl\":null,\"pageSize\":50,\"admissionMode\":\"manual_only\",\"admissionDepartmentIds\":[],\"excludeDepartmentIds\":[],\"memberGroupSyncMode\":\"disabled\",\"memberGroupDepartmentIds\":[],\"memberGroupDefaultRoleIds\":[],\"memberGroupDefaultNamespaces\":[]},\"stats\":{\"departmentCount\":0,\"accountCount\":0,\"pendingLinkCount\":0,\"linkedCount\":0,\"lastRunStatus\":null}}}}",
   updated: "{\"ok\":true,\"data\":{\"integration\":{\"id\":\"<uuid>\",\"orgId\":\"default\",\"provider\":\"dingtalk\",\"name\":\"compat-renamed\",\"status\":\"active\",\"corpId\":\"corp-compat\",\"syncEnabled\":false,\"scheduleCron\":null,\"scheduleTimezone\":null,\"defaultDeprovisionPolicy\":\"mark_inactive\",\"lastSyncAt\":null,\"lastSuccessAt\":null,\"lastError\":null,\"createdAt\":\"<timestamp>\",\"updatedAt\":\"<timestamp>\",\"config\":{\"corpName\":null,\"appName\":null,\"identityVerification\":null,\"identityStatus\":\"unverified\",\"appKey\":\"compat-key\",\"appSecretConfigured\":true,\"workNotificationAgentIdConfigured\":false,\"approvalCardLinkSecretConfigured\":false,\"approvalCardPublicAppUrl\":null,\"rootDepartmentId\":\"1\",\"baseUrl\":null,\"pageSize\":50,\"admissionMode\":\"manual_only\",\"admissionDepartmentIds\":[],\"excludeDepartmentIds\":[],\"memberGroupSyncMode\":\"disabled\",\"memberGroupDepartmentIds\":[],\"memberGroupDefaultRoleIds\":[],\"memberGroupDefaultNamespaces\":[]},\"stats\":{\"departmentCount\":0,\"accountCount\":0,\"pendingLinkCount\":0,\"linkedCount\":0,\"lastRunStatus\":null}}}}",

@@ -13,11 +13,22 @@
  *   organization endpoints still answer.
  * It latches the database for good, so it runs in a scratch database of its own, migrated with the production
  * `db:migrate`; the servers are imported after DATABASE_URL points there.
+ *
+ * Final review of 1d6223dd4 (item 2), two more cases with replicas in processes of their own:
+ * - what a fenced replica does, recorded rather than listed: every statement it sends through the pg driver and every
+ *   connection it opens, from its first line on (tests/integration/fixtures/statement-recorder.cjs), with the BPMN
+ *   runtime and its timer poller on and every timer of a second or more run 60 times sooner. Only the latch read may
+ *   appear. The control is the same replica, same recorder and settings, made strict: its recording shows the BPMN
+ *   engine's reads, its minute health check and the other consumers.
+ * - the production latch reader (no reader passed): a replica whose configured database cannot be reached starts fenced;
+ *   one with no database configured at all does not.
  */
 import { randomUUID } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
+import os from 'node:os'
 import path from 'node:path'
 import bcrypt from 'bcryptjs'
 import { Pool } from 'pg'
@@ -34,6 +45,29 @@ const ENV_KEYS = ['DATABASE_URL', 'JWT_SECRET', 'RBAC_BYPASS', 'RBAC_TOKEN_TRUST
 
 type ServerLike = { start(): Promise<void>; stop(reason?: string): Promise<void>; getAddress(): unknown }
 type Reply = { status: number; body: string } | { refused: true }
+type Recorded = { pid: number; kind: 'sql'; text: string } | { pid: number; kind: 'connect'; host: string | null; port: number | string | null; path: string | null }
+
+/** The latch read (src/org/multi-org-mode.ts readMultiOrgLatch), whitespace collapsed: the only statements a fenced replica may send. */
+const LATCH_READ = [
+  "SELECT to_regclass('public.orgs') IS NOT NULL AS registry, to_regclass('public.org_isolation_rules') IS NOT NULL AS rules",
+  "SELECT mode FROM org_isolation_rules WHERE rule = 'multi_org_data'",
+]
+
+async function closedPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer()
+    s.once('error', reject)
+    s.listen(0, '127.0.0.1', () => {
+      const port = (s.address() as net.AddressInfo).port
+      s.close(() => resolve(port))
+    })
+  })
+}
+
+function readRecording(file: string): Recorded[] {
+  if (!existsSync(file)) return []
+  return readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as Recorded)
+}
 
 async function canListen(): Promise<boolean> {
   return new Promise(resolve => {
@@ -168,10 +202,13 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
     member: ['B-Secret-Template', 'B-Secret-Template'],
   }
 
-  function startReplica(label: string): { child: ChildProcess; port: Promise<number>; exit: () => number | null | undefined } {
+  function startReplica(label: string, overrides: Record<string, string | undefined> = {}): { child: ChildProcess; port: Promise<number>; exit: () => number | null | undefined } {
     let exitCode: number | null | undefined
-    const child: ChildProcess = spawn(path.join(backendDir, 'node_modules/.bin/tsx'), [path.join(__dirname, 'fixtures/multi-org-replica.ts')], {
-      cwd: backendDir, env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'],
+    const env: NodeJS.ProcessEnv = { ...process.env }
+    for (const [key, value] of Object.entries(overrides)) { if (value === undefined) delete env[key]; else env[key] = value }
+    // Node itself with the tsx loader (not the tsx command, which runs the server in a grandchild a kill does not reach).
+    const child: ChildProcess = spawn(process.execPath, ['--import', 'tsx', path.join(__dirname, 'fixtures/multi-org-replica.ts')], {
+      cwd: backendDir, env, stdio: ['ignore', 'pipe', 'pipe'],
     })
     children.push(child)
     child.on('exit', code => { exitCode = code })
@@ -187,6 +224,16 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
       child.on('exit', code => { clearTimeout(timer); reject(new Error(`replica ${label} exited with ${code}: ${out.slice(-2000)}`)) })
     })
     return { child, port, exit: () => exitCode }
+  }
+
+  /** The owner step that makes B live (idempotent): isolation enforced over two organizations latches the database. */
+  async function latch(): Promise<void> {
+    if ((await db.query(`SELECT mode FROM org_isolation_rules WHERE rule = 'multi_org_data'`)).rows[0].mode !== 'latched') {
+      await db.query(`UPDATE org_isolation_rules SET mode = 'closed', changed_by = 'test' WHERE rule = 'registry'`)
+      await db.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule IN ('single_home', 'directory_sources')`)
+      await db.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'isolation'`)
+    }
+    expect((await db.query(`SELECT mode FROM org_isolation_rules WHERE rule = 'multi_org_data'`)).rows[0].mode).toBe('latched')
   }
 
   it('two replicas running when the latch falls stop serving B\'s data and exit 75; the restarted replica is fenced, for both identities', async () => {
@@ -215,10 +262,7 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
     }
 
     // The owner step that makes B live: isolation enforced over two organizations latches multi-organization data.
-    await db.query(`UPDATE org_isolation_rules SET mode = 'closed', changed_by = 'test' WHERE rule = 'registry'`)
-    await db.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule IN ('single_home', 'directory_sources')`)
-    await db.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'isolation'`)
-    expect((await db.query(`SELECT mode FROM org_isolation_rules WHERE rule = 'multi_org_data'`)).rows[0].mode).toBe('latched')
+    await latch()
 
     // Both running replicas: a read may still answer within the poll interval (the documented residual, ≤ pollMs);
     // after that never 200 — 503 while they drain, then each stops and exits 75, and nothing answers at all.
@@ -258,5 +302,74 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
     expect((await call(fenced, 'GET', '/health') as { status: number }).status).not.toBe(503)
     expect((await call(fenced, 'GET', '/api/auth/me', adminAfter) as { status: number }).status).toBe(200)
     expect((await call(fenced, 'GET', '/api/admin/orgs', adminAfter) as { status: number }).status).not.toBe(503)
+  }, 300_000)
+
+  it('a fenced replica sends no statement but the latch read and opens no connection but the database\'s, with the BPMN runtime on and timers 60x sooner; the strict control shows its consumers', async () => {
+    if (!await canListen()) throw new Error('cannot listen on 127.0.0.1')
+    await latch()
+    const dir = os.tmpdir()
+    const files = { fenced: path.join(dir, `${scratchName}-fenced.jsonl`), control: path.join(dir, `${scratchName}-control.jsonl`) }
+    for (const file of Object.values(files)) rmSync(file, { force: true })
+    const recorder = (file: string) => ({
+      NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require ${path.join(__dirname, 'fixtures/statement-recorder.cjs')}`.trim(),
+      STATEMENT_RECORDER_OUT: file,
+      STATEMENT_RECORDER_BACKEND: backendDir,
+      STATEMENT_RECORDER_TIME_FACTOR: '60',
+      ENABLE_BPMN_RUNTIME: 'true',
+      ENABLE_BPMN_TIMER_POLLER: 'true',
+    })
+    const fenced = startReplica('fenced-recorded', { ...recorder(files.fenced), MULTI_ORG_ENABLED: 'false' })
+    const control = startReplica('strict-control', { ...recorder(files.control), MULTI_ORG_ENABLED: 'true', MULTI_ORG_REPLICA_STRICT: 'true' })
+    const [fencedPort, controlPort] = await Promise.all([fenced.port, control.port])
+    // A business request on the fenced replica is answered by the fence alone; then both run for 4 s (4 min of timers).
+    const business = await call(fencedPort, 'GET', '/api/approval-templates')
+    expect('status' in business && business.status).toBe(503)
+    expect((business as { body: string }).body).toContain('MULTI_ORG_LATCHED')
+    await new Promise(resolve => setTimeout(resolve, 4000))
+    expect([fenced.exit(), control.exit()]).toEqual([undefined, undefined])
+    fenced.child.kill('SIGKILL')
+    control.child.kill('SIGKILL')
+
+    const dbPort = Number(new URL(process.env.DATABASE_URL!).port || 5432)
+    const fencedRecording = readRecording(files.fenced)
+    const controlRecording = readRecording(files.control)
+    const statements = (recording: Recorded[]) => recording.filter((r): r is Extract<Recorded, { kind: 'sql' }> => r.kind === 'sql').map(r => r.text)
+    // The database's port (or socket) is the only destination; the tsx loader's own pipe to its parent process
+    // (tsx-<uid>/<pid>.pipe, how tsx reports loaded files) belongs to the test runner, not to the server.
+    const foreignConnects = (recording: Recorded[]) => recording.filter(r => r.kind === 'connect'
+      && !(Number(r.port) === dbPort || (r.path ?? '').includes('.s.PGSQL') || /\/tsx-\d+\/\d+\.pipe$/.test(r.path ?? '')))
+
+    // The fenced replica: the latch read, once, and nothing else; no connection but the database's.
+    expect(statements(fencedRecording)).toEqual(LATCH_READ)
+    expect(foreignConnects(fencedRecording)).toEqual([])
+    // The control (strict, same recorder and settings): the BPMN engine read its definitions and instances, its minute
+    // health check ran within the run, and other consumers sent their own statements.
+    const seen = statements(controlRecording)
+    expect(seen.slice(0, 2)).toEqual(LATCH_READ)
+    expect(seen.some(text => text.startsWith('select * from "bpmn_process_definitions"')), 'control: BPMN definitions load').toBe(true)
+    expect(seen.some(text => text.startsWith('select "id" from "bpmn_process_instances"')), 'control: BPMN health check').toBe(true)
+    expect(new Set(seen.filter(text => !LATCH_READ.includes(text))).size, 'control: distinct statements of its consumers').toBeGreaterThan(20)
+    for (const file of Object.values(files)) rmSync(file, { force: true })
+  }, 300_000)
+
+  it('the production latch reader: a replica whose configured database cannot be reached starts fenced; one with no database configured does not', async () => {
+    if (!await canListen()) throw new Error('cannot listen on 127.0.0.1')
+    const port = await closedPort()
+    const unreachable = startReplica('unreachable-database', { DATABASE_URL: `postgres://nobody:nothing@127.0.0.1:${port}/nowhere` })
+    const none = startReplica('no-database', { DATABASE_URL: undefined, PGHOST: '127.0.0.1', PGPORT: String(port) })
+    const [unreachablePort, nonePort] = await Promise.all([unreachable.port, none.port])
+    const fencedReply = await call(unreachablePort, 'GET', '/api/approval-templates')
+    expect({ status: 'status' in fencedReply ? fencedReply.status : 'refused', latched: 'body' in fencedReply && fencedReply.body.includes('MULTI_ORG_LATCHED') })
+      .toEqual({ status: 503, latched: true })
+    const openReply = await call(nonePort, 'GET', '/api/approval-templates')
+    expect('status' in openReply, JSON.stringify(openReply)).toBe(true)
+    expect((openReply as { body: string }).body).not.toContain('MULTI_ORG_LATCHED')
+    // Still fenced a moment later (the provisional fence keeps reading and keeps failing); neither exits.
+    await new Promise(resolve => setTimeout(resolve, 500))
+    const again = await call(unreachablePort, 'GET', '/api/approval-templates')
+    expect('status' in again && again.status).toBe(503)
+    expect([unreachable.exit(), none.exit()]).toEqual([undefined, undefined])
+    unreachable.child.kill('SIGKILL')
+    none.child.kill('SIGKILL')
   }, 300_000)
 })

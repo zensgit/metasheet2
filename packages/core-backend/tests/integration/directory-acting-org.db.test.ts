@@ -26,7 +26,7 @@ if (!process.env.DATABASE_URL && process.env.EXPECT_DB === '1') throw new Error(
 const suite = process.env.DATABASE_URL ? describe : describe.skip
 const STRICT = { buildCompleteOverride: true }
 const uid = () => randomUUID().slice(0, 8)
-const ENV_KEYS = ['MULTI_ORG_ENABLED', 'RBAC_BYPASS', 'RBAC_TOKEN_TRUST', 'USER_NOTIFICATION_PREFERENCES_ENABLED', 'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED'] as const
+const ENV_KEYS = ['MULTI_ORG_ENABLED', 'MULTI_ORG_DIRECTORY_SOURCES_ENABLED', 'RBAC_BYPASS', 'RBAC_TOKEN_TRUST', 'USER_NOTIFICATION_PREFERENCES_ENABLED', 'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED'] as const
 
 type Ids = Record<'intA' | 'intB' | 'accA' | 'accB' | 'accBBound' | 'alertA' | 'alertB' | 'eventB' | 'runB' | 'userB' | 'userA', string>
 type Call = { method: 'get' | 'post' | 'put' | 'patch' | 'delete'; path: string; body?: Record<string, unknown> }
@@ -53,6 +53,14 @@ const CENSUS: Record<string, Census> = {
   'GET /integrations': { kind: 'acting-list', call: () => ({ method: 'get', path: '/integrations' }), leaks: (body, ids) => body.includes(ids.intB) },
   'GET /sources': { kind: 'platform', reason: 'platform-organization endpoint (exempt from the fence): every organization\'s sources for the platform administrator' },
   'GET /sources/readiness': { kind: 'platform', reason: 'platform-organization endpoint: counts only' },
+  // MO-A1b's source commands: platform-organization commands behind MULTI_ORG_DIRECTORY_SOURCES_ENABLED (409
+  // MULTI_ORG_DISABLED before any read otherwise), on the /sources prefix the fence serves to a platform administrator.
+  // A source is named by its own id and may be any organization's: moving an enterprise between organizations (unbind
+  // in one, bind in another) is the platform's step (ADR v5 B.2), so the acting organization does not narrow them.
+  'POST /sources/enforcement': { kind: 'platform', reason: 'the persisted directory_sources switch of the whole database, no organization data' },
+  'POST /sources/:sourceId/unbind': { kind: 'platform', reason: 'platform command on a source of any organization (ADR v5 B.2), behind MULTI_ORG_DIRECTORY_SOURCES_ENABLED' },
+  'POST /sources/:sourceId/rebind': { kind: 'platform', reason: 'platform command on a source of any organization (ADR v5 B.2), behind MULTI_ORG_DIRECTORY_SOURCES_ENABLED' },
+  'DELETE /sources/:sourceId': { kind: 'platform', reason: 'platform command: discards a source of any organization that never synced, behind MULTI_ORG_DIRECTORY_SOURCES_ENABLED' },
   'POST /integrations': { kind: 'acting-create' },
   'PUT /integrations/:integrationId': NF_INTEGRATION,
   'PUT /integrations/:integrationId/identity': NF_INTEGRATION,
@@ -213,6 +221,26 @@ suite('MO-A2b directory administration by acting organization (real database, st
     expect(Object.keys(CENSUS).filter(route => !routes.includes(route)), 'census entries without a route').toEqual([])
   })
 
+  it('keeps the source commands behind their switch in strict mode too: 409 MULTI_ORG_DISABLED before any read', async () => {
+    const strict = app(true)
+    delete process.env.MULTI_ORG_DIRECTORY_SOURCES_ENABLED
+    const source = randomUUID()
+    const wrong: string[] = []
+    for (const call of [
+      { method: 'post', path: '/sources/enforcement', body: { mode: 'enforcing' } },
+      { method: 'post', path: `/sources/${source}/unbind`, body: { expectedRevision: 1 } },
+      { method: 'post', path: `/sources/${source}/rebind`, body: { expectedRevision: 1 } },
+      { method: 'delete', path: `/sources/${source}`, body: { expectedRevision: 1 } },
+    ] as Call[]) {
+      for (const org of [orgA, orgB, null]) {
+        const res = await send(strict, call, org)
+        if (res.status !== 409 || res.body?.error?.code !== 'MULTI_ORG_DISABLED') wrong.push(`${call.method} ${call.path} (${org}) -> ${res.status} ${res.body?.error?.code ?? ''}`)
+      }
+    }
+    expect(wrong).toEqual([])
+    expect(Object.entries(CENSUS).filter(([route]) => /^(POST|DELETE) \/sources/.test(route)).map(([, c]) => c.kind)).toEqual(['platform', 'platform', 'platform', 'platform'])
+  })
+
   it('answers every route naming organization B\'s rows with its own not-found, from a session of organization A', async () => {
     const strict = app(true)
     // Every route is called before anything is asserted, so a route that answers gets its write in (the next case checks).
@@ -272,6 +300,22 @@ suite('MO-A2b directory administration by acting organization (real database, st
     const created = await send(strict, { method: 'post', path: '/integrations', body: { provider: 'dingtalk', name: `made-${uid()}`, corpId: `corp-made-${uid()}`, appKey: 'k', appSecret: 's' } })
     expect(created.status, JSON.stringify(created.body)).toBe(200)
     expect((await query('SELECT org_id FROM directory_integrations WHERE id = $1', [created.body.data.integration.id])).rows[0].org_id).toBe(orgA)
+    // The body never overrides the session: naming organization B (or A spelled any other way) is refused before any
+    // write, also with the switch that lets a platform administrator name an organization in compatibility mode.
+    const before = Number((await query('SELECT count(*)::int AS n FROM directory_integrations WHERE org_id IN ($1, $2, $3)', [orgA, orgB, 'default'])).rows[0].n)
+    process.env.MULTI_ORG_DIRECTORY_SOURCES_ENABLED = 'true'
+    try {
+      for (const orgId of [orgB, 'default', ` ${orgA}`, orgA.toUpperCase()]) {
+        const named = await send(strict, { method: 'post', path: '/integrations', body: { provider: 'dingtalk', name: `named-${uid()}`, corpId: `corp-named-${uid()}`, appKey: 'k', appSecret: 's', orgId } })
+        expect({ orgId, status: named.status, code: named.body?.error?.code }).toEqual({ orgId, status: 409, code: 'DIRECTORY_ORG_MISMATCH' })
+      }
+    } finally {
+      delete process.env.MULTI_ORG_DIRECTORY_SOURCES_ENABLED
+    }
+    expect(Number((await query('SELECT count(*)::int AS n FROM directory_integrations WHERE org_id IN ($1, $2, $3)', [orgA, orgB, 'default'])).rows[0].n)).toBe(before)
+    const own = await send(strict, { method: 'post', path: '/integrations', body: { provider: 'dingtalk', name: `own-${uid()}`, corpId: `corp-own-${uid()}`, appKey: 'k', appSecret: 's', orgId: orgA } })
+    expect(own.status, JSON.stringify(own.body)).toBe(200)
+    expect((await query('SELECT org_id FROM directory_integrations WHERE id = $1', [own.body.data.integration.id])).rows[0].org_id).toBe(orgA)
   })
 
   it('refuses a strict session without an organization on every route that reads or writes organization data', async () => {

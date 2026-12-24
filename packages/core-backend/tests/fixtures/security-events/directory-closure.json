@@ -3202,6 +3202,14 @@
     },
     {
       "file": "packages/core-backend/src/directory/directory-sync-scheduler.ts",
+      "symbol": "scheduleHandler",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "b2fa6668d594e45225e9fdfdad1a28a9fa0d3828cb138b7007cd47455d8457ad",
+      "coverage": "adapter_ready_callsite_pending"
+    },
+    {
+      "file": "packages/core-backend/src/directory/directory-sync-scheduler.ts",
       "symbol": "applySchedule",
       "category": "warning-or-error",
       "ordinal": 1,

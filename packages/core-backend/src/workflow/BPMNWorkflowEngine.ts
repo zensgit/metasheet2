@@ -227,8 +227,13 @@ export class BPMNWorkflowEngine extends EventEmitter {
   // Tracks the currently in-flight `startTimerProcessor` tick (or a resolved promise when
   // none is running/the poller is env-gated off) so `shutdown()` can drain it before returning.
   private timerProcessorTick: Promise<void> = Promise.resolve()
-  /** Set by shutdown(): an initialize() still in flight then starts no poller and resumes no instance (MO-A2b fence). */
+  /**
+   * Set by shutdown(): an initialize() still in flight then stops at its next step — it resumes no instance and starts
+   * no poller and no health check (MO-A2b fence, final review of 1d6223dd4).
+   */
   private stopped = false
+  /** The health check interval, cleared by shutdown() (it used to outlive the engine). */
+  private healthCheckTimer: ReturnType<typeof setInterval> | null = null
   private httpTaskEgressPolicy: EgressPolicy
   private httpTaskResolveAddresses: EgressAddressResolver
   private httpTaskTransport: PinnedEgressTransport
@@ -267,8 +272,9 @@ export class BPMNWorkflowEngine extends EventEmitter {
       // Load process definitions
       await this.loadProcessDefinitions()
 
-      // Resume active instances
+      // Resume active instances (none once shut down)
       await this.resumeActiveInstances()
+      if (this.stoppedDuringInitialize()) return
 
       // Start timer job processor
       this.startTimerProcessor()
@@ -1721,11 +1727,19 @@ export class BPMNWorkflowEngine extends EventEmitter {
     this.logger.debug('BPMN metrics initialized via metrics module')
   }
 
+  /** True (and logged) when shutdown() ran while initialize() was awaiting: the rest of the initialization is skipped. */
+  private stoppedDuringInitialize(): boolean {
+    if (!this.stopped) return false
+    this.logger.info('BPMN Workflow Engine was shut down before its initialization finished; nothing more is started')
+    return true
+  }
+
   /**
    * Start health check interval
    */
   private startHealthCheck(): void {
-    setInterval(async () => {
+    if (this.stopped || this.healthCheckTimer) return
+    this.healthCheckTimer = setInterval(async () => {
       try {
         // Update metrics - count active instances
         const activeCount = await db
@@ -1796,6 +1810,8 @@ export class BPMNWorkflowEngine extends EventEmitter {
         .selectAll()
         .where('state', '=', 'ACTIVE')
         .execute()
+      // Shut down while the read was in flight: the caches shutdown() cleared stay empty.
+      if (this.stopped) return
 
       for (const instance of activeInstances) {
         const processInstance: ProcessInstance = {
@@ -2060,6 +2076,10 @@ export class BPMNWorkflowEngine extends EventEmitter {
   async shutdown(): Promise<void> {
     this.logger.info('Shutting down BPMN Workflow Engine')
     this.stopped = true
+    if (this.healthCheckTimer) {
+      clearInterval(this.healthCheckTimer)
+      this.healthCheckTimer = null
+    }
 
     // Stop all timer jobs — including the minute poller registered by
     // `startTimerProcessor` under `TIMER_PROCESSOR_JOB_KEY` (only present when the poller

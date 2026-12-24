@@ -4,7 +4,11 @@
  * - compatibility: `default`, the request is not read, no extra statement runs, the services are called as before;
  * - strict (reached only through a router factory's options): the verified session organization only — never a header
  *   or `req.user.tenantId`; a session without one is 403 SESSION_ORG_REQUIRED; an integration (or a transfer) of another
- *   organization named by id is 404, like a missing one, and the service is never called.
+ *   organization named by id is 404, like a missing one, and the service is never called — on every enterprise
+ *   transfer route, each checked on its own (final review of 1d6223dd4, item 1: removing the check from scan, apply,
+ *   cancel, source-sync-freeze or from the source side of create left every test green);
+ * - strict create: the body may name only the session's organization, compared exactly (else 409 DIRECTORY_ORG_MISMATCH,
+ *   nothing created); the body never overrides the session.
  */
 import type { Request, Response } from 'express'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,7 +25,18 @@ const syncMocks = vi.hoisted(() => ({
 }))
 vi.mock('../../src/directory/directory-sync', async (importOriginal) => ({ ...(await importOriginal<object>()), ...syncMocks }))
 vi.mock('../../src/directory/directory-sync-scheduler', async (importOriginal) => ({ ...(await importOriginal<object>()), refreshDirectoryIntegrationSchedule: vi.fn(async () => undefined) }))
-const transferMocks = vi.hoisted(() => ({ createOrgTransfer: vi.fn(), getOrgTransfer: vi.fn(async () => ({ id: 't' })) }))
+const transferMocks = vi.hoisted(() => {
+  const transfer = { id: 't', provider: 'dingtalk', status: 'draft', freezeSourceSync: false }
+  return {
+    createOrgTransfer: vi.fn(async () => ({ ...transfer, sourceIntegrationId: 's', targetIntegrationId: 't' })),
+    getOrgTransfer: vi.fn(async () => ({ id: 't' })),
+    scanOrgTransfer: vi.fn(async () => ({ transfer, decisionCounts: { total: 0, pending: 0 } })),
+    dryRunOrgTransfer: vi.fn(async () => ({ transfer, stats: { bindings: 0, pending: 0 } })),
+    applyOrgTransfer: vi.fn(async () => transfer),
+    cancelOrgTransfer: vi.fn(async () => transfer),
+    setOrgTransferSourceSyncFreeze: vi.fn(async () => transfer),
+  }
+})
 vi.mock('../../src/directory/org-transfer-service', async (importOriginal) => ({ ...(await importOriginal<object>()), ...transferMocks }))
 
 import { adminDirectoryRouter } from '../../src/routes/admin-directory'
@@ -45,7 +60,7 @@ function stub(): Stub {
   }
 }
 
-async function call(router: unknown, method: 'get' | 'post', path: string, req: Partial<Request> & { authenticatedTenantId?: string }): Promise<Stub> {
+async function call(router: unknown, method: 'get' | 'post' | 'patch', path: string, req: Partial<Request> & { authenticatedTenantId?: string }): Promise<Stub> {
   const layer = (router as { stack: Layer[] }).stack.find(l => l.route?.path === path && l.route.methods[method])
   if (!layer?.route) throw new Error(`${method} ${path} is not registered`)
   const res = stub()
@@ -152,5 +167,76 @@ describe('MO-A2b directory acting organization', () => {
     pgMocks.query.mockClear()
     await call(adminDirectoryOrgTransfersRouter(), 'get', '/:transferId', { authenticatedTenantId: 'org-a', params: { transferId: FOREIGN } })
     expect(pgMocks.query).not.toHaveBeenCalled()
+  })
+
+  // Final review of 1d6223dd4, item 1: each transfer route's own check, one test each, so removing any one turns it red.
+  const LIFECYCLE: Array<{ name: string; method: 'post' | 'patch'; path: string; body?: Record<string, unknown>; query?: Record<string, unknown>; service: keyof typeof transferMocks }> = [
+    { name: 'scan', method: 'post', path: '/:transferId/scan', service: 'scanOrgTransfer' },
+    { name: 'apply', method: 'post', path: '/:transferId/apply', service: 'applyOrgTransfer' },
+    { name: 'apply (dry run)', method: 'post', path: '/:transferId/apply', query: { dryRun: 'true' }, service: 'dryRunOrgTransfer' },
+    { name: 'cancel', method: 'post', path: '/:transferId/cancel', service: 'cancelOrgTransfer' },
+    { name: 'source-sync-freeze', method: 'patch', path: '/:transferId/source-sync-freeze', body: { freezeSourceSync: true }, service: 'setOrgTransferSourceSyncFreeze' },
+  ]
+  for (const route of LIFECYCLE) {
+    it(`strict mode: ${route.name} of another organization's transfer is 404 and never reaches the service; its own transfer does`, async () => {
+      orgRows()
+      const router = adminDirectoryOrgTransfersRouter(STRICT)
+      const foreign = await call(router, route.method, route.path, { authenticatedTenantId: 'org-a', params: { transferId: FOREIGN }, body: route.body ?? {}, query: route.query ?? {} })
+      expect({ status: foreign.statusCode, body: foreign.body }).toMatchObject({ status: 404, body: { error: { code: 'ORG_TRANSFER_NOT_FOUND' } } })
+      for (const service of LIFECYCLE.map(r => r.service)) expect(transferMocks[service], service).not.toHaveBeenCalled()
+      const sessionless = await call(router, route.method, route.path, { params: { transferId: OWN }, body: route.body ?? {}, query: route.query ?? {} })
+      expect({ status: sessionless.statusCode, body: sessionless.body }).toMatchObject({ status: 403, body: { error: { code: 'SESSION_ORG_REQUIRED' } } })
+      expect(transferMocks[route.service]).not.toHaveBeenCalled()
+      const own = await call(router, route.method, route.path, { authenticatedTenantId: 'org-a', params: { transferId: OWN }, body: route.body ?? {}, query: route.query ?? {} })
+      expect(own.statusCode, JSON.stringify(own.body)).toBe(200)
+      expect(transferMocks[route.service]).toHaveBeenCalledTimes(1)
+      expect((transferMocks[route.service].mock.calls[0] as unknown[])[0]).toBe(OWN)
+      // Compatibility mode reads nothing more and calls the service as before.
+      pgMocks.query.mockClear()
+      transferMocks[route.service].mockClear()
+      await call(adminDirectoryOrgTransfersRouter(), route.method, route.path, { authenticatedTenantId: 'org-a', params: { transferId: FOREIGN }, body: route.body ?? {}, query: route.query ?? {} })
+      expect(pgMocks.query).not.toHaveBeenCalled()
+      expect(transferMocks[route.service]).toHaveBeenCalledTimes(1)
+    })
+  }
+
+  it('strict mode: creating a transfer whose source integration is another organization\'s is 404 (the target alone is not enough)', async () => {
+    orgRows()
+    const router = adminDirectoryOrgTransfersRouter(STRICT)
+    const create = await call(router, 'post', '/', { authenticatedTenantId: 'org-a', body: { provider: 'dingtalk', sourceIntegrationId: FOREIGN, targetIntegrationId: OWN } })
+    expect({ status: create.statusCode, body: create.body }).toMatchObject({ status: 404, body: { error: { code: 'DIRECTORY_INTEGRATION_NOT_FOUND' } } })
+    expect(transferMocks.createOrgTransfer).not.toHaveBeenCalled()
+    // Both of the acting organization: created.
+    const own = await call(router, 'post', '/', { authenticatedTenantId: 'org-a', body: { provider: 'dingtalk', sourceIntegrationId: OWN, targetIntegrationId: OWN } })
+    expect(own.statusCode, JSON.stringify(own.body)).toBe(200)
+    expect(transferMocks.createOrgTransfer).toHaveBeenCalledWith(expect.objectContaining({ sourceIntegrationId: OWN, targetIntegrationId: OWN }))
+  })
+
+  it('strict mode: the create takes the session organization; a body naming another organization, exactly or not, is refused before any write', async () => {
+    orgRows()
+    const router = adminDirectoryRouter(STRICT)
+    const body = { name: 'x', corpId: 'c', appKey: 'k', appSecret: 's' }
+    for (const orgId of ['org-b', 'default', ' org-a', 'org-a ', 'ORG-A', 'org-a\u00a0']) {
+      const res = await call(router, 'post', '/integrations', { authenticatedTenantId: 'org-a', body: { ...body, orgId } })
+      expect({ orgId, status: res.statusCode, body: res.body }).toMatchObject({ orgId, status: 409, body: { error: { code: 'DIRECTORY_ORG_MISMATCH' } } })
+    }
+    for (const orgId of ['', 7, {}]) {
+      const res = await call(router, 'post', '/integrations', { authenticatedTenantId: 'org-a', body: { ...body, orgId } })
+      expect({ status: res.statusCode, body: res.body }).toMatchObject({ status: 400, body: { error: { code: 'DIRECTORY_ORG_ID_INVALID' } } })
+    }
+    expect(syncMocks.createDirectoryIntegration).not.toHaveBeenCalled()
+    expect(pgMocks.query).not.toHaveBeenCalled()
+    // The switch variable for naming an organization does not open strict mode to the body either.
+    vi.stubEnv('MULTI_ORG_DIRECTORY_SOURCES_ENABLED', 'true')
+    const named = await call(router, 'post', '/integrations', { authenticatedTenantId: 'org-a', body: { ...body, orgId: 'org-b' } })
+    expect(named.statusCode).toBe(409)
+    expect(syncMocks.createDirectoryIntegration).not.toHaveBeenCalled()
+    // Naming the session's own organization exactly, or nothing: created there.
+    for (const extra of [{ orgId: 'org-a' }, {}, { orgId: null }]) {
+      syncMocks.createDirectoryIntegration.mockClear()
+      const res = await call(router, 'post', '/integrations', { authenticatedTenantId: 'org-a', body: { ...body, ...extra } })
+      expect(res.statusCode, JSON.stringify(res.body)).toBe(200)
+      expect(syncMocks.createDirectoryIntegration).toHaveBeenCalledWith(expect.anything(), { actorId: 'platform-admin', orgId: 'org-a' })
+    }
   })
 })

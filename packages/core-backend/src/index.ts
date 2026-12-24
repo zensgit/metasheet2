@@ -461,7 +461,7 @@ import { canaryRoutes } from './routes/canary-routes'
 import { CanaryRouter } from './canary/CanaryRouter'
 import { createCanaryInterceptor } from './canary/CanaryInterceptor'
 import { PluginRuntimeSecurityService } from './security/plugin-runtime-security-service'
-import workflowRouter, { shutdownWorkflowEngine } from './routes/workflow'
+import workflowRouter, { shutdownWorkflowEngine, startWorkflowEngine } from './routes/workflow'
 import workflowDesignerRouter, { shutdownWorkflowDesignerEngine } from './routes/workflow-designer'
 import plmWorkbenchRouter from './routes/plm-workbench'
 import plmEmbedRouter from './routes/plm-embed'
@@ -4680,14 +4680,12 @@ export class MetaSheetServer {
 
     // MO-A2b / X.8 E1: read the multi-organization latch before anything that takes work starts. A process that is
     // not in strict mode and finds it down serves only health, session and platform-organization endpoints: no
-    // realtime server, no plugin and no background consumer below is started (closed list:
-    // tests/unit/multi-org-fence-consumers.guard.test.ts).
+    // realtime server, no plugin and no background consumer below is started, and it issues no statement but the
+    // latch read (closed list: tests/unit/multi-org-fence-consumers.guard.test.ts, which also pins every statement
+    // above this line; behaviour: tests/integration/multi-org-latch-fallback.db.test.ts records every statement of a
+    // fenced replica).
     if (await this.multiOrgFence.checkAtStartup()) {
       this.logger.error(`MULTI_ORG_LATCHED: the multi-organization latch is ${this.multiOrgFence.latchState()} and this process is not in strict mode; business endpoints answer 503 and no consumer is started`)
-      // The BPMN runtime is the one consumer that starts outside this method: routes/workflow.ts initializes its engine
-      // when the module loads (ENABLE_BPMN_RUNTIME; its timer poller needs ENABLE_BPMN_TIMER_POLLER). Stop it here; a
-      // stopped engine starts no poller and resumes no instance even if its initialization is still in flight.
-      await shutdownWorkflowEngine()
       this.installGlobalErrorHandler()
       await this.listenHttp()
       this.registerProcessSignals()
@@ -4697,6 +4695,10 @@ export class MetaSheetServer {
     }
     // Not fenced: re-read the latch from now on (also while starting); finding it down stops and exits this process.
     this.multiOrgFence.start()
+
+    // The BPMN runtime (ENABLE_BPMN_RUNTIME, default off; its timer poller needs ENABLE_BPMN_TIMER_POLLER): initialized
+    // here, after the latch check, and no longer when routes/workflow.ts loads.
+    startWorkflowEngine()
 
     // 初始化可观测性（可选）
     const observabilityConfig = loadObservabilityConfig()

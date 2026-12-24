@@ -13,6 +13,10 @@
  * directory routes). A caller who fails it causes no registry read, no write and no audit record. Platform commands
  * work on the organization id they name; they need no membership (A.2 "管理员").
  *
+ * SWITCH. Closing the registry also needs the environment switch `MULTI_ORG_ENABLED` exactly `'true'`; otherwise it
+ * answers 409 MULTI_ORG_DISABLED right after the administrator check, before any input check, read or write (the same
+ * shape as the directory source commands behind MULTI_ORG_DIRECTORY_SOURCES_ENABLED).
+ *
  * WHAT A REQUEST MAY BRING. No route takes a query parameter. Create takes `orgId`, `confirmOrgId`, `confirmation` and
  * `name`; registry close takes `confirmation`; the status commands take no body keys. Unknown keys are refused 400.
  * The one-way commands refuse unless the id is typed twice and the fixed sentence matches exactly.
@@ -40,10 +44,14 @@ import {
   type OrganizationTransition,
 } from '../org/org-registry'
 import { refreshDirectoryIntegrationSchedule } from '../directory/directory-sync-scheduler'
+import { MULTI_ORG_DISABLED_CODE } from '../directory/org-directory-sources'
+import { isMultiOrgEnabled } from '../org/multi-org-mode'
 import { jsonError, jsonOk } from '../util/response'
 import { ensurePlatformAdmin } from './admin-directory'
 
 const logger = new Logger('AdminOrgsRoutes')
+
+export const REGISTRY_CLOSE_DISABLED_MESSAGE = 'Multi-organization mode is not enabled on this deployment; nothing was changed.'
 
 type Handler = (req: Request, res: Response) => Promise<void>
 
@@ -155,6 +163,11 @@ export function adminOrgsRouter(): Router {
   router.post('/registry/close', answering('registry-close', async (req, res) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    // The switch variable, exactly 'true', before any input check or read (like the directory source commands).
+    if (!isMultiOrgEnabled()) {
+      jsonError(res, 409, MULTI_ORG_DISABLED_CODE, REGISTRY_CLOSE_DISABLED_MESSAGE)
+      return
+    }
     if (refusedInput(req, res, ['confirmation'])) return
     if ((req.body as Record<string, unknown> | undefined)?.confirmation !== CLOSE_REGISTRY_CONFIRMATION) {
       jsonError(res, 400, 'REGISTRY_CONFIRMATION_REQUIRED', 'Type the confirmation sentence exactly')

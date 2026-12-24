@@ -7,7 +7,7 @@
  * - STRICT = the environment switch `MULTI_ORG_ENABLED` is exactly `'true'` AND the seal constant
  *   `MULTI_ORG_ISOLATION_BUILD_COMPLETE` is true. The seal stays false until MO-S3 (the way AOI-10 seals attendance),
  *   so strict mode cannot be turned on in production before then. Anything else is COMPATIBILITY mode, which behaves
- *   as today. The switch is registered in the global flag manifest by MO-S1; this slice only builds the decision.
+ *   as today. The switch is registered in the global flag manifest (scripts/ops/global-history-flag-manifest.mjs).
  * - The LATCH is the persisted `multi_org_data` switch. Once it is `latched` (isolation enforced while two or more
  *   organizations exist), a process that is not strict must not serve business data, take realtime work or consume
  *   jobs: it would read and write without an organization predicate. Turning the environment switch off can stop the
@@ -29,10 +29,18 @@ export interface MultiOrgModeOptions {
   readonly buildCompleteOverride?: boolean
 }
 
+/**
+ * The environment switch, exactly `'true'` (no trim, no case folding), read on every call. On its own it makes nothing
+ * strict (the seal decides that); it is also what the platform's one-way registry command requires (admin-orgs.ts).
+ */
+export function isMultiOrgEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.MULTI_ORG_ENABLED === 'true'
+}
+
 /** STRICT: the switch is exactly 'true' and the build is sealed (or a test factory says so). */
 export function isMultiOrgStrict(env: NodeJS.ProcessEnv = process.env, options: MultiOrgModeOptions = {}): boolean {
   const sealed = options.buildCompleteOverride === undefined ? MULTI_ORG_ISOLATION_BUILD_COMPLETE : options.buildCompleteOverride === true
-  return env.MULTI_ORG_ENABLED === 'true' && sealed
+  return isMultiOrgEnabled(env) && sealed
 }
 
 /**
