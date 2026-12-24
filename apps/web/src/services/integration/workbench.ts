@@ -27,6 +27,11 @@ export interface IntegrationAdapterMetadata {
    * Today's list omits it; absence means not callable.
    */
   automationCallable?: boolean
+  /**
+   * Which catalog read-setup panel this kind opens.
+   * Omitted unless the server names one of the two panels. Absence means no button.
+   */
+  readSetup?: 'sql_table' | 'http_path'
   guardrails?: {
     read?: Record<string, unknown>
     write?: Record<string, unknown>
