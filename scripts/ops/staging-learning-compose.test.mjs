@@ -82,6 +82,7 @@ esac
     assert.equal(r.stdout, '')
     assert.ok(!r.stderr.includes(secret))
     assert.ok(!r.stderr.includes(ASSISTANT_SENTINEL))
+    run.stderr = r.stderr
     return r.status
   }
   function render() {
@@ -305,6 +306,66 @@ test('P42 preserves learning and the private assistant while deploying the reque
     alter(changed)
     assert.notEqual(run('verify-deploy', live, JSON.stringify(changed)), 0, String(alter))
   }
+})
+
+test('P42 accepts a web that was updated alone, each service with its own checked pin', t => {
+  const { live, liveWeb, pin, overlay, run, render, filesLabel, image, oldTag } = assistantFixture(t)
+  const webTag = 'fedcba987' + 'b'.repeat(31)
+  const webPin = pin.replace(oldTag.slice(0, 9), webTag.slice(0, 9))
+  mkdirSync(dirname(webPin), { recursive: true, mode: 0o700 })
+  liveWeb.Config.Image = image('web', webTag)
+  liveWeb.Config.Labels[filesLabel] = liveWeb.Config.Labels[filesLabel].replace(pin, webPin)
+  const write = change => {
+    const own = structuredClone(overlay)
+    own.services.web.image = liveWeb.Config.Image
+    change(own.services.backend)
+    writeFileSync(webPin, JSON.stringify(own), { mode: 0o600 })
+  }
+  const revision = tag => backend => {
+    backend.image = image('backend', tag)
+    backend.environment.METASHEET_BUILD_COMMIT = backend.environment.METASHEET_BUILD_IMAGE_TAG = tag
+  }
+  write(() => {})
+  assert.equal(run('preserve'), 0)
+  const rendered = render()
+  // The pin names the backend that kept running, or the web's own revision for both.
+  assert.equal(run('verify-deploy', live, rendered), 0)
+  write(revision(webTag))
+  assert.equal(run('verify-deploy', live, rendered), 0)
+  // Neither a third revision, nor a mix of image and build, nor the backend's pin for this web.
+  write(revision('c'.repeat(40)))
+  assert.notEqual(run('verify-deploy', live, rendered), 0)
+  write(backend => { backend.environment.METASHEET_BUILD_COMMIT = webTag })
+  assert.notEqual(run('verify-deploy', live, rendered), 0)
+  write(() => {})
+  const borrowed = structuredClone(liveWeb)
+  borrowed.Config.Labels[filesLabel] = borrowed.Config.Labels[filesLabel].replace(webPin, pin)
+  assert.notEqual(run('verify-deploy', live, rendered, true, borrowed), 0)
+  assert.match(run.stderr, /^Staging learning configuration could not be preserved \(check main:\d+ > verify:\d+ > verify_owner:\d+ > verify_pin:\d+\)\n$/)
+  // A web from another repository is not ours, even with a consistent pin of its own.
+  const ours = liveWeb.Config.Image
+  for (const foreign of ['example.invalid/other-web', 'ghcr.io/zensgit/metasheet2-other']) {
+    liveWeb.Config.Image = foreign + ':' + webTag
+    write(() => {})
+    assert.notEqual(run('verify-deploy', live, rendered), 0, foreign)
+    // Nor after a backend-only soak, which leaves the backend without an overlay.
+    const soaked = structuredClone(live)
+    soaked.Config.Labels[filesLabel] = soaked.Config.Labels[filesLabel].replace(',' + pin, '')
+    assert.notEqual(run('verify-deploy', soaked, rendered), 0, foreign)
+    liveWeb.Config.Image = ours
+    write(() => {})
+    assert.equal(run('verify-deploy', soaked, rendered), 0)
+  }
+  liveWeb.Config.Image = ours
+  write(() => {})
+  assert.equal(run('verify-deploy', live, rendered), 0)
+  // No input at all still says where.
+  assert.notEqual(run('verify-deploy', live, ''), 0)
+  assert.match(run.stderr, /\(check main:\d+\)/)
+  // The backend itself keeps the strict rule.
+  const split = structuredClone(live)
+  split.Config.Labels[filesLabel] = split.Config.Labels[filesLabel].replace(pin, webPin)
+  assert.notEqual(run('verify-deploy', split, rendered), 0)
 })
 
 test('P42 rejects foreign ownership, modified pins and unexpected assistant inputs', t => {

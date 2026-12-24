@@ -33,6 +33,8 @@ export interface ApprovalCardSummary {
   actedAt: string | null
 }
 
+export const ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED = 'ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED'
+
 export interface ApprovalCardActionError {
   status: number
   code: string

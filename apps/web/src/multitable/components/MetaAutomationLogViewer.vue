@@ -170,6 +170,7 @@ import {
   supportDownloadFailed,
   type AutomationStepOutputView,
 } from '../utils/meta-automation-labels'
+import { callConnectionStepText, isConnectionStepType } from '../callConnectionStepView'
 import {
   RUN_INTEGRATION_JOB_ACTION_TYPE,
   runIntegrationJobStepView,
@@ -228,6 +229,7 @@ function stepOutputView(step: AutomationStepResult): AutomationStepOutputView {
   // rendered raw (each unit's scopeKey carries the tenant id). The per-project lines come from rijStepView().
   const rij = rijStepView(step)
   if (rij) return { reason: rij.text, output: null }
+  if (isConnectionStepType(step.actionType)) return { reason: callConnectionStepText(step.output, isZh.value), output: null }
   return automationStepOutputView(step.output, isZh.value)
 }
 
@@ -242,7 +244,7 @@ function showsPersonDeliveriesLink(step: AutomationStepResult): boolean {
 
 function stepErrorText(step: AutomationStepResult): string {
   // R-69 1b-iii: the executor's error line repeats the same outcome/reason codes in English; the sentence above says it.
-  if (rijStepView(step)) return ''
+  if (rijStepView(step) || (isConnectionStepType(step.actionType) && callConnectionStepText(step.output, isZh.value))) return ''
   return summarizeStepError(automationStepErrorText(step.error, step.output, isZh.value))
 }
 

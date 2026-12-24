@@ -6,7 +6,6 @@ import {
   PLM_WORKBENCH_ALLOWED_PREFIXES,
   resolveRouteGuardDecision,
 } from '../src/router/guardPolicy'
-import { WORKBENCH_SECTION_GROUP_IDS } from '../src/views/integrationWorkbenchLanding'
 
 /**
  * 整合切片 (2026-09-09): the standalone 外接数据源 page was folded into 数据工厂's 连接管理
@@ -26,11 +25,12 @@ function routeByPath(path: string): RouteRecordRaw {
 
 const dataSourcesRoute = routeByPath('/data-sources')
 const workbenchRoute = routeByPath('/integrations/workbench')
+const advancedRoute = routeByPath('/integrations/workbench/advanced')
 
 describe("/data-sources route declaration", () => {
   it('is a redirect record, not a page component', () => {
     expect(dataSourcesRoute.name).toBe('data-sources')
-    expect(dataSourcesRoute.redirect).toEqual({ path: '/integrations/workbench', hash: '#int-sec-connection' })
+    expect(dataSourcesRoute.redirect).toEqual({ path: '/integrations/workbench', query: { connect: 'sql' } })
     // A leftover `component` would keep the folded-away page mountable from the router and let the
     // two surfaces drift apart again.
     expect((dataSourcesRoute as { component?: unknown }).component).toBeUndefined()
@@ -47,12 +47,11 @@ describe("/data-sources route declaration", () => {
     expect(dataSourcesRoute.meta).toMatchObject({ requiresAuth: true, titleZh: '外接数据源' })
   })
 
-  it('names a hash the workbench can actually land on', () => {
-    // The anchor is only useful if the workbench's own landing table knows it — otherwise the
-    // redirect arrives at the top of a 5k-line page with no scroll.
-    const hash = (dataSourcesRoute.redirect as { hash: string }).hash
-    expect(hash.startsWith('#')).toBe(true)
-    expect(WORKBENCH_SECTION_GROUP_IDS[hash.slice(1)]).toBe('connection')
+  it('opens the SQL connect wizard on the catalog rather than an implementer section hash', () => {
+    const redirect = dataSourcesRoute.redirect as { path: string; query?: { connect?: string }; hash?: string }
+    expect(redirect.path).toBe('/integrations/workbench')
+    expect(redirect.query).toEqual({ connect: 'sql' })
+    expect(redirect.hash).toBeUndefined()
   })
 
   it('is declared before the not-found catch-all, so the catch-all cannot shadow it', () => {
@@ -78,12 +77,12 @@ describe('/data-sources redirect behavior (isolated vue-router over the REAL rou
     return createRouter({ history: createMemoryHistory(), routes })
   }
 
-  it('lands on /integrations/workbench#int-sec-connection', async () => {
+  it('lands on /integrations/workbench?connect=sql', async () => {
     const router = buildRouter()
     await router.push('/data-sources')
     expect(router.currentRoute.value.path).toBe('/integrations/workbench')
-    expect(router.currentRoute.value.hash).toBe('#int-sec-connection')
-    expect(router.currentRoute.value.fullPath).toBe('/integrations/workbench#int-sec-connection')
+    expect(router.currentRoute.value.query.connect).toBe('sql')
+    expect(router.currentRoute.value.fullPath).toBe('/integrations/workbench?connect=sql')
   })
 
   it('does not fall through to the not-found catch-all', async () => {
@@ -143,5 +142,14 @@ describe('the redirect target is reachable where the old path was not (guardPoli
     expect(
       resolveRouteGuardDecision({ path: '/integrations/workbench', meta: workbenchRoute.meta }, withoutIntegrationWrite),
     ).toEqual({ action: 'redirect', target: '/' })
+  })
+})
+
+describe('data factory catalog / implementer route split', () => {
+  it('serves the connector catalog on the default path and keeps the eight-section page on advanced', () => {
+    expect(workbenchRoute.name).toBe('integration-workbench')
+    expect(workbenchRoute.meta).toMatchObject({ requiresAuth: true, permissions: ['integration:write'], titleZh: '数据工厂' })
+    expect(advancedRoute.name).toBe('integration-workbench-advanced')
+    expect(advancedRoute.meta).toMatchObject({ requiresAuth: true, permissions: ['integration:write'], titleZh: '实施设置' })
   })
 })

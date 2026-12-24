@@ -61,7 +61,7 @@ test('both production workflows use the reviewed main policy by default and reta
     assert.ok(raw.includes("REQUIRE_STRICT: ${{ inputs.require_strict || 'false' }}"))
     assert.ok(raw.includes("REQUIRE_ENFORCE_ADMINS: ${{ inputs.require_enforce_admins || 'true' }}"))
     assert.ok(raw.includes("REQUIRE_PR_REVIEWS: ${{ inputs.require_pr_reviews || 'false' }}"))
-    assert.ok(raw.includes('./scripts/ops/attendance-check-branch-protection.sh'))
+    assert.ok(raw.includes('./scripts/ops/attendance-check-branch-protection.sh --require-main-approval-ruleset'))
   }
 })
 
@@ -89,6 +89,11 @@ test('the actual branch checker rejects policy drift and unreadable settings on 
   const dir = mkdtempSync(path.join(tmpdir(), 'attendance-check-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+case "$*" in
+  *"/rulesets?"*) printf '%s\\n' "$RULESETS_RESPONSE"; exit ;;
+  *"/rules/branches/main?"*) printf '%s\\n' "$ACTIVE_RULES_RESPONSE"; exit ;;
+  *"/rulesets/42"*) printf '%s\\n' "$RULESET_DETAILS_RESPONSE"; exit ;;
+esac
 if [ "$2" = graphql ]; then
   printf '%s\\n' "$GRAPHQL_RESPONSE"
 elif [ "$GRAPHQL_RESPONSE" ]; then
@@ -99,19 +104,39 @@ else
 fi
 `, { mode: 0o755 })
 
+  const ruleset = { id: 42, name: 'Main pull request approvals', target: 'branch', enforcement: 'active' }
+  const details = { ...ruleset, conditions: { ref_name: { include: ['refs/heads/main'], exclude: [] } } }
+  const activeRule = {
+    ruleset_id: 42,
+    type: 'pull_request',
+    parameters: {
+      required_approving_review_count: 1,
+      dismiss_stale_reviews_on_push: true,
+      require_last_push_approval: true,
+    },
+  }
+
   for (const transport of ['rest', 'graphql']) {
-    function check({ strict = false, expected = 'false', contexts = currentRequiredChecks, admins = true, required = '' } = {}) {
+    function check({
+      strict = false, expected = 'false', contexts = currentRequiredChecks, admins = true, required = '',
+      branch = 'main', requireRuleset = false, rulesets = [], activeRules = [], rulesetDetails = {},
+    } = {}) {
       const rest = { required_status_checks: { strict, contexts }, enforce_admins: { enabled: admins } }
-      const rule = { pattern: 'main', requiresStrictStatusChecks: strict, isAdminEnforced: admins, requiredStatusCheckContexts: contexts }
+      const rule = { pattern: branch, requiresStrictStatusChecks: strict, isAdminEnforced: admins, requiredStatusCheckContexts: contexts }
       const graphql = { data: { repository: { branchProtectionRules: { nodes: [rule] } } } }
-      const result = spawnSync('bash', ['scripts/ops/attendance-check-branch-protection.sh'], {
+      const args = ['scripts/ops/attendance-check-branch-protection.sh']
+      if (requireRuleset) args.push('--require-main-approval-ruleset')
+      const result = spawnSync('bash', args, {
         cwd: repoRoot, encoding: 'utf8',
         env: {
           PATH: dir + path.delimiter + process.env.PATH,
           REST_RESPONSE: JSON.stringify(rest),
           GRAPHQL_RESPONSE: transport === 'graphql' ? JSON.stringify(graphql) : '',
           REQUIRE_STRICT: expected, REQUIRE_PR_REVIEWS: 'false', REQUIRE_ENFORCE_ADMINS: 'true',
-          REQUIRED_CHECKS_CSV: required,
+          REQUIRED_CHECKS_CSV: required, BRANCH: branch,
+          RULESETS_RESPONSE: JSON.stringify(rulesets),
+          ACTIVE_RULES_RESPONSE: JSON.stringify(activeRules),
+          RULESET_DETAILS_RESPONSE: JSON.stringify(rulesetDetails),
         },
       })
       assert.ifError(result.error)
@@ -133,6 +158,34 @@ fi
       [{ contexts: currentRequiredChecks.slice(0, -1) }, 'REQUIRED_CHECKS_MISSING'],
     ]) {
       const result = check(options)
+      assert.equal(result.status, 1, result.stderr)
+      assert.ok(result.stderr.includes('reason=' + reason), result.stderr)
+    }
+
+    const mainPolicy = {
+      requireRuleset: true, rulesets: [ruleset], activeRules: [activeRule], rulesetDetails: { ...details, bypass_actors: [] },
+    }
+    for (const [options, expectedLog] of [
+      [mainPolicy, 'bypass_actors=none'],
+      [{ ...mainPolicy, rulesetDetails: details }, 'bypass_actors=unreadable'],
+      [{ requireRuleset: true, branch: 'other' }, 'OK:'],
+    ]) {
+      const result = check(options)
+      assert.equal(result.status, 0, result.stderr)
+      assert.ok(result.stderr.includes(expectedLog), result.stderr)
+    }
+    for (const [overrides, reason] of [
+      [{ rulesets: [{ ...ruleset, enforcement: 'disabled' }] }, 'APPROVAL_RULESET_MISSING'],
+      [{ activeRules: [{ ...activeRule, ruleset_id: 43 }] }, 'APPROVAL_RULESET_POLICY_DRIFT'],
+      ...Object.keys(activeRule.parameters).map(key => [
+        { activeRules: [{ ...activeRule, parameters: { ...activeRule.parameters, [key]: null } }] },
+        'APPROVAL_RULESET_POLICY_DRIFT',
+      ]),
+      [{ rulesetDetails: { ...details, id: 43 } }, 'APPROVAL_RULESET_SCOPE_DRIFT'],
+      [{ rulesetDetails: { ...details, conditions: { ref_name: { include: ['~ALL'], exclude: [] } } } }, 'APPROVAL_RULESET_SCOPE_DRIFT'],
+      [{ rulesetDetails: { ...details, bypass_actors: [{ actor_type: 'RepositoryRole' }] } }, 'APPROVAL_RULESET_BYPASS'],
+    ]) {
+      const result = check({ ...mainPolicy, ...overrides })
       assert.equal(result.status, 1, result.stderr)
       assert.ok(result.stderr.includes('reason=' + reason), result.stderr)
     }

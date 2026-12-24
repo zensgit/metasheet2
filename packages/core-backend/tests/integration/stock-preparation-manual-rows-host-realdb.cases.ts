@@ -302,6 +302,35 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         expect.arrayContaining([[leftId, filled], [rightId, '']]))
     })
 
+    test.each(['', 'SYN-SAME'])('a copied row whose parent became another one with the same name and 图号 (%j) is refused by its version', async (code) => {
+      actor = WRITER
+      const stack = await provision(code ? 'copysamecode' : 'copysamename', { lock: true })
+      await enableParentSetting(stack, true)
+      const name = '同名无图号父件'
+      const source = idFromCreate(await createBound(stack, name, { kind: 'new' }))
+      const elsewhere = idFromCreate(await createBound(stack, name, { kind: 'new' }))
+      const target = (await stableOptions(stack, name)).find(item => item.childRecordId === elsewhere)!.parentId!
+      if (code) {
+        for (const id of [source, elsewhere]) {
+          const parentId = (await stableOptions(stack, name)).find(item => item.childRecordId === id)!.parentId!
+          expect((await edit(id, parent(stack, code, name), { numberParentId: parentId })).status).toBe(200)
+        }
+      }
+      const seen = { expectedParent: { code, name }, expectedVersion: Number((await row(source))!.version) }
+      const copy = () => http().post(`/api/multitable/records/${source}/manual-copy`).send(seen)
+      const childCount = async () => (await stableOptions(stack, name)).find(item => item.parentId === target)!.childCount
+      idFromCreate(await copy())
+      const moved = await edit(source, parent(stack, code || null, name), { parentRef: { kind: 'parent', id: target } })
+      expect(moved.status, JSON.stringify(moved.body)).toBe(200)
+      expect(await childCount()).toBe(2)
+      // The pair is the same text as before the move: only the version tells.
+      expect((await row(source))!.data[pair(stack).name]).toBe(name)
+      const refused = await copy()
+      expect(refused.status, JSON.stringify(refused.body)).toBe(409)
+      expect(refused.body.error.code).toBe('STALE_MANUAL_ROW_PARENT')
+      expect(await childCount()).toBe(2)
+    })
+
     test.each([['permission',403],['type',409]] as const)('R87 stable parent rechecks the field %s after waiting, before numbering any sibling', async (change, status) => {
       actor = WRITER
       const stack = await provision('parentwait' + change, { lock: true })
@@ -338,6 +367,84 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         await holder.query('ROLLBACK')
         await holder.end()
         await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=$2 AND subject_id=$3', [stack.sheetId,pair(stack).code,WRITER.id])
+      }
+    }, 20000)
+
+    /** Waits until a backend waits on a lock that `blockerPid` holds; answers its pid. */
+    const waiterOn = async (blockerPid: number, what: string): Promise<number> => {
+      for (let i = 0; i < 160; i += 1) {
+        const probe = await q('SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) LIMIT 1', [blockerPid])
+        if (probe.rows.length > 0) return Number((probe.rows[0] as { pid: number }).pid)
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      throw new Error(`${what} never waited on ${blockerPid}`)
+    }
+
+    test('a copy waiting on the sheet fence is refused when the edit holding it gives the source row its first parent', async () => {
+      actor = WRITER
+      const stack = await provision('copyrace', { lock: true })
+      await enableParentSetting(stack, true)
+      const name = '并发合成父件'
+      idFromCreate(await createBound(stack, name, { kind: 'new' }))
+      const parentId = (await stableOptions(stack, name))[0].parentId!
+      const source = idFromCreate(await create(stack, minimal(stack)))
+      const copy = () => http().post(`/api/multitable/records/${source}/manual-copy`).send({ expectedParent: null, expectedVersion: 1 })
+      const rowsBefore = await rowCount(stack)
+      const holder = new Client({ connectionString: process.env.DATABASE_URL })
+      await holder.connect()
+      try {
+        // The holder's lock on the source row stops the edit after it took the fence and before it writes.
+        await holder.query('BEGIN')
+        const { rows: [backend] } = await holder.query('SELECT pg_backend_pid() AS pid')
+        await holder.query('SELECT id FROM meta_records WHERE id = $1 FOR UPDATE', [source])
+        const assigning = edit(source, parent(stack, null, name), { parentRef: { kind: 'parent', id: parentId } }).then((r) => r)
+        const editPid = await waiterOn(backend.pid, 'the parent edit')
+        // The copy reads the row as it was, without a parent, and then waits for the fence.
+        const copying = copy().then((r) => r)
+        await waiterOn(editPid, 'the copy')
+        await holder.query('COMMIT')
+        const [assigned, copied] = await Promise.all([assigning, copying])
+        expect(assigned.status, JSON.stringify(assigned.body)).toBe(200)
+        expect(copied.status, JSON.stringify(copied.body)).toBe(409)
+        expect(copied.body.error.code).toBe('STALE_MANUAL_ROW_PARENT')
+        expect(await rowCount(stack)).toBe(rowsBefore)
+        expect((await row(source))!.data[pair(stack).name]).toBe(name)
+      } finally {
+        await holder.query('ROLLBACK')
+        await holder.end()
+      }
+    }, 20000)
+
+    test('a quantity edit of the source row while its copy is being created: neither waits for the other, both succeed', async () => {
+      actor = WRITER
+      const stack = await provision('copyedit', { lock: true })
+      await enableParentSetting(stack, true)
+      const name = '并发合成父件'
+      const source = idFromCreate(await createBound(stack, name, { kind: 'new' }))
+      const holder = new Client({ connectionString: process.env.DATABASE_URL })
+      await holder.connect()
+      // With the writer fence on, the edit waits for the copy by design. This is about the row locks alone.
+      const fence = process.env.MULTITABLE_ENABLE_WRITER_FENCE
+      delete process.env.MULTITABLE_ENABLE_WRITER_FENCE
+      try {
+        // The holder's lock on the parent stops the copy after its version check and before its INSERT. The edit locks
+        // the sheet row, then the source row; the INSERT needs the sheet row: a copy that held the source row here
+        // would make a deadlock.
+        await holder.query('BEGIN')
+        const { rows: [backend] } = await holder.query('SELECT pg_backend_pid() AS pid')
+        await holder.query('SELECT id FROM stock_prep_manual_parents WHERE sheet_id = $1 FOR UPDATE', [stack.sheetId])
+        const copying = http().post(`/api/multitable/records/${source}/manual-copy`).send({}).then((r) => r)
+        await waiterOn(backend.pid, 'the copy')
+        const edited = await edit(source, { [phys(stack, 'totalQuantity')]: 9 })
+        expect(edited.status, JSON.stringify(edited.body)).toBe(200)
+        await holder.query('COMMIT')
+        const copied = await copying
+        expect((await row(idFromCreate(copied)))!.data[phys(stack, 'totalQuantity')]).toBe(3)
+        expect((await row(source))!.data[phys(stack, 'totalQuantity')]).toBe(9)
+      } finally {
+        if (fence !== undefined) process.env.MULTITABLE_ENABLE_WRITER_FENCE = fence
+        await holder.query('ROLLBACK')
+        await holder.end()
       }
     }, 20000)
 
@@ -534,6 +641,61 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       expect(copy.data[phys(main, 'idempotencyKey')]).toBe(`manual:v1:${copyId}`)
       expect(copy.data[phys(main, 'projectNo')]).toBe(main.projectNo)
       expect(copy.created_by).toBe(WRITER.id)
+      expect((await row(sourceId))!.version).toBe(1)
+    })
+
+    test('manual copy preview scopes values to the same-sheet create form and never creates a record', async () => {
+      actor = WRITER
+      const sourceId = `rec_manual_preview_${TOKEN}`
+      const cells = {
+        projectNo: main.projectNo, idempotencyKey: 'SYN-PREVIEW-PLM-KEY', componentSourceId: 'SYN-PREVIEW-SOURCE',
+        componentName: 'Synthetic preview', componentCode: 'SYN-PREVIEW', componentSpec: 'SYN-SPEC',
+        material: 'SYN-MAT', rawQuantity: 2, totalQuantity: 4, parentComponentCode: 'SYN-PARENT',
+        parentComponentName: 'Synthetic parent', leadTimeDays: 7, notes: 'synthetic progress memo',
+      }
+      await insertRow(main, sourceId, cells, null)
+      const loadPreview = (stack = main) =>
+        http().get(`/api/multitable/sheets/${stack.sheetId}/manual-rows/copy-preview`).query({ recordId: sourceId })
+      const before = await rowCount(main)
+      const expected = Object.fromEntries(
+        (['componentName', 'componentCode', 'componentSpec', 'material', 'rawQuantity', 'totalQuantity'] as const)
+          .map((logical) => [phys(main, logical), cells[logical]]),
+      )
+      const preview = await loadPreview()
+      expect(preview.status, JSON.stringify(preview.body)).toBe(200)
+      expect(preview.headers['cache-control']).toBe('no-store')
+      expect(preview.body.data.data).toEqual(expected)
+      expect((await loadPreview(unlocked)).status).toBe(404)
+
+      const reader = { id: `u_manual_preview_reader_${TOKEN}`, roles: ['member'], perms: ['multitable:read'] }
+      actor = reader
+      try {
+        expect((await loadPreview()).status).toBe(403)
+      } finally {
+        actor = WRITER
+      }
+
+      const readDenied = phys(main, 'componentSpec')
+      const createDenied = phys(main, 'material')
+      const readDenyBefore = (await q('SELECT row_level_read_permissions_enabled FROM meta_sheets WHERE id = $1', [main.sheetId])).rows[0].row_level_read_permissions_enabled
+      await q(`INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only)
+        VALUES ($1, $2, 'user', $3, false, true), ($1, $4, 'user', $3, true, true)`, [main.sheetId, readDenied, WRITER.id, createDenied])
+      try {
+        const masked = await loadPreview()
+        expect(masked.status, JSON.stringify(masked.body)).toBe(200)
+        expect(masked.body.data.data).toEqual(Object.fromEntries(
+          Object.entries(expected).filter(([id]) => id !== readDenied && id !== createDenied),
+        ))
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = true WHERE id = $1', [main.sheetId])
+        await q("INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level) VALUES ($1, $2, 'user', $3, 'none')",
+          [main.sheetId, sourceId, WRITER.id])
+        expect((await loadPreview()).status).toBe(403)
+      } finally {
+        await q('DELETE FROM record_permissions WHERE sheet_id = $1 AND record_id = $2', [main.sheetId, sourceId])
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = $2 WHERE id = $1', [main.sheetId, readDenyBefore])
+        await q('DELETE FROM field_permissions WHERE sheet_id = $1 AND subject_id = $2 AND field_id IN ($3, $4)', [main.sheetId, WRITER.id, readDenied, createDenied])
+      }
+      expect(await rowCount(main)).toBe(before)
       expect((await row(sourceId))!.version).toBe(1)
     })
 

@@ -9,10 +9,20 @@ import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from qian_models import ClassifierUnavailable, Gateway, configured
-from qian_semantics import VIEW_LABELS, validated_prompt
+from qian_models import CHAT_MODEL, LOCAL_ALIAS, ClassifierUnavailable, Gateway, LoopbackChat, configured
+from qian_semantics import BOARD_LABELS, PURCHASE_LABELS, GeneralChat, VIEW_LABELS, validated_prompt
 
 SLOT = threading.Lock()
+
+
+def keep_chat_alive(stream, finished):
+    # Preserve the final status when a local proxy has an idle timeout.
+    while not finished.wait(25):
+        try:
+            stream.write(b'HTTP/1.1 102 Processing\r\n\r\n')
+            stream.flush()
+        except OSError:
+            return
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -30,15 +40,33 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             length = int(self.headers.get('Content-Length', '0'))
-            if self.path != '/v1/chat/completions' or not 0 < length <= 16384:
+            if self.path != '/v1/chat/completions' or not 0 < length <= 32768:
                 raise ValueError()
-            labels, prompt = validated_prompt(json.loads(self.rfile.read(length)), self.server.gateway.provider.model)
+            body = json.loads(self.rfile.read(length))
+            gateway = self.server.gateway
+            local_only = body.get('model') == LOCAL_ALIAS
+            if local_only:
+                if (not isinstance(gateway.provider, LoopbackChat) or gateway.provider.model != CHAT_MODEL
+                        or gateway.resolver is None):
+                    raise ValueError()
+                labels, prompt = validated_prompt(body, LOCAL_ALIAS)
+                if labels is not BOARD_LABELS and labels is not PURCHASE_LABELS:
+                    raise ValueError()
+            else:
+                labels, prompt = validated_prompt(body, gateway.provider.model)
+            if length > 16384 and not isinstance(prompt, GeneralChat):
+                raise ValueError()
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
             return self.respond(400, {'error': 'Unsupported assistant request'})
         try:
             local = self.server.gateway.local_suggestion(labels, prompt)
         except ClassifierUnavailable:
             return self.respond(503, {'error': 'Classifier unavailable'})
+        if local_only:
+            # An uncertain local vote never consumes the chat slot.
+            if local is None:
+                local = gateway.response('clarify', {'prompt_tokens': 0, 'completion_tokens': 0})
+            return self.respond(200, dict(local, model=LOCAL_ALIAS))
         if local is not None:
             return self.respond(200, local)
         if not SLOT.acquire(blocking=False):
@@ -46,7 +74,18 @@ class Handler(BaseHTTPRequestHandler):
         started = time.monotonic()
         kind = 'brief' if isinstance(labels, list) else 'view' if labels is VIEW_LABELS else 'board'
         try:
-            result = self.server.gateway.complete(labels, prompt)
+            if isinstance(prompt, GeneralChat):
+                kind = 'chat'
+                finished = threading.Event()
+                ping = threading.Thread(target=keep_chat_alive, args=(self.wfile, finished), daemon=True)
+                ping.start()
+                try:
+                    result = self.server.gateway.complete(labels, prompt)
+                finally:
+                    finished.set()
+                    ping.join()
+            else:
+                result = self.server.gateway.complete(labels, prompt)
             print(time.strftime('%FT%T'), kind, result['usage'], round(time.monotonic()-started, 2), flush=True)
             self.respond(200, result)
         except Exception:

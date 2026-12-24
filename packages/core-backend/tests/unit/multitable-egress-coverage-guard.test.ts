@@ -93,7 +93,11 @@ const GOLDEN: Record<string, Partial<Record<(typeof EGRESS_HELPERS)[number], num
     // 19 includes single PATCH realtime formula values, bounded by the readable set from
     // buildRecordPatchContext used by bulk writes and by the fields at the write. Covered by
     // the final case in tests/integration/multitable-write-echo-field-mask.test.ts.
-    filterRecordDataByFieldIds: 19,
+    // 20 = +1 for the manual row copy preview. buildManualRowCopyData intersects the
+    // taint-masked read set with the create-write permissions and copy whitelist.
+    // The final projection only keeps dialog fields. The manual copy preview case in
+    // multitable-record-duplicate.test.ts locks the field and record denials.
+    filterRecordDataByFieldIds: 20,
     loadRecordSummaries: 3,
     // 6 = +2 for the 2a filter-by-link materialization in GET /view and loadDashboardSourceRows. These two
     // call-sites are FILTER-INTERNAL: buildLinkSummaries computes the permission-filtered display set used

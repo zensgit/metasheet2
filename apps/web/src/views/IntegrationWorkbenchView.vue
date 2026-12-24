@@ -2,9 +2,10 @@
   <PageShell width="wide">
     <section class="integration-workbench">
       <p class="integration-workbench__eyebrow">Data Factory</p>
-      <PageHeader title="数据工厂" subtitle="连接任意 CRM / PLM / ERP / SRM / HTTP / SQL 系统，把数据落到多维表清洗。先 dry-run，再导出或写入多维表。K3 目标永久只读、不写回；通用 HTTP 外发默认关闭。">
+      <PageHeader title="实施设置" subtitle="管道、映射、读取源审批、运行监控和 Bridge 观测。日常连接系统请回到连接器目录。K3 目标永久只读、不写回；通用 HTTP 外发默认关闭。">
         <template #actions>
           <div class="integration-workbench__header-links">
+            <router-link class="integration-workbench__k3-link" to="/integrations/workbench" data-testid="workbench-back-to-catalog">返回连接器目录</router-link>
             <router-link class="integration-workbench__k3-link" to="/integrations/k3-wise">K3 WISE 预设模板</router-link>
             <router-link class="integration-workbench__k3-link" to="/help/integration" data-testid="integration-help-link">
               {{ bi('帮助', 'Help') }}
@@ -1053,6 +1054,9 @@ const connectionDraft = reactive<ConnectionDraft>({
   dataSourceObject: '',
 })
 const connectionDraftMode = ref<'new' | 'edit' | 'copy'>('new')
+// The status the edit form was filled with; null for a connection that does not exist yet. A save names the
+// status only when the user changed it here, so an older form cannot undo somebody else's 停用 / 启用.
+const connectionDraftLoadedStatus = ref<WorkbenchExternalSystem['status'] | null>(null)
 const savingConnectionDraft = ref(false)
 const deletingConnectionId = ref('')
 
@@ -2319,6 +2323,7 @@ function resetConnectionDraft(): void {
   connectionDraft.kind = adapters.value.find((adapter) => !adapter.advanced)?.kind || ''
   connectionDraft.role = 'source'
   connectionDraft.status = 'active'
+  connectionDraftLoadedStatus.value = null
   connectionDraft.configText = '{}'
   connectionDraft.capabilitiesText = '{}'
   connectionDraft.connectionId = ''
@@ -2384,6 +2389,9 @@ function scopeMismatchWriteBlockFromError(error: unknown): string {
 function connectionWriteErrorText(error: unknown, action: string): string {
   const blocked = scopeMismatchWriteBlockFromError(error)
   if (blocked) return `无法${action}：${blocked}`
+  if (integrationApiErrorCode(error) === 'EXTERNAL_SYSTEM_CREDENTIAL_REBIND_REQUIRED') {
+    return `无法${action}：地址换到了另一个站点，原来的认证信息不会跟过去。这个表单不能填写认证信息，请改回原来的地址，或为新地址新建一条连接。`
+  }
   return error instanceof Error ? error.message : String(error)
 }
 
@@ -2403,6 +2411,7 @@ function editConnection(system: WorkbenchExternalSystem): void {
   connectionDraft.kind = system.kind
   connectionDraft.role = system.role
   connectionDraft.status = system.status
+  connectionDraftLoadedStatus.value = system.status
   connectionDraft.configText = stringifyConnectionDraftJson(system.config)
   connectionDraft.capabilitiesText = stringifyConnectionDraftJson(system.capabilities)
   connectionDraft.connectionId = (system.connectionId || bridgeConfigString(system.config, 'dataSourceId')).trim()
@@ -2419,6 +2428,7 @@ function copyConnection(system: WorkbenchExternalSystem): void {
   connectionDraft.kind = system.kind
   connectionDraft.role = system.role
   connectionDraft.status = 'inactive'
+  connectionDraftLoadedStatus.value = null
   connectionDraft.configText = stringifyConnectionDraftJson(system.config)
   connectionDraft.capabilitiesText = stringifyConnectionDraftJson(system.capabilities)
   connectionDraft.connectionId = (system.connectionId || bridgeConfigString(system.config, 'dataSourceId')).trim()
@@ -2540,7 +2550,7 @@ async function saveConnectionDraft(): Promise<void> {
       name: connectionDraft.name.trim(),
       kind: connectionDraft.kind,
       role: connectionDraft.role,
-      status: connectionDraft.status,
+      ...(connectionDraft.status !== connectionDraftLoadedStatus.value ? { status: connectionDraft.status } : {}),
       ...(isDataSourceBridgeKind.value ? { connectionId: connectionDraft.connectionId.trim() } : {}),
       config: isDataSourceBridgeKind.value
         ? buildDataSourceBridgeConfig()
@@ -2553,6 +2563,7 @@ async function saveConnectionDraft(): Promise<void> {
     connectionDraft.kind = system.kind
     connectionDraft.role = system.role
     connectionDraft.status = system.status
+    connectionDraftLoadedStatus.value = system.status
     connectionDraftMode.value = 'edit'
     normalizeSystemSelections()
     setStatus(`连接已保存：${system.name}`, 'success')

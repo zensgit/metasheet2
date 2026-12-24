@@ -161,7 +161,11 @@ const REGRESSION_GUARDS: RegressionGuard[] = [
     coverage: ['src/multitable/components/MetaBatchPush.vue', 'approval-member-identity-coverage-enumeration.spec.ts', 'batch push group headings, owner summaries and source cells resolve names with values-free missing-name fallbacks'],
     sourceChecks: [{
       file: 'src/multitable/components/MetaBatchPush.vue',
-      mustContain: ['formatUserFieldValue(value, getResolvedUserName', 'ensureUserNamesResolved', "valueText(group.ownerIds, 'person')"],
+      mustContain: ['formatUserFieldValue(value, getResolvedUserName', 'ensureUserNamesResolved', "valueText(group.ownerIds, 'person')", ':format-value="valueText"'],
+    }, {
+      file: 'src/multitable/components/MetaBatchPushRecords.vue',
+      mustContain: ['reviewCellText(record, field, props.formatValue)'],
+      mustNotContain: ['record.label', '{{ record.data'],
     }],
   },
   {
@@ -371,6 +375,11 @@ const ADDITIONAL_SCAN_FILES = [
     marker: 'getResolvedUserName',
   },
   {
+    file: 'src/multitable/components/MetaBatchPushRecords.vue',
+    reason: 'The record details of a batch group show source cells only through the formatter MetaBatchPush passes in.',
+    marker: 'formatValue',
+  },
+  {
     file: 'src/multitable/components/MetaBatchWorkflowDryRun.vue',
     reason: 'Rehearsal person-group values use getResolvedUserName and a fixed missing-name label.',
     marker: 'getResolvedUserName',
@@ -521,9 +530,6 @@ const ALLOWLIST: AllowlistEntry[] = [
   ]),
   ...group('OUT-OF-SCOPE', 'Batch group ID indexes a server-provided values-free failure message; the fallback is fixed retry guidance, never the group ID.', [
     ['src/multitable/components/MetaBatchPush.vue', "{{ failures[group.id] || tr('本组尚未下推成功，可以重试。', 'This group has not been sent. Retry it.') }}"],
-  ]),
-  ...group('VALUES-FREE-FIXED', 'The structural field ID selects a source value; person values pass through formatUserFieldValue and the approval directory resolver. The same renderer handles owner summaries and group headings. Mounted coverage below checks unresolved and resolved members.', [
-    ['src/multitable/components/MetaBatchPush.vue', '{{ valueText(record.data[field.id], field.type) }}'],
   ]),
   ...group('OUT-OF-SCOPE', 'Schema field IDs inside test hooks are structural field identifiers, not member identities', [
     ['src/views/approval/ApprovalHandlerFields.vue', ':data-testid="`approval-handler-field-${state.field.id}`"'],
@@ -1260,7 +1266,7 @@ describe('generic workflow member identity displays', () => {
       fields: [{ id: 'owner', name: 'Owner', type: 'person' }],
       workflow: { templateId: 'identity-template', ownerFieldId: 'owner' },
       groups: [{ id: 'identity-group', position: 0, values: [[knownId, unknownId]], ownerIds: [knownId, unknownId],
-        records: [{ id: 'identity-row', label: 'Record', data: { owner: [knownId, unknownId] }, changed: false }],
+        records: [{ id: 'identity-row', label: knownId, data: { owner: [knownId, unknownId] }, changed: false }],
         instanceId: null, status: 'draft', errorCode: null, hasRequest: false }],
     }
     vi.spyOn(api, 'getBatchWorkflowSettings').mockResolvedValue({ groupFieldIds: ['owner'] })
@@ -1272,7 +1278,10 @@ describe('generic workflow member identity displays', () => {
     await flush()
     expect(directory.ensureUserNamesResolved).toHaveBeenCalledWith(expect.arrayContaining([knownId, unknownId]))
     const group = document.querySelector('.batch-push-group')!
-    expect(group.textContent).toContain('Unknown user')
+    // The details render only once opened.
+    group.querySelector('summary')!.click()
+    await flush()
+    expect(group.querySelector('tbody')?.textContent).toContain('Unknown user')
     expectNoMemberIds()
     names[knownId] = 'Resolved colleague'
     await flush()
@@ -1280,6 +1289,11 @@ describe('generic workflow member identity displays', () => {
     expect(group.querySelector('p')?.textContent).toContain('Resolved colleague')
     expect(group.querySelector('tbody')?.textContent).toContain('Resolved colleague')
     expect(group.textContent).toContain('Unknown user')
+    expectNoMemberIds()
+    const vertical = [...group.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Vertical')!
+    vertical.click()
+    await flush()
+    expect(group.querySelector('thead')?.textContent).toContain('Resolved colleague')
     expectNoMemberIds()
   })
 

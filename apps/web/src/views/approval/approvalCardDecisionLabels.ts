@@ -3,7 +3,7 @@
 // / templateDetailLabels.ts (#5545): a flat `CARD_ZH` / `CARD_EN` pair (`EN: Record<keyof typeof
 // ZH, string>` so vue-tsc enforces key parity), consumed as `computed(() => (isZh.value ? CARD_ZH :
 // CARD_EN))` from the module-scope `useLocale()` singleton. Server-supplied messages (a card
-// error's `message`) render as the server sent them.
+// error's `message`) render as sent except for the central cancel-round refusal's local copy.
 
 export const CARD_ZH = {
   loginRequired: '需要登录后处理该审批待办。',
@@ -33,6 +33,7 @@ export const CARD_ZH = {
   loadFailed: '加载失败，请稍后重试。',
   retry: '重试',
   submitFailed: '提交失败，请重试。',
+  centralCancelRoundDecisionUnsupported: '请在应用内处理',
   decisionOutcomeUnconfirmed: '处理结果尚未确认。',
   decisionOutcomePending: '重新查询后，该待办仍待处理。请核对后再办理。',
 }
@@ -65,9 +66,10 @@ export const CARD_EN: Record<keyof typeof CARD_ZH, string> = {
   loadFailed: 'Loading failed. Please try again later.',
   retry: 'Retry',
   submitFailed: 'Submitting failed. Please try again.',
+  centralCancelRoundDecisionUnsupported: 'Please handle this in the app',
   decisionOutcomeUnconfirmed: 'The decision outcome has not been confirmed yet.',
   decisionOutcomePending: 'This task is still pending. Review it before submitting again.',
 }
 
 /** Keys of the page's own error copy (kept as keys so a later locale switch re-renders them). */
-export type CardOwnErrorKey = 'invalidLink' | 'linkExpired' | 'loadFailed' | 'submitFailed' | 'sessionChanged' | 'identityUnavailable'
+export type CardOwnErrorKey = 'invalidLink' | 'linkExpired' | 'loadFailed' | 'submitFailed' | 'sessionChanged' | 'identityUnavailable' | 'centralCancelRoundDecisionUnsupported'

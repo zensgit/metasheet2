@@ -98,7 +98,7 @@
             type="success"
             size="large"
             :loading="submitting === 'approve'"
-            :disabled="submitting !== '' || approveBlocked"
+            :disabled="centralCancelRoundDecisionUnsupported || submitting !== '' || approveBlocked"
             data-testid="card-decision-approve"
             @click="submit('approve')"
           >
@@ -108,7 +108,7 @@
             type="danger"
             size="large"
             :loading="submitting === 'reject'"
-            :disabled="submitting !== '' || rejectBlocked"
+            :disabled="centralCancelRoundDecisionUnsupported || submitting !== '' || rejectBlocked"
             data-testid="card-decision-reject"
             @click="submit('reject')"
           >
@@ -139,6 +139,7 @@ const pendingDecisions = new Set<{ id: string; session: string; done: Promise<vo
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
+  ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED,
   fetchApprovalCardSummary,
   launchDingTalkLoginForDecision,
   submitApprovalCardDecision,
@@ -160,7 +161,7 @@ onBeforeUnmount(() => { cardVisit++ })
 
 // O-8 / F8-1: this page follows the shell locale (module-scope `useLocale()` singleton); its copy
 // lives in approvalCardDecisionLabels.ts. Its own error copy is kept as a label KEY (a server
-// message is kept verbatim), so a later locale switch re-renders it in the new language.
+// message is kept verbatim except for the central cancel-round refusal), so locale switches re-render it.
 const { isZh } = useLocale()
 const t = computed(() => (isZh.value ? CARD_ZH : CARD_EN))
 
@@ -187,6 +188,7 @@ const comment = ref('')
 const submitting = ref<'' | 'approve' | 'reject'>('')
 const submitErrorKey = ref<CardOwnErrorKey | ''>('')
 const submitErrorServerMessage = ref('')
+const centralCancelRoundDecisionUnsupported = computed(() => submitErrorKey.value === 'centralCancelRoundDecisionUnsupported')
 const submitError = computed(() =>
   submitErrorServerMessage.value || (submitErrorKey.value ? t.value[submitErrorKey.value] : ''),
 )
@@ -439,7 +441,8 @@ async function readSummary() {
 }
 
 async function submit(decision: 'approve' | 'reject') {
-  if (!summary.value?.actionable || attendanceOnly.value || submitting.value || loading.value || outcomeNote.value === 'unconfirmed') return
+  if (!summary.value?.actionable || attendanceOnly.value || centralCancelRoundDecisionUnsupported.value) return
+  if (submitting.value || loading.value || outcomeNote.value === 'unconfirmed') return
   const visit = cardVisit
   const requestSession = readAuthSessionSignature()
   if (summarySession !== requestSession) {
@@ -483,8 +486,9 @@ async function submit(decision: 'approve' | 'reject') {
       await readSummary()
       return
     }
-    if (cardError?.status === 409 && cardError.code === 'ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED') {
-      attendanceOnly.value = true
+    if (cardError?.status === 409 && cardError.code === ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED) {
+      if (!cardError.summary) submitErrorKey.value = 'centralCancelRoundDecisionUnsupported'
+      else if (cardError.summary.actionable) attendanceOnly.value = true
       return
     }
     if (typeof cardError?.message === 'string') submitErrorServerMessage.value = cardError.message

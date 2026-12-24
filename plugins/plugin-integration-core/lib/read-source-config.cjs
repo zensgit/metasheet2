@@ -76,6 +76,34 @@ const ALLOWED_CONFIG_KEYS = Object.freeze(new Set([
   'orderingKeySpec', 'actionProfileVersion',
 ]))
 
+// `data-source:sql-readonly` reads a table through the host's read-only facade: there is no path, method or
+// response container to configure, so its config is a CLOSED shape of its own — object, keyField, fieldMap and
+// a flat mode. Every other config key is refused by name rather than accepted and ignored.
+const SQL_READONLY_KIND = 'data-source:sql-readonly'
+const SQL_READ_MODES = Object.freeze(['single_record', 'list_page'])
+const SQL_CONFIG_KEYS = Object.freeze(new Set([
+  'version', 'systemId', 'requiredKind', 'object', 'mode', 'operations', 'keyField', 'fieldMap',
+]))
+// The stored row is served through sanitizeIntegrationPayload, which keeps at most 50 array items. A longer
+// fieldMap would save and approve, then fail every read as config_invalid — refuse it where it is written.
+const SQL_FIELD_MAP_MAX_ENTRIES = 50
+const SQL_COLUMN_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
+const SQL_TARGET_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+const FORBIDDEN_PROPERTY_NAMES = Object.freeze(new Set(['__proto__', 'prototype', 'constructor']))
+
+function isSqlReadonlyKind(kind) {
+  return typeof kind === 'string' && kind.trim() === SQL_READONLY_KIND
+}
+
+// Before this shape existed, a SQL config could only be saved by filling readPath/readMethod/containerPaths
+// with placeholders the adapter never reads. Approved rows like that are still consumed (the
+// stock-preparation feeder), so OUTSIDE authoring they validate exactly as they always have. Authoring
+// (save, draft probe) accepts the SQL shape only.
+function usesSqlShape(config, { authoring = false } = {}) {
+  if (!isSqlReadonlyKind(config.requiredKind)) return false
+  return authoring || !['readPath', 'readMethod'].some((key) => Object.prototype.hasOwnProperty.call(config, key))
+}
+
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0
 }
@@ -127,6 +155,59 @@ function isValidFieldMapEntry(entry) {
   return isValidContainerPath(entry.source) && isBoundedIdentifier(entry.target)
 }
 
+function isSqlName(value, pattern) {
+  return typeof value === 'string' && pattern.test(value.trim()) && !FORBIDDEN_PROPERTY_NAMES.has(value.trim())
+}
+
+// A table or view, optionally schema-qualified (what listObjects emits): the module's bounded identifier,
+// narrowed to the segments the SQL adapters can address.
+function isSqlObjectName(value) {
+  if (!isBoundedIdentifier(value)) return false
+  const segments = value.trim().split('.')
+  return segments.length <= 2 && segments.every((segment) => isSqlName(segment, SQL_COLUMN_PATTERN))
+}
+
+// The mode/column half of the SQL shape; the caller has already run the checks every kind shares.
+function validateSqlShape(config, push) {
+  for (const key of Object.keys(config)) {
+    if (ALLOWED_CONFIG_KEYS.has(key) && !SQL_CONFIG_KEYS.has(key)) {
+      push('READ_SOURCE_SQL_KEY_NOT_ALLOWED', key, 'not_allowed_for_sql')
+    }
+  }
+  // Skipped when the shared check already reported the object, so one bad name is one error.
+  if (isBoundedIdentifier(config.object) && !isSqlObjectName(config.object)) {
+    push('READ_SOURCE_OBJECT_INVALID', 'object', 'invalid_object')
+  }
+  const modeOk = SQL_READ_MODES.includes(config.mode)
+  if (!modeOk) push('READ_SOURCE_MODE_NOT_ALLOWED', 'mode', 'not_allowlisted')
+
+  if (config.keyField === undefined) {
+    if (config.mode === 'single_record') push('READ_SOURCE_MODE_FIELD_REQUIRED', 'keyField', 'required_for_single_record')
+  } else if (!isBoundedIdentifier(config.keyField) || !isSqlName(config.keyField, SQL_COLUMN_PATTERN)) {
+    push('READ_SOURCE_KEY_FIELD_INVALID', 'keyField', 'invalid_identifier')
+  }
+
+  // Required here, unlike the other kinds: without it a config can be approved but never read.
+  const { fieldMap } = config
+  if (fieldMap === undefined) {
+    if (modeOk) push('READ_SOURCE_MODE_FIELD_REQUIRED', 'fieldMap', `required_for_${config.mode}`)
+  } else if (
+    !Array.isArray(fieldMap) || fieldMap.length === 0
+    || !fieldMap.every((entry) => isValidFieldMapEntry(entry)
+      && isSqlName(entry.source, SQL_COLUMN_PATTERN) && isSqlName(entry.target, SQL_TARGET_PATTERN))
+  ) {
+    push('READ_SOURCE_FIELD_MAP_INVALID', 'fieldMap', 'invalid_field_map')
+  } else if (fieldMap.length > SQL_FIELD_MAP_MAX_ENTRIES) {
+    push('READ_SOURCE_FIELD_MAP_INVALID', 'fieldMap', 'too_many_entries')
+  } else if (new Set(fieldMap.map((entry) => entry.target.trim())).size !== fieldMap.length) {
+    push('READ_SOURCE_FIELD_MAP_INVALID', 'fieldMap', 'duplicate_target')
+  }
+
+  if (!Number.isInteger(config.version) || config.version < 1) {
+    push('READ_SOURCE_VERSION_INVALID', 'version', 'must_be_positive_integer')
+  }
+}
+
 // Shallow scan: does any string value in the config look like a raw secret (Bearer/JWT/conn-string/…)? Uses the
 // shared secret-shape scrubber as a second net beyond the inline-credential key check.
 function hasSecretShapedValue(config) {
@@ -146,7 +227,8 @@ function hasSecretShapedValue(config) {
   return false
 }
 
-function validateReadSourceConfig(config) {
+// `authoring`: the config is being written or tried, not replayed from an approved row (see usesSqlShape).
+function validateReadSourceConfig(config, { authoring = false } = {}) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     return { valid: false, errors: [{ code: 'READ_SOURCE_CONFIG_NOT_OBJECT', field: '(root)', reason: 'not_object' }] }
   }
@@ -178,6 +260,12 @@ function validateReadSourceConfig(config) {
   if (!isBoundedIdentifier(config.systemId)) push('READ_SOURCE_SYSTEM_REF_INVALID', 'systemId', 'invalid_reference')
   if (!isNonEmptyString(config.requiredKind)) push('READ_SOURCE_KIND_REQUIRED', 'requiredKind', 'required')
   if (!isBoundedIdentifier(config.object)) push('READ_SOURCE_OBJECT_INVALID', 'object', 'invalid_object')
+
+  if (usesSqlShape(config, { authoring })) {
+    validateSqlShape(config, push)
+    if (errors.length > 0) return { valid: false, errors }
+    return { valid: true, normalized: normalizeReadSourceConfig(config) }
+  }
 
   // mode ∈ the four; method ∈ {GET, POST}; endpoint safe-relative (crown jewel).
   const modeOk = READ_SOURCE_MODES.includes(config.mode)
@@ -354,6 +442,19 @@ function validateReadSourceConfig(config) {
 
 // Frozen, trimmed, read-only normalized view. Only reached after full validation. operations pinned to ['read'].
 function normalizeReadSourceConfig(config) {
+  if (usesSqlShape(config)) {
+    const sql = {
+      version: config.version,
+      systemId: config.systemId.trim(),
+      requiredKind: SQL_READONLY_KIND,
+      object: config.object.trim(),
+      mode: config.mode,
+      operations: Object.freeze(['read']),
+    }
+    if (config.keyField !== undefined) sql.keyField = config.keyField.trim()
+    sql.fieldMap = Object.freeze(config.fieldMap.map((e) => Object.freeze({ source: e.source.trim(), target: e.target.trim() })))
+    return Object.freeze(sql)
+  }
   const out = {
     version: config.version,
     systemId: config.systemId.trim(),
@@ -400,6 +501,8 @@ module.exports = {
   RESOLVER_RULES,
   RESOLVER_SORT_DIRECTIONS,
   ORDERING_KEY_DIRECTIONS,
+  SQL_READONLY_KIND,
+  isSqlReadonlyKind,
   isSafeRelativeReadPath,
   validateReadSourceConfig,
   normalizeReadSourceConfig,

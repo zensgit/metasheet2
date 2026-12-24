@@ -1274,7 +1274,7 @@ const COVERED: Record<string, CoveredFile> = {
         'await loadBatchSources(query, access, req.params.sheetId, input.recordIds)',
         'if (!auth.capabilities.canManageAutomation) denied()', 'await loadWorkflow(', 'await snapshot()', 'await snapshot()'),
       'POST /sheets/:sheetId/batch-pushes/preview': batchRoute(
-        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds)',
+        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds, true, repeated)',
         'await resolveWorkflowLink(query, req.params.sheetId,', 'await workflowSelection(query, req.params.sheetId, source, link)',
         'await createBatchPlan(', 'await resolveWorkflowLink(query, req.params.sheetId,', 'await loadWorkflow(', 'await createBatchPlan('),
       'GET /sheets/:sheetId/batch-pushes': batchRoute(
@@ -1284,7 +1284,7 @@ const COVERED: Record<string, CoveredFile> = {
       'POST /batch-pushes/:pushId/groups/:groupId/refresh': batchPlanRoute('UPDATE multitable_batch_push_groups SET records='),
       'POST /batch-pushes/:pushId/groups/:groupId/send': batchPlanRoute(
         'await submitBatchGroup(', 'async authorize(q, records, pinned)', 'await lockRecordLinkMultiTargetCreatePathOnQuery(q,',
-        'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id))', 'UPDATE multitable_batch_push_groups'),
+        'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id), true, true)', 'UPDATE multitable_batch_push_groups'),
       'GET /batch-push-context/:instanceId': batchContextRoute(
         'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()',
         'const group = await resultGroup(query, req.params.instanceId)',
@@ -1310,8 +1310,8 @@ const COVERED: Record<string, CoveredFile> = {
     },
   },
   'routes/stock-preparation-row-handoffs.ts': {
-    minHandlers: 5,
-    minInScope: 5,
+    minHandlers: 11,
+    minInScope: 11,
     exempt: {
       'GET /stock-prep-flow-context/:instanceId': {
         reason: 'INSTANCE-ADDRESSED read: first admits the native approval, then resolves the original sheet only '
@@ -1339,7 +1339,7 @@ const COVERED: Record<string, CoveredFile> = {
       'PATCH /sheets/:sheetId/business-assistant/follow-up/items/:id': guardedFollowUp('patchFollowUpItem'),
     },
   },
-  'routes/business-assistant.ts': { minHandlers: 6, minInScope: 6, exempt: {} },
+  'routes/business-assistant.ts': { minHandlers: 7, minInScope: 7, exempt: {} },
   'routes/api-tokens.ts': {
     minHandlers: 15,
     minInScope: 7,
@@ -1754,6 +1754,40 @@ const GATE_HELPER = [
 ]
 
 describe('sheet-liveness closure over EVERY route file', () => {
+  const handoffFile = 'routes/stock-preparation-row-handoffs.ts'
+  const executionPath = '/sheets/:sheetId/stock-prep-execution-checks'
+
+  // The shared handler receives opposite modes from two public POST registrations. Pin the
+  // routing decision independently of the scanner's generic proof of their authorize middleware.
+  it.each([
+    { path: executionPath + '/read', write: false },
+    { path: executionPath, write: true },
+  ])('stock-prep execution checks at $path enforce their own transaction mode', ({ path, write }) => {
+    const matches = scan(handoffFile).handlers.filter(h => h.key === 'POST ' + path)
+    expect(matches).toHaveLength(1)
+    const [h] = matches
+    expect(guardOf(handoffFile, h!)).toBeTruthy()
+    const router = functionCode(handoffFile, 'stockPreparationRowHandoffsRouter')
+    expect(router).toContain(`router.post('${path}', authorize, executionRoute(${write}))`)
+    const route = h!.code.replace(/\s+/g, ' ')
+    const check = h!.helpers.get('executionCheck')!.replace(/\s+/g, ' ')
+    expect(route).toContain('write ? checkChange.safeParse(req.body) : checkRef.safeParse(req.body)')
+    expect(route).toMatch(/transaction\(async \(\{ query \}\) => \{ if \(!write\) await query\('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'\); return executionCheck\(req, query, deps, res.locals.stockPrepHandoffScope, parsed.data, write \? parsed.data as z.infer<typeof checkChange> : undefined\)/)
+    expect(check).toMatch(/if \(change\) await assertSheetLiveForUpdate\(q, initial.sheet\); const s = await scope\(req, q, 'fill'\)/)
+    const readOrWrite = check.indexOf('change ? await changeExecutionCheck(q, b, owners, s.actor,')
+    expect(readOrWrite).toBeGreaterThan(check.indexOf('await scope('))
+    expect(check.slice(readOrWrite)).toContain(': await readExecutionChecks(q, b, owners, s.actor)')
+  })
+
+  it('stock-prep fill progress rechecks the sheet inside the read-only snapshot before reading the visible rows', () => {
+    const matches = scan(handoffFile).handlers.filter(h => h.key === 'POST /sheets/:sheetId/stock-prep-fill-progress')
+    expect(matches).toHaveLength(1)
+    expect(guardOf(handoffFile, matches[0]!)).toBeTruthy()
+    const route = matches[0]!.code.replace(/\s+/g, ' ')
+    expect(route).toMatch(/transaction\(async \(\{ query \}\) => \{ await query\('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'\); const s = await scope\(req, query, 'fill'\)/)
+    expect(route).toMatch(/if \(!s \|\| !initial .*?\) return \{ available: false \}; return readFillProgress\(req, query, deps, s,/)
+  })
+
   it('BATCH: detects an ignored refusal, a different sheet, or a missing check on either side of the configuration lock', () => {
     const source = readSource(BATCH_ROUTES)
     const check = (text: string, key: string) => {

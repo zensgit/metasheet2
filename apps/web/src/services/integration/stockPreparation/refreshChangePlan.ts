@@ -23,6 +23,7 @@
 // The three calls themselves live on `createStockPrepRefreshQueueApi` (refreshQueue.ts), so the page keeps ONE test seam
 // and this module imports refreshQueue.ts one way only (no import cycle).
 import { receiptCompleteFor, type StockPrepRefreshHold, type StockPrepRefreshPageSummary, type StockPrepRefreshReceipt } from './refreshQueue'
+import { defaultPlan, parsePlan, type DispositionPlan } from './materialDisposition'
 
 /** Mirrors of the server's closed allow-lists (http-routes.cjs). CP-BODY pins them against the plugin source. */
 export const STOCK_PREP_REFRESH_CHANGE_PLAN_QUERY_KEYS = Object.freeze(['tenantId', 'recordCursor', 'recordLimit', 'receipt'])
@@ -61,6 +62,8 @@ export interface StockPrepChangePlanRecordPage {
 
 export interface StockPrepChangePlanProposalRecord {
   recordId: unknown
+  /** Private read evidence only. Absence on an older server means manual review. */
+  dispositionCheck?: 'verified' | 'manual'
   key?: unknown
   root?: unknown
   inContinuation?: unknown
@@ -119,6 +122,8 @@ export interface StockPrepChangePlanView {
   confirmedBySelf: boolean
   writtenAt?: unknown
   writtenContentDigest: string | null
+  /** Optional, read-only evidence identifying the original confirmation. Never include it in a decision. */
+  reviewOrigin?: unknown
   /** Written plans only. */
   currentContentDigest?: string | null
   contentMatchesWrite?: boolean
@@ -126,7 +131,100 @@ export interface StockPrepChangePlanView {
   records: StockPrepChangePlanRecord[]
 }
 
+// The server serializes these instants with toISOString(). Never guess a time zone
+// or silently roll a date such as February 30 into the following month.
+export function planInstant(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length !== 24) return null
+  const timestamp = Date.parse(raw)
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString() === raw ? raw : null
+}
+
+export type ReviewOrigin = {
+  executionId: string
+  included: number
+  expected: { planFingerprint: string; confirmedAt: string; recordCount: number }
+} & (
+  | { kind: 'original'; result: 'succeeded' | 'landed' }
+  | { kind: 'recovery'; result: 'landed' | 'mixed' | 'unknown' }
+)
+
+/** Only a server-proven link can open history. Neither the time nor the current plan id is a locator. */
+export function reviewOriginFor(plan: StockPrepChangePlanView | null): ReviewOrigin | null {
+  if (plan?.status !== 'written' || !plan.reviewOrigin || typeof plan.reviewOrigin !== 'object'
+    || Array.isArray(plan.reviewOrigin)) return null
+  const raw = plan.reviewOrigin as Record<string, unknown>
+  const keys = ['kind', 'executionId', 'result', 'planFingerprint', 'confirmedRecordCount']
+  if (Object.keys(raw).length !== keys.length || !keys.every(key => Object.prototype.hasOwnProperty.call(raw, key))) return null
+  const { kind, executionId, result, planFingerprint, confirmedRecordCount } = raw
+  const confirmedAt = planInstant(plan.confirmedAt)
+  const writtenAt = planInstant(plan.writtenAt)
+  const included = plan.writeRecordCount
+  if (!confirmedAt || !writtenAt || confirmedAt > writtenAt
+    || typeof executionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(executionId) || executionId === '.' || executionId === '..'
+    || typeof planFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(planFingerprint)
+    || typeof plan.planFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(plan.planFingerprint)
+    || !Number.isSafeInteger(plan.recordCount) || typeof included !== 'number'
+    || !Number.isSafeInteger(included) || included < 1 || included > plan.recordCount
+    || (included < plan.recordCount && !plan.absorbedChangePlanIds?.length)
+    || typeof confirmedRecordCount !== 'number' || !Number.isSafeInteger(confirmedRecordCount)
+    || confirmedRecordCount < included || confirmedRecordCount > 5000
+    || (result !== 'mixed' && confirmedRecordCount !== included)) return null
+  const expected = { planFingerprint, confirmedAt, recordCount: confirmedRecordCount }
+  // A normal finish and recovery P1 both promote the original plan. Other
+  // recovery paths register a separately fingerprinted review of a subset.
+  if (kind === 'original' && (result === 'succeeded' || result === 'landed') && planFingerprint === plan.planFingerprint) {
+    return { kind, result, executionId, included, expected }
+  }
+  if (kind === 'recovery' && (result === 'landed' || result === 'mixed' || result === 'unknown')
+    && planFingerprint !== plan.planFingerprint) return { kind, result, executionId, included, expected }
+  return null
+}
+
+export interface StockPrepMaterialRulesBinding {
+  projectNo: string
+  targetId: string
+  sheetId: string
+  version: number
+  status: 'active' | 'archived'
+}
+
+/** An unbound page is still a valid manual review. Never guess its registration from the project number. */
+export function materialRulesBindingFor(page: StockPrepChangePlanPage | null, projectNo: string): StockPrepMaterialRulesBinding | null {
+  const binding = page?.materialRulesBinding
+  if (!binding || binding.projectNo !== projectNo || !projectNo.trim()
+    || typeof binding.targetId !== 'string' || !binding.targetId.trim()
+    || typeof binding.sheetId !== 'string' || !binding.sheetId.trim()
+    || !Number.isSafeInteger(binding.version) || binding.version < 0
+    || (binding.status !== 'active' && binding.status !== 'archived')) return null
+  return binding
+}
+
+export interface RulesAtReceipt {
+  version: number
+  active: DispositionPlan
+}
+
+// Only the private response can establish a batch's historical rules. An absent
+// snapshot is never reconstructed from the editable, current order settings.
+export function receiptRulesFor(page: StockPrepChangePlanPage | null, projectNo: string): RulesAtReceipt | null {
+  const binding = materialRulesBindingFor(page, projectNo)
+  const snapshot = objectValue(page?.materialRulesAtReceipt)
+  if (!snapshot || binding?.status !== 'active' || Object.keys(snapshot).length !== 2
+    || !Object.prototype.hasOwnProperty.call(snapshot, 'active') || !Object.prototype.hasOwnProperty.call(snapshot, 'version')) return null
+  const version = snapshot.version
+  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0 || version > binding.version) return null
+  const active = parsePlan(snapshot.active)
+  if (!active || (version === 0 && (active.preset !== 'std' || active.name !== defaultPlan('std').name
+    || Object.keys(active.overrides).length || active.actions || active.manual))) return null
+  return { version, active }
+}
+
 export interface StockPrepChangePlanPage {
+  materialRulesBinding?: StockPrepMaterialRulesBinding
+  materialRulesAtReceipt?: RulesAtReceipt | null
+  selectedDispatch?: unknown
+  restoredQuantityReviewContext?: unknown
+  restoredQuantityReviews?: unknown
   refresh: StockPrepRefreshPageSummary & { holdSetFingerprint?: string | null; decisionVersion?: unknown }
   proposal: StockPrepChangePlanProposal
   current: { confirmed: StockPrepChangePlanView | null; written: StockPrepChangePlanView | null }
@@ -190,6 +288,118 @@ export interface StockPrepChangePlanCalls {
   readChangePlan(projectNo: string, query?: StockPrepChangePlanQuery): Promise<StockPrepChangePlanPage>
   confirmChangePlan(projectNo: string, body: StockPrepChangePlanConfirmBody): Promise<StockPrepChangePlanConfirmResult>
   completeChangeReview(projectNo: string, body: StockPrepChangeReviewBody): Promise<StockPrepChangeReviewResult>
+  dispatchSelectedChangePlan?(projectNo: string, body: StockPrepSelectedDispatchBody): Promise<unknown>
+  preflightSelectedReduction?(projectNo: string, body: StockPrepReductionPreflightBody): Promise<unknown>
+  applySelectedReduction?(projectNo: string, body: StockPrepReductionApplyBody): Promise<unknown>
+  recoverSelectedReduction?(projectNo: string, body: StockPrepReductionApplyBody): Promise<unknown>
+}
+
+interface StockPrepSelectedDispatchComparison {
+  demandId: string
+  references: { recordId: string; recordVersion: number }[]
+  snapshotBatchId: string
+  snapshotLineId: string
+  snapshotVersion: number
+  candidateSetFingerprint: string
+  comparisonFingerprint?: string
+}
+
+type SelectedDispatchDisposition = { holdId: string } & (
+  | { mode: 'supplement'; comparisonSelection: StockPrepSelectedDispatchComparison; treatment?: 'increment' }
+  | { mode: 'independent' }
+)
+
+export interface StockPrepSelectedDispatchBody extends Omit<StockPrepChangePlanConfirmBody, 'candidates'> {
+  decisionVersion: number
+  deferredHoldIds: string[]
+  disposition: SelectedDispatchDisposition
+}
+
+interface ReductionAllocation {
+  recordId: string
+  recordVersion: number
+  reduceBy: number
+}
+
+export interface StockPrepReductionPreflightBody extends Omit<StockPrepSelectedDispatchBody, 'disposition'> {
+  disposition: {
+    holdId: string
+    mode: 'reduce'
+    comparisonSelection: StockPrepSelectedDispatchComparison
+    treatment: 'keep'
+    fingerprint: string
+    allocations: ReductionAllocation[]
+  }
+}
+
+export interface StockPrepReductionApplyBody extends StockPrepReductionPreflightBody {
+  operationId: string
+  confirmReduction: true
+}
+
+export type StockPrepSelectedDispatchChoice = { id: string; appendQuantity: number } & (
+  | {
+    mode: 'supplement'
+    basis: number
+    basisLabel?: string
+    selection: StockPrepSelectedDispatchComparison
+    treatment?: 'increment'
+    modelChange?: { priorModel: string; receivedModel: string; mixedBasis?: true }
+    reduction?: ReductionSummary
+    unavailable?: 'review_reduction' | 'no_change' | 'review_model'
+  }
+  | { mode: 'independent' }
+)
+
+interface ReductionCounts {
+  protectedQuantity: number
+  unknownQuantity: number
+  maxReduction: number
+}
+
+export type ReductionExecutionSignal = 'issue_confirmed' | 'arrival_recorded'
+
+interface ReductionPreflight {
+  fingerprint: string
+  rows: { recordId: string; recordVersion: number; model: string; quantity: number; maxReduction: number }[]
+}
+
+interface ReductionSummary extends ReductionCounts {
+  preflight?: ReductionPreflight
+  requestedReduction: number
+  designUnit: string
+  incomingModel?: string
+  models: (ReductionCounts & { model: string; quantity: number; executionSignals?: ReductionExecutionSignal[] })[]
+}
+
+interface StockPrepSelectedDispatchOffer {
+  holdId: string
+  recordId: string
+  sourceQuantity: number
+  deferredCount: number
+  choices: StockPrepSelectedDispatchChoice[]
+  reductionOnly: boolean
+}
+
+export interface RestoredQuantityReview {
+  snapshotLineId: string
+  componentCode: string
+  model: string
+  receivedQuantity: number
+  comparisonQuantity: number
+  designUnit: string
+  independentDemand?: { snapshotVersion: number; model: string; quantity: number }
+}
+
+const RESTORED_QUANTITY_REVIEW_FIELDS = [
+  'snapshotLineId', 'componentCode', 'model', 'receivedQuantity', 'comparisonQuantity', 'designUnit',
+]
+const RESTORED_QUANTITY_REVIEW_LIMIT = 12
+
+export interface StockPrepSelectedDispatchOutcome {
+  recordId: string
+  quantity: number
+  deferredCount: number
 }
 
 // ---------------------------------------------------------------------------
@@ -200,6 +410,480 @@ function nonBlank(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+function objectValue(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+function safeQuantity(value: unknown, minimum = 1): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum
+}
+
+function validDispatchComparison(value: unknown): value is StockPrepSelectedDispatchComparison {
+  const selection = objectValue(value)
+  if (!selection) return false
+  const hasComparison = Object.prototype.hasOwnProperty.call(selection, 'comparisonFingerprint')
+  if (hasComparison && (typeof selection.comparisonFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(selection.comparisonFingerprint))) return false
+  if (Object.keys(selection).length !== (hasComparison ? 7 : 6) || !nonBlank(selection.demandId)
+    || !nonBlank(selection.snapshotBatchId) || !nonBlank(selection.snapshotLineId)
+    || !nonBlank(selection.candidateSetFingerprint) || !safeQuantity(selection.snapshotVersion)
+    || !Array.isArray(selection.references) || !selection.references.length) return false
+  return selection.references.every(ref => {
+    const reference = objectValue(ref)
+    return reference && Object.keys(reference).length === 2 && nonBlank(reference.recordId) && safeQuantity(reference.recordVersion)
+  })
+}
+
+// Only the service can identify a mixed basis. Its prior model then describes
+// the changed source row, not the whole group. These labels never enter a write.
+function dispatchModelChange(value: unknown, selection: StockPrepSelectedDispatchComparison) {
+  const pair = objectValue(value)
+  if (!pair || Object.keys(pair).length !== (pair.mixedBasis === true ? 3 : 2)) return null
+  if (pair.mixedBasis === true && new Set(selection.references.map(ref => ref.recordId)).size < 2) return null
+  const { priorModel, receivedModel } = pair
+  if (!nonBlank(priorModel) || !nonBlank(receivedModel) || priorModel === receivedModel
+    || [priorModel, receivedModel].some(model => model.trim() !== model || CONTROL_CHARACTER_PATTERN.test(model))) return null
+  return { priorModel, receivedModel, ...(pair.mixedBasis === true ? { mixedBasis: true as const } : {}) }
+}
+
+function reductionLabel(value: unknown): value is string {
+  return nonBlank(value) && value.trim() === value && !CONTROL_CHARACTER_PATTERN.test(value)
+}
+
+export function restoredQuantityReviewContextOf(value: unknown): string | null {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : null
+}
+
+/** A physical demand comparison for manual review, independent of the proposal rows and write bodies. */
+export function restoredQuantityReviewsFor(page: StockPrepChangePlanPage | null): RestoredQuantityReview[] {
+  if (!page || page.current.confirmed !== null || page.current.written !== null || !changePlanHasDispatchEcho(page)
+    || page.proposal.blocked !== null || page.proposal.structureHoldOpen !== false || page.proposal.runbookHoldOpen !== false
+    || !proposalPageIds(page.proposal, 0)) return []
+  return parseRestoredQuantityReviews(objectValue(page.selectedDispatch)?.restoredQuantityReviews)
+}
+
+/** The read-only result of the same accepted trial, with no intervening ordinary change plan. */
+export function restoredQuantityReviewsForTrial(
+  value: unknown,
+  context: string,
+  projectNo: string,
+  sheetId: string,
+): RestoredQuantityReview[] {
+  if (!restoredQuantityReviewContextOf(context) || !stockPrepChangePlanPageUsable(value)
+    || value.restoredQuantityReviewContext !== context) return []
+  const { current, proposal, refresh } = value
+  if (refresh?.readable !== true || refresh.status !== 'executed_pending_settlement'
+    || refresh.governed !== 'pilot' || refresh.pilot !== true || value.readReceipt !== null
+    || refresh.counts?.pendingConfirm !== 0 || refresh.counts.openExecutions !== 0 || refresh.counts.pendingReviews !== 0
+    || refresh.holdSetFingerprint !== null || !safeQuantity(refresh.decisionVersion, 0)
+    || current.confirmed !== null || current.written !== null
+    || proposal.blocked !== 'no_content_hold' || proposal.structureHoldOpen !== false || proposal.runbookHoldOpen !== false
+    || proposal.holdIds.length || proposal.records.length || proposal.candidates.length || proposal.recordCount !== 0
+    || proposal.recordPage.index !== 0 || proposal.recordPage.count !== 1 || proposal.recordPage.next !== null
+    || proposal.holdSetFingerprint !== null || proposal.planFingerprint !== null
+    || typeof proposal.sourceContentDigest !== 'string' || !/^[a-f0-9]{32}$/.test(proposal.sourceContentDigest)) return []
+  if (value.materialRulesBinding !== undefined) {
+    const binding = materialRulesBindingFor(value, projectNo)
+    if (binding?.status !== 'active' || binding.sheetId !== sheetId) return []
+  }
+  return parseRestoredQuantityReviews(value.restoredQuantityReviews, true)
+}
+
+/** Null means the private payload did not prove it belongs to the independently pinned registration. */
+export function latestRestoredQuantityReviews(value: unknown, binding: StockPrepMaterialRulesBinding): RestoredQuantityReview[] | null {
+  const page = objectValue(value)
+  if (!page || !Array.isArray(page.rows)) return null
+  const keys = Object.keys(page)
+  if (!page.rows.length) return keys.length === 1 && keys[0] === 'rows' ? [] : null
+  const target = objectValue(page.registeredTarget)
+  if (keys.length !== 2 || !keys.includes('rows') || !keys.includes('registeredTarget')
+    || !target || Object.keys(target).length !== 3 || binding.status !== 'active'
+    || !['projectNo', 'sheetId', 'registrationId'].every(key => Object.prototype.hasOwnProperty.call(target, key))
+    || target.projectNo !== binding.projectNo || target.sheetId !== binding.sheetId
+    || target.registrationId !== binding.targetId) return null
+  const rows = parseRestoredQuantityReviews(page.rows, true)
+  return rows.length === page.rows.length ? rows : null
+}
+
+function parseRestoredQuantityReviews(raw: unknown, allowIndependentDemand = false): RestoredQuantityReview[] {
+  if (!Array.isArray(raw) || raw.length > RESTORED_QUANTITY_REVIEW_LIMIT) return []
+
+  const seen = new Set<string>()
+  const reviews: RestoredQuantityReview[] = []
+  for (const entry of raw) {
+    const review = objectValue(entry)
+    if (!review) return []
+    const hasIndependentDemand = Object.prototype.hasOwnProperty.call(review, 'independentDemand')
+    if ((hasIndependentDemand && (!allowIndependentDemand || raw.length !== 1))
+      || Object.keys(review).length !== RESTORED_QUANTITY_REVIEW_FIELDS.length + Number(hasIndependentDemand)
+      || !RESTORED_QUANTITY_REVIEW_FIELDS.every(field => Object.prototype.hasOwnProperty.call(review, field))) return []
+    const { snapshotLineId, componentCode, model, receivedQuantity, comparisonQuantity, designUnit } = review
+    if (!reductionLabel(snapshotLineId) || snapshotLineId.length > 128 || seen.has(snapshotLineId)
+      || !reductionLabel(componentCode) || componentCode.length > 256
+      || !reductionLabel(model) || model.length > 256 || !reductionLabel(designUnit) || designUnit.length > 32
+      || !safeQuantity(receivedQuantity) || !safeQuantity(comparisonQuantity) || comparisonQuantity <= receivedQuantity) return []
+    const row: RestoredQuantityReview = { snapshotLineId, componentCode, model, receivedQuantity, comparisonQuantity, designUnit }
+    if (hasIndependentDemand) {
+      const independent = objectValue(review.independentDemand)
+      if (!independent || Object.keys(independent).length !== 3
+        || !['snapshotVersion', 'model', 'quantity'].every(field => Object.prototype.hasOwnProperty.call(independent, field))
+        || !safeQuantity(independent.snapshotVersion, 2)
+        || !reductionLabel(independent.model) || independent.model.length > 256 || independent.model === model
+        || independent.quantity !== comparisonQuantity) return []
+      row.independentDemand = { snapshotVersion: independent.snapshotVersion, model: independent.model, quantity: comparisonQuantity }
+    }
+    seen.add(snapshotLineId)
+    reviews.push(row)
+  }
+  return reviews
+}
+
+function validExecutionSignals(value: unknown): value is ReductionExecutionSignal[] {
+  return Array.isArray(value) && value.length >= 1 && value.length <= 2
+    && [...value].every(signal => signal === 'issue_confirmed' || signal === 'arrival_recorded')
+    && new Set(value).size === value.length
+}
+
+// Every active row must retain at least one unit. The server caps both the
+// model totals and the combined total at the same requested reduction.
+function dispatchReduction(value: unknown, basis: number, requested: number, selection: StockPrepSelectedDispatchComparison): ReductionSummary | null {
+  const summary = objectValue(value)
+  const hasIncomingModel = summary && Object.prototype.hasOwnProperty.call(summary, 'incomingModel')
+  const hasPreflight = summary && Object.prototype.hasOwnProperty.call(summary, 'preflight')
+  if (!summary || Object.keys(summary).length !== 6 + Number(hasIncomingModel) + Number(hasPreflight) || !safeQuantity(requested)
+    || summary.requestedReduction !== requested || !reductionLabel(summary.designUnit)
+    || !safeQuantity(summary.maxReduction, 0) || summary.maxReduction > requested
+    || !Array.isArray(summary.models) || !summary.models.length) return null
+  const models: ReductionSummary['models'] = []
+  const names = new Set<string>()
+  let total = 0
+  let protectedTotal = 0
+  let unknownTotal = 0
+  let capTotal = 0
+  for (const item of summary.models) {
+    const row = objectValue(item)
+    if (!row) return null
+    const hasSignals = Object.prototype.hasOwnProperty.call(row, 'executionSignals')
+    if (Object.keys(row).length !== (hasSignals ? 6 : 5)) return null
+    const { model, quantity, protectedQuantity, unknownQuantity, maxReduction } = row
+    if (!reductionLabel(model) || names.has(model) || !safeQuantity(quantity)
+      || !safeQuantity(protectedQuantity, 0) || !safeQuantity(unknownQuantity, 0) || !safeQuantity(maxReduction, 0)
+      || maxReduction > requested || maxReduction >= quantity
+      || protectedQuantity + unknownQuantity + maxReduction > quantity) return null
+    names.add(model)
+    total += quantity
+    if (total > basis) return null
+    protectedTotal += protectedQuantity
+    unknownTotal += unknownQuantity
+    capTotal += maxReduction
+    const modelCounts = { model, quantity, protectedQuantity, unknownQuantity, maxReduction }
+    if (hasSignals) {
+      if (!validExecutionSignals(row.executionSignals) || unknownQuantity === 0 || maxReduction !== 0
+        || summary.maxReduction !== 0) return null
+      models.push({ ...modelCounts, executionSignals: [...row.executionSignals] })
+    } else {
+      models.push(modelCounts)
+    }
+  }
+  if (total !== basis || protectedTotal !== summary.protectedQuantity
+    || unknownTotal !== summary.unknownQuantity || summary.maxReduction !== Math.min(requested, capTotal)) return null
+  const incomingModel = reductionLabel(summary.incomingModel) ? summary.incomingModel : undefined
+  const preflight = hasPreflight && (!hasIncomingModel || incomingModel) && requested === summary.maxReduction
+    ? readReductionPreflight(summary.preflight, selection, models, requested) : null
+  return { ...(preflight ? { preflight } : {}), requestedReduction: requested, protectedQuantity: protectedTotal, unknownQuantity: unknownTotal,
+    maxReduction: summary.maxReduction, designUnit: summary.designUnit, models, ...(incomingModel ? { incomingModel } : {}) }
+}
+
+// A row limit is usable only when the ordered references, versions and per-model totals agree.
+function readReductionPreflight(
+  value: unknown, selection: StockPrepSelectedDispatchComparison, models: ReductionSummary['models'], requested: number,
+): ReductionPreflight | null {
+  const proof = objectValue(value)
+  if (![selection.demandId, selection.snapshotBatchId, selection.snapshotLineId].every(reductionLabel)
+    || !/^[a-f0-9]{64}$/.test(selection.candidateSetFingerprint)) return null
+  if (!proof || Object.keys(proof).length !== 2 || typeof proof.fingerprint !== 'string'
+    || !/^[a-f0-9]{64}$/.test(proof.fingerprint) || !Array.isArray(proof.rows)
+    || proof.rows.length !== selection.references.length) return null
+  const totals = new Map(models.map(model => [model.model, { quantity: 0, maxReduction: 0 }]))
+  const seen = new Set<string>()
+  const rows: ReductionPreflight['rows'] = []
+  for (const [index, ref] of selection.references.entries()) {
+    const row = objectValue(proof.rows[index])
+    if (!row || Object.keys(row).length !== 5 || row.recordId !== ref.recordId || row.recordVersion !== ref.recordVersion
+      || !reductionLabel(ref.recordId) || seen.has(ref.recordId) || !reductionLabel(row.model) || !safeQuantity(row.quantity)
+      || !safeQuantity(row.maxReduction, 0) || row.maxReduction >= row.quantity || row.maxReduction > requested) return null
+    const total = totals.get(row.model)
+    if (!total) return null
+    seen.add(ref.recordId)
+    total.quantity += row.quantity
+    total.maxReduction = Math.min(requested, total.maxReduction + row.maxReduction)
+    rows.push({ ...ref, model: row.model, quantity: row.quantity, maxReduction: row.maxReduction })
+  }
+  if (models.some(model => {
+    const total = totals.get(model.model)!
+    return total.quantity !== model.quantity || total.maxReduction !== model.maxReduction
+  })) return null
+  return { fingerprint: proof.fingerprint, rows }
+}
+
+/** Associate advice with the open holds represented in this proposal slice. */
+export function selectedDispatchAdviceFor(page: StockPrepChangePlanPage | null, holds: readonly StockPrepRefreshHold[], canDispatch = true) {
+  const offers = new Map<string, StockPrepSelectedDispatchOffer>()
+  const linkedRecords = new Set<string>()
+  const result = { offers, linkedRecords }
+  const advice = objectValue(page?.selectedDispatch)
+  if (!page || page.proposal.blocked !== null || page.proposal.structureHoldOpen || page.proposal.runbookHoldOpen
+    || page.current.confirmed || page.current.written || !Array.isArray(advice?.holds) || !changePlanHasDispatchEcho(page)) return result
+  const { proposal } = page
+  const holdIds = new Set(proposal.holdIds)
+  const recordIds = new Set(proposal.records.map(record => record.recordId))
+  const byHold = new Map(holds.map(hold => [hold.id, hold]))
+  function recordFor(holdId: string): string | null {
+    if (!holdIds.has(holdId)) return null
+    const hold = byHold.get(holdId)
+    const recordId = hold?.contentChanges?.[0]?.recordId
+    return hold?.status === 'open' && hold.contentChanges.length === 1 && nonBlank(recordId) && recordIds.has(recordId)
+      ? recordId : null
+  }
+  for (const holdId of Array.isArray(advice.linkedHoldIds) ? advice.linkedHoldIds : []) {
+    if (!nonBlank(holdId) || byHold.get(holdId)?.kind !== 'content_change') continue
+    const recordId = recordFor(holdId)
+    if (recordId) linkedRecords.add(recordId)
+  }
+  for (const entry of advice.holds) {
+    const raw = objectValue(entry)
+    if (!raw || !nonBlank(raw.holdId) || !safeQuantity(raw.sourceQuantity)
+      || !Array.isArray(raw.allowedModes) || !Array.isArray(raw.candidates)) continue
+    const recordId = recordFor(raw.holdId)
+    if (!recordId || linkedRecords.has(recordId)) continue
+    if (offers.has(recordId)) {
+      offers.clear()
+      return result
+    }
+
+    const choices: StockPrepSelectedDispatchChoice[] = []
+    const allowSupplement = canDispatch && raw.allowedModes.includes('supplement')
+    for (const [index, entry] of raw.candidates.entries()) {
+      const candidate = objectValue(entry)
+      if (!candidate || !safeQuantity(candidate.basis, 0) || typeof candidate.delta !== 'number' || !Number.isSafeInteger(candidate.delta)
+        || typeof candidate.modelTreatmentRequired !== 'boolean' || !validDispatchComparison(candidate.selection)) continue
+      const { basis, delta, effect, basisLabel, selection } = candidate
+      if (basisLabel !== undefined && (!nonBlank(basisLabel) || CONTROL_CHARACTER_PATTERN.test(basisLabel))) continue
+      const reducing = effect === 'review_reduction' && delta < 0 && basis + delta === raw.sourceQuantity
+      const reduction = reducing ? dispatchReduction(candidate.reduction, basis, -delta, selection) : null
+      if (!allowSupplement && !reducing) continue
+      if (candidate.reduction !== undefined && !reducing) continue
+      const modelChange = candidate.modelTreatmentRequired && !selection.comparisonFingerprint
+        ? dispatchModelChange(candidate.modelChange, selection) : null
+      const unsupportedModel = (selection.comparisonFingerprint && candidate.modelTreatmentRequired)
+        || (candidate.modelChange !== undefined && !modelChange)
+      // The server supplies the group, amount and echo. A review-only option must
+      // remain non-actionable even if the DOM selection is changed programmatically.
+      const unavailable = effect === 'review_reduction' || delta < 0 ? 'review_reduction'
+        : effect === 'no_change' || delta === 0 ? 'no_change'
+          : unsupportedModel ? 'review_model' : undefined
+      if (!unavailable && ((effect !== undefined && effect !== 'supplement') || basis + delta !== raw.sourceQuantity)) continue
+      choices.push({ id: `supplement-${index}`, mode: 'supplement', basis, appendQuantity: delta, selection,
+        ...(nonBlank(basisLabel) ? { basisLabel } : {}), ...(unavailable ? { unavailable } : {}),
+        ...(modelChange && !unavailable ? { modelChange } : {}),
+        ...(reduction ? { reduction } : {}),
+        ...(candidate.modelTreatmentRequired ? { treatment: 'increment' } : {}) })
+    }
+    if (canDispatch && raw.allowedModes.includes('independent')) choices.push({ id: 'independent', mode: 'independent', appendQuantity: raw.sourceQuantity })
+    if (choices.length) offers.set(recordId, { holdId: raw.holdId, recordId, sourceQuantity: raw.sourceQuantity,
+      deferredCount: holdIds.size - 1, choices,
+      reductionOnly: choices.every(choice => choice.mode === 'supplement' && choice.unavailable === 'review_reduction') })
+  }
+  return result
+}
+
+function changePlanHasDispatchEcho(page: StockPrepChangePlanPage) {
+  const { holdIds, holdSetFingerprint, planFingerprint, sourceContentDigest } = page.proposal
+  const { refresh } = page
+  return refresh?.readable === true && refresh.status === 'pending_confirmation'
+    && ((refresh.governed === 'pilot' && refresh.pilot === true) || (refresh.governed === 'protected' && refresh.pilot === false))
+    && refresh.holdSetFingerprint === holdSetFingerprint
+    && holdIds.length > 0 && holdIds.length === new Set(holdIds).size && safeQuantity(refresh.decisionVersion, 0)
+    && nonBlank(holdSetFingerprint) && nonBlank(planFingerprint) && nonBlank(sourceContentDigest)
+}
+
+function selectedDecisionEcho(
+  page: StockPrepChangePlanPage | null,
+  receipt: StockPrepRefreshReceipt | null,
+  offer: StockPrepSelectedDispatchOffer,
+  confirmProjectNo: string,
+) {
+  if (!page || !changePlanHasDispatchEcho(page) || !receipt || !nonBlank(receipt.id) || !nonBlank(confirmProjectNo)) return null
+  const linkedHoldIds = objectValue(page.selectedDispatch)?.linkedHoldIds
+  if (Array.isArray(linkedHoldIds) && linkedHoldIds.includes(offer.holdId)) return null
+  const { holdIds, holdSetFingerprint, planFingerprint, sourceContentDigest } = page.proposal
+  if (!holdIds.includes(offer.holdId) || !changePlanReceiptProgress(receipt, holdIds).complete) return null
+  return {
+    confirmProjectNo,
+    holdIds: [...holdIds],
+    deferredHoldIds: holdIds.filter(id => id !== offer.holdId),
+    holdSetFingerprint: holdSetFingerprint as string,
+    planFingerprint: planFingerprint as string,
+    sourceContentDigest: sourceContentDigest as string,
+    decisionVersion: page.refresh.decisionVersion as number,
+    readReceipt: receipt.id,
+  }
+}
+
+export function buildSelectedDispatchBody(
+  page: StockPrepChangePlanPage | null,
+  receipt: StockPrepRefreshReceipt | null,
+  offer: StockPrepSelectedDispatchOffer,
+  choiceId: string,
+  confirmProjectNo: string,
+): StockPrepSelectedDispatchBody | null {
+  const echo = selectedDecisionEcho(page, receipt, offer, confirmProjectNo)
+  const choice = offer.choices.find(entry => entry.id === choiceId)
+  if (!echo || !choice || !safeQuantity(choice.appendQuantity)
+    || (choice.mode === 'supplement' && (choice.unavailable || choice.reduction))) return null
+  const disposition: SelectedDispatchDisposition = choice.mode === 'supplement'
+    ? { holdId: offer.holdId, mode: choice.mode, comparisonSelection: choice.selection, ...(choice.treatment ? { treatment: choice.treatment } : {}) }
+    : { holdId: offer.holdId, mode: choice.mode }
+  return { ...echo, disposition }
+}
+
+export function buildReductionPreflightBody(
+  page: StockPrepChangePlanPage | null,
+  receipt: StockPrepRefreshReceipt | null,
+  offer: StockPrepSelectedDispatchOffer,
+  choiceId: string,
+  confirmProjectNo: string,
+  keepModels: boolean,
+  amounts: readonly string[],
+): StockPrepReductionPreflightBody | null {
+  const echo = selectedDecisionEcho(page, receipt, offer, confirmProjectNo)
+  const choice = offer.choices.find(entry => entry.id === choiceId)
+  if (!echo || !keepModels || choice?.mode !== 'supplement' || choice.unavailable !== 'review_reduction'
+    || !choice.reduction?.preflight) return null
+  const { rows, fingerprint } = choice.reduction.preflight
+  if (amounts.length !== rows.length) return null
+  const allocations: ReductionAllocation[] = []
+  let total = 0
+  for (const [index, row] of rows.entries()) {
+    const amount = amounts[index]
+    if (typeof amount !== 'string' || !/^(0|[1-9]\d*)$/.test(amount)) return null
+    const reduceBy = Number(amount)
+    if (!safeQuantity(reduceBy, 0) || reduceBy > row.maxReduction) return null
+    total += reduceBy
+    allocations.push({ recordId: row.recordId, recordVersion: row.recordVersion, reduceBy })
+  }
+  if (total !== choice.reduction.requestedReduction) return null
+  return { ...echo, disposition: { mode: 'reduce', holdId: offer.holdId, comparisonSelection: choice.selection,
+    treatment: 'keep', fingerprint, allocations } }
+}
+
+export function reductionPreflightVerified(result: unknown, body: StockPrepReductionPreflightBody): boolean {
+  const data = objectValue(result)
+  const { holdId, fingerprint, comparisonSelection, allocations } = body.disposition
+  if (!data || Object.keys(data).length !== (data.applyEnabled === true ? 8 : 7) || data.status !== 'verified' || data.canApply !== false
+    || data.holdId !== holdId || data.fingerprint !== fingerprint || data.demandId !== comparisonSelection.demandId
+    || data.requestedReduction !== allocations.reduce((sum, row) => sum + row.reduceBy, 0)
+    || !Array.isArray(data.allocations) || data.allocations.length !== allocations.length) return false
+  const received = data.allocations
+  return allocations.every((row, index) => {
+    const other = objectValue(received[index])
+    return !!other && Object.keys(other).length === 3 && row.recordId === other.recordId
+      && row.recordVersion === other.recordVersion && row.reduceBy === other.reduceBy
+  })
+}
+
+export function reductionReceiptVerified(
+  result: unknown, body: StockPrepReductionApplyBody, preview: ReductionPreflight,
+): boolean {
+  const data = objectValue(result)
+  const receipt = objectValue(data?.receipt)
+  const { holdId, allocations, comparisonSelection, fingerprint } = body.disposition
+  if (data?.state !== 'selection_applied' || data.decisionVersion !== body.decisionVersion + 1
+    || !Array.isArray(data.selectedHoldIds) || data.selectedHoldIds.length !== 1 || data.selectedHoldIds[0] !== holdId
+    || !Array.isArray(data.deferredHoldIds) || data.deferredHoldIds.length !== body.deferredHoldIds.length
+    || !receipt || receipt.mode !== 'reduce' || receipt.holdId !== holdId || receipt.operationId !== body.operationId
+    || receipt.demandId !== comparisonSelection.demandId || typeof receipt.replayed !== 'boolean'
+    || !safeQuantity(receipt.requestedReduction) || receipt.requestedReduction !== allocations.reduce((n, row) => n + row.reduceBy, 0)
+    || !Array.isArray(receipt.allocations) || receipt.allocations.length !== allocations.length
+    || preview.fingerprint !== fingerprint || preview.rows.length !== allocations.length) return false
+  const deferred = new Set(data.deferredHoldIds)
+  if (!body.deferredHoldIds.every(id => deferred.has(id))) return false
+  const received = receipt.allocations
+  return allocations.every(({ recordId, recordVersion, reduceBy }, i) => {
+    const row = objectValue(received[i])
+    const before = preview.rows[i]
+    return !!row && !!before && before.recordId === recordId && before.recordVersion === recordVersion
+      && row.recordId === recordId && row.recordVersion === recordVersion && row.reduceBy === reduceBy
+      && row.afterVersion === recordVersion + (reduceBy ? 1 : 0) && safeQuantity(row.afterQuantity)
+      && row.afterQuantity === before.quantity - reduceBy
+  })
+}
+
+export interface PendingReductionCheck {
+  operationId: string
+  verify(): Promise<{ quantity: number; deferredCount: number } | null>
+}
+
+// Retain only a read capability in the owning queue. No request, receipt or
+// quantity goes into browser storage, a route parameter or a child event.
+export function prepareReductionCheck(
+  recover: StockPrepChangePlanCalls['recoverSelectedReduction'], projectNo: string,
+  body: StockPrepReductionApplyBody, preview: ReductionPreflight,
+): PendingReductionCheck | undefined {
+  if (!recover) return undefined
+  // Snapshot the JSON that crossed the wire, including the original read
+  // receipt. A fresh holds page may have replaced it by the time we check.
+  const original = JSON.stringify(body)
+  const expected = { fingerprint: preview.fingerprint, rows: preview.rows.map(row => ({ ...row })) }
+  return {
+    operationId: body.operationId,
+    async verify() {
+      const request = JSON.parse(original) as StockPrepReductionApplyBody
+      const result = await recover(projectNo, request)
+      if (objectValue(objectValue(result)?.receipt)?.replayed !== true
+        || !reductionReceiptVerified(result, request, expected)) return null
+      return { quantity: request.disposition.allocations.reduce((sum, row) => sum + row.reduceBy, 0),
+        deferredCount: request.deferredHoldIds.length }
+    },
+  }
+}
+
+/** A successful HTTP envelope alone does not establish that a row was dispatched. */
+export function selectedDispatchReceiptOutcome(result: unknown, body: StockPrepSelectedDispatchBody): StockPrepSelectedDispatchOutcome | null {
+  const data = objectValue(result)
+  const receipt = objectValue(data?.receipt)
+  if (data?.state !== 'selection_applied' || !safeQuantity(data.decisionVersion)
+    || data.decisionVersion !== body.decisionVersion + 1 || !Array.isArray(data.selectedHoldIds)
+    || data.selectedHoldIds.length !== 1 || data.selectedHoldIds[0] !== body.disposition.holdId
+    || !Array.isArray(data.deferredHoldIds) || data.deferredHoldIds.length !== body.deferredHoldIds.length
+    || !nonBlank(receipt?.operationId) || !nonBlank(receipt.recordId) || !safeQuantity(receipt.recordVersion)
+    || !safeQuantity(receipt.quantity) || typeof receipt.replayed !== 'boolean' || receipt.mode !== body.disposition.mode) return null
+  const deferred = new Set(data.deferredHoldIds)
+  if (deferred.size !== body.deferredHoldIds.length || !body.deferredHoldIds.every(id => deferred.has(id))) return null
+  return { recordId: receipt.recordId, quantity: receipt.quantity, deferredCount: deferred.size }
+}
+
+/**
+ * Display only. Recognise the ordinary PLM expansion key without guessing the
+ * meaning of a legacy or occurrence-specific identifier. Never use this label
+ * for matching, confirmation, a write or a receipt.
+ */
+export function planRecordCaption(key: unknown, projectNo: string): { part: string; parents: string[] } | null {
+  if (!nonBlank(key) || !key.startsWith('{') || !nonBlank(projectNo)) return null
+  try {
+    const parsed: unknown = JSON.parse(key)
+    if (!parsed || typeof parsed !== 'object') return null
+    const { componentSourceId, parentSourceId, path } = parsed as Record<string, unknown>
+    if (!nonBlank(componentSourceId) || !Array.isArray(path) || !path.every(nonBlank)
+      || path[path.length - 1] !== componentSourceId || (path[path.length - 2] ?? null) !== parentSourceId) return null
+    // A different project, duplicate field, extra relationship configuration
+    // or an unfamiliar encoding must remain distinguishable in the table.
+    if (JSON.stringify({ projectNo, componentSourceId, parentSourceId, path }) !== key) return null
+    return { part: componentSourceId, parents: path.slice(0, -1) }
+  } catch {
+    return null
+  }
+}
+
 function isRecordPage(value: unknown): value is StockPrepChangePlanRecordPage {
   if (!value || typeof value !== 'object') return false
   const page = value as Record<string, unknown>
@@ -207,10 +891,21 @@ function isRecordPage(value: unknown): value is StockPrepChangePlanRecordPage {
     && (page.next === null || Number.isInteger(page.next))
 }
 
-function isPlanView(value: unknown): value is StockPrepChangePlanView {
+function isObjectList(value: unknown): boolean {
+  return Array.isArray(value) && value.every(item => item !== null && typeof item === 'object' && !Array.isArray(item))
+}
+
+function isPlanView(value: unknown, status: 'confirmed' | 'written'): value is StockPrepChangePlanView {
   if (!value || typeof value !== 'object') return false
   const plan = value as Record<string, unknown>
-  return nonBlank(plan.id) && isRecordPage(plan.recordPage) && Array.isArray(plan.records)
+  const { recordCount, writeRecordCount, absorbedChangePlanIds } = plan
+  return nonBlank(plan.id) && plan.status === status && (status !== 'confirmed' || plan.writtenAt == null)
+    && typeof recordCount === 'number' && Number.isSafeInteger(recordCount) && recordCount > 0
+    && (writeRecordCount === undefined || (typeof writeRecordCount === 'number'
+      && Number.isSafeInteger(writeRecordCount) && writeRecordCount > 0 && writeRecordCount <= recordCount))
+    && Array.isArray(absorbedChangePlanIds) && absorbedChangePlanIds.every(nonBlank)
+    && !absorbedChangePlanIds.includes(plan.id) && new Set(absorbedChangePlanIds).size === absorbedChangePlanIds.length
+    && isRecordPage(plan.recordPage) && isObjectList(plan.records)
 }
 
 /**
@@ -225,12 +920,36 @@ export function stockPrepChangePlanPageUsable(page: unknown): page is StockPrepC
   const current = value.current as Record<string, unknown> | undefined
   if (!proposal || typeof proposal !== 'object' || !current || typeof current !== 'object') return false
   if (!Array.isArray(proposal.holdIds) || !proposal.holdIds.every(nonBlank)) return false
-  if (!isRecordPage(proposal.recordPage) || !Array.isArray(proposal.records)) return false
-  if (!Array.isArray(proposal.candidates)) return false
-  for (const key of ['confirmed', 'written'] as const) {
-    if (current[key] !== null && current[key] !== undefined && !isPlanView(current[key])) return false
-  }
-  return true
+  if (!isRecordPage(proposal.recordPage) || !isObjectList(proposal.records)) return false
+  if (!isObjectList(proposal.candidates)) return false
+  const { confirmed, written } = current
+  if (confirmed != null && !isPlanView(confirmed, 'confirmed')) return false
+  if (written != null && !isPlanView(written, 'written')) return false
+  return !confirmed || !written || confirmed.id !== written.id
+}
+
+// A hold receipt can cover many records. It is not proof that all the proposal
+// pages have been opened. Keep only identifiers locally, never cell values.
+export function proposalReadingKey(page: StockPrepChangePlanPage): string {
+  const { proposal: plan } = page
+  return JSON.stringify([
+    plan.planFingerprint, plan.sourceContentDigest, plan.holdSetFingerprint, plan.holdIds,
+    plan.recordCount, plan.recordPage.size, plan.recordPage.count, plan.blocked,
+    plan.structureHoldOpen, plan.runbookHoldOpen, page.refresh?.pilot, page.refresh?.decisionVersion,
+    plan.candidates.map(candidate => [candidate.holdId, candidate.candidateId, candidate.history]),
+  ])
+}
+
+/** A short last page is valid. An empty slice past the proposal belongs only to the review. */
+export function proposalPageIds(plan: StockPrepChangePlanProposal, cursor: number): string[] | null {
+  const { index, count, size, next } = plan.recordPage
+  if (!Number.isSafeInteger(size) || size < 1 || !Number.isSafeInteger(index) || index < 0
+    || index !== cursor || index >= count || !Number.isSafeInteger(plan.recordCount) || plan.recordCount < 1
+    || Math.ceil(plan.recordCount / size) !== count || next !== (index + 1 < count ? index + 1 : null)
+    || plan.records.length !== Math.min(size, plan.recordCount - index * size)) return null
+  const ids = plan.records.map(record => record.recordId)
+  if (!ids.every(nonBlank) || new Set(ids).size !== ids.length) return null
+  return ids
 }
 
 /**
@@ -392,6 +1111,12 @@ export type StockPrepChangeReviewGap =
   | 'typed'
   | null
 
+/** Use one check for both the message and the submit gate, including on recovery. */
+export function reviewValuesMatch(plan: StockPrepChangePlanView): boolean {
+  return plan.contentMatchesWrite === true && nonBlank(plan.currentContentDigest)
+    && plan.currentContentDigest === plan.writtenContentDigest
+}
+
 /** The FIRST precondition the review is missing on this page (R-77 ④), or null when it can be sent. */
 export function changeReviewGap(
   page: StockPrepChangePlanPage | null,
@@ -401,7 +1126,7 @@ export function changeReviewGap(
   if (!page || !stockPrepChangePlanPageUsable(page)) return 'unusable'
   const written = page.current.written
   if (!written) return 'no_written'
-  if (written.contentMatchesWrite !== true || !nonBlank(written.currentContentDigest)) return 'content_moved'
+  if (!reviewValuesMatch(written)) return 'content_moved'
   if (!receipt || !nonBlank(receipt.id) || !receiptCompleteFor(receipt, written.id)) return 'pages_unread'
   if (options.block !== null) return 'blocked'
   if (!(STOCK_PREP_CHANGE_REVIEW_CONCLUSIONS as readonly string[]).includes(String(options.conclusion))) return 'conclusion'

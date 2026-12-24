@@ -1,6 +1,7 @@
 import { computed, reactive, ref, watch, type Ref } from 'vue'
 import { apiFetch as baseApiFetch } from '../../utils/api'
 import { normalizeImportPayloadColumns } from './attendanceImportPayload'
+import { attendanceImportJobRefusalMessage } from './attendanceImportApplyRefusal'
 import { blockedSpreadsheetMessage, detectSpreadsheetByName, inspectImportFile } from './importFileGuard'
 import { convertXlsxFileToCsvText, isDirectConvertibleXlsxName, xlsxConvertFailureMessage } from './importXlsxConvert'
 import { withCsvBom } from './csvExport'
@@ -134,6 +135,7 @@ export interface AttendanceImportJob {
   progressPercent?: number
   throughputRowsPerSec?: number
   error?: string | null
+  executionReasonCode?: string | null
   preview?: {
     items?: AttendanceImportPreviewItem[]
     total?: number
@@ -1895,7 +1897,10 @@ export function useAttendanceAdminImportWorkflow({
         importAsyncJob.value = job
         if (job.status === 'completed') return job
         if (job.status === 'failed') {
-          throw createImportJobStateError('IMPORT_JOB_FAILED', job.error || tr('Import job failed', '导入任务失败'))
+          throw createImportJobStateError(
+            'IMPORT_JOB_FAILED',
+            job.error || attendanceImportJobRefusalMessage(job, tr) || tr('Import job failed', '导入任务失败'),
+          )
         }
         if (job.status === 'canceled') {
           throw createImportJobStateError('IMPORT_JOB_CANCELED', tr('Import job canceled', '导入任务已取消'))

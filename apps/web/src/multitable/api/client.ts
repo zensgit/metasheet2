@@ -1,4 +1,5 @@
 import type { AssistantPurchaseFollowUpSource, AssistantTableInput } from './businessAssistantDrafts'
+import { requireModelCenter, type AssistantModelCenter, type AssistantModelProfile, type AssistantModelSettings, type AssistantModelTest } from './assistantModelCenter'
 import type { BoardQuestionId } from '../../services/integration/stockPreparation/boardAssistant'
 /**
  * MultitableApiClient — typed wrapper for all /api/multitable/* endpoints.
@@ -7,7 +8,8 @@ import type { BoardQuestionId } from '../../services/integration/stockPreparatio
 import { requireRecoveryArchiveCaptureStatus, requireRecoveryArchiveRequestId,
   type RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
 import { setBusinessTimezone } from '../utils/business-timezone'
-import { handoffPath, type HandoffBatch, type HandoffFlowContext, type HandoffFlowPhase, type HandoffList, type HandoffUpdate } from './stock-prep-row-handoffs'
+import { executionChecksPath, type ExecutionCheck, type ExecutionCheckRecord, type ExecutionCheckUpdate } from './stock-prep-execution-checks'
+import { handoffPath, type HandoffBatch, type HandoffFlowContext, type HandoffFlowPhase, type HandoffList, type HandoffUpdate, type StockPrepFillProgress } from './stock-prep-row-handoffs'
 export type { RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
 
 import type {
@@ -109,7 +111,8 @@ import type {
   MetaRecordApprovalDrift,
 } from '../types'
 import { apiFetch, type ApiFetchOptions } from '../../utils/api'
-import { readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onAuthPrincipalChange, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { readStockPrepBrowserScope } from '../../utils/stockPrepBrowserScope'
 import { notifyMultitableBeforeSend } from './beforeSend'
 import { apiCodeOwnedErrorMessage, apiDefaultErrorMessage, apiFieldValidationFallback } from '../utils/meta-api-error-labels'
 import type { ConditionalRuleDTO } from '../utils/conditional-rule-ops'
@@ -207,6 +210,21 @@ function defaultFetchFn(): FetchFn {
   return apiFetch
 }
 
+function waitForChatPoll(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      clearTimeout(timer)
+      reject(new DOMException('Chat cancelled', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', cancel)
+      resolve()
+    }, 5000)
+    if (signal.aborted) cancel()
+    else signal.addEventListener('abort', cancel, { once: true })
+  })
+}
+
 function qs(params: Record<string, string | number | boolean | undefined>): string {
   const entries = Object.entries(params)
     .filter(([, v]) => v !== undefined && v !== '')
@@ -247,7 +265,7 @@ async function parseJson<T>(res: Response, isZh = false): Promise<T> {
   const body = raw ? safeParseJson(raw) : null
   if (!res.ok) {
     const payload = normalizeApiErrorPayload(body, isZh)
-    // A code the client owns the copy for (today: FIELD_SCHEMA_CHANGED) is shown in the user's language even when
+    // A code the client owns the copy for (FIELD_SCHEMA_CHANGED, the two batch push refusals) is shown in the user's language even when
     // the server sent its own sentence; every other code keeps the server's message, as before.
     const error = new Error(firstFieldError(payload.fieldErrors) ?? apiCodeOwnedErrorMessage(payload.code, isZh) ?? payload.message ?? apiDefaultErrorMessage(payload.code, res.status, isZh)) as Error & {
       status?: number
@@ -2618,8 +2636,8 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}`))
   }
 
-  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest): Promise<import('./batch-push').BatchPushPlan> {
-    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }))
+  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest, revision?: string): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, revision }) }))
   }
 
   async refreshBatchPushGroup(pushId: string, groupId: string): Promise<import('./batch-push').BatchPushPlan> {
@@ -3358,6 +3376,16 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
+  async analyzeAssistantPurchases(
+    source: AssistantPurchaseQuery, mode: 'summary' | 'details', cloudModelId: string, signal: AbortSignal,
+  ): Promise<{ available: boolean; answer: string }> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/purchase-analysis', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ source, mode, cloudConsent: true, cloudModelId }),
+    })
+    return this.parseJson(res)
+  }
+
   async businessAssistantCapabilities(sheetId: string): Promise<BusinessAssistantCapabilities> {
     const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant`)
     return this.parseJson(res)
@@ -3416,10 +3444,104 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
-  async interpretStockPreparationAssistant(sheetId: string, question: string): Promise<{ available: boolean; intent: BoardQuestionId | 'clarify' }> {
+  async interpretStockPreparationAssistant(sheetId: string, question: string, cloudModelId?: string): Promise<{ available: boolean; intent: BoardQuestionId | 'clarify' }> {
     const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/stock-preparation-interpret`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cloudModelId ? { question, cloudConsent: true, cloudModelId } : { question }),
     })
+    return this.parseJson(res)
+  }
+
+  async assistantModelCenter(signal: AbortSignal): Promise<AssistantModelCenter> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/model-center', { signal })
+    return requireModelCenter(await this.parseJson<AssistantModelCenter>(res))
+  }
+
+  async saveAssistantModelCenter(revision: string, settings: AssistantModelSettings, signal: AbortSignal): Promise<AssistantModelCenter> {
+    const { defaultModel, quickModel, chatModel, fallbackModel, dailyTokens, weeklyTokens } = settings
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/model-center', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ revision, settings: { defaultModel, quickModel, chatModel, fallbackModel, dailyTokens, weeklyTokens } }),
+    })
+    return requireModelCenter(await this.parseJson<AssistantModelCenter>(res))
+  }
+
+  private async changeAssistantModel(
+    method: 'POST' | 'PUT' | 'DELETE', modelId: string | null, revision: string,
+    signal: AbortSignal, profile?: AssistantModelProfile, apiKey?: string,
+  ): Promise<AssistantModelCenter> {
+    if (modelId !== null && !/^[A-Za-z0-9_-]+$/.test(modelId)) throw new Error('Invalid model id')
+    const models = '/api/multitable/business-assistant/model-center/models'
+    const target = modelId === null ? models : models + '/' + encodeURIComponent(modelId)
+    const res = await this.fetchAssistant(target, {
+      method, signal, redirect: 'error', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(profile ? {
+        revision, label: profile.label, model: profile.model, baseUrl: profile.baseUrl,
+        quick: profile.quick, chat: profile.chat, timeoutSeconds: profile.timeoutSeconds,
+        history: profile.history, results: profile.results, details: profile.details,
+        ...(profile.cloudAuthorized ? { cloudAuthorized: true } : {}),
+        ...(apiKey ? { apiKey } : {}),
+      } : { revision }),
+    })
+    return requireModelCenter(await this.parseJson<AssistantModelCenter>(res))
+  }
+
+  createAssistantModel(revision: string, profile: AssistantModelProfile, apiKey: string, signal: AbortSignal) {
+    return this.changeAssistantModel('POST', null, revision, signal, profile, apiKey)
+  }
+
+  updateAssistantModel(modelId: string, revision: string, profile: AssistantModelProfile, apiKey: string | undefined, signal: AbortSignal) {
+    return this.changeAssistantModel('PUT', modelId, revision, signal, profile, apiKey)
+  }
+
+  deleteAssistantModel(modelId: string, revision: string, signal: AbortSignal) {
+    return this.changeAssistantModel('DELETE', modelId, revision, signal)
+  }
+
+  async testAssistantModel(modelId: string, signal: AbortSignal): Promise<AssistantModelTest> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/model-center/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId }), signal,
+    })
+    const data = await this.parseJson<AssistantModelTest>(res)
+    if (typeof data?.connected !== 'boolean' || !Number.isFinite(data.durationMs) || data.durationMs < 0) {
+      throw new Error('Invalid model test response')
+    }
+    return data
+  }
+
+  async chatStockPreparationAssistant(
+    sheetId: string,
+    question: string,
+    history: readonly { question: string; answer: string }[],
+    signal: AbortSignal,
+    cloudModelId?: string,
+  ): Promise<{ available: boolean; answer: string }> {
+    // Never forward board fields or extra properties from a UI turn.
+    const turns = history.slice(-3).map(({ question, answer }) => ({ question, answer }))
+    const path = `/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/stock-preparation-chat`
+    const session = readAuthSessionSignature()
+    const post = (body: object) => {
+      if (signal.aborted || session === 'invalid' || session !== readAuthSessionSignature()) {
+        throw new DOMException('Chat cancelled', 'AbortError')
+      }
+      return this.fetchAssistant(path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify(body),
+      })
+    }
+    let res = await post(cloudModelId
+      ? { question, history: turns, cloudConsent: true, cloudModelId }
+      : { question, history: turns })
+    let ticket: string | undefined
+    while (res.status === 202) {
+      const job = await this.parseJson<{ pending: boolean; ticket: string }>(res)
+      if (job?.pending !== true || typeof job.ticket !== 'string'
+        || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(job.ticket)
+        || (ticket && ticket !== job.ticket)) throw new Error('Invalid chat ticket')
+      ticket = job.ticket
+      // A pending response only permits checking this job. Never replay the original question.
+      await waitForChatPoll(signal)
+      res = await post({ ticket })
+    }
     return this.parseJson(res)
   }
 
@@ -4031,12 +4153,17 @@ export class MultitableApiClient implements CommentsApiClient {
   // Duplicate / clone a record (design 2026-06-16): the server reads the source row, copies the field values
   // the actor can both read AND write into a NEW row, and returns the masked echo of the clone. `sheetId` /
   // `viewId` give the server the context to resolve the source sheet (parity with create/lock).
-  async duplicateRecord(recordId: string, params?: { sheetId?: string; viewId?: string }): Promise<{ record: MetaRecord }> {
-    const res = await this.fetch(`/api/multitable/records/${recordId}/duplicate`, {
+  // `assertSession` throws once the session changed, so a late 401 cannot sign out the next user.
+  async duplicateRecord(
+    recordId: string, params?: { sheetId?: string; viewId?: string }, assertSession?: () => void,
+  ): Promise<{ record: MetaRecord }> {
+    const init: ApiFetchOptions = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params ?? {}),
-    })
+      ...(assertSession ? { assertSession } : {}),
+    }
+    const res = await this.fetch(`/api/multitable/records/${recordId}/duplicate`, init)
     return this.parseJson(res)
   }
 
@@ -4063,12 +4190,76 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
+  private async requestStockPrepHandoff<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const session = readAuthSessionSignature()
+    const scope = readStockPrepBrowserScope()
+    // Latch an observed switch even if the original account or tenant returns
+    // during backoff. Do not replace the caller's signal or cancel a submitted write.
+    let stale = session === 'invalid' || scope === null
+    const current = () => {
+      if (!stale && (readAuthSessionSignature() !== session || readStockPrepBrowserScope() !== scope)) stale = true
+      return !stale
+    }
+    const assertSession = () => {
+      if (!current()) throw new Error('Handoff session changed')
+    }
+    assertSession()
+    const unsubscribe = onAuthPrincipalChange(() => { void Promise.resolve().then(current) })
+    const events = ['storage', 'focus', 'popstate']
+    if (typeof window !== 'undefined') for (const name of events) window.addEventListener(name, current)
+    try {
+      // apiFetch checks before a retry or auth redirect. Body parsing can outlive that check.
+      const options: ApiFetchOptions = { ...init, assertSession }
+      const response = await this.fetch(path, options)
+      // A current 401 can clear the expired login inside apiFetch. Keep only its status.
+      if (response.status === 401 && !current()) throw Object.assign(new Error('Handoff request refused'), { status: 401 })
+      assertSession()
+      const result = await this.parseJson<T>(response).catch((error: unknown) => {
+        assertSession()
+        // A broken error stream must not turn an explicit refusal into a retryable draft.
+        if (!response.ok && (error as { status?: number } | null)?.status !== response.status) {
+          throw Object.assign(new Error('Handoff request refused'), { status: response.status })
+        }
+        throw error
+      })
+      assertSession()
+      return result
+    } finally {
+      unsubscribe()
+      if (typeof window !== 'undefined') for (const name of events) window.removeEventListener(name, current)
+    }
+  }
+
+  async readStockPrepFillProgress(sheetId: string, recordIds: string[], signal?: AbortSignal): Promise<StockPrepFillProgress> {
+    return this.requestStockPrepHandoff('/api/multitable/sheets/' + encodeURIComponent(sheetId) + '/stock-prep-fill-progress', {
+      method: 'POST', cache: 'no-store', signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recordIds }),
+    })
+  }
+
+  async readStockPrepExecutionChecks(sheetId: string, record: ExecutionCheckRecord, signal?: AbortSignal): Promise<ExecutionCheck> {
+    return this.requestStockPrepHandoff(executionChecksPath(sheetId) + '/read', {
+      method: 'POST', cache: 'no-store', signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(record),
+    })
+  }
+
+  async updateStockPrepExecutionChecks(sheetId: string, update: ExecutionCheckUpdate): Promise<ExecutionCheck> {
+    return this.requestStockPrepHandoff(executionChecksPath(sheetId), {
+      method: 'POST', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(update),
+    })
+  }
+
   async listStockPrepHandoffs(sheetId: string): Promise<HandoffList> {
-    return this.parseJson(await this.fetch(handoffPath(sheetId)))
+    return this.requestStockPrepHandoff(handoffPath(sheetId))
   }
 
   async getStockPrepHandoff(sheetId: string, batchId: string): Promise<HandoffBatch> {
-    return this.parseJson(await this.fetch(handoffPath(sheetId, batchId)))
+    return this.requestStockPrepHandoff(handoffPath(sheetId, batchId))
   }
 
   async createStockPrepHandoff(sheetId: string, operationId: string, recordIds: string[]): Promise<HandoffBatch> {
@@ -4091,16 +4282,16 @@ export class MultitableApiClient implements CommentsApiClient {
 
   async getStockPrepFlowContext(instanceId: string, signal?: AbortSignal): Promise<HandoffFlowContext | null> {
     const path = '/api/multitable/stock-prep-flow-context/' + encodeURIComponent(instanceId)
-    const context = await this.parseJson<HandoffFlowContext | { data: null }>(await this.fetch(path, { signal }))
+    const context = await this.requestStockPrepHandoff<HandoffFlowContext | { data: null }>(path, { signal })
     return !context || 'data' in context ? null : context
   }
 
   private async postStockPrepHandoff(path: string, body: object): Promise<HandoffBatch> {
-    return this.parseJson(await this.fetch(path, {
+    return this.requestStockPrepHandoff(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-    }))
+    })
   }
 
   async getStockPrepDemandDates(sheetId: string, recordIds: string[], signal?: AbortSignal): Promise<StockPrepDemandDateResult> {
@@ -4124,16 +4315,25 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
+  async getManualRowCopyPreview(sheetId: string, recordId: string): Promise<{ data: Record<string, unknown> }> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/manual-rows/copy-preview${qs({ recordId })}`)
+    return this.parseJson(res)
+  }
+
   // 复制为新行: a NEW manual row from the whitelisted columns of `recordId` (the server picks the columns).
   async copyAsManualRow(recordId: string, params?: {
     sheetId?: string
-    expectedParent?: { code: string; name: string | null }
-  }): Promise<{ record: MetaRecord }> {
-    const res = await this.fetch(`/api/multitable/records/${encodeURIComponent(recordId)}/manual-copy`, {
+    /** The parent the user saw on the source row; null: none. The server refuses the copy when it has changed. */
+    expectedParent?: { code: string; name: string | null } | null
+    expectedVersion?: number
+  }, assertSession?: () => void): Promise<{ record: MetaRecord }> {
+    const init: ApiFetchOptions = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sheetId: params?.sheetId || undefined, expectedParent: params?.expectedParent }),
-    })
+      body: JSON.stringify({ sheetId: params?.sheetId || undefined, expectedParent: params?.expectedParent, expectedVersion: params?.expectedVersion }),
+      ...(assertSession ? { assertSession } : {}),
+    }
+    const res = await this.fetch(`/api/multitable/records/${encodeURIComponent(recordId)}/manual-copy`, init)
     return this.parseJson(res)
   }
 
@@ -4296,8 +4496,9 @@ export class MultitableApiClient implements CommentsApiClient {
     return 'attachment' in data ? data.attachment : data
   }
 
-  async deleteAttachment(attachmentId: string): Promise<{ deleted: string }> {
-    const res = await this.fetch(`/api/multitable/attachments/${attachmentId}`, { method: 'DELETE' })
+  /** `recordId`: the record the file is taken out of. A copied row lists the original's files, which keeps them. */
+  async deleteAttachment(attachmentId: string, recordId?: string): Promise<{ deleted: string }> {
+    const res = await this.fetch(`/api/multitable/attachments/${attachmentId}${qs({ recordId })}`, { method: 'DELETE' })
     return this.parseJson(res)
   }
 

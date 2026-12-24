@@ -10,11 +10,17 @@ from qian_board import local_board_intent
 from qian_concepts import ballot_domain
 from qian_semantics import (
     BOARD_LABELS, PURCHASE_LABELS, PURCHASE_PROMPT,
-    board_question, choices_for, decode, inference_prompt,
+    GeneralChat, board_question, chat_text, choices_for, decode, inference_prompt,
 )
 
 INJECTED_MODEL = 'local-injected'
 TFIDF_MODEL = 'qian-tfidf-v1'
+CHAT_MODEL = 'qian-chat-v1'
+LOCAL_ALIAS = 'qian-local-v1'
+CHAT_SYSTEM = (
+    '你是小千，按用户语言简短回答，最多80字。可解释、起草。无看板或实时数据、无工具，'
+    '不得编造事实或声称已操作。查项目实际数据请切回看板查询。'
+)
 
 # Small, independent synthetic prototypes. Never train on the benchmark or on user questions.
 PROTOTYPES = {
@@ -124,7 +130,7 @@ class LoopbackChat:
 
     def __init__(self, model, port):
         if (not isinstance(model, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}', model)
-                or model in (INJECTED_MODEL, TFIDF_MODEL) or type(port) is not int or not 1024 <= port <= 65535):
+                or model in (INJECTED_MODEL, TFIDF_MODEL, LOCAL_ALIAS) or type(port) is not int or not 1024 <= port <= 65535):
             raise ValueError()
         self.model = model
         self.port = port
@@ -143,8 +149,27 @@ class LoopbackChat:
                     temperature=0, stream=False, max_tokens=limit)
         if grammar is not None:
             body['grammar'] = grammar
+        return completion(self._request(body, 12), self.model)
+
+    def general_chat(self, task):
+        # A classification-only deployment cannot opt into a transcript by accident.
+        if self.model != CHAT_MODEL:
+            raise UnsupportedTask()
+        messages = [{'role': 'system', 'content': CHAT_SYSTEM}]
+        for question, answer in task.history:
+            messages.extend([{'role': 'user', 'content': question}, {'role': 'assistant', 'content': answer}])
+        messages.append({'role': 'user', 'content': task.question})
+        reply = self._request(dict(model=self.model, messages=messages, temperature=0,
+                                   stream=False, max_tokens=task.limit), 228)
+        answer, usage = completion(reply, self.model)
+        choice = reply['choices'][0]
+        if choice['finish_reason'] != 'stop' or choice['message'].get('tool_calls'):
+            raise UnsupportedTask()
+        return chat_text(answer, 1200), usage
+
+    def _request(self, body, timeout):
         body = json.dumps(body)
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=12)
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=timeout)
         try:
             conn.request('POST', '/v1/chat/completions', body, {'Content-Type': 'application/json'})
             response = conn.getresponse()
@@ -153,7 +178,7 @@ class LoopbackChat:
             raw = response.read(16385)
             if len(raw) > 16384:
                 raise ValueError()
-            return completion(json.loads(raw), self.model)
+            return json.loads(raw)
         except http.client.HTTPException:
             # Protocol errors may contain response bytes from a local server.
             raise RuntimeError('Unavailable') from None
@@ -228,6 +253,8 @@ class Gateway:
         self.retry_after = 0
 
     def local_suggestion(self, labels, prompt):
+        if isinstance(prompt, GeneralChat):
+            return None
         # No provider call, reservation of the inference slot or change to the
         # circuit. The backend still authenticates, rate limits and audits.
         intent = local_board_intent(labels, prompt, semantic=getattr(self.resolver, 'probe', None) is not None,
@@ -241,6 +268,11 @@ class Gateway:
             return self.response(intent, {'prompt_tokens': 0, 'completion_tokens': 0})
 
     def complete(self, labels, prompt):
+        if isinstance(prompt, GeneralChat):
+            # Chat never enters classification or changes its circuit breaker.
+            if labels is not None or not isinstance(self.provider, LoopbackChat):
+                raise UnsupportedTask()
+            return self.response(*self.provider.general_chat(prompt))
         if self.clock() < self.retry_after:
             raise CoolingDown()
         try:

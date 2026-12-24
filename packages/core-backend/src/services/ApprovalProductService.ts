@@ -5053,6 +5053,11 @@ function assertCancelRoundRequesterNotDeciding(
  * how the round ended and no count of rounds, so a finished round and an original whose request row is
  * missing are refused alike. The lock requirement the dispatch resolved earlier is neither consulted
  * nor changed.
+ *
+ * AOI-14: when that read finds no original at all (no round row names this instance as its engine), the
+ * gate cannot tell what the round cancels, and refuses with the same answer. The application writes the
+ * round row with its instance in one transaction and never unlinks it, so only a database write made
+ * outside the application reaches this refusal.
  */
 async function assertCancelRoundCentralDecisionAllowed(
   client: Pick<ApprovalDbClient, 'query'>,
@@ -5070,6 +5075,13 @@ async function assertCancelRoundCentralDecisionAllowed(
       WHERE r.engine_instance_id = $1`,
     [instance.id],
   )
+  if (originals.rows.length === 0) {
+    throw new ServiceError(
+      CANCEL_ROUND_CENTRAL_DECISION_REFUSED_MESSAGE,
+      409,
+      CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE,
+    )
+  }
   for (const original of originals.rows) {
     const classification = await classifyAttendanceRequestForInstanceV1(client, original, { lock: 'none' })
     if (classification.kind === 'attendance') {
