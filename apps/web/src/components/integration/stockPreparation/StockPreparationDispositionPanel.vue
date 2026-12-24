@@ -675,17 +675,18 @@ button:disabled { opacity: .55; cursor: default; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 8px 16px; }
 .editor label { display: grid; gap: 4px; }
 .editor .name { max-width: 24rem; }
-.picker--settings { grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 16px; }
-.picker--settings > :not(fieldset:first-child, .history) { grid-column: 1 / -1; }
+.picker--settings { grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .rule-editor { display: grid; gap: 14px; }
 .rule-name { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: .9rem; }
 .rule-name input { width: min(22rem, 100%); box-sizing: border-box; min-width: 0; }
 .settings-actions { position: sticky; bottom: 0; z-index: 1; background: var(--ms-bg-surface, white); padding: 12px 0 2px; border-top: 1px solid var(--ms-border-light); }
 .settings-actions .muted { margin-inline-end: auto; }
+.settings-actions .rule-name { flex: 1 1 16rem; flex-wrap: nowrap; white-space: nowrap; }
+.settings-actions .rule-name input { flex: 1 1 0; width: auto; max-width: 28rem; }
 .settings-actions .apply { background: var(--ms-color-primary, #245bdc); color: #fff; }
 .settings-actions [role="alert"] { color: var(--ms-color-danger, #b42318); margin-bottom: 8px; }
 @media (max-width: 760px) {
-  .picker--settings { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .picker--settings { gap: 12px; }
   .settings-actions .muted { flex-basis: 100%; }
 }
 .editor :is(select, input) { min-width: 0; max-width: 100%; }
