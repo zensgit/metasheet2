@@ -28,6 +28,10 @@
       </PageHeader>
 
       <p v-if="loadError" class="connector-catalog__error">{{ loadError }}</p>
+      <p v-else-if="adaptersFailed" class="connector-catalog__error" data-testid="connector-catalog-adapters-failed">
+        {{ bi('没能确认各连接支持哪些功能，「设置读取」等入口可能没有显示。', 'Could not check what each connection supports, so entries such as "Set up a read" may be missing.') }}
+        <button type="button" class="connector-catalog__button" data-testid="connector-catalog-adapters-retry" @click="retryAdapters">{{ bi('重试', 'Retry') }}</button>
+      </p>
 
       <div
         v-if="!loading && !loadError && systems.length === 0"
@@ -46,10 +50,13 @@
           :system="system"
           :operations="operationsBySystemId[system.id] || []"
           :flow-callable="flowCallable(system.kind)"
+          :read-setup="adapterReadSetup(system.kind)"
           :operations-status="approvedConfigsState"
           :write-block-reason="writeBlockReason(system)"
           :testing="testingId === system.id"
-          :acting="actingId === system.id"
+          :acting="actingId === system.id || sharingIds.has(system.id)"
+          :shared="sharedBySystemId.get(system.id)"
+          :can-write="auth.hasPermission('integration:write')"
           :test-message="testMessages[system.id] || ''"
           :action-message="actionMessages[system.id] || ''"
           @test="testConnection(system.id)"
@@ -58,6 +65,8 @@
           @delete="deleteSystem(system)"
           @rename="(name: string) => onRename(system, name)"
           @configure-read="readSetupId = system.id"
+          @share="setSystemSharing(system, true)"
+          @unshare="setSystemSharing(system, false)"
         />
       </div>
 
@@ -68,7 +77,7 @@
         :system-name="connectorName(readSetupSystem)"
         :workspace-id="scope.workspaceId"
         :can-write="auth.hasPermission('integration:write')"
-        @approved="refresh"
+        :after-approve="refresh"
         @close="readSetupId = null"
       />
 
@@ -103,8 +112,11 @@ import {
   fetchIntegrationHubOverview,
   getDefaultIntegrationScope,
   integrationApiErrorCode,
+  listConnectionSharing,
   listIntegrationAdapters,
+  shareWorkbenchExternalSystem,
   testExternalSystemConnection,
+  unshareWorkbenchExternalSystem,
   upsertWorkbenchExternalSystem,
   type IntegrationAdapterMetadata,
   type IntegrationHubSystem,
@@ -134,6 +146,7 @@ const systems = ref<IntegrationHubSystem[]>([])
 const approvedConfigs = ref<ReadSourceConfigRow[]>([])
 const approvedConfigsState = ref<ApprovedConfigsState>('loading')
 const adapters = ref<IntegrationAdapterMetadata[] | null>(null)
+const adaptersFailed = ref(false)
 const auth = useAuth()
 const readSetupId = ref<string | null>(null)
 const readSetupSystem = computed(() => systems.value.find((system) => system.id === readSetupId.value) ?? null)
@@ -144,6 +157,9 @@ const wizardKind = ref<ConnectorWizardKind | null>(null)
 const testingId = ref<string | null>(null)
 const actingId = ref<string | null>(null)
 const testMessages = ref<Record<string, string>>({})
+/** Absent: this person has nothing to decide about sharing the system. */
+const sharedBySystemId = ref<ReadonlyMap<string, boolean>>(new Map())
+const sharingIds = ref<ReadonlySet<string>>(new Set())
 const actionMessages = ref<Record<string, string>>({})
 
 let requestId = 0
@@ -189,6 +205,7 @@ async function refresh(): Promise<void> {
   const ticket = ++requestId
   loading.value = true
   loadError.value = ''
+  adaptersFailed.value = false
   const currentScope = getDefaultIntegrationScope()
   scope.value = currentScope
 
@@ -207,6 +224,8 @@ async function refresh(): Promise<void> {
     return
   }
 
+  void loadSharing(ticket, currentScope)
+  void loadAdapters(ticket)
   approvedConfigsState.value = 'loading'
   try {
     const rows = await listReadSourceConfigs(currentScope, { status: 'approved' })
@@ -217,24 +236,40 @@ async function refresh(): Promise<void> {
     if (ticket !== requestId) return
     approvedConfigs.value = []
     approvedConfigsState.value = 'failed'
-  }
-
-  try {
-    const listed = await listIntegrationAdapters()
-    if (ticket !== requestId) return
-    adapters.value = Array.isArray(listed) ? listed : null
-  } catch {
-    if (ticket !== requestId) return
-    adapters.value = null
   } finally {
     if (ticket === requestId) loading.value = false
   }
+}
+
+// Only the sharing controls need this; the cards neither wait for it nor fail with it.
+async function loadSharing(ticket: number, currentScope: IntegrationScope): Promise<void> {
+  const listed = await listConnectionSharing(currentScope).catch(() => [])
+  if (ticket !== requestId) return
+  sharedBySystemId.value = new Map(listed.flatMap(({ id, shared }): [string, boolean][] => (typeof shared === 'boolean' ? [[id, shared]] : [])))
+}
+
+// Only what failed: the cards already shown stay.
+function retryAdapters(): void {
+  void loadAdapters(requestId)
+}
+
+async function loadAdapters(ticket: number): Promise<void> {
+  const listed = await listIntegrationAdapters().catch(() => null)
+  if (ticket !== requestId) return
+  adapters.value = Array.isArray(listed) ? listed : null
+  adaptersFailed.value = adapters.value === null
 }
 
 function flowCallable(kind: string): boolean {
   const listed = adapters.value
   if (!listed) return false
   return listed.some((item) => item.kind === kind && item.automationCallable === true)
+}
+
+function adapterReadSetup(kind: string): IntegrationAdapterMetadata['readSetup'] {
+  const listed = adapters.value
+  if (!listed) return undefined
+  return listed.find((item) => item.kind === kind)?.readSetup
 }
 
 function systemWorkspace(system: IntegrationHubSystem): string | null {
@@ -385,6 +420,70 @@ async function deleteSystem(system: IntegrationHubSystem): Promise<void> {
     }
   } finally {
     actingId.value = null
+  }
+}
+
+function confirmSharing(system: IntegrationHubSystem, shared: boolean): boolean {
+  if (typeof window === 'undefined' || typeof window.confirm !== 'function') return true
+  const name = connectorName(system)
+  return window.confirm(shared
+    ? bi(
+      `开启共享「${name}」？本租户内有集成读权限的成员只能在自动化规则里使用已批准的读取；读取数据时使用你的数据库账号，不能直接查询你的数据库。`,
+      `Share "${name}"? Members of this tenant with integration read permission can only use approved reads in automation rules. Reads use your database account; they cannot query your database directly.`,
+    )
+    : bi(
+      `取消共享「${name}」？其他成员用到这个连接的规则会停止。重新共享后，那些规则也要各自重新保存一次才能继续。`,
+      `Stop sharing "${name}"? Rules owned by other members that use this connection will stop. After you share it again, each of those rules must be saved again before it can continue.`,
+    ))
+}
+
+function sharingFailureCopy(error: unknown, shared: boolean): { zh: string; en: string } {
+  const code = integrationApiErrorCode(error)
+  if (code === 'CONNECTION_SHARING_DISABLED') {
+    return { zh: '共享功能未开启。', en: 'Connection sharing is not enabled.' }
+  }
+  if (code === 'FORBIDDEN') {
+    return shared
+      ? { zh: '只有连接的所有者可以开启共享。', en: 'Only the connection owner can enable sharing.' }
+      : {
+        zh: '只有连接的所有者或集成管理员可以取消共享。',
+        en: 'Only the connection owner or an integration administrator can stop sharing.',
+      }
+  }
+  return {
+    zh: '共享状态暂时不可用，请稍后重试。',
+    en: 'Connection sharing is temporarily unavailable. Please try again later.',
+  }
+}
+
+function sameIntegrationScope(left: IntegrationScope, right: IntegrationScope): boolean {
+  return left.tenantId === right.tenantId && (left.workspaceId ?? null) === (right.workspaceId ?? null)
+}
+
+async function setSystemSharing(system: IntegrationHubSystem, shared: boolean): Promise<void> {
+  if (actingId.value === system.id || sharingIds.value.has(system.id)) return
+  if (shared && !auth.hasPermission('integration:write')) return
+  if (!confirmSharing(system, shared)) return
+  const requestScope = getDefaultIntegrationScope()
+  scope.value = requestScope
+  sharingIds.value = new Set([...sharingIds.value, system.id])
+  actionMessages.value = { ...actionMessages.value, [system.id]: '' }
+  const sameScope = () => sameIntegrationScope(requestScope, getDefaultIntegrationScope())
+  try {
+    if (shared) await shareWorkbenchExternalSystem(system.id, requestScope)
+    else await unshareWorkbenchExternalSystem(system.id, requestScope)
+    // The old state no longer holds. Offer nothing until the server has said what applies now.
+    sharedBySystemId.value = new Map([...sharedBySystemId.value].filter(([id]) => id !== system.id))
+    await refresh()
+  } catch (error) {
+    if (!sameScope()) return
+    const copy = sharingFailureCopy(error, shared)
+    actionMessages.value = {
+      ...actionMessages.value,
+      [system.id]: bi(copy.zh, copy.en),
+    }
+  } finally {
+    sharingIds.value = new Set([...sharingIds.value].filter((id) => id !== system.id))
   }
 }
 

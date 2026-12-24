@@ -26,8 +26,8 @@ const temporaryRunnerComments = [
   '    # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.',
 ]
 const parallelPluginJobs = [
-  'contracts', 'permissions', 'unit', 'checkpoint',
-  'runtime-db', 'multitable-db', 'approval-db', 'attendance-db',
+  'contracts', 'permissions', 'unit', 'core-backend', 'checkpoint',
+  'runtime-db', 'multitable-db', 'approval-db', 'attendance-db', 'attendance-plugin-db',
 ]
 const otherPluginJobs = [
   'dingtalk-p4-ops-regression-gate',

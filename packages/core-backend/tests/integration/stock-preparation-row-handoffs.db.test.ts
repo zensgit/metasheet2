@@ -445,6 +445,134 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       await q('DELETE FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheet, Object.values(dateFields)])
     }
   })
+  it('dates a manual row whose parent text is the unsplit name its PLM siblings carry, and only when that names one component', async () => {
+    const cols = Object.fromEntries(['projectNo', 'path', 'demandDate', 'leadTimeDays', 'componentCode', 'componentName',
+      'parentComponentCode', 'parentComponentName'].map(key => [key, getObjectFieldId(project, object, key)]))
+    for (const [key, id] of Object.entries(cols)) {
+      await q('INSERT INTO meta_fields(id,sheet_id,name,type) VALUES($1,$2,$3,$4)',
+        [id, sheet, key, key === 'demandDate' ? 'date' : key === 'leadTimeDays' ? 'number' : 'string'])
+    }
+    const ids: string[] = []
+    const insert = async (id: string, key: string, creator: string | null, active: boolean, cells: Record<string, unknown>) => {
+      ids.push(id)
+      await q('INSERT INTO meta_records(id,sheet_id,data,version,created_by) VALUES($1,$2,$3::jsonb,1,$4)', [id, sheet, JSON.stringify({
+        [cols.projectNo]: project, [fields.active]: active, [fields.idempotencyKey]: key,
+        ...Object.fromEntries(Object.entries(cells).map(([name, value]) => [cols[name], value])),
+      }), creator])
+    }
+    // A PLM component keeps the first segment of its name; its children carry the unsplit text (`carried`, one child each).
+    type Part = { own: string; carried?: string[]; at?: string; source?: string; date?: string; childActive?: boolean }
+    const code = (label: string) => 'SYN ' + label
+    const partId = (label: string, index: number) => [sheet, label, index].join('-')
+    const childId = (label: string, index: number, child: number) => [sheet, label, index, 'child', child].join('-')
+    const manualId = (label: string) => sheet + '-' + label + '-manual'
+    const scene = async (label: string, parts: Part[], parentName: string, ownDate?: string) => {
+      for (const [index, part] of parts.entries()) {
+        const path = [part.at ?? 'assembly', part.source ?? label + index]
+        await insert(partId(label, index), 'plm-' + partId(label, index), null, true, {
+          path: JSON.stringify(path), componentCode: code(label), componentName: part.own, demandDate: part.date ?? '2027-03-31' })
+        for (const [child, name] of (part.carried ?? []).entries()) {
+          const id = childId(label, index, child)
+          await insert(id, 'plm-' + id, null, part.childActive ?? true, { path: JSON.stringify([...path, 'leaf' + child]), leadTimeDays: 5,
+            parentComponentCode: code(label), parentComponentName: name })
+        }
+      }
+      await insert(manualId(label), MANUAL_ROW_KEY_V1_PREFIX + manualId(label), a, true,
+        { leadTimeDays: 5, parentComponentCode: code(label), parentComponentName: parentName, ...(ownDate ? { demandDate: ownDate } : {}) })
+    }
+    const other = '2027-06-30'
+    const dated: Record<string, [Part[], string]> = {
+      unsplit: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90', 'MOTOR Y2-90'] }], 'MOTOR Y2-90'],
+      spaces: [[{ own: 'MOTOR', carried: ['MOTOR  Y2-90 B5 380V'] }], 'MOTOR  Y2-90 B5 380V'],
+      // Only an ordinary space splits a PLM name.
+      wide: [[{ own: '电机　Y2', carried: ['电机　Y2 90'] }], '电机　Y2 90'],
+      widewhole: [[{ own: '电机　Y2', carried: ['电机　Y2'] }], '电机　Y2'],
+      trailing: [[{ own: 'PUMP', carried: ['PUMP X  '] }], 'PUMP X'],
+      trailingonly: [[{ own: 'PUMP', carried: ['PUMP '] }], 'PUMP '],
+      plain: [[{ own: 'FRAME', carried: ['FRAME'] }], 'FRAME'],
+      split: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90'] }], 'MOTOR'],
+      samecode: [[{ own: 'COVER', carried: ['COVER B'], date: other }, { own: 'SHAFT', carried: ['SHAFT A'] }], 'SHAFT A'],
+      oldchild: [[{ own: 'VALVE', carried: ['VALVE DN50'] }, { own: 'SEAL', carried: ['VALVE DN50'], childActive: false, date: other }], 'VALVE DN50'],
+    }
+    const review: Record<string, [Part[], string]> = {
+      codeonly: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90'] }], 'MOTOR Y2-100'],
+      inactive: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90'], childActive: false }], 'MOTOR Y2-90'],
+      twoplaces: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90'], source: 'same' }, { own: 'MOTOR', carried: ['MOTOR Y2-90'], source: 'same', at: 'second', date: other }], 'MOTOR Y2-90'],
+      onechild: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90'], source: 'one' }, { own: 'MOTOR', source: 'one', at: 'second', date: other }], 'MOTOR Y2-90'],
+      twoparents: [[{ own: 'VALVE', carried: ['VALVE DN50'] }, { own: 'SEAL', carried: ['VALVE DN50'], date: other }], 'VALVE DN50'],
+      // One component is stored under the text that another component's children carry.
+      ownother: [[{ own: 'GEAR', carried: ['GEAR Z20'] }, { own: 'GEAR Z20', date: other }], 'GEAR Z20'],
+      // Two parts that differ only after the first space: the picker lists one name for their 图号.
+      samefirst: [[{ own: 'PLATE', carried: ['PLATE 5mm'] }, { own: 'PLATE', carried: ['PLATE 8mm'], date: other }], 'PLATE 5mm'],
+      // Two active rows on the parent's path: the child's text names neither, nor the unrelated component stored under it.
+      sharedpath: [[{ own: 'RING', carried: ['RING R8'], source: 'dup' }, { own: 'BAND', source: 'dup' }, { own: 'RING R8', date: other }], 'RING R8'],
+      // Rows of the reserved key namespace that are no manual rows are no PLM rows either: no child, no parent by path.
+      reservedchild: [[{ own: 'SHAFT' }], 'SHAFT S1'],
+      reservedparent: [[], 'CASE BIG'],
+    }
+    // Its own date keeps a row valid whatever its parent text names: more than one component, or nothing.
+    const own = '2027-01-15'
+    const manual: Record<string, [Part[], string]> = {
+      owntwoparents: review.twoparents, owncodeonly: review.codeonly, ownunsplit: dated.unsplit, ownplain: dated.plain,
+    }
+    const labels = [...Object.keys(dated), ...Object.keys(review), ...Object.keys(manual)]
+    const read = async (recordIds: string[]) => {
+      const response = await post('/api/multitable/sheets/' + sheet + '/stock-prep-effective-demand-dates', a, { recordIds })
+      expect(response.status).toBe(200)
+      return Object.fromEntries(response.body.data.dates.map((row: { recordId: string; effectiveDemandDate: string | null; status: string }) =>
+        [row.recordId, [row.effectiveDemandDate, row.status]])) as Record<string, [string | null, string]>
+    }
+    const calculated = ['2027-03-26', 'calculated']
+    const needsReview = [null, 'needs_review']
+    const deny = (recordId: string) => q(
+      "INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')", [sheet, recordId, a])
+    const allow = () => q('DELETE FROM record_permissions WHERE sheet_id=$1 AND subject_id=$2', [sheet, a])
+    try {
+      for (const [label, [parts, name]] of Object.entries({ ...dated, ...review })) await scene(label, parts, name)
+      for (const [label, [parts, name]] of Object.entries(manual)) await scene(label, parts, name, own)
+      const reserved = (label: string, path: string[], cells: Record<string, unknown>) =>
+        insert(sheet + '-' + label + '-reserved', 'manual:v1:' + sheet + '-' + label + '-elsewhere', null, true, { path: JSON.stringify(path), ...cells })
+      await reserved('reservedchild', ['assembly', 'reservedchild0', 'leaf'], { parentComponentCode: code('reservedchild'), parentComponentName: 'SHAFT S1' })
+      await reserved('reservedparent', ['assembly', 'held'], { componentCode: code('reservedparent'), componentName: 'CASE', demandDate: '2027-03-31' })
+      await insert(childId('reservedparent', 0, 0), 'plm-' + childId('reservedparent', 0, 0), null, true, {
+        path: JSON.stringify(['assembly', 'held', 'leaf']), leadTimeDays: 5, parentComponentCode: code('reservedparent'), parentComponentName: 'CASE BIG' })
+      const stored = () => q('SELECT id,version,data FROM meta_records WHERE sheet_id=$1 ORDER BY id', [sheet]).then(result => result.rows)
+      const before = await stored()
+      const dates = await read(labels.map(manualId))
+      expect(Object.fromEntries(labels.map(label => [label, dates[manualId(label)]]))).toEqual({
+        ...Object.fromEntries(Object.keys(dated).map(label => [label, calculated])),
+        ...Object.fromEntries(Object.keys(review).map(label => [label, needsReview])),
+        ...Object.fromEntries(Object.keys(manual).map(label => [label, [own, 'manual']])),
+      })
+      expect((await read([childId('unsplit', 0, 0)]))[childId('unsplit', 0, 0)], 'the PLM sibling it was copied from').toEqual(calculated)
+      expect(await stored(), 'read-only').toEqual(before)
+
+      // Rows the actor may not read: a sibling supplies no parent, but still makes the text ambiguous.
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [sheet])
+      const unsplit = async () => (await read([manualId('unsplit')]))[manualId('unsplit')]
+      await deny(childId('unsplit', 0, 0))
+      expect(await unsplit()).toEqual(calculated)
+      await deny(childId('unsplit', 0, 1))
+      expect(await unsplit()).toEqual(needsReview)
+      await allow()
+      await deny(partId('unsplit', 0))
+      expect(await unsplit()).toEqual(needsReview)
+      // A parent the actor may not read is named by its own pair only: its children's text leaves a row as it was
+      // without that text, so a row with its own date stays valid. Neither answer tells the two apart from no parent.
+      await deny(partId('ownunsplit', 0))
+      await deny(partId('ownplain', 0))
+      const denied = await read(['ownunsplit', 'ownplain', 'owncodeonly'].map(manualId))
+      expect(['ownunsplit', 'ownplain', 'owncodeonly'].map(label => denied[manualId(label)])).toEqual([[own, 'manual'], needsReview, [own, 'manual']])
+      await allow()
+      await deny(childId('twoparents', 1, 0))
+      expect((await read([manualId('twoparents')]))[manualId('twoparents')]).toEqual(needsReview)
+    } finally {
+      await allow()
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=false WHERE id=$1', [sheet])
+      await q('DELETE FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheet, ids])
+      await q('DELETE FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheet, Object.values(cols)])
+    }
+  })
   it('refuses a queued handoff after the sheet is soft-deleted and keeps its ledger empty', async () => {
     const operationId = randomUUID()
     const deletion = new Client({ connectionString: process.env.DATABASE_URL })

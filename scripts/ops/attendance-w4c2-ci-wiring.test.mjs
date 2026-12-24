@@ -80,7 +80,7 @@ import {
 // attendance-notification-redelivery* suites are carried by the approval step (§7.6 delivery
 // closure, wired there long before the attendance step existed); the multitable step carries 0
 // today but is part of the same executability contract, so a deliberate future move there does
-// not red this guard. All three steps live in the required `test` job (the attendance step's
+// not red this guard. All four steps live in the required `test` job (the attendance step's
 // job membership is pinned structurally below; the approval/multitable steps' full four-pin
 // contract is asserted by t2gate-collision-mechanism-ci-wiring.test.mjs).
 //
@@ -126,6 +126,11 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(__dirname, '..', '..')
 const STEP_ID = 'attendance-real-db-integration'
+// The other half of the same corpus: attendance-plugin.test.ts and the timezone batch run in their own job
+// (own PostgreSQL). Every leg below holds BOTH attendance steps to the same contract; "exactly once" is
+// asserted across the two together, so a suite can move between them but never be dropped or run twice.
+const PLUGIN_TIMEZONE_STEP_ID = 'attendance-plugin-timezone-real-db-integration'
+const ATTENDANCE_STEP_IDS = Object.freeze([STEP_ID, PLUGIN_TIMEZONE_STEP_ID])
 /** Every vitest argument this guard reasons about is package-relative to packages/core-backend. */
 const INTEGRATION_ARG_PREFIX = 'tests/integration/'
 const ATTENDANCE_BASENAME_PREFIX = 'attendance-'
@@ -385,8 +390,8 @@ function selectedCorpusSuites(inv, corpusArgs) {
 //
 // WHAT IT COSTS, stated rather than left to be discovered: a real-DB step's run script may no longer
 // contain a quoted word, a `$`-expansion, a pipeline or a `&&` — an `echo "starting"` added to any
-// of the three steps reds this guard until it is rewritten unquoted or the owner widens the
-// alphabet. ONE exception is carved out because all three steps already use it and it is a complete,
+// of the four steps reds this guard until it is rewritten unquoted or the owner widens the
+// alphabet. ONE exception is carved out because all four steps already use it and it is a complete,
 // anchored description rather than a family: the `: "${VAR:?message}"` precondition line, the `:`
 // builtin applied to one double-quoted parameter expansion whose message itself contains no `$`,
 // quote, backslash or backtick. It cannot open a construct and cannot conditionally skip anything;
@@ -586,12 +591,12 @@ const W4C3C_TOOLING_FILES = Object.freeze([
  * excluding the required 20.x leg, missing/non-literal `env.DATABASE_URL`, or no real
  * `--config vitest.integration.config.ts` vitest invocation.
  */
-function requireAttendanceRealDbStepExecutable() {
+function requireAttendanceRealDbStepExecutable(stepId = STEP_ID) {
   const wf = readFileSync(join(repoRoot, '.github/workflows/plugin-tests.yml'), 'utf8')
-  const step = extractStepById(wf, STEP_ID)
+  const step = extractStepById(wf, stepId)
   if (step == null) {
     throw new Error(
-      `real-DB step id "${STEP_ID}" not found in plugin-tests.yml — located by exact id, never `
+      `real-DB step id "${stepId}" not found in plugin-tests.yml — located by exact id, never `
         + `by name prefix`,
     )
   }
@@ -610,7 +615,7 @@ function requireAttendanceRealDbStepExecutable() {
     && /^matrix\.node-version\s*==\s*['"]20\.x['"]$/.test(cond)
   if (!isUnconditional && !isAffirmativeEquals20x) {
     throw new Error(
-      `real-DB step id "${STEP_ID}" carries an "if:" (${JSON.stringify(cond)}) that is neither `
+      `real-DB step id "${stepId}" carries an "if:" (${JSON.stringify(cond)}) that is neither `
         + `absent (unconditional, today's shape) nor an affirmative `
         + `"matrix.node-version == '20.x'" equality — a negated form `
         + `("!= '18.x'"/"!= '20.x'") or any other condition can silently exclude the required `
@@ -619,14 +624,14 @@ function requireAttendanceRealDbStepExecutable() {
   }
   if (!stepHasEnvDatabaseUrl(step)) {
     throw new Error(
-      `real-DB step id "${STEP_ID}" must have env.DATABASE_URL as a real YAML key whose value is `
+      `real-DB step id "${stepId}" must have env.DATABASE_URL as a real YAML key whose value is `
         + `a literal PostgreSQL URL (no Actions expression) — otherwise every describeIfDatabase `
         + `suite it runs skips green`,
     )
   }
   if (!stepInvokesVitestIntegrationConfig(step)) {
     throw new Error(
-      `real-DB step id "${STEP_ID}" must run a real vitest command with `
+      `real-DB step id "${stepId}" must run a real vitest command with `
         + `--config vitest.integration.config.ts — the default vitest.config.ts excludes every `
         + `DB-gated suite listed here`,
     )
@@ -634,15 +639,17 @@ function requireAttendanceRealDbStepExecutable() {
   return step
 }
 
-test('plugin-tests.yml attendance real-DB step (id: attendance-real-db-integration) is executable', () => {
-  assert.doesNotThrow(() => requireAttendanceRealDbStepExecutable())
-})
+for (const stepId of ATTENDANCE_STEP_IDS) {
+  test(`plugin-tests.yml attendance real-DB step (id: ${stepId}) is executable`, () => {
+    assert.doesNotThrow(() => requireAttendanceRealDbStepExecutable(stepId))
+  })
 
-test('ACP scratch database suite receives the same explicit synthetic database as its real-DB step', () => {
-  const step = requireAttendanceRealDbStepExecutable()
-  assert.equal(step.env.ATTENDANCE_TEST_DATABASE_URL, step.env.DATABASE_URL)
-  assert.match(step.run, /\$\{ATTENDANCE_TEST_DATABASE_URL:\?[^}]+\}/)
-})
+  test(`ACP scratch database suite receives the same explicit synthetic database as its real-DB step (id: ${stepId})`, () => {
+    const step = requireAttendanceRealDbStepExecutable(stepId)
+    assert.equal(step.env.ATTENDANCE_TEST_DATABASE_URL, step.env.DATABASE_URL)
+    assert.match(step.run, /\$\{ATTENDANCE_TEST_DATABASE_URL:\?[^}]+\}/)
+  })
+}
 
 // ---------------------------------------------------------------------------------------------
 // Issue 4828 hole 2 (owner-ruled): "wired" must also mean "the command actually executes the
@@ -692,7 +699,7 @@ test('ACP scratch database suite receives the same explicit synthetic database a
 // long before the attendance step existed. Binding this check to `attendance-real-db-integration`
 // would let a `-t` on the approval step silence those while the guard stayed green — the identical
 // wired-but-executes-nothing shape, one step over. So: enumerate the vitest invocations of the
-// three real-DB steps, keep the ones that ACTUALLY carry a `tests/integration/attendance-*` file
+// four real-DB steps, keep the ones that ACTUALLY carry a `tests/integration/attendance-*` file
 // arg (membership computed from the args, never assumed from the step name), and reject the filter
 // flags on those. `multitable` carries ZERO attendance files today and therefore needs no
 // special-case branch — it simply contributes no invocations, and if it ever carries one the
@@ -741,7 +748,7 @@ function unpermittedArgsOfInvocation(inv) {
 }
 
 /**
- * The DERIVED domain: every (stepId, invocation) pair across the three real-DB steps whose
+ * The DERIVED domain: every (stepId, invocation) pair across the four real-DB steps whose
  * invocation actually carries at least one `tests/integration/attendance-*` whole-file arg AND
  * runs under `vitest.integration.config.ts` — i.e. exactly the invocations whose file args
  * `wholeFileVitestArgs()` reports as "wired". Membership is computed from the ARGS; no step is
@@ -781,16 +788,18 @@ test('issue 4828 hole 2 domain is non-vacuous (attendance-carrying invocations e
   const contributors = attendanceCarryingInvocations()
   assert.ok(
     contributors.length > 0,
-    'no vitest invocation across the three real-DB steps appears to carry ANY attendance file — '
+    'no vitest invocation across the four real-DB steps appears to carry ANY attendance file — '
       + 'the contributor derivation broke, and the no-filter assertion would pass vacuously',
   )
   const stepIds = [...new Set(contributors.map((c) => c.stepId))]
-  assert.ok(
-    stepIds.includes(STEP_ID),
-    `the attendance real-DB step "${STEP_ID}" must contribute at least one attendance-carrying `
-      + `invocation (it carries the bulk of the corpus); it is missing, so the derivation broke `
-      + `rather than the wiring changing — got ${JSON.stringify(stepIds)}`,
-  )
+  for (const stepId of ATTENDANCE_STEP_IDS) {
+    assert.ok(
+      stepIds.includes(stepId),
+      `the attendance real-DB step "${stepId}" must contribute at least one attendance-carrying `
+        + `invocation (the two attendance steps carry the bulk of the corpus); it is missing, so the `
+        + `derivation broke rather than the wiring changing — got ${JSON.stringify(stepIds)}`,
+    )
+  }
 })
 
 test(`every attendance-carrying real-DB invocation runs its files with no execution-narrowing argument (issue 4828 hole 2; shared-helper root fix tracked as issue 4829)`, () => {
@@ -852,7 +861,7 @@ const SYNTHETIC_CORPUS = Object.freeze([
 test('issue 4828 hole 2 detector positive control: the allowlist accepts the real argument vocabulary and rejects every executed bypass family', () => {
   const detect = detectUnpermittedAttendanceArgs
   const BASE = 'pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/attendance-x.db.test.ts'
-  // The REAL argument vocabulary of all three real-DB steps at this head — must be accepted, or
+  // The REAL argument vocabulary of all four real-DB steps at this head — must be accepted, or
   // this leg would red the live workflow and be neutered on arrival.
   assert.deepEqual(detect(BASE), [])
   assert.deepEqual(detect(`${BASE} --reporter=dot`), [])
@@ -960,7 +969,7 @@ test('P1-1: the corpus, the carried-arg computation and the argument-safety doma
     )
     // (3) the argument safety check (arg → command safety). THIS is the leg the owner's probe
     // walked through: with the prefix test in place the `-t` was invisible here. The domain is now
-    // entered by SELECTION over the corpus derived in (1), so the three steps are chained rather
+    // entered by SELECTION over the corpus derived in (1), so the four steps are chained rather
     // than each re-deciding what an attendance argument is.
     assert.deepEqual(
       detectUnpermittedAttendanceArgs(`${step.run} -t zzz`, derived),
@@ -984,11 +993,11 @@ test('P1-1: the corpus, the carried-arg computation and the argument-safety doma
 // P1-2 (owner) — the control-flow legs. See the long rationale above `INERT_WORD_RE`.
 // ---------------------------------------------------------------------------------------------
 
-/** The three real-DB steps, as (id, parsed step) pairs. Located by exact id, never by title. */
+/** The four real-DB steps, as (id, parsed step) pairs. Located by exact id, never by title. */
 function realDbSteps() {
   const wf = readFileSync(join(repoRoot, '.github/workflows/plugin-tests.yml'), 'utf8')
   return [
-    [STEP_ID, requireAttendanceRealDbStepExecutable()],
+    ...ATTENDANCE_STEP_IDS.map((id) => [id, requireAttendanceRealDbStepExecutable(id)]),
     [REAL_DB_STEP_IDS.approval, requireExecutableRealDbStep(wf, REAL_DB_STEP_IDS.approval)],
     [REAL_DB_STEP_IDS.multitable, requireExecutableRealDbStep(wf, REAL_DB_STEP_IDS.multitable)],
   ]
@@ -1029,7 +1038,7 @@ test('P1-2: the local logical-line reconstruction agrees with the shared parser 
 test('P1-2 control-flow classifier positive control: the real vocabulary is accepted and every hiding shape is refused', () => {
   const unprovable = (run) => unprovableRunLines({ run }).map((o) => o.line)
   const CMD = 'pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run tests/integration/attendance-x.db.test.ts --reporter=dot'
-  // The REAL shape of all three steps at this head — accepted, or this leg would red the live
+  // The REAL shape of all four steps at this head — accepted, or this leg would red the live
   // workflow and be neutered on arrival.
   assert.deepEqual(unprovable(`: "\${DATABASE_URL:?DATABASE_URL is required for attendance integration}"\n${CMD}\n`), [])
   assert.deepEqual(unprovable(`: "\${DATABASE_URL:?DATABASE_URL is required for multitable real-DB integration}"\n${CMD}\n`), [])
@@ -1132,7 +1141,7 @@ test('P1-2: every allowed command word is accepted, and the allowlist is what re
       `"${word}" is on the command allowlist and must be accepted`,
     )
   }
-  // The real vocabulary the three steps use is a SUBSET of the allowlist — asserted, so a future
+  // The real vocabulary the four steps use is a SUBSET of the allowlist — asserted, so a future
   // edit that empties the allowlist cannot leave this leg passing over nothing.
   for (const word of [':', 'pnpm']) assert.ok(ALLOWED_COMMAND_WORDS.includes(word))
   // Everything else is refused, including the script-ending builtins the alphabet cannot see.
@@ -1158,7 +1167,11 @@ test('P1-2: every allowed command word is accepted, and the allowlist is what re
 // stop-line residual for the OTHER two step ids, and the header above already records why this
 // step must not join the shared frozen allowlist.
 // ---------------------------------------------------------------------------------------------
-const REQUIRED_JOB = 'attendance-db' // unconditional dependency of required test (20.x)
+// Both are unconditional dependencies of required test (20.x).
+const ATTENDANCE_JOB_BY_STEP_ID = Object.freeze({
+  [STEP_ID]: 'attendance-db',
+  [PLUGIN_TIMEZONE_STEP_ID]: 'attendance-plugin-db',
+})
 const CONTRACTS_JOB = 'contracts'
 
 /**
@@ -1337,7 +1350,7 @@ test('P1-2 config-resolution positive control: same-basename decoys, escapes and
 test('this guard runs without installed dependencies, before the heavy suite jobs', () => {
   const workflow = readFileSync(join(repoRoot, '.github/workflows/plugin-tests.yml'), 'utf8')
   requiredSuiteJob(workflow, CONTRACTS_JOB)
-  requiredSuiteJob(workflow, REQUIRED_JOB)
+  for (const job of Object.values(ATTENDANCE_JOB_BY_STEP_ID)) requiredSuiteJob(workflow, job)
   const runs = stepRunScriptsOfJob(CONTRACTS_JOB)
   const guardAt = runs.findIndex((r) => r.includes('scripts/ops/attendance-w4c2-ci-wiring.test.mjs'))
   assert.ok(guardAt >= 0, 'the pre-install guard must execute in contracts')
@@ -1345,17 +1358,19 @@ test('this guard runs without installed dependencies, before the heavy suite job
     'contracts must remain dependency-free; heavy suites wait for it through needs')
 })
 
-test(`attendance real-DB step (id: ${STEP_ID}) lives in job "${REQUIRED_JOB}" — a dependency of required test (20.x) — and in no other job`, () => {
-  requiredSuiteJob(readFileSync(join(repoRoot, '.github/workflows/plugin-tests.yml'), 'utf8'), REQUIRED_JOB)
-  assert.deepEqual(
-    jobsContainingStepId(STEP_ID),
-    [REQUIRED_JOB],
-    `the step carrying id "${STEP_ID}" must appear in EXACTLY the job "${REQUIRED_JOB}": moved to any `
-      + `other job (even one where it would run green, e.g. after-sales-integration) the suites `
-      + `silently leave the required test (20.x) gate; duplicated into a second job, a decoy copy `
-      + `could anchor the shared first-match-wins step lookup`,
-  )
-})
+for (const [stepId, requiredJob] of Object.entries(ATTENDANCE_JOB_BY_STEP_ID)) {
+  test(`attendance real-DB step (id: ${stepId}) lives in job "${requiredJob}" — a dependency of required test (20.x) — and in no other job`, () => {
+    requiredSuiteJob(readFileSync(join(repoRoot, '.github/workflows/plugin-tests.yml'), 'utf8'), requiredJob)
+    assert.deepEqual(
+      jobsContainingStepId(stepId),
+      [requiredJob],
+      `the step carrying id "${stepId}" must appear in EXACTLY the job "${requiredJob}": moved to any `
+        + `other job (even one where it would run green, e.g. after-sales-integration) the suites `
+        + `silently leave the required test (20.x) gate; duplicated into a second job, a decoy copy `
+        + `could anchor the shared first-match-wins step lookup`,
+    )
+  })
+}
 
 test(`W4C-3c tooling step (id: ${W4C3C_TOOLING_STEP_ID}) lives in required job and invokes both node:test files`, () => {
   assert.deepEqual(jobsContainingStepId(W4C3C_TOOLING_STEP_ID), [CONTRACTS_JOB])
@@ -1475,11 +1490,11 @@ function resolvePackageRelativeConfig(value) {
 /**
  * THE config file the real-DB steps actually load — derived from the invocations, never assumed.
  *
- * Throws (fail closed) unless every provably-executed vitest invocation across the three real-DB
+ * Throws (fail closed) unless every provably-executed vitest invocation across the four real-DB
  * steps names exactly one resolvable config, they all name the SAME one, and that file exists as a
  * regular file in the package. The return value is what every config pin below reads.
  *
- * @param {[string, Record<string, unknown>][]} steps (id, parsed step) pairs; the live three by default
+ * @param {[string, Record<string, unknown>][]} steps (id, parsed step) pairs; the live four by default
  * @returns {string} package-relative POSIX path
  */
 function governingIntegrationConfig(steps = realDbSteps()) {
@@ -2092,7 +2107,7 @@ function noDbExcludedArgs() {
 }
 
 /**
- * Every whole-file vitest arg across the workflow's THREE executable real-DB steps: the
+ * Every whole-file vitest arg across the workflow's FOUR executable real-DB steps: the
  * attendance step (looser local executability contract, header) plus the approval and
  * multitable steps (shared four-pin contract — `requireExecutableRealDbStep` throws unless the
  * step exists AND is executable, so a file cannot count as "wired" into a deleted or disabled
@@ -2106,7 +2121,7 @@ function noDbExcludedArgs() {
 function realDbWholeFileArgUnion() {
   const wf = readFileSync(join(repoRoot, '.github/workflows/plugin-tests.yml'), 'utf8')
   return [
-    ...executableWholeFileArgs(requireAttendanceRealDbStepExecutable()),
+    ...ATTENDANCE_STEP_IDS.flatMap((id) => executableWholeFileArgs(requireAttendanceRealDbStepExecutable(id))),
     ...executableWholeFileArgs(requireExecutableRealDbStep(wf, REAL_DB_STEP_IDS.approval)),
     ...executableWholeFileArgs(requireExecutableRealDbStep(wf, REAL_DB_STEP_IDS.multitable)),
   ]
@@ -2371,7 +2386,7 @@ function realDbPositionalRefusal(positional, suiteArgs) {
   return null
 }
 
-test("P1-1: every positional of the three real-DB steps' invocations is package-relative and selects at least one collected suite", () => {
+test("P1-1: every positional of the four real-DB steps' invocations is package-relative and selects at least one collected suite", () => {
   const suiteArgs = integrationSuiteCorpus().map((e) => e.arg)
   assert.ok(suiteArgs.length > 0, 'the integration suite corpus is empty — an empty scan is not an absence')
   const offenders = []
@@ -2888,17 +2903,17 @@ function attendanceExecutionCounts(invocations, corpusArgs) {
   return counts
 }
 
-/** Every provably-executed integration-config invocation across the three real-DB steps. */
+/** Every provably-executed integration-config invocation across the four real-DB steps. */
 function realDbExecutableInvocations() {
   return realDbSteps().flatMap(([, step]) => executableIntegrationInvocations(step))
 }
 
-// SCOPE OF THIS UNIVERSAL, said in its own title: the domain is `realDbSteps()` — three step ids —
-// and NOT every invocation that runs the governing config. Eleven steps of plugin-tests.yml and six
+// SCOPE OF THIS UNIVERSAL, said in its own title: the domain is `realDbSteps()` — four step ids —
+// and NOT every invocation that runs the governing config. Twelve steps of plugin-tests.yml and six
 // more across three other workflow files do; the COMPLEMENT leg below asserts that none of those
 // fourteen selects an attendance suite or widens to the whole corpus. The two together are total
 // over the pinned config; neither on its own is, and an earlier revision of this title said it was.
-test("P2: every attendance suite is executed EXACTLY ONCE across the three real-DB steps' provably-executed invocations (the COMPLEMENT leg covers every other invocation under the same config)", () => {
+test("P2: every attendance suite is executed EXACTLY ONCE across the four real-DB steps' provably-executed invocations (the COMPLEMENT leg covers every other invocation under the same config)", () => {
   const corpusArgs = attendanceCorpusArgs()
   const counts = attendanceExecutionCounts(realDbExecutableInvocations(), corpusArgs)
   assert.equal(
@@ -2915,7 +2930,7 @@ test("P2: every attendance suite is executed EXACTLY ONCE across the three real-
   assert.deepEqual(
     offenders,
     [],
-    'each attendance suite must be selected by EXACTLY ONE provably-executed invocation OF THE THREE '
+    'each attendance suite must be selected by EXACTLY ONE provably-executed invocation OF THE FOUR '
       + 'REAL-DB STEPS (invocations elsewhere under the same config are the COMPLEMENT leg\'s domain, '
       + 'and it requires them to select none). `executions: 0` — it is carried by nothing that runs '
       + '(a deleted run-list entry, '
@@ -3039,12 +3054,12 @@ test('P1-1 frozen rows: a narrowing flag is READ on an invocation that selects a
 // ---------------------------------------------------------------------------------------------
 // THE COMPLEMENT of `realDbSteps()` (gate finding @ d72cf7dcdf, P1).
 //
-// Every leg above this line has ONE domain: the three step ids `realDbSteps()` names. That domain
-// is right for what those legs assert about attendance WIRING — the three steps are where the
+// Every leg above this line has ONE domain: the four step ids `realDbSteps()` names. That domain
+// is right for what those legs assert about attendance WIRING — the four steps are where the
 // family is wired and where the executability contract is held. It is NOT the set of places a
 // SECOND execution can come from. Measured here with the PyYAML walk below, not estimated:
-// ELEVEN steps of plugin-tests.yml run vitest under the governing config, and six more do across
-// three other workflow files — SEVENTEEN invocations, of which `realDbSteps()` contributes three.
+// TWELVE steps of plugin-tests.yml run vitest under the governing config, and six more do across
+// three other workflow files — EIGHTEEN invocations, of which `realDbSteps()` contributes four.
 //
 // THE ATTACK, executed against the head this leg lands on. Add ONE line to the EXISTING
 // `sealed-export-s3-real-db` step — same workflow, same job, same Postgres service, already
@@ -3063,17 +3078,17 @@ test('P1-1 frozen rows: a narrowing flag is READ on an invocation that selects a
 // enumeration of STEPS was not, and the step one was the one still open.
 //
 // THE TWO LEGS ARE JOINTLY TOTAL, and each is now qualified so neither claims the other's ground.
-// The multiplicity leg says: across the three real-DB steps' provably-executed invocations, each
+// The multiplicity leg says: across the four real-DB steps' provably-executed invocations, each
 // attendance suite is selected EXACTLY ONCE. This leg says: across EVERY OTHER invocation under
 // the same governing config, in every workflow file that names it, no attendance suite is selected
 // at all and no positional widens to the whole corpus. Together they cover every vitest invocation
 // under the pinned config in `.github/workflows`, which is the universe the "exactly once" claim
-// needs — and neither sentence is an unqualified universal over a domain of three.
+// needs — and neither sentence is an unqualified universal over a domain of four.
 //
 // WHAT THIS DELIBERATELY IS NOT: the fully DERIVED domain (take every step that runs the governing
-// config and apply the three real-DB steps' rules to it). That is the better end state and it is
+// config and apply the four real-DB steps' rules to it). That is the better end state and it is
 // NOT taken here, on purpose: those rules include the inert-alphabet flatness property, which is
-// currently held against three CURATED run scripts. Applying it to the fourteen foreign
+// currently held against four CURATED run scripts. Applying it to the fourteen foreign
 // invocations would red scripts that are not this change's to rewrite (sealed-export S3/S4,
 // after-sales, BPMN ×2, real-app assembly, snapshot-protection, comment-reaction, and three
 // sealed-export workflows), so it is an OWNER RULING on alphabet scope, deferred and stated rather
@@ -3094,7 +3109,7 @@ test('P1-1 frozen rows: a narrowing flag is READ on an invocation that selects a
 //     variable (`--config $CFG`) is outside it — and outside every other leg in this file too,
 //     because the shared helper cannot see it either. Stated, not hidden.
 //   • ALSO OUTSIDE IT, and stated for the same reason: a foreign step running the attendance suites
-//     under a DIFFERENT config file of its own. The three real-DB steps cannot do that (the
+//     under a DIFFERENT config file of its own. The four real-DB steps cannot do that (the
 //     governing-config resolver pins their `--config` to the canonical file by name), and the no-DB
 //     job cannot (every family member is excluded there), but nothing in this file forbids a
 //     fifteenth step from introducing a third config whose `include` collects
@@ -3110,13 +3125,13 @@ test('P1-1 frozen rows: a narrowing flag is READ on an invocation that selects a
 //     explicitly not a gate.
 // ---------------------------------------------------------------------------------------------
 
-/** The three step ids `realDbSteps()` covers — the set this leg is the complement OF. */
-const IN_DOMAIN_STEP_IDS = Object.freeze([STEP_ID, REAL_DB_STEP_IDS.approval, REAL_DB_STEP_IDS.multitable])
+/** The four step ids `realDbSteps()` covers — the set this leg is the complement OF. */
+const IN_DOMAIN_STEP_IDS = Object.freeze([...ATTENDANCE_STEP_IDS, REAL_DB_STEP_IDS.approval, REAL_DB_STEP_IDS.multitable])
 
 /**
  * The ONE workflow file whose steps can be "covered" by `realDbSteps()`.
  *
- * `realDbSteps()` resolves the three ids with `extractStepById` over
+ * `realDbSteps()` resolves the four ids with `extractStepById` over
  * `.github/workflows/plugin-tests.yml` and nothing else, so covered-ness is FILE-SCOPED. Deciding it
  * on the id alone would let a decoy step carrying an in-domain id, in ANOTHER workflow file that
  * sorts earlier, consume the coverage slot — and then the REAL attendance step would land in this
@@ -3137,7 +3152,7 @@ const WORKFLOWS_DIR = join(repoRoot, '.github/workflows')
 const OUT_OF_DOMAIN_REASONS = Object.freeze({
   noPositional: 'no positional at all — vitest then runs the ENTIRE collected corpus of the governing config',
   absolute: 'absolute path — this guard cannot resolve the runner checkout prefix, so what it selects is unknown',
-  attendance: 'selects attendance suites, which are already executed by the three real-DB steps — a SECOND execution',
+  attendance: 'selects attendance suites, which are already executed by the four real-DB steps — a SECOND execution',
   wholeCorpus: 'selects the WHOLE collected corpus, so every attendance suite runs a second time',
   zero: "resolves to ZERO collected suites under this guard's selection model, which cannot be "
     + 'admitted here — an argument in that class selects nothing, or one file, or (`./`) the WHOLE '
@@ -3245,7 +3260,7 @@ function workflowStepsWithRun(files) {
 /**
  * Every vitest invocation under the governing config that `realDbSteps()` does NOT cover.
  *
- * "Covered" is the FIRST step in document order carrying each of the three ids — which is the step
+ * "Covered" is the FIRST step in document order carrying each of the four ids — which is the step
  * the shared first-match-wins lookup resolves. A DUPLICATE id later in the document is therefore
  * NOT waved through as in-domain: it lands here, where it is judged on its arguments.
  *
@@ -3359,15 +3374,15 @@ test('COMPLEMENT discovery scan positive control: it selects by text, skips dire
   }
 })
 
-test('COMPLEMENT is non-vacuous: workflow steps outside the three real-DB steps do run the governing config', () => {
+test('COMPLEMENT is non-vacuous: workflow steps outside the four real-DB steps do run the governing config', () => {
   const invocations = liveOutOfDomainInvocations()
   assert.ok(
     invocations.length > 0,
-    'no invocation outside the three real-DB steps runs the governing config at all — either the '
+    'no invocation outside the four real-DB steps runs the governing config at all — either the '
       + 'workflow walk broke or the file pre-filter did, and the complement assertion below would '
       + 'pass over an empty set forever. An empty scan is not an absence',
   )
-  // The three in-domain steps must be EXCLUDED from it, or the leg is asserting over the wrong set.
+  // The four in-domain steps must be EXCLUDED from it, or the leg is asserting over the wrong set.
   const ids = new Set(invocations.map((m) => m.id))
   for (const id of IN_DOMAIN_STEP_IDS) {
     assert.ok(!ids.has(id), `${id} is covered by realDbSteps() and must not appear in its complement`)
@@ -3414,7 +3429,7 @@ test('COMPLEMENT is non-vacuous: workflow steps outside the three real-DB steps 
   }
 })
 
-test('COMPLEMENT: no invocation outside the three real-DB steps selects an attendance suite or widens to the whole corpus', () => {
+test('COMPLEMENT: no invocation outside the four real-DB steps selects an attendance suite or widens to the whole corpus', () => {
   const suiteArgs = integrationSuiteCorpus().map((e) => e.arg)
   assert.ok(suiteArgs.length > 0, 'the integration suite corpus is empty — an empty scan is not an absence')
   const offenders = outOfDomainPositionalOffenders({
@@ -3425,7 +3440,7 @@ test('COMPLEMENT: no invocation outside the three real-DB steps selects an atten
   assert.deepEqual(
     offenders,
     [],
-    'the multiplicity leg counts executions across the THREE real-DB steps only. Seventeen vitest '
+    'the multiplicity leg counts executions across the FOUR real-DB steps only. Eighteen vitest '
       + 'invocations run the governing config across this repository\'s workflows, so "executed '
       + 'exactly once" is only true if the other fourteen execute NO attendance suite and widen to '
       + 'nothing. Adding `tests/integration/attendance-*.db.test.ts` to any of them — e.g. the '
@@ -3542,7 +3557,7 @@ test('COMPLEMENT frozen probes: the two executed 208/208-green mutations are now
   // is admissible, so a real foreign step can still grow a real argument.
   assert.deepEqual(withExtraPositional('tests/integration/comment-reactions.api.test.ts'), [])
 
-  // A step carrying one of the three ids is skipped only for its FIRST occurrence: a duplicate
+  // A step carrying one of the four ids is skipped only for its FIRST occurrence: a duplicate
   // decoy id later in the document is judged HERE, not waved through as covered.
   const withVictim = S3_STEP_RUN_AT_GATE_HEAD.replace(CARRIED, `${CARRIED} \\\n  ${VICTIM}`)
   const duplicateDecoy = outOfDomainIntegrationInvocations([
@@ -3556,7 +3571,7 @@ test('COMPLEMENT frozen probes: the two executed 208/208-green mutations are now
   )
   // …and coverage is FILE-SCOPED as well as first-wins. A decoy carrying an in-domain id in ANOTHER
   // workflow file — one that sorts BEFORE plugin-tests.yml, so it is walked first — must NOT consume
-  // the coverage slot: `realDbSteps()` resolves the three ids over plugin-tests.yml alone, so the
+  // the coverage slot: `realDbSteps()` resolves the four ids over plugin-tests.yml alone, so the
   // decoy is not the step the in-domain legs judge. Getting this wrong is silent in the polarity
   // that matters least (still red) and loud in the wrong place: the LEGITIMATE step would be the one
   // reported. Both steps below carry the attendance argument, and BOTH must be judged here.
