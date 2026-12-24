@@ -1231,7 +1231,7 @@ describe('RecoveryArchiveModal', () => {
   it.each([
     ['system_managed_fields', '数量请通过重新拉取或核减流程处理'],
     ['system_managed_rows', '请改用“回退”'],
-    ['handoff_protected', '请先在备料业务办理入口更正或撤回这些物料'],
+    ['handoff_protected', '请先在备料业务办理入口撤回这些物料'],
   ] as const)('explains %s with the next step and no way to execute', async (blockedReason, nextStep) => {
     const props = mount({ isZh: true, previewArchive: vi.fn(async () => ({ ...syncPreview(), executable: false, previewIdentity: null, blockedReason })) })
     await flush()
