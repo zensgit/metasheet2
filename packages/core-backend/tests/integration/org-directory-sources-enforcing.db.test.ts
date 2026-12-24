@@ -158,6 +158,53 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
     }
   }, 60_000)
 
+  // EVIDENCE BRANCH ONLY: the two-session cases run first, on the clean scratch database, so that on main they reach
+  // their own assertions instead of meeting rows a failed earlier case left behind.
+  describe('named two-session cases', () => {
+    it('two organizations bind one enterprise at the same time in enforcing mode: exactly one wins, the other is told DIRECTORY_CORP_BOUND_ELSEWHERE', async () => {
+      await setMode('enforcing')
+      const corp = `corp-race-${uid()}`
+      const [orgA, orgB] = [`o-${uid()}`, `o-${uid()}`]
+      const a = await client()
+      const b = await client()
+      try {
+        await a.query('BEGIN')
+        await b.query('BEGIN')
+        await seedDirectorySource((sql, params) => a.query(sql, params), orgA, corp)
+        const second = seedDirectorySource((sql, params) => b.query(sql, params), orgB, corp.toUpperCase()).then(() => null, (e: PgError) => e)
+        await waitForLockWait()
+        await a.query('COMMIT')
+        const error = await second
+        await b.query('ROLLBACK')
+        expect(error?.code).toBe('23505')
+        expect(await mapped(error, { orgId: orgB, provider: 'dingtalk', tenantKey: corp.toUpperCase() })).toBe('DIRECTORY_CORP_BOUND_ELSEWHERE')
+        expect(await q('SELECT org_id FROM org_directory_sources WHERE lower(tenant_key) = lower($1)', [corp])).toEqual([{ org_id: orgA }])
+      } finally {
+        await a.end(); await b.end()
+        await setMode('shadow')
+      }
+    })
+
+    it('unbind, then a manual sync that was waiting on the unbind\'s lock: the sync is refused with DIRECTORY_SOURCE_UNBOUND and writes no run', async () => {
+      const seeded = await seedDirectorySource(fq, `o-${uid()}`, `corp-${uid()}`)
+      await retireConnectionsForTest(fq, seeded.sourceId)
+      const holder = await client()
+      try {
+        await holder.query('BEGIN')
+        await holder.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL, updated_by = 'test' WHERE id = $1`, [seeded.sourceId])
+        const started = sync(seeded.integrationId)
+        await waitForLockWait()
+        await holder.query('COMMIT')
+        const answer = await started
+        expect(answer.status).toBe(409)
+        expect(codeOf(answer)).toBe('DIRECTORY_SOURCE_UNBOUND')
+        expect(await runsOf(seeded.integrationId)).toBe(0)
+      } finally {
+        await holder.end()
+      }
+    })
+  })
+
   describe('the platform administrator gate, with the RBAC bypass off', () => {
     it('an organization-level user is refused every command and a per-organization create with 403, and nothing changes', async () => {
       expect(process.env.RBAC_BYPASS).toBe('false')
@@ -382,6 +429,15 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
       expect(back.status).toBe(409)
       expect(codeOf(back)).toBe('DIRECTORY_PROVIDER_SLOT_TAKEN')
       expect(await source(first.sourceId)).toMatchObject({ state: 'unbound', slot: null })
+    })
+
+    it('rebinding a source that is already bound changes nothing: changed false, same revision, no audit row', async () => {
+      const seeded = await seedDirectorySource(fq, `o-${uid()}`, `corp-${uid()}`)
+      const answer = await rebind(seeded.sourceId, seeded.revision)
+      expect(answer.status).toBe(200)
+      expect(answer.body.data).toMatchObject({ changed: false, source: { state: 'bound', slot: 0, revision: seeded.revision } })
+      expect(await source(seeded.sourceId)).toMatchObject({ state: 'bound', revision: String(seeded.revision) })
+      expect(await q(`SELECT 1 FROM audit_logs WHERE action = 'rebind' AND resource_id = $1`, [seeded.sourceId])).toEqual([])
     })
 
     it('E9: once every source of a provider is unbound, a new enterprise takes slot 0; the old one cannot come back', async () => {
@@ -634,51 +690,6 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
     })
   })
 
-  describe('named two-session cases', () => {
-    it('two organizations bind one enterprise at the same time in enforcing mode: exactly one wins, the other is told DIRECTORY_CORP_BOUND_ELSEWHERE', async () => {
-      await setMode('enforcing')
-      const corp = `corp-race-${uid()}`
-      const [orgA, orgB] = [`o-${uid()}`, `o-${uid()}`]
-      const a = await client()
-      const b = await client()
-      try {
-        await a.query('BEGIN')
-        await b.query('BEGIN')
-        await seedDirectorySource((sql, params) => a.query(sql, params), orgA, corp)
-        const second = seedDirectorySource((sql, params) => b.query(sql, params), orgB, corp.toUpperCase()).then(() => null, (e: PgError) => e)
-        await waitForLockWait()
-        await a.query('COMMIT')
-        const error = await second
-        await b.query('ROLLBACK')
-        expect(error?.code).toBe('23505')
-        expect(await mapped(error, { orgId: orgB, provider: 'dingtalk', tenantKey: corp.toUpperCase() })).toBe('DIRECTORY_CORP_BOUND_ELSEWHERE')
-        expect(await q('SELECT org_id FROM org_directory_sources WHERE lower(tenant_key) = lower($1)', [corp])).toEqual([{ org_id: orgA }])
-      } finally {
-        await a.end(); await b.end()
-        await setMode('shadow')
-      }
-    })
-
-    it('unbind, then a manual sync that was waiting on the unbind\'s lock: the sync is refused with DIRECTORY_SOURCE_UNBOUND and writes no run', async () => {
-      const seeded = await seedDirectorySource(fq, `o-${uid()}`, `corp-${uid()}`)
-      await retireConnectionsForTest(fq, seeded.sourceId)
-      const holder = await client()
-      try {
-        await holder.query('BEGIN')
-        await holder.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL, updated_by = 'test' WHERE id = $1`, [seeded.sourceId])
-        const started = sync(seeded.integrationId)
-        await waitForLockWait()
-        await holder.query('COMMIT')
-        const answer = await started
-        expect(answer.status).toBe(409)
-        expect(codeOf(answer)).toBe('DIRECTORY_SOURCE_UNBOUND')
-        expect(await runsOf(seeded.integrationId)).toBe(0)
-      } finally {
-        await holder.end()
-      }
-    })
-  })
-
   describe('discard removes the schedule jobs of the deleted connections (real scheduler module, in-process jobs)', () => {
     it('after a committed discard the jobs are gone; a refused discard keeps them', async () => {
       const { startDirectorySyncScheduler, stopDirectorySyncScheduler } = await import('../../src/directory/directory-sync-scheduler')
@@ -711,6 +722,30 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
       } finally {
         await stopDirectorySyncScheduler()
       }
+    })
+  })
+
+  describe('the switch command locks the switch rows before it reads them (B.0)', () => {
+    it('a switch that waits for a concurrent change of the row reads the committed mode after it: changed false, no second revision', async () => {
+      expect(await directorySourcesMode(fq)).toBe('shadow')
+      const holder = await client()
+      try {
+        await holder.query('BEGIN')
+        const [held] = (await holder.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'directory_sources'
+          RETURNING revision`)).rows
+        const waiting = enforce('enforcing')
+        await waitForLockWait()
+        await holder.query('COMMIT')
+        const answer = await waiting
+        // Read under the lock, after the commit: the mode already is enforcing. Read without it, the command would see the
+        // old `shadow`, write, and report a change that did not happen.
+        expect(answer.status).toBe(200)
+        expect(answer.body.data).toMatchObject({ mode: 'enforcing', changed: false, revision: Number(held.revision) })
+        expect(await ruleRevision()).toBe(Number(held.revision))
+      } finally {
+        await holder.end()
+      }
+      expect((await enforce('shadow')).status).toBe(200)
     })
   })
 
