@@ -300,6 +300,18 @@ describe('incomplete coverage', () => {
     })
   }
 
+  test('the last of several actions counts, and one the backend refuses is incomplete', async () => {
+    const [action] = JSON.parse(actionConfig())
+    const [unmapped] = JSON.parse(actionConfig('', false))
+    const item = async actions => (await buildReport({
+      exec: createFakeExec({ rows: { 'select.stock_prep_default.with_connection_id': [{ source_type: 'POSTGRESQL_MYSQL' }] } }),
+      env: { INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON: JSON.stringify(actions) },
+    })).checks.stockPreparation
+    assert.equal((await item([unmapped, action])).conclusion, 'MANUAL_CONFIRMATION_REQUIRED')
+    assert.equal((await item([action, unmapped])).conclusion, 'NO_DATE_MAPPING')
+    assert.equal((await item([{ ...action, actionId: 'plm.stock-preparation.pul-bom.v1' }])).status, 'INCOMPLETE')
+  })
+
   test('malformed stock-preparation JSON marks item 4 without echoing configuration', async () => {
     const secret = 'FAKE_CONFIG_SECRET_7f4d19'
     const report = await buildReport({

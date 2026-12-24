@@ -67,10 +67,10 @@ test('nothing stored needs no action, and a symbolic link still runs the check',
 
 test('pipelines are found through either pointer, whatever the case and padding; others are not', { skip }, async () => {
   await source('pg', 'PostgreSQL')
-  await source('my', 'MySQL')
+  await source('vendor', 'MySQL')
   await source('ms', 'sqlserver')
   await system('by-id', { connectionId: 'pg' })
-  await system('by-config', { config: { dataSourceId: ' \t my\n' } })
+  await system('by-config', { config: { dataSourceId: ' \t\u000bvendor\n' } })
   await system('ms-system', { connectionId: 'ms' })
   await pipeline('p1', 'by-id')
   await pipeline('p2', 'by-config')
@@ -97,6 +97,12 @@ test('an action without an id is the stock-preparation one, as in the backend', 
     const { report } = run({ env: { INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON: JSON.stringify([action]) } })
     assert.equal(report.checks.stockPreparation.conclusion, 'MANUAL_CONFIRMATION_REQUIRED')
   }
+})
+
+test('only connections whose last test failed are listed', { skip }, async () => {
+  for (const status of ['active', 'inactive', 'error']) await system(status, { status })
+  const { code, report } = run()
+  assert.deepEqual([code, report.manualItems, report.checks.errorConnections.ids], [1, [5], ['error']])
 })
 
 test('a login that may not read a column fails; it does not report an older database', { skip }, async () => {

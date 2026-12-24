@@ -14,7 +14,7 @@ const STOCK_PREP_ACTIONS_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS
 const LEGACY_TABLE_ACTIONS_ENV = 'INTEGRATION_CORE_TABLE_ACTIONS_JSON'
 
 // Trimmed as String.prototype.trim does for the characters that occur.
-const POINTER = `btrim(s.config ->> 'dataSourceId', E' \\t\\n\\r\\f\\v')`
+const POINTER = `btrim(s.config ->> 'dataSourceId', E' \\t\\n\\r\\f\\x0b')`
 // The MySQL driver reads dates in the source's own timezone when it has one, whatever the process runs in.
 const OWN_TIMEZONE = `lower(type) = 'mysql' AND COALESCE(config #>> '{options,timezone}', 'local') NOT IN ('local', 'Z', '+00:00', '-00:00')`
 
@@ -208,11 +208,14 @@ function readStockPreparationConfig(env) {
   } catch {
     throw new Error('PRECHECK_STOCK_PREP_CONFIG_INVALID')
   }
-  const actions = actionList(parsed).filter(action => action && actionIdOf(action) === STOCK_PREP_ACTION_ID)
+  const actions = actionList(parsed)
   if (actions.length === 0) return { actionStatus: 'NOT_CONFIGURED', mappingStatus: 'ABSENT', defaultSystemId: null }
-  if (actions.length !== 1) throw new Error('PRECHECK_STOCK_PREP_CONFIG_INVALID')
+  // The backend refuses an action it does not know, and the last of several entries is the one it uses.
+  if (!actions.every(action => action && typeof action === 'object' && actionIdOf(action) === STOCK_PREP_ACTION_ID)) {
+    throw new Error('PRECHECK_STOCK_PREP_CONFIG_INVALID')
+  }
 
-  const source = actions[0].source
+  const source = actions.at(-1).source
   if (!source || typeof source !== 'object' || Array.isArray(source)) {
     throw new Error('PRECHECK_STOCK_PREP_CONFIG_INVALID')
   }
@@ -502,7 +505,7 @@ function databaseSsl(env) {
 async function createPgExecutor(databaseUrl, env) {
   // The repository root has no pg of its own.
   const { Client } = createRequire(new URL('../../packages/core-backend/package.json', import.meta.url))('pg')
-  const client = new Client({ connectionString: databaseUrl, ssl: databaseSsl(env) })
+  const client = new Client({ connectionString: databaseUrl, ssl: databaseSsl(env), connectionTimeoutMillis: 30_000, statement_timeout: 30_000 })
   // A dropped connection also rejects the query in flight or the next one. Unheard, this event would end the process
   // with exit code 1, which means "confirm by hand".
   client.on('error', () => {})
