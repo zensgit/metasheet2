@@ -34,16 +34,29 @@ const workflowEngine = new BPMNWorkflowEngine(buildBpmnWorkflowEngineOptionsFrom
 // closing the route surface is what removes the anonymous-access exposure.
 router.use(requireBpmnRuntimeEnabled)
 
-// Initialize the engine ONLY when the runtime is enabled (default OFF). This also
-// keeps the timer poller, `resumeActiveInstances`, metrics and health-check off —
-// runtime-off implies poller-off. (The legacy opt-out `DISABLE_WORKFLOW=true` is
-// still honored via `isBpmnRuntimeEnabled`.)
-if (isBpmnRuntimeEnabled()) {
-  workflowEngine.initialize().catch(error => {
-    logger.error('Failed to initialize Workflow Engine:', error)
-  })
-} else {
-  logger.warn('BPMN workflow runtime disabled (set ENABLE_BPMN_RUNTIME=true to enable).')
+let workflowEngineStarted = false
+
+/**
+ * Initializes this module's engine ONLY when the runtime is enabled (default OFF). This also
+ * keeps the timer poller, `resumeActiveInstances`, metrics and health-check off —
+ * runtime-off implies poller-off. (The legacy opt-out `DISABLE_WORKFLOW=true` is
+ * still honored via `isBpmnRuntimeEnabled`.)
+ *
+ * MO-A2b / X.8 E1: called by `MetaSheetServer.startOnce` after the multi-organization latch check,
+ * once per module load (as the initialization at load was before). The engine used to initialize
+ * when this module loaded — before any latch could be read — so a fenced process read process
+ * definitions and instances and, after it was shut down, kept its health check running.
+ */
+export function startWorkflowEngine(): void {
+  if (workflowEngineStarted) return
+  workflowEngineStarted = true
+  if (isBpmnRuntimeEnabled()) {
+    workflowEngine.initialize().catch(error => {
+      logger.error('Failed to initialize Workflow Engine:', error)
+    })
+  } else {
+    logger.warn('BPMN workflow runtime disabled (set ENABLE_BPMN_RUNTIME=true to enable).')
+  }
 }
 
 /**

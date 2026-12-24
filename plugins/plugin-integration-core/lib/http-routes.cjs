@@ -26,6 +26,8 @@ const ROUTES = [
   ['POST', '/api/integration/external-systems', 'externalSystemsUpsert'],
   ['GET', '/api/integration/external-systems/:id', 'externalSystemsGet'],
   ['DELETE', '/api/integration/external-systems/:id', 'externalSystemsDelete'],
+  ['POST', '/api/integration/external-systems/:id/share', 'externalSystemsShare'],
+  ['DELETE', '/api/integration/external-systems/:id/share', 'externalSystemsUnshare'],
   ['POST', '/api/integration/external-systems/:id/test', 'externalSystemsTest'],
   ['POST', '/api/integration/external-systems/:id/read-smoke', 'externalSystemReadSmoke'],
   ['POST', '/api/integration/external-systems/:id/read-source-probe', 'externalSystemReadSourceProbe'],
@@ -2216,8 +2218,9 @@ const {
   isAdmittedKind: isAutomationCallableKind,
   isCallConnectionEnabled,
 } = require('./connection-call-admission.cjs')
+const { connectionOwnerIdFor, resolveReadPrincipal } = require('./connection-read-principal.cjs')
 const CONFIGURED_READ_SLOTS = Symbol.for('metasheet.integration-core.configured-read-slots')
-const GOVERNED_CONFIGURED_READ_OPTION_KEYS = Object.freeze(['signal', 'checkpoint', 'readPurpose', 'readRun', 'rowCap'])
+const GOVERNED_CONFIGURED_READ_OPTION_KEYS = Object.freeze(['signal', 'checkpoint', 'readPurpose', 'readRun', 'rowCap', 'grantId'])
 const GOVERNED_CONFIGURED_READ_REQUEST_KEYS = Object.freeze(['configId', 'workspaceId', 'inputs', 'rowSource'])
 
 /**
@@ -2248,9 +2251,12 @@ function normalizeGovernedConfiguredReadOptions(options) {
  * a person is waiting for it, and `rowCap` accepts one value only. The first two come together or not at all.
  */
 function normalizeAutomationReadOptions(options) {
-  const { readPurpose, readRun, rowCap } = options || {}
+  const { readPurpose, readRun, rowCap, grantId } = options || {}
   if (rowCap !== undefined && rowCap !== CONFIGURED_READ_AUTOMATION_ROW_CAP) {
     throw new TypeError('configured read rowCap accepts only the automation row cap')
+  }
+  if (grantId !== undefined && (!readRun || !rowCap || typeof grantId !== 'string' || !grantId.trim())) {
+    throw new TypeError('configured read grantId requires a capped automation read')
   }
   if (readPurpose === undefined && readRun === undefined) {
     return rowCap === undefined ? null : Object.freeze({ rowCap })
@@ -2265,7 +2271,7 @@ function normalizeAutomationReadOptions(options) {
   ) {
     throw new TypeError('configured read readRun is invalid')
   }
-  return Object.freeze({ rowCap, readRun })
+  return Object.freeze({ rowCap, readRun, grantId })
 }
 
 const MAX_LIST_LIMIT = 500
@@ -2822,6 +2828,8 @@ const INTEGRATION_ADMIN_VALUES_FREE_PENDING = Object.freeze([
   'externalSystemsUpsert',
   'externalSystemsGet',
   'externalSystemsDelete',
+  'externalSystemsShare',
+  'externalSystemsUnshare',
   'externalSystemsTest',
   'externalSystemReadSmoke',
   'externalSystemReadSourceProbe',
@@ -4651,6 +4659,8 @@ const TEST_CONNECTION_RESULT_KEYS = new Set([
 // scrubber (payload-redaction.cjs `scrubSecretStringValue`). See redactSecretText below.
 const DEFAULT_ADAPTER_SUPPORTS = ['testConnection', 'listObjects', 'getSchema', 'read', 'upsert']
 const DEFAULT_ADAPTER_ROLES = ['source', 'target', 'bidirectional']
+// Only panels the catalog can open. Any other metadata value is dropped so a typo cannot advertise one.
+const READ_SETUP_VALUES = new Set(['sql_table', 'http_path'])
 const DANGEROUS_JSON_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
 
 // Route-level secret-text redaction delegates to the shared scrubber
@@ -4669,6 +4679,7 @@ function cloneJson(value) {
 
 function describeAdapterKind(kind, adapterMetadata) {
   const metadata = adapterMetadata || {}
+  const readSetup = READ_SETUP_VALUES.has(metadata.readSetup) ? metadata.readSetup : undefined
   return {
     kind,
     label: metadata.label || kind,
@@ -4677,6 +4688,7 @@ function describeAdapterKind(kind, adapterMetadata) {
     advanced: metadata.advanced === true,
     // True only where a rule can really use this kind today: the action's switch is on and the kind is admitted.
     automationCallable: isCallConnectionEnabled() && isAutomationCallableKind(kind),
+    ...(readSetup ? { readSetup } : {}),
     ...(metadata.guardrails ? { guardrails: cloneJson(metadata.guardrails) } : {}),
   }
 }
@@ -5312,6 +5324,7 @@ function createHandlers(services, options = {}) {
   // Requiring it here makes the omission unrepresentable at mount time instead of invisible at
   // request time. Registration is the right place: it runs once, before any route can be called.
   const externalSystems = requireService('externalSystemRegistry', ['upsertExternalSystem', 'getExternalSystem', 'getExternalSystemForAdapter', 'deleteExternalSystem', 'listExternalSystems'])
+  const connectionShares = services.connectionShareStore
   // W5b (#3890): the stock-prep audit store is OPTIONAL at registration (environments without the
   // SQL db can still register read routes), but every W5b human-decision write fails closed without
   // it — an unaudited confirm/generation/resolve is refused, not silently allowed. System-sync
@@ -9064,6 +9077,8 @@ function requireStockPreparationAudit() {
   // provision, without granting a target or accepting any source settings or evidence from the client.
   async function requirePullableProject(req, res, tenantId, projectNo) {
     const parameters = { projectNo }
+    // The check's time budget counts from here: authorization and the adapter load come out of it too.
+    const startedAtMs = Date.now()
     let verdict
     try {
       const action = await tableActions.getTableAction({
@@ -9078,7 +9093,7 @@ function requireStockPreparationAudit() {
       verdict = await checkStockPreparationProjectSource({
         action, parameters, tenantId, sourceAdapter, extFieldMapping: stockPreparationExtFieldMapping,
         b2aTrialRegistry, b2aClaimStore: context.storage, b2aOperationClaim,
-        b2aRunId: runId, b2aSourceObjects: sourceObjects,
+        b2aRunId: runId, b2aSourceObjects: sourceObjects, startedAtMs,
       })
     } catch (error) {
       // Preserve authorization refusals. Adapter messages may contain connection or source details.
@@ -9093,6 +9108,13 @@ function requireStockPreparationAudit() {
     }
     if (verdict === 'empty') {
       throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', 'PLM project has no material rows')
+    }
+    if (verdict === 'incomplete') {
+      throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', 'PLM project has an active BOM without component rows')
+    }
+    // The check ran out of time before it found any material; nothing else is known to be wrong.
+    if (verdict === 'slow') {
+      throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', 'PLM project check ran out of time')
     }
     if (verdict !== 'ready' || res.destroyed) {
       throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', 'PLM project check did not complete')
@@ -9338,12 +9360,11 @@ function requireStockPreparationAudit() {
    * THE SECOND ARGUMENT `{ configId, workspaceId?, inputs, rowSource }` is closed: `configId` is the route's
    * `:id`, `inputs` / `rowSource` are the route's two body keys, and `workspaceId` is an optional LOOKUP HINT —
    * it goes in the input position of `scopedInput`, which `resolveWorkspaceId` reads first, and the config row
-   * and the external system are looked up with the same value. `runAs: 'user'` is still stamped inside
-   * (`scopedAdapterInput`); a caller cannot set it.
+   * and the external system are looked up with the same value. Only a rechecked automation grant changes
+   * the adapter identity. The caller cannot set the principal or runAs.
    *
-   * THE THIRD ARGUMENT is optional and its key set is CLOSED to `signal` and `checkpoint` (S1-a; S1-b adds
-   * `readPurpose` and `rowCap` as explicit widenings, each with its own refusal tests). Any other key —
-   * `transport`, `readPurpose`, `rowCap` included — is a TypeError before any store read. Given, a checkpoint
+   * THE THIRD ARGUMENT is optional and closed to checkpoints and automation options. A grant id is only
+   * accepted with an automation purpose, run and cap. Given, a checkpoint
    * runs before the credential load (`load`) and before the outbound read (`read`); neither given => no
    * checkpoint, not one extra await. The `read` checkpoint runs in front of `executeConfiguredRead` rather than
    * inside the adapter: the executor turns an adapter failure into a read-level outcome and races its own
@@ -9408,23 +9429,38 @@ function requireStockPreparationAudit() {
         : null
       // Backend credential context via the stored systemId reference — resolution stays dynamic (lock 5).
       const loadSystem = externalSystems.getExternalSystemForAdapter.bind(externalSystems)
-      const system = await loadSystem(scopedAdapterInput(req, { id: row.systemId, ...workspaceHint }))
+      const scope = { id: row.systemId, ...workspaceHint }
+      const shared = automation?.grantId
+        ? await sharedAdapterInput(req, scope, prepared.plan.requiredKind, automation.grantId)
+        : null
+      const adapterInput = shared ? shared.input : scopedAdapterInput(req, scope)
+      if (shared && governedEntry?.signal) await passGovernedCheckpoint({ signal: governedEntry.signal }, 'load')
+      const system = await loadSystem(adapterInput)
       if (!system || system.kind !== prepared.plan.requiredKind) {
         throw new HttpRouteError(409, 'READ_SOURCE_READ_KIND_MISMATCH', 'external system kind does not match the approved config')
       }
       assertReadSourceSystemEnabled(system)
+      if (shared && (connectionOwnerIdFor(system.kind, system.config) !== adapterInput.principal
+        || system.connectionId !== shared.connectionId
+        || system.config.lookupProjection != null)) throw shareUnavailable()
       if (governedEntry) await passGovernedCheckpoint(governedEntry, 'read')
+      // Both the credential load and the caller's checkpoint can wait across a revocation.
+      if (shared) {
+        const current = await sharedAdapterInput(req, scope, system.kind, automation.grantId)
+        if (current.input.principal !== adapterInput.principal) throw shareUnavailable()
+        if (governedEntry?.signal) await passGovernedCheckpoint({ signal: governedEntry.signal }, 'read')
+      }
       try {
         return await executeConfiguredRead(
           prepared,
           {
             system,
             createAdapter: (adapterSystem) => {
-              if (!trackAdapter) return adapterRegistry.createAdapter(adapterSystem, { principal: requestPrincipal(req) })
+              if (!trackAdapter) return adapterRegistry.createAdapter(adapterSystem, { principal: adapterInput.principal })
               let adapter
               try {
                 adapter = adapterRegistry.createAdapter(adapterSystem, {
-                  principal: requestPrincipal(req),
+                  principal: adapterInput.principal,
                   ...(b2aAuthorization ? { b2aAuthorization } : {}),
                 })
               } catch {
@@ -9516,11 +9552,46 @@ function requireStockPreparationAudit() {
     })
   }
 
+  function shareUnavailable() {
+    return new HttpRouteError(409, 'CONFIGURED_READ_SHARE_UNAVAILABLE', 'connection sharing unavailable')
+  }
+
+  async function sharedAdapterInput(req, input, requiredKind, grantId) {
+    const scope = scopedInput(req, input)
+    const stored = await externalSystems.getExternalSystemAdapterConfig(scope)
+    if (!stored || stored.kind !== requiredKind || stored.config?.lookupProjection != null) throw shareUnavailable()
+    const grant = await automationGrant(req, scope.tenantId, stored)
+    const principal = resolveReadPrincipal({
+      kind: stored.kind, systemConfig: stored.config, requesterId: requestPrincipal(req), grant,
+    })
+    if (!principal.ok || principal.runAs !== 'owner') throw shareUnavailable()
+    if (principal.grantId !== grantId) {
+      throw new HttpRouteError(409, 'CONFIGURED_READ_GRANT_CHANGED', 'connection sharing changed')
+    }
+    return { input: { ...scope, principal: principal.principalId, runAs: principal.runAs }, connectionId: stored.connectionId }
+  }
+
+  async function automationGrant(req, tenantId, system) {
+    if (!connectionShares?.enabled() || !system || !isAutomationCallableKind(system.kind)) return null
+    const ownerId = connectionOwnerIdFor(system.kind, system.config)
+    if (!ownerId || ownerId === requestPrincipal(req)) return null
+    if (resolveVerifiedClaimTenantId(req) !== tenantId) return null
+    const permissions = listUserPermissions(getUser(req))
+    if (!['role:admin', 'workflow:all', 'workflow:write', 'workflow:create', 'workflow:execute'].some(code => permissions.includes(code))) {
+      throw new HttpRouteError(403, 'FORBIDDEN', 'automation permission required')
+    }
+    try {
+      return await connectionShares.getActive(tenantId, system)
+    } catch {
+      throw shareUnavailable()
+    }
+  }
+
   /**
    * iPaaS S1-b: the first half of the configured read plus the automation-only admission, with no outbound call
    * and no credential load. Save, enable, retry and every trigger run it. Store refusals throw as they do above.
    */
-  async function describeGovernedConfiguredRead(principalContext, { configId, workspaceId, pageIndex }) {
+  async function describeGovernedConfiguredRead(principalContext, { configId, workspaceId, pageIndex, acceptShared }) {
     const req = principalContext
     requireAccess(req, 'read')
     let row
@@ -9538,7 +9609,57 @@ function requireStockPreparationAudit() {
       systemConfig: stored && stored.config,
       principalId: requestPrincipal(req),
       pageIndex,
+      grant: acceptShared === true ? await automationGrant(req, scope.tenantId, stored) : null,
     })
+  }
+
+  async function setConnectionSharing(req, res, shared) {
+    // Taking a grant back needs less than giving one: an owner who lost the write permission can still revoke.
+    const user = requireAccess(req, shared ? 'write' : 'read')
+    if (shared && !connectionShares?.enabled()) {
+      throw new HttpRouteError(403, 'CONNECTION_SHARING_DISABLED', 'connection sharing is disabled')
+    }
+    // A claimless token can acquire user.tenantId from a request header.
+    const input = {
+      tenantId: resolveVerifiedClaimTenantId(req),
+      workspaceId: resolveWorkspaceId(req, requestBody(req)),
+      id: requestParams(req).id,
+      requesterId: requestPrincipal(req),
+      admin: isAdmin(user),
+    }
+    // The web client retries a lost DELETE as a POST with an override header. If a proxy drops that header, the
+    // retry lands here without a body and must not share what its sender asked to stop sharing.
+    if (shared && requestBody(req).shared !== true) {
+      throw new HttpRouteError(400, 'CONNECTION_SHARING_NOT_CONFIRMED', 'the body must say shared: true')
+    }
+    let allowed
+    try {
+      allowed = shared ? await connectionShares.open(input) : await connectionShares.revoke(input)
+    } catch {
+      throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
+    }
+    if (!allowed) throw new HttpRouteError(403, 'FORBIDDEN', 'cannot change connection sharing')
+    return sendOk(res, { shared })
+  }
+
+  async function withSharingStatus(req, systems) {
+    const tenantId = req.authenticatedTenantId
+    if (!tenantId || !connectionShares?.enabled()) return systems
+    const admin = isAdmin(getUser(req))
+    const viewerId = requestPrincipal(req)
+    const visible = systems.filter(system => system?.tenantId === tenantId
+      && (admin || (viewerId && connectionOwnerIdFor(system.kind, system.config) === viewerId)))
+    if (!visible.length) return systems
+    try {
+      const shared = await connectionShares.sharedSystemIds(tenantId, visible, admin ? null : viewerId)
+      const offered = new Map(visible.flatMap((system) => {
+        if (shared.has(system.id)) return [[system, true]]
+        return connectionShares.canShare(system, viewerId) ? [[system, false]] : []
+      }))
+      return systems.map(system => offered.has(system) ? { ...system, shared: offered.get(system) } : system)
+    } catch {
+      throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
+    }
   }
 
   const VALID_TABLE_ACTION_DRY_RUN_JOB_QUERY_KEYS = new Set(['tenantId', 'workspaceId', 'projectNo', 'includeMissingComponents'])
@@ -9682,12 +9803,19 @@ function requireStockPreparationAudit() {
     async externalSystemsList(req, res) {
       requireAccess(req, 'read')
       const query = requestQuery(req)
-      return sendOk(res, await externalSystems.listExternalSystems(scopedInput(req, {
+      // The catalog cards need this one boolean, not the stored config and failure text of every connection.
+      const sharingOnly = query.view === 'sharing'
+      if (sharingOnly && !connectionShares?.enabled()) return sendOk(res, [])
+      const systems = await externalSystems.listExternalSystems(scopedInput(req, {
         kind: query.kind,
         status: query.status,
-        limit: asListLimit(query.limit),
+        limit: sharingOnly ? HUB_OVERVIEW_SYSTEM_LIMIT : asListLimit(query.limit),
         offset: asListOffset(query.offset),
-      })))
+      }))
+      const listed = await withSharingStatus(req, systems)
+      return sendOk(res, sharingOnly
+        ? listed.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [{ id, shared }] : []))
+        : listed)
     },
 
     async externalSystemsUpsert(req, res) {
@@ -9712,7 +9840,16 @@ function requireStockPreparationAudit() {
 
     async externalSystemsGet(req, res) {
       requireAccess(req, 'read')
-      return sendOk(res, await externalSystems.getExternalSystem(scopedInput(req, { id: requestParams(req).id })))
+      const system = await externalSystems.getExternalSystem(scopedInput(req, { id: requestParams(req).id }))
+      return sendOk(res, (await withSharingStatus(req, [system]))[0])
+    },
+
+    async externalSystemsShare(req, res) {
+      return setConnectionSharing(req, res, true)
+    },
+
+    async externalSystemsUnshare(req, res) {
+      return setConnectionSharing(req, res, false)
     },
 
     async externalSystemsDelete(req, res) {
@@ -17966,6 +18103,8 @@ module.exports = {
     asPositiveInt,
     redactSecretText,
     sanitizeTestConnectionResult,
+    // Kind listing fields. Exported so readSetup filtering can be asserted without mounting every route.
+    describeAdapterKind,
     stockPreparationExportFilename,
     stockPreparationExportSheetName,
     stockPreparationExportSafeToken,
