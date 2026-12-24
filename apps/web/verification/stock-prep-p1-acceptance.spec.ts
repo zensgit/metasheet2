@@ -9,6 +9,7 @@ import {
   STOCK_PREP_HARNESS,
   installStockPrepRoutes,
   openStockPrepHarness,
+  openStockPrepNavigation,
   primaryFilledButtonCount,
   type StockPrepRouteLog,
 } from './stock-prep-fixtures'
@@ -67,6 +68,110 @@ async function tokenRgb(page: Page, token: string): Promise<string> {
 // ---------------------------------------------------------------------------
 
 test.describe('设计稿 §6.2 —— P1 验收', () => {
+  for (const entry of ['搜索框', '行尾'] as const) {
+    test(`从首页${entry}拉取项目，核对预览后只写入一次并打开对应项目`, async ({ page }, testInfo) => {
+      const log = await installStockPrepRoutes(page, 'ready')
+      const missing = 'SYN-MISSING-0001'
+      const projectNo = SYN_PROJECT_B
+      const calls: string[] = []
+      let requested = ''
+      if (entry === '搜索框') {
+        // B is known to the synthetic PLM and board, but not yet present in the operator directory.
+        await page.route('**/stock-preparation/operator/projects*', route => {
+          expect(route.request().method()).toBe('GET')
+          return route.fulfill({ json: { ok: true, data: {
+            tenantId: SYN_TENANT_ID, directoryReady: true, ledgerReady: true, projects: [],
+            pendingProjectCount: 0, projectCount: 0, pullTargetReady: true,
+          } } })
+        })
+      }
+      await page.route('**/table-actions/*/dry-run-jobs*', route => {
+        const req = route.request()
+        if (req.method() === 'POST') {
+          requested = req.postDataJSON().parameters.projectNo
+          expect([projectNo, missing]).toContain(requested)
+          calls.push('preview:' + requested)
+          return route.fulfill({ status: 202, json: { ok: true, data: { status: 'running' } } })
+        }
+        if (!requested) return route.fallback()
+        expect(new URL(req.url()).searchParams.get('projectNo')).toBe(requested)
+        const result = requested === missing ? { status: 'not_found', canApply: false, dryRunToken: null }
+          : { status: 'ready', canApply: true, dryRunToken: 'syn-home-plan', counts: { add: 3, manual_confirm: 0 } }
+        return route.fulfill({ json: { ok: true, data: { status: 'succeeded', result } } })
+      })
+      await page.route('**/table-actions/*/apply*', route => {
+        expect(route.request().postDataJSON()).toEqual({ parameters: { projectNo }, confirm: { dryRunToken: 'syn-home-plan' } })
+        calls.push('apply:' + projectNo)
+        return route.fulfill({ json: { ok: true, data: { status: 'succeeded', apply: { counts: { created: 3 } } } } })
+      })
+      const initialTab = entry === '搜索框' ? '&tab=home' : ''
+      await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&harnessBrowserHistory=true${initialTab}`)
+      const search = page.getByTestId('stock-prep-operator-home-search')
+      const submit = page.getByTestId('stock-prep-home-quick-open')
+      const cards = page.getByTestId('stock-prep-operator-home-card')
+      const error = page.getByTestId('stock-prep-home-pull-error')
+      await expect(search).toBeVisible()
+      await expect(page.getByTestId('stock-prep-project-board-input')).toHaveCount(0)
+      if (entry === '搜索框') {
+        await expect(page.getByTestId('stock-prep-operator-home-empty')).toBeVisible()
+        await submit.click()
+        await expect(search).toBeFocused()
+        await expect(error).toContainText('完整项目号')
+        expect(calls).toEqual([])
+        await search.fill(missing)
+        await submit.click()
+        await expect(error).toContainText('PLM 里没有找到这个项目号')
+        await expect(error).toHaveRole('alert')
+        await expect(search).toHaveValue(missing)
+        await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+        expect(page.url()).not.toContain('projectNo=')
+        expect(log.count('GET', '/board')).toBe(0)
+        expect(log.count('POST', '/mvp-persist')).toBe(0)
+        expect(calls).toEqual(['preview:' + missing])
+        await page.screenshot({ path: testInfo.outputPath('home-pull-not-found.png') })
+        await search.fill(projectNo)
+        await expect(error).toHaveCount(0)
+        await expect(cards).toHaveCount(0)
+      }
+      const rowAction = cards.filter({ hasText: projectNo }).getByTestId('stock-prep-home-pull-project')
+      const pull = entry === '搜索框' ? submit : rowAction
+      await expect(pull).toBeEnabled()
+      await pull.evaluate((button: HTMLButtonElement) => { button.click(); button.click() })
+      const preview = page.getByTestId('stock-prep-project-sync-target-prompt-preview')
+      await expect(preview).toContainText('3')
+      await expect(search).toHaveJSProperty('readOnly', true)
+      await expect(submit).toBeDisabled()
+      if (entry === '行尾') await expect(rowAction).toBeDisabled()
+      await expect(page.getByTestId('stock-prep-project-sync-project-no')).toHaveCount(0)
+      const previews = [...(entry === '搜索框' ? ['preview:' + missing] : []), 'preview:' + projectNo]
+      expect(calls).toEqual(previews)
+      expect(log.count('GET', '/board')).toBe(0)
+      expect(log.count('POST', '/mvp-persist')).toBe(0)
+      await page.getByTestId('stock-prep-project-sync-target-prompt-confirm').click()
+      await expect(page.getByTestId('stock-prep-project-board-title')).toContainText(projectNo)
+      await expect(page.getByTestId('stock-prep-project-sync-verdict')).toHaveAttribute('data-verdict', 'imported')
+      await expect(page.getByTestId('stock-prep-operator-home')).toHaveCount(0)
+      await expect(page).toHaveURL(new RegExp('projectNo=' + projectNo))
+      expect(calls).toEqual([...previews, 'apply:' + projectNo])
+      expect(log.count('POST', '/mvp-persist')).toBe(1)
+      // The harness reads location.search on boot and writes the real router location into the hash.
+      // Reopen its emitted query verbatim, including any stale tab, then reload without another pull.
+      const current = new URL(page.url())
+      const projectLink = new URL(current.hash.slice(1), current)
+      expect(projectLink.pathname).toBe('/stock-prep')
+      expect(projectLink.searchParams.get('projectNo')).toBe(projectNo)
+      expect(projectLink.searchParams.get('tab')).not.toBe('home')
+      await page.goto(STOCK_PREP_HARNESS + projectLink.search)
+      await expect(page.getByTestId('stock-prep-project-board-title')).toContainText(projectNo)
+      await page.reload()
+      await expect(page.getByTestId('stock-prep-project-board-title')).toContainText(projectNo)
+      await expect(page.getByTestId('stock-prep-operator-home')).toHaveCount(0)
+      expect(calls).toEqual([...previews, 'apply:' + projectNo])
+      expect(log.count('POST', '/mvp-persist')).toBe(1)
+      expectNoUnmockedRoutes(log)
+    })
+  }
+
   test('a puller reopens a deleted shared project from the home search and confirms a fresh PLM preview', async ({ page }) => {
     const projectNo = 'SYN-DELETED-0003'
     const deletionId = 'cee2e7f0-3ace-4ef6-8e8d-72bc29430155'
@@ -106,9 +211,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       await route.fulfill({ json: { ok: true, data: { status: 'succeeded', apply: { counts: { created: 3 } } } } })
     })
     await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&tab=home`)
-    await page.getByTestId('stock-prep-project-board-input').fill(projectNo)
-    await page.getByTestId('stock-prep-project-board-open').click()
-    const pull = page.getByTestId('stock-prep-project-sync-run')
+    await page.getByTestId('stock-prep-operator-home-search').fill(projectNo)
+    const pull = page.getByTestId('stock-prep-home-quick-open')
     await pull.click()
     const reopen = page.getByTestId('stock-prep-shared-recreate')
     await expect(reopen).toBeVisible()
@@ -118,7 +222,10 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     await expect(preview).toContainText('2')
     expect(calls).toEqual(['refused', 'GET', 'POST', 'preview'])
     await page.getByTestId('stock-prep-project-sync-target-prompt-cancel').click()
-    await expect(page.getByTestId('stock-prep-project-recreated')).toBeVisible()
+    await expect(page.getByTestId('stock-prep-home-pull-status')).toHaveText('项目已恢复，已取消本次写入。')
+    await expect(page.getByTestId('stock-prep-operator-home-search')).toHaveValue(projectNo)
+    expect(recreated).toBe(true)
+    expect(calls).toEqual(['refused', 'GET', 'POST', 'preview'])
     await pull.click()
     await expect(preview).toContainText('3')
     expect(calls).toEqual(['refused', 'GET', 'POST', 'preview', 'GET', 'preview'])
@@ -165,9 +272,15 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       const saved = () => peer.evaluate(project => Object.keys(localStorage).some(key =>
         key.startsWith('metasheet.stockPrep.operatorHomeMemory.v2:') && (localStorage.getItem(key) ?? '').includes(project)), SYN_PROJECT_A)
       await expect.poll(saved).toBe(true)
+      // Mount the administrator's workspace in its original session. Changing the token after
+      // mount is an account switch and must close the old project when focus returns.
+      await page.addInitScript(harness => {
+        if (location.pathname === harness) localStorage.setItem('auth_token', 'synthetic-browser-session')
+      }, STOCK_PREP_HARNESS)
       await page.goto(`${STOCK_PREP_HARNESS}?actor=platform&scenario=ready&tab=project-board&projectNo=${SYN_PROJECT_A}`)
-      await expect(page.getByTestId('stock-prep-tabs')).toBeVisible()
-      await page.evaluate(() => { localStorage.setItem('auth_token', 'synthetic-browser-session'); window.dispatchEvent(new Event('focus')) })
+      await expect(page.getByTestId('stock-prep-navigation-toggle')).toBeVisible()
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      await expect(page.getByTestId('stock-prep-session-expired')).toHaveCount(0)
       await page.getByTestId('stock-prep-project-delete-open').click()
       await expect(page.getByTestId('stock-prep-project-delete-code')).toHaveText(code)
       await expect(page.getByTestId('stock-prep-project-delete-confirm')).toBeDisabled()
@@ -188,6 +301,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
   test('P1-01 rail 仍是一个 tablist、条目 testid 原名、三组齐全,深度工具默认收起(display:none 且不在 Tab 序)', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready' })
 
+    await expect(page.getByTestId('stock-prep-tabs')).toBeHidden()
+    await openStockPrepNavigation(page)
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
     await expect(rail).toHaveAttribute('role', 'tablist')
     await expect(rail).toHaveAttribute('aria-orientation', 'vertical')
@@ -207,22 +322,22 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // disclosure button moved OUT of `[data-testid="stock-prep-tabs"]` so it can never be read as one
     // of the tablist's own accessible children (R-05 in StockPreparationRail.spec.ts has the full
     // reasoning) — which means the seven legacy tabs it folds moved with it, into a NAV-level sibling
-    // of the tablist rather than a descendant of it. `rail.locator(...)` would now find only the 8
+    // of the tablist rather than a descendant of it. `rail.locator(...)` would now find only the 10
     // regular items. There is exactly one rail on this page, so scoping to it bought nothing this
     // count actually needed.
     // 15 -> 16 是 备料分批拉取第一期 step 4 PR-7 的 拉取待确认(R-62 ①),【工作】的最后一项,PULL 档 —— 平台管理员经梯子满足。
     // 16 -> 13:旧「仪表盘」/「备料行」/「异常队列」 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
-    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(13)
-    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'install', 'ops', 'help']) {
+    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(14)
+    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(page.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveAttribute('role', 'tab')
     }
-    // ...and the tablist witness element itself now owns ONLY the 8 non-folded items directly — the
+    // ...and the tablist witness element itself now owns ONLY the 10 non-folded items directly — the
     // seven legacy ones are outside it until 深度工具 is opened. `aria-owns` is what keeps that
     // ARIA-correct rather than merely convenient, and it is asserted (both states) by
     // StockPreparationRail.spec.ts's 「aria-controls / aria-expanded ... and aria-owns follows the
     // fold」 case.
-    // PR-7: 8 -> 9 (拉取待确认).
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
+    // 物料变更规则与拉取待确认同属 PULL 权限，常驻项增至 10。
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(10)
 
     // ---- 这条只有真浏览器能答:`hidden` 的全部效力来自 UA 的 `[hidden]{display:none}`,而面板自己
     //      的 `.sp-rail__advanced-panel{display:flex}` 是作者来源、还带 scope 属性,两项都赢它。仓库里
@@ -272,6 +387,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // the tablist AT ALL — a native `<button>` has an implicit role that presentation-on-a-wrapper
     // cannot suppress, so it had to move OUT rather than be re-wrapped.
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready' })
+    await openStockPrepNavigation(page)
     const tablist = page.locator('[data-testid="stock-prep-tabs"]')
 
     // ---- 折叠内 tab 不可达 first, so the roving order below is asserted against the SAME collapsed
@@ -313,6 +429,14 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     await page.keyboard.press('Enter')
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'project-query')
     await expect(page.locator('[data-testid="stock-prep-tab-project-query"]')).toHaveAttribute('aria-selected', 'true')
+    const toggle = page.getByTestId('stock-prep-navigation-toggle')
+    await expect(toggle).toBeFocused()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await toggle.press('ArrowDown')
+    await expect(page.getByTestId('stock-prep-tab-project-query')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(toggle).toBeFocused()
+    await openStockPrepNavigation(page)
 
     // ---- 深度工具's disclosure IS NOT PART OF THE TAB WIDGET, behaviourally and not only in the ARIA
     //      tree. It is the next stop in the tab order after the rail's single roving stop, so a reader
@@ -684,7 +808,7 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)
     }
     // 反面:部署与接入整组、深度工具整组都不属于这一层。
-    for (const hidden of ['getting-started', 'install', 'ops']) {
+    for (const hidden of ['getting-started', 'material-rules', 'install', 'ops']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${hidden}"]`)).toHaveCount(0)
     }
     await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)
@@ -724,9 +848,9 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'ops')
 
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
-    // PR-7: 8 -> 9 —— `stock-prep:admin` 经梯子满足 PULL,所以 拉取待确认 随码而来。
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
-    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'install', 'ops', 'help']) {
+    // 常驻项含物料变更规则 —— `stock-prep:admin` 经梯子满足 PULL,所以 拉取待确认 随码而来。
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(10)
+    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)
     }
     await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)

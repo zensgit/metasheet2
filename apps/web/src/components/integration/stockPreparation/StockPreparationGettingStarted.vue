@@ -78,38 +78,38 @@
       data-testid="stock-prep-getting-started-step-source-legacy-bridge"
     >
       {{ bi(
-        '本部署走的是旧式桥接(bridge:legacy-sql-readonly),连接信息就在桥接自身上 —— ①a「登记外接数据源」与 ①b「新增 SQL 绑定」对本部署不适用,不用去数据工厂登记。',
-        'This deployment runs on the legacy bridge (bridge:legacy-sql-readonly), which carries its own connection details — (1a) “register the external data source” and (1b) “add the SQL binding” do not apply here, and there is nothing to register in Data Factory.',
+        '本部署走的是旧式桥接(bridge:legacy-sql-readonly),连接信息就在桥接自身上 —— 在数据工厂里连接系统对本部署不适用。',
+        'This deployment runs on the legacy bridge (bridge:legacy-sql-readonly), which carries its own connection details — connecting a system in Data Factory does not apply here.',
       ) }}
     </p>
     <p v-if="!isLegacyBridgeDeployment && steps['source-register'] !== 'done'" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-step-source-register">
       {{ bi(
-        '①a 先把对方的数据库登记成一条外接数据源(填地址与登录凭据,并点一下测试连接)。',
-        '(1a) First register the customer’s database as an external data source — its address and sign-in credentials — and press its test-connection button once.',
+        '①a 先在数据工厂连接客户的数据库。',
+        '(1a) First connect the customer database in Data Factory.',
       ) }}
       <a
         v-if="props.canOpenDataFactory"
-        href="/integrations/workbench#int-sec-connection"
+        href="/integrations/workbench?connect=sql"
         data-testid="stock-prep-getting-started-link-data-sources"
-      >{{ bi('去数据工厂 · 连接管理(分区顶部的「外接数据源」) ↗', 'Open Data Factory · Connections (the “External data sources” panel at the top) ↗') }}</a>
+      >{{ bi('去数据工厂 · 连接系统', 'Open Data Factory · Connect a system') }}</a>
       <span v-else data-testid="stock-prep-getting-started-link-data-sources-denied">{{ bi(
-        '登记外接数据源需要数据工厂权限(integration:write),请联系实施在数据工厂 · 连接管理里登记。',
-        'Registering an external data source needs Data Factory permission (integration:write) — ask your implementer to register it under Data Factory · Connections.',
+        '连接系统需要数据工厂权限(integration:write),请联系实施。',
+        'Connecting a system needs Data Factory permission (integration:write) — ask the implementer.',
       ) }}</span>
     </p>
     <p v-if="!isLegacyBridgeDeployment && steps['source-connect'] !== 'done'" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-step-source-connect">
       {{ bi(
-        '①b 再在同一个分区下方的「新增连接草稿」里建一条 SQL 只读绑定,引用 ①a 那条数据源 —— 备料能选的是这条绑定,不是数据源本身。',
-        '(1b) Then, in “New connection draft” lower down that same section, create a read-only SQL binding that references the data source from (1a) — what stock-prep can pick is the binding, not the data source itself.',
+        '①b 系统连上之后,备料就可以使用这条连接。',
+        '(1b) After the system is connected, stock-prep can use that connection.',
       ) }}
       <a
         v-if="props.canOpenDataFactory"
-        href="/integrations/workbench#int-sec-connection"
+        href="/integrations/workbench?connect=sql"
         data-testid="stock-prep-getting-started-link-connection-draft"
-      >{{ bi('去数据工厂 · 连接管理(分区下方的「新增连接草稿」) ↗', 'Open Data Factory · Connections (“New connection draft”, lower in the section) ↗') }}</a>
+      >{{ bi('去数据工厂查看已连接的系统', 'Open Data Factory to see the connected system') }}</a>
       <span v-else data-testid="stock-prep-getting-started-link-connection-draft-denied">{{ bi(
-        '新增 SQL 绑定同样需要数据工厂权限(integration:write),请让同一位实施顺手把这条绑定也建了。',
-        'Adding the SQL binding needs the same Data Factory permission (integration:write) — ask the same implementer to create it while they are there.',
+        '同样需要数据工厂权限(integration:write),请联系实施。',
+        'This also needs Data Factory permission (integration:write) — ask the implementer.',
       ) }}</span>
     </p>
 

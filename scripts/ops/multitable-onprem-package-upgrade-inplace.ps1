@@ -455,9 +455,15 @@ function Get-Pm2ScheduledTask {
     (pwsh on Linux), no such task, more than one, or a query that fails for
     any other reason all answer $null -- the callers treat "cannot tell" as
     "not pm2-runtime managed", which is the pre-existing behaviour.
+
+    A query that fails (anything but "no such task") is tried 3 times, one
+    second apart. If it still fails, the log says so (PM2_TASK_LOOKUP_FAILED)
+    and $script:Pm2TaskLookupError holds the reason until the next lookup:
+    Resolve-Pm2Home, which runs before anything is touched, stops on it.
   #>
   param([string]$TaskName)
 
+  $script:Pm2TaskLookupError = $null
   if ([string]::IsNullOrWhiteSpace($TaskName)) {
     return $null
   }
@@ -465,9 +471,28 @@ function Get-Pm2ScheduledTask {
     if (-not (Get-Command -Name 'Get-ScheduledTask' -ErrorAction SilentlyContinue)) {
       return $null
     }
-    $found = @(Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop | Where-Object { $null -ne $_ -and $_.TaskName -eq $TaskName })
   } catch {
     return $null
+  }
+  $found = @()
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    try {
+      $found = @(Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop | Where-Object { $null -ne $_ -and $_.TaskName -eq $TaskName })
+      break
+    } catch {
+      # "No such task" is an answer. Told by the error's id alone: its text is localized, and a failing
+      # provider reports category ObjectNotFound too (HRESULT 0x80070002).
+      if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') {
+        return $null
+      }
+      if ($attempt -lt 3) {
+        Start-Sleep -Seconds 1
+        continue
+      }
+      $script:Pm2TaskLookupError = $_.Exception.Message
+      Write-Info "PM2_TASK_LOOKUP_FAILED: could not query scheduled task '$TaskName' ($attempt attempts): $($_.Exception.Message)"
+      return $null
+    }
   }
   if ($found.Count -gt 1) {
     Write-Info ("scheduled task name '{0}' matches {1} tasks ({2}); none of them is treated as the pm2-runtime task." -f $TaskName, $found.Count, (($found | ForEach-Object { [string]$_.TaskPath + [string]$_.TaskName }) -join ', '))
@@ -529,6 +554,10 @@ function Resolve-Pm2Home {
     left unresolved, the step 2 stop and the step 7 restart could talk to
     two different directories (or, for '\x', two different drives).
 
+    Throws PM2_HOME_UNDETERMINED when the .pm2-runtime directory exists but
+    the scheduler could not be queried: a guess would send every pm2 call of
+    the run to the wrong home.
+
     Throws PM2_HOME_NOT_FOUND when -Explicit names a directory that does not
     exist, or a container that is not a file-system directory (HKCU:\...,
     Env:\ -- both pass Test-Path -PathType Container), and when -EnvValue is
@@ -582,6 +611,9 @@ function Resolve-Pm2Home {
           Source               = "pm2-runtime (.pm2-runtime + scheduled task '$ScheduledTaskName')"
           ScheduledTaskPresent = $true
         }
+      }
+      if ($script:Pm2TaskLookupError) {
+        throw "PM2_HOME_UNDETERMINED: '$runtimeHome' exists, but whether scheduled task '$ScheduledTaskName' hosts pm2 could not be found out ($($script:Pm2TaskLookupError)). Nothing was changed. Run the upgrade again, or name the pm2 home with -Pm2Home."
       }
       return [pscustomobject]@{ Home = ''; Source = 'default (.pm2-runtime exists but no such scheduled task)'; ScheduledTaskPresent = $false }
     }
@@ -981,7 +1013,8 @@ function Start-Pm2ScheduledTaskWhenIdle {
     returns success, so the health polling would then judge whatever is still
     running. The state is re-read by name every $PollMilliseconds.
     Throws PM2_SCHEDULED_TASK_STILL_RUNNING (an R67 gate: exit 23, flag kept)
-    when it is still Running after $IdleTimeoutSec, and
+    when it is still Running after $IdleTimeoutSec (or its state could not be
+    read again by then), and
     PM2_SCHEDULED_TASK_START_FAILED (as before) when the scheduler refuses.
   #>
   param(
@@ -998,10 +1031,15 @@ function Start-Pm2ScheduledTaskWhenIdle {
     $deadline = (Get-Date).AddSeconds($IdleTimeoutSec)
     while ($state -eq 'Running') {
       if ((Get-Date) -ge $deadline) {
-        throw (Register-RestartGateFailure -Code 'PM2_SCHEDULED_TASK_STILL_RUNNING' -ExitCode 23 -Detail "scheduled task '$taskPath$taskName' is still Running after ${IdleTimeoutSec}s; a start now would start nothing and read as success. The task was NOT started.")
+        $unread = if ($script:Pm2TaskLookupError) { " (as last read; the last query failed: $($script:Pm2TaskLookupError))" } else { '' }
+        throw (Register-RestartGateFailure -Code 'PM2_SCHEDULED_TASK_STILL_RUNNING' -ExitCode 23 -Detail "scheduled task '$taskPath$taskName' is still Running after ${IdleTimeoutSec}s${unread}; a start now would start nothing and read as success. The task was NOT started.")
       }
       Start-Sleep -Milliseconds $PollMilliseconds
       $current = Get-Pm2ScheduledTask -TaskName $taskName
+      if ($script:Pm2TaskLookupError) {
+        # Not known to have left Running: keep waiting, up to the deadline.
+        continue
+      }
       $state = if ($null -eq $current) { '' } else { [string]$current.State }
     }
     Write-Info "scheduled task '$taskPath$taskName' left Running (state: $(if ($state) { $state } else { 'unknown' }))."

@@ -24,6 +24,12 @@ export type PayloadWriter = PayloadBinding | PayloadBinding[]
 const printer = ts.createPrinter({ removeComments: true })
 const text = (node: ts.Node, source: ts.SourceFile) => printer.printNode(ts.EmitHint.Unspecified, node, source).replace(/\s+/g, ' ').trim()
 
+/** How a declaration appears in a closure (and so in the digest): its file and its printed text without comments. */
+export function closureEntry(root: string, node: ts.Node): string {
+  const file = node.getSourceFile()
+  return `${path.relative(root, file.fileName).split(path.sep).join('/')}#${text(node, file)}`
+}
+
 function topLevel(source: ts.SourceFile, name: string, kind: PayloadBinding['kind']): ts.Node | undefined {
   if (kind === 'method' || name.includes('.')) {
     // `Class.method`, or for a caller binding also `Interface.method` (a seam whose implementations are injected).
@@ -73,13 +79,31 @@ export function createPayloadProgram(root: string, files: string[], withCallers 
 
 const bindingsOf = (writer: PayloadWriter): PayloadBinding[] => Array.isArray(writer) ? writer : [writer]
 
+// Closures computed on one program are reused (the static guard reads every row's closure twice: digest and writer sites).
+const closures = new WeakMap<ts.Program, Map<string, string[] | null>>()
+
 /** The bindings' in-repo closure (file#declaration text per node), or null when a binding (or, for `callers`, any call) is not found. */
 export function payloadWriterClosure(root: string, writer: PayloadWriter, program?: ts.Program): string[] | null {
+  if (!program) return computeClosure(root, writer)
+  if (!closures.has(program)) closures.set(program, new Map())
+  const cache = closures.get(program)!
+  const key = `${root}\n${JSON.stringify(writer)}`
+  if (!cache.has(key)) cache.set(key, computeClosure(root, writer, program))
+  return cache.get(key)!
+}
+
+function computeClosure(root: string, writer: PayloadWriter, program?: ts.Program): string[] | null {
   const bindings = bindingsOf(writer)
   program ??= createPayloadProgram(root, bindings.map(b => b.file), bindings.some(b => b.kind === 'callers'))
   const checker = program.getTypeChecker()
-  const inRepo = (file: ts.SourceFile) => !file.isDeclarationFile && !file.fileName.includes(`${path.sep}node_modules${path.sep}`)
-    && file.fileName.startsWith(root)
+  // TypeScript uses forward slashes even when the checkout and Node use Windows paths.
+  // Match the repository boundary and hash the same relative names on all platforms.
+  const portable = (name: string) => name.split(path.sep).join('/')
+  const repoPrefix = portable(path.join(root, path.sep))
+  const inRepo = (file: ts.SourceFile) => {
+    const name = portable(file.fileName)
+    return !file.isDeclarationFile && name.startsWith(repoPrefix) && !name.includes('/node_modules/')
+  }
   const declarationsOf = (at: ts.Node): ts.Node[] => {
     // `{ payload }`: the name of a shorthand property resolves to the property; the value is the local it reads.
     let symbol = at.parent && ts.isShorthandPropertyAssignment(at.parent) && at.parent.name === at
@@ -125,8 +149,7 @@ export function payloadWriterClosure(root: string, writer: PayloadWriter, progra
   while (queue.length) {
     const node = queue.shift()!
     if (seen.has(node)) continue
-    const file = node.getSourceFile()
-    seen.set(node, `${path.relative(root, file.fileName)}#${text(node, file)}`)
+    seen.set(node, closureEntry(root, node))
     // An expression-level node (a caller-bound argument, a parameter, an object member): follow every identifier it reads.
     const isArgument = !ts.isStatement(node) && !ts.isDeclarationStatement(node) && !ts.isClassElement(node) && !ts.isTypeElement(node)
     const visit = (child: ts.Node): void => {
@@ -164,11 +187,11 @@ export function payloadTypeDigest(root: string, writer: { file: string; type: st
 
 export interface WriterMismatch { key: string; expected?: string; actual: string | null }
 
-/** Rows whose writer is missing or whose closure no longer matches the pinned digest. */
-export function checkPayloadWriters(root: string, rows: Record<string, { writer?: PayloadWriter; writerDigest?: string }>): WriterMismatch[] {
+/** Rows whose writer is missing or whose closure no longer matches the pinned digest (on `program` when given: it must hold every bound file). */
+export function checkPayloadWriters(root: string, rows: Record<string, { writer?: PayloadWriter; writerDigest?: string }>, given?: ts.Program): WriterMismatch[] {
   const bound = Object.entries(rows).filter(([, row]) => row.writer)
   const all = bound.flatMap(([, row]) => bindingsOf(row.writer!))
-  const program = createPayloadProgram(root, all.map(b => b.file), all.some(b => b.kind === 'callers'))
+  const program = given ?? createPayloadProgram(root, all.map(b => b.file), all.some(b => b.kind === 'callers'))
   const out: WriterMismatch[] = []
   for (const [key, row] of bound) {
     const actual = payloadWriterDigest(root, row.writer!, program)

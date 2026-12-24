@@ -42,7 +42,8 @@
         </el-button>
       </template>
       <template v-if="approval" #meta>
-        <StatusTag v-bind="approvalStatusTagProps(approval)" />
+        <strong v-if="isBatchPostComplete(approval)">{{ batchCompletedLabel(isZh) }}</strong>
+        <StatusTag v-else v-bind="approvalStatusTagProps(approval)" />
         <!-- B1-03: 已等待 aging — glanceable next to the status tag, only while still pending. -->
         <el-tag
           v-if="approval.status === 'pending'"
@@ -132,6 +133,7 @@
         <!-- Left: form snapshot -->
         <div ref="formSectionRef" class="approval-detail__form" data-testid="approval-detail-form-section">
           <h2>{{ t.formInfo }}</h2>
+          <p v-if="attendanceZoneHint" class="approval-detail__zone-hint" data-attendance-company-zone-hint>{{ attendanceZoneHint }}</p>
           <div class="approval-detail__meta">
             <div class="approval-detail__meta-item">
               <span class="approval-detail__label">{{ t.metaRequestNo }}</span>
@@ -156,7 +158,8 @@
           </div>
 
           <StockPrepFlowContext v-if="approval.stockPreparationHandoffId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" />
-          <BatchPushContext v-if="approval.multitableBatchGroupId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" :version="approval.version" />
+          <BatchPostProgress v-if="approval.batchPost" :posts="approval.batchPost.postProgress" :is-zh="isZh" />
+          <BatchPushContext v-if="showBatchSource(approval, currentUserId)" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" :version="approval.version" />
           <section v-if="personalSubmissions.length" class="approval-detail__responses" data-testid="approval-independent-results">
             <h3>{{ t.independentResponses }}</h3>
             <div v-for="result in personalSubmissions" :key="JSON.stringify([result.nodeKey, result.entryEpoch, result.actorId])">
@@ -175,14 +178,19 @@
                  (buildDisplayFields), so readers see field labels and option labels instead of
                  raw machine keys/values. `detail` fields are excluded here; they keep rendering
                  via the detailTables loop below, unchanged. -->
-            <div
-              v-for="field in displayFields"
-              :key="field.key"
-              class="approval-detail__field"
-            >
-              <span class="approval-detail__label">{{ field.label }}</span>
-              <span>{{ field.value }}</span>
-            </div>
+            <template v-for="field in displayFields" :key="field.key">
+              <div class="approval-detail__field">
+                <span class="approval-detail__label">{{ field.label }}</span>
+                <span>{{ field.value }}</span>
+              </div>
+              <template v-if="field.key === lastRequestedTimeKey">
+                <!-- Company-zone display (owner ruling 2026-12-17): a request saved in another zone states
+                     that zone directly under the requested times, never silently; then the requested times
+                     in the organization's additional display zones. -->
+                <p v-if="attendanceRequestZoneLine" class="approval-detail__zone-hint" data-attendance-request-zone>{{ attendanceRequestZoneLine }}</p>
+                <AttendanceOtherZonesLine class="approval-detail__other-zones" :items="attendanceRequestOtherZones" :is-zh="isZh" />
+              </template>
+            </template>
             <!-- B3-07 §8 (#4195): attachments frozen into the snapshot as an ordered id array,
                  resolved BY THE FROZEN ID through the shared pure resolver (desktop/mobile parity).
                  A ref whose row is gone/soft-deleted renders as a tombstone — never a silent swap to
@@ -573,6 +581,7 @@
             :key="(route.params.id as string)"
             :instance-id="(route.params.id as string)"
             :current-user-id="currentUserId"
+            :timestamp-formatter="isAttendanceSourcedApproval ? formatDate : null"
           />
         </div>
       </div>
@@ -597,6 +606,7 @@
                request is actually in flight spins/disables — the rest of the bar stays usable
                (and a detail/history refresh no longer spins the whole bar). -->
           <div class="approval-detail__actions-primary">
+            <BatchFillLink v-if="approval.batchPost?.postLabel && actionsEnabled && canAct" :row="approval" :is-zh="isZh" />
             <el-button
               v-if="canHandle"
               type="primary"
@@ -730,7 +740,7 @@
         </template>
         <template v-else>
           <el-alert
-            :title="t.ended"
+            :title="isBatchPostComplete(approval) ? batchCompletedLabel(isZh) : t.ended"
             type="info"
             show-icon
             :closable="false"
@@ -1229,9 +1239,11 @@ import {
   canDecideCancelRoundWith,
   cancelRoundStatusKeyFromApproval,
   decideCancelRoundFromApproval,
+  describeCancelRoundError,
   isCancelRoundClientRefusal,
   isCancelRoundSystemActor,
   isCancelRoundWorkflow,
+  withdrawCancelRoundFromApproval,
 } from '../../approvals/cancelRound'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
 import ApprovalUserPicker from '../../approvals/components/ApprovalUserPicker.vue'
@@ -1277,6 +1289,13 @@ import { fetchApprovalAttachmentBlob } from '../../approvals/attachmentDownload'
 import { phrasesForAction, recentPhrases, rememberPhrase } from '../../approvals/quickPhrases'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
 import { formatApprovalInstant } from '../../approvals/instantDisplay'
+import { apiFetch } from '../../utils/api'
+import {
+  attendanceSnapshotInstantLabels, COMPANY_ZONE_LOADING_PLACEHOLDER, companyZoneDegradedHint, companyZoneDisplayLocale, companyZonePageHint,
+  companyZoneUnsetHint, deviceZonePageHint, formatCompanyInstant, formatDeviceInstant, otherZoneItems, readDeviceTimezone, zoneSecondaryRangeLine,
+} from '../attendance/attendanceCompanyZoneDisplay'
+import AttendanceOtherZonesLine from '../attendance/AttendanceOtherZonesLine.vue'
+import { useAttendanceCompanyTimezone } from '../attendance/useAttendanceCompanyTimezone'
 import { buildUpcomingNodes, type UpcomingApprovalNode } from '../../approvals/upcomingNodes'
 import {
   addSignModeHint,
@@ -1296,6 +1315,9 @@ import ApprovalCommentsPanel from './ApprovalCommentsPanel.vue'
 import ApprovalHandlerFields from './ApprovalHandlerFields.vue'
 import StockPrepFlowContext from './StockPrepFlowContext.vue'
 import BatchPushContext from './BatchPushContext.vue'
+import BatchPostProgress from './BatchPostProgress.vue'
+import BatchFillLink from './BatchFillLink.vue'
+import { batchCompletedLabel, batchSubmitLabel, isBatchPostComplete, isBatchPostStep, showBatchSource, visibleHandlerResults } from './batchPost'
 import { handlerFieldStates, handlerFieldsMissingRequired, handlerFieldWrites } from './handlerFields'
 import { resolveStatusDisplay } from '../../utils/statusDomains'
 import { cameFromTodo } from '../../todo/todoReturn'
@@ -1315,7 +1337,7 @@ const grammar = computed(() => memberActionDialogGrammar(isZh.value))
 // F4-S1: the add-sign dialog's placement / after-sign / aggregation copy for the current locale.
 const addSignCopy = computed(() => addSignPlacementCopy(isZh.value))
 const templateStore = useApprovalTemplateStore()
-const { canAct, permissions: approvalAccess } = useApprovalPermissions()
+const { canAct, canManageTemplates, permissions: approvalAccess } = useApprovalPermissions()
 const actionCommentInputRef = ref<{ focus: () => void } | null>(null)
 const MEMBER_ACTION_DIALOG_WIDTH = 'min(480px, calc(100vw - 32px))'
 const MEMBER_ACTION_FOCUSABLE_SELECTOR = [
@@ -1646,7 +1668,7 @@ const detailTables = computed<Record<string, DetailDisplayTable>>(() => {
 // approval center's own attendance detection (`isAttendanceApproval` in ApprovalCenterView.vue).
 const ATTENDANCE_SNAPSHOT_INSTANT_KEYS = ['requestedInAt', 'requestedOutAt'] as const
 const isAttendanceSourcedApproval = computed(() => !!approval.value && isAttendanceApproval(approval.value))
-const personalSubmissions = computed(() => (approval.value?.independentHandlerResults ?? []).map(result => ({
+const personalSubmissions = computed(() => visibleHandlerResults(approval.value, currentUserId.value).map(result => ({
   ...result,
   fields: buildDisplayFields(approval.value?.formSchema, result.values, {
     isZh: isZh.value, resolveUserName: getResolvedUserName,
@@ -1660,8 +1682,16 @@ const displayFields = computed<DisplayField[]>(() =>
     // by the form-user watch below), never the stored id.
     resolveUserName: getResolvedUserName,
     schemaLessInstantKeys: isAttendanceSourcedApproval.value ? ATTENDANCE_SNAPSHOT_INSTANT_KEYS : undefined,
+    // Both apply only to the keys above, so they change nothing on a non-attendance page.
+    schemaLessInstantFormat: formatAttendanceSourcedInstant,
+    schemaLessInstantLabels: attendanceSnapshotInstantLabels(isZh.value),
   }),
 )
+
+// The row the attendance zone lines follow. The snapshot is JSONB, so its key order is not the order
+// it was written in: the last of the two requested times is looked up, not assumed.
+const lastRequestedTimeKey = computed(() => displayFields.value
+  .filter(field => (ATTENDANCE_SNAPSHOT_INSTANT_KEYS as readonly string[]).includes(field.key)).at(-1)?.key ?? null)
 
 // B3-07 §8 (#4195): resolve the snapshot's frozen attachment ids → metadata for the authorized
 // participants of THIS instance. The server applies the same visibility + hidden-field predicates the
@@ -1840,8 +1870,101 @@ const canDecideCurrentNode = computed(() => approval.value?.canDecideCurrentNode
 const isCancelRound = computed(() => isCancelRoundWorkflow(approval.value))
 const canDecideAttendance = computed(() => canDecideCancelRoundWith(approvalAccess?.value))
 const canOpenAttendance = computed(() => canDecideAttendance.value || approvalAccess?.value?.permissions.includes('attendance:read'))
+// Company-zone display (owner ruling 2026-12-17): an attendance-sourced page shows every instant
+// (requested times and process stamps) in the company zone, the org's default attendance-rule zone,
+// read through rules/me and only for a viewer who may read attendance; the snapshot's organization
+// must match. Without it the instants use this device's zone with the attendance offset label and a
+// hint saying so; never `GMT+8`. Attendance rows on /approvals and /todo use the company zone too
+// (formatAttendanceRowInstant); metrics keep the shared formatter.
+const attendanceSnapshotOrgId = computed(() => {
+  const value = approval.value?.formSnapshot?.orgId
+  return typeof value === 'string' ? value : null
+})
+const {
+  zone: attendanceCompanyZone, displayTimezones: attendanceDisplayTimezones, state: attendanceCompanyZoneState,
+  retryIfUnavailable: retryAttendanceCompanyZone,
+} = useAttendanceCompanyTimezone({
+  send: apiFetch,
+  enabled: () => isAttendanceSourcedApproval.value && !!canOpenAttendance.value,
+  expectedOrgId: () => attendanceSnapshotOrgId.value,
+})
+// Every reload of the approval publishes a new object.
+watch(approval, () => retryAttendanceCompanyZone())
+const attendanceZoneHint = computed(() => {
+  const state = attendanceCompanyZoneState.value
+  if (!isAttendanceSourcedApproval.value || state === 'loading') return ''
+  if (state === 'unset') return companyZoneUnsetHint(isZh.value)
+  if (state === 'unavailable') return companyZoneDegradedHint(isZh.value)
+  // The offset of the times below, not today's: the requested time, else the created time.
+  const snapshot = approval.value?.formSnapshot
+  const at = new Date([snapshot?.requestedInAt, snapshot?.requestedOutAt, approval.value?.createdAt]
+    .find((value): value is string => typeof value === 'string' && value !== '') ?? Date.now())
+  // `idle`: this viewer may not read attendance, so nothing was read and nothing failed.
+  return attendanceCompanyZone.value
+    ? companyZonePageHint(attendanceCompanyZone.value, at, isZh.value)
+    : deviceZonePageHint(readDeviceTimezone(), at, isZh.value)
+})
+function formatAttendanceSourcedInstant(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  // While the company zone is still being read, show a placeholder rather than flashing the device
+  // zone. `idle` (no attendance read) is the labeled device-zone path, not a wait.
+  if (attendanceCompanyZoneState.value === 'loading') return COMPANY_ZONE_LOADING_PLACEHOLDER
+  const locale = companyZoneDisplayLocale(isZh.value)
+  const zone = attendanceCompanyZone.value
+  return zone ? formatCompanyInstant(value, locale, zone) : formatDeviceInstant(value, locale, readDeviceTimezone())
+}
+// The request's own zone is not in the approval snapshot. With the company zone read, read the
+// attendance request (`GET /api/attendance/requests/:id`, attendance read + request access) and
+// show its zone when its offset differs. Accepted only for the snapshot's organization; a 403, a
+// throw, a malformed body or another organization shows no line. A late answer for a previous
+// instance (in-place route change) is dropped.
+const attendanceRequestZone = ref<string | null>(null)
+let attendanceRequestZoneGeneration = 0
+watch(
+  () => {
+    const current = approval.value
+    if (!current || !isAttendanceSourcedApproval.value || !canOpenAttendance.value) return null
+    if (attendanceCompanyZoneState.value !== 'ready' || !attendanceCompanyZone.value) return null
+    const requestId = attendanceRequestIdOf(current)
+    const orgId = attendanceSnapshotOrgId.value
+    return requestId && orgId ? JSON.stringify([requestId, orgId]) : null
+  },
+  async (key) => {
+    const seq = ++attendanceRequestZoneGeneration
+    attendanceRequestZone.value = null
+    if (!key) return
+    const [requestId, orgId] = JSON.parse(key) as [string, string]
+    try {
+      const response = await apiFetch(`/api/attendance/requests/${encodeURIComponent(requestId)}`)
+      const body = await response.json().catch(() => null) as { ok?: unknown, data?: { request?: Record<string, unknown> } } | null
+      if (seq !== attendanceRequestZoneGeneration || !response.ok || body?.ok !== true) return
+      const request = body.data?.request
+      if (!request || request.org_id !== orgId) return
+      const metadata = request.metadata && typeof request.metadata === 'object' ? request.metadata as Record<string, unknown> : null
+      const context = metadata?.timezoneContextV1 && typeof metadata.timezoneContextV1 === 'object'
+        ? metadata.timezoneContextV1 as Record<string, unknown> : null
+      attendanceRequestZone.value = typeof context?.timezone === 'string' ? context.timezone : null
+    } catch {
+      if (seq === attendanceRequestZoneGeneration) attendanceRequestZone.value = null
+    }
+  },
+  { immediate: true },
+)
+const attendanceRequestedTimes = computed<Array<string | null>>(() => ATTENDANCE_SNAPSHOT_INSTANT_KEYS.map((key) => {
+  const value = isAttendanceSourcedApproval.value ? approval.value?.formSnapshot?.[key] : null
+  return typeof value === 'string' ? value : null
+}))
+const attendanceRequestZoneLine = computed(() => {
+  if (!attendanceRequestZone.value) return null
+  const [inAt, outAt] = attendanceRequestedTimes.value
+  return zoneSecondaryRangeLine(inAt, outAt, companyZoneDisplayLocale(isZh.value), attendanceRequestZone.value,
+    attendanceCompanyZone.value, isZh.value)
+})
+// The requested times in the zones this organization chose to show besides the company zone.
+const attendanceRequestOtherZones = computed(() =>
+  otherZoneItems(attendanceRequestedTimes.value, attendanceDisplayTimezones.value, attendanceCompanyZone.value, isZh.value, 'request'))
 const isHandlerNode = computed(() => approval.value?.currentNodeType === 'handler')
-const canHandle = computed(() => isHandlerNode.value && !isAttendanceSourcedApproval.value && !isCancelRound.value
+const canHandle = computed(() => isHandlerNode.value && !isBatchPostStep(approval.value) && !isAttendanceSourcedApproval.value && !isCancelRound.value
   && canAct.value && approval.value?.canDecideCurrentNode === true && approval.value.status === 'pending'
   && Number.isSafeInteger(approval.value.version) && (approval.value.version ?? -1) >= 0)
 const canDecidePrimary = computed(() =>
@@ -2028,7 +2151,7 @@ watch(
   () => {
     const ids: string[] = []
     for (const a of approval.value?.assignments ?? []) ids.push(a.assigneeId)
-    for (const result of approval.value?.independentHandlerResults ?? []) {
+    for (const result of visibleHandlerResults(approval.value, currentUserId.value)) {
       ids.push(result.actorId, ...collectFormUserIds(approval.value?.formSchema ?? null, result.values))
     }
     for (const item of store.history) {
@@ -2363,6 +2486,9 @@ function statusTagType(status: string) {
 
 function actionLabel(action: string, metadata?: Record<string, unknown>) {
   if (isAutomaticHandlerAction(action, metadata)) return t.value.autoHandled
+  if (action === 'handle' && approval.value?.batchPost?.postProgress.some(post => post.nodeKey === metadata?.nodeKey)) {
+    return batchSubmitLabel(isZh.value)
+  }
   if (action === 'approve' && metadata?.autoApproved) return t.value.autoPassed
   // 撤销锁 P-2 / lock:131: a cancel round the SYSTEM closed writes a `reject` row whose bounded
   // close-reason token (`cancelRoundCloseReason`, whitelisted onto the history DTO) is what tells it
@@ -2625,6 +2751,7 @@ function nodeLabel(nodeKey: string): string {
 
 function formatDate(dateStr: string) {
   if (!dateStr) return '-'
+  if (isAttendanceSourcedApproval.value) return formatAttendanceSourcedInstant(dateStr) ?? dateStr
   // Shared approval-time formatter: same text as before plus the zone it is shown in.
   return formatApprovalInstant(dateStr, isZh.value ? 'zh-CN' : 'en-US') ?? dateStr
 }
@@ -3219,24 +3346,40 @@ async function submitReturn() {
 
 // P5-C-1: 撤回 has no dialog (a popconfirm, not a member-action dialog — deliberately OUT of the
 // grammar unification per the scout brief: wrapping it in one would ADD a flow, not unify one).
-// The only in-scope fix here is message FIDELITY — the old bare `catch {}` discarded whatever the
-// server actually said and always rendered the same fixed copy. `dialogErrorMessage` (already used
-// by `submitAction`/`submitComment` above) prefers the thrown error's own message and falls back to
-// this same fixed string only for a message-less/non-`Error` throw, so a legacy/mocked rejection
-// still renders something instead of a blank toast.
+// Cancel rounds withdraw through the attendance route; every other instance keeps the central action.
+// Registered cancel-round failures use their fixed copy, while other failures keep the server's message.
 async function handleRevoke() {
   if (inFlightAction.value) return
   // Instance-consistency gate: act on the instance actually displayed, never on whatever the
   // route happens to say right now. `null` = mid-switch / mid-load, so this verb does nothing.
   const id = actionInstanceId()
   if (!id) return
+  const displayed = approval.value
+  const cancelRound = displayed?.id === id && isCancelRound.value ? displayed : null
   inFlightAction.value = 'revoke'
   try {
-    await store.executeAction(id, { action: 'revoke' })
+    if (cancelRound) {
+      try {
+        await withdrawCancelRoundFromApproval(cancelRound, isZh.value)
+      } catch (error) {
+        if (isCancelRoundClientRefusal(error) && id === routeInstanceId.value) {
+          await Promise.all([store.loadDetail(id), store.loadHistory(id)]).catch(() => undefined)
+        }
+        throw error
+      }
+      if (id === routeInstanceId.value) await store.loadDetail(id)
+    } else {
+      await store.executeAction(id, { action: 'revoke' })
+    }
     if (stillActingOn(id)) ElMessage.success(t.value.revoked)
     await refreshHistoryForActedInstance(id)
   } catch (error) {
-    if (stillActingOn(id)) ElMessage.error(dialogErrorMessage(error, t.value.revokeFailed))
+    if (stillActingOn(id)) {
+      const message = cancelRound
+        ? describeCancelRoundError(error, isZh.value, t.value.revokeFailed).message
+        : dialogErrorMessage(error, t.value.revokeFailed)
+      ElMessage.error(message)
+    }
   } finally {
     inFlightAction.value = null
   }
@@ -3364,7 +3507,9 @@ async function loadDetailPage() {
     // `pinnedGraph`/the current+upcoming synthesis can walk the FROZEN graph. Kept as an
     // ADDITIONAL fetch (not a replacement) so `nodeLabel`'s existing history lookups keep using
     // the live template exactly as before.
-    if (detail.templateVersionId) {
+    // The version endpoint is admin-only. A post assignee already has the pinned scope and
+    // participant projection in the instance, so opening the fill task needs no admin request.
+    if (detail.templateVersionId && (!detail.batchPost || canManageTemplates?.value)) {
       templateFetches.push(templateStore.loadVersion(detail.templateId, detail.templateVersionId).catch(() => undefined))
     }
     await Promise.all(templateFetches)
@@ -3560,6 +3705,22 @@ watch(
 .approval-detail__record-time {
   font-size: 12px;
   color: var(--ms-text-3);
+}
+
+.approval-detail__zone-hint {
+  margin: 0 0 12px;
+  color: var(--ms-text-3);
+  font-size: 13px;
+}
+
+/* Under the requested times, inside the field list: that list's own gap separates the lines. */
+.approval-detail__snapshot .approval-detail__zone-hint {
+  margin: 0;
+}
+
+.approval-detail__other-zones {
+  color: var(--ms-text-3);
+  font-size: 13px;
 }
 
 .approval-detail__meta {

@@ -420,8 +420,8 @@ export interface MetaManualRowParentOptionsPage {
 
 /**
  * 备料 「查看子件」 / 「查看所有使用位置」: /context `capabilities.stockPreparationBomRelations` as the host sends it
- * (multitable/stock-preparation-bom-relations-context.ts) — the PHYSICAL ids of five main-template columns, only on a
- * stock-preparation main-template sheet and only when the actor may read each of them. Field ids only, never a value.
+ * (multitable/stock-preparation-bom-relations-context.ts) — physical main-template column IDs issued only for
+ * readable stock-preparation columns. The optional IDs help distinguish rows with the same material caption.
  */
 export interface MetaBomRelationsBlock {
   componentSourceFieldId: string
@@ -429,6 +429,8 @@ export interface MetaBomRelationsBlock {
   activeFieldId: string
   componentCodeFieldId: string
   componentNameFieldId: string
+  componentSpecFieldId?: string
+  totalQuantityFieldId?: string
 }
 
 /** The block as the web reads it (utils/manual-rows.ts readManualRowsBlock): every list present, malformed → unavailable. */

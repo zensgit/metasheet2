@@ -116,14 +116,23 @@ describe('YiDa initialization HTTP contract — no IO fake host port', () => {
     const view = { operationId, rowKey, planDigest: 'a'.repeat(64), rowPayloadDigest: 'b'.repeat(64),
       payload: { description: 'synthetic' }, policy: { intent: 'create', maxAttempts: 1, maxTtlMs: 900000,
         requiresExplicitConfirmation: true, unknownMustNotRetry: true }, canSend: false, externalWriteAttempted: false }
-    const previewTarget = (info: Record<string, unknown>) => {
-      const owner = { preview: async () => ({ ...view, target: info }) } as unknown as YidaOwnerHttpPort
+    const previewTarget = (info: Record<string, unknown>, payload: Record<string, unknown> = view.payload) => {
+      const owner = { preview: async () => ({ ...view, target: info, payload }) } as unknown as YidaOwnerHttpPort
       return dispatch('POST', { operationId, rowKey }, undefined, { url: '/preview', owner })
     }
     for (const info of [target, { ...target, organizationId: 'synthetic-org' }]) {
       expect(await previewTarget(info)).toEqual({ status: 200, result: { ok: true, data: { ...view, target: info } } })
     }
     for (const organizationId of [null, '']) expect((await previewTarget({ ...target, organizationId })).status).toBe(503)
+    const payload = { ...view.payload, tags: ['甲', '乙'], boxes: Array.from({ length: 64 }, (_, i) => String(i)) }
+    expect(await previewTarget(target, payload)).toEqual({ status: 200, result: { ok: true, data: { ...view, target, payload } } })
+    let accessed = false
+    const getter = Object.defineProperty(['甲'], '0', { enumerable: true, get() { accessed = true; return '甲' } })
+    for (const tags of [[], [...payload.boxes, 'extra'], [' '], ['甲 '], ['甲', '甲'], ['甲\n乙'], ['甲'.repeat(129)],
+      [null], [1], [false], [{}], [['甲']], Array(1), getter, Object.assign(['甲'], { extra: true }), new Proxy(['甲'], {})]) {
+      expect((await previewTarget(target, { tags })).status).toBe(503)
+    }
+    expect(accessed).toBe(false)
   })
   it('sendEnabled is the owner runtime boolean, read only after an authorized status, and a throwing read is false', async () => {
     const f = port(), reads: unknown[] = []

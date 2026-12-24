@@ -288,47 +288,97 @@ function Invoke-Pm2Inspection {
   # Windows PowerShell 5.1 turns redirected native stderr into NativeCommandError.
   # Inspection may report an absent app this way. Keep its exit code for the caller.
   $ErrorActionPreference = 'Continue'
-  $output = & $command @Arguments 2>$null
-  $exitCode = $LASTEXITCODE
+  # PM2 writes UTF-8. Decoded with a Chinese console code page (936), an odd
+  # number of Chinese characters swallows the closing quote and breaks the JSON.
+  # A host without a usable console keeps its own encoding.
+  $previousEncoding = $null
+  try {
+    $previousEncoding = [Console]::OutputEncoding
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+  } catch { }
+  try {
+    $output = & $command @Arguments 2>$null
+    $exitCode = $LASTEXITCODE
+  } finally {
+    if ($null -ne $previousEncoding) { try { [Console]::OutputEncoding = $previousEncoding } catch { } }
+  }
   return [pscustomobject]@{ ExitCode = $exitCode; Output = $output }
 }
 
 function ConvertFrom-Pm2List {
-  param([string]$Json, [string[]]$SwitchKeys = @())
+  param([string]$Json, [string]$AppName)
 
-  try {
-    $parsed = $Json | ConvertFrom-Json -ErrorAction Stop
-  } catch {
-    # PM2 7 puts its own username beside Windows USERNAME. PowerShell 5.1
-    # rejects that object before it can inspect any of the service fields.
-    # During verification, Windows can also retain an old spelling of a YiDa
-    # switch after --update-env. Only coalesce identical strings in each view.
-    $normalize = @'
-const apps = JSON.parse(Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8'))
-for (const app of apps) {
-  const env = app.pm2_env
-  if (env && Object.hasOwn(env, 'USERNAME')) delete env.username
-  for (const view of [env, env?.env]) {
-    if (!view) continue
-    for (const key of process.argv.slice(1)) {
-      const names = Object.keys(view).filter(name => name.toUpperCase() === key)
-      if (names.length < 2) continue
-      const value = view[names[0]]
-      if (typeof value !== 'string' || names.some(name => view[name] !== value)) process.exit(1)
-      for (const name of names) delete view[name]
-      view[key] = value
+  # An unreadable list says nothing about whether the app exists. Callers must
+  # stop on this error and never delete or recreate the definition because of it.
+  $failure = 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 list parse failed'
+  $unchanged = "the existing PM2 definition was not changed by this check. Inspect 'pm2 jlist --silent' under the same account; its output can contain credentials"
+  if (!$Json.StartsWith('[')) { throw "$failure (not a JSON list); $unchanged" }
+  $parsed = $null
+  # Node parses the list first, every time: PowerShell 7 accepts a truncated
+  # list, and a list that lost its end must never look like a missing app.
+  # PowerShell rejects names that differ only in case, but PM2 keeps every
+  # spelling it has seen (SYSTEMDRIVE beside SystemDrive). Windows treats them
+  # as one variable, so identical strings are merged.
+  # Git Bash also uppercases PATH, TEMP and TMP and can change their values.
+  # For those three keep the spelling that sorts first: Node on Windows passes
+  # exactly that one to the app. Never choose between values of other settings.
+  # PM2 7 also puts its own username field beside Windows USERNAME.
+  # Other apps are dropped here so that their settings cannot block this one.
+  $normalize = @'
+try {
+  const text = Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8')
+  const target = process.argv[1].toLowerCase()
+  const apps = JSON.parse(text).filter(app => String(app?.name).toLowerCase() === target)
+  const system = new Set(['PATH', 'TEMP', 'TMP'])
+  const conflicts = new Set()
+  for (const app of apps) {
+    const env = app.pm2_env
+    if (env && Object.hasOwn(env, 'USERNAME')) delete env.username
+    for (const view of [env, env?.env]) {
+      if (!view) continue
+      const seen = new Map()
+      for (const name of Object.keys(view).sort()) {
+        const key = name.toUpperCase()
+        if (!seen.has(key)) {
+          seen.set(key, name)
+          continue
+        }
+        const kept = view[seen.get(key)]
+        const strings = typeof kept === 'string' && typeof view[name] === 'string'
+        if (strings && (view[name] === kept || system.has(key))) delete view[name]
+        else conflicts.add(key)
+      }
     }
   }
+  const result = conflicts.size ? [...conflicts].sort().join(', ') : JSON.stringify(apps)
+  process.stdout.write(Buffer.from(result).toString('base64'))
+  process.exitCode = conflicts.size ? 3 : 0
+} catch {
+  process.exitCode = 2
 }
-process.stdout.write(Buffer.from(JSON.stringify(apps)).toString('base64'))
 '@
+  $exitCode = -1
+  # Under PowerShell 5.1 a Node warning on stderr would otherwise end the script.
+  $ErrorActionPreference = 'Continue'
+  try {
     # Keep the jlist (including process settings) off the command line and logs.
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
-    $normalized = $encoded | & node -e $normalize @SwitchKeys 2>$null
-    if ($LASTEXITCODE -ne 0 -or !$normalized) { throw 'Unable to parse PM2 list' }
-    $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($normalized))
-    $parsed = $text | ConvertFrom-Json -ErrorAction Stop
+    $reply = $encoded | & node -e $normalize $AppName 2>$null
+    $exitCode = $LASTEXITCODE
+    $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($reply))
+    if ($exitCode -eq 0) { $parsed = $text | ConvertFrom-Json -ErrorAction Stop }
+  } catch {
+    # The original error can quote process settings. Report only the outcome.
+    $exitCode = -1
   }
+  # Names only: the values can be credentials.
+  if ($exitCode -eq 3) {
+    throw ("PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 settings conflict (names that differ only in case cannot be merged: $text); " +
+      'the existing PM2 definition was not changed by this check. To recover, make sure app.env holds every setting the app needs, ' +
+      "then in PowerShell, not Git Bash, under the same account, run 'pm2 delete $AppName' (use node_modules\.bin\pm2.cmd under the install root if it exists) " +
+      'and start it again with attendance-onprem-start-pm2.ps1 and the same -RootDir and -EnvFile as this run')
+  }
+  if ($exitCode -ne 0) { throw "$failure; $unchanged" }
   return $parsed
 }
 
@@ -338,23 +388,16 @@ function Get-Pm2AppProcess {
     [string]$AppName
   )
 
-  $inspection = Invoke-Pm2Inspection -Pm2Command $Pm2Command -Arguments @('jlist')
+  # Without --silent, the first call after a reboot prints the daemon banner
+  # before the list, which would make a healthy cold start unreadable.
+  $inspection = Invoke-Pm2Inspection -Pm2Command $Pm2Command -Arguments @('jlist', '--silent')
   if ($inspection.ExitCode -ne 0) {
     return $null
   }
 
   $json = ($inspection.Output | Out-String).Trim()
-  if ([string]::IsNullOrWhiteSpace($json)) {
-    return $null
-  }
-
-  try {
-    $apps = ConvertFrom-Pm2List -Json $json
-    return @($apps) | Where-Object { $_.name -eq $AppName } | Select-Object -First 1
-  }
-  catch {
-    return $null
-  }
+  $apps = ConvertFrom-Pm2List -Json $json -AppName $AppName
+  return @($apps) | Where-Object { $_.name -eq $AppName } | Select-Object -First 1
 }
 
 function Test-Pm2AppMatchesTarget {
@@ -432,13 +475,13 @@ function Get-VerifiedPm2Target {
   try {
     # Suppress PM2's first-run banner so stdout remains a single JSON array.
     $inspection = Invoke-Pm2Inspection -Pm2Command $pm2Command -Arguments @('jlist', '--silent')
+    if ($inspection.ExitCode -ne 0) { throw 'jlist failed' }
     $json = ($inspection.Output | Out-String).Trim()
-    if ($inspection.ExitCode -ne 0 -or !$json.StartsWith('[')) { throw 'invalid jlist' }
-    $apps = @(ConvertFrom-Pm2List -Json $json -SwitchKeys $YidaSwitchKeys | Where-Object { $_.name -eq $Pm2AppName })
   }
   catch {
     throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: unable to inspect the PM2 app'
   }
+  $apps = @(ConvertFrom-Pm2List -Json $json -AppName $Pm2AppName | Where-Object { $_.name -eq $Pm2AppName })
   if (!$apps.Count) { return }
   if ($apps.Count -ne 1 -or $apps[0].name -cne $Pm2AppName -or
       !(Test-Pm2AppMatchesTarget -App $apps[0] -ExpectedScriptPath $expectedScriptPath -ExpectedCwd $resolvedRoot)) {
@@ -447,8 +490,89 @@ function Get-VerifiedPm2Target {
   return $apps[0]
 }
 
+# PM2 merges the entire CLI environment on --update-env. Only the running
+# application's own settings may be used as the base for a YiDa activation.
+function Get-Pm2PreservedSettings {
+  param([object]$App, [switch]$Recreate)
+
+  $application = $App.pm2_env.env
+  if ($null -eq $application -or [string]::IsNullOrWhiteSpace($application.PM2_HOME) -or
+      (ConvertTo-ComparablePath $application.PM2_HOME) -ne (ConvertTo-ComparablePath $env:PM2_HOME)) {
+    throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: cannot confirm the PM2 application environment'
+  }
+
+  $settings = @{}
+  foreach ($property in $application.PSObject.Properties) {
+    $name = $property.Name
+    if ($YidaSwitchKeys -contains $name -or $name -eq 'METASHEET_ONPREM_ENV_FILE') { continue }
+    if ($RetiredSensitiveEnvKeys -contains $name -and !$envFileKeys.ContainsKey($name)) { continue }
+    if ($property.Value -isnot [string]) {
+      throw "PACKAGE_PM2_CONFIG_UNVERIFIED: invalid application setting $name"
+    }
+    $top = $App.pm2_env.PSObject.Properties[$name]
+    if ($null -ne $top -and ($top.Value -isnot [string] -or $top.Value -cne $property.Value)) {
+      throw "PACKAGE_PM2_CONFIG_MISMATCH: PM2 views disagree on $name"
+    }
+    # PM2 God.prepare generates a new UUID when delete/start replaces the
+    # definition. Never replay that ID. Ordinary restarts still compare it.
+    if ($Recreate -and $name -ceq 'unique_id' -and
+        $property.Value -cmatch '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$') {
+      continue
+    }
+    $settings[$name] = $property.Value
+  }
+  # PM2 can retain an integration switch in the process view alone.
+  foreach ($property in $App.pm2_env.PSObject.Properties) {
+    if ($property.Name -like 'INTEGRATION_YIDA_*' -and $YidaSwitchKeys -notcontains $property.Name -and
+        !$settings.ContainsKey($property.Name)) {
+      throw "PACKAGE_PM2_CONFIG_UNVERIFIED: missing application setting $($property.Name)"
+    }
+  }
+  return $settings
+}
+
+function Invoke-YidaActivation {
+  param([hashtable]$Preserved, [switch]$Recreate)
+
+  $command = Get-Command -Name $pm2Command -ErrorAction Stop
+  $target = $Preserved.Clone()
+  foreach ($name in $YidaSwitchKeys + @('METASHEET_ONPREM_ENV_FILE')) {
+    $value = [Environment]::GetEnvironmentVariable($name, 'Process')
+    if ($null -ne $value) { $target[$name] = $value }
+  }
+
+  # Keep the existing PM2 shim resolution (including .cmd and .ps1).
+  # Scope the replacement to this invocation even when the shim fails.
+  $caller = [Environment]::GetEnvironmentVariables('Process')
+  # PowerShell can coerce $null to an empty string, which .NET 9 keeps.
+  $remove = [System.Management.Automation.Language.NullString]::Value
+  try {
+    foreach ($name in $caller.Keys) {
+      if (!$target.ContainsKey($name)) { [Environment]::SetEnvironmentVariable($name, $remove, 'Process') }
+    }
+    foreach ($name in $target.Keys) {
+      [Environment]::SetEnvironmentVariable($name, $target[$name], 'Process')
+    }
+    if ($Recreate) {
+      & $command delete $Pm2AppName
+      if ($LASTEXITCODE -ne 0) { throw 'pm2 delete failed while retiring test settings' }
+      Start-Pm2App -Pm2Command $command.Source -ConfigPath $ecosystemConfig -AppName $Pm2AppName -EnvName $Pm2Env
+    } else {
+      & $command restart $Pm2AppName --update-env
+      if ($LASTEXITCODE -ne 0) { throw 'pm2 restart failed during YiDa activation' }
+    }
+  } finally {
+    foreach ($name in [Environment]::GetEnvironmentVariables('Process').Keys) {
+      if (!$caller.Contains($name)) { [Environment]::SetEnvironmentVariable($name, $remove, 'Process') }
+    }
+    foreach ($name in $caller.Keys) {
+      [Environment]::SetEnvironmentVariable($name, $caller[$name], 'Process')
+    }
+  }
+}
+
 function Assert-Pm2UpgradeConfiguration {
-  param([switch]$RequireOnline, [switch]$BeforeActivation)
+  param([switch]$RequireOnline, [switch]$BeforeActivation, [hashtable]$Preserved, [switch]$Recreate)
 
   $app = Get-VerifiedPm2Target
   if ($BeforeActivation -and (Get-FileHash -LiteralPath $envFile -Algorithm SHA256).Hash -ne $ExpectedEnvHash) {
@@ -496,6 +620,22 @@ function Assert-Pm2UpgradeConfiguration {
     throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend uses a different configuration file'
   }
   if ($BeforeActivation) { return $app }
+  # Check both PM2 views before planning, migrating or writing the file.
+  # An older upgrade target may still lack the binding required for rollback.
+  if ($VerifyUpgradeConfig -and ($YidaActivation -eq 'upgrade' -or $RequireOnline)) {
+    $null = Get-Pm2PreservedSettings -App $app
+  }
+  if ($null -ne $Preserved) {
+    $actual = Get-Pm2PreservedSettings -App $app -Recreate:$Recreate
+    if ($actual.Count -ne $Preserved.Count) {
+      throw 'PACKAGE_PM2_CONFIG_MISMATCH: the set of application settings changed during activation'
+    }
+    foreach ($name in $Preserved.Keys) {
+      if (!$actual.ContainsKey($name) -or $actual[$name] -cne $Preserved[$name]) {
+        throw "PACKAGE_PM2_CONFIG_MISMATCH: setting outside the seven switches changed: $name"
+      }
+    }
+  }
   Write-Host '[attendance-onprem-start-pm2] verified database configuration and seven YiDa settings against PM2'
   if ($ReadUpgradeBackendPid) {
     $backendPid = 0
@@ -584,7 +724,8 @@ New-Item -ItemType Directory -Force -Path (Join-Path $resolvedRoot 'output\logs'
 $pm2Command = Resolve-Pm2Command -BaseDir $resolvedRoot
 $expectedScriptPath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\index.js'
 # Check the binding again before any verified restart or deletion. Ordinary
-# startup retains its recovery path for stale or uninspectable definitions.
+# startup retains its recovery path for stale definitions, but also stops when
+# the PM2 list cannot be parsed.
 $existingApp = if ($YidaActivation) {
   Assert-Pm2UpgradeConfiguration -BeforeActivation -RequireOnline:($YidaActivation -eq 'rollback')
 } elseif ($VerifyStartedConfig) {
@@ -593,7 +734,14 @@ $existingApp = if ($YidaActivation) {
   Get-Pm2AppProcess -Pm2Command $pm2Command -AppName $Pm2AppName
 }
 
-if ($null -ne $existingApp) {
+$preservedSettings = $null
+$retire = $false
+if ($YidaActivation -and $null -ne $existingApp) {
+  $retire = Test-Pm2AppHasRetiredSensitiveEnvKey -App $existingApp -KeyNames $RetiredSensitiveEnvKeys -EnvFileKeys $envFileKeys
+  $preservedSettings = Get-Pm2PreservedSettings -App $existingApp -Recreate:$retire
+  Invoke-YidaActivation -Preserved $preservedSettings -Recreate:$retire
+}
+elseif ($null -ne $existingApp) {
   if (Test-Pm2AppHasRetiredSensitiveEnvKey -App $existingApp -KeyNames $RetiredSensitiveEnvKeys -EnvFileKeys $envFileKeys) {
     Write-Host "[attendance-onprem-start-pm2] deleting pm2 app definition for $Pm2AppName to retire sensitive/test-only env keys"
     & $pm2Command delete $Pm2AppName
@@ -644,7 +792,9 @@ else {
   }
 }
 
-if ($VerifyStartedConfig) { Assert-Pm2UpgradeConfiguration -RequireOnline }
+if ($VerifyStartedConfig -or $YidaActivation) {
+  Assert-Pm2UpgradeConfiguration -RequireOnline -Preserved $preservedSettings -Recreate:$retire
+}
 if ($ExpectedEnvHash -and (Get-FileHash -LiteralPath $envFile -Algorithm SHA256).Hash -ne $ExpectedEnvHash) {
   throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed during PM2 verification'
 }

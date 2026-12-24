@@ -215,6 +215,7 @@
                  ability (`[fe-47]`: adding a task to a list takes a direct role on it, the same
                  predicate). -->
             <TaskDetailEditor
+              ref="detailEditor"
               v-if="editorAvailable && editorState.draft"
               :task="detailResult.task"
               :draft="editorState.draft"
@@ -251,7 +252,7 @@
               <p data-testid="tasks-detail-depth">{{ t.depthLabel }}{{ detailResult.task.depth ?? 0 }}</p>
               <p v-if="detailResult.task.parentId" data-testid="tasks-detail-parent">
                 {{ t.parentLabel }}
-                <router-link :to="`/tasks/${encodeURIComponent(detailResult.task.parentId ?? '')}`">{{ detailResult.task.parentId }}</router-link>
+                <TaskParentLink :parent-id="detailResult.task.parentId" :before-request="peopleIdentityHolds" />
               </p>
               <ul data-testid="tasks-detail-children">
                 <li
@@ -472,6 +473,8 @@
               </p>
             </section>
 
+            <TaskActivity :task-id="detailResult.task.id" />
+
             <!-- M3 §3.7: delete, with an INLINE confirm step (no window.confirm — see the M3
                  frontend design doc). -->
             <section v-if="canDeleteTask" class="tasks-view__delete-task" data-testid="tasks-detail-delete-section">
@@ -633,29 +636,40 @@
               <!-- The optional due date: with one, the create request carries the date (and the time
                    when set) with the browser's zone, the same zone the detail editor fills in, and
                    no reminder key, so the server sets the default reminder on create. -->
-              <label class="tasks-view__create-due">
-                {{ t.createDueDateLabel }}
-                <input
+              <div class="tasks-view__create-due">
+                <label for="tasks-create-due-date">{{ t.createDueDateLabel }}</label>
+                <MsDatePicker
+                  :key="`date-${createDueControlVersion}`"
+                  id="tasks-create-due-date"
                   v-model="newDueDate"
-                  type="date"
+                  quick
                   data-testid="tasks-create-due-date"
+                  :aria-label="t.createDueDateLabel"
                   :aria-describedby="newDueDate !== '' ? 'tasks-create-due-note' : undefined"
+                  @input.stop
+                  @change.stop
+                  @invalid="onCreateDueDateInvalid"
                 />
-              </label>
-              <label class="tasks-view__create-due">
-                {{ t.createDueTimeLabel }}
-                <input
+              </div>
+              <div class="tasks-view__create-due">
+                <label for="tasks-create-due-time">{{ t.createDueTimeLabel }}</label>
+                <MsTimePicker
+                  :key="`time-${createDueControlVersion}`"
+                  id="tasks-create-due-time"
+                  ref="createDueTimePicker"
                   v-model="newDueTime"
-                  type="time"
-                  step="60"
                   data-testid="tasks-create-due-time"
+                  :aria-label="t.createDueTimeLabel"
                   :disabled="newDueDate === ''"
+                  @input.stop
+                  @change.stop
+                  @invalid="onCreateDueTimeInvalid"
                 />
-              </label>
+              </div>
               <button
                 type="submit"
                 data-testid="tasks-create-submit"
-                :disabled="creating || newTitle.trim().length === 0"
+                :disabled="creating || newTitle.trim().length === 0 || createDueInvalid"
               >{{ t.create }}</button>
             </form>
             <TaskPeoplePicker
@@ -740,6 +754,7 @@
               :identity-holds="peopleIdentityHolds"
               :reload-items="reloadListQuietly"
               @org-missing="onListsOrgMissing"
+              @forbidden="onPersonalBoardForbidden"
             >
               <template #row="{ item: task }">
                 <router-link
@@ -854,7 +869,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { onAuthSessionSwitch } from '../../composables/authPrincipal'
 import { useAuth } from '../../composables/useAuth'
@@ -898,6 +913,7 @@ import {
 } from '../../tasks/tasksApi'
 import { isSameDispatchIdentity, readDispatchIdentity } from '../../tasks/recordTaskDispatchIdentity'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
+import { createTaskAttempt } from '../../tasks/taskCreateAttempt'
 import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
@@ -930,13 +946,17 @@ import {
   type EditorState,
   type TaskDraft,
 } from '../../tasks/tasksDraft'
+import TaskActivity from './TaskActivity.vue'
 import TaskPeoplePicker, { type TaskPeoplePicked, type TaskPeoplePickerMode } from '../../tasks/TaskPeoplePicker.vue'
 import TaskPicker, { type TaskPicked } from '../../tasks/TaskPicker.vue'
 import TaskDetailEditor from './TaskDetailEditor.vue'
 import TaskDetailLists, { type DetailListsError, type MyListsState } from './TaskDetailLists.vue'
 import TaskListsSidebar from './TaskListsSidebar.vue'
+import TaskParentLink from './TaskParentLink.vue'
 import TaskPersonalGroups from './TaskPersonalGroups.vue'
 import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
+import MsDatePicker from '../../shared/date/MsDatePicker.vue'
+import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { cameFromTodo } from '../../todo/todoReturn'
 
 const route = useRoute()
@@ -1008,6 +1028,7 @@ type ListRenderState =
 const listResult = ref<ListRenderState>({ kind: 'loading' })
 const overdueIds = useOverdueTaskRows(() => listResult.value.kind === 'ok' ? listResult.value.items : [])
 const loadingMore = ref(false)
+const loadedMore = ref(false)
 const loadMoreFailed = ref(false)
 const refreshingList = ref(false)
 
@@ -1048,8 +1069,18 @@ const createPeoplePickerOpen = ref(false)
 // the date clears the time too: the time control is off without a date.
 const newDueDate = ref('')
 const newDueTime = ref('')
+const createDueDateInvalid = ref(false)
+const createDueTimeInvalid = ref(false)
+const createDueInvalid = computed(() => createDueDateInvalid.value || createDueTimeInvalid.value)
+const createDueControlVersion = ref(0)
+const createDueTimePicker = ref<InstanceType<typeof MsTimePicker> | null>(null)
 watch(newDueDate, (date) => {
-  if (date === '') newDueTime.value = ''
+  if (date !== '') return
+  newDueTime.value = ''
+  createDueTimeInvalid.value = false
+  void nextTick(() => {
+    if (newDueDate.value === '') createDueTimePicker.value?.reset()
+  })
 })
 // The pre-check result of the due fields (`buildCreateDue`); nothing is sent while it is set.
 // Any edit of the date or the time drops it, so it never outlives the values it was about.
@@ -1057,7 +1088,22 @@ const createDueError = ref<CreateDueCode | null>(null)
 watch([newDueDate, newDueTime], () => {
   createDueError.value = null
 })
+function onCreateDueDateInvalid(invalid: boolean): void {
+  createDueDateInvalid.value = invalid
+  createDueError.value = null
+}
+function onCreateDueTimeInvalid(invalid: boolean): void {
+  createDueTimeInvalid.value = invalid
+  createDueError.value = null
+}
+function resetCreateDueControls(): void {
+  createDueDateInvalid.value = false
+  createDueTimeInvalid.value = false
+  createDueError.value = null
+  createDueControlVersion.value += 1
+}
 const creating = ref(false)
+const ordinaryCreateAttempt = createTaskAttempt()
 let createSubmission = 0
 const createErrorVisible = ref(false)
 const createErrorInvalidTitle = ref(false)
@@ -1145,6 +1191,7 @@ function peopleIdentityHolds(): boolean {
   searchInput.value = ''
   activeSearch.value = ''
   resetCreatePeople()
+  ordinaryCreateAttempt.reset()
   creating.value = false
   createErrorVisible.value = false
   createErrorInvalidTitle.value = false
@@ -1351,6 +1398,7 @@ async function loadList(): Promise<void> {
   if (!peopleIdentityHolds()) return
   const mine = ++listGeneration
   loadingMore.value = false
+  loadedMore.value = false
   loadMoreFailed.value = false
   refreshingList.value = false
   listResult.value = { kind: 'loading' }
@@ -1377,16 +1425,22 @@ async function loadList(): Promise<void> {
 /** M4 (design §4.6, `[fe-40]`): the list re-read in place for the assigned view's grouping board
  *  (its refresh button, and after a write the server answered 404) — the rows stay on screen until
  *  the answer lands, so the board keeps its state. The answer reads like `loadList`'s, under the
- *  same generation. */
-async function reloadListQuietly(): Promise<void> {
-  if (!peopleIdentityHolds()) return
+ *  Automatic transient failures retain that state, and automatic reads leave Load More alone. */
+async function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
+  const automatic = isCurrent !== undefined
+  if (automatic && (loadingMore.value || loadedMore.value || refreshingList.value)) return
+  if (!peopleIdentityHolds() || isCurrent?.() === false) return
   const mine = ++listGeneration
-  loadingMore.value = false
-  loadMoreFailed.value = false
-  refreshingList.value = true
+  if (!automatic) {
+    loadingMore.value = false
+    loadedMore.value = false
+    loadMoreFailed.value = false
+    refreshingList.value = true
+  }
   const result = await readList()
   if (mine !== listGeneration || !peopleIdentityHolds()) return
-  refreshingList.value = false
+  if (!automatic) refreshingList.value = false
+  if (isCurrent?.() === false || (automatic && result.kind === 'error')) return
   if (result.kind === 'ok') {
     listResult.value =
       result.items.length === 0
@@ -1432,6 +1486,7 @@ async function loadMoreTasks(): Promise<void> {
       await loadList()
       return
     }
+    loadedMore.value = true
     listResult.value = {
       kind: 'ok',
       items,
@@ -1456,7 +1511,11 @@ let detailGeneration = 0
 async function loadDetail(id: string): Promise<void> {
   if (!peopleIdentityHolds()) return
   const mine = ++detailGeneration
-  detailResult.value = { kind: 'loading' }
+  // A secondary action can refresh this same task while the editor still has invalid text.
+  // Keep it mounted only for that read. Any failure or lost access still replaces it below.
+  if (!detailEditor.value?.entryInvalid || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) {
+    detailResult.value = { kind: 'loading' }
+  }
   const result = await getTask(id)
   if (mine !== detailGeneration || !peopleIdentityHolds()) return
   detailResult.value = result.kind === 'ok' ? { kind: 'ok', task: result.task } : { kind: result.kind }
@@ -1562,6 +1621,7 @@ async function enterDetail(id: string): Promise<void> {
 function switchView(view: TaskView): void {
   if (view === currentView.value) return
   listPageToken += 1
+  ordinaryCreateAttempt.reset()
   createdHidden.value = null
   currentView.value = view
   void loadList()
@@ -1572,6 +1632,7 @@ function switchView(view: TaskView): void {
 function switchStatus(status: TaskStatusFilter): void {
   if (status === currentStatus.value) return
   listPageToken += 1
+  ordinaryCreateAttempt.reset()
   createdHidden.value = null
   currentStatus.value = status
   writeTaskStatusFilter(status)
@@ -1650,11 +1711,12 @@ function clearCreateForm(): void {
   newTitle.value = ''
   newDueDate.value = ''
   newDueTime.value = ''
+  resetCreateDueControls()
 }
 
 async function onCreate(): Promise<void> {
   const title = newTitle.value.trim()
-  if (!title || creating.value) return
+  if (!title || creating.value || createDueInvalid.value) return
   createdHidden.value = null
   createErrorVisible.value = false
   createErrorInvalidTitle.value = false
@@ -1685,12 +1747,15 @@ async function onCreate(): Promise<void> {
     ? otherAssignees.length === 0 ? undefined : [currentUserId.value!, ...otherAssignees]
     : otherAssignees
   try {
-    const result = await createTask({
+    const input = {
       title,
       completionMode,
       ...(assignees === undefined ? {} : { assignees }),
       ...due.keys,
-    })
+    }
+    const createKey = ordinaryCreateAttempt.keyFor(input)
+    const result = await createTask({ ...input, createKey })
+    ordinaryCreateAttempt.settle(createKey, result)
     // Same page-moved-on guard as `onComplete`/`onReopen` below — a late org_missing here would
     // otherwise flip `orgMissingFromAction`, which the detail-page template checks FIRST (before
     // its own states). A late success still notifies the badge bus because the task was created.
@@ -1708,6 +1773,7 @@ async function onCreate(): Promise<void> {
         && newTitle.value.trim() === title
         && newDueDate.value === dueDate
         && newDueTime.value === dueTime
+        && !createDueInvalid.value
         && newCompletionMode.value === completionMode
         && peopleMatch) {
         clearCreateForm()
@@ -2411,6 +2477,7 @@ function createDetailEditorState(): DetailEditorState {
   return { ...createEditorState(), base: null, reminderReloaded: false }
 }
 
+const detailEditor = ref<InstanceType<typeof TaskDetailEditor> | null>(null)
 const editorState = ref<DetailEditorState>(createDetailEditorState())
 
 // The editor needs a backend with `PATCH /api/tasks/:id`. That route and the detail's four S4 keys
@@ -2635,6 +2702,7 @@ if (typeof window !== 'undefined') window.addEventListener('storage', onPeopleSt
 
 onBeforeUnmount(() => {
   disposed = true
+  ordinaryCreateAttempt.reset()
   listGeneration += 1
   memberPeople.dispose()
   unsubscribeLists()
@@ -2647,6 +2715,13 @@ onBeforeUnmount(() => {
  *  list page shows the same guidance block as its own list read does. */
 function onListsOrgMissing(): void {
   orgMissingFromAction.value = true
+}
+
+function onPersonalBoardForbidden(): void {
+  listGeneration += 1
+  refreshingList.value = false
+  loadingMore.value = false
+  listResult.value = failedListState({ kind: 'forbidden' })
 }
 
 // RULED(2026-10-07): [own-25] (PR-3a, R12 (a1)) — adding needs a direct role on the task; the 404
@@ -2714,7 +2789,9 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 // reloads the list. Also clears any action-error state left over from whatever the viewer was
 // looking at before — it belongs to that stale id, not the one now showing.
 function resetPageState(): void {
+  ordinaryCreateAttempt.reset()
   createPeoplePickerOpen.value = false
+  resetCreateDueControls()
   actionErrorKind.value = null
   // A navigation away invalidates whatever detail action was in flight for the PREVIOUS id — bump
   // the token so that request's own `finally` (see `onDetailComplete`/`onDetailReopen`) can no
@@ -2866,8 +2943,21 @@ onMounted(loadPageForReader)
 
 .tasks-view__create-due {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tasks-view__create-due :deep(.ms-date),
+.tasks-view__create-due :deep(.ms-time-picker) {
+  max-width: 100%;
+}
+
+.tasks-view__create-due :deep(.ms-date__error),
+.tasks-view__create-due :deep(.ms-time-picker__error) {
+  max-width: 14rem;
+  overflow-wrap: anywhere;
 }
 
 .tasks-view__detail {

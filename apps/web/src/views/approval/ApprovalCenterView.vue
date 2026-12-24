@@ -303,6 +303,7 @@
           </el-button>
         </div>
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.pendingApprovals"
           :loading="store.loading"
@@ -314,6 +315,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           ref="pendingTableRef"
           :rows="store.pendingApprovals"
@@ -334,6 +336,7 @@
                attendance module via row-click and never show these). @click.stop on every
                reference so opening the popconfirm / reject dialog never also navigates the row. -->
           <template #actions="{ row }">
+            <BatchFillLink v-if="row.batchPost?.postLabel" :row="row" :is-zh="isZh" />
             <template v-if="isRowBatchSelectable(row)">
               <el-popconfirm
                 :title="inlineApproveConfirmTitle(row.title)"
@@ -400,6 +403,7 @@
           </span>
         </template>
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.myApprovals"
           :loading="store.loading"
@@ -411,6 +415,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.myApprovals"
           :loading="store.loading"
@@ -476,6 +481,7 @@
           </span>
         </template>
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.ccApprovals"
           :loading="store.loading"
@@ -487,6 +493,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.ccApprovals"
           :loading="store.loading"
@@ -509,6 +516,7 @@
 
       <el-tab-pane :label="t.tabCompleted" name="completed">
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.completedApprovals"
           :loading="store.loading"
@@ -520,6 +528,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.completedApprovals"
           :loading="store.loading"
@@ -545,6 +554,7 @@
            actor already acted, there is nothing left to do here). -->
       <el-tab-pane :label="t.tabProcessed" name="processed">
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.processedApprovals"
           :loading="store.loading"
@@ -556,6 +566,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.processedApprovals"
           :loading="store.loading"
@@ -761,8 +772,12 @@ import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals
 import { CENTER_EN, CENTER_ZH } from './approvalCenterLabels'
 import { ATTENDANCE_WORKFLOW_KEY } from './attendanceRowDisplay'
 import { useAttendanceFlowsEntry } from './useAttendanceFlowsEntry'
+import { apiFetch } from '../../utils/api'
+import { formatAttendanceRowInstant, readDeviceTimezone } from '../attendance/attendanceCompanyZoneDisplay'
+import { useAttendanceCompanyTimezone } from '../attendance/useAttendanceCompanyTimezone'
 import ApprovalMobileList from './ApprovalMobileList.vue'
 import ApprovalCenterTable from './ApprovalCenterTable.vue'
+import BatchFillLink from './BatchFillLink.vue'
 import ApprovalCenterDetailPane from './ApprovalCenterDetailPane.vue'
 import PageShell from '../../components/layout/PageShell.vue'
 import PageHeader from '../../components/layout/PageHeader.vue'
@@ -785,6 +800,31 @@ const allVisibleApprovals = computed<UnifiedApprovalDTO[]>(() => [
   ...store.completedApprovals,
   ...store.processedApprovals,
 ])
+// Company-zone display (owner ruling 2026-12-17; approval center included): attendance rows show
+// their created time in the company zone (the org's default attendance-rule zone). One rules/me
+// read, only for a viewer who may read attendance and only while the page holds an attendance row.
+// Each row's snapshot organization must equal the organization the zone was read for; any other
+// row, or no zone, gets the device zone with the attendance offset label (never `GMT`). Rows of
+// other approval kinds keep the shared formatter.
+// Access without a permission list (not yet loaded) reads as "no attendance access": no zone read.
+const canReadAttendance = computed(() => {
+  const access = approvalAccess?.value
+  if (!access || !Array.isArray(access.permissions)) return false
+  return canDecideCancelRoundWith(access) || access.permissions.includes('attendance:read')
+})
+const hasAttendanceRow = computed(() => allVisibleApprovals.value.some(isAttendanceApproval))
+const attendanceCompanyZone = useAttendanceCompanyTimezone({
+  send: apiFetch,
+  enabled: () => hasAttendanceRow.value && canReadAttendance.value,
+})
+function attendanceRowInstant(row: UnifiedApprovalDTO, value: string): string | null {
+  const orgId = row.formSnapshot?.orgId
+  return formatAttendanceRowInstant(value, isZh.value ? 'zh-CN' : 'en-US', typeof orgId === 'string' ? orgId : null, {
+    zone: attendanceCompanyZone.zone.value,
+    orgId: attendanceCompanyZone.serverOrgId.value,
+    state: attendanceCompanyZone.state.value,
+  }, readDeviceTimezone())
+}
 // `immediate: true` covers the case where a tab's data is already populated at setup time (e.g.
 // a fresh mount whose store was pre-loaded); every subsequent load (tab switch/page/search/filter)
 // re-fires this because `allVisibleApprovals` recomputes to a new array reference.
@@ -1562,7 +1602,8 @@ const activeFilterCount = computed(() => [
 // B3-03: `createdRange` holds plain `YYYY-MM-DD` day boundaries from the picker (or a deep link);
 // widen to inclusive day-start/day-end instants for the server, the same convention
 // ApprovalMetricsView's own since/until range uses. The day is the viewer's own (browser-zone) day,
-// the zone every time in this list is shown in, not the UTC day (localDayRange.ts).
+// not the UTC day (localDayRange.ts). Attendance rows show their created time in the company zone,
+// so for a viewer in another zone such a row's printed day can differ from the day picked here.
 const createdFromQuery = computed(() => (createdRange.value?.[0] ? localDayStartIso(createdRange.value[0]) : undefined))
 const createdToQuery = computed(() => (createdRange.value?.[1] ? localDayEndIso(createdRange.value[1]) : undefined))
 
@@ -1745,6 +1786,7 @@ async function handleExportCsv(): Promise<void> {
 let isInitialTabLoad = true
 
 function loadCurrentTab() {
+  attendanceCompanyZone.retryIfUnavailable()
   const filters = {
     search: searchText.value || undefined,
     status: (statusFilter.value || undefined) as ApprovalStatus | undefined,

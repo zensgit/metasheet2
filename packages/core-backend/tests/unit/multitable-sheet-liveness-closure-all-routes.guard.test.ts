@@ -1130,7 +1130,7 @@ function batchContextRoute(...steps: string[]): Exemption {
       && batchGateOrder(h.helpers.get('resultAuthority') ?? '',
         'await loadBatchSources(query, await actor(req), group.sheet_id, ids, false)', 'await buildRecordPatchContext(')
       && batchGateOrder(h.helpers.get('resultGroup') ?? '',
-        'SELECT g.*,p.sheet_id FROM multitable_batch_push_groups g',
+        'SELECT g.*,p.sheet_id,p.actor_id FROM multitable_batch_push_groups g',
         'JOIN multitable_batch_pushes p ON p.id=g.push_id WHERE g.instance_id=$1', '[instanceId]'),
   }
 }
@@ -1235,9 +1235,24 @@ const COVERED: Record<string, CoveredFile> = {
     },
   },
   [BATCH_ROUTES]: {
-    minHandlers: 13,
-    minInScope: 13,
+    minHandlers: 16,
+    minInScope: 16,
     exempt: {
+      'GET /sheets/:sheetId/batch-workflow-links': batchRoute(
+        'await loadBatchSources(query, await actor(req), req.params.sheetId, [], false)',
+        'if (!auth.capabilities.canManageAutomation) denied()', "await linkedProject(query, req.params.sheetId, source.access, 'manage')",
+        'presentWorkflowLinks(query, req.params.sheetId,'),
+      'PUT /sheets/:sheetId/batch-workflow-links': batchRoute(
+        'const before = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)',
+        'if (!initial.capabilities.canManageAutomation) denied()', 'await lockSharedBatchConfig(query,', 'sheetId: req.params.sheetId',
+        'const source = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)',
+        'if (!auth.capabilities.canManageAutomation) denied()', "await linkedProject(query, req.params.sheetId, source.access, 'manage')",
+        'await buildRecordPatchContext(req, query, req.params.sheetId,',
+        'saveWorkflowLinks(query, req.params.sheetId,'),
+      'GET /sheets/:sheetId/batch-workflow-options': batchRoute(
+        'await loadAuthorizedApprovalActor(access.userId!)',
+        'await loadBatchSources(query, access, req.params.sheetId, [])',
+        'await presentWorkflowLinks(query, req.params.sheetId,', 'await workflowSelection(query, req.params.sheetId,'),
       'GET /sheets/:sheetId/batch-result-config': batchRoute(
         'await loadBatchSources(query, await actor(req), req.params.sheetId, [], false)',
         'if (!auth.capabilities.canManageAutomation) denied()', 'FROM multitable_batch_result_configs'),
@@ -1259,7 +1274,9 @@ const COVERED: Record<string, CoveredFile> = {
         'await loadBatchSources(query, access, req.params.sheetId, input.recordIds)',
         'if (!auth.capabilities.canManageAutomation) denied()', 'await loadWorkflow(', 'await snapshot()', 'await snapshot()'),
       'POST /sheets/:sheetId/batch-pushes/preview': batchRoute(
-        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds)', 'await loadWorkflow(', 'await createBatchPlan('),
+        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds, true, repeated)',
+        'await resolveWorkflowLink(query, req.params.sheetId,', 'await workflowSelection(query, req.params.sheetId, source, link)',
+        'await createBatchPlan(', 'await resolveWorkflowLink(query, req.params.sheetId,', 'await loadWorkflow(', 'await createBatchPlan('),
       'GET /sheets/:sheetId/batch-pushes': batchRoute(
         'await loadBatchSources(query, access, req.params.sheetId, [])', 'FROM multitable_batch_pushes p'),
       'GET /batch-pushes/:pushId': batchPlanRoute(),
@@ -1267,14 +1284,16 @@ const COVERED: Record<string, CoveredFile> = {
       'POST /batch-pushes/:pushId/groups/:groupId/refresh': batchPlanRoute('UPDATE multitable_batch_push_groups SET records='),
       'POST /batch-pushes/:pushId/groups/:groupId/send': batchPlanRoute(
         'await submitBatchGroup(', 'async authorize(q, records, pinned)', 'await lockRecordLinkMultiTargetCreatePathOnQuery(q,',
-        'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id))', 'UPDATE multitable_batch_push_groups'),
+        'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id), true, true)', 'UPDATE multitable_batch_push_groups'),
       'GET /batch-push-context/:instanceId': batchContextRoute(
         'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()',
         'const group = await resultGroup(query, req.params.instanceId)',
-        'await loadBatchSources(query, requestAccess, group.sheet_id, group.records.map(record => record.id), false)', 'await completedBatchResults('),
+        'const ids = group.records.map(record => record.id)',
+        'await loadBatchSources(query, requestAccess, group.sheet_id, ids.filter(id => !invisible.has(id)), false)', 'await completedBatchResults('),
       'POST /batch-push-context/:instanceId/results': batchContextRoute(
         'const storedGroup = await resultGroup(query, req.params.instanceId)', 'const group = { ...storedGroup,',
-        'await loadBatchSources(query, access, group.sheet_id, group.records.map(row => row.id), false)',
+        'await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false)',
+        'input.rows.some(row => !group.records.some(member => member.id === row.id))',
         'await activeResultRound(', 'const preWriteGuard = async', 'await resultAuthority(req, q, group, [row.id])', 'await receipt.insert('),
     },
   },
@@ -1291,8 +1310,8 @@ const COVERED: Record<string, CoveredFile> = {
     },
   },
   'routes/stock-preparation-row-handoffs.ts': {
-    minHandlers: 5,
-    minInScope: 5,
+    minHandlers: 11,
+    minInScope: 11,
     exempt: {
       'GET /stock-prep-flow-context/:instanceId': {
         reason: 'INSTANCE-ADDRESSED read: first admits the native approval, then resolves the original sheet only '
@@ -1320,7 +1339,7 @@ const COVERED: Record<string, CoveredFile> = {
       'PATCH /sheets/:sheetId/business-assistant/follow-up/items/:id': guardedFollowUp('patchFollowUpItem'),
     },
   },
-  'routes/business-assistant.ts': { minHandlers: 4, minInScope: 4, exempt: {} },
+  'routes/business-assistant.ts': { minHandlers: 7, minInScope: 7, exempt: {} },
   'routes/api-tokens.ts': {
     minHandlers: 15,
     minInScope: 7,
@@ -1750,17 +1769,54 @@ const GATE_HELPER = [
 ]
 
 describe('sheet-liveness closure over EVERY route file', () => {
+  const handoffFile = 'routes/stock-preparation-row-handoffs.ts'
+  const executionPath = '/sheets/:sheetId/stock-prep-execution-checks'
+
+  // The shared handler receives opposite modes from two public POST registrations. Pin the
+  // routing decision independently of the scanner's generic proof of their authorize middleware.
+  it.each([
+    { path: executionPath + '/read', write: false },
+    { path: executionPath, write: true },
+  ])('stock-prep execution checks at $path enforce their own transaction mode', ({ path, write }) => {
+    const matches = scan(handoffFile).handlers.filter(h => h.key === 'POST ' + path)
+    expect(matches).toHaveLength(1)
+    const [h] = matches
+    expect(guardOf(handoffFile, h!)).toBeTruthy()
+    const router = functionCode(handoffFile, 'stockPreparationRowHandoffsRouter')
+    expect(router).toContain(`router.post('${path}', authorize, executionRoute(${write}))`)
+    const route = h!.code.replace(/\s+/g, ' ')
+    const check = h!.helpers.get('executionCheck')!.replace(/\s+/g, ' ')
+    expect(route).toContain('write ? checkChange.safeParse(req.body) : checkRef.safeParse(req.body)')
+    expect(route).toMatch(/transaction\(async \(\{ query \}\) => \{ if \(!write\) await query\('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'\); return executionCheck\(req, query, deps, res.locals.stockPrepHandoffScope, parsed.data, write \? parsed.data as z.infer<typeof checkChange> : undefined\)/)
+    expect(check).toMatch(/if \(change\) await assertSheetLiveForUpdate\(q, initial.sheet\); const s = await scope\(req, q, 'fill'\)/)
+    const readOrWrite = check.indexOf('change ? await changeExecutionCheck(q, b, owners, s.actor,')
+    expect(readOrWrite).toBeGreaterThan(check.indexOf('await scope('))
+    expect(check.slice(readOrWrite)).toContain(': await readExecutionChecks(q, b, owners, s.actor)')
+  })
+
+  it('stock-prep fill progress rechecks the sheet inside the read-only snapshot before reading the visible rows', () => {
+    const matches = scan(handoffFile).handlers.filter(h => h.key === 'POST /sheets/:sheetId/stock-prep-fill-progress')
+    expect(matches).toHaveLength(1)
+    expect(guardOf(handoffFile, matches[0]!)).toBeTruthy()
+    const route = matches[0]!.code.replace(/\s+/g, ' ')
+    expect(route).toMatch(/transaction\(async \(\{ query \}\) => \{ await query\('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'\); const s = await scope\(req, query, 'fill'\)/)
+    expect(route).toMatch(/if \(!s \|\| !initial .*?\) return \{ available: false \}; return readFillProgress\(req, query, deps, s,/)
+  })
+
   it('BATCH: detects an ignored refusal, a different sheet, or a missing check on either side of the configuration lock', () => {
     const source = readSource(BATCH_ROUTES)
     const check = (text: string, key: string) => {
       const handler = scanRouteSource(BATCH_ROUTES, text).handlers.find(h => h.key === key)!
       return COVERED[BATCH_ROUTES]!.exempt[key]!.stillTrue!(handler)
     }
+    const links = 'PUT /sheets/:sheetId/batch-workflow-links'
     const save = 'PUT /sheets/:sheetId/batch-result-config'
     const plan = 'GET /batch-pushes/:pushId'
     const context = 'GET /batch-push-context/:instanceId'
-    for (const key of [save, plan, context]) expect(check(source, key), key).toBe(true)
+    for (const key of [save, links, plan, context]) expect(check(source, key), key).toBe(true)
     for (const [key, from, to] of [
+      [links, 'if (!initial.capabilities.canManageAutomation) denied()', ''],
+      [links, 'if (!auth.capabilities.canManageAutomation) denied()\n        await linkedProject(query, req.params.sheetId, source.access, \'manage\')\n        const editor', 'const editor'],
       [save, "if (auth.sheetLiveness !== 'live') missing()", "if (auth.sheetLiveness !== 'live') void 0"],
       [save, 'if (!initialAuth.capabilities.canManageAutomation) denied()', ''],
       [save, 'if (!auth.capabilities.canManageAutomation) denied()\n        const ctx', 'const ctx'],

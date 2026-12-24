@@ -6984,13 +6984,40 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               return hold
             }
             async function stackFor(label: string) {
-              const st = await s3aStack(label, { pilot: true })
+              const { resolveOperatorValueScope } = require(path.join(PLUGIN_LIB, 'stock-preparation-operator-scope.cjs'))
+              const tenantPrincipalDirectory = {
+                async verifyTenantMembership({ userId, tenantId }: { userId: string; tenantId: string }) {
+                  return { member: userId === actorId && tenantId === st.scope.tenantId }
+                },
+              }
+              const st = await s3aStack(label, { pilot: true, serviceExtras: { tenantPrincipalDirectory } })
+              const actorId = st.users.puller.id
+              const registrationId = await st.registry.getActiveRegistrationId(st.scope)
+              expect(registrationId).toBeTruthy()
+              // Direct library calls must repeat the route's PULL, membership and principal checks.
+              const recheckAccess = async () => {
+                const current = await resolveOperatorValueScope({
+                  user: st.users.puller, authenticatedTenantId: st.scope.tenantId, explicitTenantIds: [st.scope.tenantId],
+                  tenantPrincipalDirectory, requiredTier: access.STOCK_PREP_PULL,
+                })
+                return current.actorId === actorId && current.tenantId === st.scope.tenantId
+                  && st.users.puller.id === actorId && st.users.puller.tenantId === st.scope.tenantId
+                  && access.satisfiesStockPrepAccess(st.users.puller.permissions, access.STOCK_PREP_PULL)
+              }
               const receiptMap = new Map<string, unknown>()
               const receipts = decisionsLib.createReadReceiptStore({ storage: { get: async (key: string) => (receiptMap.has(key) ? receiptMap.get(key) : null), set: async (key: string, value: unknown) => { receiptMap.set(key, value) } } })
-              const action = { actionId: st.action.actionId, source: st.action.source }
+              const action = { actionId: st.action.actionId, source: st.action.source, projectTarget: await st.registry.get(st.scope) }
+              expect(action.projectTarget?.sheetId).toBe(st.sheetId)
               const consult = () => st.refresh.governance.consult(st.scope)
               // PR-8 review fix N1-b: the route-built context also carries the in-transaction pilot read (the REAL reader).
-              const ctxOf = (consultValue: any) => ({ scope: st.scope, actorId: st.users.puller.id, tenantClaimVerified: true, action, consult: consultValue, store: st.refresh.store, projectWriteLock: st.lock, audit, receipts, readPilotWithin: (trx: any) => st.refresh.governance.readPilotWithin(st.scope, trx) })
+              const ctxOf = (consultValue: any) => ({
+                scope: st.scope, actorId, tenantClaimVerified: true, action, registrationId, consult: consultValue,
+                store: st.refresh.store, projectWriteLock: st.lock, audit, receipts,
+                readPilotWithin: (trx: any) => st.refresh.governance.readPilotWithin(st.scope, trx),
+                async lockDecisionRegistrationWithin(trx: any) {
+                  expect(await st.registry.getActiveRegistrationIdWithin(st.scope, trx)).toBe(registrationId)
+                },
+              })
               const seed = (holds: any[], verdicts: Record<string, string> = {}) => decisionVersionOf(st.scope).then((observed) => seedOpenHolds(st.refresh.store, st.scope, holds, observed, verdicts))
               const confirmDirect = async (hold: any) => {
                 const idOf = await seed([hold])
@@ -6999,7 +7026,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               const rowOf = async (id: string) => (await q(`SELECT status, claim_active, revision, ended_outcome FROM ${RT.continuation} WHERE id = $1`, [id])).rows[0]
               const openAbout = async (id: string) => (await q(`SELECT id, fingerprint, (detail->>'componentNewPositionCount')::int AS n FROM ${RT.hold} WHERE sheet_id = $1 AND continuation_id = $2 AND status = 'open' ORDER BY opened_at, id`, [st.sheetId, id])).rows
               const audits = async (mode: string) => (await auditRows(st.tenantId)).filter((entry: any) => entry.mode === mode).length
-              return { st, store: st.refresh.store, consult, ctxOf, seed, confirmDirect, rowOf, openAbout, audits }
+              return { st, store: st.refresh.store, consult, ctxOf, recheckAccess, seed, confirmDirect, rowOf, openAbout, audits }
             }
             const observed: Record<string, unknown> = {}
             // (a) the release facts: THE open relationship_reconfirm row under the lock, bound to the hold shown.
@@ -7013,11 +7040,11 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               await w.seed([reconfirmWithCount(id, 1)], { [id]: 'new_position_removed' })
               const landed = (await w.openAbout(id))[0]
               const lock0 = await lockRowOf(w.st.key)
-              const staleConsultBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh' }))
-              const staleBodyBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh', factsHoldId: landed.id, factsHoldFingerprint: landed.fingerprint }))
+              const staleConsultBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh' }, w.recheckAccess))
+              const staleBodyBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh', factsHoldId: landed.id, factsHoldFingerprint: landed.fingerprint }, w.recheckAccess))
               await w.seed([reconfirmWithCount(id, 0, { recomputed: true })], { [id]: 'new_position_removed' })
-              const recomputedConsultBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh' }))
-              const recomputedBodyBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh', factsHoldId: landed.id, factsHoldFingerprint: landed.fingerprint }))
+              const recomputedConsultBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh' }, w.recheckAccess))
+              const recomputedBodyBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh', factsHoldId: landed.id, factsHoldFingerprint: landed.fingerprint }, w.recheckAccess))
               const row = await w.rowOf(id)
               observed.a = {
                 shownCount: shown.n,
@@ -7036,7 +7063,9 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
                   endedAudits: await w.audits('continuation_ended'),
                 },
               }
-              const fresh = await settle(decisionsLib.end(w.ctxOf(await w.consult()), id, { revision: 1, outcome: 'release_to_normal_refresh' }))
+              const fresh = await settle<{ status: string; endedOutcome: string; holdsResolved: number }>(
+                decisionsLib.end(w.ctxOf(await w.consult()), id, { revision: 1, outcome: 'release_to_normal_refresh' }, w.recheckAccess),
+              )
               observed.aFresh = fresh.ok
                 ? { status: fresh.value.status, endedOutcome: fresh.value.endedOutcome, holdsResolved: fresh.value.holdsResolved, claimActive: (await w.rowOf(id)).claim_active, endedAudits: await w.audits('continuation_ended') }
                 : errOf(fresh)
@@ -7050,9 +7079,9 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               await w.seed([holdA, reconfirmWithCount(b.continuationId, 0)], { [a.continuationId]: 'source_scope_changed', [b.continuationId]: 'new_position_removed' })
               const consultT0 = await w.consult()
               const runbookAtConsult = consultT0.holds.filter((hold: any) => hold.runbookOnly === true).length
-              const escalated = await settle(decisionsLib.end(w.ctxOf(consultT0), a.continuationId, { revision: 1, outcome: 'escalate_special_repair' }))
+              const escalated = await settle(decisionsLib.end(w.ctxOf(consultT0), a.continuationId, { revision: 1, outcome: 'escalate_special_repair' }, w.recheckAccess))
               const lock0 = await lockRowOf(w.st.key)
-              const release = await settle(decisionsLib.end(w.ctxOf(consultT0), b.continuationId, { revision: 1, outcome: 'release_to_normal_refresh' }))
+              const release = await settle(decisionsLib.end(w.ctxOf(consultT0), b.continuationId, { revision: 1, outcome: 'release_to_normal_refresh' }, w.recheckAccess))
               observed.b = {
                 runbookAtConsult,
                 escalate: errOf(escalated),
@@ -7070,11 +7099,11 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               const holdId = idOf(fixture.hold)
               const consultT0 = await w.consult()
               const ctxT0 = w.ctxOf(consultT0)
-              const first = await decisionsLib.listHolds(ctxT0, { holdId })
+              const first = await decisionsLib.listHolds(ctxT0, { holdId }, w.recheckAccess)
               const entry = first.page.holds.find((item: any) => item.id === holdId)
               let receipt = first.readReceipt
               const pages = entry.pairPage ? entry.pairPage.count : 1
-              for (let index = 1; index < pages; index += 1) receipt = (await decisionsLib.listHolds(ctxT0, { holdId, pairCursor: index, receipt: receipt.id })).readReceipt
+              for (let index = 1; index < pages; index += 1) receipt = (await decisionsLib.listHolds(ctxT0, { holdId, pairCursor: index, receipt: receipt.id }, w.recheckAccess)).readReceipt
               const body = { holdId, holdFingerprint: entry.fingerprint, comparisonFingerprint: entry.comparisonFingerprint, evidenceFingerprint: entry.evidenceFingerprint, candidateId: entry.pairingFingerprint, readReceipt: receipt.id, basis: { kind: 'puller_confirmed_same_demand' }, acknowledge: { historyUnknown: true } }
               const recoveryAtConsult = refreshLanes.previewRecoveryOf(consultT0)
               const grant = await w.st.lock.acquire(w.st.key, { purpose: 'small_apply', runId: 's4-08c-apply', tenantId: w.st.tenantId })
@@ -7083,7 +7112,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               await w.store.finishExecution({ ...w.st.scope, executionId: execution.id, status: 'failed', written: 0, attemptedWrites: 1, errorCodes: ['SYNTHETIC'] })
               await guard.release()
               const lock0 = await lockRowOf(w.st.key)
-              const stale = await settle(decisionsLib.confirm(ctxT0, body))
+              const stale = await settle(decisionsLib.confirm(ctxT0, body, w.recheckAccess))
               observed.c = {
                 recoveryAtConsult,
                 leaseFreeBeforeConfirm: lock0.lease_id === null,

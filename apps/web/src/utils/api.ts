@@ -38,6 +38,8 @@ let authRedirecting = false
 export interface ApiFetchOptions extends RequestInit {
   /** Recheck a draft's original session against the exact headers about to be sent. */
   assertSession?: (headers: Headers) => void
+  /** Runs only before a 401 sign-out or a password-change redirect. */
+  assertAuthSession?: () => void
   suppressUnauthorizedRedirect?: boolean
   /** A 401 leaves this page open so it can offer its own sign-in flow. */
   reauthenticateInPlace?: boolean
@@ -332,7 +334,12 @@ function dispatch(url: string, init: RequestInit, bypassDeleteFallback: boolean)
   return rawFetch(url, init)
 }
 
-async function fetchWithTransportCopy(url: string, init: RequestInit, bypassDeleteFallback = false): Promise<Response> {
+async function fetchWithTransportCopy(
+  url: string,
+  init: RequestInit & { headers: Headers },
+  bypassDeleteFallback: boolean,
+  assertSession?: ApiFetchOptions['assertSession'],
+): Promise<Response> {
   const signal = init.signal as AbortSignal | null | undefined
   const maxRetries = isIdempotentRead(init) ? NETWORK_RETRY_DELAYS_MS.length : 0
   let attempt = 0
@@ -349,6 +356,9 @@ async function fetchWithTransportCopy(url: string, init: RequestInit, bypassDele
       // cancelled never buys another attempt (nor an outage message for their own
       // cancellation). Duplicating that check here would be untestable dead weight.
       await waitUnlessAborted(NETWORK_RETRY_DELAYS_MS[attempt], signal)
+      // Another tab may have switched sessions during backoff before its storage event arrives.
+      // Check the exact headers this GET/HEAD will replay.
+      assertSession?.(init.headers)
       attempt += 1
     }
   }
@@ -364,6 +374,7 @@ export async function apiFetch(
   const base = getApiBase()
   const {
     assertSession,
+    assertAuthSession,
     suppressUnauthorizedRedirect = false,
     reauthenticateInPlace = false,
     omitHeaders = [],
@@ -406,7 +417,7 @@ export async function apiFetch(
     response = await fetchWithTransportCopy(`${base}${path}`, {
       ...requestOptions,
       headers,
-    }, bypassDeleteFallback)
+    }, bypassDeleteFallback, assertSession)
   } catch (error) {
     if (!diagnose) throw error
     throw await explainTransportFailure(error, {
@@ -426,6 +437,7 @@ export async function apiFetch(
   // An old response must not sign out or redirect a newer session.
   assertSession?.(headers)
   if (response.status === 401 && !suppressUnauthorizedRedirect) {
+    assertAuthSession?.()
     if (reauthenticateInPlace) {
       // Another tab may have completed sign-in while this request was in flight.
       const currentToken = getStoredAuthToken()
@@ -446,6 +458,7 @@ export async function apiFetch(
     }
     if (passwordChangeRequired) {
       assertSession?.(headers)
+      assertAuthSession?.()
       handlePasswordChangeRequired(path)
     }
   }

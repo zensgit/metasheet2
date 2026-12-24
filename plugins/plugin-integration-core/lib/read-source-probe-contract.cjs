@@ -137,8 +137,8 @@ function requiredNamedInputsForConfig(config) {
   return Object.freeze([])
 }
 
-function assertS1NormalizedConfig(config) {
-  const result = validateReadSourceConfig(config)
+function assertS1NormalizedConfig(config, options) {
+  const result = validateReadSourceConfig(config, options)
   if (!result.valid) {
     throw new ReadSourceProbeContractError('config_invalid')
   }
@@ -151,7 +151,8 @@ function assertS1NormalizedConfig(config) {
   return result.normalized
 }
 
-function normalizeReadSourceProbeContract(input) {
+// `authoring: true` for a draft being tried; omitted for an approved row being read (see read-source-config).
+function normalizeReadSourceProbeContract(input, { authoring = false } = {}) {
   if (!isPlainObject(input)) {
     throw new ReadSourceProbeContractError('not_object')
   }
@@ -165,7 +166,7 @@ function normalizeReadSourceProbeContract(input) {
     throw new ReadSourceProbeContractError('bounded_smoke_invalid')
   }
 
-  const config = assertS1NormalizedConfig(input.config)
+  const config = assertS1NormalizedConfig(input.config, { authoring })
   // BL2 full-field contract lock (owner review of #3689, constraint 1). This is the single choke point
   // both the S2-b probe and the configured read pass through, so a config carrying the by-material
   // BOM-list preset identity with ANY drifted key field (filter column, container path, endpoint, output
@@ -183,8 +184,8 @@ function normalizeReadSourceProbeContract(input) {
     requiredKind: config.requiredKind,
     object: config.object,
     mode: config.mode,
-    readPath: config.readPath,
-    readMethod: config.readMethod,
+    // Absent on the SQL shape: a table read has no outbound path for anything downstream to follow.
+    ...(config.readPath === undefined ? {} : { readPath: config.readPath, readMethod: config.readMethod }),
     operations: Object.freeze(['read']),
     requiredNamedInputs: requiredNamedInputsForConfig(config),
     containers,

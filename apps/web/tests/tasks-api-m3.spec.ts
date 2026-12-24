@@ -870,7 +870,17 @@ describe('getParentCandidates', () => {
     expect(h.apiFetch).toHaveBeenCalledTimes(1)
     const [path, options] = lastCall()
     expect(path).toBe('/api/tasks/t%201%2Fx/parent-candidates')
-    expect(options).toBeUndefined()
+    expect(options).toEqual({ assertSession: expect.any(Function) })
+    const guard = options?.assertSession as () => void
+    const previous = localStorage.getItem('auth_token')
+    try {
+      expect(guard).not.toThrow()
+      localStorage.setItem('auth_token', 'next-reader')
+      expect(guard).toThrow('TODO_SESSION_CHANGED')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
     expect(result).toEqual({ kind: 'ok', items: [{ id: 'p1', title: 'Alpha' }, { id: 'p 2', title: '' }] })
   })
 

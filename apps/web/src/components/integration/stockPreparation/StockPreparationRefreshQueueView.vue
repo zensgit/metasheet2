@@ -1,5 +1,11 @@
 <template>
+  <p v-if="expired" role="alert" data-testid="stock-prep-refresh-session-expired">
+    {{ bi('登录状态已变化，请从备料工作台重新打开项目。', 'Session changed. Reopen the project from the workbench.') }}
+  </p>
   <section
+    v-else
+    @click.capture="guardInteraction"
+    @submit.capture="guardInteraction"
     class="sp-refresh"
     data-testid="stock-prep-refresh-queue"
     :data-refresh-rendering="rendering"
@@ -25,12 +31,62 @@
           class="sp-refresh__button"
           data-testid="stock-prep-refresh-holds"
           :disabled="busy"
-          @click="reload()"
-        >{{ busy ? bi('正在读取…', 'Reading…') : bi('重新读取', 'Read again') }}</button>
+          @click="!busy && reload()"
+        >{{ queueBusy ? bi('正在读取…', 'Reading…') : bi('重新读取', 'Read again') }}</button>
+        <template v-if="rendering === 'holds' && cardsLinked && !deferredView">
+          <button
+            type="button" class="sp-refresh__link" data-testid="stock-prep-refresh-hold-details"
+            :aria-expanded="cardsExpanded" @click="cardsExpanded = !cardsExpanded"
+          >{{ cardsExpanded ? bi('收起逐项明细', 'Hide item details') : bi('查看逐项明细和需求依据', 'Show item details and demand evidence') }}</button>
+          <span v-if="!deferredItems.length" class="sp-refresh__hint">{{ bi('未核实的物料可暂缓。符合条件的物料可在「变更计划」单独下发。', 'You can defer unverified items. Dispatch eligible items separately from the change plan.') }}</span>
+        </template>
+      </div>
+
+      <StockPreparationExecutionHistory
+        v-if="historyAvailable"
+        :key="recoveryGeneration"
+        :api="api"
+        :project-no="openedProjectNo"
+        @access-lost="onReadRefused"
+      />
+
+      <StockPreparationReductionHistory
+        v-if="historyAvailable" :key="'reductions:' + recoveryGeneration"
+        :project-no="openedProjectNo" :scope="scope" :is-current="sessionCurrent" @access-lost="onReadRefused"
+      />
+      <div
+        v-for="check in reductionChecks" :key="check.operationId" class="sp-refresh__notice"
+        data-testid="stock-prep-reduction-recovery" role="status"
+      >
+        <p>{{ bi('扣减结果待核实。核对只查询原回执，不会再次扣减。', 'Reduction outcome unknown. Checking the original receipt will not deduct again.') }}</p>
+        <p>{{ bi('操作编号', 'Operation ID') }} <code class="sp-refresh__token">{{ check.operationId }}</code></p>
+        <button
+          type="button" class="sp-refresh__button" data-testid="stock-prep-reduction-recover"
+          data-capability-control="stock-prep-reduction-recover" :disabled="busy" @click="verifyReduction(check)"
+        >{{ checkingReduction === check.operationId ? bi('正在核对…', 'Checking…') : bi('核实扣减回执', 'Check reduction receipt') }}</button>
+        <p v-if="failedReduction === check.operationId" data-testid="stock-prep-reduction-unresolved" role="alert">
+          {{ bi('暂时无法确认是否已扣减。请稍后再次核实或查看扣减历史，核实前请勿重复提交。',
+            'The outcome is still unknown. Check again later or review the reduction history before submitting another reduction.') }}
+        </p>
       </div>
 
       <p v-if="notice" class="sp-refresh__notice" data-testid="stock-prep-refresh-notice" role="status">
         {{ bi(notice.zh, notice.en) }}
+        <button
+          v-if="notice.dispatchBinding && openDispatchedTodo && api.materialRules && receiptQueueReady"
+          type="button" class="sp-refresh__link" data-testid="stock-prep-dispatched-todo"
+          :disabled="busy || openingTodo === notice" @click="openReceiptTodo"
+        >{{ openingTodo === notice ? bi('核对中…', 'Checking…')
+          : notice.dispatchRecordId ? bi('在待填写中打开本行', 'Open this row in pending entries')
+            : bi('打开待填写', 'Open pending entries') }}</button>
+        <button
+          v-if="notice.batchHistory && openDispatchedHistory"
+          type="button" class="sp-refresh__link" data-testid="stock-prep-dispatch-open-batch-history"
+          :disabled="busy" @click="notice?.batchHistory && openDispatchBatchHistory(openedProjectNo)"
+        >{{ bi('按批次查看', 'View by batch') }}</button>
+      </p>
+      <p v-if="!loaded && draftSuspended" class="sp-refresh__notice" role="status">
+        {{ bi('方案草稿仅在本页临时保留。重新读取后将核对订单与权限。', 'Your draft is held on this page only. Reload to verify the order and your access.') }}
       </p>
 
       <p v-if="errorCode" class="sp-refresh__error" data-testid="stock-prep-refresh-error" role="alert">
@@ -42,16 +98,14 @@
         </button>
       </p>
 
-      <!-- THE THREE RENDERINGS (plan §8) — never one for another. PR-9 (R-77 ①): plus `review_pending` — no hold, but a
-           written content change awaits its review (the review section renders below), never 「无待处理」. S6-3 (R-91):
-           plus `recovery_pending` — no hold, but the last write did not finish (the recovery card renders below). -->
+      <!-- The queue can be empty while a confirmed plan, execution, recovery or review remains open. -->
       <p
-        v-if="rendering === 'not_governed' || rendering === 'unreadable' || rendering === 'none_pending' || rendering === 'review_pending' || rendering === 'recovery_pending'"
+        v-if="stateCopy"
         class="sp-refresh__state"
         data-testid="stock-prep-refresh-state"
       >
-        {{ bi(plainFor(rendering).zh, plainFor(rendering).en) }}
-        <span class="sp-refresh__hint">{{ bi(plainFor(rendering).zhNext ?? '', plainFor(rendering).enNext ?? '') }}</span>
+        {{ bi(stateCopy.zh, stateCopy.en) }}
+        <span class="sp-refresh__hint">{{ bi(stateCopy.zhNext ?? '', stateCopy.enNext ?? '') }}</span>
       </p>
 
       <!-- O-11 (design §23.3): a governed project that left the pilot. -->
@@ -67,23 +121,85 @@
         :project-no="openedProjectNo"
         :api="api"
         :generation="recoveryGeneration"
+        @access-lost="onReadRefused"
         @closed="onRecoveryClosed"
         @reread="onRecoveryReread"
       />
 
       <template v-if="rendering === 'holds'">
-        <p class="sp-refresh__note" data-testid="stock-prep-refresh-receipt-note">{{ bi(receiptNote.zh, receiptNote.en) }}</p>
-        <ol class="sp-refresh__holds">
+        <p v-if="deferredView || !cardsLinked || cardsExpanded" class="sp-refresh__note" data-testid="stock-prep-refresh-receipt-note">{{ bi(receiptNote.zh, receiptNote.en) }}</p>
+        <section
+          v-if="deferredView"
+          class="sp-refresh__deferred"
+          data-testid="stock-prep-refresh-filtered"
+        >
+          <div class="sp-refresh__head">
+            <strong role="status">{{ bi(`只看暂缓 · 已显示 ${visibleHolds.length} / ${deferredView.count} 项`, `Deferred only · ${visibleHolds.length} of ${deferredView.count}`) }}</strong>
+            <button
+              type="button" class="sp-refresh__button" data-testid="stock-prep-refresh-show-all"
+              :disabled="busy" @click="leaveDeferredView"
+            >{{ bi('返回全部待确认项', 'Show all holds') }}</button>
+          </div>
+          <p v-if="!deferredView.count">{{ bi('当前表没有暂缓项，其他待确认项仍需处理。', 'Nothing is deferred on this sheet. Other holds still need attention.') }}</p>
+          <p v-else>{{ bi('去「变更计划」前，请返回全部待确认项。可核对独立下发项和整份计划。', 'Return to all holds to review the change plan and the items eligible for separate dispatch.') }}</p>
+          <p v-if="hasPriorDeferralToReview" class="sp-refresh__hint" data-testid="stock-prep-refresh-review-after-deferral-filter">
+            {{ bi('请返回全部待确认项，核对暂缓后有变化的物料。', 'Return to all holds to review materials that changed after deferral.') }}
+          </p>
+        </section>
+        <section
+          v-else-if="deferredItems.length || deferredHistoryUnavailable || nextCursor"
+          class="sp-refresh__deferred"
+          data-testid="stock-prep-refresh-deferred-summary"
+        >
+          <button
+            v-if="nextCursor || deferredHistoryUnavailable || (deferredItems.length && deferredFilterIdentity)"
+            type="button" class="sp-refresh__button"
+            data-testid="stock-prep-refresh-only-deferred" :disabled="busy" @click="readDeferred()"
+          >{{ nextCursor ? bi('跨页只看暂缓', 'Show deferred across pages') : bi('只看暂缓', 'Show deferred only') }}</button>
+          <template v-if="deferredItems.length">
+            <button
+              type="button"
+              class="sp-refresh__button"
+              data-testid="stock-prep-refresh-deferred-toggle"
+              :aria-expanded="deferredExpanded"
+              @click="deferredExpanded = !deferredExpanded"
+            >{{ bi(`暂缓清单 · 已加载 ${deferredItems.length} 项`, `Deferred · ${deferredItems.length} loaded`) }} {{ deferredExpanded ? '▴' : '▾' }}</button>
+            <p>{{ bi('暂缓项继续待确认，符合条件的其他物料可单独下发。下次拉取仍会显示尚未解决的同一项，内容变化后需重新核对。', 'Deferred items stay pending. Eligible items can be dispatched separately. The next pull keeps unresolved items visible and requires new review for changed items.') }}</p>
+            <ul v-if="deferredExpanded">
+              <li v-for="item in deferredItems" :key="item.hold.id">
+                <span>
+                  {{ item.index + 1 }} · {{ wordsOr(holdKindWords(item.hold.kind), bi('其他待确认项', 'Other hold')) }}
+                  <span class="sp-refresh__deferred-detail">{{ deferredDetail(item.hold) }}</span>
+                </span>
+                <button
+                  type="button"
+                  class="sp-refresh__button"
+                  data-testid="stock-prep-refresh-deferred-jump"
+                  @click="focusHold(item.index)"
+                >{{ bi('去处理', 'Review item') }}</button>
+              </li>
+            </ul>
+          </template>
+          <p v-if="deferredHistoryUnavailable" data-testid="stock-prep-refresh-deferred-unavailable">
+            {{ bi('部分暂缓记录暂时无法读取。请查看下方待确认项，或重新读取。', 'Some deferral history is unavailable. Review the holds below or reload.') }}
+          </p>
+          <p v-if="nextCursor">{{ bi('清单只统计已加载的记录。跨页查看可直接找到后面的暂缓项。', 'The list counts loaded items only. Check across pages to find other deferred items.') }}</p>
+        </section>
+        <ol v-show="deferredView || !cardsLinked || cardsExpanded" ref="holdList" class="sp-refresh__holds">
           <li
-            v-for="hold in holds"
+            v-for="hold in visibleHolds"
             :key="hold.id"
             class="sp-refresh__hold"
+            tabindex="-1"
             data-testid="stock-prep-refresh-hold"
             :data-hold-kind="hold.kind"
             :data-confirmable="hold.confirmable ? 'true' : 'false'"
           >
             <h4 class="sp-refresh__hold-title" data-testid="stock-prep-refresh-hold-title">
               {{ wordsOr(holdKindWords(hold.kind), bi('其他待确认项', 'Other hold')) }}
+              <span v-if="materialCaption(hold)" class="sp-refresh__part">{{ materialCaption(hold) }}</span>
+              <span v-if="hold.previouslyKept === true" class="sp-refresh__deferred-badge" data-testid="stock-prep-refresh-deferred-badge">{{ bi('已暂缓 · 仍待确认', 'Deferred · still pending') }}</span>
+              <span v-else-if="needsReviewAfterDeferral(hold)" class="sp-refresh__deferred-badge" data-testid="stock-prep-refresh-review-after-deferral">{{ reviewAfterDeferralText }}</span>
               <code v-if="!holdKindWords(hold.kind)" class="sp-refresh__token" data-testid="stock-prep-refresh-unknown-token">{{ hold.kind }}</code>
             </h4>
             <p v-if="hold.shapeToken" class="sp-refresh__hint" data-testid="stock-prep-refresh-shape" :data-shape-token="hold.shapeToken">
@@ -98,12 +214,13 @@
             <!-- PR-9 (R-77 ①; PR-8 residual "controls for content holds"): a content change is confirmed in the
                  「变更计划」 section below, together with the others — the button points there while that section shows. -->
             <p v-if="stockPrepRefreshIsContentClassHold(hold)" class="sp-refresh__hint" data-testid="stock-prep-refresh-content-plan-pointer">
-              {{ bi('这一项在下面的「变更计划」里统一确认。', 'This item is confirmed together in the change plan below.') }}
+              {{ deferredView ? bi('返回全部待确认项后，可在「变更计划」核对这条变化。', 'Return to all holds to review this item in the change plan.') : bi('这一项可在下方的「变更计划」核对。', 'Review this item in the change plan below.') }}
               <button
                 v-if="proposalShown"
                 type="button"
                 class="sp-refresh__link"
                 data-testid="stock-prep-refresh-go-change-plan"
+                :disabled="busy"
                 @click="goChangePlan"
               >{{ bi('去「变更计划」', 'Go to the change plan') }}</button>
             </p>
@@ -223,9 +340,9 @@
                 type="button"
                 class="sp-refresh__button"
                 data-testid="stock-prep-refresh-keep"
-                :disabled="busy"
+                :disabled="busy || hold.previouslyKept === true"
                 @click="keep(hold)"
-              >{{ bi('暂不处理', 'Keep for now') }}</button>
+              >{{ hold.previouslyKept === true ? bi('已暂缓', 'Deferred') : bi('暂不处理', 'Keep for now') }}</button>
               <button
                 v-if="stockPrepRefreshHoldConfirmMode(hold)"
                 type="button"
@@ -269,7 +386,12 @@
           </li>
         </ol>
         <button
-          v-if="nextCursor"
+          v-if="deferredView?.next"
+          type="button" class="sp-refresh__link" data-testid="stock-prep-refresh-more-deferred"
+          :disabled="busy" @click="readDeferred('append')"
+        >{{ bi('更多暂缓项', 'More deferred items') }}</button>
+        <button
+          v-if="!deferredView && nextCursor"
           type="button"
           class="sp-refresh__link"
           data-testid="stock-prep-refresh-more"
@@ -283,23 +405,52 @@
            RA-03 is the dormancy tripwire). -->
       <StockPreparationRefreshChangePlan
         v-if="changePlanShown"
+        v-show="!deferredView && !staleDispatchReload"
         :project-no="openedProjectNo"
         :api="api"
         :receipt="receipt"
         :holds="holds"
+        :deferred-only="!!deferredView"
+        :queue-status="summary?.status"
+        :queue-busy="queueBusy || !!deferredView || !!checkingReduction"
+        @confirming="planDecisionPending = $event"
+        @rules-saving="rulesSaving = $event"
         :holds-page-fingerprint="holdsPageFingerprint"
         :has-more-holds="nextCursor !== null"
         :generation="changePlanGeneration"
+        @access-lost="onReadRefused"
         @receipt-changed="onChangePlanReceipt"
         @decided="onChangePlanDecided"
+        @dispatched="onSelectedChangeDispatched"
+        :retain-reduction-check="retainReductionCheck"
+        @reduced="onReductionApplied"
         @reread="onChangePlanReread"
         @read-more-holds="readMore"
         @go-preview="goPreview"
         @proposal-shown="onProposalShown"
-      />
+        @inline-ready="onInlineReady"
+      >
+        <template #dispatch-history="{ source, project, disabled }">
+          <button
+            v-if="openDispatchedHistory && (source === 'reduction' || !notice?.batchHistory)"
+            type="button" class="sp-refresh__link"
+            :data-testid="source === 'reduction' ? 'stock-prep-selected-reduction-open-history' : 'stock-prep-dispatch-open-batch-history'"
+            :disabled="disabled || busy" @click="openDispatchBatchHistory(project)"
+          >{{ bi('按批次查看', 'View by batch') }}</button>
+        </template>
+        <template #record-action="{ hold, number, disabled }">
+          <span v-if="needsReviewAfterDeferral(hold)" class="sp-refresh__hint" data-testid="stock-prep-refresh-review-after-deferral">{{ reviewAfterDeferralText }}</span>
+          <button
+            type="button" class="sp-refresh__inline-keep" data-testid="stock-prep-refresh-defer-record"
+            :disabled="disabled || busy || hold.previouslyKept === true"
+            :aria-label="hold.previouslyKept ? bi(`第 ${number} 行已暂缓`, `Record ${number} deferred`) : bi(`暂缓第 ${number} 行`, `Defer record ${number}`)"
+            @click="keep(hold)"
+          >{{ hold.previouslyKept ? bi('已暂缓', 'Deferred') : bi('暂缓', 'Defer') }}</button>
+        </template>
+      </StockPreparationRefreshChangePlan>
 
       <!-- E-4: a confirm / end is recorded, and only a NEW preview makes the plan take effect. -->
-      <div v-if="previewAgain" class="sp-refresh__preview-again" data-testid="stock-prep-refresh-preview-again" :data-preview-again="previewAgain" role="status">
+      <div v-if="showPreviewAgain" class="sp-refresh__preview-again" data-testid="stock-prep-refresh-preview-again" :data-preview-again="previewAgain" role="status">
         <p>{{ bi(previewAgainCopy.zh, previewAgainCopy.en) }}</p>
         <p v-if="previewAgain === 'confirmed' || previewAgain === 'plan_confirmed'" class="sp-refresh__hint" data-testid="stock-prep-refresh-rekey-note">{{ bi(rekeyNote.zh, rekeyNote.en) }}</p>
         <!-- S6-3 (RC-W5): the close stands; the post-release generation bump did not land (T6-8). -->
@@ -319,12 +470,19 @@
 // 「拉取待确认」 (备料分批拉取第一期 step 4 PR-7). VALUES: hold payloads, evidence and relationship details live in this
 // component's refs ONLY — cleared when the project changes and on unmount; never written to localStorage /
 // sessionStorage, never put in an emit payload, the error banner or a clipboard string (only codes are copyable).
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, reactive, ref, watch } from 'vue'
+import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
 import { useLocale } from '../../../composables/useLocale'
 import StockPreparationRefreshChangePlan from './StockPreparationRefreshChangePlan.vue'
+import { createRuleDraftSession, ruleDraftKey, rulesAccessLost } from './materialRulesDraft'
+import { refreshReadRefusal, type RefreshReadRefusal } from '../../../services/integration/stockPreparation/refreshReadAccess'
+import StockPreparationExecutionHistory from './StockPreparationExecutionHistory.vue'
+import StockPreparationReductionHistory from './StockPreparationReductionHistory.vue'
 import StockPreparationRefreshRecoveryCard from './StockPreparationRefreshRecoveryCard.vue'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import { StockPreparationConfirmApiError } from '../../../services/integration/stockPreparation/confirmApi'
+import { mergeDeferredHolds } from '../../../services/integration/stockPreparation/deferredHoldView'
+import type { DeferredHoldView } from '../../../services/integration/stockPreparation/deferredHoldView'
 import {
   STOCK_PREP_REFRESH_ITEM_UPDATED,
   STOCK_PREP_REFRESH_LEDGER_REKEY_NOTE,
@@ -332,6 +490,7 @@ import {
   STOCK_PREP_REFRESH_PREVIEW_AGAIN,
   STOCK_PREP_REFRESH_RECEIPT_NOTE,
   STOCK_PREP_REFRESH_RENDERING_PLAIN,
+  STOCK_PREP_REFRESH_BANNER_PLAIN,
   STOCK_PREP_REFRESH_COMPARISON_STATUS_PLAIN,
   STOCK_PREP_REFRESH_CONTENT_REASON_PLAIN,
   STOCK_PREP_REFRESH_FIELD_OTHER,
@@ -349,6 +508,7 @@ import {
   STOCK_PREP_REFRESH_TOKEN_UNKNOWN,
   stockPrepErrorCopyText,
   stockPrepErrorPlain,
+  stockPrepRefreshReadErrorPlain,
   stockPrepRefreshTokenPlain,
   type StockPrepPlainEntry,
   type StockPrepPlainText,
@@ -371,13 +531,22 @@ import {
   type StockPrepRefreshEndOutcome,
   type StockPrepRefreshHold,
   type StockPrepRefreshHoldPage,
+  type StockPrepRefreshHoldsQuery,
   type StockPrepRefreshQueueApi,
   type StockPrepRefreshReceipt,
 } from '../../../services/integration/stockPreparation/refreshQueue'
-import { parseStockPrepRefreshStanza, type StockPrepRefreshStanza } from '../../../services/integration/stockPreparation/refreshState'
-import { stockPrepRefreshIsContentClassHold } from '../../../services/integration/stockPreparation/refreshChangePlan'
+import { parseStockPrepRefreshStanza, stockPrepEmptyQueueRendering, STOCK_PREP_REFRESH_STATUS_TOKENS, type StockPrepRefreshStanza } from '../../../services/integration/stockPreparation/refreshState'
+import {
+  planRecordCaption, stockPrepRefreshIsContentClassHold, type PendingReductionCheck, type StockPrepMaterialRulesBinding, type StockPrepSelectedDispatchOutcome,
+} from '../../../services/integration/stockPreparation/refreshChangePlan'
+import { readVerifiedDispatchPendingTarget } from '../../../services/integration/stockPreparation/dispatchPendingTarget'
+import { isStockPreparationDispatchLocatorHandle } from '../../../services/integration/stockPreparation/bomSnapshotDiff'
+import {
+  projectTargetErrorCode, projectTargetErrorStatus, stockPrepProjectNumbersMatch,
+} from '../../../services/integration/stockPreparation/projectTarget'
+import type { StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
+import { invalidateStockPreparationOperatorHomeDirectory } from '../../../services/integration/stockPreparation/operatorHomeDirectory'
 import { stockPrepRecoveryCardShown } from '../../../services/integration/stockPreparation/refreshRecovery'
-import { stockPrepProjectNumbersMatch } from '../../../services/integration/stockPreparation/projectTarget'
 import { copyTextToClipboard } from '../../../views/plm/plmClipboard'
 
 const props = withDefaults(
@@ -387,8 +556,10 @@ const props = withDefaults(
     projectNo?: string
     /** Test seam ONLY — an injected client double. Production builds its own from `scope`. */
     api?: StockPrepRefreshQueueApi | null
+    openDispatchedTodo?: ((projectNo: string, target: StockPreparationFillTarget, recordId?: string) => void) | null
+    openDispatchedHistory?: ((projectNo: string) => void) | null
   }>(),
-  { scope: () => ({}), projectNo: '', api: null },
+  { scope: () => ({}), projectNo: '', api: null, openDispatchedTodo: null, openDispatchedHistory: null },
 )
 
 const emit = defineEmits<{
@@ -403,26 +574,113 @@ function bi(zh: string, en: string): string {
   return locale.value === 'zh-CN' ? zh : en
 }
 
-type Rendering = 'no_project' | 'loading' | 'not_governed' | 'unreadable' | 'none_pending' | 'review_pending' | 'recovery_pending' | 'holds' | 'refused' | 'not_registered' | 'failed'
+type Rendering = 'no_project' | 'loading' | 'not_governed' | 'unreadable' | ReturnType<typeof stockPrepEmptyQueueRendering> | 'holds' | 'refused' | 'not_registered' | 'failed'
 
 const openedProjectNo = computed<string>(() => (props.projectNo ?? '').trim())
-const busy = ref(false)
+const queueBusy = ref(false)
+const staleDispatchReload = ref(false)
+const rulesSaving = ref(false)
+// A user reload would invalidate the in-flight plan decision. Keep queueBusy
+// separate for the child, and allow the decision's own success/stale reread.
+const planDecisionPending = ref(false)
+const reductionChecks = ref<PendingReductionCheck[]>([])
+const checkingReduction = ref('')
+const failedReduction = ref('')
+const busy = computed(() => queueBusy.value || rulesSaving.value || planDecisionPending.value || !!checkingReduction.value)
 const loaded = ref(false)
 const summary = ref<StockPrepRefreshHoldPage['refresh'] | null>(null)
 const holds = ref<StockPrepRefreshHold[]>([])
+const holdList = ref<HTMLOListElement | null>(null)
+const cardsLinked = ref(false)
+const cardsExpanded = ref(false)
+function onInlineReady(ready: boolean): void {
+  // Never hide a card the operator is already using when the plan finishes loading.
+  if (ready && holdList.value?.contains(document.activeElement)) cardsExpanded.value = true
+  cardsLinked.value = ready
+}
+const deferredExpanded = ref(false)
+const deferredView = ref<DeferredHoldView | null>(null)
+const visibleHolds = computed(() => {
+  if (!deferredView.value) return holds.value
+  const byId = new Map(holds.value.map(hold => [hold.id, hold]))
+  return deferredView.value.ids.flatMap(id => byId.get(id) ?? [])
+})
+const deferredItems = computed(() => holds.value.flatMap((hold, index) =>
+  hold.status === 'open' && hold.previouslyKept === true ? [{ hold, index }] : [],
+))
+const deferredHistoryUnavailable = computed(() => holds.value.some(hold => hold.previouslyKept === null))
+const hasPriorDeferralToReview = computed(() => holds.value.some(needsReviewAfterDeferral))
+const reviewAfterDeferralText = computed(() => bi(
+  '与上次暂缓相比有变化，请重新核对。',
+  'Changed since the last deferral. Review it again.',
+))
+
+function needsReviewAfterDeferral(hold: StockPrepRefreshHold): boolean {
+  return hold.kind === 'content_change' && hold.status === 'open'
+    && hold.previouslyKept === false && hold.reviewAfterDeferral === true
+}
+
+function materialCaption(hold: StockPrepRefreshHold): string {
+  const key = hold.contentChanges?.length === 1 ? hold.contentChanges[0].key : null
+  const caption = typeof key === 'string' ? planRecordCaption(key, openedProjectNo.value) : null
+  return caption ? [caption.part, ...caption.parents].join(' · ') : ''
+}
+
+// Read only the private card's current page. This excerpt never goes into the workspace summary.
+function deferredDetail(hold: StockPrepRefreshHold): string {
+  const changes = contentRows(hold)
+  if (changes.length) {
+    const key = hold.contentChanges?.[0]?.key
+    const values = changes.slice(0, 2).map(row => `${row.field} ${row.change}`)
+    if (typeof key === 'string' && key && hold.contentChanges.length === 1) values.unshift(materialCaption(hold) || key)
+    return values.join(' · ') + (changes.length > 2 ? ' …' : '')
+  }
+  const rows = comparisonRows(hold).filter(row => row.status === 'differs')
+  const first = rows[0]
+  return first ? `${first.path} · ${first.field} ${first.before} → ${first.after}${rows.length > 1 ? ' …' : ''}` : ''
+}
+
+async function focusHold(index: number): Promise<void> {
+  if (cardsLinked.value && !cardsExpanded.value) {
+    cardsExpanded.value = true
+    await nextTick()
+  }
+  const card = holdList.value?.children.item(index) as HTMLElement | null
+  card?.focus()
+  card?.scrollIntoView?.({ block: 'start' })
+}
+
 const nextCursor = ref<string | null>(null)
 const receipt = ref<StockPrepRefreshReceipt | null>(null)
 const errorCode = ref<string | null>(null)
 const errorReason = ref<string | null>(null)
 const errorStatus = ref<number>(0)
-const notice = ref<StockPrepPlainText | null>(null)
+type QueueNotice = StockPrepPlainText & {
+  dispatchBinding?: StockPrepMaterialRulesBinding | null
+  dispatchRecordId?: string
+  batchHistory?: boolean
+}
+const notice = ref<QueueNotice | null>(null)
+const openingTodo = ref<QueueNotice | null>(null)
+const receiptQueueReady = computed(() => loaded.value && summary.value?.readable === true
+  && summary.value.status !== 'unreadable' && summary.value.status !== 'not_governed')
 const previewAgain = ref<'confirmed' | 'ended' | 'plan_confirmed' | 'reviewed' | 'recovered' | null>(null)
+const showPreviewAgain = computed(() => {
+  if (previewAgain.value !== 'plan_confirmed') return previewAgain.value !== null
+  return !queueBusy.value && loaded.value && summary.value?.readable === true
+    && summary.value.status === 'confirmed_pending_execution' && !holds.value.length
+})
 /** S6-3: after a recovery close, whether the post-release generation bump landed (values-free boolean; RC-W5). */
 const recoveredBumped = ref<boolean | null>(null)
 /** S6-3: bumped on every holds re-read — the recovery card reads its executions again. */
 const recoveryGeneration = ref(0)
 /** PR-9: the holds page's `holdSetFingerprint` (values-free digest) — the change plan's advisory cross-check. */
 const holdsPageFingerprint = ref<string | null>(null)
+const holdPageIdentity = ref<string | null>(null)
+const deferredFilterIdentity = computed(() => {
+  const identity = holdPageIdentity.value
+  return identity && /^[a-f0-9]{64}$/.test(identity) ? identity : null
+})
 /** PR-9: bumped on every holds re-read — the change-plan section re-reads and drops its local choices. */
 const changePlanGeneration = ref(0)
 /** PR-9: whether the change-plan section shows its proposal (the per-hold pointer button renders only then). */
@@ -433,6 +691,28 @@ const historyAck = reactive<Record<string, boolean>>({})
 const typedNo = reactive<Record<string, string>>({})
 const endOutcome = reactive<Record<string, StockPrepRefreshEndOutcome | ''>>({})
 let generation = 0
+const { expired, current: sessionCurrent, guardInteraction } = useStockPrepSessionGuard()
+const drafts = createRuleDraftSession(sessionCurrent)
+const draftSuspended = drafts.suspended
+provide(ruleDraftKey, drafts)
+const unsaved = computed(() => drafts.dirty.value || rulesSaving.value)
+function confirmRuleLeave(): boolean {
+  if (!sessionCurrent() || !unsaved.value) return true
+  return window.confirm(rulesSaving.value
+    ? bi('正在保存本单方案，离开后将无法核对保存结果。仍要离开吗？', 'The plan is being saved. Leave without verifying the result?')
+    : bi('本单还有未保存的方案修改。离开将丢弃这些修改，仍要离开吗？', 'Leave this order and discard your unsaved plan changes?'))
+}
+defineExpose({ confirmRuleLeave })
+function warnBeforeUnload(event: BeforeUnloadEvent) {
+  if (!unsaved.value || !sessionCurrent()) return
+  event.preventDefault()
+  event.returnValue = true
+}
+watch(unsaved, (protect, _previous, onCleanup) => {
+  if (!protect) return
+  window.addEventListener('beforeunload', warnBeforeUnload)
+  onCleanup(() => window.removeEventListener('beforeunload', warnBeforeUnload))
+})
 
 const api = computed<StockPrepRefreshQueueApi>(() => props.api ?? createStockPrepRefreshQueueApi(props.scope))
 
@@ -446,6 +726,7 @@ const governed = computed<string | null>(() => summary.value?.governed ?? null)
 
 const rendering = computed<Rendering>(() => {
   if (!openedProjectNo.value) return 'no_project'
+  if (staleDispatchReload.value) return 'loading'
   if (errorCode.value && !loaded.value) {
     if (errorStatus.value === 401 || errorStatus.value === 403) return 'refused'
     if (errorCode.value === 'STOCK_PREPARATION_PROJECT_ABSENT') return 'not_registered'
@@ -457,16 +738,30 @@ const rendering = computed<Rendering>(() => {
   if (!current || current.readable !== true || current.status === 'unreadable') return 'unreadable'
   if (current.status === 'not_governed') return 'not_governed'
   if (holds.value.length > 0) return 'holds'
-  // S6-3 (R-91): no hold, but the last write did not finish — its own rendering (the card below), never 「无待处理」.
-  if (current.status === 'failed_pending_recovery') return 'recovery_pending'
-  // PR-9 (R-77 ①): no hold, but a written change awaits its review — its own rendering, never 「无待处理」.
-  const reviews = current.counts?.pendingReviews
-  if ((typeof reviews === 'number' && reviews > 0) || current.status === 'change_pending_review') return 'review_pending'
-  return 'none_pending'
+  return stockPrepEmptyQueueRendering(current.status, current.counts?.pendingReviews)
+})
+
+const stateCopy = computed<StockPrepPlainEntry | null>(() => {
+  const key = rendering.value
+  // The specific directory alert already explains why the data was withdrawn and how to retry.
+  if (errorCode.value === 'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE' && !loaded.value) return null
+  if (key === 'executing' || key === 'confirmed_pending_execution') return STOCK_PREP_REFRESH_BANNER_PLAIN[key]
+  if (key === 'no_project') return null
+  return STOCK_PREP_REFRESH_RENDERING_PLAIN[key] ?? null
 })
 
 /** S6-3 (step-6 design §5.4): the recovery card, only while this page's own summary says 失败待恢复 (dormancy, RC-W1). */
 const recoveryShown = computed<boolean>(() => Boolean(openedProjectNo.value) && loaded.value && stockPrepRecoveryCardShown(summary.value))
+
+// The audited read belongs to the same PULL grant as the recovery list. Opening
+// history is explicit and never triggers the recovery card's verification flow.
+const historyAvailable = computed(() => {
+  const current = summary.value
+  return loaded.value && current?.readable === true && typeof api.value.listExecutions === 'function'
+    && (current.governed === 'pilot' || current.governed === 'protected')
+    && current.status !== 'unreadable' && current.status !== 'not_governed'
+    && STOCK_PREP_REFRESH_STATUS_TOKENS.some(status => status === current.status)
+})
 
 /**
  * PR-9 (R-77 ⑪): read the change plan only for a GOVERNED, readable project that has something for it — a loaded
@@ -488,19 +783,71 @@ function plainFor(key: string): StockPrepPlainEntry {
   return STOCK_PREP_REFRESH_RENDERING_PLAIN[key] ?? STOCK_PREP_REFRESH_RENDERING_PLAIN.unreadable
 }
 
-const errorText = computed<StockPrepPlainEntry>(() => stockPrepErrorPlain(errorCode.value ?? '', errorReason.value))
+const errorText = computed<StockPrepPlainEntry>(() => loaded.value
+  ? stockPrepErrorPlain(errorCode.value ?? '', errorReason.value)
+  : stockPrepRefreshReadErrorPlain(errorCode.value ?? '', errorReason.value))
 
-function clearValues(): void {
+function clearHoldEvidence(): void {
+  for (const store of [evidenceById, detailById, historyAck, typedNo, endOutcome] as Array<Record<string, unknown>>) {
+    for (const key of Object.keys(store)) delete store[key]
+  }
+}
+
+function clearQueueRead(): void {
+  staleDispatchReload.value = false
   holds.value = []
+  deferredView.value = null
+  cardsLinked.value = false
   nextCursor.value = null
   receipt.value = null
   summary.value = null
   loaded.value = false
   holdsPageFingerprint.value = null
+  holdPageIdentity.value = null
   proposalShown.value = false
-  for (const store of [evidenceById, detailById, historyAck, typedNo, endOutcome] as Array<Record<string, unknown>>) {
-    for (const key of Object.keys(store)) delete store[key]
-  }
+  clearHoldEvidence()
+}
+
+function clearValues(): void {
+  reductionChecks.value = []
+  checkingReduction.value = ''
+  failedReduction.value = ''
+  drafts.clear()
+  deferredExpanded.value = false
+  cardsExpanded.value = false
+  planDecisionPending.value = false
+  rulesSaving.value = false
+  clearQueueRead()
+}
+
+const decisionRefusals = {
+  keep: { zh: '本次未登记暂缓。', en: 'This deferral was not recorded.' },
+  confirm: { zh: '本次变更计划未确认。', en: 'The change plan was not confirmed.' },
+  review: { zh: '本次变更复核未完成。', en: 'The change review was not completed.' },
+  dispatch: { zh: '本次下发未获得回执。', en: 'No receipt was obtained for this dispatch.' },
+  confirmRelationship: { zh: '本次未确认沿用关系。', en: 'The relationship was not confirmed.' },
+  reconfirmRelationship: { zh: '本次未重新确认沿用关系。', en: 'The relationship was not reconfirmed.' },
+  endRelationship: { zh: '本次未结束沿用关系。', en: 'The relationship was not ended.' },
+} satisfies Record<string, StockPrepPlainText>
+
+type QueueDecision = keyof typeof decisionRefusals
+
+// Abort all pending continuations of this view, including a parent read that began
+// before a child lost access. A new read must start with no evidence or receipt.
+function withdrawQueue(error: unknown, decision?: QueueDecision): void {
+  generation += 1
+  queueBusy.value = false
+  drafts.revoke()
+  clearValues()
+  notice.value = decision ? decisionRefusals[decision] : null
+  previewAgain.value = null
+  recoveredBumped.value = null
+  recordError(error)
+  emit('refresh-changed', null)
+}
+
+function onReadRefused({ status, code }: RefreshReadRefusal, decision?: QueueDecision): void {
+  withdrawQueue(new StockPreparationConfirmApiError(status, code, null), decision)
 }
 
 function recordError(error: unknown): void {
@@ -535,10 +882,13 @@ function emitSummary(): void {
 /** Merge one page: the receipt accumulates pages server-side; holds are replaced by id (a pair page swaps one). */
 function applyPage(page: StockPrepRefreshHoldPage, mode: 'replace' | 'append' | 'one'): void {
   summary.value = page.refresh
+  if (previewAgain.value === 'plan_confirmed' && page.refresh?.status !== 'confirmed_pending_execution') previewAgain.value = null
   if (page.readReceipt) receipt.value = page.readReceipt
   holdsPageFingerprint.value = typeof page.holdSetFingerprint === 'string' ? page.holdSetFingerprint : null
+  holdPageIdentity.value = page.holdPageIdentity ?? null
   const incoming = Array.isArray(page.page?.holds) ? page.page.holds : []
   if (mode === 'replace') {
+    deferredView.value = null
     holds.value = incoming
     nextCursor.value = page.page?.next ?? null
   } else if (mode === 'append') {
@@ -548,42 +898,152 @@ function applyPage(page: StockPrepRefreshHoldPage, mode: 'replace' | 'append' | 
   } else {
     holds.value = holds.value.map((hold) => incoming.find((entry) => entry.id === hold.id) ?? hold)
   }
+  if (!deferredItems.value.length) deferredExpanded.value = false
   loaded.value = true
   emitSummary()
 }
 
-async function reload(options: { keepNotice?: boolean } = {}): Promise<void> {
+async function reload(options: { keepNotice?: boolean; dispatchStale?: boolean } = {}): Promise<void> {
   const projectNo = openedProjectNo.value
-  if (!projectNo) return
+  if (!projectNo || !sessionCurrent()) return
   const ticket = ++generation
-  busy.value = true
+  // A full reread starts a fresh decision, even when the server returns the same
+  // hold ids. Paging through the same comparison keeps its evidence and inputs.
+  clearHoldEvidence()
+  queueBusy.value = true
   errorCode.value = null
   if (!options.keepNotice) notice.value = null
+  // A stale selection invalidates this comparison. Keep the plan mounted for its
+  // draft and refusal, but hide the old counts and start a fresh receipt.
+  staleDispatchReload.value = options.dispatchStale === true
+  if (staleDispatchReload.value) {
+    invalidateStockPreparationOperatorHomeDirectory(props.scope)
+    receipt.value = null
+    emit('refresh-changed', null)
+  }
   try {
-    // Page 1 again — with the SAME receipt id, so pages already served stay counted (a fresh receipt otherwise).
+    // Ordinary rereads keep the receipt so pages already served stay counted.
     const page = await api.value.listHolds(projectNo, { receipt: receipt.value?.id ?? null })
-    if (ticket !== generation) return
+    if (ticket !== generation || !sessionCurrent()) return
     applyPage(page, 'replace')
+    if (!changePlanShown.value) drafts.clear()
     // PR-9: the change-plan section reads again on the same receipt (and drops its local choices).
     changePlanGeneration.value += 1
     // S6-3: the recovery card reads its executions again (and drops its reports: a new verify).
     recoveryGeneration.value += 1
   } catch (error) {
-    if (ticket !== generation) return
+    if (ticket !== generation || !sessionCurrent()) return
+    if (queueAccessLost(error)) {
+      withdrawQueue(error)
+      return
+    }
+    drafts.interrupted(error)
+    deferredView.value = null
     loaded.value = false
     holds.value = []
     recordError(error)
     emit('refresh-changed', null)
   } finally {
-    if (ticket === generation) busy.value = false
+    if (ticket === generation) {
+      staleDispatchReload.value = false
+      queueBusy.value = false
+    }
   }
+}
+
+function matchesLoadedComparison(page: StockPrepRefreshHoldPage): boolean {
+  if (holdsPageFingerprint.value !== (page.holdSetFingerprint ?? null)
+    || holdPageIdentity.value !== (page.holdPageIdentity ?? null) || !Array.isArray(page.page?.holds)) return false
+  // Older pages may lack the identity of the full open set. In either format,
+  // a repeated id must still describe the same evidence and relationship.
+  const known = new Map(holds.value.map(hold => [hold.id, hold]))
+  return page.page.holds.every(hold => {
+    const prior = known.get(hold.id)
+    return !prior || (prior.fingerprint === hold.fingerprint && prior.evidenceFingerprint === hold.evidenceFingerprint
+      && prior.comparisonFingerprint === hold.comparisonFingerprint && prior.pairingFingerprint === hold.pairingFingerprint
+      && prior.kind === hold.kind && prior.status === hold.status && prior.continuationId === hold.continuationId)
+  })
+}
+
+// Paging extends an existing read. The server may instead issue a fresh receipt
+// (for example after the same project is re-registered on the same sheet).
+async function readAdditionalPage(projectNo: string, query: StockPrepRefreshHoldsQuery): Promise<StockPrepRefreshHoldPage> {
+  const previous = receipt.value?.id ?? null
+  const page = await api.value.listHolds(projectNo, { ...query, receipt: previous })
+  const next = page.readReceipt?.id
+  if (previous && typeof next === 'string' && next && next !== previous) {
+    throw new StockPreparationConfirmApiError(409, 'STOCK_PREP_REFRESH_DECISION_STALE', null)
+  }
+  return page
+}
+
+async function mergeAdditionalPage(page: StockPrepRefreshHoldPage, mode: 'append' | 'one'): Promise<void> {
+  if (!matchesLoadedComparison(page)) {
+    // Never mix holds from different comparisons, even if the receipt id survived.
+    const ticket = generation + 1
+    await reload()
+    if (ticket === generation) notice.value = STOCK_PREP_REFRESH_ITEM_UPDATED
+    return
+  }
+  applyPage(page, mode)
 }
 
 async function readMore(): Promise<void> {
   const projectNo = openedProjectNo.value
-  if (!projectNo || !nextCursor.value || busy.value) return
-  await guarded(async () => {
-    applyPage(await api.value.listHolds(projectNo, { cursor: nextCursor.value, receipt: receipt.value?.id ?? null }), 'append')
+  if (!projectNo || deferredView.value || !nextCursor.value || busy.value) return
+  await guarded(async current => {
+    const page = await readAdditionalPage(projectNo, { cursor: nextCursor.value })
+    if (current()) await mergeAdditionalPage(page, 'append')
+  })
+}
+
+function leaveDeferredView(): void {
+  if (!busy.value) deferredView.value = null
+}
+
+async function readDeferred(mode: 'start' | 'append' | 'pair' = 'start', pair?: StockPrepRefreshHold): Promise<void> {
+  const projectNo = openedProjectNo.value
+  const view = deferredView.value
+  if (!projectNo || busy.value || (mode === 'start' && view) || (mode === 'append' && !view?.next)
+    || (mode === 'pair' && (!pair || !view?.ids.includes(pair.id) || pair.pairPage?.next == null))) return
+  await guarded(async current => {
+    let result: StockPrepRefreshHoldPage
+    try {
+      const identity = deferredFilterIdentity.value
+      if (!identity) throw new Error('Deferred filter unavailable')
+      result = await readAdditionalPage(projectNo, {
+        deferredOnly: true, holdPageIdentity: identity,
+        ...(mode === 'append' ? { cursor: view?.next } : {}),
+        ...(pair ? { holdId: pair.id, pairCursor: pair.pairPage?.next } : {}),
+      })
+    } catch (error) {
+      if (!current()) return
+      if (queueAccessLost(error)) throw error
+      if (error instanceof StockPreparationConfirmApiError && error.code === 'STOCK_PREP_REFRESH_HOLD_SET_MOVED') {
+        await onChangePlanReread()
+        return
+      }
+      // An old server, a stale cursor or a failed projection must never look like zero keeps.
+      notice.value = {
+        zh: '暂时无法核实跨页暂缓记录。请重新读取，或在全部待确认项中逐页查看。',
+        en: 'Deferred items could not be verified. Reload or check the full list page by page.',
+      }
+      return
+    }
+    if (!current()) return
+    const merged = mergeDeferredHolds(holds.value, holdsPageFingerprint.value, view, result, pair?.id)
+    if (!merged || !holdPageIdentity.value || !matchesLoadedComparison(result)) {
+      receipt.value = null
+      await onChangePlanReread()
+      return
+    }
+    // Keep the original unfiltered cursor and plan. These rows were actually served,
+    // so their badges and coverage must also be visible after returning to the plan.
+    holds.value = merged.holds
+    deferredExpanded.value = false
+    deferredView.value = merged.view
+    if (result.readReceipt) receipt.value = result.readReceipt
+    notice.value = null
   })
 }
 
@@ -591,49 +1051,82 @@ async function readPairPage(hold: StockPrepRefreshHold): Promise<void> {
   const projectNo = openedProjectNo.value
   const next = hold.pairPage?.next
   if (!projectNo || next === null || next === undefined || busy.value) return
-  await guarded(async () => {
-    applyPage(await api.value.listHolds(projectNo, { holdId: hold.id, pairCursor: next, receipt: receipt.value?.id ?? null }), 'one')
+  if (deferredView.value) return readDeferred('pair', hold)
+  await guarded(async current => {
+    const page = await readAdditionalPage(projectNo, { holdId: hold.id, pairCursor: next })
+    if (current()) await mergeAdditionalPage(page, 'one')
   })
 }
 
 async function readEvidence(hold: StockPrepRefreshHold): Promise<void> {
   const projectNo = openedProjectNo.value
-  if (!projectNo || busy.value) return
-  await guarded(async () => {
-    evidenceById[hold.id] = await api.value.readEvidence(projectNo, hold.id)
+  if (!projectNo || busy.value || !holds.value.includes(hold)) return
+  await guarded(async current => {
+    delete evidenceById[hold.id]
+    const evidence = await api.value.readEvidence(projectNo, hold.id)
+    if (!current() || !holds.value.includes(hold)) return
+    if (!evidence || typeof evidence !== 'object' || !('holdId' in evidence) || evidence.holdId !== hold.id
+      || !('kind' in evidence) || evidence.kind !== hold.kind || !('status' in evidence) || evidence.status !== hold.status) {
+      throw new Error('Evidence does not match this hold')
+    }
+    evidenceById[hold.id] = evidence
   })
 }
 
 async function readDetail(hold: StockPrepRefreshHold): Promise<void> {
   const projectNo = openedProjectNo.value
-  if (!projectNo || !hold.continuationId || busy.value) return
+  if (!projectNo || !hold.continuationId || busy.value || !holds.value.includes(hold)) return
   const continuationId = hold.continuationId
-  await guarded(async () => {
-    detailById[continuationId] = await api.value.readContinuation(projectNo, continuationId)
+  await guarded(async current => {
+    delete detailById[continuationId]
+    const detail = await api.value.readContinuation(projectNo, continuationId)
+    if (!current() || !holds.value.includes(hold)) return
+    if (detail?.continuation?.id !== continuationId) throw new Error('Detail does not match this relationship')
+    detailById[continuationId] = detail
   })
 }
 
+function queueAccessLost(error: unknown): boolean {
+  return rulesAccessLost(error, 'decision') || (error instanceof StockPreparationConfirmApiError
+    && ['STOCK_PREP_REFRESH_DECISION_STALE', 'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE'].includes(error.code))
+}
+
 /** One request at a time; a refusal that means "the item moved on" re-reads page 1 (hold-id churn). */
-async function guarded(work: () => Promise<void>): Promise<boolean> {
-  busy.value = true
+async function guarded(work: (current: () => boolean) => Promise<void>, decision?: QueueDecision): Promise<boolean> {
+  if (!sessionCurrent()) return false
+  const ticket = generation
+  const current = () => ticket === generation && sessionCurrent()
+  queueBusy.value = true
   errorCode.value = null
   try {
-    await work()
-    return true
+    await work(current)
+    return current()
   } catch (error) {
+    if (!current()) return false
+    const refusal = refreshReadRefusal(error)
+    if (refusal) {
+      onReadRefused(refusal, decision)
+      return false
+    }
+    if (queueAccessLost(error)) {
+      withdrawQueue(error, decision)
+      return false
+    }
     recordError(error)
     if (stockPrepRefreshNeedsReread(errorCode.value, errorReason.value)) {
       const code = errorCode.value
       const reason = errorReason.value
-      busy.value = false
+      queueBusy.value = false
+      const recoveryTicket = generation + 1
       await reload({ keepNotice: true })
+      if (recoveryTicket !== generation) return false
       notice.value = STOCK_PREP_REFRESH_ITEM_UPDATED
       errorCode.value = code
       errorReason.value = reason
     }
     return false
   } finally {
-    busy.value = false
+    if (current()) queueBusy.value = false
   }
 }
 
@@ -704,15 +1197,18 @@ function endWhy(hold: StockPrepRefreshHold): string {
 
 async function keep(hold: StockPrepRefreshHold): Promise<void> {
   const projectNo = openedProjectNo.value
-  if (!projectNo || busy.value) return
+  if (!projectNo || busy.value || !holds.value.includes(hold) || hold.previouslyKept === true) return
+  notice.value = null
   // R-62 ⑧: 「暂不处理」 changes nothing, so the opened project fills `confirmProjectNo` itself.
   const ok = await guarded(async () => {
-    await api.value.keep(projectNo, hold.id, { confirmProjectNo: projectNo, holdFingerprint: hold.fingerprint })
-  })
-  if (ok) {
+    const result = await api.value.keep(projectNo, hold.id, { confirmProjectNo: projectNo, holdFingerprint: hold.fingerprint })
+    if (result?.kept !== true || result.holdId !== hold.id) throw new Error('Invalid keep receipt')
+  }, 'keep')
+  if (ok && holds.value.includes(hold)) {
+    holds.value = holds.value.map(item => item === hold ? { ...item, previouslyKept: true } : item)
     notice.value = {
-      zh: '已记下:这一项暂不处理。它仍然挂起整次拉取,什么都没有改动。',
-      en: 'Noted: this item is kept for now. It still suspends the whole pull; nothing was changed.',
+      zh: '本项已列入暂缓清单，稍后可继续核对。其他符合条件的物料可在「变更计划」单独下发。',
+      en: 'This item is on the deferred list for later review. You can dispatch other eligible materials separately from the change plan.',
     }
   }
 }
@@ -724,7 +1220,7 @@ async function confirm(hold: StockPrepRefreshHold): Promise<void> {
   let result: { nextStep?: string } | null = null
   const ok = await guarded(async () => {
     result = await api.value.confirm(projectNo, body)
-  })
+  }, stockPrepRefreshHoldConfirmMode(hold) === 'reconfirm' ? 'reconfirmRelationship' : 'confirmRelationship')
   if (ok) await afterDecision('confirmed', result)
 }
 
@@ -736,15 +1232,18 @@ async function end(hold: StockPrepRefreshHold): Promise<void> {
   let result: { nextStep?: string } | null = null
   const ok = await guarded(async () => {
     result = await api.value.end(projectNo, continuationId, body)
-  })
+  }, 'endRelationship')
   if (ok) await afterDecision('ended', result)
 }
 
 /** E-4: every decision answers `nextStep: 'preview_again'` — re-read the holds and say a preview must follow. */
 async function afterDecision(kind: 'confirmed' | 'ended' | 'plan_confirmed' | 'reviewed' | 'recovered', _result: { nextStep?: string } | null): Promise<void> {
+  invalidateStockPreparationOperatorHomeDirectory(props.scope)
   previewAgain.value = kind
   if (kind !== 'recovered') recoveredBumped.value = null
-  await reload({ keepNotice: true })
+  // The accepted decision supersedes any earlier "still pending" notice.
+  // The refreshed hold list will identify any items that remain deferred.
+  await reload()
 }
 
 /** PR-9: each decision's own next-step copy (a change plan must be written, then reviewed; a review is not 核对). */
@@ -779,17 +1278,155 @@ async function onChangePlanDecided(kind: 'plan_confirmed' | 'reviewed'): Promise
   await afterDecision(kind, null)
 }
 
-/** The plan moved on under a newer computation: page 1 of the holds again (same receipt), then the plan, and say so. */
-async function onChangePlanReread(): Promise<void> {
+function retainReductionCheck(check: PendingReductionCheck): void {
+  if (sessionCurrent() && !reductionChecks.value.some(item => item.operationId === check.operationId)) {
+    reductionChecks.value.push(check)
+  }
+}
+
+async function verifyReduction(check: PendingReductionCheck): Promise<void> {
+  if (busy.value || !sessionCurrent() || !reductionChecks.value.includes(check)) return
+  const ticket = generation
+  const current = () => ticket === generation && sessionCurrent() && reductionChecks.value.includes(check)
+  checkingReduction.value = check.operationId
+  failedReduction.value = ''
+  try {
+    const verified = await check.verify()
+    if (!current()) return
+    if (!verified) {
+      failedReduction.value = check.operationId
+      return
+    }
+    reductionChecks.value = reductionChecks.value.filter(item => item !== check)
+    await onReductionApplied(verified.quantity, verified.deferredCount, true)
+  } catch (error) {
+    if (!current()) return
+    const refusal = refreshReadRefusal(error)
+    if (refusal) return onReadRefused(refusal)
+    failedReduction.value = check.operationId
+  } finally {
+    if (checkingReduction.value === check.operationId) checkingReduction.value = ''
+  }
+}
+
+async function onReductionApplied(quantity: number, deferredCount: number, recovered = false): Promise<void> {
+  invalidateStockPreparationOperatorHomeDirectory(props.scope)
+  clearQueueRead()
+  emit('refresh-changed', null)
+  previewAgain.value = null
+  notice.value = {
+    zh: recovered ? '原扣减回执已核实，当时已减 ' + quantity + '，本次未重复扣减。请重新拉取核对最新数量。'
+      : '扣减回执已核对，本组已减 ' + quantity + '。' + (deferredCount ? '另有 ' + deferredCount + ' 项暂缓。' : '') + '请重新拉取核对最新数量。',
+    en: recovered ? 'Original reduction of ' + quantity + ' verified. Nothing was deducted again. Pull to check the latest quantities.'
+      : 'Reduction verified. Removed ' + quantity + '. ' + (deferredCount ? deferredCount + ' item(s) remain deferred. ' : '') + 'Pull again to check the latest quantities.',
+  }
   await reload({ keepNotice: true })
-  notice.value = STOCK_PREP_REFRESH_ITEM_UPDATED
+}
+
+async function onSelectedChangeDispatched(
+  { quantity, deferredCount, recordId }: StockPrepSelectedDispatchOutcome, binding: StockPrepMaterialRulesBinding | null,
+): Promise<void> {
+  invalidateStockPreparationOperatorHomeDirectory(props.scope)
+  // The verified write supersedes the old holds and their read receipt. While
+  // page one is pending, only the dispatch receipt can describe this result.
+  clearQueueRead()
+  emit('refresh-changed', null)
+  previewAgain.value = null
+  const message = deferredCount
+    ? { zh: `下发回执已确认：本行已下发，新增数量 ${quantity}，另外 ${deferredCount} 项仍暂缓。`, en: `Dispatch confirmed by receipt. Added quantity ${quantity}. The other ${deferredCount} item(s) remain deferred.` }
+    : { zh: `下发回执已确认：本行已下发，新增数量 ${quantity}。`, en: `Dispatch confirmed by receipt. Added quantity ${quantity}.` }
+  notice.value = {
+    ...message, dispatchBinding: binding, batchHistory: true,
+    dispatchRecordId: isStockPreparationDispatchLocatorHandle(recordId) ? recordId : undefined,
+  }
+  await reload({ keepNotice: true })
+}
+
+function openDispatchBatchHistory(projectNo: string): void {
+  if (!busy.value && projectNo && projectNo === openedProjectNo.value && sessionCurrent()) props.openDispatchedHistory?.(projectNo)
+}
+
+// Only a deliberate click reads the current project sheet. A recreated project may use
+// the same number and even the same sheet, so recheck the registration after the lookup.
+async function openReceiptTodo(): Promise<void> {
+  const message = notice.value
+  const binding = message?.dispatchBinding
+  const open = props.openDispatchedTodo
+  const rules = api.value.materialRules
+  if (!message || !binding || !open || !rules || binding.status !== 'active' || busy.value || openingTodo.value === message) return
+  const ticket = generation
+  const current = () => ticket === generation && notice.value === message && props.openDispatchedTodo === open
+    && !busy.value && receiptQueueReady.value && binding.projectNo === openedProjectNo.value && sessionCurrent()
+  if (!current()) return
+  openingTodo.value = message
+  try {
+    const target = await readVerifiedDispatchPendingTarget(props.scope, {
+      projectNo: binding.projectNo, sheetId: binding.sheetId, registrationId: binding.targetId,
+    }, rules, current)
+    if (target && current()) {
+      open(binding.projectNo, target, message.dispatchRecordId)
+      return
+    }
+  } catch (error) {
+    if (!current()) return
+    const status = projectTargetErrorStatus(error)
+    if (status) {
+      const refusal = refreshReadRefusal(new StockPreparationConfirmApiError(status, projectTargetErrorCode(error) ?? 'FORBIDDEN', null))
+      if (refusal) return onReadRefused(refusal)
+    }
+    if (queueAccessLost(error)) return withdrawQueue(error)
+  } finally {
+    if (openingTodo.value === message) openingTodo.value = null
+  }
+  if (current()) notice.value = {
+    batchHistory: message.batchHistory,
+    zh: message.zh + ' 暂时无法核对本项目的待填写视图，请从项目备料页重新打开。',
+    en: message.en + ' The pending view could not be verified. Reopen the project from the preparation board.',
+  }
+}
+
+/** Read the first holds page and then the plan. A busy write alone does not establish a change. */
+async function onChangePlanReread(reason: boolean | 'dispatch-unverified' | 'dispatch-stale' | 'reduction-unverified' | 'reduction-refused' = true): Promise<void> {
+  const ticket = generation + 1
+  await reload({ dispatchStale: reason === 'dispatch-stale' })
+  if (ticket !== generation || !sessionCurrent()) return
+  if (reason === 'reduction-refused') {
+    notice.value = {
+      zh: '本次请求未扣减。请核对最新待确认项，重新检查可减量。',
+      en: 'This request did not reduce any quantity. Review the latest pending items and check the available amounts again.',
+    }
+  } else if (reason === 'reduction-unverified') {
+    notice.value = {
+      zh: '未能核实扣减结果。请先核对备料表中的数量和最新待确认项，避免重复扣减。',
+      en: 'The reduction could not be verified. Check the sheet quantities and pending items before trying again.',
+    }
+  } else if (reason === 'dispatch-stale') {
+    if (!changePlanShown.value) notice.value = {
+      batchHistory: true,
+      zh: '下发依据已变化，本次请求未下发。请核对最新待确认项，或按批次查看已有下发记录。',
+      en: 'The dispatch details changed. This request did not dispatch any items. Check the latest pending items or review the dispatch history by batch.',
+    }
+  } else if (reason === 'dispatch-unverified') {
+    // An empty or unavailable queue cannot establish the outcome of a write.
+    // Keep the warning here only when the plan that displayed it is gone.
+    if (!changePlanShown.value) notice.value = {
+      batchHistory: true,
+      zh: '本次下发结果未能核实。请先到「按批次查看」核对实际下发，再决定是否重试。',
+      en: 'The dispatch result could not be verified. Check the dispatch history under “View by batch” before deciding whether to retry.',
+    }
+  } else if (reason && loaded.value) notice.value = STOCK_PREP_REFRESH_ITEM_UPDATED
 }
 
 function onProposalShown(shown: boolean): void {
   proposalShown.value = shown === true
 }
 
-function goChangePlan(): void {
+async function goChangePlan(): Promise<void> {
+  if (busy.value) return
+  if (deferredView.value) {
+    leaveDeferredView()
+    await nextTick()
+  }
   try {
     document.getElementById('stock-prep-change-plan-proposal')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
   } catch {
@@ -957,15 +1594,21 @@ function detailText(continuationId: string): string {
   return `${bi('沿用关系', 'Relationship')}: ${statusWords(STOCK_PREP_REFRESH_CONTINUATION_STATUS_PLAIN, header.status)} · ${bi('版本', 'revision')} ${header.revision} · ${bi('成员', 'members')} ${Array.isArray(detail.members) ? detail.members.length : 0}`
 }
 
-// A different project: drop every value of the previous one BEFORE reading the new one.
-watch(openedProjectNo, () => {
+// Invalidate synchronously, then read the fully updated set of props once.
+const contextRead = ref(0)
+watch([openedProjectNo, () => props.scope.tenantId, () => props.scope.workspaceId, () => props.api, expired], () => {
   generation += 1
+  queueBusy.value = false
   clearValues()
   errorCode.value = null
   notice.value = null
   previewAgain.value = null
   recoveredBumped.value = null
-  void reload()
+  contextRead.value++
+}, { flush: 'sync' })
+watch(contextRead, () => {
+  if (expired.value) emit('refresh-changed', null)
+  else void reload()
 }, { immediate: true })
 
 onBeforeUnmount(() => {
@@ -994,6 +1637,19 @@ onBeforeUnmount(() => {
   color: var(--ms-text-1);
 }
 
+.sp-refresh__part { overflow-wrap: anywhere; }
+.sp-refresh__inline-keep {
+  display: block;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ms-color-primary);
+  font-size: 13px;
+  cursor: pointer;
+}
+.sp-refresh__inline-keep:disabled { color: var(--ms-text-2); cursor: default; }
+.sp-refresh__inline-keep:enabled:hover { text-decoration: underline; }
+
 .sp-refresh__state,
 .sp-refresh__note,
 .sp-refresh__notice,
@@ -1015,7 +1671,7 @@ onBeforeUnmount(() => {
 
 .sp-refresh__hint {
   display: block;
-  color: var(--ms-text-3);
+  color: var(--ms-text-2);
   font-size: 12px;
 }
 
@@ -1031,6 +1687,56 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: var(--ms-space-4);
+}
+
+.sp-refresh__deferred {
+  border: 1px solid var(--ms-border-1, currentColor);
+  border-radius: 6px;
+  padding: var(--ms-space-3);
+  color: var(--ms-text-1);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.sp-refresh__deferred p,
+.sp-refresh__deferred ul {
+  margin: var(--ms-space-1) 0 0;
+  padding: 0;
+}
+
+.sp-refresh__deferred li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ms-space-2);
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  padding-block: var(--ms-space-1);
+}
+
+.sp-refresh__deferred-badge {
+  display: inline-block;
+  margin-inline-start: var(--ms-space-2);
+  font-size: 12px;
+  color: var(--ms-text-1);
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.sp-refresh__deferred-detail {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.sp-refresh__hold:focus {
+  outline: 2px solid var(--ms-color-primary, #2563eb);
+  outline-offset: 3px;
+  scroll-margin-block-start: var(--ms-space-4);
 }
 
 .sp-refresh__hold-title {

@@ -56,8 +56,9 @@ function readRoutes(): Set<string> {
   }), 'Record tasks router mount').toEqual([recordMount])
 
   const routes = [
-    ['tasks', 'router', 24],
+    ['tasks', 'router', 25],
     ['tasks-lists', 'router', 27],
+    ['task-group-order', 'router', 2],
     ['tasks-settings', 'router', 2],
     ['todo', 'r', 2],
     ['multitable-record-tasks', 'router', 1],
@@ -79,7 +80,7 @@ function readRoutes(): Set<string> {
     return literalRoutes
   })
   const unique = new Set(pairs)
-  expect(unique.size, 'Unique task registrations').toBe(56)
+  expect(unique.size, 'Unique task registrations').toBe(59)
   return unique
 }
 
@@ -166,6 +167,23 @@ describe('Task OpenAPI parity', () => {
     }
   })
 
+  it('C3 accepts an optional ordinary createKey and rejects null or record-dispatch combinations', () => {
+    const ajv = new Ajv({ strict: false, validateFormats: false })
+    ajv.addSchema(source, 'tasks')
+    const valid = ajv.getSchema('tasks#/paths/~1api~1tasks/post/requestBody/content/application~1json/schema')!
+    const createKey = '9d4c1b7e-2f3a-4c5d-8e6f-0a1b2c3d4e5f'
+    expect(valid({ title: 't' })).toBe(true)
+    expect(valid({ title: 't', createKey })).toBe(true)
+    expect(valid({ title: 't', createKey: null })).toBe(false)
+    expect(valid({ title: 't', createKey: 'short' })).toBe(false)
+    expect(valid({ title: 't', createKey: 'k'.repeat(65) })).toBe(false)
+    expect(valid({ title: 't', createKey, source: { sheetId: 'sht_1', recordId: 'rec_1' } })).toBe(false)
+    expect(valid({ title: 't', createKey, dispatchKey: 'dispatch-key' })).toBe(false)
+    const operation = source.paths['/api/tasks'].post as Operation
+    expect(operation.responses?.['409']?.content?.['application/json']?.schema)
+      .toEqual({ $ref: '#/components/schemas/TaskError' })
+  })
+
   it('rejects enabling daily reminders while explicitly clearing the time zone', () => {
     const ajv = new Ajv({ strict: false, validateFormats: false })
     ajv.addSchema(source, 'tasks')
@@ -175,6 +193,50 @@ describe('Task OpenAPI parity', () => {
     expect(valid({ timeZone: null })).toBe(true)
     expect(valid({ dailyReminderEnabled: true, timeZone: 'UTC' })).toBe(true)
     expect(valid({ dailyReminderEnabled: false, timeZone: null })).toBe(true)
+  })
+
+  it('documents cursor-only task activity with a safe exact response shape', () => {
+    const operation = source.paths['/api/tasks/{id}/events'].get as Operation
+    expect(operation.parameters?.map((parameter) => parameter.name)).toEqual(['id', 'limit', 'cursor'])
+    const ajv = new Ajv({ strict: false, validateFormats: false })
+    ajv.addSchema(source, 'tasks')
+    const valid = ajv.getSchema('tasks#/paths/~1api~1tasks~1{id}~1events/get/responses/200/content/application~1json/schema')!
+    const event = { eventType: 'created', occurredAt: '2026-12-18T00:00:00.123456Z', actorName: '备料员' }
+    expect(valid({ items: [event], nextCursor: null })).toBe(true)
+    expect(valid({ items: [{ ...event, actorName: null }], nextCursor: 'opaque' })).toBe(true)
+    for (const body of [
+      { items: [{ ...event, id: 'tev_1' }], nextCursor: null },
+      { items: [{ ...event, actorId: 'usr_1' }], nextCursor: null },
+      { items: [{ ...event, payload: {} }], nextCursor: null },
+      { items: [{ ...event, eventType: 'unsafe_custom_event' }], nextCursor: null },
+      { items: [event] },
+    ]) expect(valid(body)).toBe(false)
+  })
+
+  it('documents both strict group-order writes, the 50-id ceiling and stale/invalid responses', () => {
+    const ajv = new Ajv({ strict: false, validateFormats: false })
+    ajv.addSchema(source, 'tasks')
+    const valid = ajv.getSchema('tasks#/components/schemas/TaskGroupOrderInput')!
+    const fifty = Array.from({ length: 50 }, (_, index) => `tgrp_${index}`)
+    expect(valid({ expectedOrder: fifty, order: fifty })).toBe(true)
+    for (const body of [
+      { expectedOrder: [...fifty, 'tgrp_50'], order: fifty },
+      { expectedOrder: fifty, order: [...fifty, 'tgrp_50'] },
+      { expectedOrder: ['tgrp_a', 'tgrp_a'], order: ['tgrp_a'] },
+      { expectedOrder: [], order: [], extra: true },
+    ]) expect(valid(body)).toBe(false)
+    for (const [path, response] of [
+      ['/api/task-lists/{id}/groups/order', '#/components/schemas/TaskListGroupPage'],
+      ['/api/task-groups/order', '#/components/schemas/TaskGroupPage'],
+    ] as const) {
+      const operation = source.paths[path].put as Operation
+      expect(operation.requestBody?.required).toBe(true)
+      for (const status of ['409', '422']) {
+        expect(operation.responses?.[status]?.content?.['application/json']?.schema)
+          .toEqual({ $ref: '#/components/schemas/TaskError' })
+      }
+      expect(operation.responses?.['200']?.content?.['application/json']?.schema).toEqual({ $ref: response })
+    }
   })
 
   it('keeps required and optional task inputs distinct in the generated SDK', () => {

@@ -229,7 +229,7 @@ export const appRoutes: RouteRecordRaw[] = [
     // already allows (router/guardPolicy.ts), so PLM-focused orgs are not bounced by the fold.
     path: '/data-sources',
     name: 'data-sources',
-    redirect: { path: '/integrations/workbench', hash: '#int-sec-connection' },
+    redirect: { path: '/integrations/workbench', query: { connect: 'sql' } },
     meta: { title: 'Data Sources', titleZh: '外接数据源', requiresAuth: true },
   },
   buildPublicMultitableFormRoute(() => import('../views/PublicMultitableFormView.vue')),
@@ -342,8 +342,14 @@ export const appRoutes: RouteRecordRaw[] = [
   {
     path: '/integrations/workbench',
     name: AppRouteNames.INTEGRATION_WORKBENCH,
-    component: () => import('../views/IntegrationWorkbenchView.vue'),
+    component: () => import('../views/IntegrationConnectorCatalogView.vue'),
     meta: { title: 'Data Factory', titleZh: '数据工厂', requiresAuth: true, permissions: ['integration:write'] }
+  },
+  {
+    path: '/integrations/workbench/advanced',
+    name: AppRouteNames.INTEGRATION_WORKBENCH_ADVANCED,
+    component: () => import('../views/IntegrationWorkbenchView.vue'),
+    meta: { title: 'Data Factory Settings', titleZh: '实施设置', requiresAuth: true, permissions: ['integration:write'] }
   },
   {
     // IU-6c (design-lock docs/development/integration-ux-workbench-redesign-design-lock-20260706.md,

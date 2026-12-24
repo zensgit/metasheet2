@@ -124,6 +124,7 @@ function makeMemoryDb({ failInsertWith } = {}) {
       calls.push(['transaction'])
       return fn({
         ...tagged('trx.'),
+        async setTransactionIsolationLevel(level) { calls.push(['trx.isolation', level]) },
         async advisoryXactLock(key) { calls.push(['trx.advisoryXactLock', key]) },
       })
     },
@@ -454,6 +455,398 @@ test('S-06 migration 087: two unique indexes, the CHECKs, the integration_ prefi
   for (const forbidden of ['drawing', 'quantity', 'qty', 'unit_symbol', 'material', 'credential', 'token', 'password', 'host', 'base_url']) {
     assert.ok(!sql.includes(forbidden), `087 must not declare a ${forbidden} column`)
   }
+})
+
+const { defaultMaterialChangeRules, parseMaterialChangeRules } = require('../lib/stock-preparation-material-change-rules.cjs')
+const { CHANGE_TYPES } = require('../lib/stock-preparation-snapshot-diff.cjs')
+
+test('material change rules: all snapshot and field overrides must respect their review floor', () => {
+  const editable = {
+    added: ['must', 'warn', 'auto'],
+    version_changed: ['must', 'warn', 'log'],
+    parent_changed: ['must', 'warn', 'log'],
+    material_changed: ['must', 'warn'],
+    path_changed: ['must', 'warn'],
+    spec_changed: ['must', 'warn'],
+    material_type_changed: ['must', 'warn'],
+    blank_type_changed: ['must', 'warn'],
+    name_changed: ['must', 'warn', 'log'],
+  }
+  const keys = new Set([...Object.values(CHANGE_TYPES), ...Object.keys(editable)])
+  for (const type of keys) {
+    for (const level of ['must', 'warn', 'auto', 'log', 'unknown', false]) {
+      const rules = defaultMaterialChangeRules()
+      rules.active.overrides[type] = level
+      const allowed = (editable[type] || ['must']).includes(level)
+      assert.deepEqual(parseMaterialChangeRules(rules), allowed ? rules : null, type + '/' + level)
+    }
+  }
+})
+
+test('material change rules: copy only validated plans, bound the list and reject hidden data or ambiguous names', () => {
+  const active = { preset: 'custom', name: '  方案 A  ', overrides: { spec_changed: 'warn' } }
+  const copy = { preset: 'spare', name: 'Copy A', overrides: { version_changed: 'log' } }
+  const saved = Array.from({ length: 20 }, (_, index) => ({ ...copy, name: '副本' + index }))
+  const parsed = parseMaterialChangeRules({ active, saved })
+  assert.equal(parsed.active.name, '方案 A')
+  assert.equal(parsed.saved.length, 20)
+  assert.notEqual(parsed.saved[0].overrides, copy.overrides)
+  assert.notEqual(parsed.active.overrides, active.overrides)
+  for (const bad of [
+    [], null, { active }, { saved }, { active, saved, tenantId: TENANT }, { active, saved: {} },
+    { active, saved: [...saved, copy] }, { active, saved: [copy, { ...copy, name: ' COPY a ' }] },
+    { active, saved: [{ ...copy, name: '非标设备' }] }, { active, saved: [{ ...copy, name: 'Custom Equipment' }] },
+    { active, saved: [{ ...copy, overrides: { quantity_changed: 'warn' } }] },
+    { active, saved: new Array(1) }, Object.create({ active, saved }),
+  ]) assert.equal(parseMaterialChangeRules(bad), null)
+  for (const bad of [
+    null, Object.create(active), { ...active, preset: 'unknown' }, { ...active, rowId: 'private' },
+    { ...active, overrides: [] }, { ...active, overrides: Object.create({ added: 'auto' }) },
+    { ...active, overrides: { constructor: 'must' } }, { ...active, overrides: { unknown: 'must' } },
+    { ...active, overrides: JSON.parse('{"__proto__":"must"}') },
+    ...['', '  ', '<tag>', 'line\nbreak', 'a\u202eb', 'a\u2028b', 'a'.repeat(33), null].map(name => ({ ...active, name })),
+  ]) assert.equal(parseMaterialChangeRules({ active: bad, saved: [] }), null)
+})
+
+async function materialFixture() {
+  const db = makeMemoryDb()
+  const store = makeStore(db)
+  const scope = { tenantId: TENANT, projectNo: 'MAT', sheetId: 'sheet_mat' }
+  await store.create({ ...scope, objectId: 'sheet_object' })
+  const row = db.rows[0]
+  Object.assign(row, { material_change_rules: null, material_change_rules_version: 0, material_change_rules_history: [] })
+  const audits = []
+  const request = {
+    tenantId: TENANT, projectNo: scope.projectNo, expectedTargetId: row.id, expectedVersion: 0,
+    rules: { active: { preset: 'custom', name: '方案 B', overrides: { path_changed: 'warn', added: 'auto' } }, saved: [] },
+    recheckAccess: async () => true,
+    onUpdated: async (trx, entry) => {
+      assert.equal(typeof trx.selectOneForUpdate, 'function')
+      assert.equal(row.material_change_rules_version, entry.version)
+      audits.push(entry)
+    },
+  }
+  db.calls.length = 0
+  return { db, store, row, scope, request, audits }
+}
+
+test('material change rules refuse a transaction that cannot pin the snapshot before waiting', async () => {
+  const { db, store, request, audits } = await materialFixture()
+  const transaction = db.transaction
+  db.transaction = fn => transaction(trx => fn({ ...trx, setTransactionIsolationLevel: undefined }))
+  await expectStoreError(store.updateMaterialChangeRules(request), 501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE')
+  assert.deepEqual(db.calls, [['transaction']])
+  assert.deepEqual(audits, [])
+})
+
+test('material change rules: only explicit approval after both locks permits an update or a no-op', async () => {
+  const { db, store, row, request, audits } = await materialFixture()
+  await expectStoreError(store.updateMaterialChangeRules({ ...request, recheckAccess: undefined }), 501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE')
+  assert.deepEqual(db.calls, [])
+  for (const rules of [request.rules, defaultMaterialChangeRules()]) {
+    for (const verdict of [false, undefined, 'true']) {
+      db.calls.length = 0
+      const recheckAccess = async () => {
+        db.calls.push(['access'])
+        return verdict
+      }
+      await expectStoreError(store.updateMaterialChangeRules({ ...request, rules, recheckAccess }), 403, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED')
+      assert.deepEqual(db.calls.map(call => call[0]), ['transaction', 'trx.isolation', 'trx.advisoryXactLock', 'trx.selectOneForUpdate', 'access'])
+      assert.equal(db.calls[1][1], 'read committed')
+    }
+  }
+  assert.equal(row.material_change_rules_version, 0)
+  assert.deepEqual(audits, [])
+})
+
+test('the private plan binds only the matching registration, including when a sheet is reused', async () => {
+  const { store, row, scope, request } = await materialFixture()
+  const expected = { sheetId: scope.sheetId, targetId: row.id, projectNo: scope.projectNo, version: 0, status: 'active' }
+  assert.equal(await store.getActiveRegistrationId(scope), row.id)
+  assert.deepEqual(await store.getMaterialRulesBinding(scope), expected)
+  for (const mismatch of [{ tenantId: OTHER_TENANT }, { sheetId: 'other' }, { projectNo: 'another' }]) {
+    assert.equal(await store.getActiveRegistrationId({ ...scope, ...mismatch }), null)
+    assert.equal(await store.getMaterialRulesBinding({ ...scope, ...mismatch }), null)
+  }
+  await store.updateMaterialChangeRules(request)
+  assert.deepEqual(await store.getMaterialRulesBinding(scope), { ...expected, version: 1 })
+  Object.assign(row, { id: 'new-id', material_change_rules_version: 0, material_change_rules: null })
+  assert.deepEqual(await store.getMaterialRulesBinding(scope), { ...expected, targetId: 'new-id' })
+  delete row.material_change_rules_version
+  assert.equal(await store.getMaterialRulesBinding(scope), null)
+  // Deferred counts do not depend on rule settings or the settings migration.
+  assert.equal(await store.getActiveRegistrationId(scope), 'new-id')
+  row.status = 'archived'
+  assert.equal(await store.getActiveRegistrationId(scope), null)
+})
+
+test('keep: lock the matching registration on the audit transaction and expose a replacement id to the caller', async () => {
+  const { createDb } = require('../lib/db.cjs')
+  const scope = { tenantId: TENANT, projectNo: 'MAT', sheetId: 'sheet_mat' }
+  const original = { tenant_id: TENANT, project_no: scope.projectNo, sheet_id: scope.sheetId, status: 'active', id: 'original' }
+  const calls = []
+  const db = createDb({ database: {
+    async query() { assert.fail('a keep must not acquire the registration lock in autocommit') },
+    async transaction(fn) {
+      return fn({ async query(sql, params) {
+        calls.push({ sql, params })
+        return [{ ...original, id: 'replacement' }]
+      } })
+    },
+  } })
+  const store = makeStore(db)
+  const id = await db.transaction(trx => store.getActiveRegistrationIdWithin(scope, trx))
+  assert.equal(id, 'replacement')
+  assert.deepEqual(calls, [{
+    sql: `SELECT * FROM "${PROJECT_TARGET_TABLE}" WHERE "tenant_id" = $1 AND "project_no" = $2 AND "sheet_id" = $3 LIMIT 1 FOR UPDATE`,
+    params: [TENANT, scope.projectNo, scope.sheetId],
+  }])
+})
+
+test('keep: absent, archived, foreign or malformed registrations cannot authorize a marker', async () => {
+  const { db, store, row, scope } = await materialFixture()
+  await db.transaction(async trx => {
+    assert.equal(await store.getActiveRegistrationIdWithin(scope, trx), row.id)
+    for (const mismatch of [{ tenantId: OTHER_TENANT }, { projectNo: 'other' }, { sheetId: 'other' }]) {
+      assert.equal(await store.getActiveRegistrationIdWithin({ ...scope, ...mismatch }, trx), null)
+    }
+  })
+  // Reject a mismatched row even if a host returns it despite the scoped predicates.
+  for (const invalid of [null, { status: 'archived' }, { status: 'unknown' }, { tenant_id: OTHER_TENANT },
+    { project_no: 'other' }, { sheet_id: 'other' }, { id: null }, { id: ' ' }, { id: 1 }]) {
+    const trx = { async selectOneForUpdate() { return invalid && { ...row, ...invalid } } }
+    assert.equal(await store.getActiveRegistrationIdWithin(scope, trx), null)
+  }
+})
+
+test('keep: a missing transaction lock or failed read never falls back to an unlocked registration', async () => {
+  const { db, store, scope } = await materialFixture()
+  for (const trx of [undefined, null, {}, { selectOne: db.selectOne }, db]) {
+    await expectStoreError(store.getActiveRegistrationIdWithin(scope, trx), 501, 'STOCK_PREP_REFRESH_STORE_UNAVAILABLE')
+  }
+  const failure = new Error('synthetic lock failure')
+  const trx = { async selectOneForUpdate() { throw failure } }
+  await assert.rejects(store.getActiveRegistrationIdWithin(scope, trx), error => error === failure)
+  for (const field of ['tenantId', 'projectNo', 'sheetId']) {
+    await expectStoreError(store.getActiveRegistrationIdWithin({ ...scope, [field]: ' ' }, trx),
+      422, 'STOCK_PREPARATION_PROJECT_TARGET_SCOPE_INVALID')
+  }
+  assert.deepEqual(db.calls, [])
+})
+
+test('material change rules: lock, guarded update and audit, tenant-scoped readback, no public leakage or no-op bump', async () => {
+  const { db, store, row, scope, request, audits } = await materialFixture()
+  const initial = await store.getMaterialChangeRules(scope)
+  const identity = { targetId: row.id, projectNo: 'MAT', sheetId: scope.sheetId }
+  assert.deepEqual(initial, { ...identity, status: 'active', version: 0, rules: defaultMaterialChangeRules() })
+  assert.deepEqual(await store.getMaterialChangeRules({ ...scope, includeHistory: true }), { ...initial, history: [] })
+  initial.rules.active.name = 'mutated'
+  assert.equal((await store.getMaterialChangeRules(scope)).rules.active.name, '标准设备')
+  assert.equal((await store.updateMaterialChangeRules({ ...request, rules: defaultMaterialChangeRules() })).written, false)
+  assert.equal(audits.length, 0)
+  db.calls.length = 0
+  const updated = await store.updateMaterialChangeRules(request)
+  assert.deepEqual(updated, { ...identity, status: 'active', version: 1, rules: request.rules, written: true })
+  assert.deepEqual(db.calls.map(call => call[0]), ['transaction', 'trx.isolation', 'trx.advisoryXactLock', 'trx.selectOneForUpdate', 'trx.updateRow'])
+  assert.equal(db.calls[1][1], 'read committed')
+  assert.equal(db.calls[2][1], PROJECT_TARGET_CREATE_LOCK_PREFIX + TENANT)
+  assert.deepEqual(db.calls[4][2], {
+    tenant_id: TENANT, project_no: scope.projectNo, id: row.id, sheet_id: scope.sheetId, status: 'active', material_change_rules_version: 0,
+  })
+  assert.deepEqual(db.calls[4][3], ['material_change_rules', 'material_change_rules_history', 'material_change_rules_version', 'updated_at'])
+  assert.deepEqual(audits, [{ ...identity, version: 1 }])
+  updated.rules.active.name = 'mutated'
+  assert.deepEqual((await makeStore(db).getMaterialChangeRules(scope)).rules, request.rules)
+  assert.ok(!JSON.stringify(await store.get(scope)).includes('方案 B'))
+  assert.ok(!JSON.stringify(await store.list(scope)).includes('方案 B'))
+  const reordered = { active: { ...request.rules.active, overrides: { added: 'auto', path_changed: 'warn' } }, saved: [] }
+  assert.equal((await store.updateMaterialChangeRules({ ...request, rules: reordered, expectedVersion: 1 })).written, false)
+  await expectStoreError(store.updateMaterialChangeRules(request), 409, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT')
+  assert.equal(audits.length, 1)
+  assert.equal(row.material_change_rules_version, 1)
+  assert.deepEqual(row.material_change_rules_history, [])
+})
+
+test('material history: keep the last ten saved active plans including copy-only edits, never copies or v0', async () => {
+  const { db, store, row, scope, request, audits } = await materialFixture()
+  const read = () => makeStore(db).getMaterialChangeRules({ ...scope, includeHistory: true })
+  const revisions = []
+  for (let version = 1; version <= 13; version += 1) {
+    const active = { ...request.rules.active, name: '方案 ' + (version === 12 ? 11 : version) }
+    const saved = [{ ...active, name: '副本 ' + version }]
+    const update = { ...request, expectedVersion: version - 1, rules: { active, saved } }
+    const result = await store.updateMaterialChangeRules(update)
+    assert.equal(result.version, version)
+    assert.equal(result.written, true)
+    assert.ok(!Object.hasOwn(result, 'history'))
+    assert.deepEqual(row.material_change_rules_history, revisions.slice(0, 10))
+    assert.deepEqual((await read()).history, revisions.slice(0, 10))
+    revisions.unshift({ version, active })
+  }
+  const expected = revisions.slice(1, 11)
+  assert.deepEqual(expected.map(entry => entry.version), [12, 11, 10, 9, 8, 7, 6, 5, 4, 3])
+  assert.deepEqual(expected[0].active, expected[1].active)
+  const { history, ...state } = await read()
+  history[0].active.overrides.added = 'must'
+  history[1].active.name = 'mutated'
+  history.pop()
+  assert.deepEqual((await read()).history, expected)
+  for (const includeHistory of [undefined, false, 'true', 1]) {
+    assert.deepEqual(await store.getMaterialChangeRules({ ...scope, includeHistory }), state)
+  }
+  const unchanged = { ...request, expectedVersion: 13, rules: state.rules }
+  assert.deepEqual(await store.updateMaterialChangeRules(unchanged), { ...state, written: false })
+  await expectStoreError(store.updateMaterialChangeRules({ ...unchanged, expectedVersion: 12 }), 409, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT')
+  assert.deepEqual((await read()).history, expected)
+  assert.equal(audits.length, 13)
+  assert.doesNotMatch(JSON.stringify([audits, await store.get(scope), await store.list(scope)]), /方案|副本|overrides|history/)
+})
+
+test('material history: migration starts with an empty window and preserves only known revisions', async () => {
+  const { store, row, scope, request } = await materialFixture()
+  const read = () => store.getMaterialChangeRules({ ...scope, includeHistory: true })
+  Object.assign(row, { material_change_rules_version: 8, material_change_rules: request.rules })
+  assert.deepEqual((await read()).history, [])
+  await store.updateMaterialChangeRules({ ...request, expectedVersion: 8, rules: defaultMaterialChangeRules() })
+  const expected = [{ version: 8, active: request.rules.active }]
+  assert.deepEqual((await read()).history, expected)
+  await store.archive(scope)
+  assert.deepEqual((await read()).history, expected)
+  await expectStoreError(store.updateMaterialChangeRules({ ...request, expectedVersion: 9 }), 409, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+  await store.restore(scope)
+  await store.updateMaterialChangeRules({ ...request, expectedVersion: 9 })
+  assert.deepEqual((await read()).history, [{ version: 9, active: defaultMaterialChangeRules().active }, ...expected])
+})
+
+test('material history: missing schema or invalid history blocks only history reads and changed saves', async () => {
+  const { db, store, row, scope, request, audits } = await materialFixture()
+  const { active } = request.rules
+  const entry = version => ({ version, active })
+  const corrupt = 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT'
+  const read = () => store.getMaterialChangeRules({ ...scope, includeHistory: true })
+  delete row.material_change_rules_history
+  assert.equal((await store.getMaterialChangeRules(scope)).version, 0)
+  await expectStoreError(read(), 501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE')
+  await expectStoreError(store.updateMaterialChangeRules(request), 501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE')
+  row.material_change_rules_history = [entry(-1)]
+  await expectStoreError(read(), 500, corrupt)
+  Object.assign(row, { material_change_rules_version: 1, material_change_rules: request.rules, material_change_rules_history: [entry(0)] })
+  await expectStoreError(read(), 500, corrupt)
+  row.material_change_rules_version = 12
+  const current = await store.getMaterialChangeRules(scope)
+  for (const invalid of [
+    null, {}, '[]', [null], new Array(1), [Object.create(entry(11))], [entry('11')], [entry(11.5)],
+    [entry(12)], [entry(10)], [entry(11), entry(9)], [entry(11), entry(11)], [entry(11), entry(12)],
+    Array.from({ length: 11 }, (_, index) => entry(11 - index)),
+    [{ version: 11 }], [{ ...entry(11), saved: [] }], [{ ...entry(11), tenantId: 'test-sentinel' }],
+    [{ version: 11, active: { ...active, hidden: 'test-sentinel' } }],
+    [entry(11), { version: 10, active: { ...active, overrides: { quantity_changed: 'auto' } } }],
+  ]) {
+    row.material_change_rules_history = invalid
+    assert.deepEqual(await store.getMaterialChangeRules(scope), current)
+    const error = await expectStoreError(read(), 500, corrupt)
+    assert.doesNotMatch(error.message + JSON.stringify(error), /test-sentinel|方案/)
+    assert.deepEqual(await store.updateMaterialChangeRules({ ...request, expectedVersion: 12 }), { ...current, written: false })
+    const save = store.updateMaterialChangeRules({ ...request, expectedVersion: 12, rules: defaultMaterialChangeRules() })
+    await expectStoreError(save, 500, corrupt)
+    assert.equal(row.material_change_rules_history, invalid)
+  }
+  assert.equal(db.calls.some(call => call[0] === 'trx.updateRow'), false)
+  assert.deepEqual(audits, [])
+})
+
+test('material change rules: reject cross-tenant, wrong sheet, archive, recreated registration, and lost CAS', async () => {
+  const { db, store, row, scope, request, audits } = await materialFixture()
+  for (const other of [{ tenantId: OTHER_TENANT }, { projectNo: 'another' }, { sheetId: 'wrong' }]) {
+    await expectStoreError(store.getMaterialChangeRules({ ...scope, ...other }), 409, 'STOCK_PREPARATION_PROJECT_ABSENT')
+    await expectStoreError(store.getMaterialChangeRules({ ...scope, ...other, includeHistory: true }), 409, 'STOCK_PREPARATION_PROJECT_ABSENT')
+  }
+  await expectStoreError(store.updateMaterialChangeRules({ ...request, tenantId: OTHER_TENANT }), 409, 'STOCK_PREPARATION_PROJECT_ABSENT')
+  await expectStoreError(store.updateMaterialChangeRules({ ...request, expectedTargetId: 'retired' }), 409, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT')
+  await store.archive(scope)
+  assert.equal((await store.getMaterialChangeRules(scope)).status, 'archived')
+  await expectStoreError(store.updateMaterialChangeRules(request), 409, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+  await store.restore(scope)
+  const transaction = db.transaction
+  db.transaction = fn => transaction(trx => fn({ ...trx, updateRow: async () => [] }))
+  await expectStoreError(store.updateMaterialChangeRules(request), 409, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT')
+  assert.equal(row.material_change_rules_version, 0)
+  assert.equal(audits.length, 0)
+})
+
+test('material history: a stale UPDATE RETURNING row cannot be audited as a successful save', async () => {
+  const { db, store, row, request, audits } = await materialFixture()
+  Object.assign(row, { material_change_rules_version: 4, material_change_rules: request.rules })
+  const transaction = db.transaction
+  for (const stale of ['material_change_rules_history', 'material_change_rules_version', 'material_change_rules']) {
+    db.transaction = fn => transaction(trx => fn({
+      ...trx,
+      updateRow: async (_table, set) => [{ ...row, ...set, [stale]: row[stale] }],
+    }))
+    const save = store.updateMaterialChangeRules({ ...request, expectedVersion: 4, rules: defaultMaterialChangeRules() })
+    await expectStoreError(save, 500, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT')
+  }
+  for (const patch of [{ id: 'other' }, { sheet_id: 'other' }, { tenant_id: OTHER_TENANT }, { project_no: 'other' }, { status: 'archived' }]) {
+    db.transaction = fn => transaction(trx => fn({
+      ...trx,
+      updateRow: async (_table, set) => [{ ...row, ...set, ...patch }],
+    }))
+    const save = store.updateMaterialChangeRules({ ...request, expectedVersion: 4, rules: defaultMaterialChangeRules() })
+    await expectStoreError(save, 500, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT')
+  }
+  assert.deepEqual(row.material_change_rules_history, [])
+  assert.deepEqual(audits, [])
+})
+
+test('material change rules: pre-migration and corrupt rows fail closed only at the new boundary, invalid requests do no IO', async () => {
+  const { db, store, row, scope, request } = await materialFixture()
+  for (const patch of [{ rules: null }, { expectedTargetId: ' ' }, { expectedVersion: '0' }, { expectedVersion: -1 }, { expectedVersion: 0.5 }]) {
+    await expectStoreError(store.updateMaterialChangeRules({ ...request, ...patch }), 400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID')
+  }
+  await expectStoreError(store.updateMaterialChangeRules({ ...request, onUpdated: undefined }), 501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE')
+  assert.equal(db.calls.length, 0)
+  delete row.material_change_rules
+  delete row.material_change_rules_version
+  assert.equal((await store.get(scope)).sheetId, scope.sheetId)
+  await expectStoreError(store.getMaterialChangeRules(scope), 501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE')
+  await expectStoreError(store.updateMaterialChangeRules(request), 501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE')
+  Object.assign(row, { material_change_rules: { secret: 'test-sentinel' }, material_change_rules_version: 1 })
+  const error = await expectStoreError(store.getMaterialChangeRules(scope), 500, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT')
+  assert.ok(!JSON.stringify(error).includes('test-sentinel'))
+})
+
+test('material change rules: the audit uses the very same transaction and rejection rolls back the settings', async () => {
+  const { db, store, row, request } = await materialFixture()
+  const transaction = db.transaction
+  let inside
+  db.transaction = fn => transaction(async trx => {
+    const original = { ...row }
+    inside = trx
+    try { return await fn(trx) } catch (error) { Object.assign(row, original); throw error }
+    finally { inside = null }
+  })
+  await assert.rejects(store.updateMaterialChangeRules({
+    ...request,
+    onUpdated: async trx => {
+      assert.equal(trx, inside)
+      assert.equal(row.material_change_rules_version, 1)
+      throw new Error('audit failed')
+    },
+  }), /audit failed/)
+  assert.equal(row.material_change_rules_version, 0)
+  assert.equal(row.material_change_rules, null)
+  assert.deepEqual(row.material_change_rules_history, [])
+  await store.updateMaterialChangeRules(request)
+  const before = structuredClone(row)
+  await assert.rejects(store.updateMaterialChangeRules({
+    ...request, expectedVersion: 1, rules: defaultMaterialChangeRules(),
+    onUpdated: async trx => {
+      assert.equal(trx, inside)
+      assert.deepEqual(row.material_change_rules_history, [{ version: 1, active: request.rules.active }])
+      throw new Error('audit failed')
+    },
+  }), /audit failed/)
+  assert.deepEqual(row, before)
 })
 
 // S3 follow-ups 2 (item 5): the fail-closed runner (support/fail-closed-suite-runner.cjs) — the same per-test loop

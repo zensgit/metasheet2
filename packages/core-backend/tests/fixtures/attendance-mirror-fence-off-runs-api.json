@@ -1,0 +1,716 @@
+{
+  "detail:absent:no-org": {
+    "body": "{\"error\":\"execution not found\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_absent"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      }
+    ],
+    "status": 404
+  },
+  "detail:absent:org": {
+    "body": "{\"error\":\"execution not found\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_absent"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      }
+    ],
+    "status": 404
+  },
+  "detail:derived:no-org": {
+    "body": "{\"id\":\"axe_aoi13_m1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sheet_0123456789abcdef01234567\",\"status\":\"resolved\",\"statusLegacy\":\"success\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_m1:step:0\",\"executionId\":\"axe_aoi13_m1\",\"stepKey\":\"0\",\"status\":\"resolved\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"triggerEvent\":{\"recordId\":\"rec_aoi13_runs\",\"sheetId\":\"sheet_0123456789abcdef01234567\",\"data\":{\"fld_a\":\"synthetic value\"}},\"ruleSnapshot\":{\"id\":\"atr_aoi13_runs\",\"name\":\"synthetic rule\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_m1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_m1"
+        ],
+        "sql": "select * from \"multitable_automation_jobs\" where \"execution_id\" = $1 order by \"step_index\" asc, \"created_at\" asc, \"step_key\" asc"
+      }
+    ],
+    "status": 200
+  },
+  "detail:derived:org": {
+    "body": "{\"id\":\"axe_aoi13_m1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sheet_0123456789abcdef01234567\",\"status\":\"resolved\",\"statusLegacy\":\"success\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_m1:step:0\",\"executionId\":\"axe_aoi13_m1\",\"stepKey\":\"0\",\"status\":\"resolved\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"triggerEvent\":{\"recordId\":\"rec_aoi13_runs\",\"sheetId\":\"sheet_0123456789abcdef01234567\",\"data\":{\"fld_a\":\"synthetic value\"}},\"ruleSnapshot\":{\"id\":\"atr_aoi13_runs\",\"name\":\"synthetic rule\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_m1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_m1"
+        ],
+        "sql": "select * from \"multitable_automation_jobs\" where \"execution_id\" = $1 order by \"step_index\" asc, \"created_at\" asc, \"step_key\" asc"
+      }
+    ],
+    "status": 200
+  },
+  "detail:no-sheet:no-org": {
+    "body": "{\"id\":\"axe_aoi13_n1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":null,\"status\":\"skipped\",\"statusLegacy\":\"skipped\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[],\"triggerEvent\":{\"recordId\":\"rec_aoi13_runs\",\"sheetId\":null,\"data\":{\"fld_a\":\"synthetic value\"}},\"ruleSnapshot\":{\"id\":\"atr_aoi13_runs\",\"name\":\"synthetic rule\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_n1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_n1"
+        ],
+        "sql": "select * from \"multitable_automation_jobs\" where \"execution_id\" = $1 order by \"step_index\" asc, \"created_at\" asc, \"step_key\" asc"
+      }
+    ],
+    "status": 200
+  },
+  "detail:no-sheet:org": {
+    "body": "{\"id\":\"axe_aoi13_n1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":null,\"status\":\"skipped\",\"statusLegacy\":\"skipped\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[],\"triggerEvent\":{\"recordId\":\"rec_aoi13_runs\",\"sheetId\":null,\"data\":{\"fld_a\":\"synthetic value\"}},\"ruleSnapshot\":{\"id\":\"atr_aoi13_runs\",\"name\":\"synthetic rule\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_n1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_n1"
+        ],
+        "sql": "select * from \"multitable_automation_jobs\" where \"execution_id\" = $1 order by \"step_index\" asc, \"created_at\" asc, \"step_key\" asc"
+      }
+    ],
+    "status": 200
+  },
+  "detail:ordinary:no-org": {
+    "body": "{\"id\":\"axe_aoi13_p1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sht_aoi13_identity_plain\",\"status\":\"failed\",\"statusLegacy\":\"failed\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":\"synthetic failure\",\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_p1:step:0\",\"executionId\":\"axe_aoi13_p1\",\"stepKey\":\"0\",\"status\":\"failed\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"triggerEvent\":{},\"ruleSnapshot\":{\"id\":\"atr_aoi13_runs\",\"name\":\"synthetic rule\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_p1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_p1"
+        ],
+        "sql": "select * from \"multitable_automation_jobs\" where \"execution_id\" = $1 order by \"step_index\" asc, \"created_at\" asc, \"step_key\" asc"
+      }
+    ],
+    "status": 200
+  },
+  "detail:ordinary:org": {
+    "body": "{\"id\":\"axe_aoi13_p1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sht_aoi13_identity_plain\",\"status\":\"failed\",\"statusLegacy\":\"failed\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":\"synthetic failure\",\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_p1:step:0\",\"executionId\":\"axe_aoi13_p1\",\"stepKey\":\"0\",\"status\":\"failed\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"triggerEvent\":{},\"ruleSnapshot\":{\"id\":\"atr_aoi13_runs\",\"name\":\"synthetic rule\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_p1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_p1"
+        ],
+        "sql": "select * from \"multitable_automation_jobs\" where \"execution_id\" = $1 order by \"step_index\" asc, \"created_at\" asc, \"step_key\" asc"
+      }
+    ],
+    "status": 200
+  },
+  "list:empty:no-org": {
+    "body": "{\"executions\":[],\"businessTimezone\":\"Asia/Shanghai\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "button",
+          "integration_preview",
+          "steps_preview",
+          "sht_aoi13_none",
+          50
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"sheet_id\" = $4 order by \"created_at\" desc limit $5"
+      }
+    ],
+    "status": 200
+  },
+  "list:empty:org": {
+    "body": "{\"executions\":[],\"businessTimezone\":\"Asia/Shanghai\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "button",
+          "integration_preview",
+          "steps_preview",
+          "sht_aoi13_none",
+          50
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"sheet_id\" = $4 order by \"created_at\" desc limit $5"
+      }
+    ],
+    "status": 200
+  },
+  "list:future-status:no-org": {
+    "body": "{\"executions\":[],\"businessTimezone\":\"Asia/Shanghai\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [],
+    "status": 200
+  },
+  "list:future-status:org": {
+    "body": "{\"executions\":[],\"businessTimezone\":\"Asia/Shanghai\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [],
+    "status": 200
+  },
+  "list:invalid-status:no-org": {
+    "body": "{\"error\":\"invalid status filter\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [],
+    "status": 400
+  },
+  "list:invalid-status:org": {
+    "body": "{\"error\":\"invalid status filter\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [],
+    "status": 400
+  },
+  "list:mixed-filtered:no-org": {
+    "body": "{\"executions\":[{\"id\":\"axe_aoi13_m1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sheet_0123456789abcdef01234567\",\"status\":\"resolved\",\"statusLegacy\":\"success\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_m1:step:0\",\"executionId\":\"axe_aoi13_m1\",\"stepKey\":\"0\",\"status\":\"resolved\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"ruleName\":\"synthetic rule\",\"sheetName\":\"synthetic sheet sheet\"}],\"businessTimezone\":\"Asia/Shanghai\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "button",
+          "integration_preview",
+          "steps_preview",
+          "sheet_0123456789abcdef01234567",
+          2
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"sheet_id\" = $4 order by \"created_at\" desc limit $5"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_runs"
+        ],
+        "sql": "select \"id\", \"name\" from \"automation_rules\" where \"id\" in ($1)"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "select \"id\", \"name\" from \"meta_sheets\" where \"id\" in ($1) and \"deleted_at\" is null"
+      }
+    ],
+    "status": 200
+  },
+  "list:mixed-filtered:org": {
+    "body": "{\"executions\":[{\"id\":\"axe_aoi13_m1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sheet_0123456789abcdef01234567\",\"status\":\"resolved\",\"statusLegacy\":\"success\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_m1:step:0\",\"executionId\":\"axe_aoi13_m1\",\"stepKey\":\"0\",\"status\":\"resolved\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"ruleName\":\"synthetic rule\",\"sheetName\":\"synthetic sheet sheet\"}],\"businessTimezone\":\"Asia/Shanghai\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "button",
+          "integration_preview",
+          "steps_preview",
+          "sheet_0123456789abcdef01234567",
+          2
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"sheet_id\" = $4 order by \"created_at\" desc limit $5"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_runs"
+        ],
+        "sql": "select \"id\", \"name\" from \"automation_rules\" where \"id\" in ($1)"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "select \"id\", \"name\" from \"meta_sheets\" where \"id\" in ($1) and \"deleted_at\" is null"
+      }
+    ],
+    "status": 200
+  },
+  "list:mixed:no-org": {
+    "body": "{\"executions\":[{\"id\":\"axe_aoi13_m1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sheet_0123456789abcdef01234567\",\"status\":\"resolved\",\"statusLegacy\":\"success\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_m1:step:0\",\"executionId\":\"axe_aoi13_m1\",\"stepKey\":\"0\",\"status\":\"resolved\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"ruleName\":\"synthetic rule\",\"sheetName\":\"synthetic sheet sheet\"},{\"id\":\"axe_aoi13_p1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sht_aoi13_identity_plain\",\"status\":\"failed\",\"statusLegacy\":\"failed\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":\"synthetic failure\",\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_p1:step:0\",\"executionId\":\"axe_aoi13_p1\",\"stepKey\":\"0\",\"status\":\"failed\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"ruleName\":\"synthetic rule\",\"sheetName\":\"synthetic sheet sht_a\"},{\"id\":\"axe_aoi13_n1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":null,\"status\":\"skipped\",\"statusLegacy\":\"skipped\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[],\"ruleName\":\"synthetic rule\",\"sheetName\":null}],\"businessTimezone\":\"Asia/Shanghai\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "button",
+          "integration_preview",
+          "steps_preview",
+          50
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) order by \"created_at\" desc limit $4"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_runs"
+        ],
+        "sql": "select \"id\", \"name\" from \"automation_rules\" where \"id\" in ($1)"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "sheet_0123456789abcdef01234567",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "select \"id\", \"name\" from \"meta_sheets\" where \"id\" in ($1, $2) and \"deleted_at\" is null"
+      }
+    ],
+    "status": 200
+  },
+  "list:mixed:org": {
+    "body": "{\"executions\":[{\"id\":\"axe_aoi13_m1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sheet_0123456789abcdef01234567\",\"status\":\"resolved\",\"statusLegacy\":\"success\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_m1:step:0\",\"executionId\":\"axe_aoi13_m1\",\"stepKey\":\"0\",\"status\":\"resolved\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"ruleName\":\"synthetic rule\",\"sheetName\":\"synthetic sheet sheet\"},{\"id\":\"axe_aoi13_p1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sht_aoi13_identity_plain\",\"status\":\"failed\",\"statusLegacy\":\"failed\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":\"synthetic failure\",\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_p1:step:0\",\"executionId\":\"axe_aoi13_p1\",\"stepKey\":\"0\",\"status\":\"failed\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"ruleName\":\"synthetic rule\",\"sheetName\":\"synthetic sheet sht_a\"},{\"id\":\"axe_aoi13_n1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":null,\"status\":\"skipped\",\"statusLegacy\":\"skipped\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[],\"ruleName\":\"synthetic rule\",\"sheetName\":null}],\"businessTimezone\":\"Asia/Shanghai\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "button",
+          "integration_preview",
+          "steps_preview",
+          50
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) order by \"created_at\" desc limit $4"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_runs"
+        ],
+        "sql": "select \"id\", \"name\" from \"automation_rules\" where \"id\" in ($1)"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "sheet_0123456789abcdef01234567",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "select \"id\", \"name\" from \"meta_sheets\" where \"id\" in ($1, $2) and \"deleted_at\" is null"
+      }
+    ],
+    "status": 200
+  },
+  "list:ordinary:no-org": {
+    "body": "{\"executions\":[{\"id\":\"axe_aoi13_p1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sht_aoi13_identity_plain\",\"status\":\"failed\",\"statusLegacy\":\"failed\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":\"synthetic failure\",\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_p1:step:0\",\"executionId\":\"axe_aoi13_p1\",\"stepKey\":\"0\",\"status\":\"failed\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"ruleName\":\"synthetic rule\",\"sheetName\":\"synthetic sheet sht_a\"},{\"id\":\"axe_aoi13_n1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":null,\"status\":\"skipped\",\"statusLegacy\":\"skipped\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[],\"ruleName\":\"synthetic rule\",\"sheetName\":null}],\"businessTimezone\":\"Asia/Shanghai\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "button",
+          "integration_preview",
+          "steps_preview",
+          "atr_aoi13_runs",
+          "failed",
+          50
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"rule_id\" = $4 and \"status\" = $5 order by \"created_at\" desc limit $6"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_runs"
+        ],
+        "sql": "select \"id\", \"name\" from \"automation_rules\" where \"id\" in ($1)"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "select \"id\", \"name\" from \"meta_sheets\" where \"id\" in ($1) and \"deleted_at\" is null"
+      }
+    ],
+    "status": 200
+  },
+  "list:ordinary:org": {
+    "body": "{\"executions\":[{\"id\":\"axe_aoi13_p1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":\"sht_aoi13_identity_plain\",\"status\":\"failed\",\"statusLegacy\":\"failed\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":\"synthetic failure\",\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi13_p1:step:0\",\"executionId\":\"axe_aoi13_p1\",\"stepKey\":\"0\",\"status\":\"failed\",\"upstreamJobId\":null,\"result\":{\"updatedFields\":[\"fld_a\"]}}],\"ruleName\":\"synthetic rule\",\"sheetName\":\"synthetic sheet sht_a\"},{\"id\":\"axe_aoi13_n1\",\"ruleId\":\"atr_aoi13_runs\",\"sheetId\":null,\"status\":\"skipped\",\"statusLegacy\":\"skipped\",\"triggeredBy\":\"event\",\"triggeredAt\":\"2026-12-01T00:00:00.000Z\",\"finishedAt\":\"2026-12-01T00:00:01.000Z\",\"duration\":3,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[],\"ruleName\":\"synthetic rule\",\"sheetName\":null}],\"businessTimezone\":\"Asia/Shanghai\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "button",
+          "integration_preview",
+          "steps_preview",
+          "atr_aoi13_runs",
+          "failed",
+          50
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"rule_id\" = $4 and \"status\" = $5 order by \"created_at\" desc limit $6"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_runs"
+        ],
+        "sql": "select \"id\", \"name\" from \"automation_rules\" where \"id\" in ($1)"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "select \"id\", \"name\" from \"meta_sheets\" where \"id\" in ($1) and \"deleted_at\" is null"
+      }
+    ],
+    "status": 200
+  },
+  "resume:absent:no-org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Unknown resume token\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "rt_aoi13_absent"
+        ],
+        "sql": "select * from \"multitable_automation_suspensions\" where \"resume_token\" = $1"
+      }
+    ],
+    "status": 404
+  },
+  "resume:absent:org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Unknown resume token\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "rt_aoi13_absent"
+        ],
+        "sql": "select * from \"multitable_automation_suspensions\" where \"resume_token\" = $1"
+      }
+    ],
+    "status": 404
+  },
+  "resume:derived-already-resumed:no-org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"ALREADY_RESUMED\",\"message\":\"Suspension is resumed, not resumable\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "rt_aoi13_derived_done"
+        ],
+        "sql": "select * from \"multitable_automation_suspensions\" where \"resume_token\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "resume:derived-already-resumed:org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"ALREADY_RESUMED\",\"message\":\"Suspension is resumed, not resumable\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "rt_aoi13_derived_done"
+        ],
+        "sql": "select * from \"multitable_automation_suspensions\" where \"resume_token\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "resume:derived-rule-missing:no-org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"RULE_MISSING_OR_DISABLED\",\"message\":\"Rule atr_aoi13_gone is missing or disabled; cannot resume\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "rt_aoi13_derived_pending"
+        ],
+        "sql": "select * from \"multitable_automation_suspensions\" where \"resume_token\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_gone"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "resume:derived-rule-missing:org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"RULE_MISSING_OR_DISABLED\",\"message\":\"Rule atr_aoi13_gone is missing or disabled; cannot resume\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "rt_aoi13_derived_pending"
+        ],
+        "sql": "select * from \"multitable_automation_suspensions\" where \"resume_token\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_gone"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "resume:no-token:no-org": {
+    "body": "{\"error\":\"resumeToken is required\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [],
+    "status": 400
+  },
+  "resume:no-token:org": {
+    "body": "{\"error\":\"resumeToken is required\"}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [],
+    "status": 400
+  },
+  "resume:ordinary-rule-missing:no-org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"RULE_MISSING_OR_DISABLED\",\"message\":\"Rule atr_aoi13_gone is missing or disabled; cannot resume\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "rt_aoi13_plain_pending"
+        ],
+        "sql": "select * from \"multitable_automation_suspensions\" where \"resume_token\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_gone"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "resume:ordinary-rule-missing:org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"RULE_MISSING_OR_DISABLED\",\"message\":\"Rule atr_aoi13_gone is missing or disabled; cannot resume\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "rt_aoi13_plain_pending"
+        ],
+        "sql": "select * from \"multitable_automation_suspensions\" where \"resume_token\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_gone"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "retry:absent:no-org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Execution axe_aoi13_absent not found\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_absent"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      }
+    ],
+    "status": 404
+  },
+  "retry:absent:org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Execution axe_aoi13_absent not found\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_absent"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      }
+    ],
+    "status": 404
+  },
+  "retry:derived-not-retryable:no-org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_RETRYABLE\",\"message\":\"Only failed/skipped executions can be retried (got success)\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_m1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "retry:derived-not-retryable:org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_RETRYABLE\",\"message\":\"Only failed/skipped executions can be retried (got success)\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_m1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "retry:derived-rule-missing:no-org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"RULE_MISSING_OR_DISABLED\",\"message\":\"Rule atr_aoi13_gone is missing or disabled; cannot retry\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_f1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_f1",
+          "axe_aoi13_f1"
+        ],
+        "sql": "select \"id\" from \"multitable_automation_approval_bridges\" where (\"execution_id\" in ($1) or \"root_execution_id\" in ($2)) and \"approval_instance_id\" is not null"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_gone"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "retry:derived-rule-missing:org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"RULE_MISSING_OR_DISABLED\",\"message\":\"Rule atr_aoi13_gone is missing or disabled; cannot retry\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_f1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_f1",
+          "axe_aoi13_f1"
+        ],
+        "sql": "select \"id\" from \"multitable_automation_approval_bridges\" where (\"execution_id\" in ($1) or \"root_execution_id\" in ($2)) and \"approval_instance_id\" is not null"
+      },
+      {
+        "channel": "kysely",
+        "params": [
+          "atr_aoi13_gone"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "retry:ordinary-missing-trigger:no-org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"MISSING_TRIGGER_EVENT\",\"message\":\"Original execution has no usable stored trigger event to retry\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_p1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "retry:ordinary-missing-trigger:org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"MISSING_TRIGGER_EVENT\",\"message\":\"Original execution has no usable stored trigger event to retry\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [
+      {
+        "channel": "kysely",
+        "params": [
+          "axe_aoi13_p1"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      }
+    ],
+    "status": 409
+  },
+  "retry:unconfirmed:no-org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"CONFIRM_SIDE_EFFECTS_REQUIRED\",\"message\":\"confirmSideEffects must be true to retry (re-runs external side effects)\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [],
+    "status": 400
+  },
+  "retry:unconfirmed:org": {
+    "body": "{\"ok\":false,\"error\":{\"code\":\"CONFIRM_SIDE_EFFECTS_REQUIRED\",\"message\":\"confirmSideEffects must be true to retry (re-runs external side effects)\"}}",
+    "contentType": "application/json; charset=utf-8",
+    "statements": [],
+    "status": 400
+  }
+}

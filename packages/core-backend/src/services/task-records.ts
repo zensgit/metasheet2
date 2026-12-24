@@ -49,7 +49,7 @@ import {
   TASK_SOURCE_TYPE_RECORD,
   type TaskSourceRef,
 } from '../tasks/task-source-links'
-import { isPrintableId, isStorableText, resolveCreateAssigneeIds } from './task-create'
+import { fingerprintTaskCreate, isCreateKey, isPrintableId, isStorableText, resolveCreateAssigneeIds } from './task-create'
 import { taskCountsSignal } from './task-counts-realtime'
 import { subtaskProgressSql, visibleSubtasksSql } from './task-visible-subtasks'
 import { newTaskEventId, newTaskId } from './task-ids-runtime'
@@ -92,7 +92,7 @@ const taskReadLogger = new Logger('TaskReadSnapshot')
 
 /** Keep the rows and total of a task page on one database snapshot. */
 export function withTaskReadSnapshot<T>(
-  operation: TaskListPageOperation | 'tasks.page',
+  operation: TaskListPageOperation | 'tasks.page' | 'tasks.events',
   read: (db: Db) => Promise<T>,
 ): Promise<T> {
   return transaction(async (db) => {
@@ -188,6 +188,28 @@ async function findDispatchedTask(db: Db, input: { orgId: string; creatorId: str
   return { taskId: String(row.task_id), version: Number(row.version), sheetId: String(row.sheet_id), recordId: String(row.record_id) }
 }
 
+async function findOrdinaryCreate(db: Db, input: { orgId: string; creatorId: string; createKey: string }): Promise<{
+  taskId: string
+  version: number
+  fingerprint: string
+  deleted: boolean
+} | null> {
+  const result = await db.query(
+    `SELECT id, version, create_key_fingerprint, deleted_at
+     FROM tasks
+     WHERE org_id = $1 AND created_by = $2 AND create_key = $3`,
+    [input.orgId, input.creatorId, input.createKey],
+  )
+  const row = result.rows[0]
+  if (!row) return null
+  return {
+    taskId: String(row.id),
+    version: Number(row.version),
+    fingerprint: String(row.create_key_fingerprint),
+    deleted: row.deleted_at !== null,
+  }
+}
+
 export async function createTask(input: {
   orgId: string
   creatorId: string
@@ -204,7 +226,13 @@ export async function createTask(input: {
   source?: TaskSourceRef | null
   /** The client's retry key for one dispatch; only with `source`. */
   dispatchKey?: string | null
+  /** The client's retry key for one ordinary create; never with record-dispatch fields. */
+  createKey?: unknown
 }): Promise<CreatedTask> {
+  if (input.createKey !== undefined && (
+    input.source !== undefined || input.dispatchKey !== undefined || !isCreateKey(input.createKey)
+  )) fail(422, 'INVALID_CREATE_KEY')
+  const createKey = input.createKey === undefined ? null : input.createKey as string
   const title = normalizeUserText(input.title)
   // A title Postgres cannot store exactly as sent (U+0000, lone surrogate)
   // is the same 422 as a blank one (M3R3-IN-3, M3R3-IN-4).
@@ -216,6 +244,14 @@ export async function createTask(input: {
   if (dates.ok === false) fail(422, dates.reason.toUpperCase())
   const remind = parseRemindAtInput(input.remindAt)
   if (remind.ok === false) fail(422, 'INVALID_REMIND_AT')
+  const fingerprint = createKey === null ? null : fingerprintTaskCreate({
+    title,
+    assignees,
+    completionMode: mode,
+    dates: dates.next,
+    dueAt: dates.dueAt,
+    remindAt: remind.remindAt,
+  })
   const source = input.source ?? null
   const dispatchKey = input.dispatchKey ?? null
   if (source !== null && !isTaskSourceRef(source)) fail(422, 'INVALID_SOURCE')
@@ -238,6 +274,14 @@ export async function createTask(input: {
         return { id: earlier.taskId, version: earlier.version, reused: true, sourceLinked: true }
       }
     }
+    const earlierOrdinary = createKey === null ? null : await findOrdinaryCreate(db, {
+      orgId: input.orgId,
+      creatorId: input.creatorId,
+      createKey,
+    })
+    if (earlierOrdinary && (earlierOrdinary.deleted || earlierOrdinary.fingerprint !== fingerprint)) {
+      fail(409, 'CREATE_KEY_CONFLICT')
+    }
     // RULED(2026-10-07): [R17] [N2] every assignee other than
     // the creator must be an active member of the org, the login test (task-org-members.ts); any
     // other id is 422 INACTIVE_ORG_MEMBER and nothing is written. Inside the transaction, after the
@@ -249,6 +293,7 @@ export async function createTask(input: {
     // any other id is 422 ASSIGNEE_TASK_ACCESS_REQUIRED and nothing is written. The creator is exempt
     // on this call only.
     await assertTaskAccess(db, assignees.filter((userId) => userId !== input.creatorId))
+    if (earlierOrdinary) return { id: earlierOrdinary.taskId, version: earlierOrdinary.version }
     const policy = needsDefaultRemindPolicy({ remindAt: remind.remindAt, dueDate: dates.next.dueDate })
       ? await loadRemindPolicy(db, { orgId: input.orgId, actorId: input.creatorId })
       : null
@@ -256,12 +301,13 @@ export async function createTask(input: {
     // The first five binds keep their M2 positions; the M4 columns follow.
     await q(
       `INSERT INTO tasks (id, org_id, title, completion_mode, created_by,
-                          due_date, due_time, start_date, start_time, time_zone, due_at, remind_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12::timestamptz)`,
+                          due_date, due_time, start_date, start_time, time_zone, due_at, remind_at,
+                          create_key, create_key_fingerprint)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12::timestamptz, $13, $14)`,
       [
         id, input.orgId, title, mode, input.creatorId,
         dates.next.dueDate, dates.next.dueTime, dates.next.startDate, dates.next.startTime, dates.next.timeZone,
-        isoOrNull(dates.dueAt), isoOrNull(remindAt),
+        isoOrNull(dates.dueAt), isoOrNull(remindAt), createKey, fingerprint,
       ],
     )
     if (assignees.length > 0) {

@@ -1009,6 +1009,7 @@ export async function restoreTemplateVersion(
 
 export async function listApprovals(
   query?: ApprovalListQuery,
+  assertSession?: ApiFetchOptions['assertSession'],
 ): Promise<{ data: UnifiedApprovalDTO[]; total: number }> {
   if (USE_MOCK) {
     let items = Array.from({ length: 25 }, (_, i) => mockApproval(i + 1))
@@ -1045,8 +1046,8 @@ export async function listApprovals(
   }
   const qs = approvalListSearchParams(query, true).toString()
   const path = `/api/approvals${qs ? `?${qs}` : ''}`
-  if (query?.workflowKey === 'attendance.request') return getApprovalJson(path)
-  return apiGet(path)
+  if (query?.workflowKey === 'attendance.request') return getApprovalJson(path, assertSession)
+  return assertSession ? apiGet(path, { assertSession }) : apiGet(path)
 }
 
 /**
@@ -2202,6 +2203,7 @@ export type ApprovalBulkReassignSkipReason =
   | 'not-found'
   | 'not-pending'
   | 'not-assigned'
+  | 'batch-post-fixed'
   | 'target-is-requester'
   | 'target-already-assignee'
   | 'target-user-invalid'

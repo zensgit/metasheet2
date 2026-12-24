@@ -64,6 +64,13 @@ export function canCopyText(): boolean {
   return typeof nativeClipboard()?.writeText === 'function' || hasExecCommand()
 }
 
+const COPY_SOURCE_ATTRIBUTE = 'data-clipboard-copy-source'
+
+/** True for the fallback's own off-screen textarea: focus passes through it and comes straight back. */
+export function isClipboardCopySource(target: EventTarget | null): boolean {
+  return target instanceof Element && target.hasAttribute(COPY_SOURCE_ATTRIBUTE)
+}
+
 function execCommandCopy(text: string): boolean {
   if (typeof document === 'undefined') return false
   const doc = document
@@ -84,6 +91,7 @@ function execCommandCopy(text: string): boolean {
   textarea.value = text
   textarea.setAttribute('readonly', '')
   textarea.setAttribute('aria-hidden', 'true')
+  textarea.setAttribute(COPY_SOURCE_ATTRIBUTE, '')
   textarea.setAttribute('tabindex', '-1')
   // Fixed + off-viewport: never shifts layout and never scrolls the page; 12pt avoids iOS zoom-on-focus.
   const style = textarea.style
@@ -141,14 +149,19 @@ function execCommandCopy(text: string): boolean {
   return ok
 }
 
+// A delayed denial must not run the compatibility copy over a more recent clipboard write.
+let latestCopy = 0
+
 export async function copyText(text: string): Promise<boolean> {
+  const request = ++latestCopy
   const clipboard = nativeClipboard()
   if (typeof clipboard?.writeText === 'function') {
     try {
       await clipboard.writeText(text)
       return true
     } catch {
-      // permission denied / not focused / insecure-context shim: fall through to execCommand
+      if (request !== latestCopy) return false
+      // Only the latest write may fall through to execCommand.
     }
   }
   try {
