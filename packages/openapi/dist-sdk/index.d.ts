@@ -26373,6 +26373,8 @@ export interface components {
             /** Format: uuid */
             groupId: string;
             sheetId: string;
+            /** @description View the source table opens in. Absent when the caller has no view of it to open. */
+            viewId?: string;
             fields: components["schemas"]["MultitableBatchField"][];
             rows: {
                 id: string;
@@ -28648,6 +28650,8 @@ export interface components {
             updatedAt: string;
             actionable?: boolean;
             workflowKey?: string | null;
+            /** @description True when the item can only be handled on its details page. Absent otherwise. */
+            detailsOnly?: boolean;
         };
         TodoSources: {
             [key: string]: "ok" | "unavailable";

@@ -4869,13 +4869,13 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
     en: 'This sheet is not in the batch-refresh pilot yet.',
   }),
   pilot_not_ready: Object.freeze({
-    zh: '还没有满足的启用条件:',
-    en: 'Readiness conditions still failing:',
+    zh: '以下启用条件尚未满足,或暂时无法核对:',
+    en: 'These readiness conditions are not met, or could not be checked:',
   }),
   pilot_enable_action: Object.freeze({ zh: '启用分批拉取试点', en: 'Enable the batch-refresh pilot' }),
   pilot_confirm_enable: Object.freeze({
-    zh: '启用后不能撤销:这个项目只走小车道,大 BOM 后台作业(包括已批准的)会被拒绝,通用网格导出会关闭。请输入项目号确认。',
-    en: 'Enabling cannot be undone: this project takes the small lane only, background large-BOM jobs (approved ones included) are refused, and generic grid export closes. Type the project number to confirm.',
+    zh: '启用后不能撤销:这个项目只走小车道,大 BOM 后台作业(包括已批准的)会被拒绝,通用网格导出会关闭,本表也不能再推送到宜搭。项目页的「导出物料清单(Excel)」仍保留,但要在启用后重新拉取并核对完成、没有待处理的变更时才能导出。请输入项目号确认。',
+    en: 'Enabling cannot be undone: this project takes the small lane only, background large-BOM jobs (approved ones included) are refused, generic grid export closes, and this sheet can no longer be pushed to Yida. Export materials (Excel) on the project page stays, but works only after a new pull has been checked and nothing is left to handle. Type the project number to confirm.',
   }),
   pilot_confirm_enable_action: Object.freeze({ zh: '确认启用试点', en: 'Enable the pilot' }),
   pilot_confirm_enable_cancel: Object.freeze({ zh: '先不启用', en: 'Not now' }),
@@ -4892,6 +4892,49 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
     en: 'Only a stock-prep administrator can enable the pilot.',
   }),
 })
+
+/**
+ * The pilot's readiness conditions, keyed by the server's closed check ids (`PILOT_READINESS_CHECK_IDS`,
+ * stock-preparation-pilot-readiness.cjs). Each sentence states the condition as it reads when MET. A check also fails
+ * when its fact could not be read, so the line above the list says 「尚未满足,或暂时无法核对」.
+ */
+export const STOCK_PREP_PILOT_CONDITION_PLAIN: Readonly<Record<string, StockPrepPlainEntry>> = Object.freeze({
+  registry_row_active: Object.freeze({ zh: '项目登记有效,且指向这张备料表', en: 'The project registration is active and names this sheet' }),
+  sheet_present: Object.freeze({ zh: '能找到登记的备料表', en: 'The registered sheet can be found' }),
+  target_fields_present: Object.freeze({ zh: '备料表的标准列齐全', en: 'Every standard column is on the sheet' }),
+  plm_column_lock: Object.freeze({ zh: 'PLM 维护的列已锁定,不能手工修改', en: 'Columns maintained by PLM are locked against manual edits' }),
+  contract_option_sets: Object.freeze({ zh: '下拉列都已配置选项', en: 'Every select column has options' }),
+  views_present: Object.freeze({ zh: '备料填写视图和待填写视图都在', en: 'The fill view and the to-fill view both exist' }),
+  single_project_on_sheet: Object.freeze({ zh: '表里没有其他项目的有效物料', en: 'The sheet holds no active rows of another project' }),
+  no_two_copy_component: Object.freeze({ zh: '没有物料同时出现在顶层和下级(两份)', en: 'No material is present both at the top level and nested' }),
+  write_lock_store_readable: Object.freeze({ zh: '写入锁状态可以读取', en: 'The write lock can be read' }),
+  write_lock_free: Object.freeze({ zh: '当前没有其他拉取或写入正在进行', en: 'No other pull or write is in progress' }),
+  no_open_large_job: Object.freeze({ zh: '没有未结束的大 BOM 后台作业', en: 'No background large-BOM job is still open' }),
+  export_closure_port: Object.freeze({ zh: '系统可以关闭这张表的通用导出', en: 'Generic export of this sheet can be closed' }),
+  continuation_store_readable: Object.freeze({ zh: '沿用关系记录可以读取', en: 'The continuation records can be read' }),
+  refresh_state_store_readable: Object.freeze({ zh: '拉取状态记录可以读取', en: 'The refresh state records can be read' }),
+  spec_read_plan_slot: Object.freeze({ zh: '已配置规格列的读取方式,或服务器已声明没有规格列', en: 'How the specification column is read is configured, or the server declares there is none' }),
+  pack_columns_installed: Object.freeze({ zh: '客户专用列已全部安装,或服务器已声明不使用客户专用列', en: 'Every customer-specific column is installed, or the server declares that none are used' }),
+  no_generic_writer_names_sheet: Object.freeze({ zh: '没有其他集成任务会写入这张表', en: 'No other integration writes to this sheet' }),
+  pull_batch_enabled: Object.freeze({ zh: '拉取批次功能已开启', en: 'Pull batches are switched on' }),
+  pull_batch_columns_present: Object.freeze({ zh: '「首次批次」「本次拉取」两列都在', en: 'Both pull-batch columns are on the sheet' }),
+  pull_batch_columns_locked: Object.freeze({ zh: '两个批次列已锁定,不能手工修改', en: 'Both pull-batch columns are locked against manual edits' }),
+  pull_batch_columns_visible: Object.freeze({ zh: '两个批次列在备料视图中可见', en: 'Both pull-batch columns are visible in the sheet views' }),
+  pull_batch_ledger_readable: Object.freeze({ zh: '拉取批次记录可以读取', en: 'The pull-batch records can be read' }),
+  pull_batch_history_resolved: Object.freeze({ zh: '历史批次已补齐,没有缺口', en: 'Past pull batches are filled in with no gaps' }),
+  change_plan_store_readable: Object.freeze({ zh: '内容变更计划记录可以读取', en: 'The change-plan records can be read' }),
+  execution_recovery_ready: Object.freeze({ zh: '写入中断后的恢复功能可用', en: 'Recovery after an interrupted write is available' }),
+  no_unacknowledged_inactive_root_remnant: Object.freeze({ zh: '停用的顶层重复物料都已处理', en: 'Every inactive duplicate at the top level has been dealt with' }),
+  tenant_claim_required: Object.freeze({ zh: '服务器已开启组织身份强制校验', en: 'The server enforces the organization identity check' }),
+  no_open_sheet_repair_run: Object.freeze({ zh: '没有未结束的备料表修复', en: 'No repair of this sheet is still open' }),
+  continuation_support_version: Object.freeze({ zh: '当前程序版本支持分批拉取', en: 'This build supports batch refresh' }),
+})
+
+/** `known: false` — a newer server's id. The caller shows the id itself in the technical details. */
+export function stockPrepPilotConditionPlain(id: string): StockPrepPlainEntry & { known: boolean } {
+  const entry = lookup(STOCK_PREP_PILOT_CONDITION_PLAIN, id)
+  return entry ? { ...entry, known: true } : { zh: '其他启用条件', en: 'Another readiness condition', known: false }
+}
 
 export function stockPrepProjectTargetPlain(id: string): StockPrepPlainEntry | null {
   return lookup(STOCK_PREP_PROJECT_TARGET_PLAIN, id)

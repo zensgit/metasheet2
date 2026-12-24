@@ -11074,6 +11074,10 @@
           "sheetId": {
             "type": "string"
           },
+          "viewId": {
+            "type": "string",
+            "description": "View the source table opens in. Absent when the caller has no view of it to open."
+          },
           "fields": {
             "type": "array",
             "items": {
@@ -19930,6 +19934,10 @@
           "workflowKey": {
             "type": "string",
             "nullable": true
+          },
+          "detailsOnly": {
+            "type": "boolean",
+            "description": "True when the item can only be handled on its details page. Absent otherwise."
           }
         }
       },
