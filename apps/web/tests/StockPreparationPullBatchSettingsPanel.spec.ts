@@ -32,6 +32,8 @@ import { join } from 'node:path'
 //                 their own lines under project_fields_update and are the store's spellings
 //   PBS-MOUNT     the install view mounts the panel exactly once, outside the wizard; nothing imports from plugins/
 //
+// The same per-sheet settings opened from a table's 「表设置 → 批次标识」 are in MetaMaterialChangeRules.spec.ts.
+//
 // Synthetic, obviously-fake project numbers and handles only.
 
 const h = vi.hoisted(() => ({
@@ -803,6 +805,7 @@ describe('PBS-COPY — the sentences', () => {
 describe('PBS-MOUNT — one mount point on 数据来源与体检; nothing from plugins/', () => {
   const view = readFileSync(join(__dirname, '../src/components/integration/stockPreparation/StockPreparationInstallView.vue'), 'utf8').replace(/\r\n/g, '\n')
   const panel = readFileSync(join(__dirname, '../src/components/integration/stockPreparation/StockPreparationPullBatchSettingsPanel.vue'), 'utf8')
+  const sheetSettings = readFileSync(join(__dirname, '../src/components/integration/stockPreparation/StockPreparationPullBatchSheetSettings.vue'), 'utf8')
   const service = readFileSync(join(__dirname, '../src/services/integration/stockPreparation/pullBatchSettings.ts'), 'utf8')
 
   it('the install view mounts the panel exactly once, with the card class and the scope, inside the non-wizard block', () => {
@@ -818,7 +821,7 @@ describe('PBS-MOUNT — one mount point on 数据来源与体检; nothing from p
   })
 
   it('neither the panel nor its service imports anything from plugins/ (the main image builds apps/web alone)', () => {
-    for (const source of [panel, service]) {
+    for (const source of [panel, sheetSettings, service]) {
       expect(source).not.toMatch(/from ['"][^'"]*plugins\//)
       expect(source).not.toMatch(/require\(['"][^'"]*plugins\//)
     }

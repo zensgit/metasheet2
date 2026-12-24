@@ -39,6 +39,7 @@ export const GUARDED_PATH_ENTRIES = Object.freeze([
   'apps/web/src/services/integration/yidaTargetSettings.ts',
   'apps/web/tests/StockPreparationProjectBoard.spec.ts',
   'apps/web/src/multitable/components/MetaMaterialChangeRules.vue',
+  'apps/web/src/multitable/components/MetaPullBatchSheetSettings.vue',
   'apps/web/tests/materialChangeRules.spec.ts',
   'apps/web/tests/materialRulesHistoryContract.spec.ts',
   'apps/web/tests/MetaMaterialChangeRules.spec.ts',

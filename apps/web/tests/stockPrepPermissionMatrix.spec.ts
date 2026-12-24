@@ -322,9 +322,10 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   // the server-returned may.set grants the save button for an active order.
   'stock-prep-project-material-change-rules-status',
   'stock-prep-project-material-change-rules-set',
-  // 批次标识 BI-7 (R-65): the pull-batch settings panel's status root, its 「保存默认值」 and the per-sheet edit live on
-  // 数据来源与体检 (StockPreparationPullBatchSettingsPanel.vue), ADMIN tier, rendered only once the server's settings read
-  // answered 200 (404 while a switch is off, ruling C6). Their alignment, both directions, per actor, is asserted there in
+  // 批次标识 BI-7 (R-65): the pull-batch settings panel's status root and its 「保存默认值」 live on 数据来源与体检
+  // (StockPreparationPullBatchSettingsPanel.vue); the per-sheet edit lives in StockPreparationPullBatchSheetSettings.vue,
+  // shown by that panel and by a table's own 「表设置 → 批次标识」. ADMIN tier, rendered only once the server's settings read
+  // answered 200 (404 while a switch is off, ruling C6). Their alignment, both directions, per actor, is asserted in
   // apps/web/tests/StockPreparationPullBatchSettingsPanel.spec.ts (PBS-ALIGN).
   'stock-prep-pull-batch-settings-status',
   'stock-prep-pull-batch-settings-set',
