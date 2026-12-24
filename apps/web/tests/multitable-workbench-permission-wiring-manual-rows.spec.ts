@@ -959,8 +959,8 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
     expect(shownId()).toBe(clone.id)
   })
 
-  it('a route that moves to another sheet while the first one loads opens its record there', async () => {
-    routeProps.value = { baseId: 'base_wb', sheetId: 'sheet_wb', viewId: 'view_wb', recordId: 'rec_first' }
+  it.each(['query', 'hash'])('a route that moves to another sheet while the first one loads opens its record there (%s)', async (link) => {
+    routeProps.value = { baseId: 'base_wb', sheetId: 'sheet_wb', viewId: 'view_wb', ...(link === 'query' ? { recordId: 'rec_first' } : {}) }
     let land!: () => void
     const prepared = createWorkbenchMock('grid', { ...WRITER_CAPS })
     prepared.loadBaseContext.mockReturnValueOnce(new Promise((resolve) => { land = () => resolve(true) }))
@@ -971,7 +971,8 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
     })
     prepared.client.getRecord.mockResolvedValue({ record: clone })
     await mount('grid', { ...WRITER_CAPS }, prepared)
-    routeProps.value = { baseId: 'base_wb', sheetId: 'sheet_other', viewId: 'view_other', recordId: clone.id }
+    if (link === 'hash') window.history.replaceState(null, '', `#recordId=${clone.id}`)
+    routeProps.value = { baseId: 'base_wb', sheetId: 'sheet_other', viewId: 'view_other', ...(link === 'query' ? { recordId: clone.id } : {}) }
     await flushUi()
     expect(prepared.client.getRecord).not.toHaveBeenCalled()
     land()
@@ -1059,17 +1060,38 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
       // A newer switch that fails leaves nothing behind either.
       late.push(pending(workbenchMock.switchBase, false))
       void pickBase('base_other')
+      workbenchMock.switchBase.mockResolvedValueOnce(false)
       await pickBase('base_third')
       await flushUi()
       expect(closed()).toBe(false)
 
       // The unanswered requests do not open the box during the next move either.
       const next = pending(workbenchMock.switchBase, false)
+      workbenchMock.loading.value = true
       void pickBase('base_other')
       late.forEach(settle => settle())
       await flushUi()
       expect(closed()).toBe(true)
+      workbenchMock.loading.value = false
       next()
+      await flushUi()
+      expect(closed()).toBe(false)
+    })
+
+    it('a repeated request that needs no move does not open the box while the base is still being switched', async () => {
+      await mount('grid', { ...WRITER_CAPS })
+      await select('rec_wb_plm')
+      const switched = pending(workbenchMock.switchBase, false)
+      workbenchMock.loading.value = true
+      void pickBase('base_other')
+      await flushUi()
+      workbenchMock.syncExternalContext.mockResolvedValueOnce(true)
+      await workbenchRef.value!.requestExternalContextSync({ baseId: 'base_wb', sheetId: 'sheet_wb', viewId: 'view_gone' })
+      await flushUi()
+      expect(workbenchMock.syncExternalContext).toHaveBeenCalledOnce()
+      expect(closed()).toBe(true)
+      workbenchMock.loading.value = false
+      switched()
       await flushUi()
       expect(closed()).toBe(false)
     })
@@ -1125,19 +1147,21 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
   })
 
   it.each([
-    ['drawer', true], ['drawer', false], ['row menu', true], ['row menu', false],
-  ] as const)('a refused delete from the %s reads the page again, unless one has been asked for meanwhile (%s)', async (source, asked) => {
+    ['drawer', 'a page'], ['drawer', 'more rows'], ['drawer', 'nothing'],
+    ['row menu', 'a page'], ['row menu', 'more rows'], ['row menu', 'nothing'],
+  ] as const)('a refused delete from the %s reads the page again, unless a page has been asked for meanwhile (%s)', async (source, asked) => {
     await mount('grid', { ...WRITER_CAPS })
     await select('rec_wb_plm')
     gridMock.deleteRecord.mockImplementationOnce(async () => {
-      gridMock.loading.value = asked
+      gridMock.loading.value = asked === 'a page'
+      gridMock.loadingMore.value = asked === 'more rows'
       gridMock.error.value = 'Changed elsewhere'
       return false
     })
     if (source === 'drawer') await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
     else await (captured.MetaGridTable!.onBulkDelete as (ids: string[]) => Promise<void>)(['rec_wb_plm'])
     expect(showErrorSpy).toHaveBeenCalledWith('Changed elsewhere')
-    expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(asked ? 0 : 1)
+    expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(asked === 'a page' ? 0 : 1)
   })
 
   it('a failure after moving to another sheet names the sheet it is about', async () => {

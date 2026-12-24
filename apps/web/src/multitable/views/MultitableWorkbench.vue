@@ -4112,7 +4112,7 @@ watch(() => workbench.activeSheetId.value, (_sheetId, previous) => {
   if (!previous) return
   sheetsLeft++
   rowsLeft = grid.rows.value
-  contextMove.value = null
+  contextMove.value = false
   standaloneFormLoadVersion++
   selectedRecordId.value = null
   clearDeepLinkedRecordState()
@@ -6206,14 +6206,8 @@ async function onSelectBase(baseId: string) {
   if (!alreadyActive && !confirmDiscardContextChanges()) return
   const selection = ++baseSelection
   exitDashboard()
-  if (alreadyActive) {
-    // Choosing the open base again cancels a pending switch.
-    await workbench.switchBase(baseId)
-    if (!workbench.loading.value) contextMove.value = null
-    return
-  }
   const ok = await moveContext(() => workbench.switchBase(baseId))
-  if (!isCurrent() || selection !== baseSelection) return
+  if (!isCurrent() || selection !== baseSelection || alreadyActive) return
   if (!ok) {
     showError(workbench.error.value ?? wb('toast.baseLoadFailed', isZh.value))
     return
@@ -6401,10 +6395,12 @@ function canLeaveHandoff() {
 
 // The composer is closed while a move to another sheet is under way: a comment begun then would be dropped unasked.
 // `sheetOperations`: requests after which the workbench moves by itself, each until it is answered.
-// `contextMove`: the move itself. A newer one replaces it, and an unanswered one that was replaced closes nothing.
+// `contextMove`: the move itself, over once the workbench loads nothing any more. An unanswered one that was cancelled
+// or replaced closes nothing, and one answered at once does not end another that is still loading.
 const sheetOperations = ref(0)
-const contextMove = shallowRef<symbol | null>(null)
-const commentComposerClosed = computed(() => sheetOperations.value > 0 || contextMove.value !== null)
+const contextMove = ref(false)
+const commentComposerClosed = computed(() => sheetOperations.value > 0 || contextMove.value)
+watch(() => workbench.loading.value, (loading) => { if (!loading) contextMove.value = false }, { flush: 'sync' })
 async function sheetOperation<T>(operation: () => Promise<T>): Promise<T> {
   sheetOperations.value++
   try {
@@ -6414,12 +6410,11 @@ async function sheetOperation<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 async function moveContext<T>(move: () => Promise<T>): Promise<T> {
-  const own = Symbol('move')
-  contextMove.value = own
+  contextMove.value = true
   try {
     return await move()
   } finally {
-    if (contextMove.value === own) contextMove.value = null
+    if (!workbench.loading.value) contextMove.value = false
   }
 }
 
@@ -8487,10 +8482,9 @@ watch(
 )
 
 let routeRecordGeneration = 0
-async function openRouteRecord() {
+async function openRouteRecord(recordId = props.recordId) {
   const generation = ++routeRecordGeneration
   const isCurrent = () => generation === routeRecordGeneration
-  const recordId = props.recordId
   if (!recordId) return
   const anchor = {
     commentId: props.commentId || null,
@@ -8621,7 +8615,7 @@ onMounted(async () => {
     })
     if (workbenchAlive && (routeWhileLoading.context || routeWhileLoading.record)) {
       if (routeWhileLoading.context) void syncRouteContext()
-      void openRouteRecord()
+      void openRouteRecord(props.recordId ?? parseDeepLink() ?? undefined)
     }
     // Ambient comment unread badge: idle-deferred so it never adds a round
     // trip to the sheet-open critical path. Defensive: this runs OUTSIDE the
