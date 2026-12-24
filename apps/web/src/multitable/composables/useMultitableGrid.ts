@@ -681,7 +681,14 @@ export function useMultitableGrid(opts: {
   // rules or the server's message. A callback rather than `error`: the write can settle during any other grid call,
   // and `error` set then would read as THAT call's failure (e.g. a picker's patchCell), while every loadViewData
   // caller would have to check it. The workbench shows it as a toast.
-  onSortFilterWriteFailed?: (viewId: string) => void
+  // `facet` (owner decision 2026-12-24 follow-up): set when the write that failed was the hidden columns or the
+  // grouping (see canSaveViewState); absent for sort/filter, as before.
+  onSortFilterWriteFailed?: (viewId: string, facet?: 'hiddenFields' | 'group') => void
+  // true ⇒ this member's hide-column / grouping edits are saved to the view, so one the server refused or that failed
+  // (anything but a changed session) is reported through onSortFilterWriteFailed and undone — the last stored list is
+  // shown again, while the view the write was for is still the one shown. Not when a newer edit replaced it.
+  // false / absent ⇒ unchanged: the edit stays as a temporary local one, silently (a viewer without view management).
+  canSaveViewState?: () => boolean
   // 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.4, N12): which cells write through
   // PATCH /records/:recordId/manual-fields instead of /patch (the six fillable columns of a manual row; the workbench
   // decides from /context's block, never from the row mark alone). patchCell, undo, redo and the conflict retry all
@@ -721,6 +728,8 @@ export function useMultitableGrid(opts: {
   const attachmentSummaries = ref<Record<string, Record<string, MetaAttachment[]>>>({})
   const fieldPermissions = ref<Record<string, MetaFieldPermission>>({})
   const viewPermission = ref<MetaViewPermission | null>(null)
+  // The view `viewPermission` was read for: after a view switch it is still the previous view's until the load lands.
+  const viewPermissionViewId = ref<string | null>(null)
   const capabilityOrigin = ref<MetaCapabilityOrigin | null>(null)
   const rowActions = ref<MetaRowActions | null>(null)
   const rowActionOverrides = ref<Record<string, MetaRowActions>>({})
@@ -938,6 +947,10 @@ export function useMultitableGrid(opts: {
   const groupFieldIds = ref<string[]>([])
   // The grouping of the most recent setGroupFields call — what every overlapping edit re-asserts once it settles.
   let newestGroupEdit: string[] = []
+  // What the view named here stores, as last read or last accepted by the server: a hide-column / grouping edit that
+  // was not saved goes back to it (canSaveViewState).
+  let storedViewState: { viewId: string; hiddenFieldIds: string[]; groupFieldIds: string[] } | null = null
+  let hiddenEdits = 0
   const groupFieldId = computed<string | null>(() => groupFieldIds.value[0] ?? null)
   // Ordered, de-referenced group fields (drops ids that no longer resolve to a loaded field).
   const groupFields = computed(() =>
@@ -994,6 +1007,7 @@ export function useMultitableGrid(opts: {
     fields.value = []
     fieldPermissions.value = {}
     viewPermission.value = null
+    viewPermissionViewId.value = null
     capabilityOrigin.value = null
     rowActions.value = null
     rows.value = []
@@ -1120,6 +1134,7 @@ export function useMultitableGrid(opts: {
         ? (data.meta?.permissions?.viewPermissions?.[data.view.id] ?? null)
         : null
       viewPermission.value = nextViewPermission
+      viewPermissionViewId.value = data.view?.id ?? null
       capabilityOrigin.value = data.meta?.capabilityOrigin ?? null
       rowActions.value = data.meta?.permissions?.rowActions ?? null
       rowActionOverrides.value = data.meta?.permissions?.rowActionOverrides ?? {}
@@ -1444,6 +1459,9 @@ export function useMultitableGrid(opts: {
       && (JSON.stringify(currentSortInfo()) !== sortFilterBaseline.sortKey || JSON.stringify(currentFilterInfo()) !== sortFilterBaseline.filterKey)
     // …and the column / grouping state now IS that view's too (the gate persistHiddenFields / setGroupFields use).
     viewStateLoadedFor = loadedViewId || null
+    storedViewState = loadedViewId
+      ? { viewId: loadedViewId, hiddenFieldIds: [...hiddenFieldIds.value], groupFieldIds: [...groupFieldIds.value] }
+      : null
   }
 
   // Slice 3 G-FE-2 write-routing: the ONE switch every in-place config edit below funnels through. ON (for
@@ -1618,8 +1636,19 @@ export function useMultitableGrid(opts: {
       await enqueueSortFilterWrite(vid, () => persistViewConfig(vid, {
         groupInfo: next.length ? ({ fieldIds: next, fieldId: next[0] } as Record<string, unknown>) : emptyGroupInfo(),
       }, checkSession, personal))
+      if (storedViewState?.viewId === vid) storedViewState.groupFieldIds = [...next]
     } catch (e) {
       if ((e as { code?: string })?.code === 'SESSION_CHANGED') return
+      // Not saved, and no newer edit is on its way: say so, and while this view is still shown go back to the stored
+      // grouping on the rows already held (they were read under it).
+      if (opts.canSaveViewState?.() === true && newestGroupEdit === next) {
+        opts.onSortFilterWriteFailed?.(vid, 'group')
+        if (contextId === rangeContextId && opts.viewId.value === vid && storedViewState?.viewId === vid) {
+          newestGroupEdit = [...storedViewState.groupFieldIds]
+          groupFieldIds.value = newestGroupEdit
+          return
+        }
+      }
     }
     if (contextId !== rangeContextId) return
     // Reload page 1 unless it is already held — and also when a load is still in flight: that read may have gone
@@ -1651,9 +1680,21 @@ export function useMultitableGrid(opts: {
     // Only into the view this hidden list was loaded from (#6075 round 2): the WHOLE list is sent, so toggling a
     // column while the view's load is in flight or has failed would replace its stored hidden columns.
     if (viewStateLoadedFor !== vid) return
+    const edit = ++hiddenEdits
+    const sent = [...hiddenFieldIds.value]
     try {
-      await persistViewConfig(vid, { hiddenFieldIds: [...hiddenFieldIds.value] }, checkSession)
-    } catch { /* silent — will retry on next toggle */ }
+      await persistViewConfig(vid, { hiddenFieldIds: sent }, checkSession)
+      if (storedViewState?.viewId === vid) storedViewState.hiddenFieldIds = sent
+    } catch (e) {
+      // Not saved. A viewer without view management keeps the local list (silent — will retry on next toggle).
+      if ((e as { code?: string })?.code === 'SESSION_CHANGED' || opts.canSaveViewState?.() !== true) return
+      // A newer toggle sends the whole list again, this one included: nothing to undo or report here.
+      if (edit !== hiddenEdits) return
+      opts.onSortFilterWriteFailed?.(vid, 'hiddenFields')
+      if (opts.viewId.value === vid && viewStateLoadedFor === vid && storedViewState?.viewId === vid) {
+        hiddenFieldIds.value = [...storedViewState.hiddenFieldIds]
+      }
+    }
   }
 
   // --- Sort ---
@@ -2911,7 +2952,7 @@ export function useMultitableGrid(opts: {
 
   return {
     // State
-    fields, rows, linkSummaries, personSummaries, attachmentSummaries, fieldPermissions, viewPermission, capabilityOrigin, rowActions, rowActionOverrides, loading, error, loadError, conflict, lastBatchId, page, hiddenFieldIds, fieldOrder, visibleFields, readOnlyFieldIds,
+    fields, rows, linkSummaries, personSummaries, attachmentSummaries, fieldPermissions, viewPermission, viewPermissionViewId, capabilityOrigin, rowActions, rowActionOverrides, loading, error, loadError, conflict, lastBatchId, page, hiddenFieldIds, fieldOrder, visibleFields, readOnlyFieldIds,
     pendingCellWriteCount,
     // A1 infinite-scroll accumulation state
     loadingMore, accumulationCapped,

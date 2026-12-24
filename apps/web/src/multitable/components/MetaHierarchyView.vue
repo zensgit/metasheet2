@@ -3,7 +3,7 @@
     <div class="meta-hierarchy__toolbar">
       <label class="meta-hierarchy__control">
         <span>{{ managerLabel('view.parentField', isZh) }}</span>
-        <select :value="hierarchyDraft.parentFieldId ?? ''" @change="onPickParentField">
+        <select :disabled="settingsLocked" :title="settingsLockedTitle" :value="hierarchyDraft.parentFieldId ?? ''" @change="onPickParentField">
           <option value="">{{ viewRenderLabel('hierarchy.autoLinkField', isZh) }}</option>
           <option v-if="legacyParentFieldOption" :value="legacyParentFieldOption.id" disabled>{{ legacyParentFieldOption.name }}</option>
           <option v-for="field in linkFields" :key="field.id" :value="field.id">{{ field.name }}</option>
@@ -11,7 +11,7 @@
       </label>
       <label class="meta-hierarchy__control">
         <span>{{ managerLabel('view.titleField', isZh) }}</span>
-        <select :value="hierarchyDraft.titleFieldId ?? ''" @change="onPickTitleField">
+        <select :disabled="settingsLocked" :title="settingsLockedTitle" :value="hierarchyDraft.titleFieldId ?? ''" @change="onPickTitleField">
           <option value="">{{ viewRenderLabel('common.auto', isZh) }}</option>
           <option v-for="field in fields" :key="field.id" :value="field.id">{{ field.name }}</option>
         </select>
@@ -23,12 +23,13 @@
           type="number"
           min="0"
           max="8"
+          :disabled="settingsLocked" :title="settingsLockedTitle"
           @change="onPickExpandDepth"
         />
       </label>
       <label class="meta-hierarchy__control">
         <span>{{ managerLabel('view.orphanRecords', isZh) }}</span>
-        <select :value="hierarchyDraft.orphanMode" @change="onPickOrphanMode">
+        <select :disabled="settingsLocked" :title="settingsLockedTitle" :value="hierarchyDraft.orphanMode" @change="onPickOrphanMode">
           <option value="root">{{ viewRenderLabel('hierarchy.showAtRoot', isZh) }}</option>
           <option value="hidden">{{ viewRenderLabel('hierarchy.hide', isZh) }}</option>
         </select>
@@ -91,6 +92,7 @@ import type { MetaField, MetaHierarchyViewConfig, MetaRecord, MultitableCommentP
 import { formatFieldDisplay } from '../utils/field-display'
 import { isSingleValueLinkField, resolveHierarchyViewConfig } from '../utils/view-config'
 import { useLocale } from '../../composables/useLocale'
+import { useViewConfigDraftGuard } from '../composables/useViewConfigDraftGuard'
 import MetaCommentActionChip from './MetaCommentActionChip.vue'
 import {
   handleCommentAffordanceKeydown,
@@ -126,6 +128,11 @@ const props = defineProps<{
   viewConfig?: Record<string, unknown> | null
   personSummaries?: Record<string, Record<string, PersonSummary[]>>
   commentPresence?: Record<string, MultitableCommentPresenceSummary | undefined>
+  // The active view's id, the count of its settings writes that were refused or failed, and (non-empty) the reason this
+  // member may not change its shared settings — see useViewConfigDraftGuard.
+  viewId?: string | null
+  viewConfigRefusals?: number
+  viewSettingsLockedHint?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -166,6 +173,10 @@ watch(
   },
   { immediate: true },
 )
+const { settingsLocked, settingsLockedTitle } = useViewConfigDraftGuard(props, () => {
+  pendingConfigKey.value = null
+  Object.assign(hierarchyDraft, normalizeHierarchyConfig(hierarchyConfig.value))
+})
 
 // S4 — only single-value links may be picked as parent: reparent writes `[parentRecordId]`
 // over this field, so a multi-value link would be silently overwritten on every drag.
@@ -216,6 +227,7 @@ function normalizeHierarchyConfig(config?: Partial<Required<MetaHierarchyViewCon
 }
 
 function emitConfigUpdate(next: Partial<Required<MetaHierarchyViewConfig>>) {
+  if (settingsLocked.value) return
   const normalized = normalizeHierarchyConfig({
     parentFieldId: hierarchyDraft.parentFieldId,
     titleFieldId: hierarchyDraft.titleFieldId,

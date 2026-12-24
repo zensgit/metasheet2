@@ -5,21 +5,21 @@
       <div class="meta-timeline__config">
         <label class="meta-timeline__config-label">
           {{ viewRenderLabel('timeline.startDate', isZh) }}
-          <select class="meta-timeline__config-select" :value="startFieldId" @change="onStartFieldChange">
+          <select class="meta-timeline__config-select" :disabled="settingsLocked" :title="settingsLockedTitle" :value="startFieldId" @change="onStartFieldChange">
             <option value="">{{ viewRenderLabel('common.chooseField', isZh) }}</option>
             <option v-for="f in dateFields" :key="f.id" :value="f.id">{{ f.name }}</option>
           </select>
         </label>
         <label class="meta-timeline__config-label">
           {{ viewRenderLabel('timeline.endDate', isZh) }}
-          <select class="meta-timeline__config-select" :value="endFieldId" @change="onEndFieldChange">
+          <select class="meta-timeline__config-select" :disabled="settingsLocked" :title="settingsLockedTitle" :value="endFieldId" @change="onEndFieldChange">
             <option value="">{{ viewRenderLabel('common.chooseField', isZh) }}</option>
             <option v-for="f in dateFields" :key="f.id" :value="f.id">{{ f.name }}</option>
           </select>
         </label>
         <label class="meta-timeline__config-label">
           {{ managerLabel('view.labelField', isZh) }}
-          <select class="meta-timeline__config-select" :value="labelFieldId" @change="onLabelFieldChange">
+          <select class="meta-timeline__config-select" :disabled="settingsLocked" :title="settingsLockedTitle" :value="labelFieldId" @change="onLabelFieldChange">
             <option value="">{{ viewRenderLabel('common.auto', isZh) }}</option>
             <option v-for="f in labelFields" :key="f.id" :value="f.id">{{ f.name }}</option>
           </select>
@@ -184,6 +184,7 @@ import { resolveTimelineViewConfig } from '../utils/view-config'
 import { formatFieldDisplay, viewDateOnlyDayUtcMs, viewDayZone, viewTodayKey } from '../utils/field-display'
 import { dateTimeValueToUtcMs, dayKeyInZone } from '../utils/business-timezone'
 import { useLocale } from '../../composables/useLocale'
+import { useViewConfigDraftGuard } from '../composables/useViewConfigDraftGuard'
 import MetaAttachmentList from './MetaAttachmentList.vue'
 import MetaCommentActionChip from './MetaCommentActionChip.vue'
 import MetaCommentAffordance from './MetaCommentAffordance.vue'
@@ -219,6 +220,11 @@ const props = defineProps<{
   personSummaries?: Record<string, Record<string, PersonSummary[]>>
   attachmentSummaries?: Record<string, Record<string, MetaAttachment[]>>
   commentPresence?: Record<string, MultitableCommentPresenceSummary | undefined>
+  // The active view's id, the count of its settings writes that were refused or failed, and (non-empty) the reason this
+  // member may not change its shared settings — see useViewConfigDraftGuard.
+  viewId?: string | null
+  viewConfigRefusals?: number
+  viewSettingsLockedHint?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -242,6 +248,8 @@ const endFieldId = ref('')
 const labelFieldId = ref('')
 const zoom = ref<'day' | 'week' | 'month'>('week')
 const pendingConfigKey = ref<string | null>(null)
+// Zoom picked by a member who may not change the view's settings: kept for this view, never sent.
+const localZoom = ref<'day' | 'week' | 'month' | null>(null)
 const selectedRecordId = ref<string | null>(null)
 const draggingRecordId = ref<string | null>(null)
 const dragState = ref<{
@@ -266,20 +274,29 @@ function normalizeTimelineConfig(config?: Partial<Required<MetaTimelineViewConfi
   }
 }
 
+function showTimelineConfig(normalized: ReturnType<typeof normalizeTimelineConfig>) {
+  startFieldId.value = normalized.startFieldId ?? ''
+  endFieldId.value = normalized.endFieldId ?? ''
+  labelFieldId.value = normalized.labelFieldId ?? ''
+  zoom.value = localZoom.value ?? normalized.zoom
+}
+
 watch(
   timelineConfig,
   (config) => {
     const normalized = normalizeTimelineConfig(config)
     const configKey = JSON.stringify(normalized)
     if (pendingConfigKey.value && pendingConfigKey.value !== configKey) return
-    startFieldId.value = normalized.startFieldId ?? ''
-    endFieldId.value = normalized.endFieldId ?? ''
-    labelFieldId.value = normalized.labelFieldId ?? ''
-    zoom.value = normalized.zoom
+    showTimelineConfig(normalized)
     if (pendingConfigKey.value === configKey) pendingConfigKey.value = null
   },
   { immediate: true },
 )
+const { settingsLocked, settingsLockedTitle } = useViewConfigDraftGuard(props, (viewChanged) => {
+  pendingConfigKey.value = null
+  if (viewChanged) localZoom.value = null
+  showTimelineConfig(normalizeTimelineConfig(timelineConfig.value))
+})
 
 const dateFields = computed(() => props.fields.filter((f) => f.type === 'date' || f.type === 'dateTime'))
 // 客户反馈 2026-09-24 #4c follow-up: a date-time start / end field is put onto days in its field / business
@@ -407,6 +424,7 @@ function dayKeyOf(date: Date, zone: string | null): string {
 }
 
 function emitConfigUpdate(next: Partial<Required<MetaTimelineViewConfig>>) {
+  if (settingsLocked.value) return showTimelineConfig(normalizeTimelineConfig(timelineConfig.value))
   const normalized = normalizeTimelineConfig({
     startFieldId: startFieldId.value || null,
     endFieldId: endFieldId.value || null,
@@ -441,6 +459,7 @@ function onLabelFieldChange(event: Event) {
 function onZoomChange(event: Event) {
   const nextZoom = (event.target as HTMLSelectElement).value as 'day' | 'week' | 'month'
   zoom.value = nextZoom
+  localZoom.value = settingsLocked.value ? nextZoom : null
   emitConfigUpdate({ zoom: nextZoom })
 }
 

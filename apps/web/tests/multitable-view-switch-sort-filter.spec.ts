@@ -209,10 +209,13 @@ function mountHarness(
   server: ReturnType<typeof makeServer>,
   initialViewId = 'view_all',
   isPersonalMode?: () => boolean,
-  onSortFilterWriteFailed?: (viewId: string) => void,
+  onSortFilterWriteFailed?: (viewId: string, facet?: 'hiddenFields' | 'group') => void,
   // Owner decision 2026-12-24: non-null ⇒ wired the way the workbench wires a view whose shared settings this member
   // may not change (the hint to the toolbar and the grid, the lock to the composable, no header-click sort).
   lockedHint: Ref<string | null> = ref(null),
+  // Wired by the workbench as `caps.canManageViews`: true ⇒ a hide-column / grouping edit that was not saved is undone
+  // and reported. Absent ⇒ a viewer without view management (the edit stays local, silently).
+  canSaveViewState?: () => boolean,
 ) {
   const viewId = ref(initialViewId)
   let grid!: ReturnType<typeof useMultitableGrid>
@@ -220,7 +223,7 @@ function mountHarness(
     setup() {
       grid = useMultitableGrid({
         sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed,
-        isSharedViewConfigLocked: () => lockedHint.value !== null,
+        isSharedViewConfigLocked: () => lockedHint.value !== null, canSaveViewState,
       })
       // Same call sequence as MultitableWorkbench.vue onToggleSort (header click) / onUpdateSort / onClearFilters.
       function onToggleSort(fieldId: string) {
@@ -1705,5 +1708,109 @@ describe('view settings locked: a read-only member sends no PATCH and sees why (
         expect(container.querySelector('[data-testid="view-mgr-locked-note"]')).toBeNull()
       }
     })
+  })
+})
+
+// Owner decision 2026-12-24 follow-up: a hide-column or grouping edit the server did not store must not stay on screen
+// as if it were saved — for a member whose edits ARE saved to the view (view management on the sheet).
+describe('hidden columns / grouping: a write that was not saved is undone and reported', () => {
+  const asManager = () => true
+  function mountCols(server: ReturnType<typeof makeServer>, canSaveViewState?: () => boolean) {
+    const onFailed = vi.fn()
+    return { ...mountHarness(server, 'view_cols_a', undefined, onFailed, undefined, canSaveViewState), onFailed }
+  }
+
+  it('403 on hide-column and on grouping: the stored lists are shown again, one "not saved" call each', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.forbiddenUpdates.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key'])
+    await flush()
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty'])
+    await grid().setGroupFields(['fld_key'])
+    await flush()
+    expect(grid().groupFieldIds.value).toEqual(['fld_proj'])
+    expect(server.updateView).toHaveBeenCalledTimes(2)
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields'], ['view_cols_a', 'group']])
+    expect(server.store.view_cols_a).toEqual(viewColsA())
+  })
+
+  it('overlapping toggles: an older failure leaves the newer edit alone; a newer failure goes back to what the older one saved', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    grid().toggleFieldVisibility('fld_proj')
+    await flush()
+    expect(server.parkedCount()).toBe(2)
+    server.failUpdate() // the older one
+    await flush()
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key', 'fld_proj'])
+    expect(onFailed).not.toHaveBeenCalled()
+    server.landUpdate() // the newer one carries the whole list
+    await flush()
+    expect(server.store.view_cols_a.hiddenFieldIds).toEqual(['fld_qty', 'fld_key', 'fld_proj'])
+    expect(onFailed).not.toHaveBeenCalled()
+
+    grid().toggleFieldVisibility('fld_proj')
+    await flush()
+    server.failUpdate()
+    await flush()
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key', 'fld_proj'])
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields']])
+  })
+
+  it('a view switch while the write is in flight: the failure is reported, the view now shown keeps its own lists', async () => {
+    const server = makeServer()
+    const { grid, viewId, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    void grid().setGroupFields(['fld_key'])
+    await flush()
+    viewId.value = 'view_cols_b'
+    await flush()
+    server.failUpdate()
+    await flush()
+    server.failUpdate()
+    await flush()
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_key'])
+    expect(grid().groupFieldIds.value).toEqual(['fld_qty'])
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields'], ['view_cols_a', 'group']])
+    expect(server.store.view_cols_a).toEqual(viewColsA())
+    expect(server.store.view_cols_b).toEqual(viewColsB())
+  })
+
+  it('a viewer without view management is unchanged: the PATCH is still sent and refused, the edit stays local, nothing is reported', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server)
+    await flush()
+    server.forbiddenUpdates.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    await grid().setGroupFields(['fld_key'])
+    await flush()
+    expect(server.updateView.mock.calls.map(([viewId]) => viewId)).toEqual(['view_cols_a', 'view_cols_a'])
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key'])
+    expect(grid().groupFieldIds.value).toEqual(['fld_key'])
+    expect(onFailed).not.toHaveBeenCalled()
+  })
+
+  it('a member whose writes are accepted sees and sends what they did before', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    grid().toggleFieldVisibility('fld_key')
+    await grid().setGroupFields(['fld_key'])
+    await flush()
+    expect(server.updateView.mock.calls).toEqual([
+      ['view_cols_a', { hiddenFieldIds: ['fld_qty', 'fld_key'] }],
+      ['view_cols_a', { groupInfo: { fieldIds: ['fld_key'], fieldId: 'fld_key' } }],
+    ])
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key'])
+    expect(grid().groupFieldIds.value).toEqual(['fld_key'])
+    expect(onFailed).not.toHaveBeenCalled()
   })
 })

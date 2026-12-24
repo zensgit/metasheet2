@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import MetaHierarchyView from '../src/multitable/components/MetaHierarchyView.vue'
 import type { MetaField, MetaRecord } from '../src/multitable/types'
 import { useLocale } from '../src/composables/useLocale'
+import { VIEW_SETTINGS_LOCKED_HINT, changeControl, isLockedWith, mountViewWithSettings } from './helpers/multitableViewSettingsHarness'
 
 const fields: MetaField[] = [
   { id: 'fld_title', name: 'Title', type: 'string' },
@@ -419,5 +420,44 @@ describe('MetaHierarchyView', () => {
     expect(container.querySelectorAll('[placeholder]')).toHaveLength(0)
 
     unmount()
+  })
+})
+
+// Owner decision 2026-12-24 follow-up: the settings a view component edits in place are the view's SHARED settings.
+describe('MetaHierarchyView: in-place settings belong to one view and to a write that was accepted', () => {
+  const base = { rows: [], fields, loading: false, canEdit: true }
+  const viewA = () => ({ parentFieldId: 'fld_parent', titleFieldId: 'fld_title', defaultExpandDepth: 1, orphanMode: 'root' })
+  const viewB = () => ({ parentFieldId: 'fld_parent', titleFieldId: 'fld_title', defaultExpandDepth: 3, orphanMode: 'hidden' })
+  const controls = (root: HTMLElement) => Array.from(root.querySelectorAll('.meta-hierarchy__control select, .meta-hierarchy__control input')) as HTMLInputElement[]
+
+  it('locked member: parent, title, depth and orphan mode are disabled under the hint, and nothing is emitted', async () => {
+    const view = mountViewWithSettings(MetaHierarchyView, base, { viewConfig: viewA(), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
+    await nextTick()
+    expect(controls(view.container)).toHaveLength(4)
+    expect(controls(view.container).every((control) => isLockedWith(control, VIEW_SETTINGS_LOCKED_HINT))).toBe(true)
+    await changeControl(controls(view.container)[2], '6')
+    await changeControl(controls(view.container)[3], 'hidden')
+    expect(view.emitted).toEqual([])
+    view.unmount()
+  })
+
+  it('a refused write shows the stored settings again; the next view shows and saves its OWN settings', async () => {
+    const view = mountViewWithSettings(MetaHierarchyView, base, { viewConfig: viewA() })
+    await nextTick()
+    expect(view.container.querySelectorAll('.meta-hierarchy__toolbar :disabled:not(option), .meta-hierarchy__toolbar [title]')).toHaveLength(0)
+    await changeControl(controls(view.container)[2], '6')
+    expect(view.emitted).toEqual([{ config: { ...viewA(), defaultExpandDepth: 6 } }])
+    view.state.viewConfigRefusals += 1
+    await nextTick()
+    expect(controls(view.container)[2].value).toBe('1')
+
+    await changeControl(controls(view.container)[2], '5') // refused again, not reported yet
+    view.state.viewId = 'view_b'
+    view.state.viewConfig = viewB()
+    await nextTick()
+    expect(controls(view.container).slice(2).map((control) => control.value)).toEqual(['3', 'hidden'])
+    await changeControl(controls(view.container)[3], 'root')
+    expect(view.emitted[2]).toEqual({ config: { ...viewB(), orphanMode: 'root' } })
+    view.unmount()
   })
 })

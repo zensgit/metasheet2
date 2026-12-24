@@ -3,7 +3,7 @@
     <div v-if="!dateField" class="meta-calendar__picker">
       <div class="meta-calendar__picker-icon">&#x1F4C5;</div>
       <p>{{ viewRenderLabel('calendar.selectDateField', isZh) }}</p>
-      <select class="meta-calendar__field-select" @change="onPickDateField($event)">
+      <select class="meta-calendar__field-select" :disabled="settingsLocked" :title="settingsLockedTitle" @change="onPickDateField($event)">
         <option value="">{{ viewRenderLabel('common.chooseField', isZh) }}</option>
         <option v-for="f in dateFields" :key="f.id" :value="f.id">{{ f.name }}</option>
       </select>
@@ -26,7 +26,7 @@
         </label>
         <span class="meta-calendar__field-label">
           {{ isZh ? '字段：' : 'Field:' }} <strong>{{ dateField.name }}</strong>
-          <MtButton v-if="dateField" variant="ghost" class="meta-calendar__change-btn" @click="onResetDateField">{{ viewRenderLabel('calendar.change', isZh) }}</MtButton>
+          <MtButton v-if="dateField" variant="ghost" class="meta-calendar__change-btn" :disabled="settingsLocked" :title="settingsLockedTitle" @click="onResetDateField">{{ viewRenderLabel('calendar.change', isZh) }}</MtButton>
         </span>
       </div>
       <div v-if="calendarHolidayNotice" class="meta-calendar__notice" role="status">
@@ -379,6 +379,7 @@ import MetaCommentActionChip from './MetaCommentActionChip.vue'
 import MetaCommentAffordance from './MetaCommentAffordance.vue'
 import { MtButton, MtIconButton } from '../ui'
 import { useLocale } from '../../composables/useLocale'
+import { useViewConfigDraftGuard } from '../composables/useViewConfigDraftGuard'
 import {
   handleCommentAffordanceKeydown,
   resolveCommentAffordanceStateClass,
@@ -419,6 +420,11 @@ const props = defineProps<{
   calendarHolidays?: CalendarEffectiveChip[]
   calendarHolidayNotice?: string | null
   commentPresence?: Record<string, MultitableCommentPresenceSummary | undefined>
+  // The active view's id, the count of its settings writes that were refused or failed, and (non-empty) the reason this
+  // member may not change its shared settings — see useViewConfigDraftGuard.
+  viewId?: string | null
+  viewConfigRefusals?: number
+  viewSettingsLockedHint?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -437,6 +443,8 @@ const emit = defineEmits<{
 const dateFieldId = ref<string | null>(null)
 const viewMode = ref<'month' | 'week' | 'day'>('month')
 const pendingConfigKey = ref<string | null>(null)
+// Month / week / day picked by a member who may not change the view's settings: kept for this view, never sent.
+const localViewMode = ref<'month' | 'week' | 'day' | null>(null)
 const { isZh } = useLocale()
 const commentsChipLabel = computed(() => commentLabel('comment.title', isZh.value))
 
@@ -461,11 +469,17 @@ watch(
     const configKey = JSON.stringify(normalized)
     if (pendingConfigKey.value && pendingConfigKey.value !== configKey) return
     dateFieldId.value = normalized.dateFieldId
-    viewMode.value = normalized.defaultView
+    viewMode.value = localViewMode.value ?? normalized.defaultView
     if (pendingConfigKey.value === configKey) pendingConfigKey.value = null
   },
   { immediate: true },
 )
+const { settingsLocked, settingsLockedTitle } = useViewConfigDraftGuard(props, (viewChanged) => {
+  pendingConfigKey.value = null
+  if (viewChanged) localViewMode.value = null
+  dateFieldId.value = calendarConfig.value.dateFieldId ?? null
+  viewMode.value = localViewMode.value ?? normalizeCalendarConfig(calendarConfig.value).defaultView
+})
 
 const weekdays = computed(() => {
   const weekStartsOn = calendarConfig.value.weekStartsOn
@@ -760,6 +774,7 @@ function onResetDateField() {
 }
 
 function emitConfigUpdate(next: Partial<Required<MetaCalendarViewConfig>>) {
+  if (settingsLocked.value) return
   const normalized = normalizeCalendarConfig({
     ...calendarConfig.value,
     dateFieldId: dateFieldId.value,
@@ -779,7 +794,9 @@ function emitConfigUpdate(next: Partial<Required<MetaCalendarViewConfig>>) {
 
 function onViewModeChange(e: Event) {
   const nextMode = (e.target as HTMLSelectElement).value as 'month' | 'week' | 'day'
-  emitConfigUpdate({ defaultView: nextMode })
+  localViewMode.value = settingsLocked.value ? nextMode : null
+  if (settingsLocked.value) viewMode.value = nextMode
+  else emitConfigUpdate({ defaultView: nextMode })
 }
 
 function buildCreateRecordData(dateStr: string): Record<string, unknown> {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 import MetaKanbanView from '../src/multitable/components/MetaKanbanView.vue'
 import { useLocale } from '../src/composables/useLocale'
+import { VIEW_SETTINGS_LOCKED_HINT, changeControl, isLockedWith, mountViewWithSettings } from './helpers/multitableViewSettingsHarness'
 import { resolveKanbanViewConfig } from '../src/multitable/utils/view-config'
 
 describe('MetaKanbanView', () => {
@@ -270,5 +271,64 @@ describe('resolveKanbanViewConfig — swimlaneFieldId resolve/drop', () => {
   })
   it('is null when unset (legacy single-dimension board)', () => {
     expect(resolveKanbanViewConfig(fields, { groupFieldId: 'fld_status' }).swimlaneFieldId).toBeNull()
+  })
+})
+
+// Owner decision 2026-12-24 follow-up: the settings a view component edits in place are the view's SHARED settings.
+describe('MetaKanbanView: in-place settings belong to one view and to a write that was accepted', () => {
+  const fields = [
+    { id: 'fld_title', name: 'Title', type: 'string' },
+    { id: 'fld_status', name: 'Status', type: 'select', options: [{ value: 'Doing' }] },
+    { id: 'fld_prio', name: 'Priority', type: 'select', options: [{ value: 'High' }] },
+    { id: 'fld_notes', name: 'Notes', type: 'string' },
+  ]
+  const base = { rows: [], fields, loading: false, canEdit: true }
+  const viewA = () => ({ groupFieldId: 'fld_status', cardFieldIds: [] as string[] })
+  const viewB = () => ({ groupFieldId: 'fld_prio', cardFieldIds: ['fld_notes'] })
+  const selects = (root: HTMLElement) => Array.from(root.querySelectorAll('.meta-kanban__field-select')) as HTMLSelectElement[]
+  const groupedBy = (root: HTMLElement) => root.querySelector('.meta-kanban__group-label strong')?.textContent
+
+  it('locked member: group, swimlane, card fields and clear are disabled under the hint, and nothing is emitted', async () => {
+    const view = mountViewWithSettings(MetaKanbanView, base, { viewConfig: viewA(), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
+    await nextTick()
+    const clear = view.container.querySelector('.meta-kanban__change-btn') as HTMLButtonElement
+    const controls = [...selects(view.container), ...Array.from(view.container.querySelectorAll('.meta-kanban__field-picker-item input')), clear]
+    expect(controls).toHaveLength(5)
+    expect(controls.every((control) => isLockedWith(control, VIEW_SETTINGS_LOCKED_HINT))).toBe(true)
+    await changeControl(selects(view.container)[0], 'fld_prio')
+    await changeControl(controls[2])
+    clear.click()
+    await nextTick()
+    expect(view.emitted).toEqual([])
+    expect(groupedBy(view.container)).toBe('Status')
+    view.unmount()
+  })
+
+  it('a refused write shows the stored settings again (and a member without the restriction has every control live)', async () => {
+    const view = mountViewWithSettings(MetaKanbanView, base, { viewConfig: viewA() })
+    await nextTick()
+    expect(view.container.querySelectorAll('.meta-kanban__header :disabled, .meta-kanban__header [title]')).toHaveLength(0)
+    await changeControl(selects(view.container)[0], 'fld_prio')
+    expect(view.emitted).toEqual([{ config: { groupFieldId: 'fld_prio', cardFieldIds: [] }, groupInfo: { fieldId: 'fld_prio' } }])
+    expect(groupedBy(view.container)).toBe('Priority')
+    view.state.viewConfigRefusals += 1
+    await nextTick()
+    expect(groupedBy(view.container)).toBe('Status')
+    view.unmount()
+  })
+
+  it('switching from a view whose write was refused to another kanban: that view shows and saves its OWN settings', async () => {
+    const view = mountViewWithSettings(MetaKanbanView, base, { viewConfig: viewA() })
+    await nextTick()
+    await changeControl(view.container.querySelector('.meta-kanban__field-picker-item input')) // refused by the parent
+    view.state.viewId = 'view_b'
+    view.state.viewConfig = viewB()
+    await nextTick()
+    expect(groupedBy(view.container)).toBe('Priority')
+    await changeControl(selects(view.container)[1], 'fld_status')
+    expect(view.emitted[1]).toEqual({
+      config: { ...viewB(), swimlaneFieldId: 'fld_status' }, groupInfo: { fieldId: 'fld_prio' },
+    })
+    view.unmount()
   })
 })

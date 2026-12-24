@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import MetaGanttView from '../src/multitable/components/MetaGanttView.vue'
 import { resolveGanttViewConfig } from '../src/multitable/utils/view-config'
 import { useLocale } from '../src/composables/useLocale'
+import { VIEW_SETTINGS_LOCKED_HINT, changeControl, isLockedWith, mountViewWithSettings } from './helpers/multitableViewSettingsHarness'
 import { resetBusinessTimezone } from '../src/multitable/utils/business-timezone'
 
 describe('MetaGanttView', () => {
@@ -1002,5 +1003,70 @@ describe('MetaGanttView', () => {
     expect(instantBar.getAttribute('style')).toBe(writtenBar.getAttribute('style'))
 
     app.unmount()
+  })
+})
+
+// Owner decision 2026-12-24 follow-up: the settings a view component edits in place are the view's SHARED settings.
+describe('MetaGanttView: in-place settings belong to one view and to a write that was accepted', () => {
+  const base = {
+    rows: [{ id: 'rec_1', version: 1, data: { fld_name: 'Roadmap', fld_start: '2026-03-01', fld_end: '2026-04-20', fld_due: '2026-05-01' } }],
+    fields: [
+      { id: 'fld_name', name: 'Name', type: 'string' },
+      { id: 'fld_start', name: 'Start', type: 'date' },
+      { id: 'fld_end', name: 'End', type: 'date' },
+      { id: 'fld_due', name: 'Due', type: 'date' },
+      { id: 'fld_progress', name: 'Progress', type: 'number' },
+    ],
+    loading: false,
+  }
+  const config = (endFieldId: string, zoom: string) => ({
+    startFieldId: 'fld_start', endFieldId, titleFieldId: 'fld_name', progressFieldId: 'fld_progress', groupFieldId: null, dependencyFieldId: null, zoom,
+  })
+  const selects = (root: HTMLElement) => Array.from(root.querySelectorAll('.meta-gantt__toolbar select')) as HTMLSelectElement[]
+  const ticks = (root: HTMLElement) => root.querySelectorAll('.meta-gantt__tick').length
+
+  it('locked member: the field pickers are disabled under the hint; zoom is a local choice that is never sent', async () => {
+    const view = mountViewWithSettings(MetaGanttView, base, { viewConfig: config('fld_end', 'month'), viewSettingsLockedHint: VIEW_SETTINGS_LOCKED_HINT })
+    await nextTick()
+    expect(selects(view.container)).toHaveLength(7)
+    expect(selects(view.container).slice(0, 6).every((control) => isLockedWith(control, VIEW_SETTINGS_LOCKED_HINT))).toBe(true)
+    expect(selects(view.container)[6].disabled).toBe(false)
+    const monthTicks = ticks(view.container)
+    await changeControl(selects(view.container)[1], 'fld_due')
+    expect(ticks(view.container)).toBe(monthTicks)
+    await changeControl(selects(view.container)[6], 'week')
+    expect(view.emitted).toEqual([])
+    const weekTicks = ticks(view.container)
+    expect(weekTicks).toBeGreaterThan(monthTicks)
+    // A reload hands the same stored config again: the local zoom stays for this view, and is gone with the view.
+    view.state.viewConfig = config('fld_end', 'month')
+    await nextTick()
+    expect(ticks(view.container)).toBe(weekTicks)
+    view.state.viewId = 'view_b'
+    await nextTick()
+    expect(ticks(view.container)).toBe(monthTicks)
+    view.unmount()
+  })
+
+  it('a refused write shows the stored settings again; the next view shows and saves its OWN settings', async () => {
+    const view = mountViewWithSettings(MetaGanttView, base, { viewConfig: config('fld_end', 'month') })
+    await nextTick()
+    expect(selects(view.container).some((control) => control.disabled || control.hasAttribute('title'))).toBe(false)
+    const monthTicks = ticks(view.container)
+    await changeControl(selects(view.container)[6], 'week')
+    expect(view.emitted).toEqual([{ config: config('fld_end', 'week'), groupInfo: {} }])
+    expect(ticks(view.container)).toBeGreaterThan(monthTicks)
+    view.state.viewConfigRefusals += 1
+    await nextTick()
+    expect(ticks(view.container)).toBe(monthTicks)
+
+    await changeControl(selects(view.container)[6], 'week') // refused again, not reported yet
+    view.state.viewId = 'view_b'
+    view.state.viewConfig = config('fld_due', 'month')
+    await nextTick()
+    expect(selects(view.container)[1].value).toBe('fld_due')
+    await changeControl(selects(view.container)[2], '')
+    expect(view.emitted[2]).toEqual({ config: { ...config('fld_due', 'month'), titleFieldId: null }, groupInfo: {} })
+    view.unmount()
   })
 })
