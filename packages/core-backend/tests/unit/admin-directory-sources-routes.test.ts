@@ -8,15 +8,19 @@
  * The readiness shaping runs for real over a fake read-only transaction.
  */
 import type { Request, Response } from 'express'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const pgMocks = vi.hoisted(() => ({ query: vi.fn(), transaction: vi.fn() }))
 vi.mock('../../src/db/pg', () => ({ pool: null, query: pgMocks.query, transaction: pgMocks.transaction, getPoolStats: vi.fn() }))
 vi.mock('../../src/audit/audit', () => ({ auditLog: vi.fn() }))
 const rbacMocks = vi.hoisted(() => ({ isAdmin: vi.fn() }))
 vi.mock('../../src/rbac/service', async (importOriginal) => ({ ...(await importOriginal<object>()), isAdmin: rbacMocks.isAdmin }))
+// MO-A1b: the two source services whose refusals the routes answer below; the real refusal class is kept.
+const commandMocks = vi.hoisted(() => ({ unbindDirectorySource: vi.fn(), setDirectorySourcesEnforcement: vi.fn() }))
+vi.mock('../../src/directory/org-directory-sources', async (importOriginal) => ({ ...(await importOriginal<object>()), ...commandMocks }))
 
 import { adminDirectoryRouter } from '../../src/routes/admin-directory'
+import { DirectorySourceRefusedError, DirectorySourceNotFoundError } from '../../src/directory/org-directory-sources'
 
 type Stub = { statusCode: number; body: unknown; status(code: number): Stub; json(body: unknown): Stub; setHeader(): Stub }
 type Layer = { route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: (req: Request, res: Response, next: (e?: unknown) => void) => unknown }> } }
@@ -150,5 +154,67 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(Object.keys(data).sort()).toEqual(['items', 'mode'])
     expect(data.mode).toBe('shadow')
     expect(JSON.stringify(res.body)).not.toMatch(/admin:someone|changedBy|changedAt/)
+  })
+})
+
+// MO-A1b (mutation run on cbe270615, gaps 1 and 2 and the route half of 3): what the source routes answer for each refusal
+// status, and the expected revision a command accepts.
+async function post(path: string, params: Record<string, string>, body: Record<string, unknown>): Promise<Stub> {
+  const layer = (adminDirectoryRouter() as unknown as { stack: Layer[] }).stack.find(l => l.route?.path === path && l.route.methods.post)
+  if (!layer?.route) throw new Error(`POST ${path} is not registered`)
+  const res: Stub = {
+    statusCode: 200, body: undefined,
+    status(code) { this.statusCode = code; return this },
+    json(value) { this.body = value; return this },
+    setHeader() { return this },
+  }
+  const req = { method: 'POST', url: path, headers: {}, params, query: {}, body, user: PLATFORM_ADMIN } as unknown as Request
+  await layer.route.stack[layer.route.stack.length - 1].handle(req, res as unknown as Response, () => undefined)
+  return res
+}
+
+describe('MO-A1b source routes: refusal statuses and the expected revision', () => {
+  const SOURCE = '7b000000-0000-4000-8000-00000000000b'
+  const prior = process.env.MULTI_ORG_DIRECTORY_SOURCES_ENABLED
+  beforeEach(() => {
+    vi.clearAllMocks()
+    process.env.MULTI_ORG_DIRECTORY_SOURCES_ENABLED = 'true'
+  })
+  afterEach(() => {
+    if (prior === undefined) delete process.env.MULTI_ORG_DIRECTORY_SOURCES_ENABLED
+    else process.env.MULTI_ORG_DIRECTORY_SOURCES_ENABLED = prior
+  })
+
+  it('answers each refusal with its own status: 422, 503 (the fixed sentence), 404 and 409', async () => {
+    const cases: Array<[unknown, number, string]> = [
+      [new DirectorySourceRefusedError(422, 'DIRECTORY_SOURCE_EMPTY_KEY', 'A directory source needs an enterprise key.'), 422, 'DIRECTORY_SOURCE_EMPTY_KEY'],
+      [new DirectorySourceRefusedError(503, 'DIRECTORY_SOURCES_RULE_MISSING', 'any text'), 503, 'DIRECTORY_SOURCES_RULE_MISSING'],
+      [new DirectorySourceRefusedError(404, 'ORG_NOT_FOUND', 'The organization is not in the registry.'), 404, 'ORG_NOT_FOUND'],
+      [new DirectorySourceNotFoundError(), 404, 'DIRECTORY_SOURCE_NOT_FOUND'],
+      [new DirectorySourceRefusedError(409, 'DIRECTORY_SOURCE_CHANGED', 'The directory source changed; reload before retrying.'), 409, 'DIRECTORY_SOURCE_CHANGED'],
+    ]
+    for (const [error, status, code] of cases) {
+      commandMocks.unbindDirectorySource.mockRejectedValueOnce(error)
+      const res = await post('/sources/:sourceId/unbind', { sourceId: SOURCE }, { expectedRevision: 1 })
+      expect({ status: res.statusCode, code: (res.body as { error: { code: string } }).error.code }).toEqual({ status, code })
+    }
+    commandMocks.setDirectorySourcesEnforcement.mockRejectedValueOnce(new DirectorySourceRefusedError(503, 'DIRECTORY_SOURCES_RULE_MISSING', 'any text'))
+    const missing = await post('/sources/enforcement', {}, { mode: 'enforcing' })
+    expect(missing.statusCode).toBe(503)
+    expect(missing.body).toMatchObject({ error: { code: 'DIRECTORY_SOURCES_RULE_MISSING', message: 'The directory source switch is missing from the database; nothing was changed.' } })
+  })
+
+  it('accepts only a positive integer as the expected revision, before calling the service', async () => {
+    commandMocks.unbindDirectorySource.mockResolvedValue({ source: { revision: 2 }, changed: false })
+    for (const expectedRevision of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1, '1', null]) {
+      const res = await post('/sources/:sourceId/unbind', { sourceId: SOURCE }, { expectedRevision })
+      expect(res.statusCode, String(expectedRevision)).toBe(400)
+      expect((res.body as { error: { code: string } }).error.code).toBe('DIRECTORY_SOURCE_REVISION_REQUIRED')
+      const enforcement = await post('/sources/enforcement', {}, { mode: 'enforcing', expectedRevision })
+      expect(enforcement.statusCode, `enforcement ${String(expectedRevision)}`).toBe(400)
+    }
+    expect(commandMocks.unbindDirectorySource).not.toHaveBeenCalled()
+    expect(commandMocks.setDirectorySourcesEnforcement).not.toHaveBeenCalled()
+    expect((await post('/sources/:sourceId/unbind', { sourceId: SOURCE }, { expectedRevision: 1 })).statusCode).toBe(200)
   })
 })
