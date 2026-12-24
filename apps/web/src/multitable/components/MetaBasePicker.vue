@@ -2,7 +2,7 @@
   <div class="meta-base-picker">
     <div class="meta-base-picker__current" @click="open = !open">
       <span class="meta-base-picker__icon" :style="activeBase ? { background: activeBase.color ?? '#409eff' } : {}">
-        {{ activeBase?.icon ?? '📋' }}
+        {{ activeBase?.icon ? baseIconText(activeBase.icon, activeBase.name) : '📋' }}
       </span>
       <span class="meta-base-picker__name">{{ activeBase?.name ?? l('basePicker.selectBase') }}</span>
       <span class="meta-base-picker__arrow">{{ open ? '▲' : '▼' }}</span>
@@ -25,7 +25,7 @@
           :class="{ 'meta-base-picker__item--active': base.id === activeBaseId }"
           @click="onSelect(base.id)"
         >
-          <span class="meta-base-picker__item-icon" :style="{ background: base.color ?? '#409eff' }">{{ base.icon ?? '📋' }}</span>
+          <span class="meta-base-picker__item-icon" :style="{ background: base.color ?? '#409eff' }">{{ base.icon ? baseIconText(base.icon, base.name) : '📋' }}</span>
           <!--
             Rename affordance (feat/multitable-rename). Hiding is UX only — the server is the real
             enforcement (PATCH /api/multitable/bases/:id gates on canManageFields, see
@@ -110,6 +110,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useLocale } from '../../composables/useLocale'
+import { baseIconText } from '../utils/base-icon'
 import type { DecoratedBase } from '../utils/base-local-state'
 import { basePickerLabel, favoriteAriaLabel, renameAriaLabel } from '../utils/meta-base-picker-labels'
 import { MtIconButton } from '../ui'

@@ -8,6 +8,7 @@ export interface BatchPushReviewField {
   id: string
   name: string
   type: string
+  property?: Record<string, unknown>
 }
 
 export interface BatchPushReviewRecord {
@@ -16,7 +17,7 @@ export interface BatchPushReviewRecord {
   changed?: boolean
 }
 
-export type BatchPushFormatValue = (value: unknown, type: string) => string
+export type BatchPushFormatValue = (value: unknown, type: string, property?: Record<string, unknown>) => string
 
 /** Vertical layout shows one column per record. More than this needs a narrower search. */
 export const VERTICAL_RECORD_LIMIT = 20
@@ -35,7 +36,7 @@ export function reviewCellText(
   field: BatchPushReviewField,
   formatValue: BatchPushFormatValue,
 ): string {
-  return formatValue(record.data[field.id], field.type)
+  return formatValue(record.data[field.id], field.type, field.property)
 }
 
 /** A term matches one field's displayed text. Terms may land on different fields. */
@@ -80,8 +81,14 @@ function fieldValuesDiffer(
   formatValue: BatchPushFormatValue,
 ): boolean {
   if (records.length < 2) return false
-  const first = reviewCellText(records[0]!, field, formatValue)
-  return records.slice(1).some(record => reviewCellText(record, field, formatValue) !== first)
+  const first = records[0]!
+  const firstText = reviewCellText(first, field, formatValue)
+  return records.slice(1).some(record => {
+    if (reviewCellText(record, field, formatValue) !== firstText) return true
+    // Display keeps the minute. A date-time that differs only in seconds is still different.
+    const [value, other] = [record.data[field.id], first.data[field.id]]
+    return field.type === 'dateTime' && !isEmptyReviewValue(value) && value !== other
+  })
 }
 
 /**

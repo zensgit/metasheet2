@@ -2,10 +2,13 @@
  * Day boundaries for the approval center and approval metrics date filters, in the viewer's zone.
  *
  * The date pickers hand over plain `YYYY-MM-DD` days, and both views list and label times in the
- * browser's own zone. The query bounds used to be built as `${day}T00:00:00Z` / `${day}T23:59:59Z`,
- * i.e. the UTC day: at UTC+8 picking 12-05 returned items created from 12-05 08:00 to 12-06 07:59
- * local time, so the list disagreed with the dates printed in it. These helpers return the instants
- * where the picked day starts and ends in the viewer's zone instead.
+ * browser's own zone. The exception is attendance rows in the approval center: they show the company
+ * zone, so for a viewer in another zone their printed day can differ from the picked one.
+ *
+ * The query bounds used to be built as `${day}T00:00:00Z` / `${day}T23:59:59Z`, i.e. the UTC day:
+ * at UTC+8 picking 12-05 returned items created from 12-05 08:00 to 12-06 07:59 local time, so the
+ * list disagreed with the dates printed in it. These helpers return the instants where the picked
+ * day starts and ends in the viewer's zone instead.
  *
  * `offsetAt` follows `Date#getTimezoneOffset` (minutes, positive west of UTC: UTC+8 is -480) and
  * defaults to it, so the browser zone is used at runtime and tests can pin a zone either by passing
