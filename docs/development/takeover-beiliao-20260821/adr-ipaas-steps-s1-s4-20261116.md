@@ -708,7 +708,7 @@ v4 在这里写的是「编译到引擎 + 两个扩展函数 + 影子对拍，�
 | `INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED` | **本线不读**（写目标配置保存一律 400） | — | high | O ②③（§12 OQ2） |
 | `AUTOMATION_STEP_OUTPUTS_ENABLED` | core 保存校验（规则带 `stepKey`、步骤引用或 `transform_records`）；执行器每次触发 | 保存 403 `STEP_OUTPUTS_DISABLED`；触发记 `skipped(action_disabled)`（同上） | medium | T 层梯子（上机仍是 O ④） |
 | `INTEGRATION_AUTOMATION_TEST_COPY_DRAFT_ENABLED`（v5，落点） | S4-e 存草稿路由：入口一次、调用宜搭 owner 草稿入口之前再一次（§6.5） | 路由固定 404，零读、零草稿；编辑器不渲染「存为测试副本草稿」 | high | 打开属 O ④；打开之后它写宜搭本地草稿库，这一写属 O ②（§6.5、§7.9） |
-| `INTEGRATION_CONNECTION_SHARING_ENABLED`（C2a，独立于 S1–S4） | 插件开启共享、查询共享状态和自动化读取前核验授权。仅在调用方显式传入 `acceptShared: true` 时才允许按授权读取，现有 core 调用不传该项 | 开启共享返回 403，仍可撤销。跳过授权查询，自动化读取仍限所有者 | high | 打开属 O ④，真实系统读取属 O ①（§7.9） |
+| `INTEGRATION_CONNECTION_SHARING_ENABLED`（C2，独立于 S1–S4） | 插件允许所有者在租户内共享已批准的 SQL 读取。core 的 `call_connection` 显式传 `acceptShared: true`，保存时记录 `connection.grantId`，运行时比对并随读取传入。保存和每次运行均核验共享所有者的租户成员资格。撤销后重开须重新保存规则 | 开启共享返回 403，仍可撤销。跳过授权查询，自动化读取仍限所有者 | high | 打开属 O ④，真实系统读取属 O ①（§7.9） |
 
 - S1–S4 的四个开关都是 `type: 'boolean'`、`activationValue: 'true'`、不修剪不折大小写（`'1'`、`'TRUE'`、`' true'` 都是关）、`dependsOn: []`、`conflictsWith: []`，登记在 `scripts/ops/global-history-flag-manifest.mjs` 里 R-69 四个开关之后（条目范例 `global-history-flag-manifest.mjs:1034-1043`）。四者互不联动：`call_connection` 不带 `stepKey` 时只报计数、不需要第三个开关；带了就需要。第四个开关**不**取代宜搭发送开关：S4-e 借用的草稿入口自己还要 `INTEGRATION_YIDA_OWNER_SEND_ENABLED` 为 `'true'`（`index.ts:673` @e0e4406bf），两者是「且」。这一层依赖不写成 manifest 里的 `dependsOn`，因为那是宜搭线自己的开关，它的读取点与登记都不归本线。
 - **S4-e 登记开关 ④**：它的第一个读取点就在 S4-e 的路由里。登记内容包括清单条目、显式读取点测试与 `.env.example` 的默认关示例行。若读取点落在缺省扫描面之外，或被一个精确列表断言抓到，照下一条的同一教训处理：加族扫描、更新列表，不能让它静默漏登。
