@@ -26,7 +26,7 @@ afterEach(async () => {
 
 describe('the whole server started without a database, stopped with connections open', () => {
   it('a websocket, a silent engine.io websocket and a keep-alive request crossing the stop: exit 0 in less than 3 000 ms, the pool closed', async () => {
-    const server = await startServerProcess({ env: { DATABASE_URL: 'postgres://127.0.0.1:1/none' } })
+    const server = await startServerProcess({ env: { DATABASE_URL: 'postgres://127.0.0.1:1/none', SERVER_PROCESS_NO_DATABASE: 'true' } })
     // The started server serves exactly the fence the unit tests pin (U4c pins it as a const that is
     // never reassigned): nothing between construction and start() swapped or wrapped it.
     expect(await server.fenceSource()).toBe(true)
