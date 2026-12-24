@@ -25,6 +25,10 @@
  * input) now record `sameArray: false`. No other entry changed, no statement changed, and the runs API capture
  * came out byte-identical. The sha256 of the new fixture is in the commit message that replaced it.
  *
+ * RE-CAPTURE 2026-12-23, iPaaS S4-d: only the runs API fixture. The run listing leaves out one more kind of row
+ * (`triggered_by = 'steps_preview'`), so its statement carries one more parameter; the gate capture came out
+ * byte-identical and nothing else in the runs API capture changed.
+ *
  *   C1  enforcement switch off, in every spelling that is not the exact literal: equal to the capture.
  *   C2  switch on, client-id sheet: equal to the capture (no statement is added for an id that cannot be a
  *       host-derived sheet).
