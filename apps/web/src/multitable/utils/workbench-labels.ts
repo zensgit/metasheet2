@@ -619,9 +619,15 @@ export function duplicateRowsSkipped(n: number, isZh: boolean): string {
 }
 
 // Row clipboard (右键「复制此行」/「粘贴为新行」).
-export function pasteRowsConfirm(n: number, keepsParents: boolean, isZh: boolean): string {
-  const parents = keepsParents ? (isZh ? '，并沿用各行的父组件' : ', each under the parent component of its source row') : ''
-  return isZh ? `将在本表新增 ${n} 行，内容与复制的行相同${parents}。确定吗？` : `Add ${n} new row${n === 1 ? '' : 's'} to this sheet from the copied rows${parents}?`
+/** `manual`: 备料 manual rows, which take over only part of the source row. */
+export function pasteRowsConfirm(n: number, manual: boolean, isZh: boolean): string {
+  const rows = `${n} new row${n === 1 ? '' : 's'}`
+  if (manual) {
+    return isZh
+      ? `将在本表新增 ${n} 行，带入可以复制的内容（进度与回复、PLM 身份列不复制），父组件能带上的一并带上。确定吗？`
+      : `Add ${rows} to this sheet with the values that can be copied (not progress, replies or PLM identity), and the parent component where it can be kept?`
+  }
+  return isZh ? `将根据复制的行在本表新增 ${n} 行，带入可以复制的内容。确定吗？` : `Add ${rows} to this sheet from the copied rows?`
 }
 export function pasteRowsLimit(limit: number, isZh: boolean): string {
   return isZh ? `一次最多新增 ${limit} 行，请减少勾选后重试。` : `Add at most ${limit} rows at a time. Tick fewer rows and try again.`

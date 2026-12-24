@@ -78,6 +78,7 @@ import { isApprovalCanvasV2Enabled } from '../services/approval-canvas-flag'
 import { isApprovalCcUnreadBadgeEnabled, isApprovalMineOutcomeBadgeEnabled } from '../services/approval-notify-badge-flags'
 import { isFwbWritebackEnabled } from '../multitable/approval-fwb-activation'
 import { isIntegrationAutomationRunActionEnabled } from '../multitable/automation-run-integration-job'
+import { isAutomationStepOutputsEnabled, isCallConnectionActionEnabled } from '../multitable/automation-call-connection'
 import { isIntegrationAutomationRunEventEnabled } from '../core/integration-run-events'
 import { isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1 } from '../attendance/w6-group-effective-policy-panel-flag'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
@@ -191,6 +192,10 @@ function buildFeaturePayload(authUser: User) {
     // published and received. The SAME predicate gates publish, receipt and dispatch. Not a new flag. Never
     // inferred from role/mode/plugin state.
     integrationAutomationRunEvent: isIntegrationAutomationRunEventEnabled(),
+    // iPaaS S3-a1: the two switches the call_connection save gate reads (403 CALL_CONNECTION_DISABLED /
+    // STEP_OUTPUTS_DISABLED), so the editor offers only what a save would accept.
+    integrationAutomationCallConnection: isCallConnectionActionEnabled(),
+    automationStepOutputs: isAutomationStepOutputsEnabled(),
     mode,
   }
 }
