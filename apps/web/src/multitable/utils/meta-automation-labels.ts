@@ -639,6 +639,7 @@ export type AutomationLabelKey =
   | 'runs.rerunError.callConnectionDisabled'
   | 'runs.rerunError.callConnectionScheduleDisabled'
   | 'runs.rerunError.callConnectionUserUnauthorized'
+  | 'runs.rerunError.callConnectionRuleNotRunnable'
   // Round-2 B5: the route's requireAdminRole() 403 body carries `code` BESIDE the string `error`,
   // so the shared normalizer keys the thrown error as `AccessDenied` and the raw English server
   // string would otherwise render verbatim in a zh session.
@@ -1219,6 +1220,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'runs.rerunError.callConnectionDisabled',
   'runs.rerunError.callConnectionScheduleDisabled',
   'runs.rerunError.callConnectionUserUnauthorized',
+  'runs.rerunError.callConnectionRuleNotRunnable',
   'runs.rerunError.adminRequired',
   'runs.rerunError.generic',
   'resultWriteback.title',
@@ -2004,6 +2006,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'runs.rerunError.callConnectionDisabled': { en: 'Calling a connection from an automation is turned off on this deployment, so this execution cannot be re-run.', zh: '本部署未开启自动化调用连接，无法重新执行此执行。' },
   'runs.rerunError.callConnectionScheduleDisabled': { en: 'Scheduled reads are turned off on this deployment, so this execution cannot be re-run. Use the manual preview.', zh: '本部署没有开启定时读取，无法重新执行此执行。请用手动预览。' },
   'runs.rerunError.callConnectionUserUnauthorized': { en: "Re-running this execution needs your own access to the rule's connection operations, or it could not be checked.", zh: '重新执行此执行需要你本人有权使用该规则调用的连接操作，或者暂时无法核实。' },
+  'runs.rerunError.callConnectionRuleNotRunnable': { en: 'This rule uses a step option that is turned off on this deployment, or its sheet no longer qualifies, so this execution cannot be re-run.', zh: '该规则用到的某项步骤功能在本部署未开启，或所在表格已不符合条件，无法重新执行此执行。' },
   'runs.rerunError.adminRequired': { en: 'Re-running an execution requires admin privileges.', zh: '重新执行需要管理员权限。' },
   'runs.rerunError.generic': { en: 'Re-run failed.', zh: '重新执行失败。' },
   'resultWriteback.title': { en: 'Approval-result writeback (optional)', zh: '审批结果写回（可选）' },

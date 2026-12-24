@@ -4911,19 +4911,22 @@ export class AutomationService {
     const branchSteps = carriesBranchSteps(callConnectionShape)
     const callConnectionRefusal = await gateCallConnectionActor(initiatedBy, callConnectionShape, this.callConnectionReadDeps('retry'), rule.created_by)
       ?? (branchSteps ? await gateCallConnectionEnable({ sheetId: rule.sheet_id, shape: callConnectionShape }, this.queryFn) : null)
-    if (branchSteps && callConnectionRefusal) {
-      return { status: 409, code: callConnectionRefusal.code, message: callConnectionRefusal.message }
-    }
     if (callConnectionRefusal?.code === 'CALL_CONNECTION_DISABLED') {
       return { status: 409, code: 'CALL_CONNECTION_DISABLED', message: callConnectionRefusal.message }
     }
-    if (callConnectionRefusal) {
+    if (callConnectionRefusal?.code === 'CALL_CONNECTION_USER_UNAUTHORIZED') {
       return { status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED', message: callConnectionRefusal.message }
     }
+    // A step option that is switched off, or a sheet that no longer qualifies: the message says which.
+    if (callConnectionRefusal) {
+      return { status: 409, code: 'CALL_CONNECTION_RULE_NOT_RUNNABLE', message: callConnectionRefusal.message }
+    }
     const unattendedRefusal = unattendedRunRefusal(callConnectionShape)
-    if (branchSteps && unattendedRefusal) return { status: 409, code: unattendedRefusal.code, message: unattendedRefusal.message }
     if (unattendedRefusal?.code === 'CALL_CONNECTION_SCHEDULE_DISABLED') {
       return { status: 409, code: 'CALL_CONNECTION_SCHEDULE_DISABLED', message: unattendedRefusal.message }
+    }
+    if (branchSteps && unattendedRefusal) {
+      return { status: 409, code: 'CALL_CONNECTION_RULE_NOT_RUNNABLE', message: unattendedRefusal.message }
     }
     const firstRetryAttempt = await claimFirstAutomationRetryAttempt(this.queryFn, rootExecutionId)
     const isGenuinelyFirstRetry = firstRetryAttempt && original.rerunOfExecutionId == null
