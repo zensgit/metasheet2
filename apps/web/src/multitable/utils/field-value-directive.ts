@@ -40,6 +40,11 @@ function onChange(event: Event) {
   pending.delete(el)
 }
 
+/** What the box last showed as written or committed, without its own typing since. */
+export function shownFieldValue(el: ValueBox): string | undefined {
+  return written.get(el)?.held
+}
+
 /** Drop the box's own typing without a commit (the title's Escape): it shows what it last held as written or
  *  committed, or a value that landed meanwhile; not the record's value, which can still lag behind a commit. */
 export function revertFieldValue(el: ValueBox) {
