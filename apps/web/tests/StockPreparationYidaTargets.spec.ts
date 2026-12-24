@@ -856,9 +856,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await open()
       for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
       matched(a1)
-      fetchSpy.mockResolvedValueOnce(denied(code, 422))
-      matched(b1)
-      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_UNAVAILABLE', 503))
+      fetchSpy.mockResolvedValueOnce(denied(code, 422)).mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_UNAVAILABLE', 503))
+      matched(b2)
       await click('sp-target-preview')
       expect(sent('/target-settings/draft')).toHaveLength(4)
       expect(a2.card().textContent).toContain(text)
@@ -866,8 +865,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       expect(a2.card().textContent).not.toContain('YIDA_')
       expect(a2.card().querySelector('dl')).toBeNull()
       // Every other refusal keeps its text.
-      expect(b2.card().textContent).toContain('操作未完成（YIDA_SEND_APPROVAL_UNAVAILABLE），请核对后重新预览。')
-      expect(b2.card().textContent).not.toContain('底座')
+      expect(b1.card().textContent).toContain('操作未完成（YIDA_SEND_APPROVAL_UNAVAILABLE），请核对后重新预览。')
+      expect(b1.card().textContent).not.toContain('齿轮')
       expect(q('sp-batch-counts').textContent).toContain('可授权 2 · 已过滤 0 · 重复 0 · 无权 0 · 待核对 2')
     })
 
@@ -891,6 +890,19 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422))
       await click('sp-target-preview')
       expect(a1.card().textContent).not.toContain('物料甲')
+    })
+
+    it.each([
+      ['before', ['YIDA_SHEET_SOURCE_DENIED', 403], ['YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422]],
+      ['after', ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', 422], ['YIDA_SHEET_SOURCE_DENIED', 403]],
+    ] as const)('hides the name on every target when a read of the row is refused %s the data problem', async (_when, first, second) => {
+      await open()
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      fetchSpy.mockResolvedValueOnce(denied(...first)).mockResolvedValueOnce(denied(...second))
+      await click('sp-target-preview')
+      expect(sent('/target-settings/draft')).toHaveLength(2)
+      expect(a1.card().textContent).toContain('record1')
+      for (const item of [a1, b1]) expect(item.card().textContent).not.toContain('齿轮')
     })
 
     it('continues independent grants after drift, shows only successes and never retries successful or unknown submissions', async () => {
