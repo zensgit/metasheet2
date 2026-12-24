@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App as VueApp } from 'vue'
+import { createApp, h, nextTick, reactive, type App as VueApp } from 'vue'
 import { useLocale } from '../src/composables/useLocale'
 
 const apiFetchMock = vi.fn()
@@ -702,5 +702,105 @@ describe('IntegrationConnectorWizard', () => {
     mountWizard({ open: true, initialKind: 'http' })
     await flushUi(12)
     expect(document.querySelector('[data-testid="connector-wizard-http-flow"]')?.textContent?.trim()).toBe('暂不可在流程中使用')
+  })
+
+  function mountReopenable(initialKind: 'sql' | 'http'): { open: boolean; initialKind: 'sql' | 'http' } {
+    const props = reactive({ open: true, initialKind })
+    app = createApp({
+      render: () => h(IntegrationConnectorWizard, { ...props, onSaved: saved, onPersisted: persisted, onClose: closed }),
+    })
+    app.mount(host)
+    return props
+  }
+
+  async function reopen(props: { open: boolean }): Promise<void> {
+    props.open = false
+    await flushUi()
+    props.open = true
+    await flushUi()
+  }
+
+  const input = (testId: string) => document.querySelector(`[data-testid="${testId}"]`) as HTMLInputElement
+  const click = (testId: string) => (input(testId) as unknown as HTMLButtonElement).click()
+
+  it('drops a SQL creation that finishes after the wizard was closed and opened again', async () => {
+    let finishCreate = (): void => {}
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/data-sources/test') return jsonResponse({ ok: true, data: { success: true } })
+      if (url === '/api/data-sources' && init?.method === 'POST') {
+        await new Promise<void>((resolve) => { finishCreate = resolve })
+        return jsonResponse({ ok: true })
+      }
+      return jsonResponse({ ok: true, data: { tables: [{ name: 'old_table' }], views: [] } })
+    })
+    const props = mountReopenable('sql')
+    await flushUi()
+    fillSqlForm('Old plant')
+    click('connector-wizard-sql-submit')
+    await flushUi()
+    expect(postedBodies('/api/data-sources')).toHaveLength(1)
+    expect(input('connector-wizard-sql-host').disabled, 'locked while the request is out').toBe(true)
+
+    await reopen(props)
+    fillSqlForm('New plant')
+    finishCreate()
+    await flushUi(16)
+    expect(input('connector-wizard-object')).toBeNull()
+    expect(host.textContent).not.toContain('old_table')
+    expect(input('connector-wizard-sql-password').value).toBe('test-secret')
+    expect(input('connector-wizard-sql-submit').textContent).toContain('测试并创建')
+    expect(input('connector-wizard-sql-submit')).toHaveProperty('disabled', false)
+  })
+
+  it('does not close a newly opened wizard when an earlier HTTP test finishes', async () => {
+    let finishTest = (): void => {}
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/sys-http-1/test')) {
+        await new Promise<void>((resolve) => { finishTest = resolve })
+        return jsonResponse({ ok: true, data: { ok: true } })
+      }
+      if (url === '/api/integration/external-systems' && init?.method === 'POST') {
+        return jsonResponse({ ok: true, data: { id: 'sys-http-1', name: 'Old', kind: 'http', role: 'source', status: 'active' } })
+      }
+      return jsonResponse({ ok: true, data: [] })
+    })
+    const props = mountReopenable('http')
+    await flushUi()
+    setInput('connector-wizard-http-name', 'Old')
+    setInput('connector-wizard-http-base-url', 'https://old.example.test')
+    setInput('connector-wizard-http-api-key', 'test-secret')
+    click('connector-wizard-http-submit')
+    await flushUi(16)
+    expect(saved, 'the test is still out').not.toHaveBeenCalled()
+    expect(input('connector-wizard-http-base-url').disabled).toBe(true)
+    expect(input('connector-wizard-http-locked').textContent).toContain('请关闭向导后重新连接')
+
+    await reopen(props)
+    persisted.mockReset()
+    finishTest()
+    await flushUi(16)
+    expect(saved).not.toHaveBeenCalled()
+    expect(persisted, 'the list behind the wizard still refreshes').toHaveBeenCalledTimes(1)
+    expect(input('connector-wizard-connected')).toBeNull()
+    expect(input('connector-wizard-http-base-url').disabled).toBe(false)
+  })
+
+  it('locks the SQL connection fields once the data source exists, and says how to use another address', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/data-sources/test') return jsonResponse({ ok: true, data: { success: true } })
+      if (String(url).includes('/schema')) return jsonResponse({ ok: true, data: { tables: [{ name: 'orders' }], views: [] } })
+      return jsonResponse({ ok: true, data: [] })
+    })
+    mountWizard({ open: true, initialKind: 'sql' })
+    await flushUi()
+    fillSqlForm()
+    const target = ['type', 'host', 'port', 'database', 'username', 'password'].map((name) => `connector-wizard-sql-${name}`)
+    expect(target.map((id) => input(id).disabled)).toEqual(target.map(() => false))
+    click('connector-wizard-sql-submit')
+    await flushUi(16)
+    expect(input('connector-wizard-object').disabled).toBe(false)
+    expect(target.map((id) => input(id).disabled)).toEqual(target.map(() => true))
+    expect(input('connector-wizard-sql-name').disabled).toBe(false)
+    expect(input('connector-wizard-sql-locked').textContent).toContain('请关闭向导后重新连接')
   })
 })

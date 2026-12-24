@@ -53,11 +53,11 @@
       <form class="connector-wizard__form" @submit.prevent="onSqlPrimary">
         <label class="connector-wizard__field">
           <span>{{ bi('名称', 'Name') }}</span>
-          <input v-model.trim="sqlForm.name" data-testid="connector-wizard-sql-name" autocomplete="off" />
+          <input v-model.trim="sqlForm.name" data-testid="connector-wizard-sql-name" :disabled="busy || Boolean(sqlSavedSystemId)" autocomplete="off" />
         </label>
         <label class="connector-wizard__field">
           <span>{{ bi('数据库类型', 'SQL type') }}</span>
-          <select v-model="sqlForm.sqlType" data-testid="connector-wizard-sql-type">
+          <select v-model="sqlForm.sqlType" data-testid="connector-wizard-sql-type" :disabled="sqlTargetLocked">
             <option value="postgres">PostgreSQL</option>
             <option value="sqlserver">SQL Server</option>
             <option value="mysql">MySQL / MariaDB</option>
@@ -65,29 +65,35 @@
         </label>
         <label class="connector-wizard__field">
           <span>Host</span>
-          <input v-model.trim="sqlForm.host" data-testid="connector-wizard-sql-host" autocomplete="off" />
+          <input v-model.trim="sqlForm.host" data-testid="connector-wizard-sql-host" :disabled="sqlTargetLocked" autocomplete="off" />
         </label>
         <label class="connector-wizard__field">
           <span>Port</span>
-          <input v-model.trim="sqlForm.port" data-testid="connector-wizard-sql-port" inputmode="numeric" />
+          <input v-model.trim="sqlForm.port" data-testid="connector-wizard-sql-port" :disabled="sqlTargetLocked" inputmode="numeric" />
         </label>
         <label class="connector-wizard__field">
           <span>{{ bi('数据库', 'Database') }}</span>
-          <input v-model.trim="sqlForm.database" data-testid="connector-wizard-sql-database" autocomplete="off" />
+          <input v-model.trim="sqlForm.database" data-testid="connector-wizard-sql-database" :disabled="sqlTargetLocked" autocomplete="off" />
         </label>
         <label class="connector-wizard__field">
           <span>{{ bi('用户名', 'Username') }}</span>
-          <input v-model.trim="sqlForm.username" data-testid="connector-wizard-sql-username" autocomplete="off" />
+          <input v-model.trim="sqlForm.username" data-testid="connector-wizard-sql-username" :disabled="sqlTargetLocked" autocomplete="off" />
         </label>
         <label class="connector-wizard__field">
           <span>{{ bi('密码', 'Password') }}</span>
-          <input v-model="sqlForm.password" type="password" data-testid="connector-wizard-sql-password" autocomplete="new-password" />
+          <input v-model="sqlForm.password" type="password" data-testid="connector-wizard-sql-password" :disabled="sqlTargetLocked" autocomplete="new-password" />
         </label>
 
+        <p v-if="sqlDataSourceId" class="connector-wizard__note" data-testid="connector-wizard-sql-locked">
+          {{ bi(
+            '连接信息已保存，不能在这里修改。要改用其他地址，请关闭向导后重新连接。',
+            'The connection details are saved and cannot be changed here. To use another address, close this wizard and connect again.',
+          ) }}
+        </p>
         <div v-if="sqlDataSourceId" class="connector-wizard__objects">
           <label class="connector-wizard__field">
             <span>{{ bi('选择表或视图', 'Pick a table or view') }}</span>
-            <select v-model="sqlObject" data-testid="connector-wizard-object">
+            <select v-model="sqlObject" data-testid="connector-wizard-object" :disabled="busy || Boolean(sqlSavedSystemId)">
               <option value="">{{ bi('请选择', 'Select') }}</option>
               <option v-for="item in sqlObjects" :key="`${item.kind}:${item.name}`" :value="item.name">
                 {{ item.name }}{{ item.kind === 'view' ? bi('（视图）', ' (view)') : '' }}
@@ -137,15 +143,15 @@
       <form class="connector-wizard__form" @submit.prevent="onHttpSubmit">
         <label class="connector-wizard__field">
           <span>{{ bi('名称', 'Name') }}</span>
-          <input v-model.trim="httpForm.name" data-testid="connector-wizard-http-name" autocomplete="off" />
+          <input v-model.trim="httpForm.name" data-testid="connector-wizard-http-name" :disabled="httpLocked" autocomplete="off" />
         </label>
         <label class="connector-wizard__field">
           <span>Base URL</span>
-          <input v-model.trim="httpForm.baseUrl" data-testid="connector-wizard-http-base-url" autocomplete="off" />
+          <input v-model.trim="httpForm.baseUrl" data-testid="connector-wizard-http-base-url" :disabled="httpLocked" autocomplete="off" />
         </label>
         <label class="connector-wizard__field">
           <span>{{ bi('认证方式', 'Auth mode') }}</span>
-          <select v-model="httpForm.authMode" data-testid="connector-wizard-http-auth-mode">
+          <select v-model="httpForm.authMode" data-testid="connector-wizard-http-auth-mode" :disabled="httpLocked">
             <option value="apiKey">API Key</option>
             <option value="bearer">Bearer</option>
             <option value="basic">Basic</option>
@@ -153,22 +159,28 @@
         </label>
         <label v-if="httpForm.authMode === 'apiKey'" class="connector-wizard__field">
           <span>API Key</span>
-          <input v-model="httpForm.apiKey" type="password" data-testid="connector-wizard-http-api-key" autocomplete="off" />
+          <input v-model="httpForm.apiKey" type="password" data-testid="connector-wizard-http-api-key" :disabled="httpLocked" autocomplete="off" />
         </label>
         <label v-else-if="httpForm.authMode === 'bearer'" class="connector-wizard__field">
           <span>Bearer token</span>
-          <input v-model="httpForm.bearerToken" type="password" data-testid="connector-wizard-http-bearer" autocomplete="off" />
+          <input v-model="httpForm.bearerToken" type="password" data-testid="connector-wizard-http-bearer" :disabled="httpLocked" autocomplete="off" />
         </label>
         <template v-else>
           <label class="connector-wizard__field">
             <span>{{ bi('用户名', 'Username') }}</span>
-            <input v-model.trim="httpForm.username" data-testid="connector-wizard-http-username" autocomplete="off" />
+            <input v-model.trim="httpForm.username" data-testid="connector-wizard-http-username" :disabled="httpLocked" autocomplete="off" />
           </label>
           <label class="connector-wizard__field">
             <span>{{ bi('密码', 'Password') }}</span>
-            <input v-model="httpForm.password" type="password" data-testid="connector-wizard-http-password" autocomplete="new-password" />
+            <input v-model="httpForm.password" type="password" data-testid="connector-wizard-http-password" :disabled="httpLocked" autocomplete="new-password" />
           </label>
         </template>
+        <p v-if="httpSavedSystemId" class="connector-wizard__note" data-testid="connector-wizard-http-locked">
+          {{ bi(
+            '连接信息已保存，不能在这里修改。要改用其他地址，请关闭向导后重新连接。',
+            'The connection details are saved and cannot be changed here. To use another address, close this wizard and connect again.',
+          ) }}
+        </p>
         <div class="connector-wizard__actions">
           <button
             type="submit"
@@ -306,6 +318,10 @@ const httpForm = reactive<HttpConnectorFields>({
   password: '',
 })
 
+// Once a request has gone out, what the form shows is what it was sent with.
+const sqlTargetLocked = computed(() => busy.value || Boolean(sqlDataSourceId.value))
+const httpLocked = computed(() => busy.value || Boolean(httpSavedSystemId.value))
+
 const sqlSubmitLabel = computed(() => {
   if (busy.value) return bi('处理中…', 'Working…')
   if (!sqlDataSourceId.value) return bi('测试并创建', 'Test and create')
@@ -318,6 +334,10 @@ const httpSubmitLabel = computed(() => {
   if (httpSavedSystemId.value) return bi('再测连接', 'Test again')
   return bi('连接', 'Connect')
 })
+
+// Moves on whenever the wizard closes or starts over; a request that began under an earlier number must not touch the
+// form that replaced it.
+let session = 0
 
 function resetState(): void {
   activeKind.value = props.initialKind ?? null
@@ -374,6 +394,7 @@ watch(activeKind, (kind) => {
 watch(
   () => [props.open, props.initialKind] as const,
   ([open]) => {
+    session += 1
     if (open) resetState()
   },
   { immediate: true },
@@ -404,37 +425,46 @@ function failNameConflict(): void {
 
 async function retrySqlSchema(): Promise<void> {
   if (!sqlDataSourceId.value) return
+  const started = session
   busy.value = true
   errorMessage.value = ''
   try {
-    sqlObjects.value = await loadSqlConnectorObjects(sqlDataSourceId.value)
+    const objects = await loadSqlConnectorObjects(sqlDataSourceId.value)
+    if (started !== session) return
+    sqlObjects.value = objects
     schemaFailed.value = false
   } catch {
+    if (started !== session) return
     schemaFailed.value = true
     fail(
       '数据源已创建，但列出表和视图失败，可重试。',
       'Data source was created, but listing tables and views failed. You can retry.',
     )
   } finally {
-    busy.value = false
+    if (started === session) busy.value = false
   }
 }
 
 async function onSqlPrimary(): Promise<void> {
+  const started = session
   errorMessage.value = ''
   if (!sqlDataSourceId.value) {
     if (failIssue(validateSqlConnectorFields(sqlForm)[0])) return
     busy.value = true
     try {
-      if (await sqlConnectorNameTaken(sqlForm.name)) {
+      const taken = await sqlConnectorNameTaken(sqlForm.name)
+      if (started !== session) return
+      if (taken) {
         failNameConflict()
         return
       }
       const created = await createSqlDataSourceAfterDraftTest({ ...sqlForm })
+      if (started !== session) return
       sqlDataSourceId.value = created.dataSourceId
       sqlForm.password = ''
       await retrySqlSchema()
     } catch (error) {
+      if (started !== session) return
       if (isNameConflict(error)) {
         failNameConflict()
       } else {
@@ -443,7 +473,7 @@ async function onSqlPrimary(): Promise<void> {
         else fail('连接测试未通过，尚未保存。', 'The connection test did not pass. Nothing was saved.')
       }
     } finally {
-      busy.value = false
+      if (started === session) busy.value = false
     }
     return
   }
@@ -452,13 +482,11 @@ async function onSqlPrimary(): Promise<void> {
     busy.value = true
     try {
       await testSavedConnectorSystem(sqlSavedSystemId.value)
-      connected.value = true
-      emit('saved')
+      finishTest(started)
     } catch {
-      fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
-      emit('persisted')
+      failTest(started)
     } finally {
-      busy.value = false
+      if (started === session) busy.value = false
     }
     return
   }
@@ -474,53 +502,73 @@ async function onSqlPrimary(): Promise<void> {
       dataSourceId: sqlDataSourceId.value,
       object: sqlObject.value,
     })
-    sqlSavedSystemId.value = system.id
     emit('persisted')
+    if (started !== session) return
+    sqlSavedSystemId.value = system.id
     await testSavedConnectorSystem(system.id)
-    connected.value = true
-    emit('saved')
+    finishTest(started)
   } catch (error) {
-    if (isNameConflict(error)) {
+    if (started !== session) {
+      emit('persisted')
+    } else if (isNameConflict(error)) {
       failNameConflict()
     } else if (connectError(error)?.stage === 'test' || sqlSavedSystemId.value) {
-      fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
-      emit('persisted')
+      failTest(started)
     } else {
       fail('保存 SQL 只读连接失败。', 'Saving the SQL read-only connection failed.')
     }
   } finally {
-    busy.value = false
+    if (started === session) busy.value = false
   }
 }
 
 async function onHttpSubmit(): Promise<void> {
+  const started = session
   errorMessage.value = ''
   if (!httpSavedSystemId.value && failIssue(validateHttpConnectorFields(httpForm)[0])) return
   busy.value = true
   try {
     if (!httpSavedSystemId.value) {
       const system = await saveHttpConnector({ ...httpForm })
+      emit('persisted')
+      if (started !== session) return
       httpSavedSystemId.value = system.id
       httpForm.apiKey = ''
       httpForm.bearerToken = ''
       httpForm.password = ''
-      emit('persisted')
     }
     await testSavedConnectorSystem(httpSavedSystemId.value)
-    connected.value = true
-    emit('saved')
+    finishTest(started)
   } catch (error) {
-    if (isNameConflict(error)) {
+    if (started !== session) {
+      emit('persisted')
+    } else if (isNameConflict(error)) {
       failNameConflict()
     } else if (connectError(error)?.stage === 'test' || httpSavedSystemId.value) {
-      fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
-      emit('persisted')
+      failTest(started)
     } else {
       fail('HTTP 连接保存失败，尚未保存。', 'Saving the HTTP connection failed. Nothing was saved.')
     }
   } finally {
-    busy.value = false
+    if (started === session) busy.value = false
   }
+}
+
+// `saved` closes the wizard, so a test that outlived its session only refreshes the list behind it.
+function finishTest(started: number): void {
+  if (started !== session) {
+    emit('persisted')
+    return
+  }
+  connected.value = true
+  emit('saved')
+}
+
+function failTest(started: number): void {
+  if (started === session) {
+    fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
+  }
+  emit('persisted')
 }
 </script>
 
