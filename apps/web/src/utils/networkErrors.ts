@@ -243,3 +243,9 @@ export function createGatewayInterferenceError(input: {
 export function isGatewayInterferenceError(value: unknown): value is GatewayInterferenceError {
   return Boolean(value) && (value as { code?: unknown }).code === GATEWAY_INTERFERENCE
 }
+
+/** Only a 4xx of this server says that a write did not happen. No answer (status 0), or one a gateway rewrote, does not. */
+export function isWriteRefused(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status
+  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && !isGatewayInterferenceError(error)
+}

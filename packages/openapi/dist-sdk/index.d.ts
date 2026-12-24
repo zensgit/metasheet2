@@ -1522,7 +1522,7 @@ export interface paths {
         };
         /**
          * Read the authenticated employee's attendance rules and current timezone
-         * @description The employee and organization come from the authenticated session. asOf selects schedule rules; attendanceTimeContext is resolved independently for one captured server instant, which also supplies resolvedAt. A missing or conflicting timezone source fails explicitly.
+         * @description The employee and organization come from the authenticated session. asOf selects schedule rules; attendanceTimeContext is resolved independently for one captured server instant, which also supplies resolvedAt. A missing or conflicting timezone source fails explicitly. displayTimezones is the organization's display-only list and never affects the other fields.
          */
         get: {
             parameters: {
@@ -1552,6 +1552,8 @@ export interface paths {
                                 /** Format: date */
                                 resolvedForDate: string;
                                 attendanceTimeContext: components["schemas"]["AttendanceCurrentTimeContext"];
+                                /** @description Additional city timezones the organization shows beside company time, in display order. Absent when the list is empty or could not be read in time. */
+                                displayTimezones?: string[];
                                 assignment?: Record<string, never>;
                                 runtimeRule?: Record<string, never>;
                                 configuredGroupRule?: Record<string, never> | null;
@@ -4471,6 +4473,163 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/display-timezones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the organization's additional display timezones
+         * @description Requires attendance:admin, an active membership and a database grant in the authenticated organization. The list is display only. Calculation, rules, punches and approvals use only the company timezone.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The saved list, or an empty list at version zero */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["AttendanceDisplayTimezones"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description FORBIDDEN without attendance:admin, without a session organization or with an inactive membership. ATTENDANCE_TIMEZONE_FORBIDDEN without a database grant, or when the membership ends during the request. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Organization selector mismatch */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description DB_NOT_READY before the migration has run. ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE for any other failure. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        /**
+         * Save the organization's additional display timezones
+         * @description Replaces the whole list. An empty list shows only the company timezone. Organization and administrator come from the authenticated session; the same permission rules as for reading apply. A save changes no rule, timezone policy or attendance record. An error never repeats the submitted timezones.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AttendanceDisplayTimezonesWrite"];
+                };
+            };
+            responses: {
+                /** @description Saved at the returned version */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["AttendanceDisplayTimezones"];
+                        };
+                    };
+                };
+                /** @description ATTENDANCE_TIMEZONE_INVALID_INPUT for a missing, unknown or wrongly typed field. ATTENDANCE_DISPLAY_TIMEZONES_TOO_MANY for more than three entries. ATTENDANCE_DISPLAY_TIMEZONES_INVALID_ZONE for an entry that is not a city timezone. ATTENDANCE_DISPLAY_TIMEZONES_DUPLICATE for the same timezone twice. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description FORBIDDEN without attendance:admin, without a session organization or with an inactive membership. ATTENDANCE_TIMEZONE_FORBIDDEN without a database grant, or when the membership ends during the request. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Organization selector mismatch */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description ATTENDANCE_TIMEZONE_CONFIG_CHANGED. expectedVersion is no longer the saved version. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description ATTENDANCE_DISPLAY_TIMEZONES_COMPANY_ZONE. An entry is the saved company timezone. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description DB_NOT_READY before the migration has run. ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE for any other failure. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -13950,7 +14109,7 @@ export interface paths {
         put?: never;
         /**
          * Create or reload a batch push plan
-         * @description Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation.
+         * @description Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation. Repeating an operation ID with the same selection returns its saved plan. A record deleted since then is marked missing in it.
          */
         post: {
             parameters: {
@@ -14130,7 +14289,7 @@ export interface paths {
         };
         /**
          * Read a batch push plan
-         * @description Requires plan ownership, table read, approval submission and readable source records and grouping fields.
+         * @description Requires plan ownership, table read, approval submission and readable source records and grouping fields. Deleted records are marked missing in their group.
          */
         get: {
             parameters: {
@@ -14166,7 +14325,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan or source unavailable to the caller */
+                /** @description Plan or source sheet unavailable to the caller */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -14259,7 +14418,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan, unsent group, source or requester unavailable */
+                /** @description Plan, unsent group, source sheet or requester unavailable */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -14268,7 +14427,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Publication or owner routing has changed */
+                /** @description Publication or owner routing has changed, or a source record was deleted */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -14314,7 +14473,7 @@ export interface paths {
         put?: never;
         /**
          * Send one batch group to approval
-         * @description Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. An empty object retries the exact prepared request. A group already bound to an approval can return that binding without creating a duplicate.
+         * @description Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. A body without request content retries the exact prepared request. Either may carry the reviewed group revision. A group already bound to an approval can return that binding without creating a duplicate.
          */
         post: {
             parameters: {
@@ -14328,7 +14487,10 @@ export interface paths {
             };
             requestBody?: {
                 content: {
-                    "application/json": components["schemas"]["MultitableBatchApprovalRequest"] | Record<string, never>;
+                    "application/json": components["schemas"]["MultitableBatchApprovalRequest"] | {
+                        /** @description Group revision that was reviewed. A mismatch on an unsent group returns 409. */
+                        revision?: string;
+                    };
                 };
             };
             responses: {
@@ -14373,7 +14535,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Prepared request, source snapshot, publication or result configuration conflict */
+                /** @description Prepared request, reviewed revision, source snapshot, publication or result configuration conflict, or a deleted source record */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -14456,7 +14618,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan, group or source unavailable */
+                /** @description Plan, group or source sheet unavailable */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -14465,7 +14627,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Owner field unavailable or group owners changed */
+                /** @description Owner field unavailable, group owners changed or a source record was deleted */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -22979,6 +23141,18 @@ export interface components {
             /** @description Current policy revision. Zero only for an absent disabled policy. */
             expectedVersion: number;
         };
+        AttendanceDisplayTimezones: {
+            /** @description City timezones in display order. Empty when the organization shows only its company timezone. */
+            timezones: string[];
+            /** @description Zero only while nothing was ever saved. Clearing the list is a save and raises the version. */
+            version: number;
+        };
+        AttendanceDisplayTimezonesWrite: {
+            /** @description IANA city timezones in display order, for example Europe/London, stored as sent. UTC, GMT, Etc ids, fixed offsets and the saved company timezone are refused, and so is the same timezone twice. */
+            timezones: string[];
+            /** @description The version last read. Zero when nothing was ever saved. */
+            expectedVersion: number;
+        };
         AttendanceEmployeeTimezoneOverrideCreate: {
             /** @description Valid IANA attendance timezone; no device fallback. */
             timezone: string;
@@ -26040,6 +26214,8 @@ export interface components {
             position: number;
             /** @description Normalized values in grouping-field order. */
             values: unknown[];
+            /** @description Identifies the saved record versions of this group and the record data returned with it. Pass it back on send to refuse a group that was refreshed, or whose returned data changed, after it was reviewed. */
+            revision: string;
             records: {
                 id: string;
                 label: string;
@@ -26047,8 +26223,10 @@ export interface components {
                 data: {
                     [key: string]: unknown;
                 };
-                /** @description Current record version differs from the saved snapshot. */
+                /** @description Current record version differs from the saved snapshot. Also true for a missing record. */
                 changed: boolean;
+                /** @description The record was deleted. Its data is empty and an unsent group that contains it cannot be sent or refreshed. */
+                missing: boolean;
             }[];
             /** Format: uuid */
             instanceId: string | null;
@@ -26084,6 +26262,8 @@ export interface components {
             formData?: {
                 [key: string]: unknown;
             };
+            /** @description Group revision that was reviewed. A mismatch on an unsent group returns 409. When omitted the saved record versions are still checked. */
+            revision?: string;
         };
         MultitableBatchRoutePreviewRequest: {
             templateId: string;

@@ -277,6 +277,8 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
   })
 
   it('limits YiDa choices to displayed readable rows independently of edit and delete rights', async () => {
+    // Nor may this user add rows: copying alone would show the grid's checkboxes too.
+    capsMock.canCreateRecord.value = workbenchMock.capabilities.value.canCreateRecord = false
     capsMock.canEditRecord.value = capsMock.canDeleteRecord.value = false
     workbenchMock.capabilities.value.canEditRecord = workbenchMock.capabilities.value.canDeleteRecord = false
     gridMock.fields.value = [...fields, { id: 'marker', property: { stockPreparation: { key: true } } }]

@@ -14,7 +14,6 @@ function expectNoUnmockedRoutes(log: StockPrepRouteLog): void {
 const registryPath = '/api/integration/stock-preparation/project-targets'
 const targetPath = '/api/integration/stock-preparation/projects/' + SYN_PROJECT_A + '/target'
 const rulesPath = targetPath + '/material-change-rules'
-const apiPrefix = '/api/integration/stock-preparation/'
 const initial: MaterialChangeRules = { active: defaultPlan('std'), saved: [] }
 const target = SYN_REGISTERED_DISPATCH_TARGET
 const renamed = { ...defaultPlan('std'), name: '生产设备', actions: { quantity_increase: 'choose' as const } }
@@ -33,7 +32,7 @@ async function openRulesWorld(page: Page, actor: StockPrepActor, tab: string, pr
   let rules = initial
   let version = 1
   const writes: MaterialChangeRules[] = []
-  await page.route(url => url.pathname.startsWith(apiPrefix), async route => {
+  await page.route(url => url.pathname.startsWith('/api/integration/stock-preparation/'), async route => {
     const request = route.request()
     const url = new URL(request.url())
     const path = url.pathname

@@ -1718,6 +1718,24 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
 # substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# iPaaS SQL read panel (2026-12-23): `IntegrationSqlReadConfigPanel.spec.ts`, a full file name at its
+# case-insensitive position after `IntegrationRunDetail`; no token contains it or is contained in it.
+# Company-zone display (2026-12-17): TWO tokens added, each a new spec that no CI entry ran before.
+# `attendanceCompanyZoneDisplay.spec.ts` checks the company-zone helpers (system_default source only, offset-based
+# "differs", device-local line, page hints, DST, no UTC/GMT letters); it goes between
+# `attendanceCapabilityUnavailable` and `attendanceCurrentTimeContext`. `useAttendanceCompanyTimezone.spec.ts`
+# checks the rules/me read (omitted override headers, organization match, ON-mode stored rule only, stale answers);
+# it goes between `useAttendanceAdminUsers` and `useAttendanceRequestTimezone`. Both are full file names at their
+# case-insensitive positions, each matches exactly one file under apps/web/tests, and a substring check in BOTH
+# directions over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Additional display timezones (2026-12-22): ONE token added, a new spec that no CI entry ran before.
+# `attendanceDisplayTimezonesPanel.spec.ts` checks the settings block (reads once when its section is first shown,
+# accepts only a list of at most three with a version, row checks, exact PUT body, one message per refusal, unknown
+# results never called saved, session change); it goes between `attendanceDefaultRuleTimezonePrefill.spec.ts` and
+# `attendanceEmployeeLeaveRequestCard`. It is a full file name at its case-insensitive position, matches exactly one
+# file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The
+# manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1847,12 +1865,14 @@ exec npx vitest run \
   attendanceAudienceChipField.spec.ts \
   attendanceBusinessTripRequestCard \
   attendanceCapabilityUnavailable \
+  attendanceCompanyZoneDisplay.spec.ts \
   attendanceCurrentTimeContext \
   attendanceDayTimeContext \
   attendanceDefaultRulePreflight.spec.ts \
   attendanceDefaultRulePreflightNotice.spec.ts \
   attendanceDefaultRulePreflightSave.spec.ts \
   attendanceDefaultRuleTimezonePrefill.spec.ts \
+  attendanceDisplayTimezonesPanel.spec.ts \
   attendanceEmployeeLeaveRequestCard \
   attendanceEmployeeMakeupRequestCard \
   attendanceEmployeeQuickActionIcons \
@@ -1932,6 +1952,7 @@ exec npx vitest run \
   IntegrationK3WiseSetupView \
   IntegrationPipelineRunSection \
   IntegrationRunDetail \
+  IntegrationSqlReadConfigPanel.spec.ts \
   IntegrationStockPrepPanel \
   IntegrationWorkbenchView \
   lineDerivation \
@@ -2375,6 +2396,7 @@ exec npx vitest run \
   useAttendanceAdminConfig \
   useAttendanceAdminProvisioning \
   useAttendanceAdminUsers \
+  useAttendanceCompanyTimezone.spec.ts \
   useAttendanceRequestTimezone \
   useAutoSumTotal \
   useDingTalkPersonRecipientStatus \

@@ -82,7 +82,7 @@ import {
 } from '../directory/deprovision-evidence-api'
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
 import { transaction } from '../db/pg'
-import { listDirectorySourcesSnapshot, readDirectorySourcesReadinessSnapshot } from '../org/readiness'
+import { listDirectorySourcesSnapshot, readReadinessSnapshot } from '../org/readiness'
 import {
   USER_ACCESS_BATCH_CAPACITY_EXCEEDED_CODE,
   USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED_CODE,
@@ -635,8 +635,9 @@ export function adminDirectoryRouter(): Router {
     }
   })
 
-  // MO-A1a (ADR v5 B.2): directory sources and the readiness report for turning them to enforcing. Read-only,
-  // platform administrators only; switching, unbinding and discarding are MO-A1b.
+  // MO-A1a (ADR v5 B.2): directory sources and the readiness report for turning them to enforcing; MO-A2a adds the
+  // registry and isolation sections to the same report. Read-only, platform administrators only; switching,
+  // unbinding and discarding are MO-A1b, the organization commands MO-A2b.
   router.get('/sources', async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
     try {
@@ -649,7 +650,7 @@ export function adminDirectoryRouter(): Router {
   router.get('/sources/readiness', async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
     try {
-      jsonOk(res, await readDirectorySourcesReadinessSnapshot(transaction))
+      jsonOk(res, await readReadinessSnapshot(transaction))
     } catch (error) {
       sendDirectoryFailure(res, error, 'DIRECTORY_SOURCES_READINESS_FAILED', 'Failed to load directory source readiness')
     }

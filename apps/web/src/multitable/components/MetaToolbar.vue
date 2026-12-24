@@ -42,15 +42,15 @@
         <div class="meta-toolbar__sort-panel">
           <div v-for="(rule, idx) in sortRules" :key="idx" class="meta-toolbar__sort-rule">
             <select :value="rule.fieldId" @change="onSortFieldChange(idx, ($event.target as HTMLSelectElement).value)">
-              <option v-for="f in fields" :key="f.id" :value="f.id">{{ f.name }}</option>
+              <option v-for="f in fields" :key="f.id" :value="f.id" :disabled="f.id !== rule.fieldId && isSorted(f.id)">{{ f.name }}</option>
             </select>
             <select :value="rule.direction" @change="onSortDirChange(idx, ($event.target as HTMLSelectElement).value as 'asc'|'desc')">
               <option value="asc">{{ l('toolbar.sortAsc') }}</option>
               <option value="desc">{{ l('toolbar.sortDesc') }}</option>
             </select>
-            <button class="meta-toolbar__remove" @click="emit('remove-sort', rule.fieldId)">&times;</button>
+            <button class="meta-toolbar__remove" @click="emit('remove-sort', rule.fieldId, idx)">&times;</button>
           </div>
-          <button v-if="fields.length" class="meta-toolbar__add" @click="emit('add-sort', { fieldId: fields[0].id, direction: 'asc' })">{{ l('toolbar.addSort') }}</button>
+          <button v-if="nextSortField" class="meta-toolbar__add" @click="emit('add-sort', { fieldId: nextSortField.id, direction: 'asc' })">{{ l('toolbar.addSort') }}</button>
           <!-- `|| sortFilterDirty`: after removing the LAST sort rule the button must stay, or the removal can never be applied/saved (客户反馈 2026-09-24 #5). -->
           <button v-if="sortRules.length || sortFilterDirty" class="meta-toolbar__apply" @click="emit('apply-sort-filter')">{{ l('toolbar.apply') }}</button>
         </div>
@@ -217,8 +217,6 @@
         <template #icon><el-icon><component :is="ICON.print" /></el-icon></template>
         {{ l('toolbar.print') }}
       </MtButton>
-      <MtButton v-if="manualSiblingShortcut" data-testid="toolbar-copy-manual-sibling" @click="emit('copy-manual-sibling')">{{ manualRowLabel('entry.copySibling', isZh) }}</MtButton>
-      <MtButton v-if="manualChildShortcut" data-testid="toolbar-add-manual-child" @click="emit('add-manual-child')">{{ manualRowLabel('entry.addChild', isZh) }}</MtButton>
       <MtButton v-if="canCreateRecord" :title="l('toolbar.importRecords')" :aria-label="l('toolbar.importRecords')" @click="emit('import')">
         <template #icon><el-icon><component :is="ICON.import" /></el-icon></template>
         {{ l('toolbar.import') }}
@@ -253,10 +251,10 @@
         </MtButton>
       </span>
       <!-- UI-P2-1c: primary CTA migrated to shared MtButton variant="primary". -->
-      <MtButton v-if="canCreateRecord" variant="primary" @click="emit('add-record')">{{ l('toolbar.newRecord') }}</MtButton>
+      <MtButton v-if="canCreateRecord && !createInFooter" variant="primary" @click="emit('add-record')">{{ l('toolbar.newRecord') }}</MtButton>
       <!-- 人工补充行 B3 (ADR §8 B3.3): on a registered project sheet in state `allowed` the same place holds
            「+ 新增人工补充行」 (`canCreateRecord` is off there, so never both). -->
-      <MtButton v-if="manualRowCreate && !canCreateRecord" variant="primary" data-testid="toolbar-add-manual-row" @click="emit('add-manual-row')">+ {{ manualRowLabel('entry.create', isZh) }}</MtButton>
+      <MtButton v-if="manualRowCreate && !canCreateRecord && !createInFooter" variant="primary" data-testid="toolbar-add-manual-row" @click="emit('add-manual-row')">+ {{ manualRowLabel('entry.create', isZh) }}</MtButton>
     </div>
   </div>
 </template>
@@ -334,8 +332,8 @@ const props = withDefaults(defineProps<{
   // 人工补充行 B3: true ⇒ the 「+ 新建记录」 place reads 「+ 新增人工补充行」 and emits `add-manual-row` (the workbench
   // passes it only in state `allowed` of a registered project sheet). Absent / false ⇒ unchanged.
   manualRowCreate?: boolean
-  manualSiblingShortcut?: boolean
-  manualChildShortcut?: boolean
+  /** The grid's own footer carries the create entry, so the toolbar shows none (import keeps `canCreateRecord`). */
+  createInFooter?: boolean
   canExport?: boolean
   // 备料分批拉取第一期 step 3: non-empty ⇒ the sheet's generic grid export is closed; the export buttons render
   // disabled with this reason. Absent / empty ⇒ unchanged (`canExport` alone decides, as before).
@@ -359,7 +357,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'toggle-field', fieldId: string): void
   (e: 'add-sort', rule: SortRule): void
-  (e: 'remove-sort', fieldId: string): void
+  (e: 'remove-sort', fieldId: string, index: number): void
   (e: 'update-sort', index: number, rule: SortRule): void
   (e: 'add-filter', rule: FilterRule): void
   (e: 'update-filter', index: number, rule: FilterRule): void
@@ -372,8 +370,6 @@ const emit = defineEmits<{
   (e: 'apply-sort-filter'): void
   (e: 'add-record'): void
   (e: 'add-manual-row'): void
-  (e: 'copy-manual-sibling'): void
-  (e: 'add-manual-child'): void
   (e: 'undo'): void
   (e: 'redo'): void
   (e: 'set-group-fields', fieldIds: string[]): void
@@ -465,6 +461,8 @@ const applyButtonLabel = computed(() => props.sortFilterDirty
   ? metaCoreLabel('toolbar.applyFilterChanges', isZh.value)
   : metaCoreLabel('toolbar.applyFilters', isZh.value))
 
+const isSorted = (fieldId: string) => props.sortRules.some((rule) => rule.fieldId === fieldId)
+const nextSortField = computed(() => props.fields.find((field) => !isSorted(field.id)))
 function onSortFieldChange(idx: number, fieldId: string) { emit('update-sort', idx, { ...props.sortRules[idx], fieldId }) }
 function onSortDirChange(idx: number, direction: 'asc'|'desc') { emit('update-sort', idx, { ...props.sortRules[idx], direction }) }
 function onAddFilter() {

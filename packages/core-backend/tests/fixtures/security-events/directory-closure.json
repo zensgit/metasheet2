@@ -3771,7 +3771,7 @@
       "symbol": "resolveIntegrationRunPrincipal",
       "category": "warning-or-error",
       "ordinal": 1,
-      "sha256": "c8c0da5698e7109e7eca39ebb1161e1b4318bef2b67820b88f2f4e7e3fdb26d8",
+      "sha256": "6c3e3b4d50fd2077303c4923be2c57da1f32acce4226068da7e1ccc858623aaa",
       "coverage": "pending_other_source"
     },
     {
@@ -3963,7 +3963,7 @@
       "symbol": "deps",
       "category": "warning-or-error",
       "ordinal": 1,
-      "sha256": "a9045667449d1fc152c9896a8edca68e1c17ddb73b2391a685c83220822dfe58",
+      "sha256": "cffd74a113ea8e8d0d0dcb66ecb681adbe72acc6e50be36116898f33c589d3b9",
       "coverage": "pending_other_source"
     },
     {
@@ -4115,7 +4115,7 @@
       "symbol": "readRunIntegrationJobEditorAuthority",
       "category": "warning-or-error",
       "ordinal": 1,
-      "sha256": "939e8e2cbb81e4fe2fbf759a76c1d8580c2fe8a0263702b780a58dcc418ce8ce",
+      "sha256": "7350dbc291cc71daf85ba86ee1c65343db6bebb5f2f427a34a23f8e6cf94f399",
       "coverage": "pending_other_source"
     },
     {
@@ -5164,7 +5164,7 @@
       "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "8acf4bfa226bc852289fc6b20c6245b623751612eb7575825cc7f409f1d2055b",
+      "sha256": "168673d45446cd805b8ecf40dc37cab7929310b14f77773ad8300b641ec211a0",
       "coverage": "pending_other_source"
     },
     {
@@ -5333,6 +5333,14 @@
       "category": "authorization-writer",
       "ordinal": 19,
       "sha256": "08c24ae1ffcff20c084d56df8668b8eec0e70f1b07067edaafea1af79a150173",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/rbac/authorization-input-writers.ts",
+      "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
+      "category": "authorization-writer",
+      "ordinal": 20,
+      "sha256": "ce7557651506d4bb099c0e43670108a14821974ab7a3c4ff24d1a29b76bcf634",
       "coverage": "pending_other_source"
     },
     {
