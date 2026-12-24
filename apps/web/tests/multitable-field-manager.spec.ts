@@ -2126,14 +2126,14 @@ describe('MetaFieldManager drag-to-reorder (feedback B)', () => {
   })
 
   // --- The golden the drag path has to match, byte for byte ---
-  it('the down arrow emits update-field with the destination index', async () => {
+  it('the down arrow emits update-field with the field standing at the destination', async () => {
     const { container, app, updateSpy } = mountManager()
     try {
       await nextTick()
       arrow(rows(container)[0], 'Move down').click()
       await nextTick()
       expect(updateSpy).toHaveBeenCalledTimes(1)
-      expect(updateSpy).toHaveBeenCalledWith('fld_a', { order: 1 })
+      expect(updateSpy).toHaveBeenCalledWith('fld_a', { takePlaceOf: 'fld_b' })
     } finally { app.unmount(); container.remove() }
   })
 
@@ -2148,11 +2148,11 @@ describe('MetaFieldManager drag-to-reorder (feedback B)', () => {
       fire(list[2], 'drop')
       await nextTick()
       expect(updateSpy).toHaveBeenCalledTimes(1)
-      expect(updateSpy).toHaveBeenCalledWith('fld_a', { order: 2 })
+      expect(updateSpy).toHaveBeenCalledWith('fld_a', { takePlaceOf: 'fld_c' })
     } finally { app.unmount(); container.remove() }
   })
 
-  it('dragging a row upward emits the destination index too', async () => {
+  it('dragging a row upward emits the field standing at the destination too', async () => {
     const { container, app, updateSpy } = mountManager()
     try {
       await nextTick()
@@ -2162,7 +2162,7 @@ describe('MetaFieldManager drag-to-reorder (feedback B)', () => {
       await nextTick()
       fire(list[0], 'drop')
       await nextTick()
-      expect(updateSpy).toHaveBeenCalledWith('fld_c', { order: 0 })
+      expect(updateSpy).toHaveBeenCalledWith('fld_c', { takePlaceOf: 'fld_a' })
     } finally { app.unmount(); container.remove() }
   })
 
@@ -2250,7 +2250,7 @@ describe('MetaFieldManager drag-to-reorder (feedback B)', () => {
 
       arrow(list[2], 'Move up').click()
       await nextTick()
-      expect(updateSpy).toHaveBeenCalledWith('fld_c', { order: 1 })
+      expect(updateSpy).toHaveBeenCalledWith('fld_c', { takePlaceOf: 'fld_b' })
     } finally { app.unmount(); container.remove() }
   })
 

@@ -7,8 +7,8 @@ import { writePersonalConfigMerged, type PersonalConfigWriteClient } from './per
  *
  * Two LOAD-BEARING constraints (each has a golden in reorder-view-fields.spec.ts):
  *  1. In personal mode a drag writes ONLY the actor's `personal-config.fieldOrder` — it NEVER calls
- *     `updateField({ order })` (which is the SHARED field order every user sees). The shared path (personal
- *     off) is unchanged: reorder `grid.fields` and persist each `field.order`, byte-for-byte as before.
+ *     `updateField` (which moves the field in the SHARED order every user sees). The shared path (personal
+ *     off) reorders `grid.fields` and sends ONE request: the server moves the field and numbers the sheet's fields.
  *  2. Writing `fieldOrder` MUST preserve the actor's other personal facets (filter/sort/group/hidden). The
  *     backend PUT replaces the whole config row, so we read-merge-write: fetch the current personal config,
  *     spread it, and set only `fieldOrder`.
@@ -20,7 +20,7 @@ import { writePersonalConfigMerged, type PersonalConfigWriteClient } from './per
 // The reorder client is the shared personal-config write client (get/put) plus the shared-order updateField —
 // so the personal write can be handed straight to writePersonalConfigMerged with no shape duplication.
 export interface ReorderClient extends PersonalConfigWriteClient {
-  updateField(fieldId: string, input: { order: number }): Promise<unknown>
+  updateField(fieldId: string, input: { takePlaceOf: string }): Promise<unknown>
 }
 
 /** Move `fromId` to `toId`'s slot within `ids`. Returns null if either id is absent (no-op). */
@@ -65,7 +65,7 @@ export async function reorderViewFields(params: ReorderViewFieldsParams): Promis
     return
   }
 
-  // --- Shared path (unchanged from pre-3c: reorder all fields, persist each field.order) ---
+  // --- Shared path ---
   const arr = [...params.sharedFields]
   const fromIdx = arr.findIndex((f) => f.id === params.fromId)
   const toIdx = arr.findIndex((f) => f.id === params.toId)
@@ -73,5 +73,5 @@ export async function reorderViewFields(params: ReorderViewFieldsParams): Promis
   const [moved] = arr.splice(fromIdx, 1)
   arr.splice(toIdx, 0, moved)
   params.onSharedOrder(arr)
-  await Promise.all(arr.map((field, index) => params.client.updateField(field.id, { order: index }))).catch(() => {})
+  await params.client.updateField(params.fromId, { takePlaceOf: params.toId })
 }
