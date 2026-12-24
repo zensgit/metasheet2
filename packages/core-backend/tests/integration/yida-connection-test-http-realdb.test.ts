@@ -581,6 +581,15 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     }
     expect(logs.length).toBeGreaterThan(0)
     expect(inspect(logs, { depth: null, colors: false, getters: false }).includes('SYN-F9')).toBe(false)
+    // An empty cell (cleared in the grid, null or never filled) in the required field: also a fixed 422, the same when
+    // another column is empty too. The answer names no column, row or value.
+    for (const change of [`data || '{"memo":""}'`, `data || '{"memo":null}'`, `data - 'memo'`, `data || '{"memo":"SYN-F9","source3":""}'`]) {
+      await admin.query(`UPDATE meta_records SET data=${change} WHERE id='second'`)
+      const refused = await prepare('second')
+      denied(refused, 422, 'YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY')
+      expect(JSON.stringify(refused.body)).not.toMatch(/memo|source3|second|SYN-F9/u)
+    }
+    await admin.query(`UPDATE meta_records SET data=data || '{"source3":"spec"}' WHERE id='second'`)
     expect(await counts()).toEqual(before)
     expect(delivered).toHaveLength(1)
     // Corrected in the sheet, the same row is drafted.
