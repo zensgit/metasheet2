@@ -9,6 +9,7 @@ import { db } from '../../src/db/db'
 import { createMultitableBatchPushRoutes } from '../../src/routes/multitable-batch-push'
 import { ApprovalBridgeService } from '../../src/services/ApprovalBridgeService'
 import { ApprovalProductService } from '../../src/services/ApprovalProductService'
+import { approvalPendingSource } from '../../src/services/approval-pending-source'
 import { RecordWriteService } from '../../src/multitable/record-write-service'
 import { down as downResults } from '../../src/db/migrations/zzzz20261213080000_multitable_batch_results'
 import { down as downWorkflow } from '../../src/db/migrations/zzzz20261213090000_multitable_batch_workflow_config'
@@ -28,6 +29,7 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
   const resultField = 'result-' + suffix; const countField = 'count-' + suffix; const flagField = 'flag-' + suffix
   let templateId = ''
   let ownerTemplateId = ''
+  let approvalTemplateId = ''
   const ownerField = 'owner-' + suffix
   const product = new ApprovalProductService()
   const q = (sql: string, params?: unknown[]) => poolManager.get().query(sql, params)
@@ -88,7 +90,7 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
       await q('DELETE FROM multitable_batch_result_configs WHERE sheet_id=$1', [sheet])
       await q('DELETE FROM multitable_batch_push_groups WHERE push_id IN (SELECT id FROM multitable_batch_pushes WHERE sheet_id=$1)', [sheet])
       await q('DELETE FROM multitable_batch_pushes WHERE sheet_id=$1', [sheet])
-      for (const id of [templateId, ownerTemplateId].filter(Boolean)) {
+      for (const id of [templateId, ownerTemplateId, approvalTemplateId].filter(Boolean)) {
         for (const table of ['approval_records', 'approval_assignments']) await q(`DELETE FROM ${table} WHERE instance_id IN (SELECT id FROM approval_instances WHERE template_id=$1)`, [id])
         await q('DELETE FROM approval_instances WHERE template_id=$1', [id])
         await q('DELETE FROM approval_templates WHERE id=$1', [id])
@@ -121,6 +123,49 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
     expect(context.body.data.rows.map((row: { id: string }) => row.id)).toEqual(records)
     expect((await request(app).get(`${root}/batch-push-context/${instance}`).set('x-test-user', stranger)).status).toBe(404)
     expect((await product.getApproval(instance, handler))?.multitableBatchGroupId).toBe(plan.groups[0].id)
+  })
+
+  it('marks an approval step of a batch as details only in the to-do list', async () => {
+    const template = await product.createTemplate({ key: 'batch-approve-' + suffix, name: 'Batch approval', visibilityScope: { type: 'all', ids: [] },
+      formSchema: { fields: [{ id: 'request_details', type: 'text', label: 'Request', required: true }] }, approvalGraph: {
+        nodes: [{ key: 'start', type: 'start', name: 'Start', config: {} }, { key: 'approve', type: 'approval', name: 'Approve batch', config: { assigneeType: 'user', assigneeIds: [handler], approvalMode: 'single' } }, { key: 'end', type: 'end', name: 'End', config: {} }],
+        edges: [{ key: 'begin', source: 'start', target: 'approve' }, { key: 'finish', source: 'approve', target: 'end' }],
+      } })
+    approvalTemplateId = template.id
+    await product.publishTemplate(approvalTemplateId, { policy: { allowRevoke: true } })
+    const plan = await preview()
+    const sent = await send(plan.id, plan.groups[0].id, { ...body(), templateId: approvalTemplateId })
+    expect(sent.status, JSON.stringify(sent.body)).toBe(200)
+    const instance = sent.body.data.groups[0].instanceId
+    const items = await approvalPendingSource.listPendingForUser({ actorId: handler, roles: [], permissions: ['approvals:read'] })
+    expect(items.find(item => item.id === instance)).toMatchObject({ detailsOnly: true, href: `/approvals/${instance}` })
+  })
+
+  it('links the source table to a view the reader may open', async () => {
+    const plan = await preview()
+    const instance = (await send(plan.id, plan.groups[0].id)).body.data.groups[0].instanceId
+    const [grid, fill, form] = ['grid', 'fill', 'form'].map(kind => `view-${kind}-${suffix}`)
+    const viewId = async () => {
+      const context = await request(app).get(`${root}/batch-push-context/${instance}`).set('x-test-user', handler)
+      expect(context.status, JSON.stringify(context.body)).toBe(200)
+      return context.body.data.viewId
+    }
+    try {
+      expect(await viewId()).toBeUndefined()
+      const add = (id: string, type: string, day: number, config = {}) => q(`INSERT INTO meta_views(id,sheet_id,name,type,config,created_at)
+        VALUES($1,$2,$1,$3,$4::jsonb,$5::timestamptz)`, [id, sheet, type, JSON.stringify(config), `2026-01-0${day}T00:00:00Z`])
+      await add(form, 'form', 1)
+      expect(await viewId()).toBeUndefined()
+      await add(grid, 'grid', 2)
+      expect(await viewId()).toBe(grid)
+      await add(fill, 'grid', 3, { stockPreparation: { fillView: { logicalId: 'prep-fill' } } })
+      expect(await viewId()).toBe(fill)
+      await q("INSERT INTO meta_view_permissions(view_id,subject_type,subject_id,permission) VALUES($1,'user',$2,'read')", [fill, stranger])
+      expect(await viewId()).toBe(grid)
+    } finally {
+      await q('DELETE FROM meta_view_permissions WHERE view_id=ANY($1::text[])', [[grid, fill, form]])
+      await q('DELETE FROM meta_views WHERE sheet_id=$1', [sheet])
+    }
   })
 
   it('sends project groups separately; changed rows require explicit refresh and never regroup', async () => {

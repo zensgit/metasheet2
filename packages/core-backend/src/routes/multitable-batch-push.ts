@@ -4,8 +4,8 @@ import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import { resolveRequestAccess, hasPermission } from '../multitable/access'
 import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
-import { loadDeniedRecordIds, loadRuleDeniedTrashRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
-import { deriveRecordPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
+import { loadDeniedRecordIds, loadRuleDeniedTrashRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadViewPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
+import { deriveRecordPermissions, deriveViewPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { loadReadableRecordFieldIdsForAccess, buildRecordPatchContext, createManualRecordWriter } from './univer-meta'
 import { batchPostSummaries, currentPostWriteVersion, postSource, postSourceActive } from '../multitable/batch-posts'
 import { BATCH_RESULT_TYPES, postFor, allBatchResultFields, completedBatchResults, effectiveBatchResultFields, personalBatchResults, type BatchHandlerResults, type BatchResultField } from '../multitable/batch-results'
@@ -93,6 +93,17 @@ export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited
       return { ...row, version: Number(row.version), data: Object.fromEntries(Object.entries(row.data).filter(([key]) => allowed.has(key))) }
     }),
   }
+}
+
+/** The grid a reader opens to see the source table: the stock-preparation fill view when there is one,
+ * else the oldest grid view. Only views this reader may open count; null means there is nothing to link to. */
+async function sourceViewId(query: BatchQuery, sheetId: string, access: Awaited<ReturnType<typeof loadBatchSources>>['access']): Promise<string | null> {
+  const { capabilities } = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
+  const views = (await query(`SELECT id, config #> '{stockPreparation,fillView}' IS NOT NULL AS fill
+    FROM meta_views WHERE sheet_id=$1 AND type='grid' ORDER BY created_at, id`, [sheetId])).rows as Array<{ id: string; fill: boolean }>
+  const allowed = deriveViewPermissions(views, capabilities, await loadViewPermissionScopeMap(query, views.map(view => view.id), access.userId!))
+  const open = views.filter(view => allowed[view.id]?.canAccess)
+  return (open.find(view => view.fill) ?? open[0])?.id ?? null
 }
 
 function failure(res: Response, error: unknown) {
@@ -832,7 +843,9 @@ export function createMultitableBatchPushRoutes(): Router {
         const progress = hasPosts ? (await batchPostSummaries(query, [req.params.instanceId], access.userId)).get(req.params.instanceId) : undefined
         const independentResults = viewPost ? [] : await completedBatchResults(query, req.params.instanceId, visible, readable)
         const scope = viewPost ? postSource(viewPost, posts, readable, source.rows) : source
-        return { groupId: group.id, sheetId: group.sheet_id, fields: scope.fields, rows: scope.rows, handling,
+        // A post handler fills the batch from their own page, so they get no link to the whole table.
+        const viewId = viewPost ? null : await sourceViewId(query, group.sheet_id, source.access)
+        return { groupId: group.id, sheetId: group.sheet_id, ...(viewId ? { viewId } : {}), fields: scope.fields, rows: scope.rows, handling,
           ...(progress ? { postProgress: progress.postProgress } : {}),
           ...(independentResults.length ? { independentResults } : {}),
           changedRecordIds: source.rows.filter(row => group.records.find(record => record.id === row.id)?.version !== row.version).map(row => row.id) }
