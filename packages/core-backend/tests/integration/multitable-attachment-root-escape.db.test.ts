@@ -72,8 +72,9 @@ describeDb('F10 multitable-attachments default-deleter root-escape containment (
         deleted_at TIMESTAMPTZ NULL
       )
     `.execute(testDb)
-    // The draft sweep looks up which records list a file; none do here.
+    // The draft sweep looks up which records list a file, in the sheet's attachment fields; none do here.
     await sql`CREATE TABLE meta_records (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, data JSONB NOT NULL)`.execute(testDb)
+    await sql`CREATE TABLE meta_fields (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, type TEXT NOT NULL)`.execute(testDb)
     await migrateUp(testDb)
 
     // `<tmp>/attachments` is the containment base (`ATTACHMENT_PATH`); `<tmp>/victim*.txt` sits ONE level
@@ -111,9 +112,9 @@ describeDb('F10 multitable-attachments default-deleter root-escape containment (
   async function insertDraftRow(row: { id: string; storagePath: string; createdAt: Date }): Promise<void> {
     await sql`
       INSERT INTO multitable_attachments
-        (id, sheet_id, record_id, field_id, storage_file_id, filename, mime_type, storage_path, created_by, created_at, deleted_at)
+        (id, sheet_id, record_id, field_id, storage_file_id, filename, mime_type, storage_path, created_by, created_at, updated_at, deleted_at)
       VALUES
-        (${row.id}, 'sheet-1', NULL, NULL, ${row.id + '-file'}, 'a.txt', 'text/plain', ${row.storagePath}, 'user-1', ${row.createdAt}, NULL)
+        (${row.id}, 'sheet-1', NULL, NULL, ${row.id + '-file'}, 'a.txt', 'text/plain', ${row.storagePath}, 'user-1', ${row.createdAt}, ${row.createdAt}, NULL)
     `.execute(testDb)
   }
 

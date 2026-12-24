@@ -106,7 +106,10 @@ async function createRecord(data: Record<string, unknown>): Promise<string> {
 }
 
 async function backdate(ids: string[]): Promise<void> {
-  await q(`UPDATE multitable_attachments SET created_at = now() - interval '48 hours' WHERE id = ANY($1::text[])`, [ids])
+  await q(
+    `UPDATE multitable_attachments SET created_at = now() - interval '48 hours', updated_at = now() - interval '48 hours' WHERE id = ANY($1::text[])`,
+    [ids],
+  )
 }
 
 describeIfDatabase('draft attachments are bound to the record they are saved into (real DB)', () => {
@@ -631,7 +634,7 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       expect((await stored(record)).files).toEqual([file])
     })
 
-    test('the original row deleted: the draft sweep keeps the file while the copy lists it', async () => {
+    test('the original row deleted: the draft sweep keeps the file the copy lists, and gives it to the copy', async () => {
       const { original, copy, files: [file] } = await originalAndCopy()
       expect((await request(app).delete(`/api/multitable/records/${original}`)).status).toBe(200)
       // The row's deletion leaves the file with no record of its own (ON DELETE SET NULL).
@@ -639,13 +642,91 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       await backdate([file])
 
       await sweep()
-      expect(await attachmentRow(file)).toMatchObject({ deleted_at: null })
+      // Bound to the copy, it is no draft any more: the sweep does not come back to it.
+      expect(await attachmentRow(file)).toMatchObject({ record_id: copy, deleted_at: null })
       expect(await onDisk(file)).toBe(true)
 
-      await setFiles(copy, [])
-      await sweep()
+      expect((await remove(file, copy)).status).toBe(200)
       expect((await attachmentRow(file))?.deleted_at).not.toBeNull()
       expect(await onDisk(file)).toBe(false)
+    })
+
+    test('drafts the sweep keeps do not use up its batch: the next run reaches the drafts behind them', async () => {
+      asUser(MEMBER)
+      const record = await createRecord({ [FLD_NAME]: 'lists the drafts of another user' })
+      // Not the writer's own drafts, so the write does not bind them; one with no field.
+      const kept = [await seedDraft(OTHER), await seedDraft(OTHER, null)]
+      const orphan = await seedDraft(OTHER)
+      await setFiles(record, kept)
+      // Older than anything else in the table, the kept ones first.
+      await q(`UPDATE multitable_attachments SET created_at = now() - interval '60 days', updated_at = now() - interval '60 days' WHERE id = ANY($1::text[])`, [kept])
+      await q(`UPDATE multitable_attachments SET created_at = now() - interval '59 days', updated_at = now() - interval '59 days' WHERE id = $1`, [orphan])
+      const run = () => cleanupOrphanMultitableAttachments({ retentionHours: 24, batchSize: 2, storage: { delete: async () => {} } })
+
+      await run()
+      for (const id of kept) expect(await attachmentRow(id)).toMatchObject({ record_id: record, deleted_at: null })
+      expect((await attachmentRow(orphan))?.deleted_at).toBeNull()
+
+      await run()
+      expect((await attachmentRow(orphan))?.deleted_at).not.toBeNull()
+      expect((await stored(record)).files).toEqual(kept)
+    })
+
+    test('a list stored as text counts: the removal keeps the file, and the sweep binds a draft listed that way', async () => {
+      const { original, copy, files: [file] } = await originalAndCopy()
+      const asText = (recordId: string, text: string) =>
+        q('UPDATE meta_records SET data = data || jsonb_build_object($2::text, $3::text) WHERE id = $1', [recordId, FLD_FILES, text])
+
+      await asText(copy, JSON.stringify([file]))
+      expect((await remove(file, original)).status).toBe(200)
+      expect(await attachmentRow(file)).toMatchObject({ record_id: copy, deleted_at: null })
+      expect(await onDisk(file)).toBe(true)
+
+      const draft = await seedDraft(OTHER)
+      await asText(copy, `${file},${draft}`)
+      await backdate([draft])
+      await sweep()
+      expect(await attachmentRow(draft)).toMatchObject({ record_id: copy, deleted_at: null })
+    })
+
+    test('a write lists an old draft while the draft sweep runs: the sweep waits for it, and the file stays', async () => {
+      asUser(MEMBER)
+      const target = await createRecord({ [FLD_NAME]: 'lists an old draft' })
+      // Two drafts in the order the write locks them. The first, of another user, is old enough for the sweep. The
+      // second is the writer's own: holding its row keeps the write open after it has locked the first.
+      const [old, own] = [await seedDraft(OTHER), await seedDraft(OTHER)].sort()
+      await q('UPDATE multitable_attachments SET created_by = $2 WHERE id = $1', [own, MEMBER])
+      await backdate([old])
+      const removed: string[] = []
+
+      let writing: Promise<number> | undefined
+      let sweeping: Promise<unknown> | undefined
+      await poolManager.get().transaction(async ({ query }) => {
+        const holder = Number(((await query('SELECT pg_backend_pid() AS pid')).rows[0] as { pid: number }).pid)
+        await query('SELECT id FROM multitable_attachments WHERE id = $1 FOR UPDATE', [own])
+        writing = request(app).patch(`/api/multitable/records/${target}`).send({ sheetId: SHEET, data: { [FLD_FILES]: [old, own] } })
+          .then((res) => res.status)
+        const writer = await vi.waitFor(async () => {
+          const pids = await waitingOn(holder)
+          expect(pids).toHaveLength(1)
+          return pids[0]
+        }, { timeout: 10_000 })
+        let swept = false
+        sweeping = cleanupOrphanMultitableAttachments({
+          retentionHours: 24,
+          batchSize: 1000,
+          storage: { delete: async (storageFileId: string) => { removed.push(storageFileId) } },
+        }).then(() => { swept = true })
+        await vi.waitFor(async () => {
+          if (!swept) expect(await waitingOn(writer)).toHaveLength(1)
+        }, { timeout: 10_000 })
+      })
+
+      expect(await writing!).toBe(200)
+      await sweeping!
+      expect((await stored(target)).files).toEqual([old, own])
+      expect(await attachmentRow(old)).toMatchObject({ record_id: target, deleted_at: null })
+      expect(removed).not.toContain(`storage_${old}`)
     })
 
     test('a deleted row that was restored keeps its file, and the file can be removed from it', async () => {

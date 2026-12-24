@@ -154,6 +154,29 @@ export type RemoveAttachmentIfUnlistedInput = {
   deletableOwnerIds: Array<string | null>
 }
 
+export type AttachmentListingTarget = {
+  id: string
+  /** The field the attachment is pinned to; null when it can be in any field of its sheet. */
+  fieldId: string | null
+}
+
+export type FindAttachmentListingsInput = {
+  query: AttachmentQueryFn
+  sheetId: string
+  attachments: AttachmentListingTarget[]
+  /** A record whose own list is not looked at. */
+  exceptRecordId?: string | null
+  /** Lists stored as text are read only in a sheet of at most this many rows. Not given: in any sheet. */
+  rowLimit?: number
+}
+
+export type AttachmentListings = {
+  /** The live records that list each attachment. An attachment no record lists has no entry. */
+  recordIds: Map<string, string[]>
+  /** False when the sheet has more rows than `rowLimit`: an attachment with no entry may be listed as text. */
+  complete: boolean
+}
+
 export type HoldListedAttachmentsInput = {
   query: AttachmentQueryFn
   sheetId: string
@@ -272,20 +295,95 @@ export function normalizeAttachmentIds(value: unknown): string[] {
 }
 
 /**
- * SQL: does the live record `r` list the attachment? A row with no `field_id` can be in any field, and a list
- * stored as a string (legacy) is searched as text: both can only keep a file too long, never drop one in use.
+ * Above this many rows in its sheet, a removal does not read the sheet for attachment lists stored as text. It
+ * leaves the file to the draft sweep, which reads the sheet once for all the drafts of it.
  */
-function recordListsAttachmentSql(attachmentId: string, fieldId: string): string {
-  return `CASE WHEN ${fieldId} IS NULL THEN strpos(r.data::text, ${attachmentId}) > 0
-            WHEN jsonb_typeof(r.data -> ${fieldId}) = 'string' THEN strpos(r.data ->> ${fieldId}, ${attachmentId}) > 0
-            ELSE r.data -> ${fieldId} ? ${attachmentId} END`
+export const ATTACHMENT_LISTING_ROW_LIMIT = 5000
+
+async function loadAttachmentFieldIds(query: AttachmentQueryFn, sheetId: string): Promise<string[]> {
+  const fields = await query(
+    `SELECT id FROM meta_fields WHERE sheet_id = $1 AND lower(btrim(type)) = 'attachment' ORDER BY id`,
+    [sheetId],
+  )
+  return (fields.rows as Array<{ id: unknown }>).map((field) => String(field.id))
 }
 
-/** SQL condition on `multitable_attachments`: no live record lists the attachment (a copied row lists the original's). */
-export const ATTACHMENT_NOT_LISTED_SQL = `NOT EXISTS (
-            SELECT 1 FROM meta_records r
-            WHERE r.sheet_id = multitable_attachments.sheet_id
-              AND ${recordListsAttachmentSql('multitable_attachments.id', 'multitable_attachments.field_id')})`
+/**
+ * The live records of a sheet that list each of the given attachments (a copied row lists the original's files).
+ *
+ * Every record write stores the list as an array of ids, and that is found through the GIN index on
+ * `meta_records.data`, whatever the size of the sheet: in the attachment's field, or under any key for an
+ * attachment with no field. A list stored as text (a JSON array or comma-separated ids in one string, legacy)
+ * cannot be found that way. For the attachments still not found, the text cells of the attachment fields are read
+ * in one pass over the sheet, and with `rowLimit` only in a sheet that small.
+ */
+export async function findAttachmentListings(input: FindAttachmentListingsInput): Promise<AttachmentListings> {
+  const { query, sheetId, attachments } = input
+  const exceptRecordId = input.exceptRecordId ?? null
+  const recordIds = new Map<string, string[]>()
+
+  for (const attachment of attachments) {
+    // `[*]` also takes a bare id: the path is lax, so a value that is not an array counts as an array of one.
+    const found = attachment.fieldId
+      ? await query(
+          `SELECT r.id FROM meta_records r
+           WHERE r.sheet_id = $1 AND r.id IS DISTINCT FROM $2::text
+             AND (r.data @> $3::jsonb OR r.data @> $4::jsonb)
+           ORDER BY r.id`,
+          [
+            sheetId,
+            exceptRecordId,
+            JSON.stringify({ [attachment.fieldId]: [attachment.id] }),
+            JSON.stringify({ [attachment.fieldId]: attachment.id }),
+          ],
+        )
+      : await query(
+          `SELECT r.id FROM meta_records r
+           WHERE r.sheet_id = $1 AND r.id IS DISTINCT FROM $2::text
+             AND r.data @? $3::jsonpath
+           ORDER BY r.id`,
+          [sheetId, exceptRecordId, `$.*[*] ? (@ == ${JSON.stringify(attachment.id)})`],
+        )
+    const listedBy = (found.rows as Array<{ id: unknown }>).map((record) => String(record.id))
+    if (listedBy.length > 0) recordIds.set(attachment.id, listedBy)
+  }
+
+  const notFound = attachments.filter((attachment) => !recordIds.has(attachment.id))
+  if (notFound.length === 0) return { recordIds, complete: true }
+  if (input.rowLimit !== undefined) {
+    const larger = await query('SELECT 1 FROM meta_records WHERE sheet_id = $1 OFFSET $2 LIMIT 1', [sheetId, input.rowLimit])
+    if (larger.rows.length > 0) return { recordIds, complete: false }
+  }
+
+  const fieldIds = new Set<string>()
+  for (const attachment of notFound) {
+    if (attachment.fieldId) fieldIds.add(attachment.fieldId)
+  }
+  if (notFound.some((attachment) => !attachment.fieldId)) {
+    for (const fieldId of await loadAttachmentFieldIds(query, sheetId)) fieldIds.add(fieldId)
+  }
+  if (fieldIds.size === 0) return { recordIds, complete: true }
+
+  const textCells = await query(
+    `SELECT r.id AS record_id, f.id AS field_id, r.data ->> f.id AS cell
+     FROM meta_records r
+     CROSS JOIN unnest($2::text[]) AS f(id)
+     WHERE r.sheet_id = $1 AND r.id IS DISTINCT FROM $3::text
+       AND jsonb_typeof(r.data -> f.id) = 'string'
+     ORDER BY r.id`,
+    [sheetId, Array.from(fieldIds).sort(), exceptRecordId],
+  )
+  for (const cell of textCells.rows as Array<{ record_id: unknown; field_id: unknown; cell: unknown }>) {
+    const listed = new Set(normalizeAttachmentIds(cell.cell))
+    for (const attachment of notFound) {
+      if (!listed.has(attachment.id) || (attachment.fieldId && attachment.fieldId !== String(cell.field_id))) continue
+      const listedBy = recordIds.get(attachment.id) ?? []
+      if (!listedBy.includes(String(cell.record_id))) listedBy.push(String(cell.record_id))
+      recordIds.set(attachment.id, listedBy)
+    }
+  }
+  return { recordIds, complete: true }
+}
 
 function isImageMimeType(mimeType: string | null | undefined): boolean {
   return typeof mimeType === 'string' && mimeType.toLowerCase().startsWith('image/')
@@ -748,24 +846,28 @@ export async function softDeleteAttachmentRow(
  * caller removes the stored file. Call it in the transaction that changed the record, after that change.
  *
  * The attachment row is locked before the records are read, so of two removals at the same time the second sees
- * what the first did: the last one deletes. Lock order is record, then attachment, as for every other writer.
+ * what the first did: the last one deletes. A write that lists the file holds the same row until it commits
+ * (holdListedAttachments), so its record is seen here too. Lock order is record, then attachment, as for every
+ * other writer.
  *
  * Still listed elsewhere: the row is bound to one of the records that list it, unless its record still does.
  * Listed nowhere, but belonging to a record (or draft) the caller may not delete it from: the row becomes a
- * draft again and the draft sweep takes it.
+ * draft again and the draft sweep takes it. The same when the sheet is too large to be read here for lists
+ * stored as text (ATTACHMENT_LISTING_ROW_LIMIT): the sweep reads it, and deletes the file or binds it.
  */
 export async function removeAttachmentIfUnlisted(input: RemoveAttachmentIfUnlistedInput): Promise<boolean> {
   const { query, attachmentId, recordId, stripped, deletableOwnerIds } = input
   const row = await readAttachmentForDelete({ query, attachmentId, forUpdate: true })
   if (!row) return false
 
-  const listed = await query(
-    `SELECT r.id FROM meta_records r
-     WHERE r.sheet_id = $1 AND r.id IS DISTINCT FROM $2::text
-       AND ${recordListsAttachmentSql('$3::text', '$4::text')}`,
-    [row.sheetId, recordId, attachmentId, row.fieldId],
-  )
-  const listedBy = (listed.rows as Array<{ id: unknown }>).map((record) => String(record.id))
+  const listings = await findAttachmentListings({
+    query,
+    sheetId: row.sheetId,
+    attachments: [{ id: attachmentId, fieldId: row.fieldId }],
+    exceptRecordId: recordId,
+    rowLimit: ATTACHMENT_LISTING_ROW_LIMIT,
+  })
+  const listedBy = listings.recordIds.get(attachmentId) ?? []
   if (listedBy.length > 0) {
     if (row.recordId && listedBy.includes(row.recordId)) return false
     // SKIP LOCKED: waiting for a record another removal holds could deadlock. With none free the row keeps its
@@ -782,11 +884,12 @@ export async function removeAttachmentIfUnlisted(input: RemoveAttachmentIfUnlist
     return false
   }
 
-  if (deletableOwnerIds.includes(row.recordId)) {
+  const mayDelete = deletableOwnerIds.includes(row.recordId)
+  if (mayDelete && listings.complete) {
     await softDeleteAttachmentRow({ query, attachmentId })
     return true
   }
-  if (stripped && row.recordId) {
+  if (row.recordId && (mayDelete || stripped)) {
     await query('UPDATE multitable_attachments SET record_id = NULL, updated_at = now() WHERE id = $1', [attachmentId])
   }
   return false
