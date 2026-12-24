@@ -47,6 +47,7 @@
  * caller checks its own capability gates first), so "this row is maintained by the PLM pull" discloses nothing
  * the sheet's own columns do not.
  */
+import { isFieldHumanWriteLocked } from './human-write-lock'
 import { normalizeProperty } from './record-duplicate-guard'
 import type { SheetDeleteGuardQueryFn } from './sheet-delete-guard'
 import type { MultitableRowActions } from './access'
@@ -147,6 +148,36 @@ export function resolvePlmKeyFieldIds(fields: ReadonlyArray<FieldLike>): string[
     if (typeof id === 'string' && id.length > 0) ids.push(id)
   }
   return ids
+}
+
+/**
+ * The columns a recovery may not rewrite because the PLM pull owns their value: every human-write-locked column and,
+ * on a sheet that has one (a project sheet), the customer-pack columns the pull also writes. The pack installer stamps
+ * ownership but no lock. The stanza rule is the pull's own (stock-preparation-conflict-planner.cjs): an extension
+ * column owned by `plm_system` and not pinned `preserveOnRefresh`. A sheet copy loses the lock, so it is not affected.
+ */
+export function resolvePullMaintainedFieldIds(fields: ReadonlyArray<FieldLike>): Set<string> {
+  const ids = new Set(fields.filter((field) => isFieldHumanWriteLocked(field)).map((field) => String(field?.id)))
+  if (ids.size === 0) return ids
+  for (const field of fields) {
+    const stanza = normalizeProperty(normalizeProperty(field?.property)?.[PLM_ROW_FIELD_STANZA])
+    if (stanza?.extension === true && stanza.ownership === 'plm_system' && stanza.preserveOnRefresh !== true) {
+      ids.add(String(field?.id))
+    }
+  }
+  return ids
+}
+
+/**
+ * Is every template column the pull owns locked against people? A project sheet created before the lock existed has none
+ * until its options sync runs, and nothing else tells recovery which of its columns the pull maintains.
+ */
+export function arePullColumnsLocked(fields: ReadonlyArray<FieldLike>): boolean {
+  const owned = fields.filter((field) => {
+    const stanza = normalizeProperty(normalizeProperty(field?.property)?.[PLM_ROW_FIELD_STANZA])
+    return stanza?.ownership === 'plm_system' && stanza.extension !== true
+  })
+  return owned.length > 0 && owned.every((field) => isFieldHumanWriteLocked(field))
 }
 
 /** Row half: a key value is present iff it is a non-empty trimmed string or a finite number. */

@@ -1019,6 +1019,8 @@
       :sheet-name="activeSheetExportName"
       :capture-archive="recoveryArchiveCaptureWire"
       :read-capture="recoveryArchiveReadCaptureWire"
+      :read-scope="recoveryArchiveReadScopeWire"
+      :enable-scope="recoveryArchiveEnableScopeWire"
       :is-zh="isZh"
       :fields="scopedGridFields"
       :selected-record-ids="[...exportSelectedRecordIds]"
@@ -1542,6 +1544,8 @@ const recoveryArchiveCaptureWire = (sheetId: string, requestId: string) =>
   workbench.client.captureRecoveryArchive(sheetId, requestId)
 const recoveryArchiveReadCaptureWire = (sheetId: string, requestId: string) =>
   workbench.client.readRecoveryArchiveCapture(sheetId, requestId)
+const recoveryArchiveReadScopeWire = (sheetId: string) => workbench.client.readRecoveryArchiveSheetScope(sheetId)
+const recoveryArchiveEnableScopeWire = (sheetId: string) => workbench.client.enableRecoveryArchiveSheetScope(sheetId)
 const recoveryArchiveCatalogWire = (sheetId: string, params?: { cursor?: string; limit?: number }) =>
   workbench.client.listRecoveryArchiveCatalog(sheetId, params)
 const recoveryArchiveListJobsWire = (

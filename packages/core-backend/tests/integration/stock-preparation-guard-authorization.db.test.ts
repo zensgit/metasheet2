@@ -6,6 +6,8 @@ import * as preview from '../../src/db/migrations/zzzz20261219203000_stock_prep_
 import * as execution from '../../src/db/migrations/zzzz20261221080000_stock_prep_execution_checks'
 import * as reduction from '../../src/db/migrations/zzzz20261221100000_stock_prep_selected_reduction_receipt'
 import * as receiptRules from '../../src/db/migrations/zzzz20261223080000_stock_prep_source_material_rules'
+import * as archiveScopes from '../../src/db/migrations/zzzz20261224120000_stock_prep_archive_sheet_scopes'
+import * as archiveClaim from '../../src/db/migrations/zzzz20261224121000_stock_prep_archive_claim_scope'
 
 // Use only the existing synthetic, fully migrated and empty permission-fence fixture.
 const url = process.env.PERMISSION_COMMAND_FENCE_DATABASE_URL
@@ -131,6 +133,80 @@ describe.runIf(url)('stock preparation append-only guards on an isolated fully m
       await migration.down(tx)
       await sql`CREATE SCHEMA ${sql.id(schema)}`.execute(tx)
       await refused(tx, () => migration.up(tx), '42P06')
+    })
+  })
+})
+
+describe.runIf(url)('stock preparation archive sheet scope on an isolated fully migrated database', () => {
+  const objectId = 'plm_stock_preparation_sandbox_p_' + 'a'.repeat(24)
+  const workspace = async (tx: Tx, sheetId = 'scope_sheet') => (await sql<{ workspace: string | null }>`
+    SELECT stock_prep_archive_scope.sheet_workspace(${sheetId}) AS workspace`.execute(tx)).rows[0].workspace
+  const enable = (tx: Tx, workspaceId = 'tenant', object = objectId) => sql`
+    INSERT INTO public.stock_prep_archive_sheet_scopes(sheet_id, base_id, project_id, object_id, workspace_id, enabled_by)
+    VALUES ('scope_sheet', 'scope_base', 'tenant:integration-core', ${object}, ${workspaceId}, 'administrator')`.execute(tx)
+  const seed = async (tx: Tx) => {
+    await sql`INSERT INTO public.meta_bases(id, name) VALUES ('scope_base', 'Synthetic'), ('scope_other', 'Synthetic')`.execute(tx)
+    await sql`INSERT INTO public.meta_sheets(id, base_id, name) VALUES ('scope_sheet', 'scope_base', 'Synthetic')`.execute(tx)
+    await sql`INSERT INTO public.plugin_multitable_object_registry(sheet_id, project_id, object_id, plugin_name)
+      VALUES ('scope_sheet', 'tenant:integration-core', ${objectId}, 'plugin-integration-core')`.execute(tx)
+  }
+
+  it('keeps the authorization profile valid through downgrade and upgrade, and closes the schema', async () => {
+    await isolated(async tx => {
+      await archiveClaim.down(tx)
+      await checkAuthorization(tx)
+      await archiveScopes.down(tx)
+      await checkAuthorization(tx)
+      await archiveScopes.up(tx)
+      await archiveClaim.up(tx)
+      await checkAuthorization(tx)
+      const { rows } = await sql`
+        SELECT p.proname, p.prosecdef, p.proconfig,
+          EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a WHERE a.grantee=0) AS open_schema,
+          EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0) AS open_function
+        FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname='stock_prep_archive_scope' ORDER BY p.proname`.execute(tx)
+      expect(rows).toEqual(['guard_archive_claim', 'refuse_scope_update', 'sheet_workspace'].map(proname =>
+        ({ proname, prosecdef: false, proconfig: ['search_path=pg_catalog'], open_schema: false, open_function: false })))
+    })
+  })
+
+  it('answers with the registered tenant only while the base and the registration still match', async () => {
+    await isolated(async tx => {
+      await seed(tx)
+      expect(await workspace(tx)).toBeNull()
+      expect(await workspace(tx, 'missing_sheet')).toBeNull()
+      await refused(tx, () => enable(tx, 'another-tenant'), '23514')
+      await refused(tx, () => enable(tx, 'tenant', 'plm_stock_preparation_main'), '23514')
+      await enable(tx)
+      expect(await workspace(tx)).toBe('tenant')
+      await refused(tx, () => sql`UPDATE public.stock_prep_archive_sheet_scopes SET enabled_by=enabled_by`.execute(tx), '55000')
+      for (const [change, restore] of [
+        [sql`UPDATE public.meta_sheets SET base_id='scope_other' WHERE id='scope_sheet'`,
+          sql`UPDATE public.meta_sheets SET base_id='scope_base' WHERE id='scope_sheet'`],
+        [sql`UPDATE public.meta_sheets SET deleted_at=now() WHERE id='scope_sheet'`,
+          sql`UPDATE public.meta_sheets SET deleted_at=NULL WHERE id='scope_sheet'`],
+        [sql`UPDATE public.plugin_multitable_object_registry SET project_id='another:integration-core' WHERE sheet_id='scope_sheet'`,
+          sql`UPDATE public.plugin_multitable_object_registry SET project_id='tenant:integration-core' WHERE sheet_id='scope_sheet'`],
+      ]) {
+        await change.execute(tx)
+        expect(await workspace(tx)).toBeNull()
+        await restore.execute(tx)
+        expect(await workspace(tx)).toBe('tenant')
+      }
+      // A workspace on the base always wins.
+      await sql`UPDATE public.meta_bases SET workspace_id='base-workspace' WHERE id='scope_base'`.execute(tx)
+      expect(await workspace(tx)).toBe('base-workspace')
+    })
+  })
+
+  it('refuses to remove either migration while a sheet is enabled', async () => {
+    await isolated(async tx => {
+      await seed(tx)
+      await enable(tx)
+      await refused(tx, () => archiveClaim.down(tx), '55000')
+      await refused(tx, () => archiveScopes.down(tx), '55000')
+      expect(await workspace(tx)).toBe('tenant')
     })
   })
 })

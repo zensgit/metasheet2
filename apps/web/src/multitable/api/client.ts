@@ -11,6 +11,8 @@ import { setBusinessTimezone } from '../utils/business-timezone'
 import { executionChecksPath, type ExecutionCheck, type ExecutionCheckRecord, type ExecutionCheckUpdate } from './stock-prep-execution-checks'
 import { handoffPath, type HandoffBatch, type HandoffFlowContext, type HandoffFlowPhase, type HandoffList, type HandoffUpdate, type StockPrepFillProgress } from './stock-prep-row-handoffs'
 export type { RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
+import { requireRecoveryArchiveSheetScopeState, type RecoveryArchiveSheetScopeState } from './recovery-archive-sheet-scope'
+export type { RecoveryArchiveSheetScopeState } from './recovery-archive-sheet-scope'
 
 import type {
   MetaBase,
@@ -1643,7 +1645,8 @@ export interface RecoveryArchivePreview {
   scopeKind: RecoveryArchiveScope['kind']
   executionKind: 'sync' | 'async'
   executable: boolean
-  blockedReason: 'no_changes' | 'unsupported_attachments' | 'schema_drift' | 'inbound_unprovable' | 'async_plan_required' | null
+  blockedReason: 'no_changes' | 'unsupported_attachments' | 'schema_drift' | 'inbound_unprovable' | 'async_plan_required'
+    | 'system_managed_fields' | 'system_managed_rows' | 'handoff_protected' | null
   previewIdentity: string | null
   summary: {
     reverts: Array<{ recordId: string; fieldIds: string[] }>
@@ -1753,6 +1756,9 @@ const RECOVERY_ARCHIVE_PREVIEW_BLOCKED_REASONS: ReadonlySet<unknown> = new Set([
   'schema_drift',
   'inbound_unprovable',
   'async_plan_required',
+  'system_managed_fields',
+  'system_managed_rows',
+  'handoff_protected',
 ])
 
 function isRecoveryArchiveUuid(value: unknown): value is string {
@@ -3930,6 +3936,19 @@ export class MultitableApiClient implements CommentsApiClient {
     requireRecoveryArchiveRequestId(requestId)
     const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/recovery-archive/captures/${requestId}`)
     return requireRecoveryArchiveCaptureStatus(await this.parseJson<unknown>(res), requestId)
+  }
+
+  // Platform administrators only. The server derives the tenant from the sheet's registration.
+  async readRecoveryArchiveSheetScope(sheetId: string): Promise<RecoveryArchiveSheetScopeState> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/recovery-archive/scope`)
+    return requireRecoveryArchiveSheetScopeState(await this.parseJson<unknown>(res))
+  }
+
+  async enableRecoveryArchiveSheetScope(sheetId: string): Promise<RecoveryArchiveSheetScopeState> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/recovery-archive/scope`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmSheetId: sheetId }),
+    })
+    return requireRecoveryArchiveSheetScopeState(await this.parseJson<unknown>(res))
   }
 
   async listRecoveryArchiveCatalog(

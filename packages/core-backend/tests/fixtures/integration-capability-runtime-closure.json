@@ -94,6 +94,7 @@
     "packages/core-backend/src/routes/plm-workbench.ts",
     "packages/core-backend/src/routes/protection-rules.ts",
     "packages/core-backend/src/routes/recovery-archive-restore-owner.ts",
+    "packages/core-backend/src/routes/recovery-archive-sheet-scope.ts",
     "packages/core-backend/src/routes/roles.ts",
     "packages/core-backend/src/routes/security-actions.ts",
     "packages/core-backend/src/routes/snapshot-labels.ts",

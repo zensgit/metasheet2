@@ -314,6 +314,11 @@ import {
   registerRecoveryArchiveRestoreOwnerRoutes,
   type RecoveryArchiveRestoreOwnerContextResolution,
 } from './recovery-archive-restore-owner'
+import {
+  registerRecoveryArchiveSheetScopeRoutes,
+  type RecoveryArchiveSheetScopeContextResolution,
+} from './recovery-archive-sheet-scope'
+import { enableRecoveryArchiveSheetScope, readRecoveryArchiveSheetScope } from '../multitable/recovery-archive-sheet-scope'
 import { isRetryableLiveLinkDatabaseConflict } from '../multitable/live-link-projection-integrity'
 import {
   recordConfigRevision,
@@ -15285,9 +15290,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     if (!capabilities.canManageSheetAccess) return { ok: false, status: 403, code: 'FORBIDDEN' }
 
     const scopeResult = await query(
-      `SELECT sheet_row.base_id, base_row.workspace_id
+      `SELECT sheet_row.base_id, stock_prep_archive_scope.sheet_workspace(sheet_row.id) AS workspace_id
          FROM public.meta_sheets sheet_row
-         LEFT JOIN public.meta_bases base_row ON base_row.id = sheet_row.base_id
         WHERE sheet_row.id = $1 AND sheet_row.deleted_at IS NULL`,
       [sheetId],
     )
@@ -15333,9 +15337,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             return false
           }
           const freshScope = await freshQuery(
-            `SELECT sheet_row.base_id, base_row.workspace_id
+            `SELECT sheet_row.base_id, stock_prep_archive_scope.sheet_workspace(sheet_row.id) AS workspace_id
                FROM public.meta_sheets sheet_row
-               LEFT JOIN public.meta_bases base_row ON base_row.id = sheet_row.base_id
               WHERE sheet_row.id = $1 AND sheet_row.deleted_at IS NULL`,
             [sheetId],
           )
@@ -15356,6 +15359,42 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             fresh.access,
             fresh.capabilities,
           )
+        },
+      },
+    }
+  }
+
+  /** Enabling one sheet for archive recovery: platform administrator plus every right recovery itself needs. */
+  const resolveRecoveryArchiveSheetScopeContext = async (
+    req: Request,
+    sheetId: string,
+  ): Promise<RecoveryArchiveSheetScopeContextResolution> => {
+    const query = resolveRecoveryArchiveContextDatabase().query as TrustCheckpointQueryFn
+    const { access, capabilities } = await resolveRecoverySheetAuthority(req, query, sheetId)
+    if (!access.userId) return { ok: false, status: 401, code: 'UNAUTHENTICATED' }
+    if (!access.isAdminRole || !capabilities.canManageSheetAccess) return { ok: false, status: 403, code: 'FORBIDDEN' }
+    const sheetResult = await query(
+      `SELECT sheet_row.id
+         FROM public.meta_sheets sheet_row
+        WHERE sheet_row.id = $1 AND sheet_row.deleted_at IS NULL`,
+      [sheetId],
+    )
+    const sheet = sheetResult.rows[0]
+    if (!sheet) {
+      return { ok: false, status: 404, code: 'NOT_FOUND' }
+    }
+    const actorId = access.userId
+    return {
+      ok: true,
+      context: {
+        sheetId,
+        actorId,
+        ...(access.authenticatedTenantId ? { tenantId: access.authenticatedTenantId } : {}),
+        authorize: async (freshQuery) => {
+          const fresh = await resolveRecoverySheetAuthority(req, freshQuery, sheetId)
+          return fresh.access.userId === actorId && fresh.access.isAdminRole
+            && fresh.capabilities.canManageSheetAccess
+            && hasFullTableReadAccess(req, freshQuery, sheetId, fresh.access, fresh.capabilities)
         },
       },
     }
@@ -15750,6 +15789,17 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   router.post('/sheets/:sheetId/revert-execute', (req: Request, res: Response) => handleExactAnchorExecute(req, res, 'revert'))
   router.post('/sheets/:sheetId/reset-preview', (req: Request, res: Response) => handleExactAnchorPreview(req, res, 'reset'))
   router.post('/sheets/:sheetId/reset-execute', (req: Request, res: Response) => handleExactAnchorExecute(req, res, 'reset'))
+
+  registerRecoveryArchiveSheetScopeRoutes(router, {
+    resolveContext: resolveRecoveryArchiveSheetScopeContext,
+    service: {
+      read: (context) => readRecoveryArchiveSheetScope(
+        resolveRecoveryArchiveContextDatabase().query as unknown as QueryFn, context),
+      enable: (context) => resolveRecoveryArchiveContextDatabase().transaction((query) => (
+        enableRecoveryArchiveSheetScope(query as unknown as QueryFn, context)
+      )),
+    },
+  })
 
   const manualCapture = options.recoveryArchiveRuntime
     ? createRecoveryArchiveManualCommand(recoveryArchiveRestoreTransaction, options.recoveryArchiveRuntime,

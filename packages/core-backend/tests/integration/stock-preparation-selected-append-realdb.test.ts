@@ -1,8 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import express from 'express'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Client, Pool } from 'pg'
@@ -20,7 +20,10 @@ import { down as dropReductionReceipts } from '../../src/db/migrations/zzzz20261
 import { down as dropReceiptRules, up as addReceiptRules } from '../../src/db/migrations/zzzz20261223080000_stock_prep_source_material_rules'
 import type { MultitableProvisioningObjectDescriptor } from '../../src/multitable/contracts'
 import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
+import { activateCheckpoint } from '../../src/multitable/history-trust-checkpoint'
+import { createRecoveryArchiveFileStoreProvider, provisionRecoveryArchiveFileRoot } from '../../src/multitable/recovery-archive-file-store'
 import { prepareArchiveWriterBlockCleanupTransaction } from '../../src/multitable/recovery-archive-writer-block'
+import { createLocalCustodyBackup, createLocalCustodySession } from '../../src/multitable/recovery-local-custody'
 import { claimPluginObjectScope, isSheetOwnedByProject } from '../../src/multitable/plugin-scope'
 import { assertPluginWriteFence, resolvePluginWriteFence } from '../../src/multitable/plugin-write-fence'
 import { ensureObject, ensureObjectDefaultView, ensureView, findObjectSheet, getObjectField, getObjectFieldId, getObjectSheetId, getObjectViewId, patchObjectFieldProperty,
@@ -92,6 +95,8 @@ function isolatedDatabase(): string {
 const suite = process.env.ISOLATED_PORT ? describe : describe.skip
 suite('selected stock preparation append (isolated PostgreSQL)', () => {
   const server = usePinnedServer()
+  // The archive administrator uses a separately mounted router while both desks keep the fill router.
+  const recoveryServer = usePinnedServer()
   let client: Client
   let closeHttpPool: (() => Promise<void>) | undefined
   beforeAll(async () => {
@@ -4036,6 +4041,482 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
       }
     },
   )
+
+  // The real archive router with local custody, a local file store and its own connections. Linux only accepts
+  // ext4, xfs or btrfs for the store, so the files live beside the other test artifacts and not in TMPDIR.
+  // Migrations install these triggers disabled. An operator enables them before any recovery may write.
+  async function setRecoveryAuthorityTriggers(state: 'ENABLE' | 'DISABLE') {
+    for (const [table, trigger] of [
+      ['field_permissions', 'trg_field_permissions_recovery_authority_lock'],
+      ['platform_member_group_members', 'trg_member_group_members_recovery_authority_lock'],
+      ['record_permissions', 'trg_record_permissions_recovery_authority_lock'],
+      ['role_permissions', 'trg_role_permissions_recovery_authority_lock'],
+      ['spreadsheet_permissions', 'trg_spreadsheet_permissions_recovery_authority_lock'],
+      ['user_permissions', 'trg_user_permissions_recovery_authority_lock'],
+      ['user_roles', 'trg_user_roles_recovery_authority_lock'],
+      ['users', 'trg_users_recovery_authority_lock_lifecycle'],
+      ['users', 'trg_users_recovery_authority_lock_update'],
+    ]) await query(`ALTER TABLE ${table} ${state} TRIGGER ${trigger}`)
+  }
+
+  async function mountRecoveryArchive(root: string, outsider: string) {
+    const administrator = randomUUID()
+    const pool = new Pool({ connectionString: isolatedDatabase(), ssl: false, max: 4, connectionTimeoutMillis: 500 })
+    let depth = 0
+    const transactionDepth = { currentTransactionDepth: () => depth }
+    const session = createLocalCustodySession(transactionDepth)
+    const close = async () => {
+      session.lock()
+      await pool.end()
+    }
+    try {
+      const run = (connection: { query: Pool['query'] }) => async (sql: string, params?: unknown[]) => {
+        const result = await connection.query(sql, params)
+        return { rows: result.rows as unknown[], rowCount: result.rowCount }
+      }
+      const runTransaction = async <T,>(work: (tx: ReturnType<typeof run>) => Promise<T>): Promise<T> => {
+        const connection = await pool.connect()
+        try {
+          await connection.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+          depth++
+          try {
+            const result = await work(run(connection as unknown as { query: Pool['query'] }))
+            await connection.query('COMMIT')
+            return result
+          } catch (error) {
+            await connection.query('ROLLBACK')
+            throw error
+          } finally { depth-- }
+        } finally { connection.release() }
+      }
+      const nativePool = { options: pool.options, connect: (async () => {
+        const connection = await pool.connect()
+        let active = false
+        const leave = () => {
+          if (active) depth--
+          active = false
+        }
+        return {
+          async query(sql: string, params?: unknown[]) {
+            const result = await connection.query(sql, params)
+            if (/^BEGIN\b/i.test(sql) && !active) {
+              active = true
+              depth++
+            }
+            if (/^(COMMIT|ROLLBACK)\b/i.test(sql)) leave()
+            return result
+          },
+          release(discard?: boolean) {
+            leave()
+            connection.release(discard)
+          },
+        }
+      }) as unknown as Pool['connect'] }
+
+      const custodyId = randomUUID()
+      const recoverySecret = randomBytes(32)
+      session.unlock({ custodyId, recoverySecret,
+        backup: createLocalCustodyBackup({ custodyId, recoverySecret, transactionDepth }) })
+      const keyCustody = session.admitForArchive(custodyId)
+      await query('INSERT INTO meta_recovery_archive_keys(key_id) VALUES($1)', [keyCustody.keyId])
+      const maxBytes = 8 * 1024 * 1024
+      const store = { basePath: root, storeId: randomUUID(), maxObjectBytes: maxBytes, transactionDepth }
+      await provisionRecoveryArchiveFileRoot(store)
+      const objectStore = await createRecoveryArchiveFileStoreProvider(store)
+
+      await seedOperator('synthetic-recovery-' + administrator, administrator)
+      const { poolManager } = await import('../../src/integration/db/connection-pool')
+      closeHttpPool = () => poolManager.close()
+      const { univerMetaRouter } = await import('../../src/routes/univer-meta')
+      const app = express()
+      app.use(express.json())
+      app.use((req, res, next) => {
+        const id = req.header('x-test-actor')
+        if (id !== administrator && id !== outsider) return res.sendStatus(403)
+        req.user = (id === administrator ? { id, roles: ['admin'],
+          perms: ['multitable:read', 'multitable:write', 'multitable:share', 'multitable:manage-schema'] }
+          : { id, perms: fillPermissions }) as typeof req.user
+        const tenant = req.header('x-test-tenant')
+        if (tenant) req.authenticatedTenantId = tenant
+        next()
+      })
+      app.use('/api/multitable', univerMetaRouter({
+        recoveryArchiveRuntime: { keyCustody, objectStore, transactionDepth },
+        recoveryArchiveDatabaseRuntime: { transaction: runTransaction, transactionDepthProbe: transactionDepth, nativePool,
+          query: run(pool as unknown as { query: Pool['query'] }) },
+        recoveryArchiveManualPolicy: { keyId: keyCustody.keyId, keyRowVersion: '1', leaseSeconds: 120, expiresAfterSeconds: 3600 },
+        recoveryArchiveManualCaptureLimits: { maxBytes, timeoutMs: 10_000 },
+        recoveryArchiveAuditedReplayHorizonMs: 300_000,
+      }))
+      recoveryServer.setApp(app)
+      const call = (sheetId: string, method: 'get' | 'post', path: string, body?: object, actor = administrator,
+        tenant?: string) => {
+        const sent = request(recoveryServer.url())[method](`/api/multitable/sheets/${sheetId}/recovery-archive/${path}`)
+          .set('x-test-actor', actor)
+        if (tenant) sent.set('x-test-tenant', tenant)
+        return body ? sent.send(body) : sent
+      }
+      return { administrator, call, close }
+    } catch (error) {
+      await close()
+      throw error
+    }
+  }
+
+  it('takes one project through dispatch, reduction, a mistaken edit, archive recovery and the next pulls', async () => {
+    const configRoot = mkdtempSync(join(tmpdir(), 'project-lifecycle-'))
+    const artifacts = resolve('../../artifacts')
+    mkdirSync(artifacts, { recursive: true })
+    const archiveRoot = mkdtempSync(join(artifacts, 'stock-prep-lifecycle-'))
+    const { DingTalkTaskDeliveryChannel } = await import('../../src/services/task-notification-dingtalk')
+    const transport = vi.spyOn(DingTalkTaskDeliveryChannel.prototype, 'prepare').mockResolvedValue(
+      { ok: false, result: { ok: false, retryable: false, skip: true, error: 'dingtalk_recipient_not_bound' } })
+    let closeArchive: (() => Promise<void>) | undefined
+    try {
+      // 1. Take over the project: first pull and dispatch, then a second batch that adds two units.
+      const project = await firstRegisteredPull(1, { initialUsage: 4, enableSelectedReductions: true })
+      const { tenantId, projectNo, projectId, objectId, sheetId, registrationId, fieldIdMap: fields, landed, data, post,
+        review, stockRows, receipt, operator } = project
+      const original = landed.find(row => row.data[fields.componentCode] === 'PART')
+      if (!original) throw new Error('Missing original part')
+      const note = 'Retain this manual note'
+      const fill = (recordId: string, expectedVersion: number) => transaction(() => patchRecord({ query, sheetId, recordId,
+        expectedVersion, changes: { [fields.notes]: note, [fields.leadTimeDays]: 0,
+          [fields.procurementDone]: false, [fields.warehouseDone]: false } }))
+      const pull = async (quantity: number) => {
+        data.DN_PDM_BomDetailsInfo[0].Bom_ExAttr1 = String(quantity)
+        const result = await post('dry-run', {})
+        expect(result.statusCode, JSON.stringify(result.body.error)).toBe(200)
+        return result.body.data
+      }
+      const openHolds = async () => (await review('GET', 'holds')).body.data.page.holds
+      const choice = async () => {
+        const { proposal, refresh, selectedDispatch } = await project.readAdvice()
+        expect(selectedDispatch?.holds).toHaveLength(1)
+        const [{ holdId, candidates }] = selectedDispatch.holds
+        expect(candidates).toHaveLength(1)
+        const read = await review('GET', 'holds')
+        expect(read.statusCode).toBe(200)
+        return { holdId, candidate: candidates[0], echo: {
+          confirmProjectNo: projectNo, holdIds: proposal.holdIds, holdSetFingerprint: proposal.holdSetFingerprint,
+          planFingerprint: proposal.planFingerprint, sourceContentDigest: proposal.sourceContentDigest,
+          decisionVersion: refresh.decisionVersion, readReceipt: read.body.data.readReceipt.id, deferredHoldIds: [],
+        } }
+      }
+      const supplement = async (quantity: number): Promise<string> => {
+        const { echo, holdId, candidate } = await choice()
+        const sent = await review('POST', 'change-plans/dispatch-selected', { ...echo,
+          disposition: { holdId, mode: 'supplement', comparisonSelection: candidate.selection } })
+        expect(sent.statusCode, JSON.stringify(sent.body.error)).toBe(200)
+        expect(sent.body.data.receipt).toMatchObject({ quantity, replayed: false })
+        return sent.body.data.receipt.recordId
+      }
+      const live = async (recordId: string) => {
+        const row = (await stockRows()).rows.find(item => item.id === recordId)
+        if (!row) throw new Error('Missing stock preparation row')
+        return row
+      }
+      const quantities = async () => Object.fromEntries((await stockRows()).rows
+        .filter(row => row.data[fields.componentCode] === 'PART').map(row => [row.id, row.data[fields.totalQuantity]]))
+      const reductions = async () => (await query(`SELECT *,xmin::text AS tx
+        FROM public.integration_stock_prep_selected_reduction_receipt WHERE registration_id=$1 ORDER BY source_version`,
+      [registrationId])).rows
+      // Everything a refused or replayed recovery must leave untouched.
+      const ledger = async () => ({
+        rows: (await stockRows()).rows, reductions: await reductions(), archives: await receipt(),
+        appends: (await query(`SELECT *,xmin::text AS tx FROM ${receiptTable} WHERE registration_id=$1 ORDER BY operation_id`, [registrationId])).rows,
+        revisions: (await query('SELECT count(*)::int AS n FROM meta_record_revisions WHERE sheet_id=$1', [sheetId])).rows,
+        burns: (await query('SELECT count(*)::int AS n FROM meta_recovery_token_burns WHERE sheet_id=$1', [sheetId])).rows,
+      })
+
+      await fill(original.id, original.version)
+      await pull(6)
+      const added = await supplement(2)
+      await fill(added, 1)
+      expect(await quantities()).toEqual({ [original.id]: 4, [added]: 2 })
+
+      // 2. The base that holds this sheet has no workspace yet: archive recovery says so and changes nothing.
+      const { api, procurement, warehouse } = await mountReductionChecks(project, configRoot)
+      vi.stubEnv('RESTORE_PREVIEW_SECRET', randomBytes(32).toString('hex'))
+      for (const flag of ['MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'MULTITABLE_ENABLE_WRITER_FENCE', 'MULTITABLE_HISTORY_CONTIGUITY_STRICT']) {
+        vi.stubEnv(flag, 'true')
+      }
+      const archive = await mountRecoveryArchive(archiveRoot, procurement)
+      closeArchive = archive.close
+      const recovery = (method: 'get' | 'post', path: string, body?: object, actor?: string) =>
+        archive.call(sheetId, method, path, body, actor)
+      const unbound = await ledger()
+      for (const response of [await recovery('post', 'captures', { requestId: randomUUID() }), await recovery('get', 'catalog')]) {
+        expect(response.status).toBe(503)
+        expect(response.body.error.code).toBe('RECOVERY_ARCHIVE_SCOPE_UNAVAILABLE')
+      }
+      expect(await ledger()).toEqual(unbound)
+
+      // A platform administrator enables this one registered sheet. Its base keeps no workspace.
+      const homeBase = async () => (await query(`SELECT b.id, b.workspace_id FROM meta_sheets s
+        JOIN meta_bases b ON b.id=s.base_id WHERE s.id=$1`, [sheetId])).rows[0] as { id: string; workspace_id: string | null }
+      const home = await homeBase()
+      expect(home.workspace_id).toBeNull()
+      const scopes = async () => (await query(`SELECT sheet_id, base_id, project_id, object_id, workspace_id, enabled_by
+        FROM stock_prep_archive_sheet_scopes WHERE sheet_id=$1`, [sheetId])).rows
+      const confirm = { confirmSheetId: sheetId }
+      for (const response of [await recovery('get', 'scope'), await recovery('post', 'scope', confirm)]) {
+        expect(response.status).toBe(503)
+        expect(response.body.error.code).toBe('RECOVERY_ARCHIVE_SHEET_SCOPE_DISABLED')
+      }
+      vi.stubEnv('STOCK_PREP_ARCHIVE_SHEET_SCOPE_SETUP_ENABLED', 'true')
+      expect((await recovery('get', 'scope').expect(200)).body.data).toEqual({ state: 'available' })
+      const strangerTenant = 'synthetic-other-' + randomUUID()
+      expect((await recovery('post', 'scope', { confirmSheetId: 'another-sheet' })).status).toBe(400)
+      expect((await recovery('post', 'scope', { ...confirm, workspaceId: strangerTenant })).status).toBe(400)
+      expect((await recovery('post', 'scope', confirm, procurement)).status).toBe(403)
+      expect((await archive.call(sheetId, 'post', 'scope', confirm, archive.administrator, strangerTenant)).status).toBe(403)
+      // A sheet in the same base that no project registered cannot be enabled.
+      const plainSheet = 'sheet_synthetic_' + randomUUID().replaceAll('-', '')
+      await query("INSERT INTO meta_sheets(id,base_id,name) VALUES ($1,$2,'Synthetic plain sheet')", [plainSheet, home.id])
+      const unregistered = await archive.call(plainSheet, 'post', 'scope', { confirmSheetId: plainSheet })
+      expect(unregistered.status).toBe(409)
+      expect(unregistered.body.error.code).toBe('RECOVERY_ARCHIVE_SHEET_SCOPE_UNSUPPORTED')
+      expect(await scopes()).toEqual([])
+
+      expect((await recovery('post', 'scope', confirm)).status).toBe(201)
+      expect((await recovery('post', 'scope', confirm).expect(200)).body.data).toEqual({ state: 'enabled', created: false })
+      expect(await scopes()).toEqual([{ sheet_id: sheetId, base_id: home.id, project_id: projectId, object_id: objectId,
+        workspace_id: tenantId, enabled_by: archive.administrator }])
+      expect((await query(`SELECT actor_id FROM operation_audit_logs
+        WHERE action='stock_prep.archive_scope.enable' AND resource_type='meta_sheet' AND resource_id=$1`, [sheetId])).rows)
+        .toEqual([{ actor_id: archive.administrator }])
+      expect(await homeBase()).toEqual(home)
+      expect(await ledger()).toEqual(unbound)
+
+      // Moving the sheet makes the confirmation inert. It cannot be confirmed again for the new place.
+      const otherBase = 'base_synthetic_' + randomUUID().replaceAll('-', '')
+      await query("INSERT INTO meta_bases(id,name,icon,color) VALUES ($1,'Synthetic other base','table','#1677ff')", [otherBase])
+      await query('UPDATE meta_sheets SET base_id=$2 WHERE id=$1', [sheetId, otherBase])
+      const stale = await recovery('get', 'catalog')
+      expect(stale.status).toBe(503)
+      expect(stale.body.error.code).toBe('RECOVERY_ARCHIVE_SCOPE_UNAVAILABLE')
+      expect((await recovery('get', 'scope').expect(200)).body.data).toEqual({ state: 'invalid' })
+      const reconfirmed = await recovery('post', 'scope', confirm)
+      expect(reconfirmed.status).toBe(409)
+      expect(reconfirmed.body.error.code).toBe('RECOVERY_ARCHIVE_SHEET_SCOPE_CHANGED')
+      await query('UPDATE meta_sheets SET base_id=$2 WHERE id=$1', [sheetId, home.id])
+      // Setup can be switched off again without withdrawing the sheet.
+      vi.stubEnv('STOCK_PREP_ARCHIVE_SHEET_SCOPE_SETUP_ENABLED', 'false')
+      expect((await recovery('get', 'catalog').expect(200)).body.data.entries).toEqual([])
+      await transaction(() => activateCheckpoint(query, { sheetId }))
+
+      const capture = async (): Promise<string> => {
+        const requestId = randomUUID()
+        const captured = await recovery('post', 'captures', { requestId })
+        expect(captured.status, JSON.stringify(captured.body.error)).toBe(200)
+        expect(captured.body.data).toMatchObject({ requestId, state: 'recoverable' })
+        // A lost response is answered by the same request, without a second archive.
+        expect((await recovery('get', 'captures/' + requestId).expect(200)).body.data).toEqual(captured.body.data)
+        return captured.body.data.generationId
+      }
+      const refusedCapture = await recovery('post', 'captures', { requestId: randomUUID() }, procurement)
+      expect(refusedCapture.status).toBe(403)
+      const beforeReduction = await capture()
+
+      // 3. The order drops to three. Both desks verify what is left, then the puller confirms the reduction.
+      expect(await pull(3)).toMatchObject({ status: 'suspended', refreshHold: { holdCount: 1 } })
+      const verify = async (recordId: string, quantity: number) => {
+        const batches = await receipt()
+        const { version: recordVersion } = await live(recordId)
+        for (const [role, actor, expectedRevision] of [['procurement', procurement, 0], ['warehouse', warehouse, 1]] as const) {
+          const checked = await api.post('/api/multitable/sheets/' + sheetId + '/stock-prep-execution-checks').set('x-test-actor', actor)
+            .send({ recordId, recordVersion, registrationId, snapshotBatchId: batches[batches.length - 1].source_batch_id,
+              snapshotVersion: batches.length, role, expectedRevision, action: 'confirm', quantity })
+          expect(checked.status, JSON.stringify(checked.body.error)).toBe(200)
+        }
+      }
+      type Allocation = { recordId: string; recordVersion: number; reduceBy: number }
+      const reduce = async (basis: number, byRecord: Record<string, number>) => {
+        const { echo, holdId, candidate } = await choice()
+        const requestedReduction = Object.values(byRecord).reduce((sum, n) => sum + n, 0)
+        expect(candidate).toMatchObject({ basis, delta: -requestedReduction, effect: 'review_reduction',
+          reduction: { requestedReduction, maxReduction: requestedReduction } })
+        const { fingerprint, rows } = candidate.reduction.preflight
+        const allocations: Allocation[] = rows.map(({ recordId, recordVersion }: Omit<Allocation, 'reduceBy'>) =>
+          ({ recordId, recordVersion, reduceBy: byRecord[recordId] ?? 0 }))
+        const body = { ...echo, disposition: { holdId, mode: 'reduce', treatment: 'keep',
+          comparisonSelection: candidate.selection, fingerprint, allocations } }
+        expect(await review('POST', 'change-plans/preflight-reduction', body)).toMatchObject({
+          statusCode: 200, body: { data: { status: 'verified', canApply: false, applyEnabled: true, requestedReduction } } })
+        const command = { ...body, confirmReduction: true, operationId: randomUUID() }
+        const applied = await review('POST', 'change-plans/apply-reduction', command)
+        expect(applied.statusCode, JSON.stringify(applied.body.error)).toBe(200)
+        expect(applied.body.data.receipt).toMatchObject({ operationId: command.operationId, requestedReduction, replayed: false })
+        return command
+      }
+      await verify(original.id, 2)
+      await verify(added, 2)
+      const command = await reduce(6, { [original.id]: 2, [added]: 1 })
+      const reduced = { [original.id]: 2, [added]: 1 }
+      expect(await quantities()).toEqual(reduced)
+
+      // 4. The confirmation never reached the browser. A new session finds the receipt, and pulling again deducts nothing.
+      const route = '/api/integration/stock-preparation/projects/:projectNo/refresh/'
+      const readReceipts = async () => {
+        const mine = await callRegisteredRoute(project.routes, 'POST', route + 'change-plans/recover-my-reductions', {
+          user: structuredClone(project.user), body: { page: 0, operationId: command.operationId },
+          authenticatedTenantId: tenantId, params: { projectNo }, query: {} })
+        const recovered = await review('POST', 'change-plans/recover-reduction', structuredClone(command))
+        for (const response of [mine, recovered]) expect(response.statusCode, JSON.stringify(response.body.error)).toBe(200)
+        expect(mine.body.data.rows).toMatchObject([{ operationId: command.operationId, beforeQuantity: 6, requestedReduction: 3, afterQuantity: 3 }])
+        expect(recovered.body.data.receipt).toMatchObject({ operationId: command.operationId, requestedReduction: 3, replayed: true })
+        return { mine: mine.body.data, recovered: recovered.body.data }
+      }
+      project.storage.clear()
+      const receipts = await readReceipts()
+      await pull(3)
+      expect(await openHolds()).toEqual([])
+      expect(await quantities()).toEqual(reduced)
+      const afterReduction = await capture()
+      expect(afterReduction).not.toBe(beforeReduction)
+      const catalog = await recovery('get', 'catalog').expect(200)
+      expect(catalog.body.data.entries.map((entry: { generationId: string }) => entry.generationId).sort())
+        .toEqual([beforeReduction, afterReduction].sort())
+
+      // 5. The warehouse overwrites the notes on both rows.
+      const overwrite = async (recordId: string) => {
+        const { version: expectedVersion } = await live(recordId)
+        const saved = await api.patch('/api/multitable/records/' + recordId).set('x-test-actor', warehouse)
+          .send({ sheetId, expectedVersion, data: { [fields.notes]: 'Overwritten by mistake' } })
+        expect(saved.status, JSON.stringify(saved.body.error)).toBe(200)
+      }
+      await overwrite(original.id)
+      await overwrite(added)
+      type Scope = { kind: 'whole_sheet' } | { kind: 'selected_fields'; recordIds: string[]; fieldIds: string[] }
+      const whole: Scope = { kind: 'whole_sheet' }
+      const notesOf = (recordId: string): Scope => ({ kind: 'selected_fields', recordIds: [recordId], fieldIds: [fields.notes] })
+      const preview = async (generationId: string, scope: Scope, mode: 'revert' | 'reset' = 'revert') => {
+        const response = await recovery('post', 'preview', { generationId, mode, scope })
+        expect(response.status, JSON.stringify(response.body.error)).toBe(200)
+        return response.body.data
+      }
+      const ready = async (generationId: string, scope: Scope, recordId: string): Promise<string> => {
+        const plan = await preview(generationId, scope)
+        expect(plan).toMatchObject({ executable: true, blockedReason: null, executionKind: 'sync',
+          previewIdentity: expect.any(String), summary: { reverts: expect.arrayContaining([{ recordId, fieldIds: [fields.notes] }]) } })
+        return plan.previewIdentity
+      }
+      const execute = (previewIdentity: string, scope: Scope, actor?: string) =>
+        recovery('post', 'execute', { previewIdentity, scope }, actor)
+      const expectRestored = async (previewIdentity: string, scope: Scope) => {
+        const response = await execute(previewIdentity, scope)
+        expect(response.status, JSON.stringify(response.body.error)).toBe(200)
+        expect(response.body.data).toMatchObject({ mode: 'revert', revertedCount: 1, resurrectedCount: 0, deletedCount: 0 })
+      }
+
+      // The point before the reduction would raise the deducted quantities again. It is refused with a named reason.
+      const mistaken = await ledger()
+      for (const mode of ['revert', 'reset'] as const) {
+        const plan = await preview(beforeReduction, whole, mode)
+        expect(plan).toMatchObject({ executable: false, blockedReason: 'system_managed_fields', previewIdentity: null })
+        const touched = plan.summary.reverts.find((item: { recordId: string }) => item.recordId === original.id)
+        expect([...touched.fieldIds].sort()).toEqual([fields.notes, fields.totalQuantity].sort())
+      }
+      expect(await ledger()).toEqual(mistaken)
+
+      // 6. Only the notes come back from that same point. A plan previewed before the write is stale afterwards.
+      const staleIdentity = await ready(afterReduction, whole, added)
+      const identity = await ready(beforeReduction, notesOf(original.id), original.id)
+      expect((await execute(identity, notesOf(original.id), procurement)).status).toBe(403)
+      expect(await ledger()).toEqual(mistaken)
+      // Without the operator's authority triggers no recovery writes, and the preview stays usable.
+      const untrusted = await execute(identity, notesOf(original.id))
+      expect(untrusted.status).toBe(409)
+      expect(untrusted.body.error.code).toBe('RECOVERY_TRUST_REQUIRED')
+      expect(await ledger()).toEqual(mistaken)
+      await setRecoveryAuthorityTriggers('ENABLE')
+      await expectRestored(identity, notesOf(original.id))
+      const restored = await live(original.id)
+      expect(restored.data[fields.notes]).toBe(note)
+      expect((await live(added)).data[fields.notes]).toBe('Overwritten by mistake')
+      const partlyRestored = await ledger()
+      for (const [token, scope] of [[identity, notesOf(original.id)], [staleIdentity, whole]] as const) {
+        const refused = await execute(token, scope)
+        expect(refused.status).toBe(409)
+        expect(refused.body.error.code).toBe('PREVIEW_IDENTITY_INVALID')
+      }
+      expect(await ledger()).toEqual(partlyRestored)
+      // The later point holds the reduced quantities, so the whole sheet can return to it.
+      await expectRestored(await ready(afterReduction, whole, added), whole)
+      expect((await live(added)).data[fields.notes]).toBe(note)
+      expect((await live(original.id)).version).toBe(restored.version)
+      expect(await quantities()).toEqual(reduced)
+      expect(await reductions()).toEqual(mistaken.reductions)
+      expect(await readReceipts()).toEqual(receipts)
+
+      // 7. Daily work continues. The same BOM asks for nothing, one more unit is dispatched once.
+      await pull(3)
+      expect(await openHolds()).toEqual([])
+      await pull(4)
+      const later = await supplement(1)
+      const dispatched = { ...reduced, [later]: 1 }
+      const batches = await receipt()
+      await pull(4)
+      expect(await openHolds()).toEqual([])
+      expect(await receipt()).toEqual(batches)
+      expect(await quantities()).toEqual(dispatched)
+      // The checks signed before the recovery cannot approve a new deduction. Fresh ones can.
+      await pull(3)
+      const expectUnverified = async () => {
+        const { candidate } = await choice()
+        expect(candidate).toMatchObject({ basis: 4, delta: -1, effect: 'review_reduction',
+          reduction: { requestedReduction: 1, maxReduction: 0 } })
+        expect(candidate.reduction).not.toHaveProperty('preflight')
+      }
+      await expectUnverified()
+      // One verified row is not enough while its siblings in the same demand are unresolved.
+      await verify(original.id, 2)
+      await expectUnverified()
+      await verify(added, 1)
+      await verify(later, 1)
+      await reduce(4, { [original.id]: 1 })
+      const settled = { ...dispatched, [original.id]: 1 }
+      expect(await quantities()).toEqual(settled)
+      await pull(3)
+      expect(await openHolds()).toEqual([])
+      expect(await quantities()).toEqual(settled)
+      expect(await reductions()).toHaveLength(2)
+      expect((await reductions())[0]).toEqual(mistaken.reductions[0])
+      await readReceipts()
+
+      // 8. A row handed to the next desk after the preview is not rewritten behind that desk's back.
+      await overwrite(added)
+      await transaction(() => ensureObjectDefaultView({ query, projectId, objectId, name: '全部记录' }))
+      vi.stubEnv('PUBLIC_APP_URL', 'https://handoff.example.invalid')
+      const beforeHandoff = await ready(afterReduction, notesOf(added), added)
+      const handoffs = '/api/multitable/sheets/' + sheetId + '/stock-prep-handoffs'
+      const handedOff = await api.post(handoffs).set('x-test-actor', operator).send({ operationId: randomUUID(), recordIds: [added] })
+      expect(handedOff.status, JSON.stringify(handedOff.body.error)).toBe(200)
+      const held = await ledger()
+      const protectedRow = await execute(beforeHandoff, notesOf(added))
+      expect(protectedRow.status).toBe(409)
+      expect(protectedRow.body.error.code).toBe('STOCK_PREP_ROW_PROTECTED')
+      expect(await preview(afterReduction, notesOf(added)))
+        .toMatchObject({ executable: false, blockedReason: 'handoff_protected', previewIdentity: null })
+      expect(await ledger()).toEqual(held)
+      // The way out: the sender withdraws the handoff, then previews and restores again.
+      const withdrawn = await api.post(`${handoffs}/${handedOff.body.data.id}/rows/${added}`).set('x-test-actor', operator)
+        .send({ operationId: randomUUID(), expectedVersion: handedOff.body.data.rows[0].version, action: 'withdraw' })
+      expect(withdrawn.status, JSON.stringify(withdrawn.body.error)).toBe(200)
+      await expectRestored(await ready(afterReduction, notesOf(added), added), notesOf(added))
+      expect((await live(added)).data[fields.notes]).toBe(note)
+      expect(await quantities()).toEqual(settled)
+      await readReceipts()
+    } finally {
+      transport.mockRestore()
+      vi.unstubAllEnvs()
+      await setRecoveryAuthorityTriggers('DISABLE')
+      await closeArchive?.()
+      rmSync(archiveRoot, { recursive: true, force: true })
+      rmSync(configRoot, { recursive: true, force: true })
+    }
+  }, 120_000)
 
   it('binds both execution checks for an unsplit original to its archived write and current reduction', async () => {
     const configRoot = mkdtempSync(join(tmpdir(), 'original-checks-'))

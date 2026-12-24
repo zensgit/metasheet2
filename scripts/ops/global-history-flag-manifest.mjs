@@ -182,6 +182,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     }],
   },
   {
+    key: 'STOCK_PREP_ARCHIVE_SHEET_SCOPE_SETUP_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF; exact true lets a platform administrator confirm one registered stock-preparation project sheet at a time for archive recovery. The tenant is derived from the registration, never supplied. Does not enable archiving, capture or restore. Turning it off does not withdraw sheets already confirmed.',
+    source: 'packages/core-backend/src/multitable/recovery-archive-sheet-scope.ts#isRecoveryArchiveSheetScopeSetupEnabled',
+  },
+  {
     key: 'ACCOUNT_CENTER_READ_ENABLED',
     type: 'boolean',
     activationValue: 'true',

@@ -4797,6 +4797,22 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/multitable/recovery-archive-sheet-scope.ts",
+      "symbol": "enableRecoveryArchiveSheetScope",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "1c5674a90ea064f39d80aa73e1c85ae0cba531f3fc9c561eea672b056109cbcc",
+      "coverage": "pending_contract"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/recovery-archive-sheet-scope.ts",
+      "symbol": "enableRecoveryArchiveSheetScope",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "99c776f6ca77b3659f7679c011a18e1bcb18a27e4e1a609d4733cee796b12f85",
+      "coverage": "pending_contract"
+    },
+    {
       "file": "packages/core-backend/src/multitable/stock-preparation-handoff-notifier.ts",
       "symbol": "sendStockPreparationHandoffNotificationToDestinations",
       "category": "warning-or-error",
