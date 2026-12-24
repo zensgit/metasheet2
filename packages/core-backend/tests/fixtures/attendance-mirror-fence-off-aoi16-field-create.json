@@ -25,6 +25,13 @@
       },
       {
         "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
           "sht_aoi16_source_derived",
           1
         ],
@@ -131,6 +138,13 @@
         ],
         "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
         "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
       },
       {
         "params": [

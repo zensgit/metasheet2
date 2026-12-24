@@ -191,7 +191,7 @@ describeIfDatabase('multitable config-revisions recording — T9-R1 (real DB)', 
 
   describe('PATCH /fields takePlaceOf: a move to where another field stands', () => {
     useWriterFencePinnedOff()
-    const LOCK_SQL = 'SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE'
+    const LOCK_SQL = 'SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE'
     const fid = (tag: string) => `fld_${tag}_${TS}`
     const move = (tag: string, onto: string) => updateField(fid(tag), { takePlaceOf: fid(onto) })
     async function seed(orders: Record<string, number>) {
@@ -228,6 +228,15 @@ describeIfDatabase('multitable config-revisions recording — T9-R1 (real DB)', 
           expect(new Set(revs.map((r) => r.batch_id)).size, label).toBe(1)
         }
       }
+    })
+
+    test('fields that share a number are shown in the order a move starts from', async () => {
+      // Stored in the opposite order of their ids, so that the table's own row order would show them reversed.
+      await seed({ d: 0, c: 0, b: 0, a: 0 })
+      const view = await request(app).get('/api/multitable/view').query({ sheetId: SHEET })
+      expect((view.body.data.fields as Array<{ id: string }>).map((field) => field.id)).toEqual(['a', 'b', 'c', 'd'].map(fid))
+      expect((await move('b', 'a')).status).toBe(200)
+      expect(await shown()).toEqual(numbered(['b', 'a', 'c', 'd']))
     })
 
     test('a field this member cannot see keeps its place between the others', async () => {
@@ -295,6 +304,27 @@ describeIfDatabase('multitable config-revisions recording — T9-R1 (real DB)', 
         hold.restore()
       }
       expect((await shown()).map(([tag]) => tag)).toEqual(wanted)
+    })
+
+    test.each([
+      ['a delete', () => deleteField(fid('a')), [['b', 0], ['c', 1]]],
+      ['a new number', () => updateField(fid('a'), { order: 0 }), [['a', 0], ['b', 1], ['c', 2]]],
+      // Already there once the move is stored: nothing is left to shift.
+      ['the number the move gives it', () => updateField(fid('a'), { order: 2 }), [['b', 0], ['c', 1], ['a', 2]]],
+    ] as Array<[string, () => ReturnType<typeof deleteField>, Array<[string, number]>]>)('%s that waited for a move starts from the order the move stored', async (_what, other, wanted) => {
+      await seed({ a: 0, b: 1, c: 2 })
+      const hold = holdAfter(LOCK_SQL)
+      try {
+        const first = tracked(() => move('a', 'c'))
+        const pid = await hold.reached()
+        const second = tracked(other)
+        expect(await raceParkedOrSettled({ blockerPid: pid, queryText: LOCK_SQL, settled: second.settled })).toBe('parked')
+        hold.release()
+        expect([(await first.promise).status, (await second.promise).status]).toEqual([200, 200])
+      } finally {
+        hold.restore()
+      }
+      expect(await shown()).toEqual(wanted)
     })
 
     test('many moves at once all succeed and leave one valid order', async () => {

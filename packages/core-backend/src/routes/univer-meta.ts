@@ -6319,7 +6319,7 @@ async function loadSheetFields(
   if (entry.cached) return entry.cached
 
   const fieldRes = await pool.query(
-    'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC',
+    'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
     [sheetId],
   )
   const fields = fieldRes.rows.map((f: any) => serializeFieldRow(f))
@@ -8856,10 +8856,12 @@ function viewConfigChangedByFieldDrop(fieldId: string, v: any): boolean {
 
 /**
  * Every writer that renumbers a sheet's fields takes the rows of all of them first, always by id: two at once then
- * wait for each other instead of deadlocking.
+ * wait for each other instead of deadlocking. Returns their orders as they are now, after any such wait; an order read
+ * earlier may be stale.
  */
-async function lockSheetFieldRows(query: TxnQuery, sheetId: string): Promise<void> {
-  await query('SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE', [sheetId])
+async function lockSheetFieldRows(query: TxnQuery, sheetId: string): Promise<Map<string, number>> {
+  const locked = await query('SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE', [sheetId])
+  return new Map((locked.rows as Array<{ id: string; order: number }>).map((r) => [String(r.id), Number(r.order)]))
 }
 
 /** U3-L2: forward field-delete cascade, txn-parameterized. Shared by DELETE /fields AND un-create execute. */
@@ -8872,7 +8874,8 @@ async function dropFieldCascade(query: TxnQuery, opts: {
   restoredFromId?: string | null
 }): Promise<void> {
   const { sheetId, fieldId, fieldRow, actorId } = opts
-  const order = Number(fieldRow.order ?? 0)
+  // Before the first write: the later fields are renumbered below.
+  const order = (await lockSheetFieldRows(query, sheetId)).get(fieldId) ?? Number(fieldRow.order ?? 0)
   const configBatchId = randomUUID() // one batchId — the deleted field + the order-shift of later fields share it
 
   // 4c-2 forward tombstone-capture (design-lock 2026-07-07/#3809+#3830, ratified). MUST run before the very
@@ -8892,7 +8895,6 @@ async function dropFieldCascade(query: TxnQuery, opts: {
     capturedLastValue = await readAutoNumberNextValue(query, fieldId)
   }
 
-  await lockSheetFieldRows(query, sheetId) // the later fields are renumbered below
   await query('DELETE FROM meta_fields WHERE id = $1', [fieldId])
   await query('DELETE FROM meta_field_auto_number_sequences WHERE field_id = $1', [fieldId])
   await recordConfigRevision(query, {
@@ -13711,6 +13713,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           let fieldRow: any = null
           let viewRow: any = null
           if (rev.entity_type === 'field') {
+            await lockSheetFieldRows(query, sheetId) // before this field's own row, like every writer that renumbers
             const f = (await query('SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1 FOR UPDATE', [rev.entity_id])) as any
             if (f.rows.length === 0) return { status: 409, code: 'ENTITY_GONE', message: 'The field no longer exists; cannot un-create.' }
             fieldRow = f.rows[0]
@@ -16763,8 +16766,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (parsed.data.type !== undefined || parsed.data.property !== undefined) {
           await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, preflightSheetId)
         }
-        // Unlocked on purpose: locking here would hold the row through validation and the sibling shift below, and the
-        // web client's shared column drag (one PATCH per field, all at once) would deadlock on it.
+        // Unlocked on purpose: locking here would hold the row through validation and the sibling shift below, and a
+        // page older than `takePlaceOf` (one PATCH per field for a shared column drag, all at once) would deadlock on it.
         const existing = await query(PATCH_FIELD_READ_SQL, [fieldId])
         if ((existing as any).rows.length === 0) throw new NotFoundError(`Field not found: ${fieldId}`)
 
@@ -16772,7 +16775,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // What this attempt validates, deep-copied before any validation code can touch it (compared under the lock).
         const validated = snapshotFieldRowForRecheck(row)
         sheetId = String(row.sheet_id)
-        const currentOrder = Number(row.order ?? 0)
+        let currentOrder = Number(row.order ?? 0)
         const currentType = mapFieldType(String(row.type))
         const currentProperty = normalizeJson(row.property)
 
@@ -16976,9 +16979,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           bulkRecomputeRecordIds = liveRecordIds
         }
 
+        if (typeof desiredOrder === 'number') currentOrder = (await lockSheetFieldRows(query, sheetId)).get(fieldId) ?? currentOrder
         if (typeof desiredOrder === 'number' && desiredOrder !== currentOrder) {
           // T9-R1: a reorder shifts the fields BETWEEN old and new position — record each shifted field's order too.
-          await lockSheetFieldRows(query, sheetId)
           if (desiredOrder < currentOrder) {
             const shifted = ((await query(
               'UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 AND "order" < $3 AND id <> $4 RETURNING id, "order"',
