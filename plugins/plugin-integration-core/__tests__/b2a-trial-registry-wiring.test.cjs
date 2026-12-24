@@ -2527,7 +2527,7 @@ async function W2_activationWiresTheFenceIntoTheCrossPluginApi() {
 
 // A plugin call is service-shaped even when its input claims to be a user. These cases activate the real entry,
 // dispatch through the registered communication namespace, and wrap the real runner only to record that boundary.
-async function withLiveCommunication(sourceKind, test) {
+async function withLiveCommunication(sourceKind, test, { replayAnswer } = {}) {
   const world = activationContext([runnerRegistration({ sourceSystemType: sourceKind })], { liveSource: true, sourceKind })
   const entryPath = path.join(__dirname, '..', 'index.cjs')
   const runnerPath = path.join(LIB, 'pipeline-runner.cjs')
@@ -2545,7 +2545,7 @@ async function withLiveCommunication(sourceKind, test) {
       },
       async replayDeadLetter(input) {
         runnerInputs.replayDeadLetter.push(input)
-        return runner.replayDeadLetter(input)
+        return replayAnswer || runner.replayDeadLetter(input)
       },
     }
   }
@@ -2626,6 +2626,18 @@ async function communicationReplayIsRefusedBeforeItsStagingSourceRead() {
     assert.equal(runnerInputs.replayDeadLetter[0].runAs, 'service', 'replay also overwrites the caller-supplied run kind')
     assert.deepEqual(runnerInputs.runPipeline, [], 'the communication call entered replay, not the ordinary-run API')
   })
+}
+
+// An armed deployment refuses every replay from another plugin, so the runner's answer is given here.
+async function communicationReplayAnswersWithoutTheStoredRow() {
+  const stored = { id: 'dl_1', status: 'replayed', sourcePayload: { code: 'stored-row' }, transformedPayload: { code: 'mapped-row' } }
+  await withLiveCommunication(SYSTEM_KIND, async ({ runnerInputs, call }) => {
+    const answer = await call('replayDeadLetter', replayInput())
+    assert.deepEqual(answer, {
+      deadLetter: { id: 'dl_1', status: 'replayed', payloadRedacted: true }, replay: { metrics: { rowsFailed: 0 } },
+    })
+    assert.equal(runnerInputs.replayDeadLetter.length, 1)
+  }, { replayAnswer: { deadLetter: stored, replay: { metrics: { rowsFailed: 0 } } } })
 }
 
 async function communicationRunPipelineOverAnotherSourceKindRuns() {
@@ -3580,6 +3592,7 @@ const TESTS = [
   communicationRunPipelineRefusesAStagingServiceReadBeforeAnySheetRow,
   communicationRunPipelineCallerCannotNameTheStagingReader,
   communicationReplayIsRefusedBeforeItsStagingSourceRead,
+  communicationReplayAnswersWithoutTheStoredRow,
   communicationRunPipelineOverAnotherSourceKindRuns,
   // R-wave: the three runner-seam closures from the external post-merge review.
   R1_theRunnerThreadsTheB2aStanzaIntoTheSourceAdapter,
