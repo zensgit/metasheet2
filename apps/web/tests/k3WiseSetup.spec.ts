@@ -240,6 +240,41 @@ describe('K3 WISE setup helpers', () => {
     })
   })
 
+  it('never re-enables a disabled K3 system by saving the page', () => {
+    const saved = (kind: string, status: IntegrationExternalSystem['status']): IntegrationExternalSystem => ({
+      id: `${kind}-1`, tenantId: 'tenant_1', workspaceId: null, name: kind, kind,
+      role: kind === 'erp:k3-wise-webapi' ? 'target' : 'bidirectional', status, hasCredentials: true, capabilities: {},
+      config: kind === 'erp:k3-wise-webapi' ? { baseUrl: 'https://k3.example.test/' } : { mode: 'readonly', server: 'sql.example.test', allowedTables: ['dbo.t_ICItem'] },
+    })
+    const load = (status: IntegrationExternalSystem['status']) => ['erp:k3-wise-webapi', 'erp:k3-wise-sqlserver']
+      .reduce((form, kind) => applyExternalSystemToForm(form, saved(kind, status)), createDefaultK3WiseSetupForm())
+
+    // Disabled when loaded: the box is unticked and neither system's status is named.
+    const disabled = load('inactive')
+    expect(disabled.sqlEnabled).toBe(false)
+    expect(buildK3WiseSetupPayloads(disabled).webApi).not.toHaveProperty('status')
+    expect(buildK3WiseSetupPayloads(disabled).sqlServer).toBeNull()
+    // Ticking the SQL box is the explicit choice, and it does not reach the WebAPI target.
+    disabled.sqlEnabled = true
+    expect(buildK3WiseSetupPayloads(disabled).sqlServer).toMatchObject({ id: 'erp:k3-wise-sqlserver-1', status: 'active' })
+    expect(buildK3WiseSetupPayloads(disabled).webApi).not.toHaveProperty('status')
+
+    // Enabled or failing when loaded: a page opened earlier must not undo a later disable.
+    for (const status of ['active', 'error'] as const) {
+      const form = load(status)
+      expect(form.sqlEnabled).toBe(true)
+      const payloads = buildK3WiseSetupPayloads(form)
+      expect(payloads.webApi).not.toHaveProperty('status')
+      expect(payloads.sqlServer).not.toHaveProperty('status')
+      form.sqlEnabled = false
+      expect(buildK3WiseSetupPayloads(form).sqlServer).toMatchObject({ status: 'inactive' })
+    }
+
+    // A system that does not exist yet is created enabled, as before.
+    const fresh = Object.assign(createDefaultK3WiseSetupForm(), { sqlEnabled: true })
+    expect(buildK3WiseSetupPayloads(fresh)).toMatchObject({ webApi: { status: 'active' }, sqlServer: { status: 'active' } })
+  })
+
   it('does not create a SQL Server system when disabled and no prior system exists', () => {
     const form = createDefaultK3WiseSetupForm()
     Object.assign(form, {

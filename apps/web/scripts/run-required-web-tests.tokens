@@ -510,6 +510,7 @@ multitable-template-center-view
 multitable-template-detail-view
 multitable-template-save-as
 multitable-timeline-view
+multitable-transform-records-editor.spec.ts
 multitable-trash-fe
 multitable-ui
 multitable-view-display-prefs-util
@@ -650,6 +651,7 @@ StockPreparationUnconfirmableHold
 StockPreparationUnitConfirmView
 StockPreparationWorkspace
 StockPreparationYidaConnectionReuse
+StockPreparationYidaFieldValue
 StockPreparationYidaOptions
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview

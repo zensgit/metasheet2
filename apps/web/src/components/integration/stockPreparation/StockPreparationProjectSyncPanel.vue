@@ -1652,22 +1652,24 @@ async function runFromHome() {
     return { open: false, cancelled: outcome.kind === 'cancelled', message: bi(targetNoticeText.value.zh, targetNoticeText.value.en) }
   }
   const { report } = outcome
+  // The home list is on screen when the project is not opened: say whether this run changed what it lists.
+  const listChanged = outcome.createdSheet || outcome.mode === 'shared_recreated'
   const plan = report.steps.find(step => step.id === 'dry-run')
   if (report.verdict === 'not_written') {
     const message = outcome.mode === 'shared_recreated'
       ? bi('项目已恢复，已取消本次写入。', 'The project was restored. This write was cancelled.')
       : outcome.createdSheet ? bi('项目表已建立，已取消本次写入。', 'The project sheet was created. This write was cancelled.')
         : bi('已取消本次写入。', 'This write was cancelled.')
-    return { open: false, cancelled: true, message }
+    return { open: false, cancelled: true, listChanged, message }
   }
   if ((report.verdict === 'blocked' && !showsLargeBomPull.value) || report.verdict === 'not_run') {
     const stopped = report.steps.find(step => step.status === 'fail') ?? plan
     const reason = stopped ? reasonText(stopped) : bi('未完成拉取。', 'Pull did not finish.')
     const message = outcome.createdSheet ? bi(`项目表已建立。${reason}`, `The project sheet was created. ${reason}`) : reason
-    return { open: false, cancelled: false, message }
+    return { open: false, cancelled: false, listChanged, message }
   }
   if (['partial', 'interrupted', 'write_unconfirmed', 'write_counts_unavailable'].includes(report.verdict)) {
-    return { open: false, cancelled: false,
+    return { open: false, cancelled: false, listChanged: true,
       message: bi('写入结果需要核对。请先打开这个项目检查已写入的记录，再决定是否重新拉取。',
         'Check the records already written to this project before pulling again.') }
   }
