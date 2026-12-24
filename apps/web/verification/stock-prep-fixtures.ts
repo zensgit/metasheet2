@@ -2862,12 +2862,14 @@ export async function installStockPrepRoutes(
 // 不是留在某一个 spec 文件里当私有函数:P2-1 的 G1 一度只有类名证据,正是因为这段代码只在 P0 那个
 // 文件里、别的 lane 够不着,而两处注释却都声称它被浏览器证过了。
 
-/** `--ms-color-primary` as the token sheet resolves it — read from the page, never retyped here. */
+/** Resolve the primary token inside the same theme scope as the workbench buttons. */
 export async function primaryFillRgb(page: Page): Promise<string> {
   return page.evaluate(() => {
+    const workspace = document.querySelector('.stock-prep')
+    if (!workspace) throw new Error('Stock preparation workspace is missing')
     const probe = document.createElement('span')
     probe.style.backgroundColor = 'var(--ms-color-primary)'
-    document.body.appendChild(probe)
+    workspace.appendChild(probe)
     const value = getComputedStyle(probe).backgroundColor
     probe.remove()
     return value
@@ -2959,14 +2961,18 @@ export interface StockPrepOpenOptions {
   routes?: StockPrepRouteOptions
 }
 
-/**
- * Install the fixture world, open the harness, and wait until the shell has actually painted a
- * panel. Returns the live route log.
- *
- * The wait is on the RAIL rather than on a timer: `stock-prep-tabs` renders unconditionally (the
- * D2 landing hold suspends the panel, never the rail), so it is the earliest honest "the shell is
- * up" signal, and every spec below then waits on whichever panel it is about.
- */
+export async function openStockPrepNavigation(page: Page): Promise<void> {
+  const toggle = page.getByTestId('stock-prep-navigation-toggle')
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
+  await page.getByTestId('stock-prep-tabs').waitFor({ state: 'visible' })
+}
+
+export async function clickStockPrepTab(page: Page, key: string): Promise<void> {
+  await openStockPrepNavigation(page)
+  await page.getByTestId('stock-prep-tab-' + key).click()
+}
+
+/** Install the fixture world, then wait for the navigation to mount even during the D2 landing hold. */
 export async function openStockPrepHarness(
   page: Page,
   options: StockPrepOpenOptions,

@@ -627,6 +627,17 @@ describe('grid paste without the async Clipboard API (plain-HTTP deployment)', (
     ])
   })
 
+  // The browser dispatches a paste where its caret is, and the range press keeps it from moving to the cell.
+  it('a press on a cell takes the caret away from where a click left it before', async () => {
+    const grid = await mountGrid()
+    const elsewhere = grid.get('thead')
+    window.getSelection()!.collapse(elsewhere, 0)
+    expect(window.getSelection()!.rangeCount).toBe(1)
+    await clickCell(grid, 0, 0)
+    expect(window.getSelection()!.rangeCount).toBe(0)
+    expect(document.activeElement).toBe(grid.get('.meta-grid'))
+  })
+
   it('a caret inside an editable element keeps its native paste even while the grid root has focus', async () => {
     vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'false')
     removeClipboardApi()

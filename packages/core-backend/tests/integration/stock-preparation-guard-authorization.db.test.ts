@@ -5,6 +5,7 @@ import { assertAuthorizationOperationSchema } from '../../src/admin/authorizatio
 import * as preview from '../../src/db/migrations/zzzz20261219203000_stock_prep_verified_preview_state_version'
 import * as execution from '../../src/db/migrations/zzzz20261221080000_stock_prep_execution_checks'
 import * as reduction from '../../src/db/migrations/zzzz20261221100000_stock_prep_selected_reduction_receipt'
+import * as receiptRules from '../../src/db/migrations/zzzz20261223080000_stock_prep_source_material_rules'
 
 // Use only the existing synthetic, fully migrated and empty permission-fence fixture.
 const url = process.env.PERMISSION_COMMAND_FENCE_DATABASE_URL
@@ -79,6 +80,7 @@ describe.runIf(url)('stock preparation preview rollback on an isolated fully mig
 const guards = [
   { migration: execution, schema: 'stock_prep_execution_guard', table: 'stock_prep_execution_checks' },
   { migration: reduction, schema: 'stock_prep_reduction_guard', table: 'integration_stock_prep_selected_reduction_receipt' },
+  { migration: receiptRules, schema: 'stock_prep_receipt_rules_guard', table: 'integration_stock_prep_selected_source' },
 ]
 
 describe.runIf(url)('stock preparation append-only guards on an isolated fully migrated database', () => {
@@ -98,7 +100,7 @@ describe.runIf(url)('stock preparation append-only guards on an isolated fully m
     })
   })
 
-  it.each(guards)('restricts $schema and rejects mutation even for empty statements', async ({ schema, table }) => {
+  it.each(guards)('restricts the trigger function and its $schema', async ({ schema, table }) => {
     await isolated(async tx => {
       const { rows } = await sql`
         SELECT p.prosecdef, p.proconfig,
@@ -109,6 +111,11 @@ describe.runIf(url)('stock preparation append-only guards on an isolated fully m
         WHERE NOT t.tgisinternal AND t.tgrelid=${'public.' + table}::regclass AND n.nspname=${schema}
       `.execute(tx)
       expect(rows).toEqual([{ prosecdef: false, proconfig: ['search_path=pg_catalog'], open_schema: false, open_function: false }])
+    })
+  })
+
+  it.each(guards.filter(guard => guard.migration !== receiptRules))('rejects mutation on $table even for empty statements', async ({ table }) => {
+    await isolated(async tx => {
       const name = sql.id('public', table)
       await refused(tx, () => sql`UPDATE ${name} SET tenant_id=tenant_id WHERE false`.execute(tx), '55000')
       await refused(tx, () => sql`DELETE FROM ${name} WHERE false`.execute(tx), '55000')

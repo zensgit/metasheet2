@@ -237,6 +237,29 @@ describe('multitable embed host guards', () => {
     expect(router.currentRoute.value.query.keepme).toBe('1')
   })
 
+  it.each([
+    ['sheet_orders', 'view_grid', true],
+    ['sheet_deals', 'view_grid', false],
+    ['sheet_orders', 'view_schedule', false],
+  ] as const)('keeps a pending Yida settings request only on its own route (%s / %s)', async (sheetId, viewId, sameTarget) => {
+    const { router } = await mountRouteHost('/multitable/sheet_orders/view_grid?stockPrepYida=settings&keepme=1')
+    const grid = () => container?.querySelector('[data-workbench-sheet-id]')
+    expect(grid()?.getAttribute('data-workbench-sheet-id')).toBe('sheet_orders')
+    expect(grid()?.getAttribute('data-workbench-view-id')).toBe('view_grid')
+    expect(router.currentRoute.value.query.stockPrepYida).toBe('settings')
+    // A host can resolve the base while the initialization check is still running.
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      data: { type: 'mt:navigate', baseId: 'base_ops', sheetId, viewId, requestId: 'settings-entry' },
+    }))
+    await vi.waitFor(() => expect(router.currentRoute.value.query.baseId).toBe('base_ops'))
+    expect(router.currentRoute.value.params).toMatchObject({ sheetId, viewId })
+    expect(grid()?.getAttribute('data-workbench-sheet-id')).toBe(sheetId)
+    expect(grid()?.getAttribute('data-workbench-view-id')).toBe(viewId)
+    expect(router.currentRoute.value.query.stockPrepYida).toBe(sameTarget ? 'settings' : undefined)
+    expect(router.currentRoute.value.query.keepme).toBe('1')
+  })
+
   it('#5750 keeps ?baseId= in the URL when the applied context carries no base id', async () => {
     const { router } = await mountRouteHost('/multitable/sheet_orders/view_grid?baseId=base_ops&keepme=1')
     expect(router.currentRoute.value.query.baseId).toBe('base_ops')

@@ -23,6 +23,7 @@
 // The three calls themselves live on `createStockPrepRefreshQueueApi` (refreshQueue.ts), so the page keeps ONE test seam
 // and this module imports refreshQueue.ts one way only (no import cycle).
 import { receiptCompleteFor, type StockPrepRefreshHold, type StockPrepRefreshPageSummary, type StockPrepRefreshReceipt } from './refreshQueue'
+import { defaultPlan, parsePlan, type DispositionPlan } from './materialDisposition'
 
 /** Mirrors of the server's closed allow-lists (http-routes.cjs). CP-BODY pins them against the plugin source. */
 export const STOCK_PREP_REFRESH_CHANGE_PLAN_QUERY_KEYS = Object.freeze(['tenantId', 'recordCursor', 'recordLimit', 'receipt'])
@@ -198,8 +199,29 @@ export function materialRulesBindingFor(page: StockPrepChangePlanPage | null, pr
   return binding
 }
 
+export interface RulesAtReceipt {
+  version: number
+  active: DispositionPlan
+}
+
+// Only the private response can establish a batch's historical rules. An absent
+// snapshot is never reconstructed from the editable, current order settings.
+export function receiptRulesFor(page: StockPrepChangePlanPage | null, projectNo: string): RulesAtReceipt | null {
+  const binding = materialRulesBindingFor(page, projectNo)
+  const snapshot = objectValue(page?.materialRulesAtReceipt)
+  if (!snapshot || binding?.status !== 'active' || Object.keys(snapshot).length !== 2
+    || !Object.prototype.hasOwnProperty.call(snapshot, 'active') || !Object.prototype.hasOwnProperty.call(snapshot, 'version')) return null
+  const version = snapshot.version
+  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0 || version > binding.version) return null
+  const active = parsePlan(snapshot.active)
+  if (!active || (version === 0 && (active.preset !== 'std' || active.name !== defaultPlan('std').name
+    || Object.keys(active.overrides).length || active.actions || active.manual))) return null
+  return { version, active }
+}
+
 export interface StockPrepChangePlanPage {
   materialRulesBinding?: StockPrepMaterialRulesBinding
+  materialRulesAtReceipt?: RulesAtReceipt | null
   selectedDispatch?: unknown
   restoredQuantityReviewContext?: unknown
   restoredQuantityReviews?: unknown

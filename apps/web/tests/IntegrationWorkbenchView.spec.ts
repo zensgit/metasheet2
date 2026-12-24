@@ -537,7 +537,8 @@ describe('IntegrationWorkbenchView', () => {
     app.mount(container)
     await flushUi()
 
-    expect(container.textContent).toContain('数据工厂')
+    expect(container.textContent).toContain('实施设置')
+    expect(container.textContent).toContain('返回连接器目录')
     expect(container.textContent).toContain('新增或管理连接')
     expect(container.textContent).toContain('使用 K3 WISE 预设')
     expect(container.textContent).toContain('已配置连接 4 个（可编辑 / 复制 / 停用 / 删除） · 4 个适配器 · 3 个 staging 表')
@@ -1574,6 +1575,18 @@ describe('IntegrationWorkbenchView', () => {
     expect(externalSystemBodies).toHaveLength(2)
     expect(container.textContent).toContain('无法把多维表设为写回目标')
     expect(container.textContent).not.toContain('belongs to the tenant-wide scope')
+  })
+
+  it('换了站点而没有重填认证信息时，给出中文说明，不上英文原文', async () => {
+    await mountWithEmptyInventory(() => new Response(
+      JSON.stringify({
+        ok: false,
+        error: { code: 'EXTERNAL_SYSTEM_CREDENTIAL_REBIND_REQUIRED', message: 'the address moves to another origin' },
+      }),
+      { status: 409, headers: { 'Content-Type': 'application/json' } },
+    ))
+    expect(container.textContent).toContain('原来的认证信息不会跟过去')
+    expect(container.textContent).not.toContain('the address moves to another origin')
   })
 
   it('正控：其它 error code 照旧直出服务端 message，不被当成作用域不匹配', async () => {
