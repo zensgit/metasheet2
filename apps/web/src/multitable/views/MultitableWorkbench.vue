@@ -4564,15 +4564,20 @@ function onAddManualChild(recordId: string): void {
   const { sheetId, destination } = decision
   manualRowDialog.value.parent = { sheetId, recordId, destination, shown: destination }
   // A manual component's name is never split, and the server compares it with a linked parent's.
-  if (!isManualRowRecord(recordId)) void showUnsplitParentName(manualRowDialog.value.parent)
+  if (!isManualRowRecord(recordId)) void showUnsplitParentName(manualRowDialog.value.parent, manualRowDialog.value.identity ?? null)
 }
 
-/** Never holds the dialog up. A late answer reaches only the `parent` it was asked for, which a closed dialog has dropped. */
-async function showUnsplitParentName(parent: NonNullable<typeof manualRowDialog.value.parent>): Promise<void> {
-  const { sheetId, destination } = parent
+/**
+ * Never holds the dialog up. A late answer reaches only the `parent` it was asked for, which a closed dialog has dropped,
+ * and only the user it was fetched for.
+ */
+async function showUnsplitParentName(
+  parent: NonNullable<typeof manualRowDialog.value.parent>, identity: ReturnType<typeof grid.captureWriteIdentity> | null,
+): Promise<void> {
+  const { sheetId, recordId, destination } = parent
   try {
-    const options = await workbench.client.listManualRowParentOptions(sheetId, { q: destination.code, limit: 50 })
-    if (manualRowDialog.value.submitting || workbench.activeSheetId.value !== sheetId) return
+    const options = await workbench.client.listManualRowParentOptions(sheetId, { component: recordId, limit: 1 })
+    if (manualRowDialog.value.submitting || workbench.activeSheetId.value !== sheetId || !grid.isWriteIdentityCurrent(identity)) return
     parent.shown = { ...destination, name: manualChildParentName(options, destination) }
   } catch { /* The component's own name stays. */ }
 }
