@@ -926,7 +926,8 @@ const INTEGRATION_PAGE_MAX_OFFSET = 10_000
 export async function fetchEveryIntegrationPage<T>(fetchPage: (page: { limit: number; offset?: number }) => Promise<T[]>): Promise<T[]> {
   const rows = new Map<unknown, T>()
   for (let offset = 0; offset <= INTEGRATION_PAGE_MAX_OFFSET; offset += INTEGRATION_PAGE_LIMIT) {
-    const page = await fetchPage({ limit: INTEGRATION_PAGE_LIMIT, ...(offset > 0 ? { offset } : {}) })
+    const data = await fetchPage({ limit: INTEGRATION_PAGE_LIMIT, ...(offset > 0 ? { offset } : {}) })
+    const page = Array.isArray(data) ? data : []
     for (const row of page) rows.set((row as { id?: unknown } | null)?.id ?? row, row)
     if (page.length < INTEGRATION_PAGE_LIMIT) break
   }
@@ -934,17 +935,14 @@ export async function fetchEveryIntegrationPage<T>(fetchPage: (page: { limit: nu
 }
 
 export async function listWorkbenchExternalSystems(scope: IntegrationScope = {}, options: { all?: boolean } = {}): Promise<WorkbenchExternalSystem[]> {
-  const fetchRows = async (page: { limit?: number; offset?: number }): Promise<WorkbenchExternalSystem[]> => {
-    const query = buildQueryString({
-      tenantId: scope.tenantId,
-      workspaceId: scope.workspaceId,
-      ...page,
-    })
-    const response = await apiFetch(`/api/integration/external-systems${query ? `?${query}` : ''}`)
-    const data = await parseIntegrationResponse<WorkbenchExternalSystem[]>(response)
-    return Array.isArray(data) ? data : []
+  const request = (page?: { limit: number; offset?: number }) => {
+    const query = buildQueryString({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, ...page })
+    return apiFetch(`/api/integration/external-systems${query ? `?${query}` : ''}`)
   }
-  return options.all ? fetchEveryIntegrationPage(fetchRows) : fetchRows({})
+  const data = options.all
+    ? await fetchEveryIntegrationPage(async (page) => await parseIntegrationResponse<WorkbenchExternalSystem[]>(await request(page)))
+    : await parseIntegrationResponse<WorkbenchExternalSystem[]>(await request())
+  return Array.isArray(data) ? data : []
 }
 
 // ---------------------------------------------------------------------------
