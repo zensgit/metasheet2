@@ -30,6 +30,7 @@ import {
   isAutomationStepOutputsEnabled,
   isCallConnectionActionEnabled,
   parsePersistedCallConnectionConfig,
+  rowReferenceColumn,
   usesStepOutputs,
   type CallConnectionBinding,
   type CallConnectionConfig,
@@ -38,9 +39,11 @@ import {
   parsePersistedTransformRecordsConfig,
   TRANSFORM_RECORDS_ACTION_TYPE,
   transformRows,
+  transformTooLarge,
   transformSourceColumns,
   type TransformRecordFn,
 } from './automation-transform-records'
+import type { PickedRow } from '../integration/automation-picked-row'
 import { checkRunIntegrationJobRuleSheet } from './automation-run-integration-job-rule-sheet'
 import type { ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
 
@@ -54,6 +57,8 @@ export interface CallConnectionRunInput {
   ruleCreatedBy: string
   /** The step's structural path; only a top-level step has a bare index. */
   stepPath: string | undefined
+  /** Who asked: the schedule unless a person is previewing. */
+  origin?: 'schedule' | 'steps_preview'
 }
 
 export interface CallConnectionRunDeps {
@@ -65,7 +70,11 @@ export interface CallConnectionRunDeps {
   /** Takes a port call that outlives its step, so that shutdown can wait for it. */
   track(task: Promise<unknown>): void
   timeoutMs?: number
+  /** Manual preview only: takes a completed step's rows. A scheduled run has no such receiver. */
+  deliver?(rows: DeliveredRows): void
 }
+
+export type DeliveredRows = Readonly<{ columns: readonly string[]; rows: ReadonlyArray<Readonly<Record<string, unknown>>> }>
 
 class Stop extends Error {
   constructor(readonly reason: StepOutputReason, readonly extra: Partial<Pick<StepOutput, 'errorClass' | 'capReached'>> = {}) {
@@ -75,8 +84,8 @@ class Stop extends Error {
 
 /** The handles of what this execution's steps published. Keyed by the store, so they go when it goes. */
 const handles = new WeakMap<RuleRunValueStore, Map<string, RunValueRef>>()
-/** Per running execution: the tenant it reads for (a transform has no binding to take it from) and each step's columns. */
-const running = new Map<string, Readonly<{ tenantId: string; columns: ReadonlyMap<string, readonly string[]> }>>()
+/** Per running execution: the tenant it reads for (a transform has no binding to take it from), each step's columns, and the picked row. */
+const running = new Map<string, Readonly<{ tenantId: string; columns: ReadonlyMap<string, readonly string[]>; row?: PickedRow }>>()
 export const runningConnectionRunCount = (): number => running.size
 
 /**
@@ -87,6 +96,7 @@ export async function withCallConnectionOutputs<T>(
   executionId: string,
   steps: ReadonlyArray<{ type: string; config?: unknown }>,
   run: () => Promise<T>,
+  row?: PickedRow,
 ): Promise<T> {
   const configs = steps.map((step) => (step.type === CALL_CONNECTION_ACTION_TYPE ? parsePersistedCallConnectionConfig(step.config) : undefined))
   const tenants = new Set(configs.flatMap((config) => (config ? [config.binding.tenantId] : [])))
@@ -102,7 +112,7 @@ export async function withCallConnectionOutputs<T>(
   }
   return runWithStepOutputs({ runId: executionId, tenantId }, plan, async (store) => {
     handles.set(store, new Map())
-    running.set(executionId, { tenantId, columns: new Map(plan.producers.map(({ stepKey, columns }) => [stepKey, columns])) })
+    running.set(executionId, { tenantId, columns: new Map(plan.producers.map(({ stepKey, columns }) => [stepKey, columns])), ...(row ? { row } : {}) })
     try {
       return await run()
     } finally {
@@ -196,11 +206,8 @@ async function withinTimeLimit<T>(deps: CallConnectionRunDeps, run: (limit: Time
   }
 }
 
-async function readAndPublish(
-  input: CallConnectionRunInput,
-  deps: CallConnectionRunDeps,
-  { signal, throwIfStopped, untilStopped }: TimeLimit,
-): Promise<StepOutput['counts']> {
+/** Everything a read must pass before it is sent; asks the port to describe the read, never to make it. */
+async function admitRead(input: CallConnectionRunInput, deps: CallConnectionRunDeps, { untilStopped }: TimeLimit) {
   if (!isCallConnectionActionEnabled()) throw new Stop('action_disabled')
   const config = parsePersistedCallConnectionConfig(input.config)
   const position = input.stepPath !== undefined && /^\d+$/.test(input.stepPath) ? Number(input.stepPath) : null
@@ -234,6 +241,22 @@ async function readAndPublish(
     || !sameList(described.columns, config.output.columns)
   ) throw new Stop('operation_changed')
 
+  return { config, position, port, context, store, published }
+}
+
+/** Would this step still be let through? Null, or the reason it would not. Reads nothing. */
+export async function recheckCallConnectionStep(input: CallConnectionRunInput, deps: CallConnectionRunDeps): Promise<StepOutputReason | null> {
+  try {
+    await withinTimeLimit(deps, (limit) => admitRead(input, deps, limit))
+    return null
+  } catch (error) {
+    return error instanceof Stop ? error.reason : 'authority_unavailable'
+  }
+}
+
+async function readAndPublish(input: CallConnectionRunInput, deps: CallConnectionRunDeps, limit: TimeLimit): Promise<StepOutput['counts']> {
+  const { signal, throwIfStopped, untilStopped } = limit
+  const { config, position, port, context, store, published } = await admitRead(input, deps, limit)
   const inputs = resolveInputs(config, position, input.executionId, store, published)
   const result = sanitizeConnectionCallResult(await untilStopped(() => port.callRead({
     context,
@@ -242,7 +265,7 @@ async function readAndPublish(
     rowSource: config.rowSource,
     signal,
     checkpoint: async () => throwIfStopped(),
-    automation: { executionId: input.executionId, stepPath: input.stepPath as string, origin: 'schedule' },
+    automation: { executionId: input.executionId, stepPath: input.stepPath as string, origin: input.origin ?? 'schedule' },
   })))
   if (result.reason !== 'ok' || !result.data) {
     throw new Stop(result.reason === 'ok' ? 'source_error' : result.reason, {
@@ -252,13 +275,16 @@ async function readAndPublish(
   }
   const { columns, rows } = result.data
   if (!sameList(columns, config.output.columns)) throw new Stop('source_error')
-  return publish(config, rows, store, published)
+  const counts = publish(config, rows, store, published)
+  deps.deliver?.({ columns: config.output.columns, rows })
+  return counts
 }
 
 export interface TransformRunInput {
   config: unknown
   executionId: string
   stepPath: string | undefined
+  deliver?: CallConnectionRunDeps['deliver']
 }
 
 /**
@@ -283,18 +309,28 @@ export async function runTransformRecordsStep(
   // The save gate checked this too; a rule stored another way must not read a hole as "empty". Judged by the declared
   // columns, not by a row: a read that found nothing has none.
   const sourceColumns = own.columns.get(config.source.fromStep) ?? []
-  if (transformSourceColumns(config).some(({ column }) => !sourceColumns.includes(column))) return { output: settle('config_invalid') }
+  const row = config.source.withRow ? own.row : undefined
+  if (config.source.withRow && !row) return { output: settle('input_unresolved') }
+  const rowColumns = Object.keys(row ?? {})
+  if (
+    rowColumns.some((column) => sourceColumns.includes(column))
+    || transformSourceColumns(config).some(({ column }) => !sourceColumns.includes(column) && !rowColumns.includes(column))
+  ) return { output: settle('config_invalid') }
   let rows
   try {
-    rows = store.resolveRows(published.get(config.source.fromStep), config.source, Number(input.stepPath), scope)
+    rows = store.resolveRows(published.get(config.source.fromStep), { fromStep: config.source.fromStep }, Number(input.stepPath), scope)
   } catch (error) {
     if (isRunValueStoreError(error)) return { output: settle('input_unresolved') }
     throw error
   }
+  if (row) rows = rows.map((source) => ({ ...row, ...source }))
   try {
+    if (transformTooLarge(rows, config)) throw new Stop('output_too_large')
     const result = transformRows(rows, config, await loadTransformRecord())
     if (result.ok === false) return { output: settle('transform_failed'), failed: { rows: result.failedRows, fields: result.failedFields } }
-    return { output: settle('ok', publish(config, result.rows, store, published)) }
+    const counts = publish(config, result.rows, store, published)
+    input.deliver?.({ columns: config.output.columns, rows: result.rows })
+    return { output: settle('ok', counts) }
   } catch (error) {
     // The engine's own text quotes the values; only the closed reason leaves.
     return { output: settle(error instanceof Stop ? error.reason : 'transform_failed') }
@@ -311,6 +347,19 @@ function resolveInputs(
 ): ConnectionCallInputs {
   const { key, pageIndex } = config.inputs
   const page = pageIndex !== undefined ? { pageIndex } : {}
+  const row = running.get(executionId)?.row
+  // A rule that waits for a picked row reads nothing without one, whether or not this step uses it.
+  if (config.rowInput && !row) throw new Stop('input_unresolved')
+  const rowColumn = key === undefined ? null : rowReferenceColumn(key)
+  if (rowColumn !== null) {
+    const value = row && Object.prototype.hasOwnProperty.call(row, rowColumn) ? row[rowColumn] : null
+    try {
+      return { ...page, key: requireBusinessKey(value) }
+    } catch (error) {
+      if (isRunValueStoreError(error)) throw new Stop('input_unresolved')
+      throw error
+    }
+  }
   if (key === undefined || !key.includes('{{')) return { ...page, ...(key !== undefined ? { key } : {}) }
   try {
     const stepKey = /^\{\{\s*steps\.(\w+)\./.exec(key)?.[1] ?? ''
