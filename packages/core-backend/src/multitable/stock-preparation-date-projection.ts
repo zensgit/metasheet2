@@ -3,7 +3,7 @@ import { loadDeniedRecordIds, loadRowLevelReadDenyEnabledStrict } from './permis
 import type { QueryFn } from './record-write-service'
 import { isManualSupplementRow } from './stock-preparation-manual-rows'
 import type { ManualRowsDerivedFieldIds } from './stock-preparation-manual-rows-gate'
-import { computeEffectiveDemandDates, resolveDemandDateParents } from './stock-preparation-effective-demand-dates'
+import { computeEffectiveDemandDates, resolveDemandDateParents, type DemandDateRow } from './stock-preparation-effective-demand-dates'
 
 type DateSheet = {
   sheet: string
@@ -36,6 +36,44 @@ function componentPair(code: string | null, name: string | null) {
   return code?.trim() && name?.trim() ? JSON.stringify([code.trim(), name.trim()]) : null
 }
 
+/**
+ * The component each (图号, 名称) text names, for a manual row whose parent is text only; null = more than one.
+ * A component answers to its own pair, and to the pair its PLM children carry: a pull keeps only the first segment of a
+ * name on the component's own row (「MOTOR」) but writes the unsplit text on its children (「MOTOR Y2-90」), and a copied
+ * child or the parent picker brings that text. The child's PLM path, not its text, says which row is the parent.
+ * 图号 alone never matches: different parts can share one.
+ */
+function componentsByLabel(source: readonly Source[], located: readonly DemandDateRow[], denied: ReadonlySet<string>) {
+  const byLabel = new Map<string, string | null>()
+  const ownPair = new Map<string, string>()
+  for (const row of source) {
+    const pair = componentPair(row.code, row.name)
+    if (!row.active || !pair) continue
+    ownPair.set(row.id, pair)
+    byLabel.set(pair, byLabel.has(pair) ? null : row.id)
+  }
+  const carried = new Map<string, { parentId: string | null; readable: boolean }>()
+  source.forEach((row, index) => {
+    const pair = componentPair(row.parent_code, row.parent_name)
+    const parentId = row.linked ? null : located[index].parentRecordId
+    if (!pair || !parentId) return
+    const known = carried.get(pair)
+    // Components with the same own pair stay ambiguous under the longer text too. They are one part used in several
+    // places, or parts that differ only after the first space: the picker lists one name per 图号, maybe the other's.
+    const shared = byLabel.get(ownPair.get(parentId) ?? '') === null
+    carried.set(pair, {
+      parentId: shared || (known && known.parentId !== parentId) ? null : parentId,
+      readable: !denied.has(row.id) || Boolean(known?.readable),
+    })
+  })
+  for (const [pair, { parentId, readable }] of carried) {
+    if (byLabel.has(pair)) {
+      if (byLabel.get(pair) !== parentId) byLabel.set(pair, null)
+    } else if (readable) byLabel.set(pair, parentId) // A denied child can make a pair ambiguous, never supply one.
+  }
+  return byLabel
+}
+
 // Calculate over the committed project tree, including ancestors outside the displayed page.
 // A missing or unreadable ancestor cannot donate a date. Keeping calculations out of the
 // manual date column preserves the distinction between clearing an override and setting it.
@@ -66,17 +104,9 @@ export async function readStockPreparationDateProjection(
     [sheet, ids.key, ids.active, path, demandDate, leadTimeDays, ids.componentCode, ids.componentName,
       ids.parent.code, ids.parent.name, ids.projectNo, project],
   )).rows as Source[]
-  const byLabel = new Map<string, string | null>()
-  if (mayReadLabels) {
-    for (const row of source) {
-      const pair = componentPair(row.code, row.name)
-      if (row.active && pair) byLabel.set(pair, byLabel.has(pair) ? null : row.id)
-    }
-  }
   const inputs = source.map(row => {
     const manualRow = isManualSupplementRow({ recordId: row.id, createdBy: row.created_by, key: row.identity, objectId: scope.objectId })
-    const parentLabel = manualRow && !row.linked && mayReadLabels ? componentPair(row.parent_code, row.parent_name) : null
-    const resolved = row.linked ? row.parent_id : parentLabel ? byLabel.get(parentLabel) : null
+    const resolved = row.linked ? row.parent_id : null
     const readable = !denied.has(row.id)
     return {
       recordId: row.id, active: row.active, manualRow,
@@ -90,8 +120,19 @@ export async function readStockPreparationDateProjection(
       leadTimeDays: readable ? row.lead : null,
     }
   })
+  const rows = resolveDemandDateParents(inputs, resolveMultitableBusinessTimezone())
+  if (mayReadLabels) {
+    const byLabel = componentsByLabel(source, rows, denied)
+    source.forEach((row, index) => {
+      if (!inputs[index].manualRow || row.linked) return
+      const parentId = byLabel.get(componentPair(row.parent_code, row.parent_name) ?? '')
+      if (!parentId) return
+      if (denied.has(parentId)) rows[index].parentAmbiguous = true
+      else rows[index].parentRecordId = parentId
+    })
+  }
   const selected = new Set(recordIds)
-  const dates = computeEffectiveDemandDates(resolveDemandDateParents(inputs, resolveMultitableBusinessTimezone()))
+  const dates = computeEffectiveDemandDates(rows)
     .filter(row => selected.has(row.recordId) && !denied.has(row.recordId))
     .map(({ recordId, effectiveDemandDate, status, valid }) => ({ recordId, effectiveDemandDate, status, valid }))
   return { available: true, manualDateFieldId: demandDate, dates }

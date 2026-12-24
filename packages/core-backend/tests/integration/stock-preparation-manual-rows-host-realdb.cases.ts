@@ -56,6 +56,9 @@
  *   MR3-RD-12 rule P5 is no oracle: 修改 refuses (403) before it compares the request with a cell — or a row — the actor
  *             may not read (图号 hidden for a change of the parent, 父组件图号 hidden for a change of the 图号, a row the
  *             row policy denies), with ONE answer for every guess and every `expectedVersion`; nothing is written.
+ *   MR3-RD-13 the demand date of a manual row under a PLM component whose name has a space: a copied PLM child and a row
+ *             added with the picker's entry carry the unsplit name and are dated like the PLM child, with and without the
+ *             sheet's parent setting.
  * Values-free: every id is synthetic and per-run.
  */
 import { createRequire } from 'module'
@@ -85,6 +88,7 @@ const { syncStockPreparationContractOptionsForObject } = require(path.join(PLUGI
 const projectTargetStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-project-target-store.cjs')) as any
 const projectTargetsLib = require(path.join(PLUGIN_LIB, 'stock-preparation-project-targets.cjs')) as any
 const ownBaseLib = require(path.join(PLUGIN_LIB, 'stock-preparation-own-base.cjs')) as any
+const { splitNameAndSpec } = require(path.join(PLUGIN_LIB, 'stock-preparation-bom-expansion.cjs')).__internals as any
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
@@ -1472,6 +1476,43 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       const landed = await edit(id, parent(main, other, 'Synthetic parent'), { expectedVersion: before.version })
       expect(landed.status, JSON.stringify(landed.body)).toBe(200)
       expect((await row(id))!.version).toBe(before.version + 1)
+    })
+
+    test('MR3-RD-13 a manual row that carries the unsplit parent name of its PLM siblings is dated like them, with and without the parent setting', async () => {
+      actor = WRITER
+      const stack = await provision('unsplitname', { lock: true })
+      const [plmParent, plmChild] = ['p', 'c'].map(suffix => `rec_mrp1_us_${suffix}_${TOKEN}`)
+      const code = 'SYN-US'
+      const full = 'MOTOR Y2-90  B5 '
+      const plmRow = (path: string[], cells: Record<string, unknown>) => ({ projectNo: stack.projectNo, idempotencyKey: JSON.stringify({ path }),
+        componentSourceId: path.at(-1), path: JSON.stringify(path), totalQuantity: 1, active: true, ...cells })
+      await insertRow(stack, plmParent, plmRow(['A', 'P'], { componentCode: code, componentName: splitNameAndSpec(full).componentName, demandDate: '2027-03-31' }), null)
+      await insertRow(stack, plmChild, plmRow(['A', 'P', 'C'], { componentName: 'Bearing', parentComponentCode: code, parentComponentName: full, leadTimeDays: 5 }), null)
+      const dated = async (id: string) => {
+        const res = await http().post(`/api/multitable/sheets/${stack.sheetId}/stock-prep-effective-demand-dates`).send({ recordIds: [id] })
+        expect(res.status, JSON.stringify(res.body)).toBe(200)
+        return res.body.data.dates.map((date: Record<string, unknown>) => [date.effectiveDemandDate, date.status])
+      }
+      const add = async (name: string | null) => idFromCreate(await create(stack, minimal(stack, { ...parent(stack, code, name), [phys(stack, 'leadTimeDays')]: 5 })))
+      const calculated = [['2027-03-26', 'calculated']]
+      await q("INSERT INTO orgs(org_id, origin, created_by) VALUES ($1, 'auto', 'test')", [tenantId])
+      await q('INSERT INTO user_orgs(user_id, org_id, is_active) VALUES ($1, $2, true)', [WRITER.id, tenantId])
+      try {
+        expect(await dated(plmChild)).toEqual(calculated)
+        for (const unnumbered of [false, true]) {
+          await enableParentSetting(stack, unnumbered)
+          const copy = idFromCreate(await http().post(`/api/multitable/records/${plmChild}/manual-copy`).send({}))
+          expect((await row(copy))!.data[pair(stack).name]).toBe(full)
+          expect(await dated(copy)).toEqual(calculated)
+          const offered = (await options(stack, { q: code, limit: '50' })).body.data
+          expect(offered.items[0]).toMatchObject({ code, name: full, kind: 'parent' })
+          expect(await dated(await add(offered.items[0].name))).toEqual(calculated)
+          expect(await dated(await add('MOTOR Y2-100'))).toEqual([[null, 'needs_review']])
+        }
+      } finally {
+        await q('DELETE FROM user_orgs WHERE org_id = $1', [tenantId])
+        await q('DELETE FROM orgs WHERE org_id = $1', [tenantId])
+      }
     })
   })
 }
