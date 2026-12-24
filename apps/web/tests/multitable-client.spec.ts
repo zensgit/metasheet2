@@ -883,6 +883,19 @@ describe('MultitableApiClient', () => {
     })
   })
 
+  it('names the record an attachment is removed from, when there is one', async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ ok: true, data: { deleted: 'att_1' } }), { status: 200 }))
+    const client = new MultitableApiClient({ fetchFn })
+
+    await client.deleteAttachment('att_1', 'rec_copy')
+    await client.deleteAttachment('att_1')
+
+    expect(fetchFn.mock.calls).toEqual([
+      ['/api/multitable/attachments/att_1?recordId=rec_copy', { method: 'DELETE' }],
+      ['/api/multitable/attachments/att_1', { method: 'DELETE' }],
+    ])
+  })
+
   it('forwards AbortSignal to createRecord requests', async () => {
     const fetchFn = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       ok: true,

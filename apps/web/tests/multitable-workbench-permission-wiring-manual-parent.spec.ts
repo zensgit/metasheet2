@@ -552,7 +552,7 @@ describe('MP-W3 §12.7 ①: 图号 change and delete ask when other manual rows 
     expect(gridMock.deleteRecord).not.toHaveBeenCalled()
     confirmSpy.mockReturnValue(true)
     await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
-    expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_wb_manual')
+    expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_wb_manual', 3)
   })
 
   it('bulk delete: one question over the selected manual rows only (PLM rows are not asked about)', async () => {

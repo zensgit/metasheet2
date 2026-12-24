@@ -2150,6 +2150,33 @@ function isContentClassHold(hold) {
   return CONTENT_CLASS_HOLD_KINDS.includes(hold.kind) || isReconfirmContentHold(hold)
 }
 
+// A protected specification may move back to review before a confirmed plan
+// starts. A jointly changed name takes the planner's identity-conflict branch.
+function isOrdinaryProtectedSpecificationChange(detail) {
+  if (!isPlainObject(detail) || !isPlainObject(detail.fields) || !Object.hasOwn(detail.fields, 'componentSpec')) return false
+  const { fields } = detail
+  const changed = cell => isPlainObject(cell) && Object.hasOwn(cell, 'before') && Object.hasOwn(cell, 'after')
+    && cell.before !== cell.after
+  if (!changed(fields.componentSpec)) return false
+  const count = Object.keys(fields).length
+  // Preserve the existing single-field rule, including an explicit clearing.
+  if (count === 1) return detail.reason === 'plm_system_refresh'
+  if (count !== 2 || detail.reason !== 'component_identity_conflict' || !Object.hasOwn(fields, 'componentName')
+    || !changed(fields.componentName)) return false
+  return [fields.componentSpec, fields.componentName].every(cell => Object.keys(cell).length === 2
+    && (cell.before === null || typeof cell.before === 'string') && nonBlankString(cell.after) && cell.after.trim() === cell.after)
+}
+
+// Each member of a two-row reopening must be an ordinary specification refresh.
+// The single-row rule above also admits explicit clears and a joint identity edit.
+function isOrdinarySpecificationOnlyChange(detail) {
+  if (!isOrdinaryProtectedSpecificationChange(detail) || detail.reason !== 'plm_system_refresh'
+    || detail.inContinuation !== null || (detail.root !== undefined && detail.root !== false)) return false
+  const cell = detail.fields.componentSpec
+  return Object.keys(cell).length === 2 && (cell.before === null || typeof cell.before === 'string')
+    && nonBlankString(cell.after) && cell.after.trim() === cell.after
+}
+
 function isStructureClassHold(hold) {
   if (!isPlainObject(hold)) return false
   if (STRUCTURE_CLASS_HOLD_KINDS.includes(hold.kind)) return true
@@ -2397,6 +2424,8 @@ module.exports = {
   STRUCTURE_VERDICTS,
   VOLATILE_DETAIL_KEYS,
   isContentClassHold,
+  isOrdinaryProtectedSpecificationChange,
+  isOrdinarySpecificationOnlyChange,
   isStructureClassHold,
   changePlanRecordsFromHolds,
   changePlanFingerprintOf,

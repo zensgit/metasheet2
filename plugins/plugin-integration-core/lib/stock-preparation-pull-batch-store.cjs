@@ -780,6 +780,13 @@ function createStockPreparationPullBatchStore({ db, idGenerator, now } = {}) {
     assertRowInScope(batch, scope)
     return Object.freeze({
       linked: true,
+      // Only the execution list needs the private run reference. An unavailable batch remains
+      // distinguishable from no link. Never search for a replacement by ordinal or label.
+      ...(input.includeBatchEvidence === true ? {
+        history: batch && batch.id === link.batch_id && link.refresh_execution_id === input.refreshExecutionId
+          ? { executionRef: link.execution_ref, lane: link.lane, origin: batch.origin, displayDay: dayOrNull(batch.display_day) }
+          : null,
+      } : {}),
       batchId: link.batch_id,
       batchNo: batch ? intOrNull(batch.batch_no) : null,
       label: batch ? batch.label : null,

@@ -12,7 +12,7 @@ import { useNotificationInbox } from '../src/multitable/composables/useNotificat
 import type { MetaRecordSubscriptionNotification } from '../src/multitable/types'
 
 function notif(id: string, readAt: string | null = null): MetaRecordSubscriptionNotification {
-  return { id, sheetId: 's1', recordId: `rec_${id}`, userId: 'u1', eventType: 'record.updated', actorId: null, revisionId: null, commentId: null, createdAt: '2026-06-16T00:00:00Z', readAt }
+  return { id, sheetId: 's1', recordId: `rec_${id}`, userId: 'u1', eventType: 'record.updated', actorId: null, revisionId: null, commentId: null, message: null, createdAt: '2026-06-16T00:00:00Z', readAt }
 }
 function fakeClient(over: Record<string, unknown> = {}) {
   return {
@@ -25,6 +25,36 @@ function fakeClient(over: Record<string, unknown> = {}) {
 }
 
 describe('useNotificationInbox (S1b)', () => {
+  it.each(['list', 'count', 'one', 'all', 'list-error', 'one-error', 'all-error'])(
+    'discards late %s results but clears busy state when the bell becomes outdated',
+    async (operation) => {
+      let current = true
+      const result = async () => {
+        if (operation.endsWith('-error')) throw new Error('late')
+        return 1
+      }
+      const inbox = useNotificationInbox(fakeClient({
+        listRecordSubscriptionNotifications: async () => { await result(); return [notif('a')] },
+        getRecordSubscriptionUnreadCount: result,
+        markRecordSubscriptionNotificationsRead: result,
+        markAllRecordSubscriptionNotificationsRead: result,
+      }), () => current)
+      if (!operation.startsWith('list')) inbox.notifications.value = [notif('a')]
+      inbox.unreadCount.value = 3
+      const pending = operation.startsWith('list') ? inbox.loadInbox()
+        : operation === 'count' ? inbox.refreshUnreadCount()
+        : operation.startsWith('one') ? inbox.markRead(['a']) : inbox.markAllRead()
+      current = false
+      await pending
+      expect(inbox.error.value).toBeNull()
+      expect(inbox.notifications.value).toEqual(operation.startsWith('list') ? [] : [notif('a')])
+      expect(inbox.unreadCount.value).toBe(3)
+      expect(inbox.loading.value).toBe(false)
+      expect(inbox.isBusy('a')).toBe(false)
+      expect(inbox.markingAllRead.value).toBe(false)
+    },
+  )
+
   it('loadInbox populates notifications on success', async () => {
     const inbox = useNotificationInbox(fakeClient())
     const items = await inbox.loadInbox()

@@ -242,7 +242,7 @@ describe('DataSourcesPanel 被引用 column', () => {
       { onShowBindings: showBindings },
     )
     const link = el.querySelector('[data-testid="ds-reference-goto"]') as HTMLAnchorElement
-    expect(link.getAttribute('href')).toBe('/integrations/workbench#int-sec-connection')
+    expect(link.getAttribute('href')).toBe('/integrations/workbench/advanced#int-sec-connection')
     const event = new MouseEvent('click', { bubbles: true, cancelable: true })
     link.dispatchEvent(event)
     await nextTick()

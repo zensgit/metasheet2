@@ -17,6 +17,8 @@ export type BatchGroup = {
 export class BatchPushError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message) }
 }
+/** The group no longer holds what the sender was shown: a record was deleted or a shown value changed. */
+export class BatchStaleError extends BatchPushError {}
 
 export const BATCH_GROUP_TYPES = new Set(['string', 'longText', 'number', 'boolean', 'date', 'dateTime', 'select', 'multiSelect', 'person'])
 
@@ -47,13 +49,25 @@ export function planBatchGroups(rows: BatchSource[], fields: BatchField[], group
   return [...groups.values()]
 }
 
-export async function createBatchPlan(query: BatchQuery, input: { id: string; sheetId: string; actorId: string; groupFieldIds: string[]; workflowConfig?: BatchWorkflowConfig }, rows: BatchSource[], fields: BatchField[]) {
+type BatchPlanInput = { id: string; sheetId: string; actorId: string; groupFieldIds: string[]; workflowConfig?: BatchWorkflowConfig }
+
+function batchSelectionHash(input: BatchPlanInput, recordIds: string[]): string {
   const link = input.workflowConfig?.templateLink
   // Older operation hashes remain valid. A linked operation also pins the selected template,
   // publication, settings revision and business batch. A retry cannot substitute any of them.
-  const selection: unknown[] = [input.sheetId, input.actorId, input.groupFieldIds, rows.map(row => row.id)]
+  const selection: unknown[] = [input.sheetId, input.actorId, input.groupFieldIds, recordIds]
   if (link) selection.push(link.templateId, link.definitionId, link.version, link.pullBatch?.fieldId, link.pullBatch?.value)
-  const hash = createHash('sha256').update(JSON.stringify(selection)).digest('hex')
+  return createHash('sha256').update(JSON.stringify(selection)).digest('hex')
+}
+
+/** True when this operation is already saved for the same owner, sheet and selection: its preview is being repeated. */
+export async function isSavedBatchPlan(query: BatchQuery, input: BatchPlanInput, recordIds: string[]): Promise<boolean> {
+  const prior = (await query('SELECT actor_id, sheet_id, selection_hash FROM multitable_batch_pushes WHERE id=$1', [input.id])).rows[0] as { actor_id: string; sheet_id: string; selection_hash: string } | undefined
+  return !!prior && prior.actor_id === input.actorId && prior.sheet_id === input.sheetId && prior.selection_hash === batchSelectionHash(input, recordIds)
+}
+
+export async function createBatchPlan(query: BatchQuery, input: BatchPlanInput, rows: BatchSource[], fields: BatchField[]) {
+  const hash = batchSelectionHash(input, rows.map(row => row.id))
   await query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['batch-plan:' + input.id])
   const prior = (await query('SELECT actor_id, sheet_id, selection_hash FROM multitable_batch_pushes WHERE id=$1', [input.id])).rows[0] as { actor_id: string; sheet_id: string; selection_hash: string } | undefined
   if (prior) {
@@ -74,6 +88,23 @@ export async function readBatchGroups(query: BatchQuery, pushId: string): Promis
     LEFT JOIN approval_instances i ON i.id=g.instance_id WHERE g.push_id=$1 ORDER BY g.position`, [pushId])).rows as BatchGroup[]
 }
 
+// JSONB does not return keys in the order they were written. Sorted keys give the same text for the same value.
+function sortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedKeys)
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortedKeys((value as Record<string, unknown>)[key])]))
+}
+
+/**
+ * Names what a page was shown: the saved record versions and the values this viewer may read. rows hold
+ * those values. A recalculated formula changes a value without a new record version, so versions alone
+ * are not enough. A deleted record has no values. Unlike updated_at, a failed send does not change it.
+ */
+export function batchGroupRevision(records: BatchGroup['records'], rows: BatchSource[]): string {
+  const shown = new Map(rows.map(row => [row.id, row.data]))
+  return createHash('sha256').update(JSON.stringify(records.map(record => [record.id, record.version, sortedKeys(shown.get(record.id) ?? null)]))).digest('hex')
+}
+
 class AlreadyBound extends Error {}
 
 /** The binding and approval instance COMMIT together. A lost response / process restart cannot duplicate a group. */
@@ -82,17 +113,28 @@ export async function submitBatchGroup(query: BatchQuery, group: BatchGroup, req
   validateCreated?: (query: BatchQuery, instanceId: string, request: BatchRequest) => Promise<void>
   createApproval: (request: BatchRequest, binding: ApprovalCreateTransactionBinding) => Promise<unknown>
 }): Promise<BatchGroup> {
+  // True when this call saved the request. False when an earlier attempt had already saved the same one.
+  let savedHere = false
+  // The request this caller was checked for: the content it just saved, or for a retry without content the
+  // one it read. Never one that another send saved in between: that one was reviewed for other contents.
+  let authorized = group.request
   if (request) {
-    const pinned = await query(`UPDATE multitable_batch_push_groups SET request=$2::jsonb, updated_at=now()
-      WHERE id=$1 AND (request IS NULL OR request=$2::jsonb
-        OR (instance_id IS NULL AND NOT (request ? 'definitionId'))) RETURNING id`, [group.id, JSON.stringify(request)])
+    const pinned = await query(`UPDATE multitable_batch_push_groups g SET request=$2::jsonb, updated_at=now()
+      FROM (SELECT id, request FROM multitable_batch_push_groups WHERE id=$1 FOR UPDATE) prior
+      WHERE g.id=prior.id AND (g.request IS NULL OR g.request=$2::jsonb
+        OR (g.instance_id IS NULL AND NOT (g.request ? 'definitionId')))
+      RETURNING prior.request IS DISTINCT FROM g.request AS saved_here, g.request`, [group.id, JSON.stringify(request)])
     if (!pinned.rows.length) throw new BatchPushError(409, 'BATCH_REQUEST_CHANGED', '此组的流程和填写内容已固定，请重试原请求')
+    const saved = pinned.rows[0] as { saved_here: boolean; request: BatchRequest }
+    savedHere = saved.saved_here
+    authorized = saved.request
   }
   const load = async () => (await readBatchGroups(query, group.push_id)).find(item => item.id === group.id)!
   let current = await load()
   if (current.instance_id) return current
-  if (!current.request) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程并填写发起内容')
-  const capturedRequest = current.request
+  if (!current.request || !authorized) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程并填写发起内容')
+  // Compared with the saved request under the group lock below.
+  const capturedRequest = authorized
   try {
     await deps.createApproval(capturedRequest, {
       multitableBatchGroupId: group.id,
@@ -121,11 +163,14 @@ export async function submitBatchGroup(query: BatchQuery, group: BatchGroup, req
     const code = error instanceof BatchPushError ? error.code : 'BATCH_SUBMIT_FAILED'
     const invalidRequest = code === 'BATCH_WORKFLOW_VERSION_CHANGED'
       || [400, 404, 422].includes(error instanceof BatchPushError ? error.status : (error as { statusCode?: number })?.statusCode ?? 0)
+    // A form this call saved was filled in for contents the group no longer holds. It is released,
+    // so the sender can review the group again. A request prepared by an earlier attempt stays for its exact retry.
+    const unreviewed = savedHere && error instanceof BatchStaleError
     // A permanently invalid form must remain correctable. The final request comparison above fences
     // a concurrent old attempt; a successful commit always wins and is never reset here.
     await query(`UPDATE multitable_batch_push_groups SET error_code=$2,updated_at=now(),
       request=CASE WHEN $4 THEN NULL ELSE request END
-      WHERE id=$1 AND instance_id IS NULL AND request=$3::jsonb`, [group.id, code, JSON.stringify(capturedRequest), invalidRequest])
+      WHERE id=$1 AND instance_id IS NULL AND request=$3::jsonb`, [group.id, code, JSON.stringify(capturedRequest), invalidRequest || unreviewed])
     throw error
   }
   return load()

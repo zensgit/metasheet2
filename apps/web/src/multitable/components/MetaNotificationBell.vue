@@ -81,18 +81,18 @@ import { MtLink } from '../ui'
 const props = defineProps<{ apiClient?: MultitableApiClient; captureSession?: () => () => boolean }>()
 // Keep this bell bound to its mount, even before a cross-tab change triggers the keyed remount.
 const isCurrentSession = props.captureSession?.()
+const open = ref(false)
 const emit = defineEmits<{ (e: 'navigate', payload: { sheetId: string; recordId: string }): void }>()
 
 const { isZh } = useLocale()
 const l = (key: MetaRecordLabelKey) => recordLabel(key, isZh.value)
 
 const { notifications, unreadCount, loading, error, hasUnread, eventLabel, loadInbox, refreshUnreadCount, markRead, markAllRead, markingAllRead } =
-  useNotificationInbox(props.apiClient)
+  useNotificationInbox(props.apiClient, canUseInbox)
 
 // 催办站内通知点了跳审批详情；没有路由（如独立挂载）时只标已读。
 const router = inject(routerKey, null)
 
-const open = ref(false)
 const alignLeft = ref(false)
 const bellRef = ref<HTMLElement | null>(null)
 const btnRef = ref<HTMLButtonElement | null>(null)
@@ -259,4 +259,8 @@ scheduleIdle(() => {
 .meta-notif-bell__event { color: #0f172a; font-size: 13px; }
 .meta-notif-bell__message { color: #475569; font-size: 12px; white-space: normal; word-break: break-word; }
 .meta-notif-bell__time { flex: 0 0 auto; color: #94a3b8; font-size: 11px; }
+@media screen and (max-width: 480px),
+       screen and (orientation: landscape) and (max-width: 1024px) and (max-height: 480px) {
+  .meta-notif-bell__btn { min-height: 32px; min-width: 32px; }
+}
 </style>

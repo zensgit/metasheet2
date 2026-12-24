@@ -25,7 +25,7 @@ function notifSent(id: string, message: string): MetaRecordSubscriptionNotificat
 // jsdom), so flush drains one macrotask in addition to microtasks/ticks.
 const flush = async () => { await nextTick(); await Promise.resolve(); await Promise.resolve(); await new Promise((resolve) => setTimeout(resolve, 0)); await nextTick() }
 
-function mount(over: Record<string, unknown> = {}, onNavigate?: (p: unknown) => void) {
+function mount(over: Record<string, unknown> = {}, onNavigate?: (p: unknown) => void, captureSession?: () => () => boolean) {
   const apiClient = {
     listRecordSubscriptionNotifications: vi.fn(async () => [notif('a'), notif('b', '2026-06-16T01:00:00Z')]),
     getRecordSubscriptionUnreadCount: vi.fn(async () => 2),
@@ -35,7 +35,7 @@ function mount(over: Record<string, unknown> = {}, onNavigate?: (p: unknown) => 
   }
   const container = document.createElement('div')
   document.body.appendChild(container)
-  const app = createApp({ render: () => h(MetaNotificationBell, { apiClient: apiClient as never, ...(onNavigate ? { onNavigate } : {}) }) })
+  const app = createApp({ render: () => h(MetaNotificationBell, { apiClient: apiClient as never, captureSession, ...(onNavigate ? { onNavigate } : {}) }) })
   app.mount(container)
   return { container, app, apiClient }
 }
@@ -705,6 +705,65 @@ describe('MetaNotificationBell (S1b)', () => {
     expect(m.apiClient.listRecordSubscriptionNotifications).toHaveBeenCalledTimes(1)
     expect(m.apiClient.markRecordSubscriptionNotificationsRead).toHaveBeenCalledWith(['a'])
     expect(m.apiClient.getRecordSubscriptionUnreadCount).toHaveBeenCalledTimes(counts)
+  })
+
+  it.each([false, true])('does not refresh an outdated bell after marking a row (reopened %s)', async (reopenPending) => {
+    const mark = deferred<number>()
+    const pending = deferred<MetaRecordSubscriptionNotification[]>()
+    const list = vi.fn().mockResolvedValueOnce([notifNoRecord('a')]).mockReturnValue(pending.promise)
+    const count = vi.fn().mockResolvedValueOnce(1).mockResolvedValue(0)
+    let current = true
+    const m = mount({
+      listRecordSubscriptionNotifications: list,
+      getRecordSubscriptionUnreadCount: count,
+      markRecordSubscriptionNotificationsRead: vi.fn(() => mark.promise),
+    }, undefined, () => () => current)
+    mounted = m
+    await flush()
+    toggle(m)
+    await flush()
+    m.container.querySelector<HTMLButtonElement>('[data-test="notification-item"]')!.click()
+    await flush()
+    expect(m.apiClient.markRecordSubscriptionNotificationsRead).toHaveBeenCalledWith(['a'])
+    if (reopenPending) {
+      toggle(m)
+      await flush()
+    }
+    current = false
+    mark.resolve(1)
+    await flush()
+    pending.resolve([])
+    await flush()
+    expect(itemsIn(m)).toHaveLength(0)
+    expect(m.container.querySelector('[data-test="notification-panel"]')).toBeNull()
+    expect(m.container.querySelector('[data-test="notification-bell-btn"]')?.getAttribute('aria-expanded')).toBe('false')
+    expect(list).toHaveBeenCalledTimes(reopenPending ? 2 : 1)
+    expect(count).toHaveBeenCalledTimes(1)
+    expect(badge(m)).toBe('1')
+  })
+
+  it('ignores a pending list and badge count when the bell is no longer current', async () => {
+    const list = deferred<MetaRecordSubscriptionNotification[]>()
+    const count = deferred<number>()
+    let current = true
+    const m = mount({
+      listRecordSubscriptionNotifications: vi.fn(() => list.promise),
+      getRecordSubscriptionUnreadCount: vi.fn(() => count.promise),
+    }, undefined, () => () => current)
+    mounted = m
+    await flush()
+    toggle(m)
+    await flush()
+    expect(m.apiClient.listRecordSubscriptionNotifications).toHaveBeenCalledTimes(1)
+    expect(m.apiClient.getRecordSubscriptionUnreadCount).toHaveBeenCalledTimes(1)
+    current = false
+    list.resolve([notifNoRecord('a')])
+    await flush()
+    expect(m.container.querySelector('[data-test="notification-panel"]')).toBeNull()
+    count.resolve(1)
+    await flush()
+    expect(itemsIn(m)).toHaveLength(0)
+    expect(badge(m)).toBeUndefined()
   })
 
   it('bell disposal prevents a post-mark list reload when another open was pending', async () => {

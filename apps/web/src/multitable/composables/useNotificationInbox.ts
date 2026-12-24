@@ -7,8 +7,10 @@ import type { MetaRecordSubscriptionNotification, MetaRecordSubscriptionNotifica
 import { MultitableApiClient, multitableClient } from '../api/client'
 import { recordLabel } from '../utils/meta-record-labels'
 
-export function useNotificationInbox(client?: MultitableApiClient) {
+export function useNotificationInbox(client?: MultitableApiClient, isCurrentSession?: () => boolean) {
   const scope = getCurrentScope()
+  // A pending reply can arrive before the workbench remounts the bell.
+  const current = () => scope?.active !== false && (!isCurrentSession || isCurrentSession())
   const api = client ?? multitableClient
   const { isZh } = useLocale()
   const notifications = ref<MetaRecordSubscriptionNotification[]>([])
@@ -50,7 +52,7 @@ export function useNotificationInbox(client?: MultitableApiClient) {
   // toolbar chrome; a rejected click would leak as an unhandled rejection / Vue console error.
   // Only the latest list read may write the list, loading flag, or load error.
   async function loadInbox(params?: { limit?: number; offset?: number }): Promise<MetaRecordSubscriptionNotification[]> {
-    if (scope?.active === false) return notifications.value
+    if (!current()) return notifications.value
     const req = ++listGeneration
     const windowKey = `${params?.offset ?? 0}:${params?.limit ?? ''}`
     listParams = params
@@ -60,7 +62,7 @@ export function useNotificationInbox(client?: MultitableApiClient) {
     bulkError.value = null
     try {
       const items = await api.listRecordSubscriptionNotifications(params)
-      if (req !== listGeneration) return notifications.value
+      if (req !== listGeneration || !current()) return notifications.value
       // A short first page can also contradict a count that is still in flight.
       const limit = params?.limit ?? 0
       const shortFirstPage = (params?.offset ?? 0) === 0
@@ -86,7 +88,7 @@ export function useNotificationInbox(client?: MultitableApiClient) {
       notifications.value = items
       return items
     } catch (e: any) {
-      if (req !== listGeneration) return notifications.value
+      if (req !== listGeneration || !current()) return notifications.value
       listError.value = e?.message ?? recordLabel('notification.loadError', isZh.value)
       return notifications.value
     } finally {
@@ -104,14 +106,14 @@ export function useNotificationInbox(client?: MultitableApiClient) {
   // Badge refresh is intentionally non-fatal: a transient failure keeps the prior count rather than
   // flashing an error on the toolbar (the bell is ambient chrome, not a primary action).
   async function refreshUnreadCount(): Promise<number> {
-    if (scope?.active === false) return unreadCount.value
+    if (!current()) return unreadCount.value
     const req = ++countGeneration
     retryUnreadReconcile = false
     const seen = notifications.value
     try {
       const count = await api.getRecordSubscriptionUnreadCount()
       // Only a successful count or a completed write supersedes an earlier count.
-      if (req > countFloor) {
+      if (req > countFloor && current()) {
         if (notifications.value !== seen) {
           const visible = notifications.value.filter((n) => !n.readAt).length
           if (count < visible || (req <= countBeforeShortPage && count > visible)) {
@@ -124,7 +126,7 @@ export function useNotificationInbox(client?: MultitableApiClient) {
       }
     } catch {
       // Keep the badge. The next successful list may no longer show the remote read transition.
-      if (req === countGeneration && req > countFloor) retryUnreadReconcile = true
+      if (req === countGeneration && req > countFloor && current()) retryUnreadReconcile = true
     }
     return unreadCount.value
   }
@@ -138,6 +140,7 @@ export function useNotificationInbox(client?: MultitableApiClient) {
     busyIds.value = [...busyIds.value, ...targets]
     try {
       await api.markRecordSubscriptionNotificationsRead(targets)
+      if (!current()) return
       const now = new Date().toISOString()
       const set = new Set(targets)
       notifications.value = notifications.value.map((n) => (set.has(n.id) && !n.readAt ? { ...n, readAt: now } : n))
@@ -149,6 +152,7 @@ export function useNotificationInbox(client?: MultitableApiClient) {
         await refreshUnreadCount()
       }
     } catch (e: any) {
+      if (!current()) return
       // A late single-row failure must not displace a newer list or mark-all error.
       for (const id of targets) {
         if (!confirmedWhileBusy.has(id)) {
@@ -172,6 +176,7 @@ export function useNotificationInbox(client?: MultitableApiClient) {
     const known = new Set([...displayed.map((n) => n.id), ...busyIds.value, ...rowErrors.value.keys()])
     try {
       await api.markAllRecordSubscriptionNotificationsRead()
+      if (!current()) return
       const now = new Date().toISOString()
       const reload = loading.value || displayed !== notifications.value
       confirmRead(known)
@@ -182,6 +187,7 @@ export function useNotificationInbox(client?: MultitableApiClient) {
       refreshCountAfterList = false
       if (reload) void loadInbox(listParams)
     } catch (e: any) {
+      if (!current()) return
       bulkError.value = e?.message ?? recordLabel('notification.loadError', isZh.value)
     } finally {
       markingAllRead.value = false

@@ -30,6 +30,7 @@ import {
   evaluateFilterNode,
   evaluateMetaFilterCondition,
   collectLeafConditions,
+  findAttendanceMirrorTracedShortcutSource,
   type RecordPatchRouteContext,
   type MetaFilterCondition,
 } from './univer-meta'
@@ -50,6 +51,7 @@ import { eventBus } from '../integration/events/event-bus'
 import { createRateLimiter } from '../middleware/rate-limiter'
 import { ensureRecordWriteAllowed, resolveSheetCapabilities, resolveSheetReadableCapabilities } from '../multitable/permission-service'
 import { sendSheetNotLive } from '../multitable/sheet-refusals'
+import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts } from '../multitable/attendance-mirror-access'
 import { describeLivenessLookupError, loadSheetLiveness, type SheetLiveness } from '../multitable/sheet-liveness'
 import { loadFieldsForSheet, tryResolveView } from '../multitable/loaders'
 import {
@@ -403,7 +405,7 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
         if (!patchContext.readableEchoFieldIds.has(parsed.data.fieldId!)) {
           return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Field not found: ${parsed.data.fieldId}` } })
         }
-        const resolved = resolvePersistedShortcutConfig(patchContext, parsed.data.fieldId!)
+        const resolved = await resolvePersistedShortcutConfig(req, query, sheetId, patchContext, parsed.data.fieldId!)
         if ('error' in resolved) {
           return res.status(resolved.httpStatus).json({ ok: false, error: { code: resolved.code, message: resolved.error } })
         }
@@ -512,7 +514,7 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
         return res.status(403).json({ ok: false, error: { code: 'FIELD_FORBIDDEN', message: `AI shortcut target field is not editable: ${fieldId}` } })
       }
 
-      const resolved = resolvePersistedShortcutConfig(patchContext, fieldId)
+      const resolved = await resolvePersistedShortcutConfig(req, query, sheetId, patchContext, fieldId)
       if ('error' in resolved) {
         return res.status(resolved.httpStatus).json({ ok: false, error: { code: resolved.code, message: resolved.error } })
       }
@@ -740,7 +742,7 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
         return res.status(403).json({ ok: false, error: { code: 'FIELD_FORBIDDEN', message: `AI shortcut target field is not editable: ${fieldId}` } })
       }
 
-      const resolved = resolvePersistedShortcutConfig(patchContext, fieldId)
+      const resolved = await resolvePersistedShortcutConfig(req, query, sheetId, patchContext, fieldId)
       if ('error' in resolved) {
         return res.status(resolved.httpStatus).json({ ok: false, error: { code: resolved.code, message: resolved.error } })
       }
@@ -1293,6 +1295,12 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
    * gate — a job's generated outputs encode source content only its actor may
    * read), and live on the URL sheet (cross-sheet jobId guard). Returns the
    * header or sends the appropriate 401/403/404 and returns null.
+   *
+   * AOI-15: with ATTENDANCE_SESSION_ORG_ENFORCE_V1 exactly on, a job on an attendance
+   * mirror the session's organization may not read is answered as an absent job
+   * (the same 404), for every caller, its creator included: the job rows hold the
+   * mirror's values. The organization is the verified claim only. Switch off, or a
+   * sheet id that cannot be a mirror: no statement, the answer as before.
    */
   async function resolveBulkJobForActor(
     req: Request,
@@ -1309,11 +1317,18 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
     const header = await readBulkJobHeader(query, jobId)
     // Owner + cross-sheet checks collapse to 404 (never reveal another actor's /
     // another sheet's job exists).
-    if (!header || header.actorId !== userId || header.sheetId !== sheetId) {
+    if (!header || header.actorId !== userId || header.sheetId !== sheetId || !(await isBulkJobSheetReadableUnderMirrorFence(req, query, header.sheetId))) {
       res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Bulk job not found: ${jobId}` } })
       return null
     }
     return header
+  }
+
+  /** AOI-15: may this session read a job of this sheet under the attendance mirror fence? Not a mirror: yes. */
+  async function isBulkJobSheetReadableUnderMirrorFence(req: Request, query: AiUsageQueryFn, jobSheetId: string): Promise<boolean> {
+    const verdicts = await loadAttendanceMirrorVerdicts(query, [jobSheetId])
+    const sessionOrgId = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+    return isAttendanceMirrorReadable(verdicts.get(jobSheetId), sessionOrgId)
   }
 
   /**
@@ -1827,12 +1842,15 @@ async function commitOneRecord(args: {
   }
 }
 
-function resolvePersistedShortcutConfig(
+async function resolvePersistedShortcutConfig(
+  req: Request,
+  query: QueryFn,
+  sheetId: string,
   patchContext: RecordPatchRouteContext,
   fieldId: string,
-):
+): Promise<
   | { config: AiShortcutConfig }
-  | { error: string; httpStatus: number; code: string } {
+  | { error: string; httpStatus: number; code: string }> {
   const field = patchContext.fields.find((candidate) => candidate.id === fieldId)
   if (!field) {
     return { error: `Field not found: ${fieldId}`, httpStatus: 404, code: 'NOT_FOUND' }
@@ -1845,6 +1863,11 @@ function resolvePersistedShortcutConfig(
   if ('error' in parsed) {
     return { error: `Persisted aiShortcut config is invalid: ${parsed.error}`, httpStatus: 400, code: 'VALIDATION_ERROR' }
   }
+  // AOI-17: under enforcement, a saved config whose source field now traces to an attendance mirror (a field re-typed
+  // since it was saved) is refused for every organization (findAttendanceMirrorTracedShortcutSource); a source deleted
+  // since is skipped and any other source answers as with the switch off. Switch off: no statement.
+  const traced = await findAttendanceMirrorTracedShortcutSource(req, query, sheetId, patchContext.fields, parsed.config.sourceFieldIds)
+  if (traced) return { error: `aiShortcut source field is not available to this shortcut: ${traced}`, httpStatus: 400, code: 'VALIDATION_ERROR' }
   return { config: parsed.config }
 }
 

@@ -60,6 +60,7 @@
         <div class="attendance-ew__hero-top">
           <div class="attendance__hero-clock">
             <p class="attendance-ew__hero-timezone" data-attendance-hero-timezone>{{ heroClockTimezone }}</p>
+            <p v-if="heroLocalTime" class="attendance-ew__hero-timezone" data-attendance-hero-local-time>{{ heroLocalTime }}</p>
             <span
               class="attendance__hero-time"
               :class="{ 'attendance__hero-time--unavailable': !/^\d{2}:\d{2}:\d{2}$/.test(heroClockTime) }"
@@ -97,6 +98,7 @@
             </button>
           </div>
         </div>
+        <AttendanceOtherZonesLine class="attendance-ew__hero-other-zones" :items="heroOtherZones ?? null" :is-zh="isZh" />
         <div v-if="punchOutdoorNoteRequired" class="attendance__punch-note" data-attendance-punch-note-form>
           <label class="attendance__field" for="attendance-punch-outdoor-note">
             <span>{{ tr('Outdoor punch note', '外勤打卡备注') }}</span>
@@ -524,7 +526,10 @@
 <script setup lang="ts">
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { computed } from 'vue'
+import { useLocale } from '../../composables/useLocale'
 import AttendanceEmployeeCommonIcon from './AttendanceEmployeeCommonIcon.vue'
+import AttendanceOtherZonesLine from './AttendanceOtherZonesLine.vue'
+import type { AttendanceOtherZoneItem } from './attendanceCompanyZoneDisplay'
 import type { AttendanceOverviewAttentionItem } from './attendanceOverviewPriority'
 import {
   type EmployeeQuickActionIcons,
@@ -597,6 +602,12 @@ const props = defineProps<{
   heroClockTime: string
   heroClockDate: string
   heroClockTimezone?: string
+  // Owner ruling 2026-12-17: the viewer's device time (`当地 09:05（东京）`), only when its offset
+  // differs from the company zone; empty hides it.
+  heroLocalTime?: string
+  // The clock in the organization's additional display zones (`其他时区：东京 10:05`), below the
+  // company time and the punch buttons; null renders nothing.
+  heroOtherZones?: readonly AttendanceOtherZoneItem[] | null
   punching: boolean
   // Punch button release (fix/attendance-punch-button-release, 2026-08-21):
   // display-only — never used to disable anything. `punching` alone still
@@ -687,6 +698,8 @@ defineEmits<{
   // Issue #7080: foreground re-read of the self rules / server clock after a failure.
   retrySelfRules: []
 }>()
+
+const { isZh } = useLocale()
 
 const resolvedQuickIcons = computed(() => resolveEmployeeQuickActionIcons(props.employeeQuickActionIcons))
 
@@ -877,6 +890,11 @@ const hasRequestBody = computed(() =>
   margin: var(--ms-space-2) 0 0;
   font-size: 14px;
   line-height: 1.4;
+  color: var(--ms-text-2);
+}
+
+.attendance-ew__hero-other-zones {
+  font-size: 14px;
   color: var(--ms-text-2);
 }
 

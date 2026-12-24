@@ -169,6 +169,11 @@ export const GATEWAY_INTERFERENCE_COPY = {
 /** Why the request was classified as intercepted; kept on the error for telemetry and tests. */
 export type GatewayInterferenceReason = 'connection-reset' | 'nul-padded-body' | 'rewritten-error-page'
 
+/** Is this display text the interception sentence? For surfaces that only receive `error.message`. */
+export function isGatewayInterferenceMessage(message: string): boolean {
+  return message.includes(GATEWAY_INTERFERENCE_COPY.zh) || message.includes(GATEWAY_INTERFERENCE_COPY.en)
+}
+
 export interface GatewayInterferenceError extends Error {
   code: typeof GATEWAY_INTERFERENCE
   /** HTTP status of the rewritten response, or 0 when the connection was reset. */
@@ -242,4 +247,10 @@ export function createGatewayInterferenceError(input: {
 
 export function isGatewayInterferenceError(value: unknown): value is GatewayInterferenceError {
   return Boolean(value) && (value as { code?: unknown }).code === GATEWAY_INTERFERENCE
+}
+
+/** Only a 4xx of this server says that a write did not happen. No answer (status 0), or one a gateway rewrote, does not. */
+export function isWriteRefused(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status
+  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && !isGatewayInterferenceError(error)
 }

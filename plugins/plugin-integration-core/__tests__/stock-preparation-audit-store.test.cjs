@@ -12,6 +12,9 @@
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { createDb, MAX_KEPT_HOLD_IDS, MAX_OPEN_HOLD_IDS } = require('../lib/db.cjs')
+const { READ_CEILINGS } = require('../lib/stock-preparation-continuation-store.cjs')
+const { HOLD_PAGE_LIMIT_MAX, REFRESH_DECISION_AUDIT } = require('../lib/stock-preparation-refresh-decisions.cjs')
 
 const {
   createStockPreparationAuditStore,
@@ -263,6 +266,224 @@ async function main() {
       assert.equal(caught.status, 500)
     }
     assert.equal(db.inserted.length, 1, 'a missing handle never falls back to the store db')
+  })
+
+  await run('kept hold projection is bounded before SQL, rejects malformed ids without echoing values and has no legacy list fallback', async () => {
+    assert.equal(MAX_KEPT_HOLD_IDS, HOLD_PAGE_LIMIT_MAX)
+    const legacy = newStore()
+    assert.equal(legacy.store.listKeptHoldIds, undefined)
+    const calls = []
+    const db = createDb({ database: { async query(sql, params) {
+      calls.push({ sql, params })
+      return [{ subject_id: 'hold_49' }, { subject_id: 'hold_0' }, { subject_id: 'hold_0' }]
+    } } })
+    const store = createStockPreparationAuditStore({ db })
+    const tenantId = 'tenant_1'
+    assert.deepEqual(await store.listKeptHoldIds({ tenantId, holdIds: [] }), [])
+    await expectAuditError(store.listKeptHoldIds({ tenantId: ' ', holdIds: ['hold_1'] }), 'AUDIT_CONFIG_INVALID')
+    for (const holdIds of [undefined, 'hold_1', [null], [123], [''], [' hold_1'], ['x'.repeat(81)], [SECRET], Array(51).fill('hold_1')]) {
+      const err = await expectAuditError(store.listKeptHoldIds({ tenantId, holdIds }), 'AUDIT_FIELD_INVALID')
+      assert.ok(!JSON.stringify(err).includes(SECRET))
+      assert.ok(!err.message.includes(SECRET))
+    }
+    assert.deepEqual(calls, [])
+    const page = Array.from({ length: HOLD_PAGE_LIMIT_MAX }, (_, i) => `hold_${i}`)
+    assert.deepEqual(await store.listKeptHoldIds({ tenantId, holdIds: page }), ['hold_0', 'hold_49'])
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0].params, [tenantId, ...page])
+    assert.match(calls[0].sql, /\$50, \$51\)$/)
+    assert.ok(calls[0].sql.includes(`"action" = '${REFRESH_DECISION_AUDIT.decisionAction}'`))
+    assert.ok(calls[0].sql.includes(`"mode" = '${REFRESH_DECISION_AUDIT.modes.kept}'`))
+  })
+
+  await run('kept hold projection preserves page order, accepts wrapped rows and distinguishes failed reads from empty history', async () => {
+    const db = makeDb()
+    const page = { tenantId: 'tenant_1', holdIds: ['hold_b', 'hold_a', 'hold_b'] }
+    db.selectKeptHoldSubjects = async (input) => {
+      assert.deepEqual(input, { tenantId: 'tenant_1', holdIds: ['hold_b', 'hold_a'] })
+      return { rows: [{ subject_id: 'hold_a' }, { subject_id: 'hold_b' }] }
+    }
+    const store = createStockPreparationAuditStore({ db })
+    assert.deepEqual(await store.listKeptHoldIds(page), ['hold_b', 'hold_a'])
+    db.selectKeptHoldSubjects = async () => []
+    assert.deepEqual(await store.listKeptHoldIds(page), [])
+    for (const malformed of [undefined, { rows: null }, [{}], [{ subject_id: null }], [{ subject_id: 'off_page' }]]) {
+      db.selectKeptHoldSubjects = async () => malformed
+      await expectAuditError(store.listKeptHoldIds(page), 'AUDIT_READ_INVALID')
+    }
+    db.selectKeptHoldSubjects = async () => { throw new Error('synthetic read failure') }
+    await assert.rejects(store.listKeptHoldIds(page), /synthetic read failure/)
+    assert.deepEqual(db.selects, [])
+    assert.deepEqual(db.inserted, [])
+  })
+
+  await run('project projections require a complete bounded set and never fall back to a page', async () => {
+    assert.equal(MAX_OPEN_HOLD_IDS, READ_CEILINGS.hold)
+    assert.equal(newStore().store.countKeptOpenHolds, undefined)
+    assert.equal(newStore().store.listKeptOpenHoldIds, undefined)
+    const scope = { tenantId: 'tenant_1', sheetId: 'sheet_1', projectNo: '项目 A / 02' }
+    const db = makeDb()
+    const calls = []
+    db.countKeptOpenHolds = async input => { calls.push(input); return input.holdIds.length }
+    db.listKeptOpenHoldIds = async input => { calls.push(input); return [...input.holdIds].reverse() }
+    const store = createStockPreparationAuditStore({ db })
+    const page = Array.from({ length: MAX_OPEN_HOLD_IDS }, (_, i) => `hold_${i}`)
+    for (const holdIds of [[], page]) {
+      const input = { ...scope, holdIds }
+      assert.equal(await store.countKeptOpenHolds({ ...input, detail: SECRET }), holdIds.length)
+      assert.deepEqual(calls.at(-1), input)
+      assert.deepEqual(await store.listKeptOpenHoldIds({ ...input, detail: SECRET }), holdIds)
+      assert.deepEqual(calls.at(-1), input)
+    }
+    for (const invalid of [
+      null, {}, ...['tenantId', 'sheetId', 'projectNo'].map(key => ({ ...scope, [key]: ' ', holdIds: [] })),
+      ...[undefined, 'id', [null], [1], [''], [' hold_1'], ['x'.repeat(81)], [SECRET], ['a', 'a'],
+        Array(1), [...page, 'extra']].map(holdIds => ({ ...scope, holdIds })),
+    ]) {
+      for (const project of [store.countKeptOpenHolds, store.listKeptOpenHoldIds]) {
+        const err = await expectAuditError(project(invalid), 'AUDIT_FIELD_INVALID')
+        assert.equal(err.status, 422)
+        assert.ok(!err.message.includes(SECRET) && !JSON.stringify(err).includes(SECRET))
+      }
+    }
+    assert.equal(calls.length, 4)
+    for (const bad of [null, '0', -1, 1.5, 2, NaN, [], { kept_count: 1 }, new Error(SECRET)]) {
+      db.countKeptOpenHolds = async () => { if (bad instanceof Error) throw bad; return bad }
+      const err = await expectAuditError(store.countKeptOpenHolds({ ...scope, holdIds: ['a'] }), 'AUDIT_READ_INVALID')
+      assert.ok(!err.message.includes(SECRET) && !JSON.stringify(err).includes(SECRET))
+    }
+    assert.deepEqual(db.selects, [])
+    assert.deepEqual(db.inserted, [])
+  })
+
+  await run('the internal filter rejects malformed projections and driver errors without echoing values', async () => {
+    const db = makeDb()
+    const scope = { tenantId: 't1', sheetId: 's1', projectNo: SECRET, holdIds: ['b', 'a'] }
+    db.countKeptOpenHolds = async () => 0
+    db.selectKeptHoldSubjects = async () => []
+    assert.equal(createStockPreparationAuditStore({ db }).listKeptOpenHoldIds, undefined)
+    db.listKeptOpenHoldIds = async () => []
+    const store = createStockPreparationAuditStore({ db })
+    assert.deepEqual(await store.listKeptOpenHoldIds(scope), [])
+    for (const bad of [
+      null, 'a', 0, { rows: ['a'] }, [null], Array(1), [{ kept_id: 'a' }], ['a', 'a'],
+      ['a', 'b', 'extra'], ['a', SECRET], new Error(SECRET),
+    ]) {
+      db.listKeptOpenHoldIds = async () => { if (bad instanceof Error) throw bad; return bad }
+      const err = await expectAuditError(store.listKeptOpenHoldIds(scope), 'AUDIT_READ_INVALID')
+      assert.equal(err.status, 503)
+      assert.ok(!err.message.includes(SECRET) && !JSON.stringify(err).includes(SECRET))
+    }
+    assert.deepEqual(db.selects, [])
+    assert.deepEqual(db.inserted, [])
+  })
+
+  // On Node builds with built-in SQLite, execute the actual statement against a synthetic
+  // pre-index table as well. Node 18 still runs the parameter and projection contracts above.
+  const sqlite = process.getBuiltinModule?.('node:sqlite')
+  if (sqlite) await run('single-statement projections check the exact live set and isolate sheet, project, tenant and audit mode', async () => {
+    const memory = new sqlite.DatabaseSync(':memory:')
+    try {
+      memory.exec(`CREATE TABLE integration_stock_prep_refresh_hold (
+        id TEXT PRIMARY KEY, tenant_id TEXT, sheet_id TEXT, project_no TEXT, status TEXT
+      );
+      CREATE TABLE integration_stock_prep_audit (tenant_id TEXT, action TEXT, mode TEXT, subject_id TEXT);`)
+      const insert = memory.prepare('INSERT INTO integration_stock_prep_refresh_hold VALUES (?, ?, ?, ?, ?)')
+      const keep = memory.prepare('INSERT INTO integration_stock_prep_audit VALUES (?, ?, ?, ?)')
+      const { decisionAction, readAction, modes } = REFRESH_DECISION_AUDIT
+      const scope = { tenantId: 't1', sheetId: 's1', projectNo: '项目 A / 02' }
+      const holdIds = ['a', 'b', 'c', 'd']
+      for (const [id, tenant = 't1', sheet = 's1', project = scope.projectNo, status = 'open'] of [
+        ...holdIds.map(id => [id]), ['foreign', 't2'], ['other_sheet', 't1', 's2'], ['other_project', 't1', 's1', 'p2'],
+        ['resolved', 't1', 's1', scope.projectNo, 'resolved'], ['obsolete', 't1', 's1', scope.projectNo, 'superseded'],
+      ]) insert.run(id, tenant, sheet, project, status)
+      for (const id of ['a', 'a', 'other_project', 'other_sheet', 'resolved', 'obsolete', 'foreign']) keep.run('t1', decisionAction, modes.kept, id)
+      keep.run('t2', decisionAction, modes.kept, 'b')
+      keep.run('t1', readAction, modes.kept, 'c')
+      keep.run('t1', decisionAction, modes.confirmed, 'd')
+      const results = []
+      const db = createDb({ database: { async query(sql, params) {
+        const rows = memory.prepare(sql).all(Object.fromEntries(params.map((value, i) => [`$${i + 1}`, value])))
+        results.push(rows.map(row => ({ ...row })))
+        return rows
+      } } })
+      const store = createStockPreparationAuditStore({ db })
+      const count = (ids, overrides = {}) => store.countKeptOpenHolds({ ...scope, holdIds: ids, ...overrides })
+      const list = (ids, overrides = {}) => store.listKeptOpenHoldIds({ ...scope, holdIds: ids, ...overrides })
+      assert.equal(await count([...holdIds].reverse()), 1)
+      assert.equal(await count([], { projectNo: 'empty' }), 0)
+      assert.equal(await count(['foreign'], { tenantId: 't2' }), 0)
+      assert.deepEqual(results, [[{ kept_count: 1 }], [{ kept_count: 0 }], [{ kept_count: 0 }]])
+      assert.deepEqual(await list(holdIds), ['a'])
+      assert.deepEqual(await list([], { projectNo: 'empty' }), [])
+      assert.deepEqual(await list(['foreign'], { tenantId: 't2' }), [])
+      assert.deepEqual(await list(['other_sheet'], { sheetId: 's2' }), ['other_sheet'])
+      assert.deepEqual(results.slice(3), [
+        [{ kept_count: 1, kept_id: 'a' }], [{ kept_count: 0, kept_id: null }],
+        [{ kept_count: 0, kept_id: null }], [{ kept_count: 1, kept_id: 'other_sheet' }],
+      ])
+      const staleStart = results.length
+      const invalidSets = [[], ['a'], [...holdIds, 'extra'],
+        ...['resolved', 'obsolete', 'other_sheet', 'other_project', 'foreign'].map(id => ['a', 'b', 'c', id])]
+      for (const ids of invalidSets) {
+        await expectAuditError(count(ids), 'AUDIT_READ_INVALID')
+        await expectAuditError(list(ids), 'AUDIT_READ_INVALID')
+      }
+      memory.exec("UPDATE integration_stock_prep_refresh_hold SET status = 'superseded' WHERE id = 'a'")
+      insert.run('replacement', 't1', 's1', scope.projectNo, 'open')
+      await expectAuditError(count(holdIds), 'AUDIT_READ_INVALID')
+      await expectAuditError(list(holdIds), 'AUDIT_READ_INVALID')
+      assert.deepEqual(results.slice(staleStart), Array((invalidSets.length + 1) * 2).fill([]),
+        'moved sets yield no rows, even at equal cardinality')
+      assert.equal(await count(['replacement', 'b', 'c', 'd']), 0)
+      assert.deepEqual(await list(['replacement', 'b', 'c', 'd']), [])
+
+      // Complete project at the governance ceiling. The page limit stays at 50.
+      const large = Array.from({ length: MAX_OPEN_HOLD_IDS }, (_, index) => `large_${index}`)
+      for (const id of large) insert.run(id, 't1', 's1', 'large', 'open')
+      for (const id of [large[0], large.at(-1)]) keep.run('t1', decisionAction, modes.kept, id)
+      const before = results.length
+      assert.equal(await count(large, { projectNo: 'large' }), 2)
+      assert.deepEqual(results.slice(before), [[{ kept_count: 2 }]])
+      const kept = large.slice(-HOLD_PAGE_LIMIT_MAX - 1)
+      for (const id of kept) keep.run('t1', decisionAction, modes.kept, id)
+      const expected = [large[0], ...kept].reverse()
+      assert.deepEqual(await list([...large].reverse(), { projectNo: 'large' }), expected)
+      assert.equal(results.length, before + 2, 'one query for all matching ids across pages')
+      assert.equal(results.at(-1).length, expected.length)
+      await expectAuditError(store.listKeptHoldIds({ tenantId: 't1', holdIds: kept }), 'AUDIT_FIELD_INVALID')
+      insert.run('over_limit', 't1', 's1', 'large', 'open')
+      await expectAuditError(list(large, { projectNo: 'large' }), 'AUDIT_READ_INVALID')
+    } finally {
+      memory.close()
+    }
+  })
+  if (sqlite) await run('one real query isolates tenant, action, mode and page even with repeated keeps', async () => {
+    const memory = new sqlite.DatabaseSync(':memory:')
+    try {
+      memory.exec(`CREATE TABLE integration_stock_prep_audit (
+        tenant_id TEXT, action TEXT, mode TEXT, subject_id TEXT, actor TEXT, detail TEXT
+      )`)
+      const insert = memory.prepare('INSERT INTO integration_stock_prep_audit VALUES (?, ?, ?, ?, ?, ?)')
+      const { decisionAction, readAction, modes } = REFRESH_DECISION_AUDIT
+      for (const [id, tenant = 't1', action = decisionAction, mode = modes.kept] of [
+        ['hold_a'], ['hold_a'], ['hold_b', 't2'], ['hold_c', 't1', readAction],
+        ['hold_d', 't1', decisionAction, modes.confirmed], ['off_page'], [null],
+      ]) insert.run(tenant, action, mode, id, SECRET, SECRET)
+      let count = 0
+      const db = createDb({ database: { async query(sql, params) {
+        count += 1
+        const rows = memory.prepare(sql).all(Object.fromEntries(params.map((value, i) => [`$${i + 1}`, value])))
+        assert.deepEqual(rows.map((row) => ({ ...row })), [{ subject_id: 'hold_a' }])
+        return rows
+      } } })
+      const store = createStockPreparationAuditStore({ db })
+      const holdIds = ['hold_a', 'hold_b', 'hold_c', 'hold_d']
+      assert.deepEqual(await store.listKeptHoldIds({ tenantId: 't1', holdIds }), ['hold_a'])
+      assert.equal(count, 1)
+    } finally {
+      memory.close()
+    }
   })
 
   const total = passed + failed
