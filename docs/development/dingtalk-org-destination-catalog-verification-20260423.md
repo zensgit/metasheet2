@@ -51,6 +51,8 @@ Result: passed.
 
 ## Verified Behavior
 
+Updated 2026-12-23: the list by organization, the catalog delivery records and the four mutations need an active membership of that organization, platform administrators included; the mutations also need the admin role. The points below are the April record.
+
 - Backend service creates and maps organization-scoped destinations with `scope=org` and `orgId`.
 - Backend rejects invalid scope combinations before insert.
 - Organization destination mutation requires matching `orgId` at service level and admin access at route level.
