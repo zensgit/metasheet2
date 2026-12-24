@@ -738,6 +738,11 @@ describe('transform_records rule editor', () => {
       expect(hint(both.container)).toContain('当前还可读取外部连接和转换数据')
       release(both)
 
+      const waiting = mountEditor({ rule: rule({ actions: [updateOnly, { type: 'wait_for_callback', config: {} }] }) })
+      await flush()
+      expect(hint(waiting.container)).not.toContain('当前还可读取')
+      release(waiting)
+
       const recordTrigger = mountEditor({ rule: rule({ triggerType: 'record.created', triggerConfig: {}, actions: [updateOnly] }) })
       await flush()
       expect(hint(recordTrigger.container)).not.toContain('当前还可读取')

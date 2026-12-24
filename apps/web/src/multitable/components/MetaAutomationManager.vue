@@ -1042,7 +1042,7 @@ import {
 } from '../automationRecipes'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { storedRuleHasDeletedTriggerSelfMutation } from '../automationSaveBlockReasons'
-import { branchActions, CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'
+import { CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'
 
 const props = defineProps<{
   visible: boolean
@@ -2056,7 +2056,7 @@ async function onTestRule(ruleId: string) {
   })
   try {
     const execution = await props.client.testAutomationRule(props.sheetId, ruleId)
-    setRuleTestRunState(ruleId, describeTestRunExecution(execution, rules.value.find((rule) => rule.id === ruleId)))
+    setRuleTestRunState(ruleId, describeTestRunExecution(execution))
     await refreshRuleCardData(ruleId)
   } catch (err: unknown) {
     setRuleTestRunState(ruleId, {
@@ -2148,15 +2148,19 @@ function isDingTalkActionType(actionType: AutomationActionType): boolean {
   return actionType === 'send_dingtalk_group_message' || actionType === 'send_dingtalk_person_message'
 }
 
-function hasReadOrConversionActions(rule: AutomationRule | undefined): boolean {
-  if (!rule) return false
-  const actions = rule.actions?.length ? rule.actions : [{ type: rule.actionType, config: rule.actionConfig }]
-  const isReadOrConversion = (type: unknown) => type === CALL_CONNECTION_ACTION_TYPE || type === TRANSFORM_RECORDS_ACTION_TYPE
-  return actions.some((action) => isReadOrConversion(action.type)
-    || (action.type === 'condition_branch' && branchActions(action.config).some((nested) => isReadOrConversion(nested.type))))
+/** By what the run did, not by what the rule holds: a branch that was not taken simulated nothing. */
+function simulatedReads(execution: AutomationExecution): boolean {
+  const ran = (step: unknown) => {
+    const { actionType, status } = (step ?? {}) as { actionType?: unknown; status?: unknown }
+    return status === 'success' && (actionType === CALL_CONNECTION_ACTION_TYPE || actionType === TRANSFORM_RECORDS_ACTION_TYPE)
+  }
+  return (execution.steps ?? []).some((step) => {
+    const nested = step.actionType === 'condition_branch' ? (step.output as { branchSteps?: unknown } | null | undefined)?.branchSteps : null
+    return ran(step) || (Array.isArray(nested) && nested.some(ran))
+  })
 }
 
-function describeTestRunExecution(execution: AutomationExecution, rule?: AutomationRule): AutomationTestRunState {
+function describeTestRunExecution(execution: AutomationExecution): AutomationTestRunState {
   const failedStep = execution.steps?.find((step) => step.status === 'failed')
   const durationMs = typeof execution.duration === 'number' ? execution.duration : undefined
   const duration = typeof durationMs === 'number' ? ` (${Math.round(durationMs)} ms)` : ''
@@ -2192,7 +2196,7 @@ function describeTestRunExecution(execution: AutomationExecution, rule?: Automat
   const simulatedPersonMessage = (execution.steps ?? []).some(
     (step) => step.actionType === 'send_dingtalk_person_message' && step.simulated === true,
   )
-  const succeeded = automationTestRunSucceeded(duration, isZh.value, hasReadOrConversionActions(rule))
+  const succeeded = automationTestRunSucceeded(duration, isZh.value, simulatedReads(execution))
   return {
     status: 'success',
     message: simulatedPersonMessage

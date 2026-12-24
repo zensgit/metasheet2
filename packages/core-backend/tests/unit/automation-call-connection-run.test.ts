@@ -577,7 +577,15 @@ describe('a rule', () => {
         [click.type, 'skipped', undefined],
         ['call_connection', 'success', 'ok'],
       ])
+      expect(branchSteps[0].output).toMatchObject({ outcome: 'completed', counts: { rows: 1, columns: 2 } })
       expect(JSON.stringify(result)).not.toContain('SENTINEL')
+    })
+
+    it('the branch entry leaves out what another kind of step put out', async () => {
+      const result = await run([branch([action(stamped()), click])])
+      const { branchSteps } = result.execution.steps[0].output as { branchSteps: Array<Record<string, unknown>> }
+      expect(branchSteps[1]).toEqual({ actionType: click.type, status: 'success' })
+      expect(Object.keys(branchSteps[0])).toEqual(['actionType', 'status', 'output'])
     })
 
     it('on top-level resume even an independent read ahead of the branch cannot send', async () => {

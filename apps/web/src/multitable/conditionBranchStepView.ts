@@ -1,3 +1,4 @@
+import { redactString } from './utils/automation-log-redact'
 import { callConnectionErrorText, callConnectionStepText, isConnectionStepType } from './callConnectionStepView'
 
 export interface ConditionBranchNestedStepView {
@@ -26,7 +27,8 @@ export function conditionBranchStepView(output: unknown, isZh: boolean): Conditi
 
   let summary: string
   if (key) {
-    const label = nonEmptyString(output.selectedBranchLabel) ? output.selectedBranchLabel : key
+    // Text a person typed: masked like the raw output it replaces.
+    const label = redactString(nonEmptyString(output.selectedBranchLabel) ? output.selectedBranchLabel : key)
     if (output.matched === false) {
       summary = isZh ? `没有条件符合，走默认分支「${label}」。` : `No condition matched; took the default branch "${label}".`
     } else {
@@ -51,11 +53,11 @@ export function conditionBranchStepView(output: unknown, isZh: boolean): Conditi
 
 /** Null leaves ordinary condition-branch errors to the existing error renderer. */
 export function conditionBranchStepErrorText(error: unknown, output: unknown, isZh: boolean): string | null {
-  if (typeof error !== 'string' || !/^failed\([a-z_]+\)$/.test(error)) return null
+  if (typeof error !== 'string' || !/^[a-z_]+\([a-z_]+\)$/.test(error)) return null
   const readable = callConnectionErrorText(error, isZh)
-  if (!readable) return error
+  if (!readable) return null
   const nestedFailure = conditionBranchStepView(output, isZh).steps.some((step) => (
-    step.status === 'failed' && isConnectionStepType(step.actionType) && step.detail !== null
+    step.status !== 'success' && isConnectionStepType(step.actionType) && step.detail !== null
   ))
   return nestedFailure ? '' : readable
 }

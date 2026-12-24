@@ -3137,8 +3137,8 @@ export function automationTestRunSucceeded(duration: string, isZh: boolean, simu
   const succeeded = isZh ? `测试运行成功${duration}。` : `Test run succeeded${duration}.`
   if (!simulatedReads) return succeeded
   return isZh
-    ? `${succeeded}其中的读取外部连接和转换步骤只是模拟，没有真正读取外部数据；想看真实数据，请用「开始预览」。`
-    : `${succeeded} External-connection reads and conversions were simulated; no external data was read. Use "Preview" to see real data.`
+    ? `${succeeded}其中的读取外部连接和转换步骤只是模拟，没有真正读取外部数据。`
+    : `${succeeded} External-connection reads and conversions were simulated; no external data was read.`
 }
 
 /** The backend's values-free "nobody reachable" code (automation-executor.ts DINGTALK_RECIPIENTS_UNREACHABLE_REASON). */

@@ -2918,12 +2918,12 @@ describe('MetaAutomationManager', () => {
     expect(document.querySelector('.meta-person-delivery [data-empty="true"]')).toBeNull()
   })
 
-  async function successfulTestStatus(rule: AutomationRule): Promise<string> {
+  async function successfulTestStatus(rule: AutomationRule, steps: Array<Record<string, unknown>> = []): Promise<string> {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     const { client } = mockClient([rule], {
       testExecution: {
         id: 'exec_1', ruleId: rule.id, status: 'success', triggeredBy: 'manual_test',
-        triggeredAt: '2026-12-25T00:00:00.000Z', duration: 32, steps: [],
+        triggeredAt: '2026-12-25T00:00:00.000Z', duration: 32, steps,
       },
     })
     const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
@@ -2939,27 +2939,22 @@ describe('MetaAutomationManager', () => {
     expect(await successfulTestStatus(fakeRule())).toBe('Test run succeeded (32 ms).')
   })
 
-  it('explains simulated top-level reads and names the real preview button', async () => {
-    const text = await successfulTestStatus(fakeRule({
-      triggerType: 'schedule.cron',
-      actionType: 'call_connection',
-      actionConfig: {},
-      actions: [{ type: 'call_connection', config: {} }],
-    }))
-    expect(text).toBe('Test run succeeded (32 ms). External-connection reads and conversions were simulated; no external data was read. Use "Preview" to see real data.')
+  it('says that a top-level read was simulated', async () => {
+    const text = await successfulTestStatus(fakeRule(), [{ actionType: 'call_connection', status: 'success', simulated: true, output: { dryRun: true } }])
+    expect(text).toBe('Test run succeeded (32 ms). External-connection reads and conversions were simulated; no external data was read.')
   })
 
-  it('zh: detects a conversion nested in a condition branch', async () => {
+  it('zh: says it for a conversion in the branch that was taken, and not for one that was not', async () => {
     useLocale().setLocale('zh-CN')
     const config = {
       branches: [{ key: 'few', conditions: { conjunction: 'AND', conditions: [] }, actions: [{ type: 'transform_records' as const, config: {} }] }],
     }
-    const text = await successfulTestStatus(fakeRule({
-      actionType: 'condition_branch',
-      actionConfig: config,
-      actions: [{ type: 'condition_branch', config }],
-    }))
-    expect(text).toBe('测试运行成功 (32 ms)。其中的读取外部连接和转换步骤只是模拟，没有真正读取外部数据；想看真实数据，请用「开始预览」。')
+    const rule = () => fakeRule({ actionType: 'condition_branch', actionConfig: config, actions: [{ type: 'condition_branch', config }] })
+    const branch = (output: Record<string, unknown>) => [{ actionType: 'condition_branch', status: 'success', output }]
+    expect(await successfulTestStatus(rule(), branch({ selectedBranchKey: 'few', branchSteps: [{ actionType: 'transform_records', status: 'success' }] })))
+      .toBe('测试运行成功 (32 ms)。其中的读取外部连接和转换步骤只是模拟，没有真正读取外部数据。')
+    document.body.innerHTML = ''
+    expect(await successfulTestStatus(rule(), branch({ selectedBranchKey: null }))).toBe('测试运行成功 (32 ms)。')
   })
 
   it('shows a generic running status for non-DingTalk automation test runs', async () => {

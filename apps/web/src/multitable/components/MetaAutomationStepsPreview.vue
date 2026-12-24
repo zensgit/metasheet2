@@ -14,7 +14,7 @@
       <template v-if="rowFieldId">
         <label class="meta-steps-preview__field">
           <span>{{ t('search') }}</span>
-          <input v-model="search" type="search" data-steps-preview-search="true" :disabled="running" @keydown.enter.prevent="loadRecords()" @change="loadRecords()">
+          <input v-model="search" type="search" data-steps-preview-search="true" :disabled="running" @keydown.enter.prevent="loadRecords()" @change="searchChanged">
         </label>
         <label class="meta-steps-preview__field">
           <span>{{ t('record') }}</span>
@@ -268,7 +268,6 @@ function forget() {
 /** Rows with the same label cannot be told apart by a search, so the list has to go on past its first page. */
 async function loadRecords(more = false) {
   const query = search.value.trim()
-  if (!more && query === recordsSearch) return
   if (!more) recordsSearch = query
   const ticket = ++recordsTicket
   const shown = more ? records.value : []
@@ -295,6 +294,11 @@ async function loadRecords(more = false) {
   } finally {
     if (ticket === recordsTicket) loadingMore.value = false
   }
+}
+
+/** Enter has already searched when leaving the box reports the same text as a change; Enter itself always asks again. */
+function searchChanged() {
+  if (search.value.trim() !== recordsSearch) void loadRecords()
 }
 
 async function run() {
@@ -345,7 +349,6 @@ watch(previewable, (rules) => {
 // Another rule, row, sheet or a closed drawer: what is on screen no longer belongs to the choice above it.
 watch(() => [props.visible, props.sheetId, props.client, ruleId.value, recordId.value, chosenActions.value] as const, forget)
 watch(() => [props.visible, props.sheetId, props.client, ruleId.value, rowFieldId.value] as const, () => {
-  recordsSearch = null
   search.value = ''
   void loadRecords()
 }, { immediate: true })

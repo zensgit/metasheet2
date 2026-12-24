@@ -254,8 +254,8 @@ describe('meta-automation-labels', () => {
 
     expect(automationTestRunSucceeded(' (32 ms)', false)).toBe('Test run succeeded (32 ms).')
     expect(automationTestRunSucceeded('', true)).toBe('测试运行成功。')
-    expect(automationTestRunSucceeded(' (32 ms)', false, true)).toBe('Test run succeeded (32 ms). External-connection reads and conversions were simulated; no external data was read. Use "Preview" to see real data.')
-    expect(automationTestRunSucceeded('', true, true)).toBe('测试运行成功。其中的读取外部连接和转换步骤只是模拟，没有真正读取外部数据；想看真实数据，请用「开始预览」。')
+    expect(automationTestRunSucceeded(' (32 ms)', false, true)).toBe('Test run succeeded (32 ms). External-connection reads and conversions were simulated; no external data was read.')
+    expect(automationTestRunSucceeded('', true, true)).toBe('测试运行成功。其中的读取外部连接和转换步骤只是模拟，没有真正读取外部数据。')
     expect(automationTestRunSkipped(' (4 ms)', false)).toBe('Test run skipped (4 ms).')
     expect(automationTestRunSkipped('', true)).toBe('测试运行已跳过。')
   })

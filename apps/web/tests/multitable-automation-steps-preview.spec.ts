@@ -246,6 +246,10 @@ describe('asking', () => {
     await flush()
     expect(listed).toHaveLength(2)
     expect(el<HTMLSelectElement>('record')!.value).toBe('rec_1')
+
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flush()
+    expect(listed, 'enter asks again: a row may have been added').toHaveLength(3)
   })
 
   it('offers the rows after the first page, and keeps the picked one', async () => {
