@@ -745,14 +745,15 @@ describe('where the action may stand', () => {
 
     it('a shared read in a branch needs the grant it was saved with, but only from the rule creator', async () => {
       const h = makeService()
-      const connection = { systemId: 'sys_1', grantId: 'grant_1' }
+      const connection = { systemId: 'sys_1', grantId: SHARE.grantId }
+      authority.authorized.add(`${SHARE.ownerId}@${TENANT}`)
+      port.ownerId = SHARE.ownerId
+      port.share = SHARE
       h.seed({ ...saved({ connection }), enabled: false })
-      port.share = { grantId: 'grant_1', ownerId: COLLEAGUE }
-      port.ownerId = COLLEAGUE
-      await h.patch({ enabled: true }, COLLEAGUE)
+      await h.patch({ enabled: true }, SHARE.ownerId)
+      port.share = { ...SHARE, grantId: 'grant_2' }
       h.seed({ ...saved({ connection }), enabled: false })
-      port.share = { grantId: 'grant_2', ownerId: COLLEAGUE }
-      expect(await refusal(h, h.patch({ enabled: true }, COLLEAGUE))).toMatch(/^CALL_CONNECTION_USER_UNAUTHORIZED: /)
+      expect(await refusal(h, h.patch({ enabled: true }, SHARE.ownerId))).toMatch(/^CALL_CONNECTION_USER_UNAUTHORIZED: /)
     })
 
     it('a rule that stays off can be renamed by anyone who may edit it, like one with a top-level read', async () => {
