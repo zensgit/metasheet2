@@ -30,7 +30,7 @@
       <p v-if="loadError" class="connector-catalog__error">{{ loadError }}</p>
       <p v-else-if="adaptersFailed" class="connector-catalog__error" data-testid="connector-catalog-adapters-failed">
         {{ bi('没能确认各连接支持哪些功能，「设置读取」等入口可能没有显示。', 'Could not check what each connection supports, so entries such as "Set up a read" may be missing.') }}
-        <button type="button" class="connector-catalog__button" data-testid="connector-catalog-adapters-retry" @click="refresh">{{ bi('重试', 'Retry') }}</button>
+        <button type="button" class="connector-catalog__button" data-testid="connector-catalog-adapters-retry" @click="retryAdapters">{{ bi('重试', 'Retry') }}</button>
       </p>
 
       <div
@@ -228,6 +228,11 @@ async function refresh(): Promise<void> {
   } finally {
     if (ticket === requestId) loading.value = false
   }
+}
+
+// Only what failed: the cards already shown stay.
+function retryAdapters(): void {
+  void loadAdapters(requestId)
 }
 
 async function loadAdapters(ticket: number): Promise<void> {

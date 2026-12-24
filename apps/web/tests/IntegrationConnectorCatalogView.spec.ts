@@ -568,6 +568,10 @@ describe('IntegrationConnectorCatalogView', () => {
     const root = await mount()
     expect(root.querySelector('[data-testid="connector-catalog-adapters-failed"]')?.textContent).toContain('「设置读取」等入口可能没有显示')
     defaultFetch({ configs: [] })
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => (
+      String(url).includes('/hub/overview') ? errorResponse(503, 'OVERVIEW_FAILED', 'failed') : baseFetch?.(url, init)
+    ))
     ;(root.querySelector('[data-testid="connector-catalog-adapters-retry"]') as HTMLElement).click()
     await flushUi()
     expect(root.querySelector('[data-testid="connector-catalog-adapters-failed"]')).toBeNull()
