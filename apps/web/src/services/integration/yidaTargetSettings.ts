@@ -45,15 +45,21 @@ export function isYidaChoice(control: YidaSetupControl): control is Exclude<Yida
 export function yidaTargetOptions(text: string): string[] {
   return text.split(/\r?\n/u).map(value => value.trim()).filter(Boolean)
 }
-export function yidaChoiceIssue(row: YidaSheetMapping): string {
+// `identity`: the row is one of the 产品资料表 identity fields. A record already in the form is known by these
+// values, so the server refuses every push that would change one or send it as a list; refused when saving.
+export function yidaChoiceIssue(row: YidaSheetMapping, identity = false): string {
   const options = yidaTargetOptions(row.optionsText)
   const valid = (value: string) => !!value && value.length <= 128 && value.trim() === value && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)
   if (!options.length) return '请填写宜搭中已有的选项值，每行一个。'
   if (options.length > 64 || options.some(value => !valid(value))) return '最多填写 64 个选项，每项限 128 个字符，不能含控制字符。'
   if (new Set(options).size !== options.length) return '宜搭选项不能重复。'
   const selection = row.selection
-  if (!selection) return ''
   const multiple = row.control === 'multiSelect' || row.control === 'checkbox'
+  if (identity && (multiple || selection?.mode === 'fixed'
+    || (selection?.mode === 'map' && selection.entries.some(entry => entry.values[0] !== entry.from)))) {
+    return '身份字段必须原样发送，不能改成其他选项，也不能用多选。'
+  }
+  if (!selection) return ''
   const check = (values: string[]) => {
     if (!values.length || (!multiple && values.length !== 1)) return multiple ? '请至少选择一个宜搭选项。' : '请选择一个宜搭选项。'
     return new Set(values).size === values.length && values.every(value => options.includes(value))
@@ -228,7 +234,7 @@ export function buildTargetMapping(catalog: YidaTargetCatalog, rows: readonly Yi
     const common = { id: row.target, required: row.yidaRequired }
     if (isYidaChoice(row.control)) {
       if (!row.fieldId) continue
-      const issue = yidaChoiceIssue(row)
+      const issue = yidaChoiceIssue(row, primary && stockPrepYidaSourceField(row.source)?.identity === true)
       if (issue) throw new Error('「' + row.label + '」' + issue)
       fieldCatalog.push({ ...common, control: row.control, options: yidaTargetOptions(row.optionsText),
         ...(row.selection ? { selection: row.selection } : {}) })

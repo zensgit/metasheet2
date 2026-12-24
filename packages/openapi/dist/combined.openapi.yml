@@ -42054,6 +42054,14 @@ paths:
             minimum: 1
             maximum: 50
             default: 20
+        - in: query
+          name: component
+          description: >-
+            Record id of the component a manual child is being added under; the
+            answer may then carry childParent.
+          schema:
+            type: string
+            maxLength: 255
       responses:
         '200':
           description: Parent choices after applying record and field visibility.
@@ -42080,6 +42088,22 @@ paths:
                             #/components/schemas/StockPreparationManualParentOption
                       truncated:
                         type: boolean
+                      childParent:
+                        type: object
+                        required:
+                          - code
+                          - name
+                        description: >-
+                          Only with `component`, and only when the server is
+                          sure: the parent text a new manual child of that PLM
+                          component carries, as its PLM children store it, for
+                          this drawing number. Absent otherwise; the caller then
+                          keeps the component's own name.
+                        properties:
+                          code:
+                            type: string
+                          name:
+                            type: string
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
