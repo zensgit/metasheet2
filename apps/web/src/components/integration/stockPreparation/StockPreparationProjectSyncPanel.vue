@@ -1644,16 +1644,24 @@ async function onRun() {
   if (canRun.value && runGuard.isCurrent(ticket)) return outcome
 }
 
+/**
+ * What happened and what to do next, as one text. The home page shows no error code and no technical details of its
+ * own: a next step that asks for the code gets it in brackets, and one that needs what is not there is left out.
+ */
+function homeMessage(text: string, next: string, code?: string | null): string {
+  const asksForCode = /代码|\bcode\b/.test(next)
+  if (!next || (asksForCode && !code) || /技术详情|technical details|修复项目表/.test(next)) return text
+  return `${text.replace(/[。.]$/, '')}${bi('。', '. ')}${next}${asksForCode ? ` (${code})` : ''}`
+}
+
 async function runFromHome() {
   if (!props.homePull || projectNo.value.trim() !== props.projectNo?.trim()) return
   const outcome = await onRun()
   if (!outcome) return
   if (outcome.kind !== 'synced') {
     const { zh, en, zhNext = '', enNext = '' } = targetNoticeText.value
-    // Some next steps ask for the error code, which the home page shows nowhere else.
-    const code = zhNext.includes('代码') && 'code' in outcome && outcome.code ? ` (${outcome.code})` : ''
     return { open: false, cancelled: outcome.kind === 'cancelled', listChanged: outcome.kind === 'create_unconfirmed',
-      message: `${bi(`${zh}${zhNext}`, `${en} ${enNext}`.trim())}${code}` }
+      message: homeMessage(bi(zh, en), bi(zhNext, enNext), 'code' in outcome ? outcome.code : null) }
   }
   const { report } = outcome
   // The home list is on screen when the project is not opened: say whether this run changed what it lists.
@@ -1669,7 +1677,7 @@ async function runFromHome() {
   }
   if ((report.verdict === 'blocked' && !showsLargeBomPull.value) || report.verdict === 'not_run') {
     const stopped = report.steps.find(step => step.status === 'fail') ?? plan
-    const reason = stopped ? reasonText(stopped) : bi('未完成拉取。', 'Pull did not finish.')
+    const reason = stopped ? homeMessage(reasonText(stopped), reasonNext(stopped)) : bi('未完成拉取。', 'Pull did not finish.')
     const message = outcome.createdSheet ? bi(`项目表已建立。${reason}`, `The project sheet was created. ${reason}`) : reason
     return { open: false, cancelled: false, listChanged, message }
   }

@@ -700,7 +700,14 @@ describe('項目接入 — the four-step import run', () => {
   })
 
   // ---- G-3 ---------------------------------------------------------------------------------
-  it('G-3: an unknown project number stops before any write and says nothing was changed', async () => {
+  it('a refused preview says that no data was written, not that nothing changed: the run may just have created the sheet', () => {
+    for (const [reason, plain] of Object.entries(STOCK_PREP_SYNC_REASON_PLAIN).filter(([key]) => key.startsWith('PLAN_') || key === 'WRITE_NO_PLAN')) {
+      expect(`${plain.zh}${plain.zhNext ?? ''}`, reason).not.toContain('什么都没有改动')
+      expect(`${plain.en} ${plain.enNext ?? ''}`, reason).not.toMatch(/nothing was changed/i)
+    }
+  })
+
+  it('G-3: an unknown project number stops before any write', async () => {
     const api = makeApi({
       dryRun: vi.fn().mockResolvedValue(plan({ status: 'not_found', canApply: false, dryRunToken: null, counts: {} })),
     })

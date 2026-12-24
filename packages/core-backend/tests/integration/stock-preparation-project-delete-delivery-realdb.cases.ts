@@ -164,6 +164,29 @@ export async function exerciseTwoFirstCreates(pinned: PinnedServer, fixture: Pro
   }
 }
 
+/** The browser sends an apply again when its connection drops: the second copy is refused and the first one's outcome stays. */
+export async function exerciseSameApplyTwice(pinned: PinnedServer, fixture: ProjectDeleteTestStack, scope: Scope) {
+  const target = await fixture.dedicated(scope, false)
+  const { post, tableAction } = await mountProjectPullHttp(pinned, fixture, scope)
+  const old = process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
+  process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = 'true'
+  try {
+    const parameters = { projectNo: scope.projectNo }
+    const dry = await post(tableAction + '/dry-run').send({ parameters }).expect(200)
+    const body = { parameters, confirm: { dryRunToken: dry.body.data.dryRunToken, dryRunRevision: dry.body.data.revision } }
+    await post(tableAction + '/apply').send(body).expect(200)
+    const applied = await fixture.registry.get(scope)
+    expect(applied).toMatchObject({ lastPullOutcome: 'applied', lastPullCode: null })
+    const second = await post(tableAction + '/apply').send(body).expect(409)
+    expect(second.body.error.code).toBe('TABLE_ACTION_DRY_RUN_TOKEN_INVALID')
+    expect(await fixture.registry.get(scope)).toMatchObject({ lastPullOutcome: 'applied', lastPullCode: null, lastPullAt: applied.lastPullAt })
+    expect(await fixture.records.queryRecords({ sheetId: target.sheetId })).toHaveLength(1)
+  } finally {
+    if (old === undefined) delete process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
+    else process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = old
+  }
+}
+
 export async function exerciseProjectDeleteDelivery(pinned: PinnedServer, fixture: ProjectDeleteTestStack, scope: Scope) {
   const { records, registry, auditStore } = fixture
   const collision = { ...scope, projectNo: 'create-delete-race' }
