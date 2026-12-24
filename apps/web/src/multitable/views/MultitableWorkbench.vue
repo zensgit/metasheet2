@@ -412,7 +412,7 @@
             :client="workbench.client" :sheet-id="workbench.activeSheetId.value" :sheet-name="activeSheetName"
             :fields="twoLayerVisibleFields.filter(field => !effectiveFieldPermissions[field.id]?.readOnly)"
             @close="showWorkflowLinks = false"
-            @saved="showWorkflowLinks = false; workflowLinkRevision++; showSuccess(isZh ? '已保存关联流程。' : 'Workflow links saved.')"
+            @saved="onWorkflowLinksSaved"
           />
           <StockPrepRowHandoffs
             v-if="canShowRowHandoffs"
@@ -1889,6 +1889,15 @@ const showPermissionManager = ref(false)
 const showAutomationManager = ref(false)
 const showWorkflowLinks = ref(false)
 const workflowLinkRevision = ref(0)
+function onWorkflowLinksSaved(count: number) {
+  showWorkflowLinks.value = false
+  workflowLinkRevision.value++
+  showSuccess(count
+    ? isZh.value
+      ? `已关联 ${count} 个流程，${canSubmitApproval.value ? '请点击工具栏的「发起流程」发起。' : '有送审权限的人员可在工具栏发起。'}`
+      : `${count} workflow(s) linked. ${canSubmitApproval.value ? 'Use Start workflow in the toolbar.' : 'People with submit permission can start them from the toolbar.'}`
+    : isZh.value ? '已取消本表的全部关联流程。' : 'All workflow links were removed from this sheet.')
+}
 // UI-P2-2b (design docs/development/multitable-ui-p2-2b-vertical-tree-design-20260713.md §3.1,
 // owner decision A pending -> recommended default applied): session-local only, default expanded,
 // NOT persisted (no localStorage/server write) — component remount resets to expanded.

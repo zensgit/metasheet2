@@ -35,6 +35,10 @@ export interface PendingItem {
    *  增补 P-11 (b), landed on this lock's §3 `PendingItem` contract (RATIFY 追记 2026-09-28).
    *  Absent for a source that has no such notion. */
   workflowKey?: string | null
+  /** Domain-specific: true when this item can only be handled on its details page, because the in-place
+   *  decision endpoint refuses it (approval source: an approval started for a batch of table records).
+   *  Absent otherwise. */
+  detailsOnly?: boolean
 }
 
 /** The three required identity fields §3.0 pins for the approval source, plus optional session

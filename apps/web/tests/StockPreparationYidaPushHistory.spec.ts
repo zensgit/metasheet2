@@ -17,6 +17,17 @@ const unsent: YidaHistoryItem = {
   recordId, sourceKind: 'sheet', ledgerId: null, status: 'unsubmitted', updatedAt: null, settingVersion: 1,
   comparison: 'none', changes: [], reviewToken: null, reviewedAt: null,
 }
+const grantId = id(51)
+const failed: YidaHistoryItem = {
+  recordId, sourceKind: 'plm', ledgerId, status: 'prepared', updatedAt: '2026-12-24T08:00:00.000Z', settingVersion: 1,
+  comparison: 'none', changes: [], reviewToken: null, reviewedAt: null, grantId,
+}
+const grant = (status = 'prepared', expiresAt = Date.now() + 600000) => ({
+  approval: { grantId, operationId: id(52), rowKey: id(53), targetRef: id(1), approvedAt: expiresAt - 900000, expiresAt,
+    maxAttempts: 1, remainingAttempts: 0, status: 'admitted', revoked: false, admissionId: id(54), ledgerId,
+    canSend: false, externalWriteAttempted: false },
+  delivery: { id: ledgerId, status, durable: true },
+})
 const history = (items: YidaHistoryItem[], slot = 1) => ok({ ...scope, targetRef: id(slot), items })
 const fetchSpy = vi.fn()
 let client: YidaOwnerClient
@@ -59,6 +70,8 @@ describe('owner push history transport', () => {
       { ...changed, changes: [{ fieldId: 'column7', before: 10, after: {} }] },
       { ...changed, comparison: 'unchanged' }, { ...changed, updatedAt: 'yesterday' }, { ...changed, settingVersion: 3 },
       { ...reviewed, reviewToken }, { ...reviewed, reviewedAt: null }, { ...unsent, ledgerId },
+      { ...changed, grantId: id(51) }, { ...unsent, grantId: id(51) }, { ...failed, grantId: 'x' }, { ...failed, grantId: null },
+      { ...failed, sourceChanged: false }, { ...changed, sourceChanged: true },
       { ...unsent, comparison: 'unavailable' }, { ...unsent, sourceKind: 'plm', status: 'filtered' },
     ]) {
       fetchSpy.mockResolvedValueOnce(ok({ ...scope, items: [item] }))
@@ -75,11 +88,13 @@ describe('stock preparation material changes (synthetic HTTP)', () => {
   let app: App, root: HTMLElement
   const rows = shallowRef<{ id: string; label: string }[]>([])
   const hidden = vi.fn()
+  const busy = vi.fn()
   beforeEach(() => {
     root = document.createElement('div')
     document.body.append(root)
     rows.value = [{ id: recordId, label: '模拟齿轮' }]
     hidden.mockReset()
+    busy.mockReset()
   })
   afterEach(() => { app.unmount(); root.remove() })
   const find = (name: string) => root.querySelector<HTMLInputElement>(`[data-testid="sp-history-${name}"]`)
@@ -92,9 +107,10 @@ describe('stock preparation material changes (synthetic HTTP)', () => {
     select.dispatchEvent(new Event('change'))
     await flush()
   }
-  async function mount(settings = [setting(1)]) {
+  async function mount(settings = [setting(1)], sendEnabled = true) {
     app = createApp({ render: () => h(StockPreparationPushHistory, {
-      client, sheetId: scope.sheetId, fields, settings, availableRows: rows.value, onHideLabel: hidden,
+      client, sheetId: scope.sheetId, fields, settings, availableRows: rows.value, sendEnabled,
+      onHideLabel: hidden, onBusy: busy,
     }) })
     app.mount(root)
     await flush()
@@ -245,6 +261,125 @@ describe('stock preparation material changes (synthetic HTTP)', () => {
     expect(fetchSpy.mock.calls[1][1].signal.aborted).toBe(true)
     expect(root.textContent).not.toContain('已保存')
     expect(sent()).toEqual([['history', query], ['review', review]])
+  })
+  const paths = () => fetchSpy.mock.calls.map(([url]) => url.replace('/api/integration/yida-owner-send', ''))
+  it('offers one explicit retry of a failed delivery after a reload, only once the server confirms it', async () => {
+    fetchSpy.mockResolvedValueOnce(history([failed]))
+    await mount()
+    expect(root.innerHTML).not.toContain(grantId)
+    expect(find('retry')).toBeNull()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    fetchSpy.mockResolvedValueOnce(ok({ ...grant(), retryAvailable: true }))
+    await click('retry-check')
+    expect(paths()[1]).toBe('/approvals/' + grantId)
+    expect(find('retry')!.disabled).toBe(true)
+    await click('retry')
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    await click('retry-confirm')
+    let resolve!: (value: Response) => void
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>(done => { resolve = done }))
+      .mockResolvedValueOnce(history([{ ...changed, comparison: 'unchanged', changes: [], reviewToken: null }]))
+    const button = find('retry')!
+    button.click(); button.click()
+    await flush()
+    expect(busy.mock.calls).toEqual([[true]])
+    resolve(ok({ ...grant('acknowledged'), reused: false, status: 'acknowledged', externalWriteAttempted: true,
+      businessVerified: false, durable: true }))
+    await flush()
+    expect(paths().slice(2)).toEqual(['/submissions/retry', '/target-settings/history'])
+    expect(JSON.parse(fetchSpy.mock.calls[2][1].body)).toEqual({ grantId, acknowledgeOnce: true,
+      submissionId: expect.stringMatching(/^[0-9a-f-]{36}$/u) })
+    expect(busy.mock.calls).toEqual([[true], [false]])
+    expect(root.textContent).toContain('重试已收到宜搭应答')
+    expect(find('retry-check')).toBeNull()
+  })
+  it('offers no retry without server proof, after expiry, for another delivery, or when sending is not possible', async () => {
+    fetchSpy.mockResolvedValue(history([failed]))
+    await mount([setting(1)], false)
+    expect(root.textContent).toContain('发送开关未开启，不能重试')
+    expect(find('retry-check')).toBeNull()
+    app.unmount()
+    fetchSpy.mockResolvedValue(history([failed]))
+    await mount([setting(1, { enabled: false })])
+    expect(find('retry-check')).toBeNull()
+    app.unmount()
+    const authorized = setting(1)
+    fetchSpy.mockResolvedValue(ok({ ...scope, version: 2, items: [failed] }))
+    await mount([{ ...authorized, version: 2 }])
+    expect(root.textContent).toContain('配置已变化')
+    expect(find('retry-check')).toBeNull()
+    app.unmount()
+    fetchSpy.mockResolvedValue(history([{ ...failed, sourceChanged: true }]))
+    await mount()
+    expect(root.textContent).toContain('授权后已变化，不能按原授权重试')
+    expect(find('retry-check')).toBeNull()
+    app.unmount()
+    for (const reply of [grant(), { ...grant('prepared', Date.now() - 1), retryAvailable: true }, grant('outcome_unknown'),
+      { ...grant(), delivery: { id: id(99), status: 'prepared', durable: true }, retryAvailable: true,
+        approval: { ...grant().approval, ledgerId: id(99) } },
+      { ...grant(), retryAvailable: true, approval: { ...grant().approval, targetRef: id(2) } }]) {
+      fetchSpy.mockResolvedValueOnce(history([failed]))
+      await mount()
+      fetchSpy.mockResolvedValueOnce(ok(reply))
+      await click('retry-check')
+      expect(find('retry')).toBeNull()
+      app.unmount()
+    }
+    await mount()
+    expect(paths().filter(path => path.startsWith('/submissions'))).toEqual([])
+  })
+  it('never repeats a retry whose answer was lost and falls back to the recorded state', async () => {
+    fetchSpy.mockResolvedValueOnce(history([failed])).mockResolvedValueOnce(ok({ ...grant(), retryAvailable: true }))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(history([{ ...failed, status: 'outcome_unknown', grantId: undefined }].map(({ grantId: _, ...item }) => item)))
+    await mount()
+    await click('retry-check')
+    await click('retry-confirm')
+    await click('retry')
+    expect(paths().filter(path => path === '/submissions/retry')).toHaveLength(1)
+    expect(root.textContent).toContain('重试结果未确认')
+    expect(root.textContent).toContain('勿重发')
+    expect(find('retry')).toBeNull()
+    expect(find('retry-check')).toBeNull()
+  })
+  it('keeps the outcome of a retry visible when the list cannot be read again, and releases the dialog', async () => {
+    fetchSpy.mockResolvedValueOnce(history([failed])).mockResolvedValueOnce(ok({ ...grant(), retryAvailable: true }))
+      .mockRejectedValue(new TypeError('offline'))
+    await mount()
+    await click('retry-check')
+    await click('retry-confirm')
+    await click('retry')
+    expect(paths().filter(path => path === '/submissions/retry')).toHaveLength(1)
+    expect(root.querySelector('[role="alert"]')!.textContent).toMatch(/重试结果未确认.*勿在宜搭重新创建.*无法读取/u)
+    expect(busy.mock.calls).toEqual([[true], [false]])
+    expect(find('refresh')!.disabled).toBe(false)
+  })
+  it('keeps the list when a check fails, and drops the tick when the filter or the deadline changes', async () => {
+    fetchSpy.mockResolvedValueOnce(history([failed])).mockRejectedValueOnce(new TypeError('offline'))
+    await mount()
+    await click('retry-check')
+    expect(root.textContent).toContain('未能核对原授权，尚未重试')
+    expect(root.textContent).toContain('模拟齿轮')
+    expect(hidden).not.toHaveBeenCalled()
+    fetchSpy.mockResolvedValueOnce(ok({ ...grant(), retryAvailable: true }))
+    await click('retry-check')
+    expect(root.querySelector('[role="alert"]')).toBeNull()
+    await click('retry-confirm')
+    await select('filter', 'sent')
+    await select('filter', 'all')
+    expect(find('retry')).toBeNull()
+    fetchSpy.mockResolvedValueOnce(ok({ ...grant('prepared', Date.now() + 5000), retryAvailable: true }))
+    await click('retry-check')
+    await click('retry-confirm')
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000)
+    try { await click('retry') } finally { clock.mockRestore() }
+    expect(root.textContent).toContain('原授权已过期，未发送')
+    expect(paths().filter(path => path.startsWith('/submissions'))).toEqual([])
+  })
+  it('asks for the retry locator by header, so an older page never receives an unknown key', async () => {
+    fetchSpy.mockResolvedValueOnce(history([unsent]))
+    await mount()
+    expect(fetchSpy.mock.calls[0][1].headers).toMatchObject({ 'X-MetaSheet-Yida-History-Version': '2' })
   })
   it('rejects changes for an unavailable field without displaying values', async () => {
     fetchSpy.mockResolvedValueOnce(history([{ ...changed, changes: [{ fieldId: 'unknown', before: null, after: '不可见' }] }]))

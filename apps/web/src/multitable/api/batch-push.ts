@@ -58,6 +58,8 @@ export interface BatchIndependentResult {
 export interface BatchPushContext {
   postProgress?: BatchPostProgress[]
   groupId: string; sheetId: string; fields: BatchPushField[]; rows: MetaRecord[]; changedRecordIds: string[]
+  /** The view the source table opens in. Absent when the reader has no view of it to open. */
+  viewId?: string
   handling?: BatchResultHandling | null
   independentResults?: BatchIndependentResult[]
 }
