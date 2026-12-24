@@ -159,7 +159,8 @@ describe('barcode field UI', () => {
     container.remove()
   })
 
-  it('patches barcode values from the record drawer', async () => {
+  // The server stores these two trimmed (validateBarcodeValue, validateQrcodeValue).
+  it.each(['barcode', 'qrcode'])('patches %s values from the record drawer, trimmed as the server stores them', async (type) => {
     const patchSpy = vi.fn()
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -169,7 +170,7 @@ describe('barcode field UI', () => {
         return h(MetaRecordDrawer, {
           visible: true,
           record: { id: 'rec_1', version: 1, data: { fld_barcode: 'OLD' } },
-          fields: [{ id: 'fld_barcode', name: 'Barcode', type: 'barcode' }],
+          fields: [{ id: 'fld_barcode', name: 'Barcode', type }],
           canEdit: true,
           canComment: false,
           canDelete: false,
@@ -182,12 +183,12 @@ describe('barcode field UI', () => {
     await flushUi()
 
     const input = container.querySelector('#drawer_field_fld_barcode') as HTMLInputElement | null
-    expect(input?.placeholder).toBe('Scan or enter barcode')
-    input!.value = 'DRAWER-123'
+    if (type === 'barcode') expect(input?.placeholder).toBe('Scan or enter barcode')
+    input!.value = ' DRAWER 123 '
     input!.dispatchEvent(new Event('change', { bubbles: true }))
     await flushUi()
 
-    expect(patchSpy).toHaveBeenCalledWith('fld_barcode', 'DRAWER-123')
+    expect(patchSpy).toHaveBeenCalledWith('fld_barcode', 'DRAWER 123')
 
     app.unmount()
     container.remove()

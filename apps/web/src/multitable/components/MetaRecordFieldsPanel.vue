@@ -156,6 +156,7 @@
             :aria-describedby="fieldAriaDescribedBy(field.id)"
             @change="emitPatch(field.id, ($event.target as HTMLTextAreaElement).value)"
           />
+          <!-- barcode, qrcode: the server stores them trimmed, so what is sent, shown and undone is the trimmed text. -->
           <input
             v-else-if="canEditField(field.id) && field.type === 'barcode'"
             :id="`drawer_field_${field.id}`"
@@ -166,7 +167,7 @@
             v-field-value="[textControlValue(controlValue(field.id)), record?.id]"
             :aria-invalid="fieldAriaInvalid(field.id)"
             :aria-describedby="fieldAriaDescribedBy(field.id)"
-            @change="emitPatch(field.id, ($event.target as HTMLInputElement).value)"
+            @change="emitPatch(field.id, ($event.target as HTMLInputElement).value.trim())"
           />
           <input
             v-else-if="canEditField(field.id) && field.type === 'qrcode'"
@@ -178,7 +179,7 @@
             v-field-value="[textControlValue(controlValue(field.id)), record?.id]"
             :aria-invalid="fieldAriaInvalid(field.id)"
             :aria-describedby="fieldAriaDescribedBy(field.id)"
-            @change="emitPatch(field.id, ($event.target as HTMLInputElement).value)"
+            @change="emitPatch(field.id, ($event.target as HTMLInputElement).value.trim())"
           />
           <input
             v-else-if="canEditField(field.id) && field.type === 'location'"

@@ -1559,9 +1559,9 @@ const subscriptionLoading = ref(false)
 const subscriptionError = ref('')
 let subscriptionRequestId = 0
 
-// Per-record state must not leak into the next row. The subscription half resets on EVERY replacement
-// (unchanged: a re-read can legitimately carry a new subscription state for the same row, so it is
-// re-fetched by the watcher below).
+// Per-record state must not leak into the next row. The watch state is per record too: the watcher below
+// fetches it by the record's id, so a fresh object of the SAME row (each save hands one in) keeps it.
+// Reset there, a watched record read 「关注」 again after every save.
 //
 // The two CHILD DIALOG flags are the part that was missing. This shell is mounted UNCONDITIONALLY by
 // MultitableWorkbench.vue and NEVER unmounts (see the open/focus section's own comment above) — only
@@ -1577,9 +1577,9 @@ let subscriptionRequestId = 0
 // row after any patch/re-read, and slamming a half-filled 送审 form shut on an unrelated background
 // refresh would be its own bug. `next?.id === prev?.id` is the line between the two.
 watch(() => props.record, (next, prev) => {
+  if (next?.id === prev?.id) return
   recordSubscribed.value = false
   subscriptionError.value = ''
-  if (next?.id === prev?.id) return
   showApprovalSubmit.value = false
   showRecordPermissions.value = false
   showTaskDispatch.value = false

@@ -25,7 +25,7 @@
 // removed that fight for `--danger`; PR-A's `.meta-record-drawer__btn--danger`/`--watching` rules —
 // see MetaRecordInspector.vue's own `<style>` — are now this file's sole source of that styling).
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App } from 'vue'
+import { createApp, h, nextTick, reactive, type App } from 'vue'
 import MetaRecordDrawer from '../src/multitable/components/MetaRecordDrawer.vue'
 import type { MetaField, MetaRecord } from '../src/multitable/types'
 import { useLocale } from '../src/composables/useLocale'
@@ -240,6 +240,30 @@ describe('MetaRecordDrawer T5-safe MtButton migration', () => {
       const btn = watchBtn()!
       expect(btn.getAttribute('aria-checked')).toBe('false')
       expect(btn.classList.contains('meta-record-drawer__btn--watching')).toBe(false)
+    })
+
+    it('stays Watching when a save hands in a fresh object of the same record, and is read again for another record', async () => {
+      const client = fakeApiClient({ getRecordSubscriptionStatus: vi.fn().mockResolvedValueOnce({ subscribed: true, subscription: null })
+        .mockResolvedValue({ subscribed: false, subscription: null }) })
+      const options = reactive<HarnessOptions>({ record: baseRecord(), sheetId: 'sheet_1', apiClient: client })
+      mountDrawer(options)
+      await flushUi()
+      const checked = async () => {
+        await openKebabMenu(container!)
+        const value = watchBtn()!.getAttribute('aria-checked')
+        container!.querySelector<HTMLButtonElement>('[data-testid="record-inspector-menu"]')!.click()
+        await flushUi()
+        return value
+      }
+      expect(await checked()).toBe('true')
+      options.record = baseRecord({ version: 2, data: { fld_t: 'saved' } })
+      await flushUi()
+      expect(await checked()).toBe('true')
+      expect(client.getRecordSubscriptionStatus).toHaveBeenCalledTimes(1)
+      options.record = baseRecord({ id: 'rec_2' })
+      await flushUi()
+      expect(client.getRecordSubscriptionStatus).toHaveBeenLastCalledWith('sheet_1', 'rec_2')
+      expect(await checked()).toBe('false')
     })
 
     it('hides when there is nothing to subscribe to (no apiClient/sheetId) — v-if survives the swap', async () => {
