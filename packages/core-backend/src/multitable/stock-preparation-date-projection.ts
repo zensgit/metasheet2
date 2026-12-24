@@ -1,7 +1,7 @@
 import { resolveMultitableBusinessTimezone } from './business-timezone'
 import { loadDeniedRecordIds, loadRowLevelReadDenyEnabledStrict } from './permission-service'
 import type { QueryFn } from './record-write-service'
-import { isManualSupplementRow } from './stock-preparation-manual-rows'
+import { isManualPrefixKey, isManualSupplementRow } from './stock-preparation-manual-rows'
 import type { ManualRowsDerivedFieldIds } from './stock-preparation-manual-rows-gate'
 import { computeEffectiveDemandDates, resolveDemandDateParents, type DemandDateRow } from './stock-preparation-effective-demand-dates'
 
@@ -40,52 +40,55 @@ function componentPair(code: string | null, name: string | null) {
  * The component each (图号, 名称) text names, for a manual row whose parent is text only; null = more than one.
  * A component answers to its own pair, and to the pair its PLM children carry: a pull keeps only the first segment of a
  * name on the component's own row (「MOTOR」) but writes the unsplit text on its children (「MOTOR Y2-90」), and a copied
- * child or the parent picker brings that text. The child's PLM path, not its text, says which row is the parent.
- * 图号 alone never matches: different parts can share one.
+ * child or 「在此组件下新增子件」 brings that text. The child's PLM path, not its text, says which row is the parent.
+ * 图号 alone never matches: different parts can share one. `plm` = neither a manual row nor another row of the reserved
+ * `manual:` key namespace: only such rows are a child that carries a pair, or the parent such a child names.
  */
-function componentsByLabel(source: readonly Source[], located: readonly DemandDateRow[], denied: ReadonlySet<string>) {
+function componentsByLabel(source: readonly Source[], plm: readonly boolean[], located: readonly DemandDateRow[], denied: ReadonlySet<string>) {
   const byLabel = new Map<string, string | null>()
   const ownPair = new Map<string, string>()
-  for (const row of source) {
+  const plmIds = new Set<string>()
+  source.forEach((row, index) => {
+    if (plm[index]) plmIds.add(row.id)
     const pair = componentPair(row.code, row.name)
-    if (!row.active || !pair) continue
+    if (!row.active || !pair) return
     ownPair.set(row.id, pair)
     byLabel.set(pair, byLabel.has(pair) ? null : row.id)
-  }
+  })
   const carried = new Map<string, { parentId: string | null; readable: boolean }>()
   source.forEach((row, index) => {
     const pair = componentPair(row.parent_code, row.parent_name)
-    const parentId = row.linked ? null : located[index].parentRecordId
-    if (!pair || !parentId) return
+    if (!pair || !row.active || !plm[index] || row.linked) return
+    // Several active rows on the parent's path: the pair names more than one of them, so it names none.
+    const parentId = located[index].parentPathShared ? null : located[index].parentRecordId
+    if (parentId ? !plmIds.has(parentId) : !located[index].parentPathShared) return
     const known = carried.get(pair)
     // Components with the same own pair stay ambiguous under the longer text too. They are one part used in several
-    // places, or parts that differ only after the first space: the picker lists one name per 图号, maybe the other's.
-    const shared = byLabel.get(ownPair.get(parentId) ?? '') === null
+    // places, or parts that differ only after the first space.
+    const shared = !parentId || byLabel.get(ownPair.get(parentId) ?? '') === null
     carried.set(pair, {
       parentId: shared || (known && known.parentId !== parentId) ? null : parentId,
       readable: !denied.has(row.id) || Boolean(known?.readable),
     })
   })
+  // A denied child can make a pair ambiguous, never supply one. Nor does the children's text alone name a parent the
+  // actor may not read: such a row stays as it is without this text (no parent found), with or without its own date.
   for (const [pair, { parentId, readable }] of carried) {
     if (byLabel.has(pair)) {
       if (byLabel.get(pair) !== parentId) byLabel.set(pair, null)
-    } else if (readable) byLabel.set(pair, parentId) // A denied child can make a pair ambiguous, never supply one.
+    } else if (readable && parentId && !denied.has(parentId)) byLabel.set(pair, parentId)
   }
   return byLabel
 }
 
-// Calculate over the committed project tree, including ancestors outside the displayed page.
-// A missing or unreadable ancestor cannot donate a date. Keeping calculations out of the
-// manual date column preserves the distinction between clearing an override and setting it.
-export async function readStockPreparationDateProjection(
-  q: QueryFn,
-  scope: DateSheet,
-  fields: ReadonlySet<string>,
-  recordIds: readonly string[],
-) {
+/**
+ * The project's committed rows with their direct parents, for this actor: `rows[i].parentRecordId` is a PLM row's
+ * parent by path or a manual row's linked parent; `byLabel` says what a text pair names, and is null when the actor may
+ * not read the four label columns. Both readers below take it from here, so they cannot disagree.
+ */
+async function readProjectTree(q: QueryFn, scope: DateSheet, fields: ReadonlySet<string>) {
   const { sheet, project, ids } = scope
   const { demandDate, leadTimeDays, path } = ids.byLogical
-  if (![demandDate, leadTimeDays].every(id => fields.has(id))) return unavailable
   const mayReadPath = fields.has(path)
   const mayReadLabels = [ids.componentCode, ids.componentName, ids.parent.code, ids.parent.name].every(id => fields.has(id))
   const denied = !scope.auth.access.isAdminRole && await loadRowLevelReadDenyEnabledStrict(q, sheet)
@@ -121,10 +124,53 @@ export async function readStockPreparationDateProjection(
     }
   })
   const rows = resolveDemandDateParents(inputs, resolveMultitableBusinessTimezone())
-  if (mayReadLabels) {
-    const byLabel = componentsByLabel(source, rows, denied)
+  const manual = inputs.map(row => row.manualRow)
+  const plm = source.map((row, index) => !manual[index] && !isManualPrefixKey(row.identity))
+  const byLabel = mayReadLabels ? componentsByLabel(source, plm, rows, denied) : null
+  return { source, manual, plm, rows, byLabel, denied }
+}
+
+/**
+ * The 父组件名称 a new manual child of the PLM component `componentId` carries (「在此组件下新增子件」): the unsplit name its
+ * PLM children store, said by the code that later dates the row. Null unless the component is an active PLM row the
+ * actor may read, its active readable PLM children (by PLM path) carry ONE name under its 图号, byte for byte, and the
+ * label map reads that pair back as this component. The caller then keeps the component's own name.
+ */
+export async function readStockPreparationChildParentName(
+  q: QueryFn,
+  scope: DateSheet,
+  fields: ReadonlySet<string>,
+  componentId: string,
+): Promise<string | null> {
+  const { source, plm, rows, byLabel, denied } = await readProjectTree(q, scope, fields)
+  const at = source.findIndex(row => row.id === componentId)
+  const code = source[at]?.code?.trim()
+  if (!byLabel || !code || !source[at].active || !plm[at] || denied.has(componentId)) return null
+  const names = new Set<string>()
+  source.forEach((row, index) => {
+    if (rows[index].parentRecordId !== componentId || !row.active || !plm[index] || row.linked || denied.has(row.id)) return
+    if (row.parent_code?.trim() === code && row.parent_name?.trim()) names.add(row.parent_name)
+  })
+  const [name] = names
+  return names.size === 1 && byLabel.get(componentPair(code, name) ?? '') === componentId ? name : null
+}
+
+// Calculate over the committed project tree, including ancestors outside the displayed page.
+// A missing or unreadable ancestor cannot donate a date. Keeping calculations out of the
+// manual date column preserves the distinction between clearing an override and setting it.
+export async function readStockPreparationDateProjection(
+  q: QueryFn,
+  scope: DateSheet,
+  fields: ReadonlySet<string>,
+  recordIds: readonly string[],
+) {
+  const { demandDate, leadTimeDays } = scope.ids.byLogical
+  if (![demandDate, leadTimeDays].every(id => fields.has(id))) return unavailable
+  const { source, manual, rows, byLabel, denied } = await readProjectTree(q, scope, fields)
+  if (byLabel) {
+    // Before the text pass, `rows` holds only parents by path or link: the map above is read from those.
     source.forEach((row, index) => {
-      if (!inputs[index].manualRow || row.linked) return
+      if (!manual[index] || row.linked) return
       const parentId = byLabel.get(componentPair(row.parent_code, row.parent_name) ?? '')
       if (!parentId) return
       if (denied.has(parentId)) rows[index].parentAmbiguous = true

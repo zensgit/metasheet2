@@ -14,6 +14,9 @@
  *                       'parent' — then only the 'parent' entry is listed, with ITS name. A PLM child stores its parent's
  *                       UNSPLIT 「名称及规格」 while the parent's own row stores the split first segment; listing the
  *                       'parent' text keeps a manual child's 父组件名称 equal to its PLM siblings'.
+ *   With `component=<record id>` the answer may also carry `childParentName`: the 父组件名称 a new manual child of that
+ *   PLM component takes, said by the date projection (stock-preparation-date-projection.ts) and absent whenever it is
+ *   not sure. It does not depend on `q`, `limit` or the candidates.
  *   A blank 图号 is never listed. Values are returned exactly as stored (never trimmed): the fill view groups by the
  *   raw text, so the picked value must equal the PLM text byte for byte.
  *
@@ -64,13 +67,14 @@ export const MANUAL_ROW_PARENT_OPTIONS_MAX_QUERY_LENGTH = 200
  */
 export const MANUAL_ROW_PARENT_SQL_TRIM_CHARS = String.fromCharCode(0x20, 0x09, 0x0a, 0x0d, 0x0b, 0x0c, 0xa0, 0x3000)
 
-export type ManualRowParentOptionsQuery = Readonly<{ q: string; limit: number }>
+export type ManualRowParentOptionsQuery = Readonly<{ q: string; limit: number; component: string | null }>
 
 /**
  * `q`: optional text, trimmed; longer than 200 characters is a 400. `limit`: optional integer, default 20, clamped to
- * 1 – 50; anything that is not an integer falls back to the default (the list routes' convention).
+ * 1 – 50; anything that is not an integer falls back to the default (the list routes' convention). `component`: optional
+ * record id (≤ 255 characters) of the row 「在此组件下新增子件」 was asked on; the answer then may carry `childParentName`.
  */
-export function parseManualRowParentOptionsQuery(query: { q?: unknown; limit?: unknown } | null | undefined):
+export function parseManualRowParentOptionsQuery(query: { q?: unknown; limit?: unknown; component?: unknown } | null | undefined):
   | Readonly<{ kind: 'ok'; value: ManualRowParentOptionsQuery }>
   | Readonly<{ kind: 'invalid'; message: string }> {
   const rawQ = query?.q
@@ -83,7 +87,11 @@ export function parseManualRowParentOptionsQuery(query: { q?: unknown; limit?: u
   const limit = /^[0-9]+$/.test(rawLimit)
     ? Math.min(Math.max(Number(rawLimit), 1), MANUAL_ROW_PARENT_OPTIONS_MAX_LIMIT)
     : MANUAL_ROW_PARENT_OPTIONS_DEFAULT_LIMIT
-  return { kind: 'ok', value: { q, limit } }
+  const component = query?.component
+  if (component !== undefined && (typeof component !== 'string' || !component.trim() || component.length > 255)) {
+    return { kind: 'invalid', message: 'component must be a single record id' }
+  }
+  return { kind: 'ok', value: { q, limit, component: typeof component === 'string' ? component.trim() : null } }
 }
 
 /**

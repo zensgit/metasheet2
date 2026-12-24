@@ -16918,6 +16918,8 @@ export interface paths {
                 query?: {
                     q?: string;
                     limit?: number;
+                    /** @description Record id of the component a manual child is being added under; the answer may then carry childParentName. */
+                    component?: string;
                 };
                 header?: never;
                 path: {
@@ -16938,6 +16940,8 @@ export interface paths {
                             data: {
                                 items: components["schemas"]["StockPreparationManualParentOption"][];
                                 truncated: boolean;
+                                /** @description Only with `component`, and only when the server is sure: the parent name a new manual child of that PLM component carries, as its PLM children store it. Absent otherwise; the caller then keeps the component's own name. */
+                                childParentName?: string;
                             };
                         };
                     };

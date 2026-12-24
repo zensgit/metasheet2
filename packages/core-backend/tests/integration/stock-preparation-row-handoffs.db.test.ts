@@ -466,7 +466,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     const partId = (label: string, index: number) => [sheet, label, index].join('-')
     const childId = (label: string, index: number, child: number) => [sheet, label, index, 'child', child].join('-')
     const manualId = (label: string) => sheet + '-' + label + '-manual'
-    const scene = async (label: string, parts: Part[], parentName: string) => {
+    const scene = async (label: string, parts: Part[], parentName: string, ownDate?: string) => {
       for (const [index, part] of parts.entries()) {
         const path = [part.at ?? 'assembly', part.source ?? label + index]
         await insert(partId(label, index), 'plm-' + partId(label, index), null, true, {
@@ -478,7 +478,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
         }
       }
       await insert(manualId(label), MANUAL_ROW_KEY_V1_PREFIX + manualId(label), a, true,
-        { leadTimeDays: 5, parentComponentCode: code(label), parentComponentName: parentName })
+        { leadTimeDays: 5, parentComponentCode: code(label), parentComponentName: parentName, ...(ownDate ? { demandDate: ownDate } : {}) })
     }
     const other = '2027-06-30'
     const dated: Record<string, [Part[], string]> = {
@@ -504,8 +504,18 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       ownother: [[{ own: 'GEAR', carried: ['GEAR Z20'] }, { own: 'GEAR Z20', date: other }], 'GEAR Z20'],
       // Two parts that differ only after the first space: the picker lists one name for their 图号.
       samefirst: [[{ own: 'PLATE', carried: ['PLATE 5mm'] }, { own: 'PLATE', carried: ['PLATE 8mm'], date: other }], 'PLATE 5mm'],
+      // Two active rows on the parent's path: the child's text names neither, nor the unrelated component stored under it.
+      sharedpath: [[{ own: 'RING', carried: ['RING R8'], source: 'dup' }, { own: 'BAND', source: 'dup' }, { own: 'RING R8', date: other }], 'RING R8'],
+      // Rows of the reserved key namespace that are no manual rows are no PLM rows either: no child, no parent by path.
+      reservedchild: [[{ own: 'SHAFT' }], 'SHAFT S1'],
+      reservedparent: [[], 'CASE BIG'],
     }
-    const labels = [...Object.keys(dated), ...Object.keys(review)]
+    // Its own date keeps a row valid whatever its parent text names: more than one component, or nothing.
+    const own = '2027-01-15'
+    const manual: Record<string, [Part[], string]> = {
+      owntwoparents: review.twoparents, owncodeonly: review.codeonly, ownunsplit: dated.unsplit, ownplain: dated.plain,
+    }
+    const labels = [...Object.keys(dated), ...Object.keys(review), ...Object.keys(manual)]
     const read = async (recordIds: string[]) => {
       const response = await post('/api/multitable/sheets/' + sheet + '/stock-prep-effective-demand-dates', a, { recordIds })
       expect(response.status).toBe(200)
@@ -519,12 +529,20 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     const allow = () => q('DELETE FROM record_permissions WHERE sheet_id=$1 AND subject_id=$2', [sheet, a])
     try {
       for (const [label, [parts, name]] of Object.entries({ ...dated, ...review })) await scene(label, parts, name)
+      for (const [label, [parts, name]] of Object.entries(manual)) await scene(label, parts, name, own)
+      const reserved = (label: string, path: string[], cells: Record<string, unknown>) =>
+        insert(sheet + '-' + label + '-reserved', 'manual:v1:' + sheet + '-' + label + '-elsewhere', null, true, { path: JSON.stringify(path), ...cells })
+      await reserved('reservedchild', ['assembly', 'reservedchild0', 'leaf'], { parentComponentCode: code('reservedchild'), parentComponentName: 'SHAFT S1' })
+      await reserved('reservedparent', ['assembly', 'held'], { componentCode: code('reservedparent'), componentName: 'CASE', demandDate: '2027-03-31' })
+      await insert(childId('reservedparent', 0, 0), 'plm-' + childId('reservedparent', 0, 0), null, true, {
+        path: JSON.stringify(['assembly', 'held', 'leaf']), leadTimeDays: 5, parentComponentCode: code('reservedparent'), parentComponentName: 'CASE BIG' })
       const stored = () => q('SELECT id,version,data FROM meta_records WHERE sheet_id=$1 ORDER BY id', [sheet]).then(result => result.rows)
       const before = await stored()
       const dates = await read(labels.map(manualId))
       expect(Object.fromEntries(labels.map(label => [label, dates[manualId(label)]]))).toEqual({
         ...Object.fromEntries(Object.keys(dated).map(label => [label, calculated])),
         ...Object.fromEntries(Object.keys(review).map(label => [label, needsReview])),
+        ...Object.fromEntries(Object.keys(manual).map(label => [label, [own, 'manual']])),
       })
       expect((await read([childId('unsplit', 0, 0)]))[childId('unsplit', 0, 0)], 'the PLM sibling it was copied from').toEqual(calculated)
       expect(await stored(), 'read-only').toEqual(before)
@@ -539,6 +557,12 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       await allow()
       await deny(partId('unsplit', 0))
       expect(await unsplit()).toEqual(needsReview)
+      // A parent the actor may not read is named by its own pair only: its children's text leaves a row as it was
+      // without that text, so a row with its own date stays valid. Neither answer tells the two apart from no parent.
+      await deny(partId('ownunsplit', 0))
+      await deny(partId('ownplain', 0))
+      const denied = await read(['ownunsplit', 'ownplain', 'owncodeonly'].map(manualId))
+      expect(['ownunsplit', 'ownplain', 'owncodeonly'].map(label => denied[manualId(label)])).toEqual([[own, 'manual'], needsReview, [own, 'manual']])
       await allow()
       await deny(childId('twoparents', 1, 0))
       expect((await read([manualId('twoparents')]))[manualId('twoparents')]).toEqual(needsReview)
