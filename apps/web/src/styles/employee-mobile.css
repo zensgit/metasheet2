@@ -4,7 +4,7 @@
   display: none;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 500px) {
   .mt-workbench > .mt-workbench__capability-banner[data-capability-origin-banner] {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
@@ -20,7 +20,9 @@
     overflow: visible;
     text-overflow: clip;
   }
+}
 
+@media (max-width: 768px) {
   .app-main section.user-admin {
     grid-template-columns: minmax(0, 1fr);
     padding: 12px;
