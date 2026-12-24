@@ -35,7 +35,8 @@
       class="meta-field-header__pin"
       :class="{ 'meta-field-header__pin--on': frozen }"
       :aria-label="pinLabel"
-      :title="pinLabel"
+      :title="freezeLockedHint || pinLabel"
+      :disabled="!!freezeLockedHint"
       @click.stop="emit('toggle-freeze')"
       @mousedown.stop
     >&#x1F4CC;</button>
@@ -70,6 +71,8 @@ const props = defineProps<{
   width?: number
   frozen?: boolean
   frozenLeft?: number | null
+  // Non-empty ⇒ the pin is disabled with this reason (the view's shared settings are read-only for this member).
+  freezeLockedHint?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -174,6 +177,7 @@ function onResizeStart(e: MouseEvent) {
 .meta-field-header:hover .meta-field-header__pin { opacity: 0.4; }
 .meta-field-header__pin:hover { opacity: 0.85; }
 .meta-field-header__pin--on { opacity: 0.9; }
+.meta-field-header__pin:disabled { cursor: not-allowed; }
 .meta-field-header__resize { position: absolute; top: 0; right: -4px; width: 9px; height: 100%; cursor: col-resize; z-index: 2; }
 .meta-field-header__resize:hover { background: #409eff; opacity: 0.5; }
 .meta-field-header__resize::after { content: ''; position: absolute; top: 25%; left: 3px; width: 3px; height: 50%; border-left: 1px solid transparent; border-right: 1px solid transparent; }

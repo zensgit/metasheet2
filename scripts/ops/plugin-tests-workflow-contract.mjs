@@ -1,6 +1,40 @@
 import assert from 'node:assert/strict'
 import { parseYamlDocument } from './ci-realdb-step-contract.mjs'
-import { REQUIRED_SUITES } from './plugin-tests-required-gate.mjs'
+import { REQUIRED_SHARDS, REQUIRED_SUITES, SHARDED_SUITE, shardOutputs } from './plugin-tests-required-gate.mjs'
+
+// The shard matrix must be exactly 1..N for the N of the one `--shard=<i>/N` command, and every shard must report
+// to the gate through its own output, written by the step right after its tests.
+export { SHARDED_SUITE }
+export const shardPassedStep = {
+  name: 'Record that this shard passed',
+  id: 'shard-passed',
+  run: 'echo "shard_${{ matrix.shard }}=passed" >> "$GITHUB_OUTPUT"',
+}
+const shardOutputLines = () => Object.keys(shardOutputs())
+  .map(key => [key, `\${{ steps.shard-passed.outputs.${key} }}`])
+const SHARD_COMMAND = /^pnpm --filter @metasheet\/core-backend run test --shard=\$\{\{ matrix\.shard \}\}\/([2-9])$/
+
+export function shardsOfCommand(run) {
+  const lines = String(run ?? '').split('\n').map(line => line.trim()).filter(Boolean)
+  const total = lines.length === 1 ? SHARD_COMMAND.exec(lines[0]) : null
+  assert.ok(total, `${SHARDED_SUITE} must run the whole suite as one unfiltered --shard=<matrix.shard>/<total> command`)
+  assert.equal(Number(total[1]), REQUIRED_SHARDS, 'The required gate must ask for every shard')
+  return Array.from({ length: REQUIRED_SHARDS }, (_, index) => index + 1)
+}
+
+function requiredMatrix(job, suite) {
+  const sharded = (job.steps ?? []).filter(step => /--shard\b/.test(step.run ?? ''))
+  if (suite !== SHARDED_SUITE) {
+    assert.equal(sharded.length, 0, `${suite} has no shard matrix, so a --shard flag would drop tests`)
+    return { 'node-version': ['20.x'] }
+  }
+  assert.equal(sharded.length, 1, `${suite} must have exactly one sharded step`)
+  assert.equal(sharded[0].if, undefined, 'Every shard must run its part unconditionally')
+  assert.equal(sharded[0]['continue-on-error'], undefined, 'Every shard must propagate failure')
+  assert.deepEqual(job.steps[job.steps.indexOf(sharded[0]) + 1], shardPassedStep, 'Each shard reports right after its tests')
+  assert.deepEqual(job.outputs, Object.fromEntries(shardOutputLines()), 'The gate reads one output per shard')
+  return { 'node-version': ['20.x'], shard: shardsOfCommand(sharded[0].run) }
+}
 
 // Existing wiring guards still inspect their exact step, after proving its new job
 // is an unconditional dependency of the unchanged required test (20.x) context.
@@ -18,7 +52,8 @@ export function requiredSuiteJob(workflow, suite) {
   assert.ok(job, `Missing required suite ${suite}`)
   assert.equal(job.if, undefined, `${suite} must not be conditionally skipped`)
   assert.equal(job['continue-on-error'], undefined, `${suite} must propagate failure`)
-  assert.deepEqual(job.strategy, { 'fail-fast': false, matrix: { 'node-version': ['20.x'] } })
+  assert.deepEqual(job.strategy, { 'fail-fast': false, matrix: requiredMatrix(job, suite) },
+    `${suite} must run its complete matrix`)
   assert.deepEqual(job.needs, ['contracts', 'permissions'].includes(suite) ? undefined : ['contracts', 'permissions'])
   return job
 }
@@ -37,6 +72,11 @@ export function requiredSuiteJobBody(workflow, suite) {
     '    strategy:', '      fail-fast: false', '      matrix:',
     '        node-version: [20.x]',
   ]
+  const shardMatrixLine = text => {
+    const commands = text.split('\n').filter(line => !line.trimStart().startsWith('#') && line.includes('--shard'))
+    assert.equal(commands.length, 1, `${SHARDED_SUITE} must have exactly one sharded command`)
+    return `        shard: [${shardsOfCommand(commands[0]).join(', ')}]`
+  }
   const permissionBrowserService = [
     '    services:',
     '      permission-browser-postgres:',
@@ -70,6 +110,8 @@ export function requiredSuiteJobBody(workflow, suite) {
     assertHeader(id, [
       ...(preflight ? [] : ['    needs: [contracts, permissions]']),
       '    runs-on: ubuntu-22.04', `    timeout-minutes: ${preflight ? 30 : 90}`, ...matrix,
+      ...(id === SHARDED_SUITE ? [shardMatrixLine(body(id)), '    outputs:',
+        ...shardOutputLines().map(([key, value]) => `      ${key}: ${value}`)] : []),
       ...(id === 'runtime-db' ? permissionBrowserService : []),
       '    steps:',
     ])

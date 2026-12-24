@@ -5,42 +5,42 @@
       <div class="meta-gantt__toolbar">
         <label class="meta-gantt__control">
           {{ viewRenderLabel('gantt.start', isZh) }}
-          <select :value="startFieldId" @change="onConfigChange('startFieldId', ($event.target as HTMLSelectElement).value || null)">
+          <select :disabled="settingsLocked" :title="settingsLockedTitle" :value="startFieldId" @change="onConfigChange('startFieldId', ($event.target as HTMLSelectElement).value || null)">
             <option value="">{{ viewRenderLabel('common.select', isZh) }}</option>
             <option v-for="field in dateFields" :key="field.id" :value="field.id">{{ field.name }}</option>
           </select>
         </label>
         <label class="meta-gantt__control">
           {{ viewRenderLabel('gantt.end', isZh) }}
-          <select :value="endFieldId" @change="onConfigChange('endFieldId', ($event.target as HTMLSelectElement).value || null)">
+          <select :disabled="settingsLocked" :title="settingsLockedTitle" :value="endFieldId" @change="onConfigChange('endFieldId', ($event.target as HTMLSelectElement).value || null)">
             <option value="">{{ viewRenderLabel('common.select', isZh) }}</option>
             <option v-for="field in dateFields" :key="field.id" :value="field.id">{{ field.name }}</option>
           </select>
         </label>
         <label class="meta-gantt__control">
           {{ viewRenderLabel('gantt.title', isZh) }}
-          <select :value="titleFieldId" @change="onConfigChange('titleFieldId', ($event.target as HTMLSelectElement).value || null)">
+          <select :disabled="settingsLocked" :title="settingsLockedTitle" :value="titleFieldId" @change="onConfigChange('titleFieldId', ($event.target as HTMLSelectElement).value || null)">
             <option value="">{{ viewRenderLabel('common.auto', isZh) }}</option>
             <option v-for="field in titleFields" :key="field.id" :value="field.id">{{ field.name }}</option>
           </select>
         </label>
         <label class="meta-gantt__control">
           {{ viewRenderLabel('gantt.progress', isZh) }}
-          <select :value="progressFieldId" @change="onConfigChange('progressFieldId', ($event.target as HTMLSelectElement).value || null)">
+          <select :disabled="settingsLocked" :title="settingsLockedTitle" :value="progressFieldId" @change="onConfigChange('progressFieldId', ($event.target as HTMLSelectElement).value || null)">
             <option value="">{{ viewRenderLabel('common.none', isZh) }}</option>
             <option v-for="field in numericFields" :key="field.id" :value="field.id">{{ field.name }}</option>
           </select>
         </label>
         <label class="meta-gantt__control">
           {{ viewRenderLabel('gantt.group', isZh) }}
-          <select :value="groupFieldId" @change="onConfigChange('groupFieldId', ($event.target as HTMLSelectElement).value || null)">
+          <select :disabled="settingsLocked" :title="settingsLockedTitle" :value="groupFieldId" @change="onConfigChange('groupFieldId', ($event.target as HTMLSelectElement).value || null)">
             <option value="">{{ viewRenderLabel('common.none', isZh) }}</option>
             <option v-for="field in groupableFields" :key="field.id" :value="field.id">{{ field.name }}</option>
           </select>
         </label>
         <label class="meta-gantt__control">
           {{ viewRenderLabel('gantt.dependencies', isZh) }}
-          <select :value="dependencyFieldId" @change="onConfigChange('dependencyFieldId', ($event.target as HTMLSelectElement).value || null)">
+          <select :disabled="settingsLocked" :title="settingsLockedTitle" :value="dependencyFieldId" @change="onConfigChange('dependencyFieldId', ($event.target as HTMLSelectElement).value || null)">
             <option value="">{{ viewRenderLabel('common.none', isZh) }}</option>
             <option v-for="field in dependencyFields" :key="field.id" :value="field.id">{{ field.name }}</option>
           </select>
@@ -57,7 +57,7 @@
       </div>
 
       <div v-if="!startFieldId || !endFieldId" class="meta-gantt__placeholder">
-        {{ viewRenderLabel('gantt.selectStartEnd', isZh) }}
+        {{ settingsLocked ? viewSettingsLockedHint : viewRenderLabel('gantt.selectStartEnd', isZh) }}
       </div>
 
       <template v-else>
@@ -147,6 +147,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { LinkedRecordSummary, MetaAttachment, MetaField, MetaGanttViewConfig, MetaRecord, PersonSummary } from '../types'
 import { useLocale } from '../../composables/useLocale'
+import { useViewConfigDraftGuard } from '../composables/useViewConfigDraftGuard'
 import { dateTimeExportText, formatFieldDisplay, viewDateOnlyDayUtcMs, viewDayZone, viewTodayKey } from '../utils/field-display'
 import { dateTimeValueToUtcMs, dayKeyInZone } from '../utils/business-timezone'
 import { isSelfTableLinkField, resolveGanttViewConfig } from '../utils/view-config'
@@ -171,6 +172,11 @@ const props = defineProps<{
   linkSummaries?: Record<string, Record<string, LinkedRecordSummary[]>>
   personSummaries?: Record<string, Record<string, PersonSummary[]>>
   attachmentSummaries?: Record<string, Record<string, MetaAttachment[]>>
+  // The active view's id, the count of its settings writes that were refused or failed, and (non-empty) the reason this
+  // member may not change its shared settings — see useViewConfigDraftGuard.
+  viewId?: string | null
+  viewConfigRefusals?: number
+  viewSettingsLockedHint?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -196,6 +202,8 @@ const dependencyFieldId = ref('')
 const zoom = ref<'day' | 'week' | 'month'>('week')
 const selectedRecordId = ref<string | null>(null)
 const pendingConfigKey = ref<string | null>(null)
+// Zoom picked by a member who may not change the view's settings: kept for this view, never sent.
+const localZoom = ref<'day' | 'week' | 'month' | null>(null)
 const resizingRecordId = ref<string | null>(null)
 const { isZh } = useLocale()
 
@@ -220,22 +228,32 @@ const resolvedConfig = computed<Required<MetaGanttViewConfig>>(() =>
   resolveGanttViewConfig(props.fields, props.viewConfig, props.groupInfo, props.sheetId),
 )
 
+function showGanttConfig(config: Required<MetaGanttViewConfig>) {
+  startFieldId.value = config.startFieldId ?? ''
+  endFieldId.value = config.endFieldId ?? ''
+  titleFieldId.value = config.titleFieldId ?? ''
+  progressFieldId.value = config.progressFieldId ?? ''
+  groupFieldId.value = config.groupFieldId ?? ''
+  dependencyFieldId.value = config.dependencyFieldId ?? ''
+  zoom.value = localZoom.value ?? config.zoom
+}
+
 watch(
   resolvedConfig,
   (config) => {
     const key = JSON.stringify(config)
     if (pendingConfigKey.value && pendingConfigKey.value !== key) return
-    startFieldId.value = config.startFieldId ?? ''
-    endFieldId.value = config.endFieldId ?? ''
-    titleFieldId.value = config.titleFieldId ?? ''
-    progressFieldId.value = config.progressFieldId ?? ''
-    groupFieldId.value = config.groupFieldId ?? ''
-    dependencyFieldId.value = config.dependencyFieldId ?? ''
-    zoom.value = config.zoom
+    showGanttConfig(config)
     if (pendingConfigKey.value === key) pendingConfigKey.value = null
   },
   { immediate: true },
 )
+const { settingsLocked, settingsLockedTitle } = useViewConfigDraftGuard(props, (viewChanged) => {
+  pendingConfigKey.value = null
+  if (viewChanged) localZoom.value = null
+  cleanupResize()
+  showGanttConfig(resolvedConfig.value)
+})
 
 const dateFields = computed(() => props.fields.filter((field) => field.type === 'date' || field.type === 'dateTime'))
 const titleFields = computed(() => props.fields)
@@ -504,13 +522,12 @@ function currentConfig(): Required<MetaGanttViewConfig> {
 
 function onConfigChange(key: keyof Required<MetaGanttViewConfig>, value: unknown) {
   const next = { ...currentConfig(), [key]: value } as Required<MetaGanttViewConfig>
-  startFieldId.value = next.startFieldId ?? ''
-  endFieldId.value = next.endFieldId ?? ''
-  titleFieldId.value = next.titleFieldId ?? ''
-  progressFieldId.value = next.progressFieldId ?? ''
-  groupFieldId.value = next.groupFieldId ?? ''
-  dependencyFieldId.value = next.dependencyFieldId ?? ''
-  zoom.value = next.zoom
+  if (settingsLocked.value) {
+    if (key === 'zoom') localZoom.value = next.zoom
+    return showGanttConfig(resolvedConfig.value)
+  }
+  localZoom.value = null
+  showGanttConfig(next)
   pendingConfigKey.value = JSON.stringify(next)
   emit('update-view-config', {
     config: next,

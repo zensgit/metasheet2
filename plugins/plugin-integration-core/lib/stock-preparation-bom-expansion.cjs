@@ -3409,6 +3409,8 @@ module.exports = {
   normalizeReadConcurrency,
   StockPreparationBomExpansionError,
   normalizeStockPreparationBomReadPlan,
+  // The one rule for "is this the record that was asked for", shared with the project source check.
+  matchesByField,
   // PUBLIC because the根选择 rules are DEPLOY CONFIG, not an internal: the action-config normalizer
   // validates `action.rootSelection` through THIS function at config time, so a config can only say
   // what the expander can mean (and a typo is refused where an operator sees it, not at read time).

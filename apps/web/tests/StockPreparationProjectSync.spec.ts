@@ -36,6 +36,7 @@ import {
   STOCK_PREPARATION_DRY_RUN_POLL_STOPPED_CODE,
   STOCK_PREPARATION_PROJECT_SYNC_STEPS,
   StockPreparationProjectSyncCallError,
+  applyStepMayHaveLanded,
   classifyArchiveFailure,
   clampErrorDetailToken,
   classifyPlanReadFailureReason,
@@ -1384,6 +1385,43 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
     expect(plain.zh.length * plain.en.length * (plain.zhNext ?? '').length * (plain.enNext ?? '').length).toBeGreaterThan(0)
     expect(`${plain.zh}${plain.en}`).not.toContain(code)
     expect(plain.zh).not.toBe(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_FAILED.zh)
+    assertValuesFree(report)
+  })
+
+  it.each([
+    ['no answer at all', new TypeError('synthetic connection reset')],
+    ['a gateway timeout without a code', new StockPreparationProjectSyncCallError(504, '/apply', {})],
+    ['an answer that cannot be read', new StockPreparationProjectSyncCallError(200, '/apply', { malformed: true })],
+  ])('a write whose answer was lost (%s) says the rows may be there, never that nothing changed', async (_name, error) => {
+    const api = makeApi({ apply: vi.fn().mockRejectedValue(error) })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    expect(stepOf(report, 'apply')).toMatchObject({ status: 'fail', reason: 'WRITE_ANSWER_LOST' })
+    expect(applyStepMayHaveLanded(stepOf(report, 'apply'))).toBe(true)
+    expect(report.verdict).toBe('write_unconfirmed')
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip', reason: 'BATCH_ARCHIVE_WRITE_UNCONFIRMED' })
+    expect(api.archive).not.toHaveBeenCalled()
+    const plain = STOCK_PREP_SYNC_REASON_PLAIN.WRITE_ANSWER_LOST
+    expect(`${plain.zh}${plain.zhNext}`).not.toContain('没有变化')
+    assertValuesFree(report)
+  })
+
+  it.each([
+    ['a 200 without a status', 200, '{"ok":true,"data":{}}', 'WRITE_ANSWER_LOST'],
+    ['a 200 with a status this page does not know', 200, '{"ok":true,"data":{"status":"synthetic_new"}}', 'WRITE_ANSWER_LOST'],
+    ['a 200 page', 200, '<html></html>', 'WRITE_ANSWER_LOST'],
+    ['a 500 that was cut off', 500, '{"ok":fal', 'WRITE_ANSWER_LOST'],
+    ['a gateway page with another 5xx', 524, '<html></html>', 'WRITE_ANSWER_LOST'],
+    ['a refusal page (4xx)', 403, '<html></html>', 'WRITE_FAILED'],
+    ['this server\'s own failure', 500, '{"ok":false,"error":{"code":"SOME_FAILURE"}}', 'WRITE_FAILED'],
+    ['this server\'s own failure without a code', 500, '{"ok":false}', 'WRITE_FAILED'],
+    ['a write that failed', 200, '{"ok":true,"data":{"status":"failed"}}', 'WRITE_FAILED'],
+  ])('through the response parser: %s', async (_name, status, body, reason) => {
+    wireFetch.mockReset()
+    wireFetch.mockResolvedValue(new Response(body, { status }))
+    const api = makeApi({ apply: createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' }).apply })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    expect(stepOf(report, 'apply')).toMatchObject({ status: 'fail', reason })
+    expect(report.verdict).toBe(reason === 'WRITE_FAILED' ? 'blocked' : 'write_unconfirmed')
     assertValuesFree(report)
   })
 

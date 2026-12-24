@@ -180,13 +180,13 @@ function makeServer(opts: { failLoadFor?: string; withoutViewFor?: string } = {}
     }
     return {} as never
   })
-  const nextParked = () => {
-    const next = parked.shift()
+  const nextParked = (index = 0) => {
+    const [next] = parked.splice(index, 1)
     if (!next) throw new Error('no PATCH is parked')
     return next
   }
   const landUpdate = () => nextParked().land()
-  const failUpdate = () => nextParked().fail()
+  const failUpdate = (index?: number) => nextParked(index).fail()
   const parkedCount = () => parked.length
   return {
     client, store, loadView, updateView, failingLoads, holdLoadsFor, viewlessLoads, heldUpdateViews, forbiddenUpdates,
@@ -209,15 +209,25 @@ function mountHarness(
   server: ReturnType<typeof makeServer>,
   initialViewId = 'view_all',
   isPersonalMode?: () => boolean,
-  onSortFilterWriteFailed?: (viewId: string) => void,
+  onSortFilterWriteFailed?: (viewId: string, facet?: 'hiddenFields' | 'group') => void,
+  // Owner decision 2026-12-24: non-null ⇒ wired the way the workbench wires a view whose shared settings this member
+  // may not change (the hint to the toolbar and the grid, the lock to the composable, no header-click sort).
+  lockedHint: Ref<string | null> = ref(null),
+  // Wired by the workbench as `caps.canManageViews`: true ⇒ a hide-column / grouping edit that was not saved is undone
+  // and reported. Absent ⇒ a viewer without view management (the edit stays local, silently).
+  canSaveViewState?: () => boolean,
 ) {
   const viewId = ref(initialViewId)
   let grid!: ReturnType<typeof useMultitableGrid>
   const Harness = defineComponent({
     setup() {
-      grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed })
+      grid = useMultitableGrid({
+        sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed,
+        isSharedViewConfigLocked: () => lockedHint.value !== null, canSaveViewState,
+      })
       // Same call sequence as MultitableWorkbench.vue onToggleSort (header click) / onUpdateSort / onClearFilters.
       function onToggleSort(fieldId: string) {
+        if (lockedHint.value) return
         const ex = grid.appliedSortRules.value.find((r) => r.fieldId === fieldId)
         if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
         else if (ex.direction === 'asc') grid.addSortRule({ fieldId, direction: 'desc' })
@@ -238,11 +248,14 @@ function mountHarness(
           onAddSort: grid.addSortRule, onRemoveSort: grid.removeSortRule, onUpdateSort,
           onAddFilter: grid.addFilterRule, onUpdateFilter: grid.updateFilterRule, onRemoveFilter: grid.removeFilterRule,
           onClearFilters, onApplySortFilter: grid.applySortFilter,
+          groupFieldIds: grid.groupFieldIds.value, onToggleField: grid.toggleFieldVisibility, onSetGroupFields: grid.setGroupFields,
+          viewSettingsLockedHint: lockedHint.value,
         }),
         h(MetaGridTable, {
           rows: grid.rows.value, visibleFields: FIELDS, sortRules: grid.appliedSortRules.value, loading: false,
           currentPage: 1, totalPages: 1, startIndex: 0, canEdit: true, searchText: '', rowDensity: 'normal',
           enableMultiSelect: false,
+          sortLocked: lockedHint.value !== null, viewSettingsLockedHint: lockedHint.value,
           onToggleSort,
         }),
       ])
@@ -1525,5 +1538,368 @@ describe('MetaViewManager: the add-view row explains that a new view starts blan
     await flush()
     const hint = root.querySelector('.meta-view-mgr__add-section [data-new-view-blank-hint]')
     expect(hint?.textContent?.trim()).toBe('New views start blank: all columns shown, in entry order, no filter.')
+  })
+})
+
+// Owner decision 2026-12-24: a member whose grant on a view is read only may not change its shared settings. The
+// server refuses the write (PATCH /views/:viewId → 403); the client stops offering it as if it were saved.
+describe('view settings locked: a read-only member sends no PATCH and sees why (owner decision 2026-12-24)', () => {
+  const HINT = 'Only people with edit rights on this view can change its settings.'
+  const panelOf = (name: 'field' | 'sort' | 'filter' | 'group') => document.querySelector(`.meta-toolbar__${name}-panel`) as HTMLElement
+  const controlsOf = (panel: HTMLElement) => Array.from(panel.querySelectorAll('button, select, input')) as Array<HTMLButtonElement | HTMLSelectElement | HTMLInputElement>
+  async function openPanel(root: HTMLElement, title: 'Fields' | 'Sort' | 'Filter' | 'Group') {
+    ;(root.querySelector(`button[title="${title}"]`) as HTMLButtonElement).click()
+    await flush()
+  }
+
+  it('toolbar: fields / sort / filter / group open read-only under the hint, and no click reaches the server', async () => {
+    const server = makeServer()
+    const { container, grid } = mountHarness(server, 'view_all', undefined, undefined, ref(HINT))
+    await flush()
+    // The stored rules stay visible: the badges and the header arrows are the view's own.
+    expect(badgeOf(sortTrigger(container))).toBe('3')
+    expect(badgeOf(filterTrigger(container))).toBe('1')
+
+    for (const [title, name] of [['Fields', 'field'], ['Sort', 'sort'], ['Filter', 'filter'], ['Group', 'group']] as const) {
+      await openPanel(container, title)
+      const panel = panelOf(name)
+      expect(panel.tagName).toBe('FIELDSET')
+      expect((panel as HTMLFieldSetElement).disabled).toBe(true)
+      expect(panel.querySelector('[data-testid="meta-toolbar-view-locked"]')?.textContent).toBe(HINT)
+      const controls = controlsOf(panel)
+      expect(controls.length).toBeGreaterThan(0)
+      // Natively disabled through the <fieldset>: a click on any of them does nothing.
+      expect(controls.every((control) => control.matches(':disabled'))).toBe(true)
+      for (const control of controls) control.click()
+      await flush()
+      await openPanel(container, title) // close it again
+    }
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(grid().hiddenFieldIds.value).toEqual([])
+    expect(grid().groupFieldIds.value).toEqual([])
+    expect(grid().sortRules.value).toHaveLength(3)
+    expect(grid().sortFilterDirty.value).toBe(false)
+    expect(server.store.view_all).toEqual(viewA())
+  })
+
+  it('grid: a header click does not sort, and the column pin is disabled with the reason', async () => {
+    const server = makeServer()
+    const { container } = mountHarness(server, 'view_all', undefined, undefined, ref(HINT))
+    await flush()
+    const header = headerByName(container, '数量')
+    expect(header.classList.contains('meta-field-header--sortable')).toBe(false)
+    header.click()
+    await flush()
+    expect(headerArrows(container)).toEqual(['▼', '▲', '▲'])
+    const pin = header.querySelector('.meta-field-header__pin') as HTMLButtonElement
+    expect(pin.disabled).toBe(true)
+    expect(pin.title).toBe(HINT)
+    expect(server.updateView).not.toHaveBeenCalled()
+  })
+
+  it('an edit that reaches the composable anyway is not sent: the "not saved" callback fires and the stored rules are shown again', async () => {
+    const server = makeServer()
+    const onFailed = vi.fn()
+    const { container, grid } = mountHarness(server, 'view_all', undefined, onFailed, ref(HINT))
+    await flush()
+    grid().removeSortRule('fld_key')
+    grid().applySortFilter()
+    await flush()
+    grid().toggleFieldVisibility('fld_qty')
+    await grid().setGroupFields(['fld_proj'])
+    await flush()
+
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(onFailed.mock.calls).toEqual([['view_all']])
+    expect(badgeOf(sortTrigger(container))).toBe('3')
+    expect(headerArrows(container)).toEqual(['▼', '▲', '▲'])
+    expect(server.store.view_all).toEqual(viewA())
+  })
+
+  it('personal mode is not locked: the same edit goes to the member\'s own config, never to the shared view', async () => {
+    const server = makeServer()
+    vi.spyOn(server.client, 'getPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
+    const putPersonal = vi.spyOn(server.client, 'putPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
+    // The workbench passes no toolbar hint in personal mode; the composable's lock stays on for shared writes.
+    const lockedHint = ref<string | null>(null)
+    const { grid } = mountHarness(server, 'view_all', () => true, undefined, lockedHint)
+    await flush()
+    lockedHint.value = HINT
+    grid().removeSortRule('fld_key')
+    grid().applySortFilter()
+    await flush()
+    expect(putPersonal).toHaveBeenCalledTimes(1)
+    expect(server.updateView).not.toHaveBeenCalled()
+  })
+
+  it('everyone else is unchanged: without the hint the panels are the same <div>s and a header click is saved', async () => {
+    const server = makeServer()
+    const { container } = mountHarness(server)
+    await flush()
+    await openPanel(container, 'Sort')
+    const panel = panelOf('sort')
+    expect(panel.tagName).toBe('DIV')
+    expect(panel.hasAttribute('disabled')).toBe(false)
+    expect(document.querySelector('[data-testid="meta-toolbar-view-locked"]')).toBeNull()
+    expect(controlsOf(panel).some((control) => control.matches(':disabled'))).toBe(false)
+    const header = headerByName(container, '数量')
+    expect(header.classList.contains('meta-field-header--sortable')).toBe(true)
+    expect((header.querySelector('.meta-field-header__pin') as HTMLButtonElement).disabled).toBe(false)
+    header.click()
+    await flush()
+    expect(server.updateView).toHaveBeenCalledTimes(1)
+  })
+
+  describe('MetaViewManager lists every view of the sheet, so it reads the annotation per view', () => {
+    function mountManager(viewPermissions?: Record<string, { canAccess: boolean; canConfigure: boolean; canDelete: boolean }>) {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const emitted: string[] = []
+      const record = (name: string) => () => { emitted.push(name) }
+      const app = createApp({
+        render: () => h(MetaViewManager, {
+          visible: true, sheetId: 'sheet_1', activeViewId: 'view_new', fields: FIELDS,
+          views: [
+            { id: 'view_all', sheetId: 'sheet_1', name: 'All Records', type: 'grid' },
+            { id: 'view_new', sheetId: 'sheet_1', name: 'Mine', type: 'grid' },
+          ],
+          viewPermissions,
+          onUpdateView: record('update-view'), onDeleteView: record('delete-view'),
+        }),
+      })
+      app.mount(container)
+      mounts.push({ app, container })
+      const actions = (viewName: string) => Array.from(
+        (Array.from(container.querySelectorAll('.meta-view-mgr__row')).find((row) => row.querySelector('.meta-view-mgr__name')?.textContent === viewName) as HTMLElement)
+          .querySelectorAll('.meta-view-mgr__action'),
+      ) as HTMLButtonElement[]
+      return { container, actions, emitted }
+    }
+    const READ_ONLY = { canAccess: true, canConfigure: false, canDelete: false }
+    const FULL = { canAccess: true, canConfigure: true, canDelete: true }
+
+    it('a view the member may not configure keeps its row with every action disabled, and the note says why (en + zh)', async () => {
+      const { container, actions, emitted } = mountManager({ view_all: READ_ONLY, view_new: FULL })
+      await flush()
+      expect(actions('All Records')).toHaveLength(5)
+      expect(actions('All Records').every((button) => button.disabled)).toBe(true)
+      for (const button of actions('All Records')) button.click()
+      await flush()
+      expect(container.querySelector('.meta-view-mgr__config')).toBeNull()
+      expect(container.querySelector('.meta-view-mgr__rename')).toBeNull()
+      expect(emitted).toEqual([])
+      expect(container.querySelector('[data-view-locked="true"]')?.textContent).toBe('Read only')
+      expect(container.querySelector('[data-testid="view-mgr-locked-note"]')?.textContent).toBe(HINT)
+      // The other view is untouched.
+      expect(actions('Mine').every((button) => !button.disabled)).toBe(true)
+
+      useLocale().setLocale('zh-CN')
+      await flush()
+      expect(container.querySelector('[data-view-locked="true"]')?.textContent).toBe('只读')
+      expect(container.querySelector('[data-testid="view-mgr-locked-note"]')?.textContent).toBe('此视图的设置只能由对它有编辑权限的人修改。')
+    })
+
+    it('without the annotation (or with canConfigure true) nothing changes', async () => {
+      for (const permissions of [undefined, { view_all: FULL, view_new: FULL }]) {
+        const { container, actions } = mountManager(permissions)
+        await flush()
+        expect(actions('All Records').every((button) => !button.disabled)).toBe(true)
+        expect(container.querySelector('[data-view-locked="true"]')).toBeNull()
+        expect(container.querySelector('[data-testid="view-mgr-locked-note"]')).toBeNull()
+      }
+    })
+  })
+})
+
+// Owner decision 2026-12-24 follow-up: a hide-column or grouping edit the server did not store must not stay on screen
+// as if it were saved — for a member whose edits ARE saved to the view (view management on the sheet).
+describe('hidden columns / grouping: a write that was not saved is undone and reported', () => {
+  const asManager = () => true
+  function mountCols(server: ReturnType<typeof makeServer>, canSaveViewState?: () => boolean) {
+    const onFailed = vi.fn()
+    return { ...mountHarness(server, 'view_cols_a', undefined, onFailed, undefined, canSaveViewState), onFailed }
+  }
+
+  it('403 on hide-column and on grouping: the stored lists are shown again, one "not saved" call each', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.forbiddenUpdates.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key'])
+    await flush()
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty'])
+    await grid().setGroupFields(['fld_key'])
+    await flush()
+    expect(grid().groupFieldIds.value).toEqual(['fld_proj'])
+    expect(server.updateView).toHaveBeenCalledTimes(2)
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields'], ['view_cols_a', 'group']])
+    expect(server.store.view_cols_a).toEqual(viewColsA())
+  })
+
+  it('overlapping toggles: an older failure leaves the newer edit alone; a newer failure goes back to what the older one saved', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    grid().toggleFieldVisibility('fld_proj')
+    await flush()
+    expect(server.parkedCount()).toBe(2)
+    server.failUpdate() // the older one
+    await flush()
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key', 'fld_proj'])
+    expect(onFailed).not.toHaveBeenCalled()
+    server.landUpdate() // the newer one carries the whole list
+    await flush()
+    expect(server.store.view_cols_a.hiddenFieldIds).toEqual(['fld_qty', 'fld_key', 'fld_proj'])
+    expect(onFailed).not.toHaveBeenCalled()
+
+    grid().toggleFieldVisibility('fld_proj')
+    await flush()
+    server.failUpdate()
+    await flush()
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key', 'fld_proj'])
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields']])
+  })
+
+  it('a view switch while the write is in flight: the failure is reported, the view now shown keeps its own lists', async () => {
+    const server = makeServer()
+    const { grid, viewId, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    void grid().setGroupFields(['fld_key'])
+    await flush()
+    viewId.value = 'view_cols_b'
+    await flush()
+    server.failUpdate()
+    await flush()
+    server.failUpdate()
+    await flush()
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_key'])
+    expect(grid().groupFieldIds.value).toEqual(['fld_qty'])
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields'], ['view_cols_a', 'group']])
+    expect(server.store.view_cols_a).toEqual(viewColsA())
+    expect(server.store.view_cols_b).toEqual(viewColsB())
+  })
+
+  it.each(['first', 'last'])('two overlapping toggles, the older one saved and the newer one failed (answered %s): the screen shows what the server stores', async (newer) => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    grid().toggleFieldVisibility('fld_proj')
+    await flush()
+    if (newer === 'first') server.failUpdate(1)
+    else server.landUpdate()
+    await flush()
+    if (newer === 'first') server.landUpdate()
+    else server.failUpdate()
+    await flush()
+    expect(server.store.view_cols_a.hiddenFieldIds).toEqual(['fld_qty', 'fld_key'])
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key'])
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields']])
+  })
+
+  it('a toggle made while an older one is still on its way contains it, also after the one between them was refused', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    grid().toggleFieldVisibility('fld_proj')
+    await flush()
+    server.failUpdate(1)
+    await flush()
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields']])
+    grid().toggleFieldVisibility('fld_qty')
+    await flush()
+    server.landUpdate()
+    await flush()
+    server.landUpdate()
+    await flush()
+    // The whole list went out again, the refused column included — as before this change.
+    expect(server.store.view_cols_a.hiddenFieldIds).toEqual(['fld_key', 'fld_proj'])
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_key', 'fld_proj'])
+    expect(onFailed).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['saved', 'refused'])('a view read again before the answer: a late answer (%s) leaves what was read on screen', async (answer) => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    await flush()
+    server.store.view_cols_a.hiddenFieldIds = ['fld_proj'] // the answer to the next read, e.g. another account's own view
+    await grid().loadViewData(0)
+    if (answer === 'saved') server.landUpdate()
+    else server.failUpdate()
+    await flush()
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_proj'])
+    // …and a later refusal goes back to what was read, not to the earlier edit.
+    server.forbiddenUpdates.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_qty')
+    await flush()
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_proj'])
+    expect(onFailed).toHaveBeenCalledTimes(answer === 'saved' ? 1 : 2)
+  })
+
+  it('the same settings edited in the next view do not replace the first view\'s edits: its failures are reported, the next view\'s edits stay', async () => {
+    const server = makeServer()
+    let canSave = true
+    const { grid, viewId, onFailed } = mountCols(server, () => canSave)
+    await flush()
+    server.heldUpdateViews.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    void grid().setGroupFields(['fld_key'])
+    await flush()
+    viewId.value = 'view_cols_b'
+    await flush()
+    grid().toggleFieldVisibility('fld_proj')
+    await grid().setGroupFields(['fld_proj'])
+    await flush()
+    canSave = false // decided when the edit was made, not when its answer arrives
+    server.failUpdate()
+    await flush()
+    server.failUpdate()
+    await flush()
+    expect(onFailed.mock.calls).toEqual([['view_cols_a', 'hiddenFields'], ['view_cols_a', 'group']])
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_key', 'fld_proj'])
+    expect(grid().groupFieldIds.value).toEqual(['fld_proj'])
+    expect(server.store.view_cols_a).toEqual(viewColsA())
+    expect(server.store.view_cols_b).toMatchObject({ hiddenFieldIds: ['fld_key', 'fld_proj'], groupInfo: { fieldIds: ['fld_proj'] } })
+  })
+
+  it('a viewer without view management is unchanged: the PATCH is still sent and refused, the edit stays local, nothing is reported', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server)
+    await flush()
+    server.forbiddenUpdates.add('view_cols_a')
+    grid().toggleFieldVisibility('fld_key')
+    await grid().setGroupFields(['fld_key'])
+    await flush()
+    expect(server.updateView.mock.calls.map(([viewId]) => viewId)).toEqual(['view_cols_a', 'view_cols_a'])
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key'])
+    expect(grid().groupFieldIds.value).toEqual(['fld_key'])
+    expect(onFailed).not.toHaveBeenCalled()
+  })
+
+  it('a member whose writes are accepted sees and sends what they did before', async () => {
+    const server = makeServer()
+    const { grid, onFailed } = mountCols(server, asManager)
+    await flush()
+    grid().toggleFieldVisibility('fld_key')
+    await grid().setGroupFields(['fld_key'])
+    await flush()
+    expect(server.updateView.mock.calls).toEqual([
+      ['view_cols_a', { hiddenFieldIds: ['fld_qty', 'fld_key'] }],
+      ['view_cols_a', { groupInfo: { fieldIds: ['fld_key'], fieldId: 'fld_key' } }],
+    ])
+    expect(grid().hiddenFieldIds.value).toEqual(['fld_qty', 'fld_key'])
+    expect(grid().groupFieldIds.value).toEqual(['fld_key'])
+    expect(onFailed).not.toHaveBeenCalled()
   })
 })

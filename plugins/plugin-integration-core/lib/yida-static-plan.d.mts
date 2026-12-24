@@ -215,6 +215,8 @@ export function yidaGeneratedLayout(config: unknown): YidaGeneratedLayout | null
 /** Explicit configs require unique decoded JSON keys and raw decimal fidelity; v1 keeps its finite Number domain. Omitted config retains legacy parsing. */
 export function parseYidaStaticRows(text: string, config?: YidaStaticConfig): YidaStaticRow[]
 export function resolveYidaSelection(field: YidaProtocolCatalogEntry, value: unknown): string | string[] | undefined
+/** A validated v2 config with a selection (fixed / map) or a multi-choice field: its payload values are not its row values. */
+export function yidaUsesSelectionMapping(config: YidaStaticConfig): boolean
 export function buildYidaStaticPlan(input: { config: unknown; rows: unknown }): YidaStaticPlan
 /** A validated v2 create config with idempotencyKey reserved for the server-side identity only. */
 export const YIDA_SOURCE_IDENTITY_ALGORITHM: 'yida-source-identity-v1'
