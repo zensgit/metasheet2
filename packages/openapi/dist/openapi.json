@@ -11074,6 +11074,10 @@
           "sheetId": {
             "type": "string"
           },
+          "viewId": {
+            "type": "string",
+            "description": "View the source table opens in. Absent when the caller has no view of it to open."
+          },
           "fields": {
             "type": "array",
             "items": {
@@ -19930,6 +19934,10 @@
           "workflowKey": {
             "type": "string",
             "nullable": true
+          },
+          "detailsOnly": {
+            "type": "boolean",
+            "description": "True when the item can only be handled on its details page. Absent otherwise."
           }
         }
       },
@@ -57781,6 +57789,15 @@
               "maximum": 50,
               "default": 20
             }
+          },
+          {
+            "in": "query",
+            "name": "component",
+            "description": "Record id of the component a manual child is being added under; the answer may then carry childParent.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
           }
         ],
         "responses": {
@@ -57813,6 +57830,22 @@
                         },
                         "truncated": {
                           "type": "boolean"
+                        },
+                        "childParent": {
+                          "type": "object",
+                          "required": [
+                            "code",
+                            "name"
+                          ],
+                          "description": "Only with `component`, and only when the server is sure: the parent text a new manual child of that PLM component carries, as its PLM children store it, for this drawing number. Absent otherwise; the caller then keeps the component's own name.",
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          }
                         }
                       }
                     }
