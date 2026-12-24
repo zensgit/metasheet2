@@ -170,6 +170,10 @@ function reconstructRows(compiled) {
     for (const [index, planned] of verified.rows.entries()) {
       if (keyFields.some(field => Object.hasOwn(planned.payload, field.target)
         && planned.payload[field.target] !== sourceRows[index][field.source])) fail('UNAVAILABLE')
+      // The form transport refuses these characters in a list (yida-form-transport.cjs), but only after the
+      // row's one create has been claimed. Refused here, nothing is approved and nothing is claimed.
+      if (Object.values(planned.payload).some(value => Array.isArray(value)
+        && value.some(option => /[\p{Cf}\p{Cs}]/u.test(option)))) fail('UNAVAILABLE')
     }
   }
   return { sourceRows, verified }

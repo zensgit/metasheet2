@@ -1459,8 +1459,10 @@ test('#7366: the order of a multi-choice value is the configured one and is part
 // accepted only when the field reaches the form unchanged, exactly as the payload reversal accepted it.
 const KEY_FIELD_GUARD = "      if (keyFields.some(field => Object.hasOwn(planned.payload, field.target)\n"
   + "        && planned.payload[field.target] !== sourceRows[index][field.source])) fail('UNAVAILABLE')"
-function keyChoiceSource(base, item, target = 'material') {
+// `other` (a non-key column) makes each case its own draft: a draft with the same rows is reused, with its old controls.
+function keyChoiceSource(base, item, target = 'material', other) {
   const source = structuredClone(base)
+  if (other !== undefined) source.rowsText = JSON.stringify(JSON.parse(source.rowsText).map(row => ({ ...row, quantity: row.quantity + other })))
   source.config.fieldCatalog = source.config.fieldCatalog.map(entry => (entry.id === target ? { id: target, required: true, ...item } : entry))
   return source
 }
@@ -1469,13 +1471,20 @@ test('#7366: a selection on a business-key field is accepted only when the key f
   const f = await fixture()
   const draft = async (port, source) => {
     const made = await port.prepareDraftInTransaction(f.trx, source)
+    assert.equal(made.reused, false, 'every case is a draft of its own')
     return { operationId: made.operationId, rowKey: made.rows[0].rowKey }
   }
+  const storedControl = async (request, target) => {
+    const envelope = await f.unseal(f.state[OP].find(row => row.operation_id === request.operationId).snapshot_encrypted)
+    return envelope.source.config.fieldCatalog.find(entry => entry.id === target).control
+  }
+  let other = 0
   const unchanged = [
     { control: 'select', options: ['MAT-1', 'MAT-2'], selection: { mode: 'map', entries: [{ from: 'MAT-1', values: ['MAT-1'] }] } },
     { control: 'radio', options: ['MAT-1', 'MAT-2'], selection: { mode: 'fixed', values: ['MAT-1'] } }]
   for (const item of unchanged) {
-    const request = await draft(f.port, keyChoiceSource(f.source, item))
+    const request = await draft(f.port, keyChoiceSource(f.source, item, 'material', other += 1))
+    assert.equal(await storedControl(request, 'material'), item.control)
     const selected = await f.port.resolveSelectionInTransaction(f.trx, request)
     assert.equal((await f.port.previewInTransaction(f.trx, request)).payload.material, 'MAT-1')
     assert.equal(selected.selectedRow.material, 'MAT-1')
@@ -1487,7 +1496,8 @@ test('#7366: a selection on a business-key field is accepted only when the key f
     { control: 'checkbox', options: ['MAT-1', 'MAT-2'], selection: { mode: 'fixed', values: ['MAT-1'] } }]
   const mutant = (await mutantPrimitives(KEY_FIELD_GUARD))({ security: f.security, context })
   for (const item of changed) {
-    const source = keyChoiceSource(f.source, item), request = await draft(f.port, source)
+    const request = await draft(f.port, keyChoiceSource(f.source, item, 'material', other += 1))
+    assert.equal(await storedControl(request, 'material'), item.control)
     await rejected(f.port.resolveSelectionInTransaction(f.trx, request))
     await rejected(f.port.previewInTransaction(f.trx, request))
     // Without the rule the row would be selected with a key that is not what the form receives.
@@ -1508,6 +1518,17 @@ test('#7366: a selection on a business-key field is accepted only when the key f
   const kept = await draft(f.port, split({ control: 'select', options: projects, selection: { mode: 'map', entries: projects.map(from => ({ from, values: [from] })) } }))
   assert.equal((await f.port.previewInTransaction(f.trx, kept)).payload.project, 'SYN-A')
   assert.equal(f.state[LEDGER].length, 0)
+})
+
+test('#7366: an option the form transport refuses in a list is refused before approval, and nothing is claimed', async () => {
+  for (const option of ['A\u200bB', 'A\ud800B']) {
+    const f = await fixture(), marks = { id: 'marks', column: 'col_marks', control: 'checkbox', options: [option, '甲'] }
+    const made = await f.port.prepareDraftInTransaction(f.trx, choiceSource(f.source, [marks], () => option))
+    const request = { operationId: made.operationId, rowKey: made.rows[0].rowKey }
+    await rejected(f.port.previewInTransaction(f.trx, request))
+    await rejected(f.port.resolveSelectionInTransaction(f.trx, request))
+    assert.equal(f.state[LEDGER].length, 0)
+  }
 })
 
 test('#7366: a changed sealed payload, source cell or member digest of a selection draft is refused, and so is a projection that plans another payload', async () => {
