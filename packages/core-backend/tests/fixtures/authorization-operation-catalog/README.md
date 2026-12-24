@@ -53,3 +53,32 @@ way `scripts/ops/permission-authorization-operation-realdb.mjs` builds its datab
 PostgreSQL 16.15 returned byte-identical rows. Its digest is `DIRECTORY_SOURCES_CATALOG_ADDITIONS` in
 `src/admin/authorization-operation-fence.ts`: absent is accepted (an image that runs before the
 migration), present must match in full.
+
+## MO-A2a organization-registry addition (`org-registry-addition.json`)
+
+Migration `zzzz20261217100000_org_registry` (ADR v5 B.1) adds to the fenced `directory_integrations`: the foreign
+key `di_org_fk` to `orgs`, the registration trigger `di_org_register`, and the `public` trigger function
+`mo_org_autoregister` it calls (the same function registers memberships on the unfenced `user_orgs`). Every other
+function of the slice lives in schema `mo`, outside the profile.
+
+The file holds exactly those catalog rows in production section order (constraints, triggers, functions; the other
+sections are empty), read with the production queries on PostgreSQL 14.24 after the full migrations (no exclusions,
+C collation and ctype, UTF8, public schema CREATE revoked from PUBLIC), the way
+`scripts/ops/permission-authorization-operation-realdb.mjs` builds its databases. Its digest is
+`ORG_REGISTRY_CATALOG_ADDITIONS` in `src/admin/authorization-operation-fence.ts`: absent is accepted (an image that
+runs before the migration), present must match in full. It is partitioned apart from the MO-A1a addition, so each
+must match its own digest.
+
+## MO-A1a case-fold repair (`directory-sources-case-fold-addition.json`)
+
+Migration `zzzz20261223090000_org_directory_sources_case_fold` (attack round 4) keys a connection to its source by the
+case-folded enterprise: it adds two generated columns to `directory_integrations` (`source_provider` = lower(provider),
+`source_tenant_key` = lower(corp_id)), re-creates `di_source_fk` and `di_source_live_fk` on them, replaces the bodies
+of `public.mo_di_triple_change`, `public.mo_dsr_pin_source` and `public.mo_dsr_source_fixed` (a run's connection is
+fixed with its pin), and re-creates the `dsr_pin_source` trigger to fire on `UPDATE OF status` as well as on INSERT
+(attack round 5: a run promoted to running by UPDATE is claimed too). `dsr_source_live_fk` is dropped and re-created
+with the same definition; the other six triggers and four functions are unchanged. The file holds the resulting addition rows (seven
+columns, three foreign keys, seven triggers, seven functions), read the same way as above on PostgreSQL 14.24. Its digest
+is the second member of `DIRECTORY_SOURCES_CATALOG_ADDITIONS`; the fence accepts either shape, so an image of either side of
+the repair runs against a database on either side, and rejects a half-applied one.
+

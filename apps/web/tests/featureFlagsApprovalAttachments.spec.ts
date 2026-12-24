@@ -297,4 +297,17 @@ describe('integrationAutomationRunEvent feature flag', () => {
     // independent of the action switch's key
     expect(features.integrationAutomationRunAction).toBe(false)
   })
+
+  // iPaaS S3-a1: the two call_connection switches follow the same rule, each on its own.
+  it.each([
+    ['integrationAutomationCallConnection', 'automationStepOutputs'],
+    ['automationStepOutputs', 'integrationAutomationCallConnection'],
+  ] as const)('%s turns on only from an explicit boolean true', async (feature, other) => {
+    for (const [sent, expected] of [[undefined, false], ['true', false], [1, false], [false, false], [true, true]] as const) {
+      vi.resetModules()
+      const { features, hasFeature } = await loadWith({ [feature]: sent }, 'user')
+      expect([features[feature], features[other]], String(sent)).toEqual([expected, false])
+      expect(hasFeature(feature)).toBe(expected)
+    }
+  })
 })

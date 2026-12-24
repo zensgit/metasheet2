@@ -12,9 +12,6 @@ const normalize = text => text.replace(/^\uFEFF/u, '').replace(/\r\n/gu, '\n')
 function transform(name, source) {
   const profile = installerEdits[name]
   if (digest(source) === profile.result) return source
-  if (profile.legacySource && digest(source) === profile.legacySource) {
-    source = source.replace(profile.utf8[0], () => profile.utf8[1])
-  }
   if (digest(source) !== profile.source) throw new Error('Unexpected installer source: ' + name)
   for (const edit of profile.edits) {
     if (Array.isArray(edit)) {

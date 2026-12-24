@@ -2,25 +2,8 @@
 // The profile checks source and result digests before publishing these edits.
 export const installerEdits = {
   'attendance-onprem-start-pm2.ps1': {
-    source: '132d6ed51b452ac534c59b7799781151cb699d57ac34409b917c0033690dc650',
-    result: '2bbe7389b14e9eaa2bf0acfd93cf2e3b8966f5932f43075d80c526a6aafac1c8',
-    legacySource: '1283cdfbc4c9a2f84aa1eed3c676f4c734a601ff0c7dc23d628c92f92f669aef',
-    utf8: [`  $ErrorActionPreference = 'Continue'
-  $output = & $command @Arguments 2>$null
-  $exitCode = $LASTEXITCODE
-`, `  # R90: PM2 writes UTF-8 JSON. On Chinese Windows a legacy console decoder
-  # can alter paths, consume a backslash, or corrupt preserved app settings.
-  $previousEncoding = [Console]::OutputEncoding
-  try {
-    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    $ErrorActionPreference = 'Continue'
-    $output = & $command @Arguments 2>$null
-    $exitCode = $LASTEXITCODE
-  } finally {
-    $ErrorActionPreference = 'Stop'
-    [Console]::OutputEncoding = $previousEncoding
-  }
-`],
+    source: '97de89ce50f8bc44cb582838e2ecc91ee3fb8f6b2bdd6c530ceeb08520bf5def',
+    result: 'b052a9ec7277b5c655be55aeb3a0197f60a897fff9d067b3f313de41a5b2d84b',
     edits: [
       [`# Override inherited/configured values only after resolving the actual startup file.
 `, `# R90: leave read-only verification above unchanged. All real starts, including recovery, force off.

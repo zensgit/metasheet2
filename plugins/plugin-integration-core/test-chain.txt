@@ -35,6 +35,7 @@ node --import tsx __tests__/host-loader-smoke.test.mjs
 node __tests__/credential-store.test.cjs
 node __tests__/db.test.cjs
 node __tests__/external-systems.test.cjs
+node __tests__/external-systems-write-rules.test.cjs
 node __tests__/external-systems-list-workspace-fallback.test.cjs
 node __tests__/external-systems-delete-dependent-references.test.cjs
 node __tests__/external-systems-delete-bind-lock-protocol.test.cjs
@@ -238,6 +239,8 @@ node __tests__/runner-support.test.cjs
 node __tests__/payload-redaction.test.cjs
 node __tests__/pipeline-runner.test.cjs
 node __tests__/governed-entry-abort-checkpoints.test.cjs
+node __tests__/governed-configured-read-entry.test.cjs
+node __tests__/connection-call-service.test.cjs
 node __tests__/integration-run-port.test.cjs
 node __tests__/integration-run-finished-publish.test.cjs
 node __tests__/df-n2-2c-provenance-read.test.cjs
@@ -273,6 +276,7 @@ node __tests__/read-source-probe-runtime.test.cjs
 node __tests__/read-source-config-store.test.cjs
 node __tests__/read-source-config-migration.test.cjs
 node __tests__/read-source-read-runtime.test.cjs
+node __tests__/read-source-sql-config.test.cjs
 node __tests__/read-source-resolver-evaluator.test.cjs
 node __tests__/read-source-composition-config.test.cjs
 node __tests__/read-source-composition-config-store.test.cjs
