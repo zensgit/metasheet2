@@ -1720,6 +1720,8 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 # iPaaS S3-b2 (2026-12-23): `multitable-call-connection-step-view.spec.ts`, a full file name at its
 # case-insensitive position before `multitable-capabilities`; no token contains it or is contained in it.
+# iPaaS SQL read panel (2026-12-23): `IntegrationSqlReadConfigPanel.spec.ts`, a full file name at its
+# case-insensitive position after `IntegrationRunDetail`; no token contains it or is contained in it.
 # Company-zone display (2026-12-17): TWO tokens added, each a new spec that no CI entry ran before.
 # `attendanceCompanyZoneDisplay.spec.ts` checks the company-zone helpers (system_default source only, offset-based
 # "differs", device-local line, page hints, DST, no UTC/GMT letters); it goes between
@@ -1952,6 +1954,7 @@ exec npx vitest run \
   IntegrationK3WiseSetupView \
   IntegrationPipelineRunSection \
   IntegrationRunDetail \
+  IntegrationSqlReadConfigPanel.spec.ts \
   IntegrationStockPrepPanel \
   IntegrationWorkbenchView \
   lineDerivation \
