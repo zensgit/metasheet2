@@ -220,6 +220,8 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationStageStepper \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
+  StockPreparationYidaConnectionReuse \
+  StockPreparationYidaOptions \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
   StockPreparationYidaPushHistory \
