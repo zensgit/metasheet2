@@ -83,7 +83,7 @@
             <StockPreparationPushHistory
               v-if="visible && panel === 'history' && loaded" :key="sourceVersion"
               :client="client" :sheet-id="sheetId" :available-rows="sourceRows" :settings="settings" :fields="fields"
-              @hide-label="hideHistory"
+              :send-enabled="!!state.sendEnabled" @busy="delivering = $event" @hide-label="hideHistory"
             />
             <div v-show="!editing && panel !== 'history'" class="sp-yida-targets__content">
               <p v-if="panel === 'settings' && !canEdit">新增或修改映射需要同时开启“保存及复用连接”“测试连接”和“读取表单字段”。</p>
