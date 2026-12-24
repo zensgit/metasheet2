@@ -22872,15 +22872,28 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         'edit',
       )
       const targetRecordId = namedRecordId ?? attachmentRow.recordId
+      // The records the row-level read rule hides from the caller: none for an administrator, or with the rule off.
+      const rowReadDeny = !access.isAdminRole && await loadRowLevelReadDenyEnabled(pool.query.bind(pool), attachmentRow.sheetId)
+      const hiddenAmong = async (recordIds: Array<string | null>): Promise<Set<string>> => {
+        const ids = recordIds.filter((id): id is string => typeof id === 'string')
+        return rowReadDeny && ids.length > 0
+          ? loadDeniedRecordIds(pool.query.bind(pool), attachmentRow.sheetId, access.userId, ids)
+          : new Set<string>()
+      }
+      const hidden = await hiddenAmong([targetRecordId, attachmentRow.recordId])
       if (targetRecordId) {
         if (namedRecordId) {
           const named = await pool.query(
             'SELECT 1 FROM meta_records WHERE id = $1 AND sheet_id = $2',
             [namedRecordId, attachmentRow.sheetId],
           )
-          if (named.rows.length === 0) {
+          // A record hidden from the caller answers as one that is not there.
+          if (named.rows.length === 0 || hidden.has(namedRecordId)) {
             return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Record not found: ${namedRecordId}` } })
           }
+        } else if (hidden.has(targetRecordId)) {
+          // The file's own record is hidden from the caller: the answer of the download, and of a file that is not there.
+          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Attachment not found: ${attachmentId}` } })
         }
         const refusal = await attachmentRecordEditRefusal(req, attachmentRow.sheetId, targetRecordId, access, sheetCapabilities)
         if (refusal) return sendForbidden(res, refusal)
@@ -22898,18 +22911,23 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           exceptRecordId: attachmentRow.recordId,
           rowLimit: ATTACHMENT_LISTING_ROW_LIMIT,
         })
-        if (elsewhere.recordIds.has(attachmentId)) {
+        // A record hidden from the caller is not told to them here: the transaction keeps the file for it all the same.
+        const listedBy = elsewhere.recordIds.get(attachmentId) ?? []
+        const hiddenListers = await hiddenAmong(listedBy)
+        if (listedBy.some((recordId) => !hiddenListers.has(recordId))) {
           return res.status(400).json({
             ok: false,
             error: { code: 'VALIDATION_ERROR', message: 'recordId is required: more than one record lists this attachment' },
           })
         }
       }
-      // Editing the named record is no authority over a file that belongs to another record or is someone's draft.
+      // Editing the named record is no authority over a file that belongs to another record or is someone's draft,
+      // and the caller has none over the file of a record hidden from them.
       const deletableOwnerIds = [targetRecordId]
       if (attachmentRow.recordId !== targetRecordId) {
         const ownerDeletable = attachmentRow.recordId
-          ? !await attachmentRecordEditRefusal(req, attachmentRow.sheetId, attachmentRow.recordId, access, sheetCapabilities)
+          ? !hidden.has(attachmentRow.recordId)
+            && !await attachmentRecordEditRefusal(req, attachmentRow.sheetId, attachmentRow.recordId, access, sheetCapabilities)
           : draftDeletable
         if (ownerDeletable) deletableOwnerIds.push(attachmentRow.recordId)
       }

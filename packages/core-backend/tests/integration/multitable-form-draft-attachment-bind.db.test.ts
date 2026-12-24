@@ -919,5 +919,85 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       expect((await stored(record)).files).toEqual([])
       expect(await onDisk(file)).toBe(false)
     })
+
+    describe('with rows the read rule hides from the caller', () => {
+      beforeAll(async () => {
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = true WHERE id = $1', [SHEET])
+      })
+
+      afterAll(async () => {
+        await q('DELETE FROM record_permissions WHERE sheet_id = $1', [SHEET]).catch(() => {})
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = false WHERE id = $1', [SHEET]).catch(() => {})
+      })
+
+      const hideFrom = (userId: string, recordId: string) => q(
+        `INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level) VALUES ($1,$2,'user',$3,'none')`,
+        [SHEET, recordId, userId],
+      )
+      const open = (attachmentId: string) => request(app).get(`/api/multitable/attachments/${attachmentId}`)
+      const ABSENT_RECORD = `rec_o2bind_absent_${TS}`
+      const ABSENT_FILE = `att_o2bind_absent_${TS}`
+
+      test('the removal answers for a hidden row as for one that is not there, and takes nothing from it', async () => {
+        asUser(MEMBER)
+        const hiddenRow = await createRecord({ [FLD_NAME]: 'hidden' })
+        const file = await uploadTo(hiddenRow, 'hidden.txt')
+        await setFiles(hiddenRow, [file])
+        await hideFrom(OTHER, hiddenRow)
+
+        asUser(OTHER)
+        expect((await open(file)).status).toBe(404)
+        const own = await createRecord({ [FLD_NAME]: 'own', [FLD_FILES]: [file] })
+
+        // Named, the hidden row answers as an absent record; not named (it is the file's record), as an absent file.
+        const named = await remove(file, hiddenRow)
+        expect(named.status, JSON.stringify(named.body)).toBe(404)
+        expect(JSON.stringify(named.body)).toBe(JSON.stringify((await remove(file, ABSENT_RECORD)).body).replace(ABSENT_RECORD, hiddenRow))
+        const unnamed = await remove(file)
+        expect(unnamed.status, JSON.stringify(unnamed.body)).toBe(404)
+        expect(JSON.stringify(unnamed.body)).toBe(JSON.stringify((await remove(ABSENT_FILE)).body).replace(ABSENT_FILE, file))
+        expect((await stored(hiddenRow)).files).toEqual([file])
+        expect(await attachmentRow(file)).toMatchObject({ record_id: hiddenRow, deleted_at: null })
+
+        // From their own record they may take it: the file stays the hidden row's, and closed to them.
+        expect((await remove(file, own)).status).toBe(200)
+        expect((await stored(own)).files).toEqual([])
+        expect(await attachmentRow(file)).toMatchObject({ record_id: hiddenRow, deleted_at: null })
+        expect((await open(file)).status).toBe(404)
+      })
+
+      test('the file of a hidden row is not handed to a record of the caller', async () => {
+        asUser(MEMBER)
+        const hiddenRow = await createRecord({ [FLD_NAME]: 'hidden owner' })
+        // The file belongs to the hidden row, which does not list it.
+        const file = await uploadTo(hiddenRow, 'kept.txt')
+        await hideFrom(OTHER, hiddenRow)
+
+        asUser(OTHER)
+        const first = await createRecord({ [FLD_NAME]: 'first', [FLD_FILES]: [file] })
+        const second = await createRecord({ [FLD_NAME]: 'second', [FLD_FILES]: [file] })
+        expect((await remove(file, first)).status).toBe(200)
+
+        expect((await stored(second)).files).toEqual([file])
+        expect(await attachmentRow(file)).toMatchObject({ record_id: hiddenRow, deleted_at: null })
+        expect((await open(file)).status).toBe(404)
+      })
+
+      test('a hidden copy is not told by the 400: the removal that names no record goes through, and the copy keeps the file', async () => {
+        const { original, copy, files: [file] } = await originalAndCopy()
+        await hideFrom(OTHER, copy)
+        // MEMBER sees both rows and has to say which.
+        expect((await remove(file)).status).toBe(400)
+
+        asUser(OTHER)
+        const res = await remove(file)
+        expect(res.status, JSON.stringify(res.body)).toBe(200)
+
+        expect((await stored(original)).files).toEqual([])
+        expect((await stored(copy)).files).toEqual([file])
+        expect(await attachmentRow(file)).toMatchObject({ record_id: copy, deleted_at: null })
+        expect(await onDisk(file)).toBe(true)
+      })
+    })
   })
 })
