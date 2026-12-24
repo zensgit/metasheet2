@@ -8854,6 +8854,14 @@ function viewConfigChangedByFieldDrop(fieldId: string, v: any): boolean {
   )
 }
 
+/**
+ * Every writer that renumbers a sheet's fields takes the rows of all of them first, always by id: two at once then
+ * wait for each other instead of deadlocking.
+ */
+async function lockSheetFieldRows(query: TxnQuery, sheetId: string): Promise<void> {
+  await query('SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE', [sheetId])
+}
+
 /** U3-L2: forward field-delete cascade, txn-parameterized. Shared by DELETE /fields AND un-create execute. */
 async function dropFieldCascade(query: TxnQuery, opts: {
   sheetId: string
@@ -8884,6 +8892,7 @@ async function dropFieldCascade(query: TxnQuery, opts: {
     capturedLastValue = await readAutoNumberNextValue(query, fieldId)
   }
 
+  await lockSheetFieldRows(query, sheetId) // the later fields are renumbered below
   await query('DELETE FROM meta_fields WHERE id = $1', [fieldId])
   await query('DELETE FROM meta_field_auto_number_sequences WHERE field_id = $1', [fieldId])
   await recordConfigRevision(query, {
@@ -9590,6 +9599,7 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
   const order = Number(before.order ?? 0)
   const configBatchId = randomUUID()
   // U4-L2: re-insert at the original order — shift trailing fields +1 (the inverse of the delete's -1), record each.
+  await lockSheetFieldRows(query, sheetId)
   const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
   await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, actorId)
   try {
@@ -16393,6 +16403,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           order = Number.isFinite(maxOrder) ? maxOrder + 1 : 0
         } else {
           // T9-R1: insert-in-middle shifts existing fields +1 — record each shifted field's order change too.
+          await lockSheetFieldRows(query, sheetId)
           const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
           await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, getRequestActorId(req))
         }
@@ -16967,6 +16978,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
         if (typeof desiredOrder === 'number' && desiredOrder !== currentOrder) {
           // T9-R1: a reorder shifts the fields BETWEEN old and new position — record each shifted field's order too.
+          await lockSheetFieldRows(query, sheetId)
           if (desiredOrder < currentOrder) {
             const shifted = ((await query(
               'UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 AND "order" < $3 AND id <> $4 RETURNING id, "order"',
@@ -16984,9 +16996,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
         let takenOrder: number | undefined
         if (parsed.data.takePlaceOf !== undefined) {
-          // Always by id: of two moves at once the second waits for the first instead of deadlocking with it.
-          await query('SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE', [sheetId])
-          // A statement of its own, so that it sees what that first move stored.
+          await lockSheetFieldRows(query, sheetId)
+          // A statement of its own, so that it sees what a writer it waited for stored.
           const stored = ((await query(
             'SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
             [sheetId],

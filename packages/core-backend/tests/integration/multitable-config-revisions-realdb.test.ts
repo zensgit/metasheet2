@@ -277,6 +277,26 @@ describeIfDatabase('multitable config-revisions recording — T9-R1 (real DB)', 
       expect(await shown()).toEqual(numbered(['d', 'b', 'c', 'a']))
     })
 
+    // Both renumber the later fields after their first field-row lock, so a move in between must find every row taken.
+    test.each([
+      ['a field is being deleted', 'DELETE FROM meta_fields WHERE id = $1', () => deleteField(fid('b')), ['a', 'c']],
+      ['another field gets a new number', 'UPDATE meta_fields SET "order" = "order" - 1 WHERE sheet_id = $1 AND "order" > $2 AND "order" <= $3 AND id <> $4 RETURNING id, "order"', () => updateField(fid('a'), { order: 2 }), ['b', 'a', 'c']],
+    ] as Array<[string, string, () => ReturnType<typeof deleteField>, string[]]>)('a move that arrives while %s waits for it, and both succeed', async (what, heldSql, other, wanted) => {
+      await seed(what === 'a field is being deleted' ? { c: 0, b: 1, a: 2 } : { a: 0, b: 1, c: 2 })
+      const hold = holdAfter(heldSql)
+      try {
+        const first = tracked(other)
+        const pid = await hold.reached()
+        const second = tracked(() => (what === 'a field is being deleted' ? move('c', 'a') : move('a', 'c')))
+        expect(await raceParkedOrSettled({ blockerPid: pid, queryText: LOCK_SQL, settled: second.settled })).toBe('parked')
+        hold.release()
+        expect([(await first.promise).status, (await second.promise).status]).toEqual([200, 200])
+      } finally {
+        hold.restore()
+      }
+      expect((await shown()).map(([tag]) => tag)).toEqual(wanted)
+    })
+
     test('many moves at once all succeed and leave one valid order', async () => {
       await seed({ a: 0, b: 0, c: 1, d: 1, e: 9 })
       const moves = [['a', 'e'], ['e', 'a'], ['b', 'd'], ['d', 'b'], ['c', 'a'], ['a', 'c'], ['e', 'b'], ['d', 'a']]

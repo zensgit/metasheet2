@@ -1517,6 +1517,44 @@ describe('MultitableWorkbench: a column drag that moves the shared field order',
     expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
+  it.each([[[1, 0]], [[0, 1]]])('a field list read before a newer drag does not undo it, answered in the order %j', async (order) => {
+    const { answers, columns, listFields } = await mountDrag()
+    const read = listFields.getMockImplementation()!
+    const lists: Array<() => void> = []
+    listFields.mockImplementation(async () => {
+      const answer = await read()
+      await new Promise<void>((resolve) => lists.push(resolve))
+      return answer
+    })
+    drag('fld_owner', 'fld_title')
+    await flushUi()
+    answers[0]()
+    await flushUi()
+    drag('fld_key', 'fld_owner')
+    await flushUi()
+    answers[1]()
+    await flushUi()
+    expect(lists).toHaveLength(2)
+    for (const index of order) {
+      lists[index]()
+      await flushUi()
+      expect(columns()).toBe('fld_key fld_owner fld_title')
+    }
+  })
+
+  it('text dropped on a header moves nothing and lets no drag overtake the one before it', async () => {
+    const { answers, columns, calls } = await mountDrag()
+    drag('fld_owner', 'fld_title')
+    drag('some text', 'fld_key')
+    drag('fld_key', 'fld_title')
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_key fld_title')
+    expect(calls()).toHaveLength(1)
+    answers[0]()
+    await flushUi()
+    expect(calls().slice(1)).toEqual([['fld_key', { takePlaceOf: 'fld_title' }]])
+  })
+
   it('a reload already under way that read the old order does not bring it back', async () => {
     const { env, answers, columns, listFields } = await mountDrag()
     const release = env.holdLoadsFor('view_grid')

@@ -7226,11 +7226,14 @@ async function reorderPersonalFields(viewId: string, fromId: string, toId: strin
 
 // The shared order. Every move is shown at once and sent after the ones before it; after the last one the stored order
 // is read and shown, since another member may have moved a field too.
+let newestFieldMove = 0
 let openFieldMoves = 0
 let sentFieldMoves: Promise<void> = Promise.resolve()
 let fieldsBeforeMoves: MetaField[] = []
 let fieldMoveFailed = false
 async function moveSharedField(fields: MetaField[], fromId: string, toId: string, isWanted = () => true) {
+  // Text dropped on a header is no move; it must not let the next drag overtake one that is still being sent.
+  if (![fromId, toId].every((id) => fields.some((field) => field.id === id))) return
   const identity = beginRowEdit()
   if (!identity) return
   const sheetId = workbench.activeSheetId.value
@@ -7239,6 +7242,7 @@ async function moveSharedField(fields: MetaField[], fromId: string, toId: string
     fieldsBeforeMoves = fields
     fieldMoveFailed = false
   }
+  const move = ++newestFieldMove
   openFieldMoves += 1
   const previous = sentFieldMoves
   sentFieldMoves = reorderViewFields({
@@ -7264,7 +7268,8 @@ async function moveSharedField(fields: MetaField[], fromId: string, toId: string
   }).then(() => { openFieldMoves -= 1 })
   await sentFieldMoves
 
-  const isLast = () => !openFieldMoves && isCurrent()
+  // Not "none is open": a newer move may be sent and stored while this one still waits for its list.
+  const isLast = () => move === newestFieldMove && isCurrent()
   if (!isLast()) return
   await gridLoadSettled() // it may have read the order before the move
   if (!isLast()) return
