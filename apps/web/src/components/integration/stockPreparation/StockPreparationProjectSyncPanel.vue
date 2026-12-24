@@ -1413,8 +1413,7 @@ function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPre
   if (outcome.kind !== 'synced') {
     if (outcome.kind === 'shared_recreation_unavailable') results.value = []
     targetNotice.value = outcome
-    // Found only after this run's own create: the board still shows the project without a sheet.
-    if (outcome.kind === 'archived' && runMatchesSeededProject.value) emit('project-target-changed', outcome.state)
+    if (outcome.kind === 'archived' && outcome.foundAfterCreate && runMatchesSeededProject.value) emit('project-target-changed', outcome.state)
     return
   }
   report.value = outcome.report

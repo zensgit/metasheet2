@@ -990,7 +990,8 @@ export type StockPrepProjectPullOutcome =
   /** No sheet yet, and this caller cannot create one. */
   | { kind: 'contact_puller' }
   /** Archived: no pull (nor decisions / handoff) until a puller restores it — the grid itself stays fillable (S4: 「恢复并重新拉取」 when `mayRestore`). */
-  | { kind: 'archived'; mayRestore: boolean; state: StockPrepProjectTargetState }
+  /** `foundAfterCreate`: seen only after this run's own create, so whoever shows the project still has it without a sheet. */
+  | { kind: 'archived'; mayRestore: boolean; state: StockPrepProjectTargetState; foundAfterCreate?: true }
   /** The create (or the repair's replay) was refused; nothing was pulled. */
   | { kind: 'create_refused'; status: number; code: string | null }
   /** The create's answer was lost and no active sheet was found afterwards: it may or may not have been made. */
@@ -1119,7 +1120,7 @@ export async function runStockPreparationProjectPull(
       // Look once, never create again. A sheet that is there is this project's one sheet, whoever made it. EXISTS too:
       // the create that won the race may still be at work, and until it is done a preview finds no sheet.
       const found = await rereadCounts(api, projectNo, deps.isCurrent)
-      if (found?.status === 'archived') return { kind: 'archived', mayRestore: found.may.restore, state: found }
+      if (found?.status === 'archived') return { kind: 'archived', mayRestore: found.may.restore, state: found, foundAfterCreate: true }
       if (found?.status !== 'active') return { kind: 'create_unconfirmed' }
     } finally {
       deps.onSourceChecked?.()

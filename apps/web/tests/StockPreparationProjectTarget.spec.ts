@@ -714,7 +714,7 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     const log: string[] = []
     const archived = targetState({ status: 'archived', may: { create: false, archive: false, restore: true } })
     const { deps: d } = deps(log, [ABSENT(), archived], {}, true, async () => { throw EXISTS })
-    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'archived', mayRestore: true, state: archived })
+    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'archived', mayRestore: true, state: archived, foundAfterCreate: true })
     expect(log).toEqual(['target.get', 'target.create', 'target.get'])
   })
 
