@@ -86,7 +86,7 @@ describe('owner HTTP: the approval service\'s closed codes and their statuses', 
   // exactly that code (never the 503 UNAVAILABLE it was before), and a sealed-layout refusal at draft creation is 409.
   it.each([
     ['SOURCE_UNBOUND', 422], ['SOURCE_PROJECT_MISMATCH', 422], ['SOURCE_KEY_MISMATCH', 422], ['SOURCE_KEY_FIELD_MISMATCH', 422],
-    ['GENERATED_LAYOUT_CONFLICT', 409], ['LIMIT', 422], ['UNAVAILABLE', 503],
+    ['SOURCE_OPTION_UNMAPPED', 422], ['GENERATED_LAYOUT_CONFLICT', 409], ['LIMIT', 422], ['UNAVAILABLE', 503],
   ] as const)('a draft refused with %s answers %i and the fixed code, nothing else', async (suffix, expected) => {
     const result = await call(port(() => new YidaSendApprovalError(suffix)), '/drafts', draftBody)
     expect(result.status).toBe(expected)

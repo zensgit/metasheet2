@@ -412,7 +412,7 @@
             :client="workbench.client" :sheet-id="workbench.activeSheetId.value" :sheet-name="activeSheetName"
             :fields="twoLayerVisibleFields.filter(field => !effectiveFieldPermissions[field.id]?.readOnly)"
             @close="showWorkflowLinks = false"
-            @saved="showWorkflowLinks = false; workflowLinkRevision++; showSuccess(isZh ? '已保存关联流程。' : 'Workflow links saved.')"
+            @saved="onWorkflowLinksSaved"
           />
           <StockPrepRowHandoffs
             v-if="canShowRowHandoffs"
@@ -794,7 +794,7 @@
       :prefill-values="manualRowDialog.preview?.values"
       :can-restore-prefill-focus="manualRowDialog.canRestorePrefillFocus"
       :parent-field-ids="manualRowParentFieldIds"
-      :destination="manualRowDialog.parent?.destination"
+      :destination="manualRowDialog.parent?.shown"
       :allow-unnumbered-parents="manualRowsBlock?.allowUnnumberedParents"
       :number-parent="manualRowsEditGate ? numberManualParent : undefined"
       :own-code-field-id="manualRowCodeFieldId"
@@ -1153,6 +1153,7 @@ import {
   isBlankManualRowValue,
   isManualRowSelfParent,
   isManualSupplementMarked,
+  manualChildParentName,
   manualRowCodeChangeNeedsDependentsCheck,
   manualRowDestination,
   manualRowParentCellText,
@@ -1919,6 +1920,15 @@ const showPermissionManager = ref(false)
 const showAutomationManager = ref(false)
 const showWorkflowLinks = ref(false)
 const workflowLinkRevision = ref(0)
+function onWorkflowLinksSaved(count: number) {
+  showWorkflowLinks.value = false
+  workflowLinkRevision.value++
+  showSuccess(count
+    ? isZh.value
+      ? `已关联 ${count} 个流程，${canSubmitApproval.value ? '请点击工具栏的「发起流程」发起。' : '有送审权限的人员可在工具栏发起。'}`
+      : `${count} workflow(s) linked. ${canSubmitApproval.value ? 'Use Start workflow in the toolbar.' : 'People with submit permission can start them from the toolbar.'}`
+    : isZh.value ? '已取消本表的全部关联流程。' : 'All workflow links were removed from this sheet.')
+}
 // UI-P2-2b (design docs/development/multitable-ui-p2-2b-vertical-tree-design-20260713.md §3.1,
 // owner decision A pending -> recommended default applied): session-local only, default expanded,
 // NOT persisted (no localStorage/server write) — component remount resets to expanded.
@@ -2630,6 +2640,8 @@ function resetRecordCopies() {
   if (manualParentDialog.value.visible) {
     manualParentDialog.value = { visible: false, submitting: false, error: null, recordId: null, current: { code: null, name: null }, ownCode: null }
   }
+  // 「在此组件下新增子件」 shows a row's 图号 and 名称, read for the user before.
+  if (manualRowDialog.value.parent) resetManualRowDialog()
 }
 const manualRowsFilterAvailable = computed(() => (
   activeViewType.value === 'grid' && !capabilitiesStale.value && capabilitySource.value?.stockPreparationManualRowsFilter === true
@@ -4401,7 +4413,8 @@ const manualRowDialog = ref<{
   submitting: boolean
   error: string | null
   fieldErrors: Record<string, string>
-  parent?: { sheetId: string; recordId: string; destination: ManualRowDestination }
+  /** `destination` is the component's own pair, read again before the save; `shown` is what the dialog names and sends. */
+  parent?: { sheetId: string; recordId: string; destination: ManualRowDestination; shown: ManualRowDestination }
   preview?: ManualRowPreview
   canRestorePrefillFocus?: () => boolean
 }>({
@@ -4634,7 +4647,25 @@ function onAddManualChild(recordId: string): void {
   const decision = manualRowMenuApplicability(recordId).child
   if (!decision.applicable) return showError(manualRowLabel('parent.selectComponent', isZh.value))
   openManualRowDialog()
-  manualRowDialog.value.parent = { sheetId: decision.sheetId, recordId, destination: decision.destination }
+  const { sheetId, destination } = decision
+  manualRowDialog.value.parent = { sheetId, recordId, destination, shown: destination }
+  // A manual component's name is never split, and the server compares it with a linked parent's.
+  if (!isManualRowRecord(recordId)) void showUnsplitParentName(manualRowDialog.value.parent, manualRowDialog.value.identity ?? null)
+}
+
+/**
+ * Never holds the dialog up. A late answer reaches only the `parent` it was asked for, which a closed dialog has dropped,
+ * and only the user it was fetched for.
+ */
+async function showUnsplitParentName(
+  parent: NonNullable<typeof manualRowDialog.value.parent>, identity: ReturnType<typeof grid.captureWriteIdentity> | null,
+): Promise<void> {
+  const { sheetId, recordId, destination } = parent
+  try {
+    const options = await workbench.client.listManualRowParentOptions(sheetId, { component: recordId, limit: 1 })
+    if (manualRowDialog.value.submitting || workbench.activeSheetId.value !== sheetId || !grid.isWriteIdentityCurrent(identity)) return
+    parent.shown = { ...destination, name: manualChildParentName(options, destination) }
+  } catch { /* The component's own name stays. */ }
 }
 
 async function onManualSiblingCopy(recordId: string): Promise<void> {

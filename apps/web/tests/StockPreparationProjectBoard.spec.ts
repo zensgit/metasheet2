@@ -1491,6 +1491,27 @@ describe('项目备料页 — the operator project board', () => {
     expect(updateProjectFields).not.toHaveBeenCalled()
   })
 
+  it('holds the rules entry while project fields are unsaved, because leaving would drop them', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
+    const state = { status: 'active', fields: { responsibleLabel: null, note: 'saved', plannedFinishOn: null }, may: { update: true } }
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget), readVerifiedTodo: vi.fn().mockResolvedValue(null),
+      getProjectFields: vi.fn().mockResolvedValue(state), updateProjectFields: vi.fn() } })
+    const rules = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-target-open-rules"]')!
+    const hint = () => root.querySelector('[data-testid="stock-prep-project-target-open-rules-hint"]')
+    const note = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-fields-note"]')!
+    expect(rules().disabled).toBe(false)
+    expect(hint()).toBeNull()
+    note.value = 'edited draft'
+    note.dispatchEvent(new Event('input'))
+    await flush()
+    expect(rules().disabled).toBe(true)
+    expect(hint()?.textContent).toContain('请先保存项目资料')
+    note.value = 'saved'
+    note.dispatchEvent(new Event('input'))
+    await flush()
+    expect(rules().disabled).toBe(false)
+  })
+
   it('opens the verified registered pending view on demand for the operator without pull permission', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     const readVerifiedTodo = vi.fn().mockResolvedValue({ sheetId: SHEET_ID, viewId: todoView })
@@ -2547,7 +2568,7 @@ describe('项目备料页 — the operator project board', () => {
   /** The shell has no '?projectNo=' in these specs, so a board only appears once one is opened. */
   async function openProjectInShell(root: HTMLElement): Promise<void> {
     const project = root.querySelector<HTMLButtonElement>(`[data-project-no="${PROJECT_NO}"] [data-testid="stock-prep-operator-home-card-open"]`)!
-    expect(project.textContent).toContain('此表设置')
+    expect(project.textContent).toContain('表设置')
     project.click()
     await flush()
   }
@@ -2786,6 +2807,50 @@ describe('项目备料页 — the operator project board', () => {
     expect(onSelectProjectNo.mock.calls).toEqual([[PROJECT_NO]])
     expect(root.querySelector('[data-testid="stock-prep-project-board-title"]')?.textContent).toContain(PROJECT_NO)
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
+  })
+
+  it.each([
+    { name: 'a cancelled write after creating the sheet', created: true, blocked: false, rereads: 1 },
+    { name: 'a blocked preview after creating the sheet', created: true, blocked: true, rereads: 1 },
+    { name: 'a cancelled write on an existing sheet', created: false, blocked: false, rereads: 0 },
+  ])('re-reads the home list only when the run changed it: $name', async ({ created, blocked, rereads }) => {
+    const newProject = 'SYN-NEW-1'
+    let exists = !created
+    const state = () => (exists ? todoTarget : { ...todoTarget, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
+      may: { create: true, archive: false, restore: false } })
+    const projectTargetApi = {
+      get: vi.fn(async () => state()),
+      create: vi.fn(async () => { exists = true; return { ...todoTarget, created: true } }),
+      list: vi.fn().mockResolvedValue(null),
+    }
+    const syncApi = syncApiDouble(blocked
+      ? { dryRun: vi.fn().mockResolvedValue({ status: 'blocked', canApply: false, dryRunToken: null }) } : {})
+    const root = await mountBoard({ projectNo: '', syncApi, projectTargetApi })
+    const listReads = () => projectTargetApi.list.mock.calls.length
+    const directoryReads = () => h.apiFetch.mock.calls.filter(([url]) => String(url).includes('includePullTargets=1')).length
+    const before = { list: listReads(), directory: directoryReads() }
+    const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+    search.value = newProject
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-quick-open"]')!.click()
+    await flush()
+    if (!created) {
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-target-prompt-confirm"]')!.click()
+      await flush()
+    }
+    if (!blocked) {
+      // Waiting on the operator: nothing has been re-read yet.
+      expect(listReads()).toBe(before.list)
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-target-prompt-cancel"]')!.click()
+      await flush()
+    }
+    expect(projectTargetApi.create).toHaveBeenCalledTimes(created ? 1 : 0)
+    expect(syncApi.apply).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+    expect(root.textContent).toContain(created ? '项目表已建立' : '已取消本次写入')
+    expect(listReads() - before.list).toBe(rereads)
+    expect(directoryReads() - before.directory).toBe(rereads)
   })
 
   it('retains the typed number and the list on a refused preview, without loading a board or writing', async () => {

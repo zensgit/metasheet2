@@ -58,6 +58,8 @@ function markFailure(item: YidaDelivery, error: unknown) {
     item.error = '此目标已有授权或投递，请先核对。未提交的有效授权须撤销或等它过期。'
   } else if (code.endsWith('_CONFLICT')) {
     item.error = '配置、权限或记录已变化，请重新预览。'
+  } else if (code === 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED') {
+    item.error = '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。'
   } else {
     item.error = code ? `操作未完成（${code}），请核对后重新预览。` : '操作未完成，请核对后重新预览。'
   }

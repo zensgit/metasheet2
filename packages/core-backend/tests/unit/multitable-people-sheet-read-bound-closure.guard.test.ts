@@ -369,6 +369,16 @@ const CROSS_FILE_ENUMERATORS: Record<string, {
       + 'their data. It is the ergonomic way to add a reader, and it carries no SQL literal in the route '
       + 'file (records.ts delegates into query-service.ts), which is exactly how the first guard missed it.',
   },
+  readStockPreparationChildParent: {
+    module: 'multitable/stock-preparation-date-projection.ts',
+    returns: 'Promise<{ code: string; name: string } | null>',
+    binds: false,
+    reason:
+      'Answers ONE pair (the 图号 and 父组件名称 of the component the caller named) or null, never a row, an id or '
+      + 'a count. It reads the project tree only to tell whether that pair is unambiguous. Its one route calls it after '
+      + '`assertManualRowsAllowed`, which refuses every sheet that is not a registered stock-preparation main table, so '
+      + 'the People sheet never reaches it; row denials and unreadable columns are applied inside.',
+  },
   loadDeniedRecordIds: {
     module: 'multitable/permission-service.ts',
     returns: 'Promise<Set<string>>',
