@@ -1761,9 +1761,10 @@ export class AutomationService {
       // R-69 1b-ii: the plugin-registered IntegrationRunPort (late-bound: plugins activate after this
       // constructor), the shutdown signal and the continuation tracker (see integrationJobsInFlight).
       integrationRunPort: () => getIntegrationRunPort() ?? null,
+      connectionCallPort: getConnectionCallPort,
       shutdownSignal: this.shutdownController.signal,
       trackIntegrationJobTask: (task) => this.trackLifecycleTask(this.integrationJobsInFlight, task, (error) => {
-        logger.warn(`run_integration_job continuation failed: ${error instanceof Error ? error.name : 'error'}`)
+        logger.warn(`Automation read continuation failed: ${error instanceof Error ? error.name : 'error'}`)
       }),
       // FWB activation (§11 Q6): construct the REAL four-gate set from the CURRENT write
       // transaction. Pool/cached permission reads here would reopen a revoke-after-check race.

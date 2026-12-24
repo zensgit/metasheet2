@@ -284,6 +284,28 @@ function measureCanonicalBytes(
   return bytes
 }
 
+/** §5.6 for one output, named or not: its byte count, or RUN_VALUE_OUTPUT_TOO_LARGE. */
+export function measureStepOutput(rows: unknown, columns: readonly string[]): number {
+  return measureCanonicalBytes(canonicalRows(rows, columns), columns, STEP_OUTPUT_MAX_BYTES)
+}
+
+/** Projected by the store's own rule, keys in declared column order. */
+function canonicalRows(rows: unknown, columns: readonly string[]): Array<Record<string, RunValueScalar>> {
+  const list = plainArray(rows)
+  if (!list) fail('RUN_VALUE_INPUT')
+  if (list.length > STEP_OUTPUT_MAX_ROWS) fail('RUN_VALUE_OUTPUT_TOO_LARGE')
+  return list.map((row) => {
+    // One cell past the whole limit is a size refusal; the projection below would call it a malformed cell.
+    for (const cell of row && typeof row === 'object' ? Object.values(row) : []) {
+      if (typeof cell === 'string' && cell.length > STEP_OUTPUT_MAX_BYTES) fail('RUN_VALUE_OUTPUT_TOO_LARGE')
+    }
+    const projected = projectRow(row, columns)
+    const ordered: Record<string, RunValueScalar> = Object.create(null)
+    for (const column of columns) ordered[column] = projected[column]
+    return ordered
+  })
+}
+
 /** Positional ids can never collide with a stepKey (a stepKey must start with a letter). */
 function positionId(position: number): string {
   return `#${position}`
@@ -321,16 +343,7 @@ export function createRunValueStoreFromRule(scope: RunValueScope, plan: StepOutp
       if (inner.disposed) fail('RUN_VALUE_DISPOSED')
       const producer = typeof stepKey === 'string' ? producers.get(stepKey) : undefined
       if (!producer) fail('RUN_VALUE_UNDECLARED')
-      const list = plainArray(rows)
-      if (!list) fail('RUN_VALUE_INPUT')
-      if (list.length > STEP_OUTPUT_MAX_ROWS) fail('RUN_VALUE_OUTPUT_TOO_LARGE')
-      // Canonical copy: projected by the store's own rule, keys in declared column order.
-      const canonical = list.map((row) => {
-        const projected = projectRow(row, producer.columns)
-        const ordered: Record<string, RunValueScalar> = Object.create(null)
-        for (const column of producer.columns) ordered[column] = projected[column]
-        return ordered
-      })
+      const canonical = canonicalRows(rows, producer.columns)
       const bytes = measureCanonicalBytes(canonical, producer.columns,
         Math.min(STEP_OUTPUT_MAX_BYTES, EXECUTION_STEP_OUTPUTS_MAX_BYTES - totalBytes))
       const handle = inner.publish(positionId(producer.position), OUTPUT_NAME, canonical)

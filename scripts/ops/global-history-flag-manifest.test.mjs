@@ -1856,18 +1856,20 @@ test('INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: exact true, danger high, p
 })
 
 const CALL_CONNECTION_MODULE = 'packages/core-backend/src/multitable/automation-call-connection.ts'
-test('call_connection: core reads switches 1 and 3 as exact literals at save, and nothing reads the write switch', () => {
+test('call_connection: core reads switches 1 and 3 as exact literals at save and on every run, and nothing reads the write switch', () => {
   const module = readRepoSource(CALL_CONNECTION_MODULE)
   const readers = {
     INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: 'isCallConnectionActionEnabled',
     AUTOMATION_STEP_OUTPUTS_ENABLED: 'isAutomationStepOutputsEnabled',
   }
   const gate = readRepoSource('packages/core-backend/src/multitable/automation-call-connection-save.ts')
+  const run = readRepoSource('packages/core-backend/src/multitable/automation-call-connection-run.ts')
   for (const [key, name] of Object.entries(readers)) {
     const reader = new RegExp(`\\nexport function ${name}\\([^)]*\\): boolean \\{\\n([\\s\\S]*?)\\n\\}\\n`).exec(module)
     assert.ok(reader, `${name} is found`)
     assert.equal(reader[1].trim(), `return env.${key} === 'true'`, 'exact literal, its own key only')
     assert.ok(gate.includes(`!${name}()`), `the save gate reads ${name}`)
+    assert.ok(run.includes(`!${name}()`), `every run reads ${name}`)
     assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
   }
   const outputs = GLOBAL_HISTORY_FLAG_BY_KEY.AUTOMATION_STEP_OUTPUTS_ENABLED

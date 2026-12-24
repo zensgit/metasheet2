@@ -1,18 +1,21 @@
 /**
- * iPaaS S3-a1 — saving `call_connection` rules on real tables: the action CHECK, the live-authority predicate over
- * real RBAC rows, two saves racing for one row, and the retry refusal. The port is a fake; no external system.
+ * iPaaS S3-a1 / S3-a2 — saving and running `call_connection` rules on real tables: the action CHECK, the
+ * live-authority predicate over real RBAC rows, two saves racing for one row, the retry refusal, and where the
+ * values a run read can be found afterwards (nowhere). The port is a fake; no external system.
  * Two-point wired (plugin-tests.yml multitable real-DB step + vitest.config.ts exclude); EXPECT_DB sentinel.
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearConnectionCallPortForTest, registerConnectionCallPort } from '../../src/core/connection-call-port'
 import { db } from '../../src/db/db'
+import { registry } from '../../src/metrics/metrics'
+import { CALL_CONNECTION_STEP_TIMEOUT_MS } from '../../src/multitable/automation-call-connection-run'
 import { down, up } from '../../src/db/migrations/zzzz20261223120000_add_call_connection_automation_action'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { EventBus } from '../../src/integration/events/event-bus'
-import { AutomationService, parseCreateRuleInput, parseUpdateRuleInput } from '../../src/multitable/automation-service'
+import { AutomationService, parseCreateRuleInput, parseUpdateRuleInput, toExecutorRule } from '../../src/multitable/automation-service'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
@@ -27,7 +30,7 @@ const SHEET = `sheet_cc_${RUN}`
 const CREATOR = `u_cc_creator_${RUN}`
 const ADMIN_ELSEWHERE = `u_cc_admin_${RUN}`
 const ROLE = `role_cc_${RUN}`
-const ENV = ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]
+const ENV = ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]
 const q = (sqlText: string, params?: unknown[]) => poolManager.get().query(sqlText, params)
 
 /** The row's own workspace, whatever hint the client sent. */
@@ -45,6 +48,11 @@ describeIfDatabase('call_connection rules on real tables', () => {
   /** Runs once, inside the next describe: how another save lands between this one's read and its write. */
   let duringDescribe: (() => Promise<unknown>) | null = null
   let described = 0
+  /** What the read answers; the saving tests never get there. */
+  const nothingMayRead = async (): Promise<unknown> => { throw new Error('nothing may read in this test') }
+  let read: (input: { inputs: { key?: unknown } }) => Promise<unknown> = nothingMayRead
+  let refusal: string | null = null
+  let columns = ['code']
 
   beforeAll(async () => {
     for (const key of ENV) process.env[key] = 'true'
@@ -73,15 +81,16 @@ describeIfDatabase('call_connection rules on real tables', () => {
         const between = duringDescribe
         duringDescribe = null
         if (between) await between()
+        if (refusal) return { ok: false, reason: refusal }
         return {
           ok: true, systemId: 'sys_1', requiredKind: 'data-source:sql-readonly', workspaceId: ROW_WORKSPACE,
-          contentKey: `content-${operation.configId}`, mode: 'list_page', rowSource: 'adapter_records', requiredNamedInputs: [], columns: ['code'],
+          contentKey: `content-${operation.configId}`, mode: 'list_page', rowSource: 'adapter_records', requiredNamedInputs: operation.configId.startsWith('keyed') ? ['key'] : [], columns,
         }
       },
-      async callRead() { throw new Error('nothing may read in this file') },
+      callRead: (input) => read(input),
     })
   })
-  beforeEach(() => { described = 0; duringDescribe = null })
+  beforeEach(() => { described = 0; duringDescribe = null; read = nothingMayRead; refusal = null; columns = ['code'] })
   afterAll(async () => {
     clearConnectionCallPortForTest()
     for (const key of ENV) {
@@ -98,8 +107,8 @@ describeIfDatabase('call_connection rules on real tables', () => {
     await q(`DELETE FROM users WHERE id = ANY($1)`, [[CREATOR, ADMIN_ELSEWHERE]])
   })
 
-  const create = (actions: Array<{ type: string; config: unknown }>) => service.createRule(SHEET, parseCreateRuleInput({
-    name: 'x', ...trigger, actions, actionType: actions[0].type, actionConfig: actions[0].config,
+  const create = (actions: Array<{ type: string; config: unknown }>, extra: Record<string, unknown> = {}) => service.createRule(SHEET, parseCreateRuleInput({
+    name: 'x', ...trigger, ...extra, actions, actionType: actions[0].type, actionConfig: actions[0].config,
   }, CREATOR))
   const patch = (id: string, body: Record<string, unknown>) => service.updateRule(id, SHEET, parseUpdateRuleInput(body)!, CREATOR)
   const stored = async (id: string) => (await q(`SELECT * FROM automation_rules WHERE id = $1`, [id])).rows[0] as Record<string, unknown>
@@ -149,6 +158,99 @@ describeIfDatabase('call_connection rules on real tables', () => {
     expect(described).toBe(0)
     const { rows } = await q(`SELECT first_retry_attempted_at FROM multitable_automation_executions WHERE id = $1`, [executionId])
     expect(rows).toEqual([{ first_retry_attempted_at: null }])
+  })
+
+  const fire = async (id: string) => service.executeRule(toExecutorRule((await service.getRule(id))!), { _triggeredBy: 'schedule' })
+  const verdicts = (execution: { steps: Array<{ status: string; error?: string }> }) => execution.steps.map(({ status, error }) => error ?? status)
+  const answer = (code: string) => ({ outcome: 'completed', reason: 'ok', capReached: false, complete: true, durationMs: 1, data: { columns: ['code'], rows: [{ code }] } })
+
+  it('the authority locks are gone before the read, and a revoked right stops the next run', async () => {
+    const rule = await create([call('cfg_run')])
+    read = async () => {
+      // Would wait for a lock the authority transaction still held.
+      await poolManager.get().transaction(async ({ query }) => {
+        await query(`SET LOCAL lock_timeout = '1s'`)
+        await query(`UPDATE user_roles SET role_id = role_id WHERE user_id = $1`, [CREATOR])
+        await query(`UPDATE users SET name = name WHERE id = $1`, [CREATOR])
+      })
+      return answer('A')
+    }
+    expect(verdicts(await fire(rule.id))).toEqual(['success'])
+    read = nothingMayRead
+    await q(`DELETE FROM user_roles WHERE user_id = $1`, [CREATOR])
+    try {
+      expect(verdicts(await fire(rule.id))).toEqual(['skipped(principal_unauthorized)'])
+    } finally {
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)`, [CREATOR, ROLE])
+    }
+  })
+
+  it('a read retired, gone or changed since the save is not made', async () => {
+    const rule = await create([call('cfg_drift')])
+    for (const reason of ['operation_not_approved', 'operation_not_found']) {
+      refusal = reason
+      expect(verdicts(await fire(rule.id))).toEqual([`skipped(${reason})`])
+    }
+    refusal = null
+    columns = ['code', 'price']
+    expect(verdicts(await fire(rule.id))).toEqual(['skipped(operation_changed)'])
+  })
+
+  it('no value a run read is stored in any table or written to the log, whether it succeeds, fails or never answers', async () => {
+    const SENTINEL = `sentinel${RUN}`
+    const logged: string[] = []
+    const spies = [
+      vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => { logged.push(String(chunk)); return true }),
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => { logged.push(String(chunk)); return true }),
+      ...(['log', 'info', 'warn', 'error'] as const).map((method) => vi.spyOn(console, method).mockImplementation((...args) => { logged.push(args.map(String).join(' ')) })),
+    ]
+    const executions: string[] = []
+    const keysAsked: unknown[] = []
+    try {
+      const list = call('cfg_list')
+      const lookup = call('keyed_1')
+      const rule = await create([
+        { ...list, config: { ...list.config, stepKey: 'list' } },
+        { ...lookup, config: { ...lookup.config, inputs: { key: '{{steps.list.output.first.code}}' } } },
+      ], { executionMode: 'workflow_job_v1' })
+      const setTimer = globalThis.setTimeout
+      spies.push(vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => setTimer(run, ms === CALL_CONNECTION_STEP_TIMEOUT_MS ? 150 : ms, ...args)) as never) as never)
+      let answerLate = () => {}
+      const outcomes: Array<[() => Promise<unknown>, string]> = [
+        [async () => answer(`${SENTINEL}-second`), 'success'],
+        [async () => { throw Object.assign(new Error(`${SENTINEL}-message`), { cause: `${SENTINEL}-cause` }) }, 'failed(source_error)'],
+        [async () => ({ reason: 'source_error', errorClass: `${SENTINEL}-class`, detail: `${SENTINEL}-detail` }), 'failed(source_error)'],
+        // Really runs out of time; its answer comes after the step has ended.
+        [() => new Promise((resolve) => { answerLate = () => resolve(answer(`${SENTINEL}-late`)) }), 'failed(timeout)'],
+      ]
+      for (const [second, verdict] of outcomes) {
+        read = async ({ inputs }) => {
+          if (inputs.key === undefined) return answer(SENTINEL)
+          keysAsked.push(inputs.key)
+          return second()
+        }
+        const execution = await fire(rule.id)
+        executions.push(execution.id)
+        expect(verdicts(execution)).toEqual(['success', verdict])
+      }
+      answerLate()
+      await new Promise((resolve) => setTimer(resolve, 20))
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
+    // The value did flow from one step to the next, so the searches below have something to miss.
+    expect(keysAsked).toEqual([SENTINEL, SENTINEL, SENTINEL, SENTINEL])
+    expect(logged.join('\n')).not.toContain(SENTINEL)
+    expect(await registry.metrics()).not.toContain(SENTINEL)
+    const { rows: jobs } = await q(`SELECT result FROM multitable_automation_jobs WHERE execution_id = ANY($1)`, [executions])
+    expect(jobs, 'one job row per step').toHaveLength(8)
+
+    const { rows: stepRows } = await q(`SELECT steps FROM multitable_automation_executions WHERE id = ANY($1)`, [executions])
+    expect(stepRows).toHaveLength(4)
+    const tables = (await q(`SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')`)).rows as Array<{ name: string }>
+    const holding = async (text: string) => (await q(tables.map(({ name }) => `SELECT '${name}' AS name WHERE EXISTS (SELECT 1 FROM ${name} t WHERE t::text LIKE '%' || $1 || '%')`).join(' UNION ALL '), [text])).rows
+    expect(await holding(SENTINEL)).toEqual([])
+    expect(await holding(executions[0]), 'the search finds what is there').toContainEqual({ name: 'public.multitable_automation_executions' })
   })
 
   it('the migration admits the type, refuses to be undone while a rule uses it, and round-trips', async () => {
