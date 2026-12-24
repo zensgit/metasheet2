@@ -36,11 +36,12 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import StockPreparationOrderDisposition from '../../components/integration/stockPreparation/StockPreparationOrderDisposition.vue'
-import { createRuleDraftSession, ruleDraftKey } from '../../components/integration/stockPreparation/materialRulesDraft'
-import { onAuthPrincipalChange, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { createRuleDraftSession, ruleDraftKey, rulesReadInterrupted } from '../../components/integration/stockPreparation/materialRulesDraft'
+import { getAuthPrincipalKey, onAuthPrincipalChange, readAuthSessionSignature } from '../../composables/authPrincipal'
 import { getDefaultIntegrationScope, type IntegrationScope } from '../../services/integration/workbench'
+import { StockPreparationConfirmApiError } from '../../services/integration/stockPreparation/confirmApi'
 import { createStockPreparationProjectTargetApi } from '../../services/integration/stockPreparation/projectTarget'
-import { createMaterialRulesApi, type MaterialRulesApi } from '../../services/integration/stockPreparation/materialChangeRules'
+import { createMaterialRulesApi, MaterialRulesNotSentError, type MaterialRulesApi } from '../../services/integration/stockPreparation/materialChangeRules'
 import type { StockPrepMaterialRulesBinding } from '../../services/integration/stockPreparation/refreshChangePlan'
 import { readStockPrepBrowserScope } from '../../utils/stockPrepBrowserScope'
 
@@ -64,6 +65,12 @@ const drafts = createRuleDraftSession(() => entry.value?.current() === true)
 provide(ruleDraftKey, drafts)
 let generation = 0
 let browserScope = readStockPrepBrowserScope()
+let browserPrincipal = readPrincipal()
+
+// Whose session this browser holds. Stable while the same person's token is renewed.
+function readPrincipal() {
+  try { return getAuthPrincipalKey() } catch { return undefined }
+}
 
 function sameOrder(a: StockPrepMaterialRulesBinding, b: StockPrepMaterialRulesBinding) {
   return a.projectNo === b.projectNo && a.targetId === b.targetId && a.sheetId === b.sheetId
@@ -89,6 +96,7 @@ async function resolve() {
   const session = readAuthSessionSignature()
   const ownerScope = readStockPrepBrowserScope()
   browserScope = ownerScope
+  browserPrincipal = readPrincipal()
   const current = () => own === generation && props.sheetId === sheet
     && session !== 'invalid' && session === readAuthSessionSignature()
     && ownerScope !== null && ownerScope === readStockPrepBrowserScope()
@@ -116,13 +124,18 @@ async function resolve() {
     const { projectNo, targetId, sheetId, version, status } = initial
     const binding = { projectNo, targetId, sheetId, version, status }
     let firstRead = true
+    // Corrupt settings are the server's answer about this registration, whatever its status.
+    const passing = (error: unknown) => current() && rulesReadInterrupted(error)
+      && !(error instanceof StockPreparationConfirmApiError && error.code === 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT')
     const checkRegistration = async () => {
       try {
         const state = await readRegisteredOrder()
         if (!sameOrder(state, binding)) throw new Error('Sheet registration changed')
         return state
       } catch (error) {
-        if (own === generation) reset()
+        // Only an answer about the registration or the access to it retires the editor. A read that failed for a
+        // moment says neither, and must not cost the edits.
+        if (own === generation && !passing(error)) reset()
         throw error
       }
     }
@@ -143,7 +156,9 @@ async function resolve() {
         async save(state, values) {
           // The POST separately fences the targetId and version inside the authorized write.
           if (!sameOrder(state, binding)) throw new Error('Sheet registration changed')
-          const latest = await checkRegistration()
+          const latest = await checkRegistration().catch(error => {
+            throw passing(error) ? new MaterialRulesNotSentError() : error
+          })
           if (!latest.canSave) { reset(); throw new Error('Rules editing unavailable') }
           return rules.save(state, values)
         },
@@ -187,8 +202,9 @@ function toggleSettings() {
   if (menu.value?.open) void resolve()
   else if (!opened.value) reset()
 }
+// Another tab writes the shared storage without telling this one: neither its account nor its scope may keep this editor.
 function scopeChanged() {
-  if (readStockPrepBrowserScope() !== browserScope) refreshIfOpen()
+  if (readStockPrepBrowserScope() !== browserScope || readPrincipal() !== browserPrincipal) refreshIfOpen()
 }
 const unsubscribe = onAuthPrincipalChange(refreshIfOpen)
 watch([() => props.sheetId, () => props.scope?.tenantId, () => props.scope?.workspaceId, () => props.expectedBinding?.projectNo, () => props.expectedProjectNo,

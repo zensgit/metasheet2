@@ -63,7 +63,8 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     await expect(empty).toContainText('这里还没有您的项目')
     // 反向断言:通用兜底文案一个字都不许出现在这一屏上。
     await expect(page.locator('[data-testid="stock-prep-panel"]')).not.toContainText('暂无数据')
-    // Empty directory: exact-number lookup verifies the sheet. A refusal must not pull or open settings.
+    // Empty directory: an exact number is looked up. This deployment uses no project sheets, so it opens the
+    // project's page, without pulling anything.
     const search = page.getByTestId('stock-prep-operator-home-search')
     const open = page.getByTestId('stock-prep-home-quick-open')
     await expect(open).toHaveText('按项目号打开')
@@ -74,12 +75,10 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     await expect(page.getByTestId('stock-prep-project-board-input')).toHaveCount(0)
     await search.fill(SYN_PROJECT_A)
     await open.click()
-    await expect(page.getByTestId('stock-prep-home-pull-error')).toContainText('暂时无法打开表格')
-    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
-    await expect(search).toHaveValue(SYN_PROJECT_A)
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
+    await expect(page.getByTestId('stock-prep-panel')).toContainText('这个项目号在您这里还没有数据')
+    await expect(page.getByTestId('stock-prep-panel')).toContainText('请联系拉取人员')
     await expect(page.getByTestId('stock-prep-harness-multitable-destination')).toHaveCount(0)
-    expect(emptyLog.count('GET', `/projects/${SYN_PROJECT_A}/target`)).toBe(1)
-    expect(emptyLog.count('GET', `/projects/${SYN_PROJECT_A}/board`)).toBe(0)
     expect(emptyLog.count('GET', '/context')).toBe(0)
     expect(emptyLog.count('POST', '/dry-run-jobs')).toBe(0)
     expectNoUnmockedRoutes(emptyLog)
