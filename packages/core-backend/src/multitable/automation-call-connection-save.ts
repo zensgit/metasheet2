@@ -399,7 +399,11 @@ export async function gateCallConnectionActor(
       if (described.ok === false) return USER_UNAUTHORIZED
       if (branched) {
         const current = stampCallConnectionConfig(config, described, config.binding, 'config')
-        if ('error' in current || !isDeepStrictEqual(current.config, config)) return USER_UNAUTHORIZED
+        const now = 'error' in current ? null : parsePersistedCallConnectionConfig(current.config)
+        if (!now) return USER_UNAUTHORIZED
+        // The run reads under the creator's grant. Someone else, the connection's owner included, may reach it differently.
+        if (principalId !== createdBy) now.connection.grantId = config.connection.grantId
+        if (!isDeepStrictEqual(now, config)) return USER_UNAUTHORIZED
       }
     }
   }
