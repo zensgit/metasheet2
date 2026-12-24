@@ -167,7 +167,8 @@ export function createMaterialRulesApi(scope: IntegrationScope, ownerCurrent?: (
     return params.size ? `${base}?${params}` : base
   }
   function readRulesPage(projectNo: string, history = false) {
-    return readPrivatePage(path(projectNo, history), parseStockPreparationConfirmResponse<unknown>,
+    return readPrivatePage(path(projectNo, history),
+      response => parseStockPreparationConfirmResponse<unknown>(response, { interruptible: true }),
       'Material rules session changed', scopeCurrent)
   }
   return {

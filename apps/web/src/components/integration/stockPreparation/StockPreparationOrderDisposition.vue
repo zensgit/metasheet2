@@ -104,7 +104,9 @@ const reloadLabel = computed(() => {
 const loadHistory = computed(() => {
   const current = state.value
   const api = props.api
-  if (!current || !api.history || problem.value || saving.value) return undefined
+  // Not `saving`: a new or missing loader puts the selected earlier plan back to the current one, and a save that
+  // was not sent would then be repeated with that plan. The loader itself refuses while a save is under way.
+  if (!current || !api.history || problem.value) return undefined
   const history = api.history.bind(api)
   return async () => {
     try {
@@ -134,6 +136,9 @@ const problemText = computed(() => {
   if (problem.value === 'save') return bi('保存结果未确认，重新读取会放弃本地修改。', 'Save not verified. Reloading discards local edits.')
   return bi('本订单方案暂时不可用，请逐项核对原始变化。', 'Order plan unavailable. Review the original changes manually.')
 })
+
+// Discarded edits have nothing left to save.
+watch(() => Boolean(panel.value?.hasDraft || panel.value?.hasEdits), edited => { if (!edited) notSent.value = false })
 
 let generation = 0
 // Keep the highest observed revision across history, comparison, draft recovery and reload.

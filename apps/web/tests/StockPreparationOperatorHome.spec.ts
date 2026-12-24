@@ -861,6 +861,8 @@ describe('首页项目的表格入口和设置', () => {
   it.each([
     ['未开启按项目建表：点项目名', 'row', () => Promise.reject(sheetsOff()), 'opens'],
     ['未开启按项目建表：输入项目号', 'typed', () => Promise.reject(sheetsOff()), 'opens'],
+    ['列表里有表，之后关闭了按项目建表：点项目名', 'listed', () => Promise.reject(sheetsOff()), 'opens'],
+    ['列表里有表但读不到：点项目名', 'listed', () => Promise.resolve({ status: 'absent' }), 'stays'],
     ['没有单独建表：输入项目号', 'typed', () => Promise.resolve({ status: 'absent' }), 'opens'],
     ['没有单独建表：点项目名', 'row', () => Promise.resolve({ status: 'absent' }), 'stays'],
     ['表已登记但读不到：输入项目号', 'typed', () => Promise.resolve({ status: 'active' }), 'stays'],
@@ -872,6 +874,7 @@ describe('首页项目的表格入口和设置', () => {
     const onOpenProject = vi.fn()
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
       scope: SCOPE, canPull: false, directory: directoryWith({}), directoryLoaded: true,
+      ...(how === 'listed' ? { projectTargets: targetList(1, 0, 'active') } : {}),
       targetApi: { readVerifiedSheet: vi.fn().mockResolvedValue(null), get }, onOpenMultitable, onOpenProject,
     })
     try {
@@ -890,6 +893,25 @@ describe('首页项目的表格入口和设置', () => {
       const hint = how === 'typed' ? 'stock-prep-home-pull-error' : unavailable
       if (result === 'opens') expect(find(root, hint)).toBeNull()
       else expect(find(root, hint)?.textContent).toContain('暂时无法打开表格')
+    } finally { unmount() }
+  })
+
+  it('未开启按项目建表时，不合格的项目号不会被打开', async () => {
+    const get = vi.fn(() => Promise.reject(sheetsOff()))
+    const onOpenProject = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directory: directoryWith({}), directoryLoaded: true,
+      targetApi: { readVerifiedSheet: vi.fn().mockResolvedValue(null), get }, onOpenProject,
+    })
+    try {
+      const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+      search.value = '无效 项目号'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      await click(root, 'stock-prep-home-quick-open')
+      await vi.waitFor(() => expect(find(root, 'stock-prep-home-pull-error')?.textContent).toContain('暂时无法打开表格'))
+      expect(get).not.toHaveBeenCalled()
+      expect(onOpenProject).not.toHaveBeenCalled()
     } finally { unmount() }
   })
 

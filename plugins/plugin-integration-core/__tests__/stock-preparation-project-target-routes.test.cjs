@@ -563,6 +563,7 @@ for (const [scenario, status, code] of [
   ['source fails reading material', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
   ['assembly without components', 422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE'],
   ['assembly whose components cannot be read', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+  ['assembly whose component list broke off', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
 ]) {
   test(`First pull: ${scenario} leaves neither a new sheet nor a registry row`, async () => {
     const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
@@ -582,6 +583,9 @@ for (const [scenario, status, code] of [
       }
       if (scenario === 'assembly whose components cannot be read' && input.object === 'DN_PDM_BomDetailsInfo') {
         throw new Error('synthetic-private-driver-detail')
+      }
+      if (scenario === 'assembly whose component list broke off' && input.object === 'DN_PDM_BomDetailsInfo') {
+        return { records: [], done: false, nextCursor: null }
       }
       if (scenario === 'source fails reading material' && input.object === 'DN_PDM_PartLibraryInfo') {
         throw new Error('synthetic-private-driver-detail')

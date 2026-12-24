@@ -13,6 +13,7 @@ const registration = {
 const registryPath = '/api/integration/stock-preparation/project-targets'
 const rulesPath = '/api/integration/stock-preparation/projects/SYN%2FORDER-A/target/material-change-rules'
 const success = (data: unknown) => Response.json({ ok: true, data })
+const brokenOff = () => new Response(new ReadableStream({ start: body => body.error(new TypeError('network error')) }))
 const refused = () => Response.json({ ok: false }, { status: 403 })
 const sheet = ref('sheet-a')
 const host = document.createElement('div')
@@ -176,6 +177,8 @@ describe('material change rules in sheet settings', () => {
     ['the registry answers 502', registryPath, () => Response.json({ ok: false }, { status: 502 })],
     ['the rules answer 503', rulesPath, () => Response.json({ ok: false }, { status: 503 })],
     ['the network is down', registryPath, () => { throw new TypeError('Failed to fetch') }],
+    ['the registry answer breaks off', registryPath, brokenOff],
+    ['the rules answer breaks off', rulesPath, brokenOff],
   ])('keeps the edits and can save them again when the check before the write fails for a moment: %s', async (_label, failing, answer) => {
     mount()
     await choosePlan()
@@ -193,6 +196,70 @@ describe('material change rules in sheet settings', () => {
     await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
     expect(host.textContent).not.toContain('还没有保存')
     expect(writes).toEqual([expect.objectContaining({ expectedVersion: 4, expectedTargetId: registration.targetId })])
+  })
+
+  it('saves the earlier plan, or its copy, that was selected when the first attempt was not sent', async () => {
+    mount()
+    await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v4'))
+    await click('查看历史方案')
+    await vi.waitFor(() => expect(host.textContent).toContain('v3 ·'))
+    await click('v3 · 售后备件')
+    await click('另存为')
+    const name = () => host.querySelector<HTMLInputElement>('[data-testid="stock-prep-rule-copy-name"]')!
+    name().value = '单独留档'
+    name().dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    request.mockImplementationOnce(async () => Response.json({ ok: false }, { status: 502 }))
+    await click('确认另存为')
+    await vi.waitFor(() => expect(host.textContent).toContain('还没有保存'))
+    expect(name().value).toBe('单独留档')
+    await click('确认另存为')
+    await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
+    const copied = { ...defaultPlan('spare'), name: '单独留档' }
+    expect(writes).toEqual([expect.objectContaining({ rules: expect.objectContaining({ active: copied, saved: [copied] }) })])
+  })
+
+  it('stops saying the edits are kept once they are cancelled', async () => {
+    mount()
+    await choosePlan()
+    request.mockImplementationOnce(async () => Response.json({ ok: false }, { status: 502 }))
+    await click('保存')
+    await vi.waitFor(() => expect(host.textContent).toContain('还没有保存'))
+    await click('取消')
+    await vi.waitFor(() => expect(host.textContent).not.toContain('还没有保存'))
+  })
+
+  it('discards the editor when the server says the registered rules are corrupt', async () => {
+    mount()
+    await choosePlan()
+    const normal = request.getMockImplementation()!
+    request.mockImplementation(async (path, options) => path.split('?')[0] === rulesPath
+      ? Response.json({ ok: false, error: { code: 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT' } }, { status: 500 })
+      : normal(path, options))
+    await click('保存')
+    await vi.waitFor(() => expect(host.textContent).toContain('当前无法核实'))
+    expect(writes).toEqual([])
+  })
+
+  it('drops the edits when another tab signs in as someone else, and keeps them when it renews the token', async () => {
+    const signIn = (sub: string, issued: number) => {
+      localStorage.setItem('auth_token', `e30.${btoa(JSON.stringify({ sub, iat: issued }))}.x`)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      return nextTick()
+    }
+    try {
+      await signIn('synthetic-a', 1)
+      mount()
+      await choosePlan()
+      await signIn('synthetic-a', 2)
+      const name = () => host.querySelector('[data-testid="stock-prep-rule-name"]')?.getAttribute('value')
+      expect(name()).toBe('非标设备')
+      await signIn('synthetic-b', 1)
+      expect(name()).toBeUndefined()
+      await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v4'))
+      expect(name()).not.toBe('非标设备')
+      expect(writes).toEqual([])
+    } finally { localStorage.removeItem('auth_token') }
   })
 
   it('keeps the edits when reading the history fails for a moment', async () => {

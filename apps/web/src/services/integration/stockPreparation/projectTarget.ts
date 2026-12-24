@@ -639,6 +639,10 @@ export function projectTargetErrorCode(error: unknown): string | null {
 }
 
 /** The switch is off: the deployment does not run per-project sheets. */
+export function isStockPrepProjectNo(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/.test(value)
+}
+
 export function isStockPrepProjectSheetsDisabled(error: unknown): boolean {
   return projectTargetErrorStatus(error) === 404 && projectTargetErrorCode(error) === STOCK_PREP_PROJECT_SHEETS_DISABLED_CODE
 }
@@ -675,11 +679,15 @@ export interface StockPreparationProjectTargetApi {
   probeOverviewReadable?(handles: { sheetId: string; viewId: string }): Promise<boolean>
 }
 
-async function readEnvelope<T>(response: Response | undefined, route: string, clamp: (raw: unknown) => T | null): Promise<T> {
+async function readEnvelope<T>(
+  response: Response | undefined, route: string, clamp: (raw: unknown) => T | null, interruptible = false,
+): Promise<T> {
   let payload: unknown = null
   try {
     payload = await response?.json()
-  } catch {
+  } catch (error) {
+    // A read whose body broke off on the way is a network failure, not an answer. Malformed JSON is a SyntaxError.
+    if (interruptible && response?.ok && error instanceof TypeError) throw error
     payload = null
   }
   const status = typeof response?.status === 'number' ? response.status : 0
@@ -756,7 +764,7 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
     const browserScope = readStockPrepBrowserScope()
     const live = () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId
       && readAuthSessionSignature() === session && readStockPrepBrowserScope() === browserScope
-    if (!live() || typeof projectNo !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/.test(projectNo)
+    if (!live() || !isStockPrepProjectNo(projectNo)
       || ((kind === 'todo' || boundSheetId !== null) && !isStockPreparationDispatchLocatorHandle(boundSheetId))) return null
     try {
       const target = await readPrivateTarget(projectNo, live)
@@ -834,7 +842,7 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
         const list = clampStockPrepProjectTargetList(raw)
         return list && list.count === raw.count && new Set(list.items.map(row => row.projectNo)).size === list.count
           ? list : null
-      }), 'Project registry session changed', ownerCurrent)
+      }, true), 'Project registry session changed', ownerCurrent)
       const response = await apiFetch(url)
       return readEnvelope(response, route, clampStockPrepProjectTargetList)
     },
