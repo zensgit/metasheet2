@@ -1,0 +1,50 @@
+name: Data Source Upgrade Precheck
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/data-source-upgrade-precheck.yml'
+      - 'scripts/ops/data-source-upgrade-precheck.mjs'
+      - 'scripts/ops/data-source-upgrade-precheck.test.mjs'
+      - 'packages/core-backend/migrations/057_create_integration_core_tables.sql'
+      - 'packages/core-backend/migrations/079_create_integration_stock_prep_source_binding.sql'
+      - 'packages/core-backend/src/data-adapters/DataSourceManager.ts'
+      - 'packages/core-backend/src/db/migrations/20251206000001_create_data_sources_table.ts'
+      - 'packages/core-backend/src/db/migrations/zzzz20260920120000_data_source_live_id_binding_lock.ts'
+      - 'packages/core-backend/src/plugin-runtime-config.ts'
+      - 'plugins/plugin-integration-core/lib/idempotency.cjs'
+      - 'plugins/plugin-integration-core/lib/pipelines.cjs'
+      - 'plugins/plugin-integration-core/lib/stock-preparation-bom-expansion.cjs'
+      - 'plugins/plugin-integration-core/lib/stock-preparation-table-actions.cjs'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/data-source-upgrade-precheck.yml'
+      - 'scripts/ops/data-source-upgrade-precheck.mjs'
+      - 'scripts/ops/data-source-upgrade-precheck.test.mjs'
+      - 'packages/core-backend/migrations/057_create_integration_core_tables.sql'
+      - 'packages/core-backend/migrations/079_create_integration_stock_prep_source_binding.sql'
+      - 'packages/core-backend/src/data-adapters/DataSourceManager.ts'
+      - 'packages/core-backend/src/db/migrations/20251206000001_create_data_sources_table.ts'
+      - 'packages/core-backend/src/db/migrations/zzzz20260920120000_data_source_live_id_binding_lock.ts'
+      - 'packages/core-backend/src/plugin-runtime-config.ts'
+      - 'plugins/plugin-integration-core/lib/idempotency.cjs'
+      - 'plugins/plugin-integration-core/lib/pipelines.cjs'
+      - 'plugins/plugin-integration-core/lib/stock-preparation-bom-expansion.cjs'
+      - 'plugins/plugin-integration-core/lib/stock-preparation-table-actions.cjs'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: precheck contract (read-only, values-free)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Run hermetic precheck tests (fake executor, no DB)
+        run: node --test scripts/ops/data-source-upgrade-precheck.test.mjs
