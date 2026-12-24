@@ -191,6 +191,7 @@ function literalKind(draft: TransformLiteralDraft): TransformLiteralDraft['kind'
         :model-value="mapping.sourceField"
         class="ms-tr__control"
         :disabled="readOnly"
+        :placeholder="automationLabel('reshape.sourceNone', isZh)"
         data-field="reshapeSource"
         @update:model-value="mapping.sourceField = String($event ?? '')"
       >
