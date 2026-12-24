@@ -216,7 +216,9 @@ describeIfDatabase('call_connection rules on real tables', () => {
         { ...lookup, config: { ...lookup.config, inputs: { key: '{{steps.shaped.output.first.item}}' } } },
       ], { executionMode: 'workflow_job_v1' })
       const setTimer = globalThis.setTimeout
-      spies.push(vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => setTimer(run, ms === CALL_CONNECTION_STEP_TIMEOUT_MS ? 150 : ms, ...args)) as never) as never)
+      // The database driver's own query limit is the same 30 seconds; shortening that one too made this fail on a slow runner.
+      const fromDriver = () => /[\\/]pg[\\/]lib[\\/]/.test(new Error().stack ?? '')
+      spies.push(vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => setTimer(run, ms === CALL_CONNECTION_STEP_TIMEOUT_MS && !fromDriver() ? 150 : ms, ...args)) as never) as never)
       let answerLate = () => {}
       const outcomes: Array<[() => Promise<unknown>, string]> = [
         [async () => answer(`${SENTINEL}-second`), 'success'],
