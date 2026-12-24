@@ -101,6 +101,7 @@ jobs:
                 apps/web/src/multitable/api/businessAssistantDrafts.ts|\
                 apps/web/src/multitable/api/client.ts|\
                 apps/web/src/multitable/api/recovery-archive-manual.ts|\
+                apps/web/src/multitable/api/recovery-archive-sheet-scope.ts|\
                 apps/web/src/multitable/api/stock-prep-execution-checks.ts|\
                 apps/web/src/multitable/api/stock-prep-row-handoffs.ts|\
                 apps/web/src/multitable/components/MetaGridTable.vue|\
