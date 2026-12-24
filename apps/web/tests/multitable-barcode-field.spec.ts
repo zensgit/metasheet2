@@ -189,7 +189,39 @@ describe('barcode field UI', () => {
     await flushUi()
 
     expect(patchSpy).toHaveBeenCalledWith('fld_barcode', 'DRAWER 123')
+    expect(input!.value).toBe('DRAWER 123')
 
+    app.unmount()
+    container.remove()
+  })
+
+  it.each([
+    ['spaces around the stored text', 'OLD', {}, [' OLD '], []],
+    ['only spaces in an empty field', null, {}, ['   '], []],
+    ['only spaces over a stored text clears it', 'OLD', {}, ['  '], ['']],
+    ['the stored text again while another one is still being saved', 'OLD', {}, ['NEW', ' OLD '], ['NEW', 'OLD']],
+    ['the stored text again after a refusal', 'OLD', { fld_barcode: 'refused' }, [' OLD '], ['OLD']],
+  ])('drawer barcode: %s', async (_label, stored, fieldErrors, typed, sent) => {
+    const patchSpy = vi.fn()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp({
+      render: () => h(MetaRecordDrawer, {
+        visible: true, record: { id: 'rec_1', version: 1, data: { fld_barcode: stored } }, fieldErrors,
+        fields: [{ id: 'fld_barcode', name: 'Barcode', type: 'barcode' }],
+        canEdit: true, canComment: false, canDelete: false, onPatch: patchSpy,
+      }),
+    })
+    app.mount(container)
+    await flushUi()
+    const input = container.querySelector('#drawer_field_fld_barcode') as HTMLInputElement
+    for (const text of typed) {
+      input.value = text
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+      expect(input.value).toBe(text.trim())
+    }
+    expect(patchSpy.mock.calls).toEqual(sent.map(text => ['fld_barcode', text]))
     app.unmount()
     container.remove()
   })

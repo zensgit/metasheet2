@@ -156,7 +156,6 @@
             :aria-describedby="fieldAriaDescribedBy(field.id)"
             @change="emitPatch(field.id, ($event.target as HTMLTextAreaElement).value)"
           />
-          <!-- barcode, qrcode: the server stores them trimmed, so what is sent, shown and undone is the trimmed text. -->
           <input
             v-else-if="canEditField(field.id) && field.type === 'barcode'"
             :id="`drawer_field_${field.id}`"
@@ -167,7 +166,7 @@
             v-field-value="[textControlValue(controlValue(field.id)), record?.id]"
             :aria-invalid="fieldAriaInvalid(field.id)"
             :aria-describedby="fieldAriaDescribedBy(field.id)"
-            @change="emitPatch(field.id, ($event.target as HTMLInputElement).value.trim())"
+            @change="commitCode(field.id, $event.target as HTMLInputElement)"
           />
           <input
             v-else-if="canEditField(field.id) && field.type === 'qrcode'"
@@ -179,7 +178,7 @@
             v-field-value="[textControlValue(controlValue(field.id)), record?.id]"
             :aria-invalid="fieldAriaInvalid(field.id)"
             :aria-describedby="fieldAriaDescribedBy(field.id)"
-            @change="emitPatch(field.id, ($event.target as HTMLInputElement).value.trim())"
+            @change="commitCode(field.id, $event.target as HTMLInputElement)"
           />
           <input
             v-else-if="canEditField(field.id) && field.type === 'location'"
@@ -575,6 +574,16 @@ function onNumberChange(fieldId: string, event: Event) {
   const input = event.target as HTMLInputElement
   if (input.validity.badInput) return
   emitPatch(fieldId, input.value === '' ? null : Number(input.value))
+}
+
+// barcode, qrcode: the server stores them trimmed, so what is sent, shown and undone is the trimmed text.
+function commitCode(fieldId: string, input: HTMLInputElement) {
+  const text = input.value = input.value.trim()
+  // Only spaces were added to the stored text: nothing to save. A refused text, or another one sent since, is.
+  const sent = rejectedDrafts.value[fieldId]
+  if (!fieldError(fieldId) && (sent === undefined || sent === text)
+    && text === textControlValue(props.record?.data[fieldId])) return
+  emitPatch(fieldId, text)
 }
 
 function emitPatch(fieldId: string, value: unknown) {
