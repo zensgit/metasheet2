@@ -2748,8 +2748,10 @@ function onGridFocusOut(e: FocusEvent) {
 // Playwright, verification/cell-text-keyboard-paste.spec.ts). So: the focused element must be the grid
 // root (or the focused gridcell itself), exactly what onKeydown's gate accepts; a focused descendant
 // control (checkbox, button, the cell editor's input) keeps its native paste. Two more rules: never
-// while a cell editor is open, and never when the caret sits inside an editable element.
-const PASTE_NATIVE_EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+// while a cell editor is open, and never when the caret sits inside an editable element. A checkbox is
+// none: a right-click in the row's checkbox column leaves the caret on it, and after 「复制此行」 the paste
+// is dispatched there while the focus is on the grid (in range mode also after a click on a cell).
+const PASTE_NATIVE_EDITABLE = 'input:not([type="checkbox"]), textarea, select, [contenteditable]:not([contenteditable="false"])'
 function isGridPasteEvent(e: ClipboardEvent): boolean {
   if (typeof document === 'undefined') return false
   if (!isGridOwnFocusElement(document.activeElement as HTMLElement | null)) return false

@@ -203,10 +203,10 @@ function stubClipboard(ok = true) {
   vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
   return writeText
 }
-function pasteText(root: HTMLElement, text: string) {
+function pasteText(root: HTMLElement, text: string, at: Element = root.querySelector('.meta-grid')!) {
   const event = new Event('paste', { bubbles: true, cancelable: true })
   Object.defineProperty(event, 'clipboardData', { value: { getData: () => text } })
-  root.querySelector('.meta-grid')!.dispatchEvent(event)
+  at.dispatchEvent(event)
 }
 
 describe('row commands act on the row under the pointer (owner 2026-12-22)', () => {
@@ -618,6 +618,29 @@ describe('row clipboard', () => {
     pasteText(root, 'Other')
     expect(onPatchCell).toHaveBeenCalledWith('r2', 'kind', 'Other', 1)
     expect(onPasteRows).toHaveBeenCalledTimes(pastes)
+  })
+
+  // Real browsers dispatch the paste where the caret is: on the checkbox, after a right-click in its column.
+  it.each([false, true])('Ctrl+V right after copying a row by its checkbox asks for new rows (range mode: %s)', async (enabled) => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', String(enabled))
+    const writeText = stubClipboard()
+    const on = { onPasteRows: vi.fn(), onPatchCell: vi.fn(), commitRange: vi.fn(async () => undefined) }
+    const root = mountGrid({ contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, pasteRowCount: 1, ...on })
+    const checkbox = dataRows(root)[0].querySelector<HTMLInputElement>('.meta-grid__check-col input')!
+    await openRowMenu(checkbox)
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied'))
+    const text = (writeText.mock.calls as unknown as string[][])[0][0]
+    root.querySelector<HTMLElement>('.meta-grid')!.focus()
+    pasteText(root, text, checkbox)
+    expect(on.onPasteRows.mock.calls).toEqual([['keyboard']])
+
+    // A box that has the focus itself is not the grid's: nothing is pasted from there.
+    checkbox.focus()
+    pasteText(root, text, checkbox)
+    expect(on.onPasteRows).toHaveBeenCalledTimes(1)
+    expect(on.onPatchCell).not.toHaveBeenCalled()
+    expect(on.commitRange).not.toHaveBeenCalled()
   })
 
   // The on-prem package is built with range fill on: the same text used to overwrite the focused row and those below it.
