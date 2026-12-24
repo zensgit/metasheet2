@@ -665,6 +665,13 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(deliveryAddition).length - 1, 1, 'Delivery-result DB suite must run exactly once')
         assert.ok(step.run.includes(deliveryPredecessor + deliveryAddition), 'Keep the delivery-result suite at its reviewed position')
         step.run = step.run.replace(deliveryAddition, '')
+        // View configuration enforcement (owner decision 2026-12-24): explicit additive suite, whole-file, right
+        // after the management-surface 403 matrix it extends.
+        const viewConfigAddition = '  tests/integration/multitable-view-config-enforcement-realdb.test.ts \\\n'
+        const viewConfigPredecessor = '  tests/integration/multitable-permmatrix-b3-mgmt-403-matrix-realdb.test.ts \\\n'
+        assert.equal(step.run.split(viewConfigAddition).length - 1, 1, 'View configuration enforcement real-DB suite must run exactly once')
+        assert.ok(step.run.includes(viewConfigPredecessor + viewConfigAddition), 'Keep the view configuration enforcement suite right after the management-surface 403 matrix')
+        step.run = step.run.replace(viewConfigAddition, '')
       }
       if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
         // Explicit additive suite (attendance approval center access): asserted once at its reviewed position,
