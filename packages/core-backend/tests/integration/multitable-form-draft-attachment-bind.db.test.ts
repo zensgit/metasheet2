@@ -18,9 +18,11 @@
  *
  * Runs only with DATABASE_URL (tasks-realdb.yml, its own step).
  */
-import express, { type Express } from 'express'
+import express from 'express'
 import request from 'supertest'
+import { once } from 'events'
 import * as fsp from 'fs/promises'
+import type { Server } from 'http'
 import * as os from 'os'
 import * as path from 'path'
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
@@ -49,7 +51,9 @@ const OWN_ONLY = `u_o2bind_own_${TS}`
 
 const q = (sql: string, params?: unknown[]) => poolManager.get().query(sql, params)
 
-let app: Express
+// One listening server for the file, on the loopback address itself. Given the bare application, supertest opens
+// a port on every address for each request, and a request can then reach another local process on that port.
+let app: Server
 let attachmentDir = ''
 let currentUser: { id: string; roles: string[]; perms: string[] } | undefined
 const asUser = (id: string): void => {
@@ -119,13 +123,15 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
     process.env.ATTACHMENT_PATH = attachmentDir
     const { univerMetaRouter } = await import('../../src/routes/univer-meta')
 
-    app = express()
-    app.use(express.json())
-    app.use((req, _res, next) => {
+    const routes = express()
+    routes.use(express.json())
+    routes.use((req, _res, next) => {
       if (currentUser) (req as unknown as { user?: unknown }).user = currentUser
       next()
     })
-    app.use('/api/multitable', univerMetaRouter())
+    routes.use('/api/multitable', univerMetaRouter())
+    app = routes.listen(0, '127.0.0.1')
+    await once(app, 'listening')
 
     await q('INSERT INTO meta_bases (id, name) VALUES ($1,$2)', [BASE, 'O2 Base'])
     await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [SHEET, BASE, 'O2 Sheet'])
@@ -159,6 +165,7 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
   })
 
   afterAll(async () => {
+    if (app) await new Promise((resolve) => app.close(resolve))
     await q('DELETE FROM spreadsheet_permissions WHERE sheet_id = $1', [SHEET]).catch(() => {})
     await q('DELETE FROM field_permissions WHERE sheet_id = $1', [SHEET]).catch(() => {})
     await q('DELETE FROM meta_records_trash WHERE sheet_id = $1', [SHEET]).catch(() => {})
