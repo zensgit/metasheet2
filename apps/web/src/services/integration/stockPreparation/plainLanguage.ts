@@ -4408,6 +4408,12 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     zhNext: '存档会把这次读到的整份数据存成一个批次,而表里现在只有其中一部分,存下来会和表对不上。先按第③步的提示把没写进去的行处理好,再同步一次:全部写进去以后,存档会照常留下。',
     enNext: 'The archive keeps everything this sync read as one batch, and the sheet holds only part of it, so the batch would not match the sheet. Deal with the rows step 3 could not write, then sync again: once everything is written, the archive is kept as usual.',
   }),
+  BATCH_ARCHIVE_WRITE_UNCONFIRMED: Object.freeze({
+    zh: '还不知道写入有没有完成,所以这次没有存档',
+    en: 'It is not known whether the write finished, so this sync was not kept as a batch',
+    zhNext: '先按第③步的提示核对备料表,再同步一次。',
+    enNext: 'Check the sheet as step 3 says, then sync again.',
+  }),
 })
 
 export function stockPrepSyncReasonPlain(reason: string): StockPrepPlainEntry | null {
@@ -4495,6 +4501,12 @@ export const STOCK_PREP_SYNC_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> 
     en: 'The write did not finish — it stopped part-way, some rows may already have landed, and the table may have changed.',
     zhNext: '已写进去的行不会重复写。请重新同步(重新试算);下面每一步都写了停在哪里。',
     enNext: 'Rows that landed will not be written twice. Sync again (preview again); each step below says where it stopped.',
+  }),
+  write_unconfirmed: Object.freeze({
+    zh: '没有等到写入结果,数据可能已经写进备料表。',
+    en: 'No answer to the write came back; the rows may already be in the sheet.',
+    zhNext: '请过几分钟刷新备料表核对,再同步一次;已经写进去的行不会重复写。',
+    enNext: 'Refresh the sheet in a few minutes to check, then sync again; rows that landed will not be written twice.',
   }),
   blocked: Object.freeze({
     zh: '这次没有导入成功,数据没有变化。',

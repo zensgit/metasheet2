@@ -2544,6 +2544,24 @@ describe('StockPreparationProjectSyncPanel — 批次标识 lines (BI-3)', () =>
     expect(unrelated.querySelector('[data-step="apply"]')?.textContent).toContain('这一步没有写成,数据没有变化')
   })
 
+  it.each([
+    ['zh-CN', ['写入没有完成', '停了下来', '没写进去', '没有变化', '没有写入', '还没拉过'], '没有等到写入结果', '看不到进度'],
+    ['en', ['did not finish', 'stopped part-way', 'could not be written', 'nothing was changed', 'Nothing was written', 'Not pulled yet'], 'No answer to the write came back', 'Progress not visible'],
+  ])('a write whose answer was lost: the whole panel says it is not known, nowhere that it failed or stopped (%s)', async (locale, falseClaims, said, progress) => {
+    const before = h.locale
+    h.locale = locale
+    try {
+      const root = await runWith({ apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(504, '/apply', {})) })
+      const verdict = root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')
+      expect(verdict?.getAttribute('data-verdict')).toBe('write_unconfirmed')
+      expect(verdict?.textContent).toContain(said)
+      expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent).toContain(progress)
+      for (const claim of falseClaims) expect(root.textContent).not.toContain(claim)
+    } finally {
+      h.locale = before
+    }
+  })
+
   it('PANEL-PB-REFUSAL: the step reads the pull-batch code; a stop after rows landed never says nothing was written', async () => {
     const stop = (status: number, code: string, detailPartial: boolean, detailReason?: string) => ({
       apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(status, '/apply', { code, detailPartial, ...(detailReason ? { detailReason } : {}) })),

@@ -1666,7 +1666,7 @@ async function runFromHome() {
     const message = outcome.createdSheet ? bi(`项目表已建立。${reason}`, `The project sheet was created. ${reason}`) : reason
     return { open: false, cancelled: false, message }
   }
-  if (report.verdict === 'partial' || report.verdict === 'interrupted' || report.verdict === 'write_counts_unavailable') {
+  if (['partial', 'interrupted', 'write_unconfirmed', 'write_counts_unavailable'].includes(report.verdict)) {
     return { open: false, cancelled: false,
       message: bi('写入结果需要核对。请先打开这个项目检查已写入的记录，再决定是否重新拉取。',
         'Check the records already written to this project before pulling again.') }
@@ -2036,7 +2036,7 @@ const posture = computed<StockPrepPosture>(() => {
   const missingComponentsCount = missingList && hasMissingComponents(missingList) ? effectiveDistinctCount(missingList) : 0
   return stockPrepPosture({
     busy: busy.value,
-    progressUnknown: value.verdict === 'write_counts_unavailable',
+    progressUnknown: ['write_counts_unavailable', 'write_unconfirmed', 'interrupted'].includes(value.verdict),
     pendingDecisionCount,
     missingComponentsCount,
     pulledRowCount: showsSheetLink.value ? 1 : 0,

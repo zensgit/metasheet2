@@ -47,6 +47,9 @@ const {
   STOCK_PREPARATION_BOM_SOURCE_KINDS,
   // The expander's own error class, so the source check's bounded wait reports the SAME time-limit entry.
   StockPreparationBomExpansionError,
+  // ... and its plan normalizer and record match, so that check counts the parts the expander would.
+  normalizeStockPreparationBomReadPlan,
+  matchesByField,
   expandPlmProjectBom,
   isLargeBomBoundedExpansion,
   summarizeBomExpansionForEvidence,
@@ -2840,8 +2843,9 @@ function openProjectSourceCheckLimit({ action, sourceAdapter, startedAtMs, limit
   // A budget already spent before the first read (a slow authorization or adapter load) sends nothing.
   let expired = leftMs <= 0
   // The expander reads the part of EVERY order line before it makes its first row, so a project with many
-  // lines can run out of time with hundreds of parts read and no row. A part that was read is material too.
-  const partObject = action.source.readPlan.part && action.source.readPlan.part.object
+  // lines can run out of time with hundreds of parts read and no row. A part that was read is material too:
+  // the one that was ASKED FOR, since a source may legally answer unfiltered (`filtersApplied: false`).
+  const { object: partObject, idField: partIdField } = normalizeStockPreparationBomReadPlan(action.source.readPlan).part
   let partRead = false
   const outOfTime = (input) => new StockPreparationBomExpansionError('PLM read exceeded maxElapsedMs', {
     code: 'read_time_limit_exceeded', object: input && input.object, maxElapsedMs,
@@ -2871,7 +2875,9 @@ function openProjectSourceCheckLimit({ action, sourceAdapter, startedAtMs, limit
             answer = Promise.reject(error)
           }
           answer.then(settled((page) => {
-            if (!expired && input && input.object === partObject && Array.isArray(page && page.records) && page.records.length > 0) partRead = true
+            if (!expired && !partRead && input && input.object === partObject && Array.isArray(page && page.records)) {
+              partRead = matchesByField(page.records, partIdField, (input.filters || {})[partIdField]).length === 1
+            }
             resolve(page)
           }), settled(reject))
         })

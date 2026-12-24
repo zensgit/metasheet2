@@ -256,6 +256,25 @@ test('L-03 the project matched and a material row read, then the limit: `ready`'
     intercept: (input) => (input.object !== PART ? undefined : input.filters.OBJ_ID === 'PART-A' ? { records: [], nextCursor: null, done: true } : absent.promise),
   })
   assert.equal((await checkUntilLimit(unknown)).verdict, 'slow')
+  // Nor is another part's record, from a source that says it did not filter.
+  const other = hung()
+  const unfiltered = makeSource({
+    intercept: (input) => (input.object !== PART ? undefined : input.filters.OBJ_ID === 'PART-A'
+      ? { records: [{ OBJ_ID: 'PART-Z', IdentityNo: 'SYN-0099', SysVer: 'V1' }], nextCursor: null, done: true, metadata: { filtersApplied: false } }
+      : other.promise),
+  })
+  assert.equal((await checkUntilLimit(unfiltered)).verdict, 'slow')
+  other.resolve({ records: [], nextCursor: null, done: true })
+  // The plan is read as the expander reads it (it trims the configured object).
+  const spaced = hung()
+  const trimmed = makeSource({ intercept: (input) => (input.object === PART && input.filters.OBJ_ID === 'PART-B' ? spaced.promise : undefined) })
+  const plan = JSON.parse(JSON.stringify(PLM_STOCK_PREPARATION_BOM_READ_PLAN))
+  plan.part.object = ` ${plan.part.object} `
+  plan.sourceKind = SOURCE_KIND
+  assert.equal((await checkUntilLimit(trimmed, {
+    action: action({ source: { externalSystemId: SOURCE_SYSTEM_ID, kind: SOURCE_KIND, readPlan: plan } }),
+  })).verdict, 'ready')
+  spaced.resolve({ records: [], nextCursor: null, done: true })
   part.reject(new Error('synthetic-private-driver-detail'))
   absent.resolve({ records: [], nextCursor: null, done: true })
   await assertNothingUnhandled('L-03 order lines')
