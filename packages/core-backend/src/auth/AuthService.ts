@@ -35,6 +35,7 @@ import type { AliasQueryClient } from './login-alias-service'
 import { assignUserRoles } from '../rbac/role-assignment'
 import { lockNamespaceAdmissionWrites } from '../rbac/namespace-admission'
 import { evaluateUserAuthenticationGate } from './user-activation'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isRecoveryAuthorityBusyError } from '../multitable/recovery-authorization-stability'
 import { isSessionRenewalBusyError, lockUserAccessShared } from './user-access-lock'
 
@@ -265,7 +266,7 @@ export class AuthService {
   /**
    * 验证JWT token
    */
-  async verifyToken(token: string, options?: { readOnlyPermissionCheck?: boolean }): Promise<User | null> {
+  async verifyToken(token: string, options?: { readOnlyPermissionCheck?: boolean; multiOrgStrict?: boolean }): Promise<User | null> {
     try {
       // 验证token格式和签名
       const payload = this.verifySessionTokenPayload(token)
@@ -325,7 +326,7 @@ export class AuthService {
 
       const tenantClaim = this.normalizeClaimString(payload.tenantId)
       const tenantId = tenantClaim
-        ? await this.resolveSessionTenantId(user.id, tenantClaim)
+        ? await this.resolveSessionTenantId(user.id, tenantClaim, undefined, options?.multiOrgStrict)
         : undefined
       return this.sanitizeUser(tenantId ? { ...user, tenantId } : user)
     } catch (error) {
@@ -449,7 +450,16 @@ export class AuthService {
     }
   }
 
-  async resolveSessionTenantId(userId: string, requestedTenantId?: string, client?: SessionClient): Promise<string | undefined> {
+  /**
+   * The organization a session of this user may carry: the requested one if they are an active member of it, else
+   * their only active membership. In strict multi-organization mode (MO-S1) the organization must also be registered
+   * and `active`, so a suspended or closed one is never issued and is dropped from tokens already issued.
+   */
+  async resolveSessionTenantId(
+    userId: string, requestedTenantId?: string, client?: SessionClient, multiOrgStrict: boolean = isMultiOrgStrict(),
+  ): Promise<string | undefined> {
+    const activeOrg = multiOrgStrict ? `
+             AND EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = uo.org_id AND o.status = 'active')` : ''
     const requested = typeof requestedTenantId === 'string' && requestedTenantId.trim().length > 0
       ? requestedTenantId.trim()
       : undefined
@@ -463,7 +473,7 @@ export class AuthService {
            WHERE uo.user_id = $1
              AND uo.org_id = $2
              AND uo.is_active = true
-             AND u.is_active = true
+             AND u.is_active = true${activeOrg}
            LIMIT 1${client ? ' FOR SHARE OF uo' : ''}`,
           [userId, requested],
         )
@@ -476,7 +486,7 @@ export class AuthService {
          JOIN users u ON u.id = uo.user_id
          WHERE uo.user_id = $1
            AND uo.is_active = true
-           AND u.is_active = true
+           AND u.is_active = true${activeOrg}
          ORDER BY uo.org_id ASC
          LIMIT 2${client ? ' FOR SHARE OF uo' : ''}`,
         [userId],
@@ -492,12 +502,14 @@ export class AuthService {
   }
 
   // Reused from #5145's explicit membership selector; login resolution is unchanged.
-  async listActiveMembershipOrgIds(userId: string): Promise<string[]> {
+  async listActiveMembershipOrgIds(userId: string, multiOrgStrict: boolean = isMultiOrgStrict()): Promise<string[]> {
+    // MO-S1: strict mode offers no organization a switch would refuse.
+    const activeOrg = multiOrgStrict ? ` AND EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = uo.org_id AND o.status = 'active')` : ''
     const result = await poolManager.get().query(
       `SELECT uo.org_id
        FROM user_orgs uo
        JOIN users u ON u.id = uo.user_id
-       WHERE uo.user_id = $1 AND uo.is_active = true AND u.is_active = true
+       WHERE uo.user_id = $1 AND uo.is_active = true AND u.is_active = true${activeOrg}
        ORDER BY uo.org_id ASC`,
       [userId],
     )

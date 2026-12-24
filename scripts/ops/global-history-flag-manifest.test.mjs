@@ -1009,8 +1009,59 @@ test('DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED: exact true, danger high, indepen
   assert.equal(isMisconfiguredTruthy(spec, undefined), false)
 })
 
+// MO-S1: the older switches the strict-mode readiness report reads, each derived from the file that reads it, so a name
+// that stops being read there reds as a phantom (MULTI_ORG_* is covered by the multi-organization family below).
+const MULTI_ORG_STRICT_READS = [
+  ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts'],
+  ['DINGTALK_AUTH_AUTO_PROVISION', 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts'],
+  ['DINGTALK_ALLOWED_CORP_IDS', 'packages/core-backend/src/integrations/dingtalk/runtime-policy.ts'],
+  ['DINGTALK_CONTAINER_LOGIN_ENABLED', 'packages/core-backend/src/auth/dingtalk-container-login-flag.ts'],
+  ['DIRECTORY_DEPROVISION_ENABLED', 'packages/core-backend/src/directory/deprovision-flag.ts'],
+  ['APPROVAL_S1_ORG_PIN_ENABLED', 'packages/core-backend/src/services/approval-instance-readability.ts'],
+  ['ENABLE_PLM', 'packages/core-backend/src/config/product-mode.ts'],
+  ['RBAC_BYPASS', ATTENDANCE_PLUGIN_SOURCE],
+  ['ENABLE_METRICS_STREAM', 'packages/core-backend/src/services/metrics-stream-flag.ts'],
+]
+
+function multiOrgStrictFlagsInSource() {
+  return MULTI_ORG_STRICT_READS
+    .filter(([key, file]) => new RegExp(`(?:\\benv\\.|BooleanEnv\\(')${key}\\b`).test(readRepoSource(file)))
+    .map(([key]) => key)
+}
+
+test('MO-S1 switches: every one is read where the manifest says, and discovered from there', () => {
+  const discovered = multiOrgStrictFlagsInSource()
+  assert.deepEqual(discovered, MULTI_ORG_STRICT_READS.map(([key]) => key))
+  for (const key of discovered) assert.ok(GLOBAL_HISTORY_FLAG_BY_KEY[key], `${key} is not registered`)
+})
+
+test('MULTI_ORG_ENABLED rules (MO-S1): needs its three prerequisites, excludes unscoped login, bypass and PLM', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.MULTI_ORG_ENABLED
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.danger, 'high')
+  for (const value of [undefined, '', 'TRUE', '1', 'yes', ' true']) assert.equal(isActivated(spec, value), false, String(value))
+  const good = {
+    MULTI_ORG_ENABLED: 'true',
+    MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED: 'true',
+    DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED: 'true',
+    EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED: 'true',
+    ENABLE_PLM: 'false',
+  }
+  const ids = (flags) => evaluateFlagRules(flags).map((violation) => violation.id)
+  const missing = 'multi-org-without-prerequisites'
+  const unscoped = 'multi-org-with-unscoped-login-or-bypass'
+  assert.ok(!ids(good).includes(missing) && !ids(good).includes(unscoped))
+  for (const key of spec.dependsOn) assert.ok(ids({ ...good, [key]: undefined }).includes(missing), key)
+  assert.ok(ids({ ...good, DINGTALK_AUTH_AUTO_LINK_EMAIL: 'yes' }).includes(unscoped))
+  assert.ok(ids({ ...good, DINGTALK_AUTH_AUTO_PROVISION: 'on' }).includes(unscoped))
+  assert.ok(ids({ ...good, RBAC_BYPASS: 'true' }).includes(unscoped))
+  assert.ok(ids({ ...good, ENABLE_PLM: undefined }).includes(unscoped), 'PLM is on when unset')
+  assert.ok(!ids({ ...good, MULTI_ORG_ENABLED: 'false', ENABLE_PLM: undefined }).includes(unscoped))
+})
+
 test('completeness (source-derived, non-tautological): manifest covers every Global-History flag read in packages/core-backend/src, plus plugins/plugin-attendance/index.cjs for the ATTENDANCE_CANCEL_ROUND_ family', () => {
-  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED')])].sort()
+  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED'), ...multiOrgStrictFlagsInSource()])].sort()
   assert.ok(
     sourceGH.length >= 20,
     `expected >=20 Global-History flags derived from source, got ${sourceGH.length} — the denylist is too broad or grep broke`,
@@ -1346,7 +1397,7 @@ test('mutation guard: every FlagSpec.rules[] entry is reachable by evaluateFlagR
   const allRuleIds = GLOBAL_HISTORY_FLAG_MANIFEST.flatMap((spec) => (spec.rules || []).map((r) => r.id))
   assert.deepEqual(
     [...allRuleIds].sort(),
-    ['archive-without-exact-writer-fence', 'credential-chain-without-realtime-revalidation', 'field-retype-convert-with-legacy-manage-schema', 'lossy-without-base', 'pit-reset-intent-with-retention-on', 'selected-dispatch-without-exact-sandbox-persist', 'selected-reductions-without-dispatch-capture', 'sheet-revert-intent-with-retention-on', 'side-door-without-capture', 'undelete-without-revert-gate'].sort(),
+    ['archive-without-exact-writer-fence', 'credential-chain-without-realtime-revalidation', 'field-retype-convert-with-legacy-manage-schema', 'lossy-without-base', 'multi-org-with-unscoped-login-or-bypass', 'multi-org-without-prerequisites', 'pit-reset-intent-with-retention-on', 'selected-dispatch-without-exact-sandbox-persist', 'selected-reductions-without-dispatch-capture', 'sheet-revert-intent-with-retention-on', 'side-door-without-capture', 'undelete-without-revert-gate'].sort(),
     'manifest rule set changed — update this test deliberately if a rule was intentionally added/removed',
   )
 })
@@ -2469,7 +2520,7 @@ test('MULTI_ORG_DIRECTORY_SOURCES_ENABLED: exact true (no case folding), danger 
   for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
 })
 
-test('MULTI_ORG_ENABLED: exact true (no case folding), danger high, independent, the predicate compares the literal and strict mode uses it', () => {
+test('MULTI_ORG_ENABLED: exact true (no case folding), danger high, its prerequisites and exclusions, the predicate compares the literal and strict mode uses it', () => {
   const key = 'MULTI_ORG_ENABLED'
   const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
   assert.ok(spec, `${key} must be registered in the manifest`)
@@ -2477,8 +2528,12 @@ test('MULTI_ORG_ENABLED: exact true (no case folding), danger high, independent,
   assert.equal(spec.activationValue, 'true')
   assert.equal(spec.caseInsensitive, undefined, 'byte-exact: the reader neither trims nor lowercases')
   assert.equal(spec.danger, 'high')
-  assert.deepEqual(spec.dependsOn, [])
-  assert.deepEqual(spec.conflictsWith, [])
+  assert.deepEqual(spec.dependsOn, [
+    'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED',
+    'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
+    'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
+  ])
+  assert.deepEqual(spec.conflictsWith, ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'RBAC_BYPASS', 'ENABLE_PLM'])
   assert.equal(spec.source, 'packages/core-backend/src/org/multi-org-mode.ts#isMultiOrgEnabled')
   const module = readRepoSource(spec.source.split('#')[0])
   assert.match(module, /export function isMultiOrgEnabled\(env: NodeJS\.ProcessEnv = process\.env\): boolean \{\n  return env\.MULTI_ORG_ENABLED === 'true'\n\}/)

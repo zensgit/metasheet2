@@ -236,6 +236,8 @@ const grantDbFiles = [
   'tests/integration/directory-acting-org.db.test.ts',
   'tests/integration/directory-compat-responses.db.test.ts',
   'tests/integration/multi-org-latch-fallback.db.test.ts',
+  // MO-S1 strict sessions (own scratch database).
+  'tests/integration/strict-session.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {

@@ -82,6 +82,7 @@ import { isAutomationStepOutputsEnabled, isCallConnectionActionEnabled } from '.
 import { isIntegrationAutomationRunEventEnabled } from '../core/integration-run-events'
 import { isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1 } from '../attendance/w6-group-effective-policy-panel-flag'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
+import { isDingTalkContainerLoginEnabled } from '../auth/dingtalk-container-login-flag'
 import { parseUserActivationStatus } from '../auth/user-activation'
 import { isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
 import { auditLog } from '../audit/audit'
@@ -2178,8 +2179,8 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
  */
 authRouter.post('/login/dingtalk/container', async (req: Request, res: Response) => {
   try {
-    const flag = String(process.env.DINGTALK_CONTAINER_LOGIN_ENABLED ?? '').trim().toLowerCase()
-    if (!localStrict && !['true', '1', 'yes'].includes(flag)) {
+    const containerLoginEnabled = isDingTalkContainerLoginEnabled()
+    if (!localStrict && !containerLoginEnabled) {
       return res.status(404).json({
         success: false,
         error: 'DingTalk container login is not enabled',
@@ -2213,7 +2214,7 @@ authRouter.post('/login/dingtalk/container', async (req: Request, res: Response)
       connectionId: req.body?.connectionId, corpId: req.body?.corpId,
     }, localStrict?.loginSourceEnv)
     if (loginSource.strict) refuseDingTalkSource()
-    if (!['true', '1', 'yes'].includes(flag)) {
+    if (!containerLoginEnabled) {
       return res.status(404).json({
         success: false, error: 'DingTalk container login is not enabled', code: 'container_login_disabled',
       })

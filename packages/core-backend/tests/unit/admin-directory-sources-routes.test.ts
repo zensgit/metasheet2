@@ -4,7 +4,8 @@
  * - an organization-level administrator (not a platform administrator): 403 and no database read;
  * - a platform administrator: 200, and the readiness report carries counts only (exact key sets asserted).
  * MO-A2a adds the registry and isolation sections to the readiness report: counts and modes only, no organization id;
- * null on a database the MO-A2a migration has not reached.
+ * null on a database the MO-A2a migration has not reached. MO-S1 adds the strict-mode switches section (its content
+ * is pinned by strict-mode-readiness.test.ts).
  * The readiness shaping runs for real over a fake read-only transaction.
  */
 import type { Request, Response } from 'express'
@@ -64,6 +65,7 @@ function fakeSnapshot(options: { registry?: boolean } = {}) {
       return { rows: [{ several_enterprises: '1', unfinished_transfers: '0', never_synced: '4', total: '6', bound: '5', unbound: '1' }] }
     }
     if (/FROM org_directory_source_shadow_log/.test(sql)) return { rows: [{ rule: 'ods_tenant_one_org', count: '2', last_noted_at: new Date() }] }
+    if (/FROM users u/.test(sql)) return { rows: [{ count: '0' }] }
     if (/FROM org_directory_sources s/.test(sql)) {
       return { rows: [{ id: 'src-1', org_id: 'org-a', provider: 'dingtalk', tenant_key: 'corp-a', state: 'bound', slot: 0, tenant_claim: 0, first_synced_at: null, revision: '1', updated_at: new Date(), integration_count: '1' }] }
     }
@@ -109,7 +111,8 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(statements[0]).toMatch(/SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY/)
     const data = (res.body as { ok: boolean; data: Record<string, unknown> }).data
     expect(Object.keys(data).sort()).toEqual(['blockers', 'isolation', 'mode', 'neverSyncedSources', 'organizationsWithSeveralEnterprises',
-      'ready', 'registry', 'shadowLog', 'sources', 'unfinishedEnterpriseTransfers'])
+      'ready', 'registry', 'shadowLog', 'sources', 'strictMode', 'unfinishedEnterpriseTransfers'])
+    expect(Object.keys(data.strictMode as object).sort()).toEqual(['loginSource', 'platformAdministratorsWithoutOrganization', 'ready', 'switches'])
     expect(Object.keys(data.blockers as object).sort()).toEqual(['accountsSplitAcrossConnections', 'emptyEnterpriseKey',
       'enterpriseInSeveralOrganizations', 'severalSyncConnections'])
     expect(Object.keys(data.sources as object).sort()).toEqual(['bound', 'total', 'unbound'])

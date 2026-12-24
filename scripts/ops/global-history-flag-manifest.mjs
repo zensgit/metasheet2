@@ -38,6 +38,8 @@
  * @property {'json-array'} [listEncoding] - count structured entries without printing their identifiers
  * @property {string} activationValue - exact string that activates a boolean flag (ignored for numeric/enum)
  * @property {boolean} [caseInsensitive] - true only for flags whose source call site lowercases+trims (e.g. PIT_RESET/PIT_UNDELETE/SHEET_REVERT)
+ * @property {string[]} [activationValues] - for a reader that takes several words (trimmed, lowercased) as on
+ * @property {string[]} [offValues] - for a reader that is on unless one of these words (trimmed, lowercased) is set
  * @property {string[]} dependsOn - other flag keys that MUST also be active for this flag's gated effect to be safe/whole
  * @property {string[]} conflictsWith - other flag keys that MUST NOT be active at the same time as this one
  * @property {'low'|'medium'|'high'} danger
@@ -1541,12 +1543,136 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     key: 'MULTI_ORG_ENABLED',
     type: 'boolean',
     activationValue: 'true',
+    dependsOn: [
+      'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED',
+      'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
+      'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
+    ],
+    conflictsWith: ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'RBAC_BYPASS', 'ENABLE_PLM'],
+    danger: 'high',
+    purpose:
+      "MO-A2b (multi-organization ADR v5 A.2, C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). Strict multi-organization mode needs it AND the build seal MULTI_ORG_ISOLATION_BUILD_COMPLETE, which stays false until MO-S3, so on builds before MO-S3 it never makes a process strict. On: the platform administrator may close the organization registry (POST /api/admin/orgs/registry/close, one way); off, that command answers 409 MULTI_ORG_DISABLED before any read. It never relaxes the database and never reopens a fenced process: once the persisted multi_org_data latch is down, a process that is not strict serves only health, session and platform-organization endpoints and starts no consumer, whatever this variable says. Strict (MO-S1): a session request acts in the organization of its verified claim only (no x-tenant-id backfill), a request without an active organization is refused, and suspended or closed organizations are not issued. ENABLE_PLM is on when unset (and always off under PRODUCT_MODE=attendance, which the conflict rule cannot see): set ENABLE_PLM=false explicitly. Every process must carry the same value. Turning it on, and closing the registry, are separate owner decisions.",
+    source: 'packages/core-backend/src/org/multi-org-mode.ts#isMultiOrgEnabled',
+    rules: [
+      {
+        kind: 'requires',
+        id: 'multi-org-without-prerequisites',
+        description:
+          'MULTI_ORG_ENABLED is on but the stock-preparation tenant claim, integration-scoped DingTalk credentials or realtime revalidation is not: strict mode would leave an organization selector or a shared credential in place.',
+      },
+      {
+        kind: 'conflicts',
+        id: 'multi-org-with-unscoped-login-or-bypass',
+        description:
+          'MULTI_ORG_ENABLED is on together with DingTalk e-mail auto-link, auto-provision, RBAC_BYPASS or PLM: each admits or authorizes people without regard to organization.',
+      },
+    ],
+  },
+  // ── MO-S1: the older switches the strict-mode readiness report reads (MULTI_ORG_ENABLED is registered above) ──
+  {
+    key: 'DINGTALK_AUTH_AUTO_LINK_EMAIL',
+    type: 'boolean',
+    activationValue: 'true',
+    activationValues: ['1', 'true', 'yes', 'on', 'enabled'],
     dependsOn: [],
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "MO-A2b (multi-organization ADR v5 A.2, C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). Strict multi-organization mode needs it AND the build seal MULTI_ORG_ISOLATION_BUILD_COMPLETE, which stays false until MO-S3, so on builds before MO-S3 it never makes a process strict. On: the platform administrator may close the organization registry (POST /api/admin/orgs/registry/close, one way); off, that command answers 409 MULTI_ORG_DISABLED before any read. It never relaxes the database and never reopens a fenced process: once the persisted multi_org_data latch is down, a process that is not strict serves only health, session and platform-organization endpoints and starts no consumer, whatever this variable says. Every process must carry the same value. Turning it on, and closing the registry, are separate owner decisions.",
-    source: 'packages/core-backend/src/org/multi-org-mode.ts#isMultiOrgEnabled',
+      "DingTalk sign-in links to an existing local account by e-mail. Default OFF; trimmed, case-folded 1/true/yes/on/enabled turn it on. Must be off under MULTI_ORG_ENABLED.",
+    source: 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts#shouldAutoLinkEmail',
+  },
+  {
+    key: 'DINGTALK_AUTH_AUTO_PROVISION',
+    type: 'boolean',
+    activationValue: 'true',
+    activationValues: ['1', 'true', 'yes', 'on', 'enabled'],
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "DingTalk sign-in creates a local account for an unknown person. Default OFF; trimmed, case-folded 1/true/yes/on/enabled turn it on. Must be off under MULTI_ORG_ENABLED.",
+    source: 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts#shouldAutoProvision',
+  },
+  {
+    key: 'DINGTALK_ALLOWED_CORP_IDS',
+    type: 'list',
+    activationValue: 'comma-separated DingTalk enterprise ids; empty or unset = no allowlist',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      'Allowlist of DingTalk enterprises for sign-in; auto-provision refuses to create an account while it is empty. The value identifies enterprises, so only its count is ever printed.',
+    source: 'packages/core-backend/src/integrations/dingtalk/runtime-policy.ts#readDingTalkAllowedCorpIds',
+  },
+  {
+    key: 'DINGTALK_CONTAINER_LOGIN_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    activationValues: ['true', '1', 'yes'],
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      'In-container DingTalk sign-in (POST /api/auth/login/dingtalk/container). Default OFF; trimmed, case-folded true/1/yes turn it on.',
+    source: 'packages/core-backend/src/auth/dingtalk-container-login-flag.ts#isDingTalkContainerLoginEnabled',
+  },
+  {
+    key: 'DIRECTORY_DEPROVISION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    activationValues: ['true', '1', 'yes'],
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Directory sync carries out departures (disables access) instead of only queueing them for review. Default OFF; trimmed, case-folded true/1/yes turn it on.',
+    source: 'packages/core-backend/src/directory/deprovision-flag.ts#isDirectoryDeprovisionEnabled',
+  },
+  {
+    key: 'APPROVAL_S1_ORG_PIN_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    caseInsensitive: true,
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Approval instance reads are pinned to the instance's organization. Default OFF; trimmed, case-folded 'true'.",
+    source: 'packages/core-backend/src/services/approval-instance-readability.ts#isOrgPinEnabled',
+  },
+  {
+    key: 'ENABLE_PLM',
+    type: 'boolean',
+    activationValue: 'true',
+    offValues: ['0', 'false', 'no', 'off', 'disabled'],
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      'PLM surfaces. ON when unset or unrecognised; only trimmed, case-folded 0/false/no/off/disabled turn it off (PRODUCT_MODE=attendance also turns it off). Must be off under MULTI_ORG_ENABLED.',
+    source: 'packages/core-backend/src/config/product-mode.ts#isPlmEnabled',
+  },
+  {
+    key: 'RBAC_BYPASS',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Test and development bypass of permission checks in the attendance plugin, the exact literal 'true'. Must not be set on a deployment, and never together with MULTI_ORG_ENABLED.",
+    source: 'plugins/plugin-attendance/index.cjs#RBAC_BYPASS',
+  },
+  {
+    key: 'ENABLE_METRICS_STREAM',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Pushes process-wide metrics over a socket namespace; it has no organization scope. Default OFF; the exact literal 'true'.",
+    source: 'packages/core-backend/src/services/metrics-stream-flag.ts#isMetricsStreamEnabled',
   },
 ])
 
@@ -1565,6 +1691,9 @@ export const GLOBAL_HISTORY_FLAG_KEYS = Object.freeze(GLOBAL_HISTORY_FLAG_MANIFE
 export function isActivated(spec, rawValue) {
   if (spec.type !== 'boolean') return false
   const value = String(rawValue ?? '')
+  // Older readers: on unless switched off (`offValues`), or on for any of several words (`activationValues`).
+  if (spec.offValues) return !spec.offValues.includes(value.trim().toLowerCase())
+  if (spec.activationValues) return spec.activationValues.includes(value.trim().toLowerCase())
   if (spec.caseInsensitive) return value.trim().toLowerCase() === spec.activationValue
   return value === spec.activationValue
 }

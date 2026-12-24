@@ -1,0 +1,46 @@
+/**
+ * Rule P (ADR v5 C.0 shared module, MO-S1): who counts as a member of an organization.
+ *
+ * `isActiveMember` / `filterActiveMembers` answer for a user named by someone else (an assignee, a recipient, a
+ * grantee): an active `user_orgs` row, an active account, and the account gate every sign-in runs. The task writes have
+ * applied this test since M4 (services/task-org-members.ts); the SQL lives here and they import it.
+ *
+ * `readSessionOrgState` answers for the caller's own session, whose account the token verification already checked:
+ * is the claimed organization one they are still a member of, and is it active.
+ */
+
+/** `FROM … WHERE` of the active members of any organization; append `AND uo.org_id = …`. */
+export const ACTIVE_ORG_MEMBERS = `FROM user_orgs uo
+     JOIN users u ON u.id = uo.user_id
+     WHERE uo.is_active = true AND u.is_active = true
+       AND (to_jsonb(u) ->> 'deleted_at') IS NULL AND (to_jsonb(u) ->> 'purged_at') IS NULL
+       AND u.activation_status = 'activated'
+       AND (u.role <> 'disabled' OR EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin'))`
+
+export type OrgQuery = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
+
+/** The ids of `userIds` that are active members of `orgId`, in the order given, each once. */
+export async function filterActiveMembers(query: OrgQuery, orgId: string, userIds: readonly string[]): Promise<string[]> {
+  if (!orgId || userIds.length === 0) return []
+  const result = await query(`SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $1 AND uo.user_id = ANY($2::text[])`, [orgId, [...userIds]])
+  const members = new Set((result.rows as Array<{ user_id?: unknown }>).map(row => String(row.user_id)))
+  return [...new Set(userIds)].filter(userId => members.has(userId))
+}
+
+export async function isActiveMember(query: OrgQuery, userId: string, orgId: string): Promise<boolean> {
+  return (await filterActiveMembers(query, orgId, [userId])).length === 1
+}
+
+/** `not_member` also covers a disabled membership; `not_active` a suspended, closed or unregistered organization. */
+export type SessionOrgState = 'active' | 'not_active' | 'not_member'
+
+export async function readSessionOrgState(query: OrgQuery, userId: string, orgId: string): Promise<SessionOrgState> {
+  const result = await query(`SELECT o.status FROM user_orgs uo
+      JOIN users u ON u.id = uo.user_id
+      LEFT JOIN orgs o ON o.org_id = uo.org_id
+     WHERE uo.user_id = $1 AND uo.org_id = $2 AND uo.is_active = true AND u.is_active = true
+     LIMIT 1`, [userId, orgId])
+  const row = result.rows[0] as { status?: unknown } | undefined
+  if (!row) return 'not_member'
+  return row.status === 'active' ? 'active' : 'not_active'
+}
