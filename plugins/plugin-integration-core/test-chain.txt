@@ -244,6 +244,8 @@ node __tests__/payload-redaction.test.cjs
 node __tests__/pipeline-runner.test.cjs
 node __tests__/governed-entry-abort-checkpoints.test.cjs
 node __tests__/governed-configured-read-entry.test.cjs
+node __tests__/connection-read-principal.test.cjs
+node __tests__/connection-sharing.test.cjs
 node __tests__/connection-call-service.test.cjs
 node __tests__/integration-run-port.test.cjs
 node __tests__/integration-run-finished-publish.test.cjs

@@ -659,6 +659,7 @@ function globalHistoryFlagsInSource() {
   const integrationAutomationRun = grepFlagTokens('INTEGRATION_AUTOMATION_RUN_[A-Z_0-9]+_ENABLED')
   // iPaaS S1-b (ADR §7.8): read in the plugin's lib, which the default scan does not cover.
   const integrationAutomationCall = [grepPluginFlagTokens, grepFlagTokens].flatMap((grep) => grep('INTEGRATION_AUTOMATION_CALL_[A-Z_0-9]+_ENABLED'))
+  const integrationConnection = grepPluginFlagTokens('INTEGRATION_CONNECTION_[A-Z_0-9]+_ENABLED')
   // The leave cancel-round launch flag (AGENTS.md: every new env flag; reviewer finding F3, 2026-10-08) is
   // read by the attendance PLUGIN, not under packages/core-backend/src. Only this one family is scanned
   // there: the plugin's older env flags go through its lenient parseBoolean and are NOT registered here.
@@ -673,7 +674,7 @@ function globalHistoryFlagsInSource() {
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()),
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]),
   ]
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun, ...integrationAutomationCall])].sort()
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun, ...integrationAutomationCall, ...integrationConnection])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {
@@ -1853,6 +1854,30 @@ test('INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: exact true, danger high, p
   const service = readRepoSource('plugins/plugin-integration-core/lib/connection-call-service.cjs')
   assert.match(service, /if \(!isCallConnectionEnabled\(env\)\) return settle\('action_disabled'\)/)
   assert.match(readRepoSource('.env.example'), /\n# INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED=false\n/)
+})
+
+test('INTEGRATION_CONNECTION_SHARING_ENABLED: exact true, danger high, plugin reader registered, .env.example OFF', async () => {
+  const { createRequire } = await import('node:module')
+  const key = 'INTEGRATION_CONNECTION_SHARING_ENABLED'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.ok(spec, `${key} must be registered in the manifest`)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.match(spec.purpose, /Default OFF/)
+  assert.equal(spec.source, 'plugins/plugin-integration-core/lib/connection-share-store.cjs#isConnectionSharingEnabled')
+  assert.deepEqual(grepPluginFlagTokens('INTEGRATION_CONNECTION_[A-Z_0-9]+_ENABLED'), [key], 'no unregistered member of the family')
+  assert.ok(globalHistoryFlagsInSource().includes(key), 'the completeness scan covers the plugin read point')
+  const { isConnectionSharingEnabled } = createRequire(import.meta.url)('../../plugins/plugin-integration-core/lib/connection-share-store.cjs')
+  for (const value of ['true', undefined, '', 'false', '1', 'TRUE', ' true', 'true ', 'yes']) {
+    assert.equal(isConnectionSharingEnabled({ [key]: value }), value === 'true', `reader: ${JSON.stringify(value)}`)
+    assert.equal(isActivated(spec, value), value === 'true', `manifest: ${JSON.stringify(value)}`)
+  }
+  assert.equal(isConnectionSharingEnabled({ [key]: true }), false)
+  assert.match(readRepoSource('.env.example'), /\n# INTEGRATION_CONNECTION_SHARING_ENABLED=false\n/)
 })
 
 const CALL_CONNECTION_MODULE = 'packages/core-backend/src/multitable/automation-call-connection.ts'

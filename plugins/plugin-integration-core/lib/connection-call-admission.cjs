@@ -4,6 +4,7 @@
 // an automation may call, and whether what came back is the whole answer. Pure: no store, no network, no clock.
 
 const { normalizeReadSourceProbeContract } = require('./read-source-probe-contract.cjs')
+const { resolveReadPrincipal } = require('./connection-read-principal.cjs')
 
 /**
  * The one row cap an automation read may ask for, and the only value the governed entry accepts as `rowCap`.
@@ -42,7 +43,7 @@ function admittedColumns(fieldMap) {
  * which carries the server-stamped owner of its connection. The order is the ADR's; a missing system, another kind and another owner share one
  * reason on purpose, because the host tells a non-owner only "not found".
  */
-function admitConfiguredRead({ row, system, systemConfig, principalId, pageIndex }) {
+function admitConfiguredRead({ row, system, systemConfig, principalId, pageIndex, grant }) {
   const refuse = (reason) => ({ ok: false, reason })
   const { config } = row
   if (!system || system.kind !== config.requiredKind) return refuse('system_unavailable')
@@ -57,12 +58,14 @@ function admitConfiguredRead({ row, system, systemConfig, principalId, pageIndex
   if (pageIndex !== undefined && (config.mode !== 'list_page' || (!kind.pages && pageIndex !== 1))) return refuse('page_not_admitted')
   const columns = admittedColumns(config.fieldMap)
   if (!columns) return refuse('columns_not_admitted')
-  const { dataSourceOwnerId: ownerId, lookupProjection } = systemConfig || {}
+  const { lookupProjection } = systemConfig || {}
   // A projection replaces the approved read with a join of its own, capped below what this caller asks for.
   if (lookupProjection !== undefined && lookupProjection !== null) return refuse('system_overrides_request')
-  if (kind.ownerBound && (!ownerId || ownerId !== principalId)) return refuse('system_unavailable')
+  const principal = resolveReadPrincipal({ kind: system.kind, systemConfig, requesterId: principalId, grant })
+  if (!principal.ok) return principal
   return {
     ok: true,
+    ...(principal.grantId ? { share: { grantId: principal.grantId, ownerId: principal.principalId } } : {}),
     systemId: row.systemId,
     requiredKind: config.requiredKind,
     workspaceId: row.workspaceId ?? null,
