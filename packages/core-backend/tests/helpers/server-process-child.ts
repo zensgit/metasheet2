@@ -40,7 +40,10 @@ async function main(): Promise<void> {
     }
   }
   const { MetaSheetServer } = await import('../../src/index')
-  const server = new MetaSheetServer({ port: 0, host: '127.0.0.1', manageProcessSignals: false })
+  // MO-A2b: a server whose configured database is unreachable starts fenced (it cannot read the multi-organization
+  // latch). A case about a server started without a database says so, and the latch reads as no database at all.
+  const multiOrg = process.env.SERVER_PROCESS_NO_DATABASE === 'true' ? { readLatch: async () => 'no_database' as const } : undefined
+  const server = new MetaSheetServer({ port: 0, host: '127.0.0.1', manageProcessSignals: false, ...(multiOrg ? { multiOrg } : {}) })
   const app = (server as unknown as { app: Application }).app
   app.get('/__stop-barrier/slow', (request: Request, response: Response) => {
     const ms = Number(request.query.ms ?? 600)

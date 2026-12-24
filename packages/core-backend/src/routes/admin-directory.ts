@@ -81,8 +81,13 @@ import {
   restoreDeprovisionEvent,
 } from '../directory/deprovision-evidence-api'
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
-import { transaction } from '../db/pg'
+import { query, transaction } from '../db/pg'
 import { listDirectorySourcesSnapshot, readReadinessSnapshot } from '../org/readiness'
+import {
+  actingOrgPreferredDingTalkIntegration, integrationInActingOrg, ownedByActingOrg, requireDirectoryActingOrg, userInActingOrg,
+  type DirectoryNotFound, type DirectoryOwnedResource,
+} from '../org/directory-acting-org'
+import type { MultiOrgModeOptions } from '../org/multi-org-mode'
 import {
   DirectorySourceNotFoundError,
   DirectorySourceRefusedError,
@@ -454,7 +459,13 @@ export async function ensurePlatformAdmin(req: Request, res: Response): Promise<
   return null
 }
 
-export function adminDirectoryRouter(): Router {
+/**
+ * MO-A2b: `options` is passed by code only (tests reach strict mode through it); src/index.ts mounts the router without
+ * it. In compatibility mode every surface below works in `default` exactly as before; in strict mode the list and
+ * the create work in the verified session organization and an integration of another organization named by id is 404
+ * (src/org/directory-acting-org.ts).
+ */
+export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router {
   const router = Router()
 
   // Every id below is a uuid column (gen_random_uuid()). A malformed one in the path used to reach Postgres as
@@ -475,9 +486,45 @@ export function adminDirectoryRouter(): Router {
     return false
   }
 
+  // MO-A2b: the integration id's shape, then — strict mode only — its organization (another organization's is 404).
+  // Compatibility mode reads nothing more than before.
+  async function validateIntegrationParam(req: Request, res: Response): Promise<boolean> {
+    if (!validateIdParam(req, res, 'integrationId')) return false
+    return integrationInActingOrg(req, res, String(req.params.integrationId), (sql, params) => query(sql, params), options)
+  }
+
+  // MO-A2b round 6 (A2B-2): every other id a route takes — an account, an alert, a deprovision event, an integration id
+  // in the query or the body — must, in strict mode, name a row of the acting organization; another organization's is
+  // answered with the route's own not-found. Compatibility mode reads nothing more than before.
+  const INTEGRATION_NOT_FOUND: DirectoryNotFound = { code: 'DIRECTORY_INTEGRATION_NOT_FOUND', message: 'Directory integration not found' }
+  const accountNotFound = (code: string): DirectoryNotFound => ({ code, message: 'Directory account not found' })
+  function owned(req: Request, res: Response, kind: DirectoryOwnedResource, ids: string | readonly string[], notFound: DirectoryNotFound): Promise<boolean> {
+    return ownedByActingOrg(req, res, kind, ids, (sql, params) => query(sql, params), notFound, options)
+  }
+  // An id taken from the body is read the way the service below reads it (`normalizeText`: String(value ?? '').trim()),
+  // so the organization checked is the organization the service then works in — a one-element array, a number or any
+  // other shape cannot name one integration to the check and another to the service (round 6 recheck A2B-5a/5b).
+  const serviceIdOf = (value: unknown): string => (typeof value === 'string' ? value.trim() : String(value ?? '').trim())
+
+  // The work-notification routes may name no integration and then use "the preferred one". Strict mode: a named one must
+  // be the acting organization's, and none named means the acting organization's preferred one (404 when it has none).
+  // Compatibility mode passes the request's own value through untouched. Null when it answered.
+  async function workNotificationIntegration(req: Request, res: Response, named: unknown, preferWhenNone: boolean): Promise<{ id: unknown } | null> {
+    const acting = requireDirectoryActingOrg(req, res, options)
+    if (!acting) return null
+    if (!acting.strict) return { id: named }
+    const id = serviceIdOf(named)
+    if (id) return await owned(req, res, 'integration', id, INTEGRATION_NOT_FOUND) ? { id } : null
+    if (!preferWhenNone) return { id: named }
+    const preferred = await actingOrgPreferredDingTalkIntegration(acting.orgId, (sql, params) => query(sql, params))
+    if (preferred) return { id: preferred }
+    jsonError(res, 404, INTEGRATION_NOT_FOUND.code, INTEGRATION_NOT_FOUND.message)
+    return null
+  }
+
   async function handleDirectoryWebLogin(req: Request, res: Response, method: 'get' | 'put'): Promise<void> {
     const actor = await ensurePlatformAdmin(req, res)
-    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    if (!actor || !await validateIntegrationParam(req, res)) return
     try {
       const id = req.params.integrationId
       if (method === 'put') {
@@ -511,8 +558,11 @@ export function adminDirectoryRouter(): Router {
       return
     }
 
+    const scoped = await workNotificationIntegration(req, res, typeof req.query.integrationId === 'string' ? req.query.integrationId : undefined, true)
+    if (!scoped) return
+
     try {
-      const integrationId = typeof req.query.integrationId === 'string' ? req.query.integrationId : undefined
+      const integrationId = scoped.id as string | undefined
       const status = await getDingTalkWorkNotificationRuntimeStatusFromStore(integrationId)
       jsonOk(res, { status })
     } catch (error) {
@@ -528,8 +578,12 @@ export function adminDirectoryRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
 
+    const scoped = await workNotificationIntegration(req, res, (req.body as Record<string, unknown> | undefined)?.integrationId, true)
+    if (!scoped) return
+
     try {
-      const result = await testDingTalkWorkNotificationAgentId(req.body as never)
+      const body = scoped.id === (req.body as Record<string, unknown> | undefined)?.integrationId ? req.body : { ...req.body, integrationId: scoped.id }
+      const result = await testDingTalkWorkNotificationAgentId(body as never)
       jsonOk(res, { result })
     } catch (error) {
       // #4046 send-tier: network error/timeout/5xx/malformed-2xx on the actual send carries the
@@ -559,6 +613,9 @@ export function adminDirectoryRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
 
+    const scoped = await workNotificationIntegration(req, res, (req.body as Record<string, unknown> | undefined)?.integrationId, false)
+    if (!scoped) return
+
     try {
       const result = await saveDingTalkWorkNotificationAgentId(req.body as never)
       await auditLog({
@@ -583,7 +640,7 @@ export function adminDirectoryRouter(): Router {
   })
 
   router.get('/integrations/:integrationId/disable-preview', async (req: Request, res: Response) => {
-    if (!await ensurePlatformAdmin(req, res) || !validateIdParam(req, res, 'integrationId')) return
+    if (!await ensurePlatformAdmin(req, res) || !await validateIntegrationParam(req, res)) return
     try {
       jsonOk(res, await previewDirectoryConnectionDisable(req.params.integrationId, req.query.scope))
     } catch (error) {
@@ -593,7 +650,7 @@ export function adminDirectoryRouter(): Router {
 
   router.post('/integrations/:integrationId/disable', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
-    if (!adminUserId || !validateIdParam(req, res, 'integrationId')) return
+    if (!adminUserId || !await validateIntegrationParam(req, res)) return
     try {
       const result = await disableDirectoryConnection(req.params.integrationId, req.body?.scope)
       for (const id of result.integrationIds) await refreshDirectoryIntegrationSchedule(id)
@@ -620,6 +677,7 @@ export function adminDirectoryRouter(): Router {
       jsonError(res, 400, ID_PARAM_INVALID.integrationId.code, ID_PARAM_INVALID.integrationId.message)
       return
     }
+    if (!await owned(req, res, 'integration', integrationId, INTEGRATION_NOT_FOUND)) return
 
     try {
       const result = await verifyDingTalkWorkNotificationIntegration({
@@ -653,8 +711,12 @@ export function adminDirectoryRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
 
+    const acting = requireDirectoryActingOrg(req, res, options)
+    if (!acting) return
+
     try {
-      const items = await listDirectoryIntegrations()
+      // Compatibility mode calls exactly as before (the service defaults to `default`).
+      const items = acting.strict ? await listDirectoryIntegrations(acting.orgId) : await listDirectoryIntegrations()
       jsonOk(res, { items })
     } catch (error) {
       sendDirectoryFailure(res, error, 'DIRECTORY_LIST_FAILED', 'Failed to load directory integrations')
@@ -786,6 +848,8 @@ export function adminDirectoryRouter(): Router {
   router.post('/integrations', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const acting = requireDirectoryActingOrg(req, res, options)
+    if (!acting) return
 
     // Review P3-3: the ZONE is validated FIRST, then the cron is validated IN THAT ZONE. Reachability is
     // not timezone-invariant (see isDirectoryScheduleCronValid), so a fixed-UTC cron check would let an
@@ -813,6 +877,10 @@ export function adminDirectoryRouter(): Router {
     // the registry tells historical ids apart by their exact value (two ids may differ only by white space or case), so
     // any rewrite could land the connection in another organization. The registry lookup is exact; an id it does not
     // hold is refused before any write.
+    //
+    // MO-A2b: in strict mode the connection is created in the acting organization (the session's) and nowhere else. The
+    // body may name that same organization (compared exactly); any other id is refused, whether or not it exists, before
+    // any read or write — the body never overrides the session.
     const requestedOrgId = (req.body as Record<string, unknown> | undefined)?.orgId
     let orgId: string | undefined
     if (requestedOrgId !== undefined && requestedOrgId !== null) {
@@ -820,7 +888,12 @@ export function adminDirectoryRouter(): Router {
         jsonError(res, 400, 'DIRECTORY_ORG_ID_INVALID', 'orgId must be a non-empty string')
         return
       }
-      if (requestedOrgId !== 'default') {
+      if (acting.strict) {
+        if (requestedOrgId !== acting.orgId) {
+          jsonError(res, 409, 'DIRECTORY_ORG_MISMATCH', 'orgId does not match the organization of the session')
+          return
+        }
+      } else if (requestedOrgId !== 'default') {
         if (!isDirectorySourceCommandsEnabled()) {
           jsonError(res, 409, MULTI_ORG_DISABLED_CODE, MULTI_ORG_DISABLED_MESSAGE)
           return
@@ -830,7 +903,8 @@ export function adminDirectoryRouter(): Router {
     }
 
     try {
-      const integration = await createDirectoryIntegration(req.body as Record<string, unknown> as never, { actorId: adminUserId, orgId })
+      const integration = await createDirectoryIntegration(req.body as Record<string, unknown> as never,
+        acting.strict ? { actorId: adminUserId, orgId: acting.orgId } : { actorId: adminUserId, orgId })
       await refreshDirectoryIntegrationSchedule(integration.id)
       jsonOk(res, { integration })
     } catch (error) {
@@ -848,7 +922,7 @@ export function adminDirectoryRouter(): Router {
   router.put('/integrations/:integrationId', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     // Zone first, then the cron IN the zone it will actually run in.
     //
@@ -946,7 +1020,7 @@ export function adminDirectoryRouter(): Router {
   router.put('/integrations/:integrationId/identity', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
     try {
       const integration = await updateDirectoryIntegrationIdentity(req.params.integrationId, req.body, adminUserId)
       if (!integration) {
@@ -969,7 +1043,7 @@ export function adminDirectoryRouter(): Router {
   router.get('/integrations/:integrationId/approval-card-config', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const status = await getApprovalCardConfigStatus(req.params.integrationId)
@@ -986,7 +1060,7 @@ export function adminDirectoryRouter(): Router {
   router.post('/integrations/:integrationId/approval-card-config/secret/generate', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const status = await generateApprovalCardLinkSecret(req.params.integrationId)
@@ -1016,7 +1090,7 @@ export function adminDirectoryRouter(): Router {
   router.put('/integrations/:integrationId/approval-card-config', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const body = (req.body ?? {}) as Record<string, unknown>
@@ -1052,6 +1126,11 @@ export function adminDirectoryRouter(): Router {
   router.post('/integrations/test', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    // Testing the stored credentials of a named integration reads them: strict mode only the acting organization's.
+    const acting = requireDirectoryActingOrg(req, res, options)
+    if (!acting) return
+    const testedIntegrationId = acting.strict ? serviceIdOf((req.body as Record<string, unknown> | undefined)?.integrationId) : ''
+    if (testedIntegrationId && !await owned(req, res, 'integration', testedIntegrationId, INTEGRATION_NOT_FOUND)) return
 
     try {
       const result = await testDirectoryIntegration(req.body as Record<string, unknown> as never)
@@ -1064,7 +1143,7 @@ export function adminDirectoryRouter(): Router {
   router.post('/integrations/:integrationId/sync', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     // DT-OPS-02: async is OPT-IN. The synchronous response carries the auto-admission
     // onboarding packets (one-time temporary passwords), which are never persisted — a
@@ -1157,7 +1236,7 @@ export function adminDirectoryRouter(): Router {
   router.post('/integrations/:integrationId/sync/preview', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const preview = await previewDirectorySyncIntegration(req.params.integrationId)
@@ -1176,7 +1255,7 @@ export function adminDirectoryRouter(): Router {
 
   router.get('/integrations/:integrationId/member-comparison', async (req: Request, res: Response) => {
     const actor = await ensurePlatformAdmin(req, res)
-    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    if (!actor || !await validateIntegrationParam(req, res)) return
     try {
       jsonOk(res, await readDirectoryMemberComparison(req.params.integrationId, req.authenticatedTenantId || 'default'))
     } catch (error) {
@@ -1186,7 +1265,7 @@ export function adminDirectoryRouter(): Router {
 
   router.post('/integrations/:integrationId/member-batch', async (req: Request, res: Response) => {
     const actor = await ensurePlatformAdmin(req, res)
-    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    if (!actor || !await validateIntegrationParam(req, res)) return
     try {
       jsonOk(res, await applyDirectoryMemberBatch(req.params.integrationId, req.authenticatedTenantId || 'default', actor, req.body))
     } catch (error) {
@@ -1196,7 +1275,7 @@ export function adminDirectoryRouter(): Router {
 
   router.post('/integrations/:integrationId/single-member-intake', async (req: Request, res: Response) => {
     const actorId = await ensurePlatformAdmin(req, res)
-    if (!actorId || !validateIdParam(req, res, 'integrationId')) return
+    if (!actorId || !await validateIntegrationParam(req, res)) return
     const externalUserId = req.body?.externalUserId
     if (typeof externalUserId !== 'string' || !externalUserId.trim() || externalUserId.length > 256
       || Object.keys(req.body).length !== 1) {
@@ -1216,7 +1295,7 @@ export function adminDirectoryRouter(): Router {
   router.get('/integrations/:integrationId/runs', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const { page, pageSize, offset } = parsePagination(req.query as Record<string, unknown>, {
@@ -1239,7 +1318,7 @@ export function adminDirectoryRouter(): Router {
   router.get('/integrations/:integrationId/runs/:runId', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
     if (!UUID_SHAPE_RE.test(req.params.runId)) {
       jsonError(res, 400, 'DIRECTORY_SYNC_RUN_ID_INVALID', 'runId must be a UUID')
       return
@@ -1259,7 +1338,7 @@ export function adminDirectoryRouter(): Router {
 
   router.get('/integrations/:integrationId/runs/:runId/ownership-conflicts', async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
-    if (!validateIdParam(req, res, 'integrationId') || !validateIdParam(req, res, 'runId')) return
+    if (!await validateIntegrationParam(req, res) || !validateIdParam(req, res, 'runId')) return
     try {
       const items = await listDirectoryAccountOwnerConflicts(req.params.integrationId, req.params.runId, req.authenticatedTenantId)
       jsonOk(res, { items })
@@ -1270,7 +1349,7 @@ export function adminDirectoryRouter(): Router {
 
   router.post('/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', async (req: Request, res: Response) => {
     const actor = await ensurePlatformAdmin(req, res)
-    if (!actor || !validateIdParam(req, res, 'integrationId') || !validateIdParam(req, res, 'runId')
+    if (!actor || !await validateIntegrationParam(req, res) || !validateIdParam(req, res, 'runId')
       || !validateIdParam(req, res, 'accountId')) return
     try {
       const { integrationId, runId, accountId } = req.params
@@ -1287,7 +1366,7 @@ export function adminDirectoryRouter(): Router {
   router.get('/integrations/:integrationId/schedule', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const snapshot = await getDirectorySyncScheduleSnapshot(req.params.integrationId)
@@ -1304,7 +1383,7 @@ export function adminDirectoryRouter(): Router {
   router.get('/integrations/:integrationId/alerts', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const { page, pageSize, offset } = parsePagination(req.query as Record<string, unknown>, {
@@ -1335,7 +1414,7 @@ export function adminDirectoryRouter(): Router {
   router.get('/integrations/:integrationId/review-items', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const { page, pageSize, offset } = parsePagination(req.query as Record<string, unknown>, {
@@ -1365,7 +1444,7 @@ export function adminDirectoryRouter(): Router {
   router.get('/integrations/:integrationId/accounts', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const { page, pageSize, offset } = parsePagination(req.query as Record<string, unknown>, {
@@ -1390,7 +1469,7 @@ export function adminDirectoryRouter(): Router {
   router.get('/integrations/:integrationId/departments', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const result = await listDirectoryIntegrationDepartments(req.params.integrationId)
@@ -1408,7 +1487,7 @@ export function adminDirectoryRouter(): Router {
   router.get('/integrations/:integrationId/manager-coverage', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const coverage = await getDirectoryManagerBindingCoverage(req.params.integrationId)
@@ -1425,7 +1504,7 @@ export function adminDirectoryRouter(): Router {
   router.get('/integrations/:integrationId/inactive-linked', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
-    if (!validateIdParam(req, res, 'integrationId')) return
+    if (!await validateIntegrationParam(req, res)) return
 
     try {
       const thresholdDays = normalizeInactiveLinkedDays(req.query.days)
@@ -1440,6 +1519,7 @@ export function adminDirectoryRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'accountId')) return
+    if (!await owned(req, res, 'account', req.params.accountId, accountNotFound('DIRECTORY_ACCOUNT_NOT_FOUND'))) return
 
     try {
       const account = await getDirectoryAccountSummary(req.params.accountId)
@@ -1457,6 +1537,7 @@ export function adminDirectoryRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'accountId')) return
+    if (!await owned(req, res, 'account', req.params.accountId, { code: 'DIRECTORY_REVIEW_ITEM_NOT_FOUND', message: 'Directory review item not found' })) return
 
     try {
       const item = await getDirectoryReviewItem(req.params.accountId)
@@ -1474,6 +1555,7 @@ export function adminDirectoryRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'accountId')) return
+    if (!await owned(req, res, 'account', req.params.accountId, accountNotFound('DIRECTORY_BIND_FAILED'))) return
 
     try {
       const localUserRef = typeof req.body?.localUserRef === 'string' ? req.body.localUserRef : ''
@@ -1517,6 +1599,7 @@ export function adminDirectoryRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'accountId')) return
+    if (!await owned(req, res, 'account', req.params.accountId, accountNotFound('DIRECTORY_ADMISSION_FAILED'))) return
 
     try {
       const username = typeof req.body?.username === 'string' && req.body.username.trim().length > 0
@@ -1623,6 +1706,7 @@ export function adminDirectoryRouter(): Router {
           localUserRef: typeof entry.localUserRef === 'string' ? entry.localUserRef : '',
           enableDingTalkGrant: typeof entry.enableDingTalkGrant === 'boolean' ? entry.enableDingTalkGrant : true,
         }))
+      if (!await owned(req, res, 'account', bindings.map(binding => binding.accountId), accountNotFound('DIRECTORY_BATCH_BIND_FAILED'))) return
 
       const outcome = await batchBindDirectoryAccounts(bindings, { adminUserId })
       // DT-HARDEN-04: audit every COMMITTED item, even when a later item failed. The
@@ -1675,6 +1759,7 @@ export function adminDirectoryRouter(): Router {
     try {
       const rawAccountIds = Array.isArray(req.body?.accountIds) ? req.body.accountIds : []
       const accountIds = rawAccountIds.filter((value): value is string => typeof value === 'string')
+      if (!await owned(req, res, 'account', accountIds, accountNotFound('DIRECTORY_BATCH_ADMISSION_FAILED'))) return
       const enableDingTalkGrant = req.body?.enableDingTalkGrant === true
       const outcome = await batchAdmitDirectoryAccountUsers(accountIds, {
         adminUserId,
@@ -1774,6 +1859,7 @@ export function adminDirectoryRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'accountId')) return
+    if (!await owned(req, res, 'account', req.params.accountId, accountNotFound('DIRECTORY_UNBIND_FAILED'))) return
 
     try {
       const disableDingTalkGrant = req.body?.disableDingTalkGrant === true
@@ -1814,6 +1900,7 @@ export function adminDirectoryRouter(): Router {
     try {
       const rawAccountIds = Array.isArray(req.body?.accountIds) ? req.body.accountIds : []
       const accountIds = rawAccountIds.filter((value): value is string => typeof value === 'string')
+      if (!await owned(req, res, 'account', accountIds, accountNotFound('DIRECTORY_BATCH_UNBIND_FAILED'))) return
       const disableDingTalkGrant = req.body?.disableDingTalkGrant === true
       const outcome = await batchUnbindDirectoryAccounts(accountIds, {
         adminUserId,
@@ -1864,6 +1951,7 @@ export function adminDirectoryRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'alertId')) return
+    if (!await owned(req, res, 'alert', req.params.alertId, { code: 'DIRECTORY_ALERT_NOT_FOUND', message: 'Directory alert not found' })) return
 
     try {
       const alert = await acknowledgeDirectorySyncAlert(req.params.alertId, adminUserId)
@@ -2011,8 +2099,14 @@ export function adminDirectoryRouter(): Router {
       )
       return
     }
+    // Strict mode: a named integration must be the acting organization's; without one the list is the acting
+    // organization's events only.
+    const acting = requireDirectoryActingOrg(req, res, options)
+    if (!acting) return
+    if (requestedIntegrationId && !await owned(req, res, 'integration', requestedIntegrationId, INTEGRATION_NOT_FOUND)) return
     try {
       const items = await listDeprovisionEvents({
+        ...(acting.strict ? { orgId: acting.orgId } : {}),
         integrationId: requestedIntegrationId,
         localUserId:
           typeof req.query.userId === 'string'
@@ -2056,6 +2150,7 @@ export function adminDirectoryRouter(): Router {
       return
     }
     if (!validateDeprovisionEventId(req, res)) return
+    if (!await owned(req, res, 'deprovisionEvent', req.params.eventId, { code: 'EVENT_NOT_FOUND', message: 'Deprovision event not found' })) return
     try {
       const result = await restoreDeprovisionEvent({
         eventId: req.params.eventId,
@@ -2122,6 +2217,7 @@ export function adminDirectoryRouter(): Router {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateDeprovisionEventId(req, res)) return
+    if (!await owned(req, res, 'deprovisionEvent', req.params.eventId, { code: 'EVENT_NOT_FOUND', message: 'Deprovision event not found' })) return
     try {
       const items = await listDeprovisionEffects(req.params.eventId)
       jsonOk(res, { items })
@@ -2145,6 +2241,7 @@ export function adminDirectoryRouter(): Router {
       jsonError(res, 400, 'COMPENSATION_EVENT_ID_INVALID', 'eventId must be a UUID')
       return
     }
+    if (!await owned(req, res, 'deprovisionEvent', req.params.eventId, { code: 'EVENT_NOT_FOUND', message: 'Deprovision event not found' })) return
     try {
       const result = await compensateSupersededDenyGrant({
         eventId: req.params.eventId,
@@ -2232,6 +2329,9 @@ export function adminDirectoryRouter(): Router {
         )
         return
       }
+      // Strict mode: the integration and the person are the acting organization's, or the same 404s as missing ones.
+      if (!await owned(req, res, 'integration', integrationId, { code: 'INTEGRATION_NOT_FOUND', message: 'Directory integration not found' })) return
+      if (!await userInActingOrg(req, res, req.params.userId, (sql, params) => query(sql, params), { code: 'USER_NOT_FOUND', message: 'User not found' }, options)) return
       const data = await previewDeprovisionForUser(req.params.userId, integrationId)
       jsonOk(res, data)
     } catch (error) {

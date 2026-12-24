@@ -120,6 +120,19 @@ function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSou
     fieldMap, fieldCatalog, businessKey, emptyKeyFields }
 }
 
+// Save only. Slot 1 knows a record that is already in the form by its seven identity values, so each must reach
+// the form as the sheet holds it: the send authority refuses, on every push, a fixed selection, a map entry that
+// sends another option, or a multi-choice control on one of them. Refused here so it is never saved. A same-value
+// map is fine. Not part of mapping(): it also parses stored definitions, which must keep loading. A managed target
+// is keyed by the server's creation identity, no mapped field belongs to it, and nothing is restricted there.
+function identityAltered(config: ReturnType<typeof mapping>) {
+  return config.fieldMap.some(m => {
+    const field = productKey.includes(m.source) ? config.fieldCatalog.find(f => f.id === m.target) : undefined
+    return !!field && (field.control === 'multiSelect' || field.control === 'checkbox' || field.selection?.mode === 'fixed'
+      || field.selection?.entries.some(entry => entry.values[0] !== entry.from))
+  })
+}
+
 function definition(raw: unknown, sheetId: string, target: YidaTargetSummary) {
   const item = object(raw, ['name', 'config', 'columns', 'connectionId'], ['viewId'])
   const name = text(item.name)
@@ -192,6 +205,7 @@ export function createYidaTargetSettings(deps: Dependencies) {
       const target = action.kind !== 'list' ? targets.find(t => t.targetRef === action.targetRef) : undefined
       if (action.kind !== 'list' && !target) fail('CONFLICT')
       const next = action.kind === 'save' ? definition(action.definition, sheetId, target!) : undefined
+      if (next && target!.slot === 1 && identityAltered(next.config)) fail()
       await access(req, actor, sheet, sheetId, next)
       // Verify the immutable send identity, application, executor and sealed key definition. A concurrent
       // replacement between this check and the settings transaction must not silently redirect the form read.
