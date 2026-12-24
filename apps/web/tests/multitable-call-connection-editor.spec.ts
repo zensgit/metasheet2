@@ -288,8 +288,8 @@ describe('call_connection rule editor', () => {
     listSystems.mockResolvedValue(SYSTEMS)
     const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: undefined, inputs: {} }) }] }) })
     await flush()
-    expect(listReads).toHaveBeenCalledWith({ workspaceId: null }, { status: 'approved' })
-    expect(listSystems).toHaveBeenCalledWith({ workspaceId: null })
+    expect(listReads).toHaveBeenCalledWith({ workspaceId: null }, { status: 'approved', all: true })
+    expect(listSystems).toHaveBeenCalledWith({ workspaceId: null }, { all: true })
     const options = epOptions(panel(container).querySelector('[data-field="callConnectionRead"]'))
     expect(options.map((opt) => opt.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
       '销售订单 · 单条',
@@ -802,11 +802,39 @@ describe('call_connection rule editor', () => {
     try {
       mountEditor({ rule: rule() })
       await flush()
-      expect(listReads).toHaveBeenCalledWith({ workspaceId: 'ws_7' }, { status: 'approved' })
-      expect(listSystems).toHaveBeenCalledWith({ workspaceId: 'ws_7' })
+      expect(listReads).toHaveBeenCalledWith({ workspaceId: 'ws_7' }, { status: 'approved', all: true })
+      expect(listSystems).toHaveBeenCalledWith({ workspaceId: 'ws_7' }, { all: true })
     } finally {
       localStorage.removeItem('workspaceId')
     }
+  })
+
+  it('while step results are off a stored name can be taken away, and then the rule saves', async () => {
+    flagState.integrationAutomationCallConnection = true
+    listReads.mockResolvedValue([ORDERS])
+    listSystems.mockResolvedValue(SYSTEMS)
+    const onSave = vi.fn()
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: 'orders', inputs: { key: 'SO-1' } }) }] }), onSave })
+    await flush()
+    expect((q(container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+    expect(fieldInput(panel(container), 'callConnectionStepKey').disabled).toBe(true)
+    const remove = q(panel(container), '[data-field="callConnectionStepNameRemove"]') as HTMLButtonElement
+    expect(remove.textContent?.trim()).toBe('去掉名称')
+    remove.click()
+    await flush()
+    expect(q(panel(container), '[data-field="callConnectionStepKey"]')).toBeNull()
+    const saved = await save(container, onSave)
+    expect(JSON.stringify(saved)).toContain('call_connection')
+    expect(JSON.stringify(saved)).not.toContain('stepKey')
+  })
+
+  it('with step results on there is no such button', async () => {
+    flagState.integrationAutomationCallConnection = true
+    flagState.automationStepOutputs = true
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: 'orders', inputs: { key: 'SO-1' } }) }] }) })
+    await flush()
+    expect(fieldInput(panel(container), 'callConnectionStepKey').disabled).toBe(false)
+    expect(q(container, '[data-field="callConnectionStepNameRemove"]')).toBeNull()
   })
 
   it('choosing another read asks again whether it needs a number', async () => {
