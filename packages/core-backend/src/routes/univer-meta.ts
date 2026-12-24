@@ -227,6 +227,7 @@ import {
   type ManualRowsContextBlock,
   type ManualRowsSheet,
 } from '../multitable/stock-preparation-manual-rows-gate'
+import { readStockPreparationChildParent } from '../multitable/stock-preparation-date-projection'
 import {
   MANUAL_ROW_PARENT_DEPENDENTS_SQL,
   MANUAL_ROW_PARENT_OPTIONS_SQL,
@@ -23484,7 +23485,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   // 人工补充行 — 父组件候选 (ADR §12.6). Session requests only; a READ (nothing is written, no fence is taken).
   //   GET …/sheets/:sheetId/manual-rows/parent-options?q=<text, optional, ≤200>&limit=<1–50, default 20>
-  //   200 { ok, data: { items: [{ code, name, kind: 'parent' | 'component', childCount? }], truncated } }
+  //   200 { ok, data: { items: [{ code, name, kind: 'parent' | 'component', childCount? }], truncated, childParent?: { code, name } } }
+  // `&component=<record id>` (「在此组件下新增子件」) adds `childParent` when the date projection is sure of it; the
+  // same gates, read set and row policy apply, and an unknown, unreadable or unsure row answers as if it were not asked.
   // Gates, in order: canRead (403) → canCreateRecord or canEditRecord (403) → the sheet is live (404) → the parent
   // pair's gate, i.e. the EDIT gate for a request that names the pair (409 / 503: not_project_sheet, lock_missing,
   // contract_mismatch, registry_unreadable) — so a switched-off or archived sheet still answers (rule P8: an existing
@@ -23505,7 +23508,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     if (parsedQuery.kind === 'invalid') {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsedQuery.message } })
     }
-    const { q, limit } = parsedQuery.value
+    const { q, limit, component } = parsedQuery.value
 
     try {
       const pool = poolManager.get()
@@ -23517,11 +23520,17 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!capabilities.canRead) return sendForbidden(res)
       if (!capabilities.canCreateRecord && !capabilities.canEditRecord) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+      const actor = access.userId
 
       const fields = await loadFieldsForSheet(query, sheetId)
       const sheet = assertManualRowsAllowed(await loadManualRowParentPairVerdict(query, sheetId, fields))
       const { readableFieldIds, deniedRecordIds } = await loadManualRowParentReadScope(req, query, sheetId, fields, access, capabilities)
       const { derived } = sheet
+      const childParent = component && sheet.projectNo !== null
+        ? await readStockPreparationChildParent(query, {
+          sheet: sheetId, project: sheet.projectNo, objectId: sheet.hostObjectId, ids: derived, actor, auth: { access },
+        }, readableFieldIds, component)
+        : null
       const readableColumn = (fieldId: string) => (readableFieldIds.has(fieldId) ? fieldId : null)
       const columns = {
         code: readableColumn(derived.componentCode),
@@ -23552,7 +23561,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const item = manualRowParentOptionOf(row, masked[ids.code], masked[ids.name])
         if (item) items.push(item)
       }
-      return res.json({ ok: true, data: { items, truncated: page.truncated } })
+      return res.json({ ok: true, data: { items, truncated: page.truncated, ...(childParent === null ? {} : { childParent }) } })
     } catch (err) {
       const refusal = sendManualRowWriteError(res, err)
       if (refusal) return refusal
