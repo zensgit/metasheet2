@@ -176,6 +176,7 @@
               :aria-valuenow="jobProgressPercent"
             ><span :style="{ width: `${jobProgressPercent}%` }"></span></div>
             <p v-if="jobActive" class="archive-recovery__state">{{ deadlineLabel }}</p>
+            <p v-if="job.state === 'paused_retryable'" class="archive-recovery__state" data-test="archive-recovery-job-paused-hint">{{ l('jobPausedHint') }}</p>
             <p v-if="jobOutcomeLabel" class="archive-recovery__state" :class="jobOutcomeClass" data-test="archive-recovery-job-outcome">{{ jobOutcomeLabel }}</p>
             <p v-if="jobNotice" class="archive-recovery__state archive-recovery__state--error" data-test="archive-recovery-job-error">{{ jobNotice }}</p>
             <div class="archive-recovery__job-actions">
@@ -410,6 +411,7 @@ function l(key: string): string {
     resumeDeadline: '最晚继续时间', refresh: '刷新', resume: '继续作业', cancelJob: '取消作业', newRecovery: '开始新的恢复',
     cancelBusy: '这张表正忙，未能取消恢复作业。请稍后重试。',
     job_planned: '等待执行', job_applying: '正在执行', job_paused_retryable: '已暂停，可继续', job_done: '已完成', job_abandoned_partial: '部分执行后终止', job_cancelled_zero_write: '未写入并已取消',
+    jobPausedHint: '可以继续作业。如果继续后又暂停，请检查范围内是否有物料在预览后被交接或提交审批：先在备料业务办理入口更正或撤回，再继续作业；也可以取消作业。',
     jobDone: '作业已完整完成。', jobCancelled: '作业在写入前取消。', jobPartial: '作业仅完成部分写入，未发布完整恢复结果。',
     job_stopped_zero_write: '未写入并已终止', jobStopped: '作业在写入前已终止，表格数据未改动。如仍需恢复，请重新生成预览。',
     executeUnconfirmed: '未能确认恢复是否已执行，系统不会自动重试。请先核对表格数据，再重新生成预览。',
@@ -443,6 +445,7 @@ function l(key: string): string {
     resumeDeadline: 'Resume deadline', refresh: 'Refresh', resume: 'Resume job', cancelJob: 'Cancel job', newRecovery: 'Start another recovery',
     cancelBusy: 'The sheet is busy. Try cancelling the recovery job again shortly.',
     job_planned: 'Queued', job_applying: 'Applying', job_paused_retryable: 'Paused and resumable', job_done: 'Completed', job_abandoned_partial: 'Stopped after partial application', job_cancelled_zero_write: 'Cancelled before writes',
+    jobPausedHint: 'You can resume the job. If it pauses again, check whether materials in this recovery were handed off or submitted for approval after the preview: correct or withdraw them in the stock-preparation process, then resume. You can also cancel the job.',
     jobDone: 'The recovery job completed in full.', jobCancelled: 'The job was cancelled before any write.', jobPartial: 'Only part of the job was applied; no complete recovery result was published.',
     job_stopped_zero_write: 'Stopped before writes', jobStopped: 'The job stopped before any write, so the sheet data is unchanged. Preview again if you still need this recovery.',
     executeUnconfirmed: 'Could not confirm whether the recovery ran. It will not be retried automatically. Check the sheet data, then preview again.',

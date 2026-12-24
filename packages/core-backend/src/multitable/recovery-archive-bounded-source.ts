@@ -32,7 +32,11 @@ const SCOPE_SQL = `SELECT s.id FROM public.meta_sheets s
   WHERE s.id=$1 AND s.base_id=$2 AND stock_prep_archive_scope.sheet_workspace(s.id)=$3
     AND s.deleted_at IS NULL AND b.deleted_at IS NULL`
 
-// Static SQL only. A single row is returned at a time; no section-wide JSON aggregate is built.
+// A page reads one bounded key range, so capture work grows with the sheet instead of its square.
+const PAGE_ROWS = 500
+const PAGE_BYTES = 4 * 1024 * 1024
+
+// Static SQL only. Rows return in small pages; no section-wide JSON aggregate is built.
 const PROJECTIONS = [
   { section: 'schema', key: 'e.id::text', from: 'public.meta_fields e JOIN scope s ON s.id=e.sheet_id',
     payload: `jsonb_build_object('field_id',e.id,'name',e.name,'type',e.type,
@@ -120,16 +124,21 @@ export async function readRecoveryArchiveBoundedCaptureSource(
     if (transaction.advisory_held !== false) fail('RECOVERY_ARCHIVE_CAPTURE_FENCE_HELD')
     oldTimeout = transaction.statement_timeout
     const xid = transaction.xid
-    const controlledQuery = async (text: string, values: unknown[]) => {
+    const controlledRows = async (text: string, values: unknown[]) => {
       const remainingMs = Math.ceil(deadline - performance.now())
       if (remainingMs <= 0) fail('RECOVERY_ARCHIVE_CAPTURE_TIME_EXCEEDED')
       await query("SELECT set_config('statement_timeout',$1,true)", [`${remainingMs}ms`])
       const result = await query(text, values)
       if (performance.now() >= deadline) fail('RECOVERY_ARCHIVE_CAPTURE_TIME_EXCEEDED')
-      if (result.rows.length !== 1 || (result.rows[0] as { xid?: unknown }).xid !== xid) {
+      if (!result.rows.length || result.rows.some((row) => (row as { xid?: unknown }).xid !== xid)) {
         fail('RECOVERY_ARCHIVE_CAPTURE_TRANSACTION_REQUIRED')
       }
-      return result.rows[0] as Record<string, unknown>
+      return result.rows as Record<string, unknown>[]
+    }
+    const controlledQuery = async (text: string, values: unknown[]) => {
+      const found = await controlledRows(text, values)
+      if (found.length !== 1) fail('RECOVERY_ARCHIVE_CAPTURE_TRANSACTION_REQUIRED')
+      return found[0]!
     }
     const found = await controlledQuery(`SELECT pg_current_xact_id()::text AS xid,
       EXISTS (${SCOPE_SQL}) AS present`, params)
@@ -139,27 +148,36 @@ export async function readRecoveryArchiveBoundedCaptureSource(
     for (const projection of PROJECTIONS) {
       rows[projection.section] = []
       let after: string | null = null
-      while (true) {
-        const remainingBytes = limits.maxBytes - bytes
-        const row = await controlledQuery(`WITH scope AS (${SCOPE_SQL}), candidate AS (
+      pages: while (true) {
+        // The first row of a page is always returned, suppressed if it alone exceeds the remaining budget.
+        // Later rows are returned only while the running total fits, so no page can pass the budget.
+        const page = await controlledRows(`WITH scope AS (${SCOPE_SQL}), page AS (
           SELECT ${projection.key} AS entity_key, (${projection.payload})::text AS payload
           FROM ${projection.from}
           WHERE ($4::text IS NULL OR (${projection.key} COLLATE "C") > ($4::text COLLATE "C"))
-          ORDER BY ${projection.key} COLLATE "C" LIMIT 1
+          ORDER BY ${projection.key} COLLATE "C" LIMIT ${PAGE_ROWS}
+        ), candidate AS (
+          SELECT entity_key, payload, row_number() OVER ordered AS position,
+            sum(octet_length(payload)) OVER ordered AS running_bytes
+          FROM page WINDOW ordered AS (ORDER BY entity_key COLLATE "C" ROWS UNBOUNDED PRECEDING)
         ) SELECT pg_current_xact_id()::text AS xid,
           CASE WHEN octet_length(candidate.payload)<=$5::int THEN candidate.entity_key END AS entity_key,
           octet_length(candidate.payload) AS payload_bytes,
           CASE WHEN octet_length(candidate.payload)<=$5::int THEN candidate.payload END AS payload
-          FROM (SELECT 1) AS control LEFT JOIN candidate ON true`, [...params, after, remainingBytes])
-        if (row.payload_bytes === null && row.entity_key === null && row.payload === null) break
-        if (typeof row.payload_bytes !== 'number' || !Number.isSafeInteger(row.payload_bytes)
-          || row.payload_bytes <= 0) fail('RECOVERY_ARCHIVE_CAPTURE_UNAVAILABLE')
-        if (row.payload_bytes > remainingBytes) fail('RECOVERY_ARCHIVE_CAPTURE_BYTES_EXCEEDED')
-        if (typeof row.entity_key !== 'string' || !row.entity_key || typeof row.payload !== 'string'
-          || Buffer.byteLength(row.payload, 'utf8') !== row.payload_bytes) fail('RECOVERY_ARCHIVE_CAPTURE_UNAVAILABLE')
-        rows[projection.section]!.push(JSON.parse(row.payload))
-        bytes += row.payload_bytes
-        after = row.entity_key
+          FROM (SELECT 1) AS control
+          LEFT JOIN candidate ON candidate.position=1 OR candidate.running_bytes<=LEAST($5::int,${PAGE_BYTES})
+          ORDER BY candidate.position`, [...params, after, limits.maxBytes - bytes])
+        for (const row of page) {
+          if (page.length === 1 && row.payload_bytes === null && row.entity_key === null && row.payload === null) break pages
+          if (typeof row.payload_bytes !== 'number' || !Number.isSafeInteger(row.payload_bytes)
+            || row.payload_bytes <= 0) fail('RECOVERY_ARCHIVE_CAPTURE_UNAVAILABLE')
+          if (row.payload_bytes > limits.maxBytes - bytes) fail('RECOVERY_ARCHIVE_CAPTURE_BYTES_EXCEEDED')
+          if (typeof row.entity_key !== 'string' || !row.entity_key || typeof row.payload !== 'string'
+            || Buffer.byteLength(row.payload, 'utf8') !== row.payload_bytes) fail('RECOVERY_ARCHIVE_CAPTURE_UNAVAILABLE')
+          rows[projection.section]!.push(JSON.parse(row.payload))
+          bytes += row.payload_bytes
+          after = row.entity_key
+        }
       }
     }
     const final = await controlledQuery(TRANSACTION_SQL, [])

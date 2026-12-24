@@ -197,49 +197,105 @@ async function hasRecoveryWriterStateColumn(query: FenceQuery): Promise<boolean>
  * the writer could read NULL, then block on the fence while the recovery commits `applying`, then proceed
  * against a sheet that is now blocked. Throws `SheetWriterBlockedError` when a block is present.
  */
-export async function assertNoActiveWriterBlock(query: FenceQuery, sheetId: string): Promise<void> {
-  if (process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true' &&
-      process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true') {
+export async function assertNoActiveWriterBlock(
+  query: FenceQuery,
+  sheetId: string,
+  opts?: { serializable?: boolean },
+): Promise<void> {
+  if (!(await readWriterAdmission(query, sheetId, opts?.serializable ? 'serializable' : 'read committed'))) {
+    throw new SheetWriterBlockedError(sheetId, null)
+  }
+}
+
+function isArchiveWriterAdmissionEnabled(): boolean {
+  return process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true' &&
+    process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true'
+}
+
+/** Returns false only for an absent sheet while both archive flags are on; a block always throws. */
+async function readWriterAdmission(
+  query: FenceQuery,
+  sheetId: string,
+  requiredIsolation: 'read committed' | 'serializable',
+): Promise<boolean> {
+  if (isArchiveWriterAdmissionEnabled()) {
     let raw: unknown
     try {
       const isolation = await query('SHOW transaction_isolation')
       if (isolation.rows.length !== 1 ||
-          (isolation.rows[0] as { transaction_isolation?: unknown } | undefined)?.transaction_isolation !== 'read committed') {
+          (isolation.rows[0] as { transaction_isolation?: unknown } | undefined)?.transaction_isolation !== requiredIsolation) {
         throw new SheetWriterBlockedError(sheetId, null)
       }
       await assertInTransaction({ query: async (sql, params) => {
         const result = await query(sql, params)
         return { rows: result.rows as Record<string, unknown>[], rowCount: result.rowCount ?? null }
       } }, 'recovery_archive_writer_admission')
-      const res = await query('SELECT recovery_writer_state FROM public.meta_sheets WHERE id = $1', [sheetId])
+      // A SERIALIZABLE snapshot can predate the wait for the fence, so a plain read could miss a block
+      // committed meanwhile. Locking the row turns that into 40001 instead of a stale NULL.
+      const res = requiredIsolation === 'serializable'
+        ? await query('SELECT recovery_writer_state FROM public.meta_sheets WHERE id = $1 FOR UPDATE', [sheetId])
+        : await query('SELECT recovery_writer_state FROM public.meta_sheets WHERE id = $1', [sheetId])
+      if (res.rows.length === 0) return false
       if (res.rows.length !== 1) throw new SheetWriterBlockedError(sheetId, null)
       raw = (res.rows[0] as { recovery_writer_state?: unknown } | undefined)?.recovery_writer_state
-    } catch {
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      if (requiredIsolation === 'serializable' && (code === '40001' || code === '40P01')) throw error
       throw new SheetWriterBlockedError(sheetId, null)
     }
-    if (raw === null) return
+    if (raw === null) return true
     throw new SheetWriterBlockedError(sheetId, isWriterBlockState(raw) ? raw : null)
   }
-  if (!(await hasRecoveryWriterStateColumn(query))) return
+  if (!(await hasRecoveryWriterStateColumn(query))) return true
   const res = await query('SELECT recovery_writer_state FROM meta_sheets WHERE id = $1', [sheetId])
   const raw = (res.rows[0] as { recovery_writer_state?: unknown } | undefined)?.recovery_writer_state
   if (isWriterBlockState(raw)) throw new SheetWriterBlockedError(sheetId, raw)
+  return true
+}
+
+/**
+ * Admission for a server-owned entry that inserts its sheet on first use. The caller MUST hold the canonical
+ * fence. An existing row gets the ordinary block check. Returns true only when both archive flags are on and
+ * the row is absent; the caller must then insert it in this transaction and call `assertFreshSheetCreated`
+ * before writing anything else to the sheet.
+ */
+export async function admitSheetWriterOrCreation(query: FenceQuery, sheetId: string): Promise<boolean> {
+  return !(await readWriterAdmission(query, sheetId, 'read committed'))
+}
+
+/** Proves the row was inserted by this transaction itself, at the expected base, live and unblocked. */
+export async function assertFreshSheetCreated(query: FenceQuery, sheetId: string, baseId: string): Promise<void> {
+  const res = await query(
+    `SELECT id FROM public.meta_sheets
+      WHERE id = $1 AND base_id = $2 AND deleted_at IS NULL AND recovery_writer_state IS NULL
+        AND xmin = pg_current_xact_id()::xid`,
+    [sheetId, baseId],
+  )
+  if (res.rows.length !== 1) throw new SheetWriterBlockedError(sheetId, null)
+}
+
+/** `fenceWriterEntry` for an entry that may create the sheet; see `admitSheetWriterOrCreation`. */
+export async function fenceWriterEntryOrCreation(query: FenceQuery, sheetId: string): Promise<boolean> {
+  if (!isWriterFenceEnabled()) return false
+  await acquireCanonicalSheetFence(query, sheetId)
+  return admitSheetWriterOrCreation(query, sheetId)
 }
 
 /**
  * The standard L4 entry for a writer that did NOT previously take the fence. Flag-gated: with the L4 flag off
  * this is a no-op (byte-identical). With it on: acquire the canonical fence (first), THEN check the durable
  * block (fence-before-check). `bypassBlockCheck` is for the recovery holder's OWN internal writes — they take
- * the fence for seq-ordering but must not refuse against the block THEY committed.
+ * the fence for seq-ordering but must not refuse against the block THEY committed. `serializable` is for a
+ * caller that already runs SERIALIZABLE; it can surface 40001, which that caller must treat as a retry.
  */
 export async function fenceWriterEntry(
   query: FenceQuery,
   sheetId: string,
-  opts?: { bypassBlockCheck?: boolean },
+  opts?: { bypassBlockCheck?: boolean; serializable?: boolean },
 ): Promise<void> {
   if (!isWriterFenceEnabled()) return
   await acquireCanonicalSheetFence(query, sheetId)
-  if (!opts?.bypassBlockCheck) await assertNoActiveWriterBlock(query, sheetId)
+  if (!opts?.bypassBlockCheck) await assertNoActiveWriterBlock(query, sheetId, { serializable: opts?.serializable })
 }
 
 /**

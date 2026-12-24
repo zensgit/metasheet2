@@ -5,6 +5,7 @@ import request from 'supertest'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
+import { bindRecoveryArchiveOwnedClaim } from '../../src/multitable/recovery-archive-owned-claim'
 import { bindRecoveryArchiveManualCommand } from '../../src/multitable/recovery-archive-manual-command'
 import { createOwnedComposerFixture, type OwnedComposerFixture } from '../utils/recovery-archive-owned-composer-fixture'
 import { loadRecoveryArchiveAuthorityInternal } from '../../src/multitable/recovery-archive-preview'
@@ -134,6 +135,17 @@ describeRealDb('owned generation composer actual manual command (real DB)', () =
     for (const attachment of fixture.attachments) expect(readRecoveryArchiveAttachmentBytes(repeat, attachment.id).bytes).toEqual(attachment.bytes)
     expect((await state()).map((row) => row.coverage)).toEqual([28, 28])
     expect(await fixture.historyCount()).toBe(56)
+  })
+
+  test('a new archive releases the sheet that a killed builder left locked after its lease expired', async () => {
+    // Only the claim commits: the process ends before capture, finalization or in-process abandonment.
+    const dead = await bindRecoveryArchiveOwnedClaim(fixture.nativePool, authorize, { ...fixture.policy, leaseSeconds: 1 }, fixture.limits)(fixture.identity)
+    expect((await state())[0]).toMatchObject({ state: 'building', recovery_writer_state: 'archiving', recovery_writer_owner_id: dead.generationId })
+    await fixture.query('SELECT pg_sleep(1.2)', [])
+    expect((await state())[0]).toMatchObject({ recovery_writer_state: 'archiving' })
+    const next = await command().capture({ ...fixture.identity, requestId: randomUUID() })
+    expect(next.state).toBe('recoverable')
+    expect((await state()).at(-1)).toMatchObject({ state: 'verified', coverage: 28, recovery_writer_state: null, recovery_writer_owner_id: null })
   })
 
   test('actual pinned HTTP capture factory carries native pool and server-owned limits into complete recoverable generation', async () => {
