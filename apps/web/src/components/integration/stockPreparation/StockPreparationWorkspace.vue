@@ -46,7 +46,7 @@
       aria-labelledby="stock-prep-workbench-help-title"
       @cancel.prevent="closeHelp"
       @keydown.esc.stop.prevent="closeHelp"
-      @close="helpButton?.focus({ preventScroll: true })"
+      @close="onHelpClosed"
     >
       <header class="stock-prep__drawer-header">
         <h2 id="stock-prep-workbench-help-title">{{ bi('备料帮助', 'Stock preparation help') }}</h2>
@@ -69,6 +69,9 @@
         <ul v-if="activeView.helpNotes" class="stock-prep__help-notes" data-testid="stock-prep-help-notes">
           <li v-for="note in activeView.helpNotes" :key="note.zh">{{ bi(note.zh, note.en) }}</li>
         </ul>
+        <div v-if="activeView.helpCodes && helpOpened" class="stock-prep__help-codes">
+          <StockPreparationCodeHelpPanel ref="codeHelp" />
+        </div>
         <div v-if="!activeView.noEndpointBadge" class="stock-prep__panel-endpoint" data-testid="stock-prep-panel-endpoint">
           <p>{{ effectLabel(activeView) }}</p>
           <StockPrepTechnicalDetails testid="stock-prep-panel-endpoint-tech">
@@ -229,17 +232,13 @@
            the wizard needs seven derived deployment facts and two run entry points that
            StockPreparationInstallView already owns, and lifting them up here would have been a second
            implementation of the install surface living in the shell. -->
+      <!-- ONE BRANCH for both pages, so moving between them keeps a check's or an install's result. -->
       <StockPreparationInstallView
-        v-else-if="effectiveKey === 'getting-started'"
+        v-else-if="effectiveKey === 'getting-started' || effectiveKey === 'install'"
         :scope="scope"
-        mode="wizard"
+        :mode="effectiveKey === 'install' ? 'review' : 'wizard'"
         @navigate-stage="handleNavigateStage"
-      />
-      <StockPreparationInstallView
-        v-else-if="effectiveKey === 'install'"
-        :scope="scope"
-        mode="review"
-        @navigate-stage="handleNavigateStage"
+        @open-code-help="openCodeHelp"
       />
       <!-- 记录与排查 (P1-4/P1-5) — the ops panel. It shipped mounted-but-unreachable while the rail
            it belongs on was still being built; this is the wave that puts it on a rail item. Its
@@ -341,7 +340,7 @@
 // Boundary (mutation-tested gates): READONLY-FIRST — this shell has no write path, calls no service,
 // and only renders values-free copy. NAMING — the snapshot surface uses 快照批次 / "snapshot batch"
 // to avoid colliding with PLM view-state "snapshot" and k3WiseSetup "mapping" vocabularies.
-import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { matchedRouteKey, onBeforeRouteLeave, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useLocale } from '../../../composables/useLocale'
 import { AppRouteNames } from '../../../router/types'
@@ -403,13 +402,37 @@ const materialRules = ref<InstanceType<typeof StockPreparationMaterialRulesView>
 const helpButton = ref<HTMLButtonElement | null>(null)
 const helpDialog = ref<HTMLDialogElement | null>(null)
 const helpClose = ref<HTMLButtonElement | null>(null)
+/** The long error-code table joins the drawer the first time it opens, and stays. */
+const helpOpened = ref(false)
 
 function openHelp(): void {
   const dialog = helpDialog.value
   if (!dialog || dialog.open) return
+  helpOpened.value = true
   dialog.showModal()
   dialog.scrollTop = 0
   helpClose.value?.focus({ preventScroll: true })
+}
+
+const codeHelp = ref<InstanceType<typeof StockPreparationCodeHelpPanel> | null>(null)
+let helpOpener: HTMLElement | null = null
+
+/** The drawer, opened at the error-code table. The page underneath stays mounted, with its results. */
+async function openCodeHelp(): Promise<void> {
+  helpOpener = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
+  openHelp()
+  await nextTick()
+  const table = codeHelp.value?.$el as HTMLDetailsElement | undefined
+  if (!table) return
+  table.open = true
+  table.parentElement?.scrollIntoView?.({ block: 'start' })
+  table.querySelector('input')?.focus({ preventScroll: true })
+}
+
+function onHelpClosed(): void {
+  const opener = helpOpener?.isConnected ? helpOpener : helpButton.value
+  helpOpener = null
+  opener?.focus({ preventScroll: true })
 }
 
 function closeHelp(): void {
@@ -461,6 +484,8 @@ interface StockPreparationViewTab {
   ownHeading?: boolean
   /** Longer explanations for this page, shown in the help drawer. */
   helpNotes?: ReadonlyArray<{ zh: string; en: string }>
+  /** The help drawer also carries the error-code table while this page is open. */
+  helpCodes?: boolean
   /**
    * True for the views whose actions issue MULTITABLE-INTERNAL writes: the two confirmation views
    * (W3b human confirms), the prep-line view (W4a generation run), and the exception queue (W4a
@@ -622,6 +647,7 @@ const views: StockPreparationViewTab[] = [
     endpoint: '/api/platform/apps/stock-preparation',
     provisioning: true,
     ownHeading: true,
+    helpCodes: true,
     helpNotes: [
       {
         zh: '第①步是两件事，分成 ①a、①b：先在数据工厂连接客户的数据库，再让备料能用这条连接。',
@@ -659,6 +685,7 @@ const views: StockPreparationViewTab[] = [
     endpoint: '/api/platform/apps/stock-preparation',
     provisioning: true,
     ownHeading: true,
+    helpCodes: true,
     helpNotes: [
       {
         zh: '安装分三步：先看一遍这套部署还缺什么，再把该建的表建起来，最后回头再看一次，确认建好了。',
@@ -1899,6 +1926,11 @@ function effectLabel(view: StockPreparationViewTab): string {
 .stock-prep__help-codes {
   padding-top: var(--ms-space-2);
   border-top: 1px solid var(--ms-border-light);
+}
+
+.stock-prep__drawer .stock-prep__help-codes {
+  margin: var(--ms-space-4) 0;
+  scroll-margin-top: 60px;
 }
 
 .stock-prep__panel:not(.stock-prep__panel--operator) {

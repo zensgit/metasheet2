@@ -1078,6 +1078,57 @@ describe('StockPreparationWorkspace shell', () => {
     expect(dialog.querySelector('[data-testid="stock-prep-help-notes"]')?.textContent).toContain(moved)
   })
 
+  it('looking up an error code, or moving between the two setup pages, keeps the result on screen', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:admin', 'integration:admin']
+    h.route.query = { tab: 'install' }
+    const checks: string[] = []
+    h.apiFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes('/stock-preparation/preflight')) {
+        checks.push(String(url))
+        return Response.json({ ok: true, data: { ready: false, blockerCount: 1, blockers: [{ code: 'SYN_MISSING', what: 'x', fix: { kind: 'env', run: 'X=1' } }] } })
+      }
+      return new Response('{}', { status: 500 })
+    })
+    const root = await mountShell()
+    const dialog = root.querySelector<HTMLDialogElement>('[data-testid="stock-prep-workbench-help-dialog"]')!
+    dialog.showModal = () => { dialog.open = true }
+    dialog.close = () => {
+      dialog.open = false
+      dialog.dispatchEvent(new Event('close'))
+    }
+    await waitForSelector(root, '[data-testid="stock-prep-install-preflight-run"]:enabled')
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-install-preflight-run"]')!.click()
+    const blocker = await waitForSelector(root, '[data-testid="stock-prep-install-blocker"]')
+
+    const pointer = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-install-code-pointer-go"]')!
+    pointer.focus()
+    pointer.click()
+    await flushUi()
+    expect(dialog.open).toBe(true)
+    const tables = root.querySelectorAll<HTMLDetailsElement>('[data-testid="stock-prep-code-help"]')
+    expect(tables).toHaveLength(1)
+    expect(dialog.contains(tables[0])).toBe(true)
+    expect(tables[0].open).toBe(true)
+    expect(document.activeElement).toBe(tables[0].querySelector('input'))
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('install')
+    dialog.close()
+    expect(document.activeElement).toBe(pointer)
+    expect(root.querySelector('[data-testid="stock-prep-install-blocker"]')).toBe(blocker)
+
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-getting-started"]')!.click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-getting-started-blocker"]')?.textContent).toContain('SYN_MISSING')
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-install"]')!.click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-install-blocker"]')?.textContent).toContain('SYN_MISSING')
+    expect(checks).toHaveLength(1)
+
+    // The help page carries the same table itself, so the drawer must not add a second one there.
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-help"]')!.click()
+    await flushUi()
+    expect(root.querySelectorAll('[data-testid="stock-prep-code-help"]')).toHaveLength(1)
+  })
+
   it('carries the verified project label into its queue and clears it when returning home', async () => {
     h.route.query = { projectNo: 'SYN-OPEN' }
     h.apiFetch.mockImplementation(async (url: string) => {

@@ -239,6 +239,7 @@ interface Props {
   sourceNeedsAttention?: boolean
   sourcePreflightError?: { status: number; text: string; next: string } | null
   installFailure?: { verdict: string; reason: string } | null
+  onNavigateStage?: (viewKey: string) => void
 }
 
 function defaultProps(overrides: Props = {}): Props {
@@ -689,11 +690,14 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
   // ---------------------------------------------------------------------------
 
   it('no-go does not lock step⑥: the "去项目列表试一遍" button stays enabled and present', async () => {
-    const root = await mount({ sourcePreflight: sourcePreflight({ verdict: 'no-go' }) })
+    const onNavigateStage = vi.fn()
+    const root = await mount({ sourcePreflight: sourcePreflight({ verdict: 'no-go' }), onNavigateStage })
     const button = root.querySelector('[data-testid="stock-prep-getting-started-go-project-board"]') as HTMLButtonElement
     expect(button).not.toBeNull()
     expect(button.textContent).toContain('去项目列表试一遍')
     expect(button.disabled).toBe(false)
+    button.click()
+    expect(onNavigateStage.mock.calls).toEqual([['project-board']])
     // ...and the tenancy caveat (wireframe B3's closing ⓘ) is said before the click, not after.
     expect(root.querySelector('[data-testid="stock-prep-getting-started-first-run-tenancy"]')?.textContent).toContain('工厂')
   })
@@ -708,6 +712,14 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     const checkButton = root.querySelector('[data-testid="stock-prep-getting-started-check-preflight"]') as HTMLButtonElement
     expect(runButton.disabled).toBe(false)
     expect(checkButton.disabled).toBe(false)
+  })
+
+  it('④ says how to find out before the check has run, and does not call a failed check 「没检查过」', async () => {
+    const note = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-getting-started-install-not-started"]')!.textContent
+    expect(note(await mount())).toContain('还没检查过,点「只检查,先不装」')
+    app!.unmount()
+    app = null
+    expect(note(await mount({ preflightErrorStatus: 500 }))).toContain('没读到检查结果')
   })
 
   it('「只检查」 is never gated on canRunInstall — a workbench admin (read tier) can still press it', async () => {

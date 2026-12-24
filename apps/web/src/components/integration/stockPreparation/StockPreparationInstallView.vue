@@ -330,7 +330,7 @@
           </li>
         </ul>
 
-        <details class="stock-prep-install__more" data-testid="stock-prep-source-preflight-measurements" :open="sourceMeasurementsMatter">
+        <details ref="measurementsFold" class="stock-prep-install__more" data-testid="stock-prep-source-preflight-measurements" :open="sourceMeasurementsMatter">
           <summary>{{ bi('每一项检查的结果', 'The result of each check') }}</summary>
         <!-- Each line a SERVER measurement rendered — never a judgement made here. -->
         <ul class="stock-prep-install__list stock-prep-install__list--plain">
@@ -546,7 +546,7 @@
       </p>
 
       <!-- Open as soon as there is an outcome: a skip's reason is what stops it reading as a failure. -->
-      <details class="stock-prep-install__more" data-testid="stock-prep-install-steps-fold" :open="installing || results.length > 0">
+      <details ref="stepsFold" class="stock-prep-install__more" data-testid="stock-prep-install-steps-fold" :open="installing || results.length > 0">
         <summary>{{ bi(`安装的 ${stepRows.length} 个步骤`, `The ${stepRows.length} install steps`) }}</summary>
       <ol class="stock-prep-install__steps">
         <li
@@ -854,7 +854,8 @@
     <details class="stock-prep-install__drawer" data-testid="stock-prep-install-more">
       <summary>
         <h3 class="stock-prep-install__section-title">{{ bi('更多设置', 'More settings') }}</h3>
-        <span>{{ bi('不常用，需要时再点开', 'Rarely needed; open when you do') }}</span>
+        <!-- Names what is inside: nothing else on the page says these live here. -->
+        <span data-testid="stock-prep-install-more-contents">{{ moreSettings.join(' · ') }}</span>
       </summary>
       <div class="stock-prep-install__drawer-body">
     <StockPreparationManagedTableRelabelPanel class="stock-prep-install__card" />
@@ -871,8 +872,9 @@
 
     <p class="stock-prep-install__pointer" data-testid="stock-prep-install-code-pointer">
       {{ bi('看不懂报错码？', 'An error code you cannot read?') }}
-      <button type="button" data-testid="stock-prep-install-code-pointer-go" @click="emit('navigate-stage', 'help')">
-        {{ bi('去「怎么用这个页面」查错误码对照', 'Look it up under “How to use this page”') }}
+      <!-- Opens the help drawer in place: leaving this page would clear the result being looked up. -->
+      <button type="button" data-testid="stock-prep-install-code-pointer-go" @click="emit('open-code-help')">
+        {{ bi('在「帮助」里查错误码对照', 'Look it up in “Help”') }}
       </button>
     </p>
     </template>
@@ -914,7 +916,7 @@
 // reach it: the manifest is a committed file that names env VARS, and the preflight is the server's
 // own values-free evidence. The plain-language layer adds no new source of text — plainLanguage.ts
 // is a table of committed constants keyed by identifier.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -1013,7 +1015,10 @@ const props = withDefaults(defineProps<{
 // `StockPreparationWorkspace.vue` already listens to from the dashboard tab's own stepper
 // (`handleNavigateStage`) — reusing that existing, already-tested handler rather than inventing a
 // second tab-navigation path.
-const emit = defineEmits<{ (event: 'navigate-stage', viewKey: string): void }>()
+const emit = defineEmits<{
+  (event: 'navigate-stage', viewKey: string): void
+  (event: 'open-code-help'): void
+}>()
 
 const { locale } = useLocale()
 const auth = useAuth()
@@ -1031,6 +1036,11 @@ const preflight = ref<StockPreparationPreflight | null>(null)
 const results = ref<StockPreparationInstallStepResult[]>([])
 const report = ref<StockPreparationInstallRunReport | null>(null)
 const installing = ref(false)
+
+// A new run reopens its own result. `:open` alone cannot: Vue leaves the element as the reader closed it
+// while the bound value stays true.
+const stepsFold = ref<HTMLDetailsElement | null>(null)
+const measurementsFold = ref<HTMLDetailsElement | null>(null)
 
 // The plain-language tables, exposed to the template under short names. Each returns null for an
 // identifier it does not know, and every call site falls back to the served text — a manifest that
@@ -1212,6 +1222,7 @@ async function loadSourcePreflight(declaredBridge?: StockPrepDeclarableBridge): 
     // whether a bridge was declared for THAT run, so a stale declaration cannot silently colour a
     // later check of a different source.
     sourcePreflight.value = await readStockPreparationSourcePreflight(props.scope, undefined, declaredBridge)
+    if (measurementsFold.value && sourceMeasurementsMatter.value) measurementsFold.value.open = true
   } catch (error) {
     // Only a status reaches state, plus — when the status and code name one of the route's own
     // refusals — a constant sentence chosen from plainLanguage.ts. A server message could carry a
@@ -1277,6 +1288,7 @@ async function startInstall(): Promise<void> {
   results.value = []
   report.value = null
   installing.value = true
+  if (stepsFold.value) stepsFold.value.open = true
   await run(async () => {
     const api = createStockPreparationInstallApi(props.scope)
     report.value = await runStockPreparationInstall(api, (step) => {
@@ -1291,6 +1303,8 @@ async function startInstall(): Promise<void> {
 }
 
 onMounted(() => { void loadDefaults() })
+// The shell keeps one instance for both pages, so changing page is also the retry for a failed first read.
+watch(() => props.mode, () => { if (!defaults.value && !busy.value) void loadDefaults() })
 
 /**
  * How many configured sandbox write-allowlist entries the SERVER withheld for sitting outside the
@@ -1323,6 +1337,11 @@ const stepRows = computed(() => STOCK_PREPARATION_INSTALL_STEPS.map((descriptor)
   }
 }))
 
+function failedStepName(value: StockPreparationInstallRunReport): string {
+  const failed = STOCK_PREPARATION_INSTALL_STEPS.find((step) => step.id === value.failedStepId)
+  return failed ? bi(failed.zh, failed.en) : String(value.failedStepId)
+}
+
 /**
  * 「装好了吗?」 — answered in one sentence, before any step is read.
  *
@@ -1334,8 +1353,7 @@ const verdictText = computed<string>(() => {
   const value = report.value
   if (!value) return ''
   if (!value.pass) {
-    const failed = STOCK_PREPARATION_INSTALL_STEPS.find((step) => step.id === value.failedStepId)
-    const name = failed ? bi(failed.zh, failed.en) : String(value.failedStepId)
+    const name = failedStepName(value)
     return bi(
       `没装完:停在「${name}」这一步。下面那一行写了原因和下一步。`,
       `Not finished: it stopped at “${name}”. The line below says why, and what to do next.`,
@@ -1353,12 +1371,36 @@ const verdictText = computed<string>(() => {
   )
 })
 
-/** Where a run stopped and why, for the wizard: its page has no step list to read it from. */
+/** These two reasons send the reader to 技术详情, which the wizard's page does not have. */
+const WIZARD_REASON_TEXT: Partial<Record<StockPreparationInstallReason, [string, string]>> = {
+  PREFLIGHT_BLOCKERS_DEPLOYMENT_DATA: [
+    '缺的东西要在部署机上准备(文件或环境配置),在页面上补不了。准备好再重跑。',
+    'What is missing has to be supplied on the deployment machine (a file or an environment setting); no page can add it. Run again once it is there.',
+  ],
+  RECHECK_STILL_BLOCKED: [
+    '再检查一次:还有没补齐的项,剩下的都是要人来做的。',
+    'Checked again: some things are still missing. What remains needs a person.',
+  ],
+}
+
+/** Where a run stopped and why, in words that hold on the wizard's page: it has no step list. */
 const installFailure = computed(() => {
   if (!report.value || report.value.pass) return null
+  const name = failedStepName(report.value)
   const failed = stepRows.value.find((row) => row.status === 'fail')
-  return { verdict: verdictText.value, reason: failed ? reasonText(failed) : '' }
+  const own = failed?.result && WIZARD_REASON_TEXT[failed.result.reason]
+  return {
+    verdict: bi(`没装完:停在「${name}」这一步。`, `Not finished: it stopped at “${name}”.`),
+    reason: own ? bi(...own) : failed ? reasonText(failed) : '',
+  }
 })
+
+// The batch panel shows itself only where that feature is on, and the mapping helper only to an installer.
+const moreSettings = computed(() => [
+  bi('表头改中文', 'Chinese table headers'),
+  bi('批次标识设置（开通后才显示）', 'Pull-batch settings (shown once enabled)'),
+  ...(canRun.value ? [bi('字段映射助手', 'Column mapping helper')] : []),
+])
 
 // Folded only when every line would say 「是」 about a MEASURED route; anything else is a caveat to read.
 const sourceMeasurementsMatter = computed(() => sourcePreflight.value !== null && (
@@ -1394,7 +1436,9 @@ function sourceCell(): Pick<StatusCell, 'value' | 'note' | 'tone'> {
 
 function preflightCell(): Pick<StatusCell, 'value' | 'note' | 'tone'> {
   if (preflightErrorStatus.value !== null) return { value: bi('没读到', 'Could not be read'), note: '', tone: 'danger' }
-  if (!preflight.value) return { value: bi('未检查', 'Not checked'), note: '', tone: 'unknown' }
+  if (!preflight.value) {
+    return { value: bi('未检查', 'Not checked'), note: bi('点「检查一下」就能看到', 'press “Run the check” to see'), tone: 'unknown' }
+  }
   return preflight.value.ready
     ? { value: bi('都齐了', 'All in place'), note: '', tone: 'ok' }
     : { value: bi(`还差 ${preflight.value.blockers.length} 项`, `${preflight.value.blockers.length} missing`), note: '', tone: 'warning' }
@@ -1691,11 +1735,12 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 
 /* 整块收起的两段:会装哪些东西 / 更多设置 */
 .stock-prep-install__drawer > summary {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 16px;
-  padding: 18px var(--inset);
+  padding: 18px calc(var(--inset) + 28px) 18px var(--inset);
   color: var(--sub);
   list-style: none;
   cursor: pointer;
@@ -1709,7 +1754,9 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
   content: '';
   width: 7px;
   height: 7px;
-  margin-left: auto;
+  position: absolute;
+  top: 28px;
+  right: var(--inset);
   border-right: 1.5px solid var(--sub);
   border-bottom: 1.5px solid var(--sub);
   transform: translateY(-3px) rotate(45deg);

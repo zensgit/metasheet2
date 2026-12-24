@@ -159,11 +159,20 @@
                         {{ bi('都齐了,可以安装。', 'Everything is in place — ready to install.') }}
                       </p>
                       <p v-else data-testid="stock-prep-getting-started-install-not-started">
-                        {{ bi('还没检查过。', 'Not checked yet.') }}
+                        {{ props.preflightErrorStatus === null
+                          ? bi('还没检查过,点「只检查,先不装」就能看到现在缺什么。', 'Not checked yet — press “Check only, do not install” to see what is missing.')
+                          : bi('这次没读到检查结果,可以再点一次「只检查,先不装」。', 'The check could not be read this time — press “Check only, do not install” to try again.') }}
                       </p>
                       <div v-if="props.installFailure" class="stock-prep-gs__alert" data-testid="stock-prep-getting-started-install-failure" role="alert">
                         <strong>{{ props.installFailure.verdict }}</strong>
                         <span v-if="props.installFailure.reason">{{ props.installFailure.reason }}</span>
+                        <span>{{ bi('每一步的结果和修复行在「数据来源与体检」的「安装 / 重装」里。', 'Each step’s result and fix lines are on “Sources & Health Check”, under “Install or reinstall”.') }}</span>
+                        <button
+                          type="button"
+                          class="stock-prep-gs__button stock-prep-gs__button--small"
+                          data-testid="stock-prep-getting-started-install-failure-go"
+                          @click="emit('navigate-stage', 'install')"
+                        >{{ bi('去看每一步的结果', 'See each step') }}</button>
                       </div>
 
                       <p v-if="!props.canRunInstall" data-testid="stock-prep-getting-started-install-held">
