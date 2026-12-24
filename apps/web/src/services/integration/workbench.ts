@@ -966,7 +966,6 @@ export interface IntegrationHubSystem {
   id: string
   name: string | null
   kind: string
-  shared?: boolean
   kindLabel: IntegrationHubBilingualLabel
   kindRegistered: boolean
   role: string | null

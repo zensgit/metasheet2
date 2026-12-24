@@ -248,7 +248,7 @@ const tests = [
     assert.equal(m.loads.length, 0)
   }],
 
-  ['GET and list expose just a boolean to the owner and admin', async () => {
+  ['GET and list expose just a boolean, and only to someone who can change it', async () => {
     const m = mount()
     for (const shared of [false, true, false]) {
       if (shared) await m.open()
@@ -257,7 +257,8 @@ const tests = [
         const one = await m.route('GET', SYSTEM, user)
         const list = await m.route('GET', '/api/integration/external-systems', user)
         for (const system of [one.body.data, list.body.data[0]]) {
-          if (user === reader) assert.ok(!('shared' in system))
+          // An admin can end a grant but never start one.
+          if (user === reader || (user === admin && !shared)) assert.ok(!('shared' in system))
           else assert.equal(system.shared, shared)
           assert.ok(!('grantId' in system) && !('share' in system))
         }
@@ -274,6 +275,7 @@ const tests = [
       { ...m.system, id: 'foreign' },
       { ...m.system, id: 'revoked' },
       { ...m.system, id: 'moved', connection_id: 'other-ds' },
+      { ...m.system, id: 'pointer', connection_id: null },
     )
     const grant = m.shares[0]
     m.shares.push(
@@ -286,7 +288,8 @@ const tests = [
       m.db.calls.length = 0
       const result = await m.route('GET', '/api/integration/external-systems', user)
       const statuses = Object.fromEntries(result.body.data.map(row => [row.id, row.shared]))
-      assert.deepEqual(statuses, { sys: true, other: user === admin ? false : undefined, foreign: false, revoked: false, moved: false })
+      const canOpen = user === owner ? false : undefined
+      assert.deepEqual(statuses, { sys: true, other: undefined, foreign: canOpen, revoked: canOpen, moved: canOpen, pointer: undefined })
       assert.deepEqual(m.db.calls.filter(entry => entry.endsWith(SHARES)), ['select:' + SHARES])
     }
   }],

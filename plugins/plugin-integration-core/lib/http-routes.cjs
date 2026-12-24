@@ -9634,8 +9634,11 @@ function requireStockPreparationAudit() {
     if (!visible.length) return systems
     try {
       const shared = await connectionShares.sharedSystemIds(tenantId, visible, admin ? null : viewerId)
-      const allowed = new Set(visible)
-      return systems.map(system => allowed.has(system) ? { ...system, shared: shared.has(system.id) } : system)
+      const offered = new Map(visible.flatMap((system) => {
+        if (shared.has(system.id)) return [[system, true]]
+        return connectionShares.canShare(system, viewerId) ? [[system, false]] : []
+      }))
+      return systems.map(system => offered.has(system) ? { ...system, shared: offered.get(system) } : system)
     } catch {
       throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
     }

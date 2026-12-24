@@ -49,7 +49,8 @@
           :operations-status="approvedConfigsState"
           :write-block-reason="writeBlockReason(system)"
           :testing="testingId === system.id"
-          :acting="actingId === system.id"
+          :acting="actingId === system.id || sharingIds.has(system.id)"
+          :shared="sharedBySystemId[system.id]"
           :can-write="auth.hasPermission('integration:write')"
           :test-message="testMessages[system.id] || ''"
           :action-message="actionMessages[system.id] || ''"
@@ -150,6 +151,9 @@ const wizardKind = ref<ConnectorWizardKind | null>(null)
 const testingId = ref<string | null>(null)
 const actingId = ref<string | null>(null)
 const testMessages = ref<Record<string, string>>({})
+/** Absent: this person has nothing to decide about sharing the system. */
+const sharedBySystemId = ref<Record<string, boolean>>({})
+const sharingIds = ref<ReadonlySet<string>>(new Set())
 const actionMessages = ref<Record<string, string>>({})
 
 let requestId = 0
@@ -199,17 +203,9 @@ async function refresh(): Promise<void> {
   scope.value = currentScope
 
   try {
-    const [overview, externalSystems] = await Promise.all([
-      fetchIntegrationHubOverview(currentScope),
-      // Only the sharing controls need this list; without it the catalog still works.
-      listWorkbenchExternalSystems(currentScope).catch(() => []),
-    ])
+    const overview = await fetchIntegrationHubOverview(currentScope)
     if (ticket !== requestId) return
-    const sharingBySystemId = new Map(externalSystems.map((system) => [system.id, system.shared]))
-    systems.value = overview.systems.map((system) => {
-      const shared = sharingBySystemId.get(system.id)
-      return typeof shared === 'boolean' ? { ...system, shared } : system
-    })
+    systems.value = overview.systems
   } catch {
     if (ticket !== requestId) return
     systems.value = []
@@ -221,6 +217,7 @@ async function refresh(): Promise<void> {
     return
   }
 
+  void loadSharing(ticket, currentScope)
   approvedConfigsState.value = 'loading'
   try {
     const rows = await listReadSourceConfigs(currentScope, { status: 'approved' })
@@ -243,6 +240,13 @@ async function refresh(): Promise<void> {
   } finally {
     if (ticket === requestId) loading.value = false
   }
+}
+
+// Only the sharing controls need this; the cards neither wait for it nor fail with it.
+async function loadSharing(ticket: number, currentScope: IntegrationScope): Promise<void> {
+  const listed = await listWorkbenchExternalSystems(currentScope).catch(() => [])
+  if (ticket !== requestId) return
+  sharedBySystemId.value = Object.fromEntries(listed.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [[id, shared]] : [])))
 }
 
 function flowCallable(kind: string): boolean {
@@ -440,12 +444,12 @@ function sameIntegrationScope(left: IntegrationScope, right: IntegrationScope): 
 }
 
 async function setSystemSharing(system: IntegrationHubSystem, shared: boolean): Promise<void> {
-  if (actingId.value === system.id) return
+  if (actingId.value === system.id || sharingIds.value.has(system.id)) return
   if (shared && !auth.hasPermission('integration:write')) return
   if (!confirmSharing(system, shared)) return
   const requestScope = getDefaultIntegrationScope()
   scope.value = requestScope
-  actingId.value = system.id
+  sharingIds.value = new Set([...sharingIds.value, system.id])
   actionMessages.value = { ...actionMessages.value, [system.id]: '' }
   const sameScope = () => sameIntegrationScope(requestScope, getDefaultIntegrationScope())
   try {
@@ -461,7 +465,7 @@ async function setSystemSharing(system: IntegrationHubSystem, shared: boolean): 
       [system.id]: bi(copy.zh, copy.en),
     }
   } finally {
-    if (actingId.value === system.id) actingId.value = null
+    sharingIds.value = new Set([...sharingIds.value].filter((id) => id !== system.id))
   }
 }
 

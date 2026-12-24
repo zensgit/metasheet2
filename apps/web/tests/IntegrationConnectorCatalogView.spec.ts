@@ -944,6 +944,38 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(root.querySelector('[data-testid="connector-card-shared-sys_1"]')).not.toBeNull()
   })
 
+  it('shows the cards while the sharing state is still loading', async () => {
+    defaultFetch({ configs: [] })
+    externalSystemsListHandler = () => new Promise<Response>(() => {})
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-card-test-sys_1"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-sharing-sys_1"]')).toBeNull()
+  })
+
+  it('keeps a sharing request single while another card is busy, and lets a read-only owner stop sharing', async () => {
+    const sent: string[] = []
+    defaultFetch({ systems: [hubSystem({ id: 'sys_a' }), hubSystem({ id: 'sys_b' })], configs: [] })
+    externalSystemsListHandler = async () => jsonResponse([{ id: 'sys_a', shared: true }, { id: 'sys_b', shared: true }])
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (!String(url).includes('/share')) return baseFetch?.(url, init)
+      sent.push(`${init?.method} ${String(url).split('?')[0].split('/').slice(-2).join('/')}`)
+      return new Promise<Response>(() => {})
+    })
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const root = await mount()
+    const button = (id: string) => root.querySelector(`[data-testid="connector-card-unshare-${id}"]`) as HTMLButtonElement
+    for (const id of ['sys_a', 'sys_b']) {
+      button(id).click()
+      await flushUi(2)
+    }
+    expect([button('sys_a').disabled, button('sys_b').disabled]).toEqual([true, true])
+    button('sys_a').click()
+    await flushUi(2)
+    confirmSpy.mockRestore()
+    expect(sent).toEqual(['DELETE sys_a/share', 'DELETE sys_b/share'])
+  })
+
   it('requires both sharing confirmations and explains the tenant scope and rule consequences', async () => {
     permissions.add('integration:write')
     defaultFetch({

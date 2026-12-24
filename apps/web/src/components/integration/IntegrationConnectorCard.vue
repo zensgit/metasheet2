@@ -78,17 +78,17 @@
     >{{ writeBlockReason }}</p>
 
     <div
-      v-if="sharingKnown"
+      v-if="shared !== undefined"
       class="connector-card__sharing"
       :data-testid="`connector-card-sharing-${system.id}`"
     >
       <p
-        v-if="system.shared"
+        v-if="shared"
         class="connector-card__sharing-status"
         :data-testid="`connector-card-shared-${system.id}`"
       >{{ bi('已共享给本租户内有集成读权限的成员', 'Shared with members of this tenant who have integration read permission') }}</p>
       <button
-        v-if="system.shared"
+        v-if="shared"
         type="button"
         class="connector-card__button"
         :data-testid="`connector-card-unshare-${system.id}`"
@@ -184,7 +184,7 @@ import type {
   IntegrationHubSystem,
 } from '../../services/integration/workbench'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   system: IntegrationHubSystem
   operations: ReadSourceConfigRow[]
   flowCallable: boolean
@@ -193,9 +193,13 @@ const props = defineProps<{
   testing?: boolean
   acting?: boolean
   canWrite?: boolean
+  shared?: boolean
   testMessage?: string
   actionMessage?: string
-}>()
+}>(), {
+  // Vue would turn an absent boolean into false, and false offers to share.
+  shared: undefined,
+})
 
 const emit = defineEmits<{
   test: []
@@ -209,7 +213,6 @@ const emit = defineEmits<{
 }>()
 
 const busy = computed(() => Boolean(props.testing || props.acting))
-const sharingKnown = computed(() => typeof props.system.shared === 'boolean')
 const writeBlocked = computed(() => Boolean(props.writeBlockReason))
 const renameOpen = ref(false)
 const renameDraft = ref('')
