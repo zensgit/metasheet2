@@ -1559,9 +1559,9 @@ const subscriptionLoading = ref(false)
 const subscriptionError = ref('')
 let subscriptionRequestId = 0
 
-// Per-record state must not leak into the next row. The subscription half resets on EVERY replacement
-// (unchanged: a re-read can legitimately carry a new subscription state for the same row, so it is
-// re-fetched by the watcher below).
+// Per-record state must not leak into the next row. The watch state is per record too, and is cleared where it is
+// fetched (`loadRecordSubscription`, by record id, sheet and client): a fresh object of the SAME row (each save
+// hands one in) fetches nothing, and clearing it here made a watched record read 「关注」 again after every save.
 //
 // The two CHILD DIALOG flags are the part that was missing. This shell is mounted UNCONDITIONALLY by
 // MultitableWorkbench.vue and NEVER unmounts (see the open/focus section's own comment above) — only
@@ -1577,8 +1577,6 @@ let subscriptionRequestId = 0
 // row after any patch/re-read, and slamming a half-filled 送审 form shut on an unrelated background
 // refresh would be its own bug. `next?.id === prev?.id` is the line between the two.
 watch(() => props.record, (next, prev) => {
-  recordSubscribed.value = false
-  subscriptionError.value = ''
   if (next?.id === prev?.id) return
   showApprovalSubmit.value = false
   showRecordPermissions.value = false
@@ -1759,15 +1757,12 @@ async function loadRecordSubscription() {
   const apiClient = props.apiClient
   const sheetId = props.sheetId
   const recordId = props.record?.id
-  if (!apiClient || !sheetId || !recordId) {
-    recordSubscribed.value = false
-    subscriptionLoading.value = false
-    subscriptionError.value = ''
-    return
-  }
+  // Whatever is on screen or still under way belongs to what was shown before.
   const requestId = ++subscriptionRequestId
-  subscriptionLoading.value = true
+  recordSubscribed.value = false
   subscriptionError.value = ''
+  subscriptionLoading.value = !!(apiClient && sheetId && recordId)
+  if (!apiClient || !sheetId || !recordId) return
   try {
     const status = await apiClient.getRecordSubscriptionStatus(sheetId, recordId)
     if (requestId !== subscriptionRequestId) return
