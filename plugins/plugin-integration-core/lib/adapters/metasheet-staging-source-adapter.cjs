@@ -208,20 +208,15 @@ function parseOffsetCursor(cursor) {
   return numeric
 }
 
-/** The columns of a stored row that the operator may read. A hidden column the config names refuses the read. */
-function readableData(data, columns, namedFields) {
-  const readable = {}
-  for (const [field, value] of Object.entries(isPlainObject(data) ? data : {})) {
-    if (columns.readable.has(field)) readable[field] = value
-    else if (columns.hidden.has(field) && namedFields.has(field)) throw sheetReadRefusal()
-  }
-  return readable
+/** The columns of a stored row that the operator may read. */
+function readableData(data, columns) {
+  return Object.fromEntries(Object.entries(isPlainObject(data) ? data : {}).filter(([field]) => columns.readable.has(field)))
 }
 
-function recordData(row, sheetId, physicalToLogical, columns, namedFields) {
+function recordData(row, sheetId, physicalToLogical, columns) {
   const record = isPlainObject(row) ? row : {}
   return {
-    ...applyLogicalFieldAliases(readableData(record.data, columns, namedFields), physicalToLogical),
+    ...applyLogicalFieldAliases(readableData(record.data, columns), physicalToLogical),
     _metaRecordId: record.id || null,
     _metaRecordVersion: Number.isInteger(record.version) ? record.version : null,
     _metaSheetId: record.sheetId || sheetId,
@@ -305,14 +300,16 @@ function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {
       const columns = await authorizeSheetRead({ context, operatorId, sheetId: objectConfig.sheetId })
       // Filtering on a column tells what it holds.
       if (Object.keys(request.filters).some((field) => !columns.readable.has(field))) throw sheetReadRefusal()
+      // Decided on the column list, before the rows: a row does not tell that it lacks a hidden column.
+      const { aliases, named } = await fieldNamesForObject(objectConfig)
+      if ([...named].some((field) => columns.hidden.has(field))) throw sheetReadRefusal()
       const rows = await recordsApi.queryRecords({
         sheetId: objectConfig.sheetId,
         filters: request.filters,
         limit: request.limit,
         offset,
       })
-      const { aliases, named } = await fieldNamesForObject(objectConfig)
-      const records = Array.isArray(rows) ? rows.map((row) => recordData(row, objectConfig.sheetId, aliases, columns, named)) : []
+      const records = Array.isArray(rows) ? rows.map((row) => recordData(row, objectConfig.sheetId, aliases, columns)) : []
       const nextOffset = offset + records.length
       return createReadResult({
         records,
